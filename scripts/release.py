@@ -5,7 +5,7 @@
 Stamps the snapshot's `interact/data/build.json`, builds both wheels, exports the snapshot's uv.lock
 with hashes (interact-core comes as its wheel, not from the lock) and writes `release.json`: every
 file a client verifies before installing. The release key lives on the release host only and signs
-there (server's release signer); `--key` signs here, for tests with their own key.
+there; `--key` signs here, for tests with their own key.
 """
 
 import argparse
