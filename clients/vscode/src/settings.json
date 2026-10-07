@@ -11,7 +11,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_CRITERIA_WEIGHTS",
+      "env": "GALAIUS_CRITERIA_WEIGHTS",
       "default": ""
     },
     {
@@ -38,14 +38,14 @@
       ],
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_MEDIA_BACKEND",
+      "env": "GALAIUS_MEDIA_BACKEND",
       "default": "auto"
     },
     {
       "key": "media.billing",
       "field": "media_billing",
       "label": "Media billing policy",
-      "description": "Session only prevents interact's metered API fallback; vendor CLI account credits are separate \u2014 see the confirmation below.",
+      "description": "Session only prevents galaius's metered API fallback; vendor CLI account credits are separate \u2014 see the confirmation below.",
       "group": "Models",
       "kind": "enum",
       "role": null,
@@ -61,14 +61,14 @@
       ],
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_MEDIA_BILLING",
+      "env": "GALAIUS_MEDIA_BILLING",
       "default": "session_only"
     },
     {
       "key": "media.noExtraUsageConfirmedFor",
       "field": "media_session_no_extra_usage_confirmed_for",
       "label": "No-extra-usage confirmed providers",
-      "description": "Claude confirmation: Usage credits disabled, zero prepaid balance, and auto-reload off. Unconfirmed providers still run, with one warning per process. interact cannot verify this account state.",
+      "description": "Claude confirmation: Usage credits disabled, zero prepaid balance, and auto-reload off. Unconfirmed providers still run, with one warning per process. galaius cannot verify this account state.",
       "group": "Models",
       "kind": "enum",
       "role": null,
@@ -84,7 +84,7 @@
       ],
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_MEDIA_SESSION_NO_EXTRA_USAGE_CONFIRMED_FOR",
+      "env": "GALAIUS_MEDIA_SESSION_NO_EXTRA_USAGE_CONFIRMED_FOR",
       "default": ""
     },
     {
@@ -103,7 +103,7 @@
       ],
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_MEDIA_PROVIDER_ORDER",
+      "env": "GALAIUS_MEDIA_PROVIDER_ORDER",
       "default": "claude"
     },
     {
@@ -117,7 +117,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_CLAUDE_MEDIA_CRITERIA",
+      "env": "GALAIUS_CLAUDE_MEDIA_CRITERIA",
       "default": ""
     },
     {
@@ -131,7 +131,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_TIER_SOVEREIGN_CRITERIA",
+      "env": "GALAIUS_TIER_SOVEREIGN_CRITERIA",
       "default": ""
     },
     {
@@ -145,7 +145,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_IMAGE_CRITERIA",
+      "env": "GALAIUS_IMAGE_CRITERIA",
       "default": ""
     },
     {
@@ -159,7 +159,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_COMPONENT_CRITERIA",
+      "env": "GALAIUS_COMPONENT_CRITERIA",
       "default": ""
     },
     {
@@ -173,7 +173,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_VIDEO_CRITERIA",
+      "env": "GALAIUS_VIDEO_CRITERIA",
       "default": ""
     },
     {
@@ -187,7 +187,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_AUDIO_CRITERIA",
+      "env": "GALAIUS_AUDIO_CRITERIA",
       "default": ""
     },
     {
@@ -210,7 +210,7 @@
       ],
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_DESKTOP_TARGET",
+      "env": "GALAIUS_DESKTOP_TARGET",
       "default": "local"
     },
     {
@@ -224,7 +224,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_NESTED_HEADLESS",
+      "env": "GALAIUS_NESTED_HEADLESS",
       "default": "true"
     },
     {
@@ -238,7 +238,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_NESTED_DISPLAY",
+      "env": "GALAIUS_NESTED_DISPLAY",
       "default": "99"
     },
     {
@@ -252,7 +252,7 @@
       "options": null,
       "minimum": null,
       "pattern": "^[1-9]\\d*x[1-9]\\d*$",
-      "env": "INTERACT_NESTED_SIZE",
+      "env": "GALAIUS_NESTED_SIZE",
       "default": "1280x800"
     },
     {
@@ -266,7 +266,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_HEADLESS",
+      "env": "GALAIUS_HEADLESS",
       "default": "true"
     },
     {
@@ -293,7 +293,7 @@
       ],
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_BROWSER_TYPE",
+      "env": "GALAIUS_BROWSER_TYPE",
       "default": "chromium"
     },
     {
@@ -307,7 +307,7 @@
       "options": null,
       "minimum": 1,
       "pattern": null,
-      "env": "INTERACT_VIEWPORT_WIDTH",
+      "env": "GALAIUS_VIEWPORT_WIDTH",
       "default": "1280"
     },
     {
@@ -321,7 +321,7 @@
       "options": null,
       "minimum": 1,
       "pattern": null,
-      "env": "INTERACT_VIEWPORT_HEIGHT",
+      "env": "GALAIUS_VIEWPORT_HEIGHT",
       "default": "720"
     },
     {
@@ -335,7 +335,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_SLOW_MO",
+      "env": "GALAIUS_SLOW_MO",
       "default": "0"
     },
     {
@@ -349,7 +349,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_BROWSER_PROFILE_DIR",
+      "env": "GALAIUS_BROWSER_PROFILE_DIR",
       "default": ""
     },
     {
@@ -363,7 +363,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_MAX_TOKENS",
+      "env": "GALAIUS_MAX_TOKENS",
       "default": ""
     },
     {
@@ -377,7 +377,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_MEDIA_TIMEOUT",
+      "env": "GALAIUS_MEDIA_TIMEOUT",
       "default": "120"
     },
     {
@@ -391,7 +391,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_MEDIA_MAX_ITEMS",
+      "env": "GALAIUS_MEDIA_MAX_ITEMS",
       "default": "16"
     },
     {
@@ -405,7 +405,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_MEDIA_MAX_TOTAL_BYTES",
+      "env": "GALAIUS_MEDIA_MAX_TOTAL_BYTES",
       "default": "52428800"
     },
     {
@@ -419,7 +419,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_MEDIA_MAX_CONTEXT_CHARS",
+      "env": "GALAIUS_MEDIA_MAX_CONTEXT_CHARS",
       "default": "32768"
     },
     {
@@ -433,7 +433,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_WAIT_TIMEOUT",
+      "env": "GALAIUS_WAIT_TIMEOUT",
       "default": "10000"
     },
     {
@@ -447,7 +447,7 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_VIDEO_FPS",
+      "env": "GALAIUS_VIDEO_FPS",
       "default": "5"
     },
     {
@@ -461,22 +461,22 @@
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_VIDEO_DURATION",
+      "env": "GALAIUS_VIDEO_DURATION",
       "default": "3.0"
     },
     {
       "key": "debug.dir",
       "field": "debug_dir",
       "label": "Debug / output dir",
-      "description": "Where interact writes logs + debug artifacts (blank = ~/.interact/out; point at a project's out/ when working locally).",
+      "description": "Where galaius writes logs + debug artifacts (blank = ~/.galaius/out; point at a project's out/ when working locally).",
       "group": "Advanced",
       "kind": "path",
       "role": null,
       "options": null,
       "minimum": null,
       "pattern": null,
-      "env": "INTERACT_DEBUG_DIR",
-      "default": "~/.interact/out"
+      "env": "GALAIUS_DEBUG_DIR",
+      "default": "~/.galaius/out"
     }
   ]
 }
