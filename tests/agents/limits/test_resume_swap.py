@@ -21,7 +21,7 @@ from galaius.agents.limits.subscriptions import RunSubscription, Subscription
 from galaius.agents.providers import PROVIDERS
 from galaius.agents.transport.events import RunCut
 from galaius.usage_dialects import CountedTokens
-from tests.support.agents import QueueProvider, setup_queue, use_policy
+from tests.support.agents import QueueProvider, read_usage, setup_queue, use_policy
 
 FABLE_POOL = "You've reached your Fable limit. Switch to another model."
 WEEK = "You've hit your weekly limit · resets {at} (UTC)"
@@ -64,6 +64,8 @@ def _stopped_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str = "
     for name, login in logins.items():
         (login.folder / ".credentials.json").write_text('{"token": "%s"}' % name, encoding="utf-8")
     (logins["a"].folder / f"{session}.jsonl").write_text('{"type":"user","message":"go"}\n', encoding="utf-8")
+    for one in (*logins.values(), None):
+        read_usage(one)   # his logins read well under every share: each one the walk may take
     run = reg.get_run("r1")
     assert run is not None
     reg.save_run(run.model_copy(update={"status": "done", "finished_at": time.time(), "model": model, "cwd": str(tmp_path), "provider_session_id": session,

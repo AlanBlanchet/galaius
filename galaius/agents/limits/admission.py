@@ -23,6 +23,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from galaius.agents.limits import quota
 from galaius.agents import registry as reg
 from galaius.agents.limits.ceiling import RUN_SCOPE_PREFIX, slice_cgroup
+from galaius.agents.limits.subscriptions import Subscription
+from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.config.settings import Config
 
 #: Why a turn waits: its login's usage window is shut, its login was lost, or the agents' memory is past its soft limit.
@@ -66,6 +68,8 @@ class Hold(BaseModel):
     cause: quota.Pause | MemoryReading = Field(discriminator="reason")
     provider: str | None = None
     subscription: UUID | None = None
+    #: Held by his switch rule (`SwitchPolicy.reached`), not by the vendor: it ends once the login reads under every share.
+    switch: bool = False
 
     @model_validator(mode="after")
     def _login_of_its_cause(self) -> Self:
@@ -95,10 +99,23 @@ class Hold(BaseModel):
         hold = cls.of_login(provider, subscription, now=now)
         return hold if hold is not None and hold.reason == "usage_limit" else None
 
+    @classmethod
+    def switch_share(cls, provider: str, subscription: UUID | None, rule: SwitchPolicy) -> Self | None:
+        """This login's hold at a share of his switch rule, until the window that reopens last; None under every one, or with
+        his switch off."""
+        if not rule.auto or (reading := rule.reached(Subscription.readings(provider, subscription))) is None:
+            return None
+        until = None if reading.resets_at is None else reading.resets_at.timestamp() + quota.RESET_SLACK
+        said = f"{reading.used_percent:g}% of its {reading.window} window, his switch share"
+        return cls(cause=quota.Pause(reason="usage_limit", at=reading.observed_at.timestamp(), until=until, said=said),
+                   provider=provider, subscription=subscription, switch=True)
+
     def holding(self, memory: SoftMemory | None, *, now: float | None = None) -> bool:
         """Still holding at `now`, asked again of its cause (`memory` None: no soft limit)."""
         if self.reason == "memory":
             return memory is not None and memory.hold(now=now) is not None
+        if self.switch:
+            return Hold.switch_share(self.provider or "", self.subscription, SwitchPolicy.current(online=False)) is not None
         return Hold.of_login(self.provider or "", self.subscription, now=now) is not None
 
     def _reopens(self) -> str:

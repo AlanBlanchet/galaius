@@ -32,6 +32,7 @@ from galaius.machine.programs import AgentPrograms
 from galaius.machine import agents as machine_agents
 from galaius.machine.agents import MachineAgents
 from galaius.cli.commands.agents.conversations import agents_resume
+from tests.support.agents import read_usage
 from tests.support.agents import ScriptedProvider, install_fake_cli, install_provider, use_policy
 from tests.support.paths import TESTS
 
@@ -506,6 +507,7 @@ def test_continuing_on_another_subscription_carries_the_session_never_a_credenti
     assert quota.blocked_until(unpinned.provider, unpinned.model) is None
     assert quota.blocked_until(unpinned.provider, unpinned.model, subscription=a.id) is not None
     quota.forget_login(unpinned.provider, subscription=a.id)
+    read_usage(a)   # a login the walk may take: its usage read under every share
     quota.record_refusal(unpinned.provider, unpinned.model, said=refused)
     unpinned.prepare_continue()
     assert quota.blocked_until(unpinned.provider, unpinned.model) is not None, "login a is open: the turn goes there, no note of the PC's own login is dropped"

@@ -1572,6 +1572,7 @@ async def run_agent(
     community: CommunityAgent | None = None,
     reasoning: ReasoningLevel | None = None,
     registered: Callable[[str], None] | None = None,
+    origin: reg.RunOrigin | None = None,
 ) -> RunHandle:
     """Spawn an agent run and register it, returning as soon as it is alive. `reasoning`: the effort a person set on this
     conversation, over its role's.
@@ -1604,6 +1605,10 @@ async def run_agent(
     revision, permission mode and denied tools (plus `community.DENIED_TOOLS`), with no MCP server, inside its own fence
     working in its own folder, its prompt the entry's delimited text, named after the entry. Refused for a caller that is
     not an agent run playing a role, and where this PC cannot build the fence.
+
+    ``origin`` says who starts it (`registry.RunOrigin`): None is a web start when it carries ``choices``, else this PC's
+    own (a terminal, an agent); a child of a workflow step is one whatever it says. Only a start of this PC's own walks his
+    logins, and leaves one at a share of his switch rule (`Policy.switch`).
 
     ``passed_over`` names candidates (provider, model) it never starts on: each model whose limit refused the brief it
     relaunches (`registry.Relaunch.passed_over`). Skipped in the ranked walk as refused for quota, never re-ranked.
@@ -1666,6 +1671,8 @@ async def run_agent(
         for one in Subscription.all():
             if one.provider in offered_programs and one.id not in named and _keyed(one.program):
                 one.forget_limits()
+    origin = "workflow" if any(one is not None and one.origin == "workflow" for one in (ancestor, parent_run)) else \
+        origin or ("web" if choices is not None else "pc")
     ranked_freely = provider is None  # no CLI named by the caller: the rule may reach a key program beside the pin
     if pinned is not None:
         environment = pinned.bound(environment)
@@ -1771,6 +1778,7 @@ async def run_agent(
     vendor_sessions = 0
     reading = functools.cache(lambda: read_only_fence(cwd, run_id))  # built once, for the first read-only candidate
     chosen: reg.LaunchCandidate | None = None
+    copied: dict[str, Path] | None = None   # the login folders the fence state's private copies were last taken from
     chosen_ahead: ChildLaunch | None = None
     chosen_provider: AgentProvider | None = None
     chosen_login = ""
@@ -1794,11 +1802,18 @@ async def run_agent(
     pinned_id = pinned.subscription_id if pinned is not None else None
     lends: RunSubscription | None = None  # set once a candidate runs on a key beside its login (`_held_keys`)
     # A start no one offered logins (this PC's terminal, an agent: no web `choices`) walks every login of his a candidate's CLI may
-    # run on, the run's own first, as a resume does (`walk.logins_from`): one held hands it to the next at once. A member's lent
-    # run and a community agent's keep their one; a key spends cash and is no login walked.
-    spares = {} if choices is not None or community is not None or (pinned is not None and pinned.lent) else \
-        {name: walk.logins_from(name, pinned_id) for name, each in by_name.items() if name not in offered and each.auth_home_env and not _keyed(each)}
-    switch = Config().agent_login_switch_percent
+    # run on, the run's own first, as a resume does (`walk.logins_from`), each under his switch rule (`walk.switch_shut`): one held
+    # or at his share hands it to the next at once. A workflow step, a member's lent run and a community agent keep their one;
+    # a key spends cash and is no login walked.
+    walking = choices is None and community is None and origin != "workflow" and not (pinned is not None and pinned.lent)
+    named_login = origin != "pc" or subscription is not None   # a login a person (or his server) named stays while its vendor runs it
+    walked_clis = [cli for cli, each in by_name.items() if walking and cli not in offered and each.auth_home_env and not _keyed(each)]
+    ruled = {cli: {login: walk.switch_shut(cli, login, policy.switch, current=login == pinned_id, kept=named_login, leaving=walk.login_lost(cli, pinned_id))
+                   for login in walk.logins_from(cli, pinned_id)} for cli in walked_clis}
+    spares: dict[str, list[UUID | None]] = {cli: [login for login, entry in entries.items() if entry is None] for cli, entries in ruled.items()}
+    # Per CLI, the logins left out at a share of his: waited on beside the held ones.
+    at_share = {cli: tuple(hold for login, entry in entries.items() if entry is not None and (hold := admission.Hold.switch_share(cli, login, policy.switch)) is not None)
+                for cli, entries in ruled.items()}
     # The logins a candidate may run on: its provider's offered ones, in his order, else its walked ones, else the run's own.
     logins = {provider: [option.subscription_id for option in options] for provider, options in offered.items()} | spares
     # A quota note is read against the login a candidate would first run on: the first one whose window is open.
@@ -1833,12 +1848,12 @@ async def run_agent(
             walked = logins.get(candidate.provider, [pinned_id])
             ready = [login for login in walked if admission.Hold.usage(candidate.provider, login) is None]
             if not ready:
-                waits[index] = holds = _held(candidate.provider, walked)
-                skipped.append(_skip_record(candidate, _skip("quota_exceeded", admission.Hold.said(holds)), until=holds[0].until))
+                waits[index] = holds = (*_held(candidate.provider, walked), *at_share.get(candidate.provider, ()))
+                skipped.append(_skip_record(candidate, _skip("quota_exceeded", admission.Hold.said(holds)),
+                                            until=min((hold.until for hold in holds if hold.until is not None), default=None)))
                 continue
-            # The first nothing shuts for this model, under his switch share first: a login a person asked for stays while it runs.
-            taken = min(ready, key=lambda login: (quota.shut(candidate.provider, candidate.model, subscription=login) is not None,
-                                                  subscription is None and len(ready) > 1 and Subscription.past_switch(candidate.provider, login, switch)))
+            # The first nothing shuts for this model.
+            taken = min(ready, key=lambda login: quota.shut(candidate.provider, candidate.model, subscription=login) is not None)
             if switched := taken != pinned_id:
                 candidate_pin = None if taken is None else RunSubscription(subscription_id=taken, limits=Subscription.of(taken).limits() or SubscriptionLimits())
                 own = Subscription.unpinned(environment)
@@ -1866,8 +1881,6 @@ async def run_agent(
                                    else _skip_record(candidate, _skip("subscription_capped" if passed.caps else "subscription_missing", passed.said)))
                     continue
         candidate_pin_id = candidate_pin.subscription_id if candidate_pin is not None else None
-        candidate_fence = fence if fence is None or not (offered or switched) else \
-            fence.model_copy(update={"homes": candidate_pin.homes() if candidate_pin is not None else RunSubscription.closed(name for name in offered if name != candidate.provider or not own_login)})
         # Named once per role, per provider (`accepts_coarse_tool_policy`) — a provider that can
         # only enforce a SANDBOX, not this role's specific tool names, runs it anyway only when
         # the operator recorded that tradeoff for THIS role; never a default, never widened by
@@ -1986,11 +1999,17 @@ async def run_agent(
             vendor_sessions += 1
         else:
             vendor_session = run_id
+        candidate_fence = fence
         if candidate_fence is None and community is None and candidate_provider.touch_of(candidate_permission_mode) is TouchScope.READ_ONLY:
             # A read-only run reads its folder alone and writes in its scratch alone, the kernel refusing the rest.
-            if (spec := reading()) is not None:
-                candidate_fence = spec if not (offered or switched) else \
-                    spec.model_copy(update={"homes": candidate_pin.homes() if candidate_pin is not None else RunSubscription.closed(offered)})
+            candidate_fence = reading()
+        if candidate_fence is not None:
+            # Its fence binds the login this candidate runs on, never another: the pin's whenever it has one, every offered one
+            # closed beside this PC's own; the private copies a CLI rewrites follow it (`FenceSpec.rehomed`).
+            homes = candidate_pin.homes() if candidate_pin is not None else \
+                RunSubscription.closed(name for name in offered if name != candidate.provider or not own_login) if offered or switched else candidate_fence.homes
+            held_for = candidate_fence if copied is None else candidate_fence.model_copy(update={"homes": copied})   # whose copies its state holds
+            candidate_fence = held_for.rehomed(homes)
         command_kwargs: dict[str, object] = dict(
             cwd=cwd, model=candidate_model, agent=agent, permission_mode=candidate_permission_mode,
             fence_decides=fence_decides(candidate_provider, candidate_fence, candidate_permission_mode),
@@ -2057,7 +2076,7 @@ async def run_agent(
             provider_session_id=vendor_session if candidate_provider.session_is_run else None,
             agent_ref=selected_ref, definition_path=definition_path, fence=candidate_fence, subscription=candidate_pin,
             lends=pinned if candidate.provider in keys else None, media=shown,
-            login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community,
+            login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin,
         )
         if registered is not None and named:
             registered(run_id)
@@ -2065,6 +2084,7 @@ async def run_agent(
         # that the answer falls through to the next candidate instead of killing this run.
         probe_window = max(quota_window or 0.0, quota.PROBATION_WINDOW) \
             if index in noted or quota.on_probation(candidate.provider, candidate.model, subscription=candidate_pin_id) else quota_window
+        copied = None if candidate_fence is None else candidate_fence.homes
         quota_reason = await _quota_probe(
             run_id, candidate_process,
             **({} if probe_window is None else {"window": probe_window}),
@@ -2121,7 +2141,7 @@ async def run_agent(
         # Nothing else could start: it starts once a held login reopens, never refused for it — one whose launch was just
         # refused naming its reopening included (`quota.record_refusal` paused it).
         waits = waits or {index: holds for index, candidate in enumerate(candidates)
-                          if (holds := _held(candidate.provider, logins.get(candidate.provider, [pinned_id])))}
+                          if (holds := (*_held(candidate.provider, logins.get(candidate.provider, [pinned_id])), *at_share.get(candidate.provider, ())))}
         if waits:
             raise admission.Paused(tuple(dict.fromkeys(hold for holds in waits.values() for hold in holds)))
         if caps:
@@ -2140,7 +2160,7 @@ async def run_agent(
         candidates=candidates, skipped=tuple(skipped), denied_tools=denied_tools, served_tools=served_tools(provider, allowed_tools),
         provider_session_id=provider.session_named(run_id),
         agent_ref=selected_ref, definition_path=definition_path, fence=fence, subscription=pinned, lends=lends, media=shown,
-        login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community,
+        login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin,
     )
     # This launch takes over its role's earlier ones under the same launcher that its vendor refused before a turn.
     reg.take_over_refused(registered)

@@ -35,6 +35,7 @@ from galaius_core import AgentRelation, AgentRevisionRef, ReasoningLevel
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.agents.tool_gateway import AgentToolList, ToolGateway
+from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.host.atomic_file import replace_held_open
 from galaius.host.file_lock import exclusive
@@ -116,6 +117,9 @@ class Policy:
     #: The external tools the server connects each role to, served on this PC by galaius's MCP
     #: server (`galaius.agents.tool_gateway`): read with the catalog, added to each role's tools.
     gateway: AgentToolList = field(default_factory=AgentToolList)
+    #: His switch between logins as his server holds it (`SwitchPolicy`), read with the catalog: what every start and resume
+    #: that may leave a login reads.
+    switch: SwitchPolicy = field(default_factory=SwitchPolicy)
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Policy":
@@ -157,7 +161,7 @@ class Policy:
         """The workspace's online rules (`catalog`, its last fetched copy offline). Of ~/.galaius/agents.json only what
         belongs to this PC is read (`LOCAL_DEFAULTS`, the coarse tool-policy acceptances); every
         other key there is listed in `ignored`, never obeyed — owner 2026-11-16 « the rules should be online, not local ! »."""
-        policy = cls(catalog=catalog, gateway=ToolGateway.current(online=not catalog.stale))
+        policy = cls(catalog=catalog, gateway=ToolGateway.current(online=not catalog.stale), switch=SwitchPolicy.current(online=not catalog.stale))
         try:
             raw = json.loads(policy_path().read_text())
         except FileNotFoundError:

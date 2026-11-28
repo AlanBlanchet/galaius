@@ -86,6 +86,9 @@ TERMINAL_STATUSES: frozenset[str] = frozenset(
     {"done", "failed", "cancelled", "interrupted", "stopped"}
 )
 RunKind = Literal["process", "conversation", "provider_child"]
+#: Who started a run: `pc` a terminal or an agent of this PC's owner; `web` his server, with the logins he offers (or one it
+#: has since moved); `workflow` a server step naming none: it and its children never leave the login they start on.
+RunOrigin = Literal["pc", "web", "workflow"]
 #: What cut a run from outside its work (`cut_cause`): its program's word (`RunCut`), its process gone with no word of
 #: its own, or a signal nobody it answers to sent.
 CutCause = Literal["login_lost", "usage_limit", "network_lost", "overloaded", "process_gone", "killed"]
@@ -372,6 +375,8 @@ class AgentRun(OlderTokens, ContextGauge):
 
     run_id: str
     kind: RunKind = "process"
+    #: None: not recorded (an older galaius, a session found here): it leaves a login only when its vendor refuses it.
+    origin: RunOrigin | None = None
     provider: str
     name: str
     task: str = ""
@@ -1475,12 +1480,13 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
              denied_tools: tuple[DeniedTool, ...] = (), served_tools: tuple[str, ...] | None = None, fence: FenceSpec | None = None,
              subscription: RunSubscription | None = None, lends: RunSubscription | None = None, media: tuple[str, ...] = (),
              login: str = "", asked_by: tuple[str, ...] = (),
-             inherited_asks: Mapping[str, float] | None = None, community: CommunityAgent | None = None) -> AgentRun:
+             inherited_asks: Mapping[str, float] | None = None, community: CommunityAgent | None = None,
+             origin: RunOrigin | None = None) -> AgentRun:
     provider_impl = PROVIDERS.get(provider)
     definition = definition_path
     if definition is None and agent_ref is None:
         definition = provider_impl.definition_path(agent) if (provider_impl and agent) else None
-    run = AgentRun(run_id=run_id, **_process_identity(pid, run_id), provider=provider, name=name, task=task, media=media, cwd=cwd,
+    run = AgentRun(run_id=run_id, origin=origin, **_process_identity(pid, run_id), provider=provider, name=name, task=task, media=media, cwd=cwd,
                    project=project_for(cwd), model=model, parent_run_id=parent_run_id,
                    session_id=resolve_session_id(session_id, parent_run_id=parent_run_id),
                    agent=agent, agent_ref=agent_ref, definition_path=str(definition) if definition else None,
@@ -1943,6 +1949,12 @@ def carry(run: AgentRun, pinned: RunSubscription | None) -> AgentRun:
     if moved is None:
         raise PermissionError("this run started again meanwhile: it stays on its login")
     return moved
+
+
+def steered_by_server(run_id: str) -> AgentRun | None:
+    """Run `run_id` placed on a login by his server (`AgentMoveRequest`: his pick, or its own switch): from now on the
+    server's, which reads his switch rule itself (a run this PC steered would otherwise leave his pick)."""
+    return _update_fields(run_id, {"origin": "web"}, expected={"origin": "pc"})
 
 
 def hold_move(run_id: str, pinned: RunSubscription | OwnLogin | None) -> AgentRun | None:

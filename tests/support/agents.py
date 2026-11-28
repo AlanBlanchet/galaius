@@ -12,13 +12,19 @@ import json
 import shutil
 import sys
 import tempfile
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import EllipsisType
+
+from galaius_core import UsageWindow
 
 from galaius.agents import messaging
 from galaius.agents import registry as reg
 from galaius.agents import agent_queue
 from galaius.agents import run as _run_module
+from galaius.agents.limits import quota
+from galaius.agents.limits.subscriptions import Subscription
 from galaius.agents.policy import Policy
 from galaius.agents.providers import AgentProvider, ClaudeCodeProvider
 from galaius.agents.catalog.relations import CARD_HEADING
@@ -111,6 +117,16 @@ def use_policy(monkeypatch, *targets, **fields) -> Policy:
     for target in targets or (_run_module,):
         monkeypatch.setattr(target, "load_policy", lambda: policy)
     return policy
+
+
+def read_usage(subscription: Subscription | None, used: float = 10, provider: str = "claude") -> None:
+    """A login's (None: this PC's own of `provider`) weekly usage as its program last said it: `used` percent, reopening in two days."""
+    now = datetime.now(UTC)
+    windows = (UsageWindow(window="weekly", used_percent=used, resets_at=now + timedelta(days=2), observed_at=now),)
+    if subscription is None:
+        quota.usage_heard(provider, windows, asked=time.time())
+    else:
+        subscription.observe(windows, whole=True)
 
 
 def register_run(
