@@ -1192,11 +1192,15 @@ def _confine_child(writable: list[Path]) -> None:
 _TRIAL_SECONDS = (20, 40)
 
 
+class FenceTrialUnanswered(RuntimeError):
+    """The fence's trial run ended in none of its tries (a PC too loaded): it says nothing of whether the fence can be built."""
+
+
 @functools.cache
 def available() -> tuple[bool, str]:
     """(this PC can build the fence, why not): Linux, bubblewrap installed, Landlock scopes, and
     one trial run succeeding (user namespaces may be blocked by the system's policy). A trial that ends in neither of its
-    two tries raises `subprocess.TimeoutExpired`: it says nothing of the fence, so it is never read as « cannot be built »."""
+    two tries raises `FenceTrialUnanswered`: it says nothing of the fence, so it is never read as « cannot be built »."""
     if not sys.platform.startswith("linux"):
         return False, f"the agent fence needs Linux (bubblewrap and Landlock); on {sys.platform} agents are not fenced yet"
     bwrap = shutil.which("bwrap")
@@ -1211,9 +1215,9 @@ def available() -> tuple[bool, str]:
         try:
             trial = subprocess.run(command, capture_output=True, text=True, timeout=patience, check=False)
             break
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as slow:
             if patience == _TRIAL_SECONDS[-1]:
-                raise
+                raise FenceTrialUnanswered("this PC is too busy to check that it can isolate a run (its trial did not end in time): ask again in a minute") from slow
     if trial.returncode != 0:
         return False, f"bubblewrap cannot start here: {(trial.stderr.strip().splitlines() or ['exit ' + str(trial.returncode)])[-1][:200]}"
     return True, ""

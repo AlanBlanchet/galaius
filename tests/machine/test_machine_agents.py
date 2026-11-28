@@ -24,6 +24,7 @@ import time
 
 from galaius_core import refusal_of, MACHINE_AGENT_REQUESTS, PcFeature, PcFeatures, PROJECTS_ROOT, AgentDeclined, AgentProviderState, MachineAgentAnswer, WebFull, MachineAgentModel, MachineAgentRequest, MachineAgentSettingsUpdate, MachineWorkspaceJob, SubscriptionLimits, WebLoad, MachineRef, ScreenAssertion, ScreenOpenRequest, ScreenReadiness, ScreenStatusRequest
 from galaius.desktop.screen.desk import ScreenDesk
+from galaius.isolation.fence import FenceTrialUnanswered
 from galaius.machine.programs import AgentPrograms
 from galaius.agents import messaging
 from galaius.agents import agent_queue
@@ -55,6 +56,7 @@ from galaius.host.private_files import PRIVATE_FILES
 from galaius.host.processes import detached_options
 from galaius.machine.projects.project_secrets import MARKER, ProjectEnv
 from galaius_core.identity.sealing import SecretsSeal
+from tests.support.agents import read_usage
 
 
 @pytest.fixture
@@ -1411,7 +1413,7 @@ def test_with_the_fence_on_an_agent_never_starts_unfenced(base: Path, tmp_path: 
 def test_a_start_whose_fence_trial_never_ends_is_refused_typed_and_never_runs_unfenced(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A loaded PC: the trial's timeout escaped, the asker read « its own code failed »."""
     def busy() -> tuple[bool, str]:
-        raise subprocess.TimeoutExpired("bwrap", 40)
+        raise FenceTrialUnanswered("this PC is too busy to check that it can isolate a run: ask again in a minute")
 
     monkeypatch.setattr("galaius.machine.agents.available", busy)
     agents = _fenced_agents(base, tmp_path, ("false",), project="write")
@@ -1781,6 +1783,8 @@ def test_a_run_its_login_lost_resumes_on_any_login_of_its_account_signed_in_here
     it waits for a sign-in."""
     reg.cut_resume_since(now=1000.0)
     dead, spare = Subscription.create(uuid4(), "claude"), Subscription.create(uuid4(), "claude")
+    for walked_to in (spare, None):
+        read_usage(walked_to)   # a login the walk takes: its usage read under every share
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     folders = {"own": ClaudeCodeProvider().auth_home({"HOME": os.environ["HOME"]}), "spare": spare.folder}
     run_id, cwd = "cut-login", base / "project"

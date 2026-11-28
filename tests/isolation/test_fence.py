@@ -852,6 +852,6 @@ def test_a_fence_trial_slow_on_a_loaded_pc_gets_a_second_longer_try(monkeypatch:
     if slow < 2:
         assert asked() == (True, "")
     else:
-        with pytest.raises(subprocess.TimeoutExpired):
+        with pytest.raises(fence.FenceTrialUnanswered, match="too busy"):
             asked()
     assert waited == tried

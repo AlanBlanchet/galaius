@@ -59,6 +59,8 @@ from galaius.agents.catalog import relations
 from galaius.agents.turns.critic_rounds import CriticRounds, turn_of
 from galaius.agents.limits import walk
 from galaius.agents.limits.admission import Hold, Paused, SoftMemory, turn_hold
+from galaius.agents.limits.subscriptions import RunSubscription
+from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent, gist, named
 from galaius.agents.policy import TOOL_PREFIX, Policy, PolicyError
@@ -170,6 +172,10 @@ class Spawn(BaseModel):
     #: The community entry it starts as its caller's child (`run_agent`'s `community`): it names no role, so it hands
     #: over to no peer and takes over from none.
     community: CommunityAgent | None = None
+    #: Who started the run it starts again (`run_agent`'s `origin`); None: this ask is the start.
+    origin: reg.RunOrigin | None = None
+    #: A member's lent pin, kept by a run started again (`run_agent`'s `subscription`): it never runs on the owner's logins.
+    subscription: RunSubscription | None = None
     #: Its fields `start` passes to `run_agent` other than by their own names.
     NOT_RUN_ARGUMENTS: ClassVar[frozenset[str]] = frozenset({"task", "provider", "session_id", "for_run", "single", "continues", "helper",
                                                              "cross_project", "relaunches", "fresh", "asker"})
@@ -182,7 +188,8 @@ class Spawn(BaseModel):
         return cls(task=run.task, cwd=run.cwd or ".", agent=run.agent, name=run.name, permission_mode=run.permission_mode,
                    image_paths=tuple(reg.RunMedia.path(run.run_id, name) for name in run.media), agent_ref=run.agent_ref,
                    parent_run_id=run.parent_run_id, session_id=run.session_id, denied_tools=tuple(run.denied_tools), fence=run.fence,
-                   continues=run.run_id, relaunches=reg.Relaunch.of(run), community=run.community, asker=cls._parent_asker(run))
+                   continues=run.run_id, relaunches=reg.Relaunch.of(run), community=run.community, asker=cls._parent_asker(run),
+                   origin=run.origin, subscription=run.subscription if run.subscription is not None and run.subscription.lent else None)
 
     @staticmethod
     def _parent_asker(run: reg.AgentRun) -> messaging.Asker:
@@ -1262,6 +1269,9 @@ class SpawnLine(BaseModel):
         """Why `run`'s next turn may not start now (`admission.turn_hold`); asked under its record lock (`agent_queue.dispatch`)
         and the line's (`places`). His own turn passes a login's pause alone (`_probe`)."""
         hold = turn_hold(run.provider, run.subscription_id, self.memory)
+        if hold is None and run.origin == "pc":
+            # Its login at a share of his and the walk moved it nowhere (`agent_queue.dispatch`): it waits, never spends it.
+            hold = Hold.switch_share(run.provider, run.subscription_id, SwitchPolicy.current(online=False))
         return None if hold is not None and hold.reason != "memory" and self._probe(run, places) else hold
 
     @staticmethod
@@ -1270,7 +1280,9 @@ class SpawnLine(BaseModel):
         names each with its reopening (the turn moves to the first that opens, `agent_queue.dispatch`)."""
         if hold.reason != "usage_limit":
             return (hold,)
-        return (hold, *(other for login in walk.logins_of(run, run.provider) if (other := Hold.usage(run.provider, login)) is not None))
+        rule = SwitchPolicy.current(online=False)
+        others = (Hold.usage(run.provider, login) or Hold.switch_share(run.provider, login, rule) for login in walk.logins_of(run, run.provider))
+        return (hold, *(other for other in others if other is not None))
 
     @staticmethod
     def _probe(run: reg.AgentRun, places: list[Place]) -> bool:

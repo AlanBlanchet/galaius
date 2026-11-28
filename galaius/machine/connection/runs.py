@@ -66,6 +66,7 @@ class Runs(Events, MachineFile):
                 cwd=str(config.working_directory),
                 permission_mode=config.permission_ceiling,
                 fence=await asyncio.to_thread(self._agent_fence, config),
+                origin="workflow",   # a server step naming no login: it stays on this PC's own (`run_agent`)
             )
             logger.info("agent run %s started", handle.run_id, extra={"machine_id": config.machine_id, "command_id": command_id})
             await self._event(socket, command_id, "progress", {"kind": "log", "level": "info", "logger": __package__, "text": f"agent run {handle.run_id} started", "agent_run_id": handle.run_id})

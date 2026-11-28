@@ -60,7 +60,7 @@ from galaius.agents.run import launch_editor_turn, load_policy, rank_candidates,
 from galaius.agents.policy import Policy
 from galaius.agents.limits.warm import WarmStart
 from galaius.config.user import UserConfig
-from galaius.isolation.fence import FenceSpec, available
+from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered, available
 from galaius.machine.editors import EDITOR_SESSIONS_MAX, EditorConversations
 from galaius.machine.peer.audit import PeerAudit
 from galaius.machine.peer.switch import PeerSwitch
@@ -320,8 +320,8 @@ def _fence_trial() -> tuple[bool, str]:
     never unfenced."""
     try:
         return available()
-    except subprocess.TimeoutExpired:
-        raise AgentRefused("fence_broken", "this PC is too busy to check that it can isolate the run (its trial did not end in time): ask again in a minute") from None
+    except FenceTrialUnanswered as busy:
+        raise AgentRefused("fence_broken", str(busy)) from None
 
 
 class MachineAgents(BaseModel):
@@ -1281,6 +1281,7 @@ class MachineAgents(BaseModel):
         if self._kind(request.run_id) != "agent":
             raise SubscriptionRefused("default_login_only", "an editor conversation runs on the login its editor runs: only an agent started here moves")
         moved = await asyncio.to_thread(self._carry, run, request)
+        moved = await asyncio.to_thread(reg.steered_by_server, moved.run_id) or moved
         there = f"subscription {request.subscription_id}" if request.subscription_id is not None else "this PC's own login"
         # A run at work is not resumed: it goes on, its next turn there; nor one already there: nothing moved.
         if not request.resume or moved.status in {"running", "waiting"} or request.subscription_id == run.subscription_id:

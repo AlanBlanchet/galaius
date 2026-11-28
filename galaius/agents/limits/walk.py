@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import groupby
 from typing import TYPE_CHECKING, Literal, NamedTuple
 from uuid import UUID
@@ -24,6 +24,7 @@ from galaius_core import ShutEntry, SubscriptionLimits
 from galaius.account.caller import Caller
 from galaius.agents.limits import quota
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
+from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import PROVIDERS
 
 if TYPE_CHECKING:
@@ -74,18 +75,44 @@ def _reopens(entry: ShutEntry) -> float:
     return math.inf if entry.until is None else entry.until
 
 
-def walk(units: Iterable[Unit], *, now: float | None = None) -> Step | None:
-    """The first of `units` (the table's order, each row's logins in order) nothing shuts; none open: the one reopening first
-    (the table's order breaks a tie, a lost login reopens last: only a sign-in ends it). None when there is no unit at all."""
+def walk(units: Iterable[Unit], *, now: float | None = None, gate: Callable[[Unit], ShutEntry | None] | None = None) -> Step | None:
+    """The first of `units` (the table's order, each row's logins in order) nothing shuts, neither what this PC remembers of its
+    vendor (`quota.shut`) nor `gate` (his switch rule, `switch_shut`); none open: the one reopening first (the table's order
+    breaks a tie; a lost login and a login never read reopen last). None when there is no unit at all."""
     passed: list[Passed] = []
     for unit in units:
-        if (entry := quota.shut(unit.provider, unit.model, subscription=unit.login, now=now)) is None:
+        entry = quota.shut(unit.provider, unit.model, subscription=unit.login, now=now)
+        if entry is None and gate is not None:
+            entry = gate(unit)
+        if entry is None:
             return Step(unit, None, tuple(passed))
         passed.append(Passed(unit, entry))
     if not passed:
         return None
     first = min(passed, key=lambda one: _reopens(one.shut))
     return Step(first.unit, first.shut, tuple(passed))
+
+
+def login_lost(provider: str, login: UUID | None) -> bool:
+    """Whether this login is paused as signed out: with his switch off, the one case a run still leaves its own."""
+    pause = quota.login_pause(provider, subscription=login)
+    return pause is not None and pause.reason == "login_lost"
+
+
+def switch_shut(provider: str, login: UUID | None, rule: SwitchPolicy, *, current: bool, kept: bool = False, leaving: bool = False) -> ShutEntry | None:
+    """What his switch rule says of a turn on `login`, or None when it may take it. A login walked to (`current` False) is
+    spent only while his switch is on (or the run's own is signed out, `leaving`), its usage has been read, and it reads under
+    every share of his: never one this PC cannot tell the usage of. The run's own is left at a share too, unless `kept` (a
+    person asked for it, or his server steers it) or his switch is off."""
+    if (current and (kept or not rule.auto)) or (program := PROVIDERS.get(provider)) is None or not program.auth_home_env:
+        return None   # its own login left to it, or a program no login runs: there is no login's usage to judge
+    usage = Subscription.readings(provider, login)
+    until: float | None = None   # a login never to be walked to now: no instant opens it
+    if current or ((rule.auto or leaving) and rule.read(usage)):
+        if (reached := rule.reached(usage)) is None:
+            return None
+        until = None if reached.resets_at is None else reached.resets_at.timestamp() + quota.RESET_SLACK
+    return ShutEntry(provider=provider, login="" if login is None else str(login), reason="limit", until=until)
 
 
 def _subscriptions(provider: str, *, besides: UUID | None) -> list[UUID]:
@@ -116,7 +143,8 @@ def logins_of(run: "reg.AgentRun", provider: str) -> list[UUID | None]:
     member's lent run runs on its one; a CLI no login runs (a key program, one with no login folder) has this PC's own; a
     subscription at one of his caps is no login to walk."""
     pinned = run.subscription_id if provider == run.provider else None
-    if run.pending_move is not None or run.kind != "process" or run.foreign or (run.subscription is not None and run.subscription.lent):
+    if run.pending_move is not None or run.kind != "process" or run.foreign or run.origin == "workflow" \
+            or (run.subscription is not None and run.subscription.lent):
         return [pinned]
     program = PROVIDERS.get(provider)
     if program is None or not program.auth_home_env:
@@ -134,7 +162,7 @@ def _programs(run: "reg.AgentRun", policy: "Policy", *, across: bool) -> list[st
     to resume, switched on in his policy, taking no key (a key spends cash: it is drawn off until he says), none for a member's
     lent run, a run of no process, one the owner holds a move for."""
     names = [run.provider]
-    if not across or run.pending_move is not None or run.kind != "process" or run.foreign or not run.agent:
+    if not across or run.pending_move is not None or run.kind != "process" or run.foreign or not run.agent or run.origin == "workflow":
         return names
     if run.subscription is not None and run.subscription.lent:
         return names
@@ -155,8 +183,16 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
     from galaius.agents import run as run_module   # noqa: PLC0415 — circular: run imports the registry
 
     criterion = policy.criterion_for(run.agent) if policy is not None and run.agent else None
+    rule = policy.switch if policy is not None else SwitchPolicy.current(online=False)
+    lost = login_lost(run.provider, run.subscription_id)
+
+    def gate(unit: Unit) -> ShutEntry | None:
+        current = (unit.provider, unit.login) == (run.provider, run.subscription_id)
+        return switch_shut(unit.provider, unit.login, rule, current=current, kept=run.origin != "pc", leaving=lost)
+
     if not criterion or policy is None:
-        return walk((Unit(run.provider, run.model or "", login) for login in (logins_of(run, run.provider) if across else [run.subscription_id])), now=now)
+        return walk((Unit(run.provider, run.model or "", login) for login in (logins_of(run, run.provider) if across else [run.subscription_id])),
+                    now=now, gate=gate)
     names = _programs(run, policy, across=across)
     table = run_module.rank_candidates(criterion, dict(environment), providers=[own if name == run.provider and own is not None else PROVIDERS[name] for name in names],
                                        weights=policy.weights_for(run.agent), role=run.agent)
@@ -170,7 +206,7 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
         # put on a 200k model that could not compact it); when none fits the largest window is asked, and it compacts.
         table = (*fits, *sorted((row for row in table if row not in fits), key=lambda row: -(window(row) or 0)))
     logins = {name: logins_of(run, name) if across else [run.subscription_id] for name in names}
-    return walk(units_of(table, logins), now=now)
+    return walk(units_of(table, logins), now=now, gate=gate)
 
 
 def step_of(run: "reg.AgentRun", *, now: float | None = None) -> Step | None:
