@@ -28,7 +28,8 @@ from galaius.agents.catalog.connection import (
     CatalogOffline,
 )
 from galaius.agents.policy import Policy, PolicyError
-from galaius.agents.tool_gateway import CONVERSATION_TOOLS, REPORT_TOOLS
+from galaius.agents.tool_gateway import CONVERSATION_TOOLS, REPORT_TOOLS, AgentToolList, ToolGateway
+from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import AgentProvider, ClaudeCodeProvider, CodexProvider, UnsupportedToolPolicy
 from unittest.mock import AsyncMock
 from galaius.agents.run import ModelUnavailable, launch_continuation, run_agent
@@ -1712,3 +1713,98 @@ def test_one_company_read_by_key_then_by_link_still_starts_from_its_cache_while_
     AgentCatalog.refresh(by_link, transport=httpx.MockTransport(lambda request: httpx.Response(200, content=snapshot(1).model_dump_json())))
     for connection in (by_key, by_link):
         assert AgentCatalog.refresh(connection, allow_stale=True, transport=httpx.MockTransport(offline)).stale
+
+
+#: The three reads every start makes (`Policy.from_catalog`), each as `load_policy` makes it.
+START_READS = {
+    "catalog": lambda: AgentCatalog.active(),
+    "tool list": lambda: ToolGateway.current(online=True),
+    "switch rule": lambda: SwitchPolicy.current(online=True),
+}
+
+
+@pytest.mark.parametrize("read", START_READS)
+@pytest.mark.parametrize(("renewer", "later", "between", "asks"), [
+    (None, 4, "nothing", 0),
+    (None, 6, "nothing", 1),
+    (15, 149, "nothing", 0),              # the PC's runner renews every 15 s: its answers cover 10 periods
+    (15, 151, "nothing", 1),
+    (15, -3, "nothing", 1),               # a clock set back
+    (15, 1, "access refused", 1),
+    (15, 1, "a rule written from here", 1),
+    (15, 1, "the copy replaced", 1),      # another writer left another answer on disk
+    (15, 1, "renewing", 1),
+    (None, 1, "server failed since", 1),
+])
+def test_a_start_works_from_the_answer_another_process_just_had_without_asking(catalog_home, monkeypatch, read, renewer, later, between, asks):
+    """2026-11-28 « when i use in claude code, agents are super fast ! I think they are not in galaius »: each start asked the
+    server for the catalog, the tool list and the switch rule again (0.2-6 s each, twice), though this PC's own runner had
+    the same answers confirmed seconds before."""
+    connection = CatalogConnection(endpoint="http://127.0.0.1:8767", auth_mode="preview", workspace_id=uuid4())
+    clock, asked, down, value = [1000.0], [], [False], snapshot(1)
+    tools = AgentToolList(revision="tools-1")
+
+    def respond(request):
+        path = request.url.path
+        if path == "/v1/auth/local-preview":
+            return httpx.Response(200, headers={"Set-Cookie": "session=fixture-cookie; Path=/"}, json={})
+        if request.method != "GET":
+            return httpx.Response(200, json={})
+        asked.append(path)
+        if down[0]:
+            raise httpx.ConnectError("fixture network failure")
+        body = value if path.endswith("agent-catalog") else tools if path.endswith("agent-tools") else SwitchPolicy()
+        tag = {"agent-catalog": value.cursor, "agent-tools": tools.revision}.get(path.rsplit("/", 1)[-1])
+        if tag and request.headers.get("if-none-match") == f'"{tag}"':
+            return httpx.Response(304)
+        return httpx.Response(200, content=body.model_dump_json())
+
+    connect = CatalogConnection.connect
+    monkeypatch.setattr(CatalogConnection, "connect", lambda self, **_: connect(self, transport=httpx.MockTransport(respond)))
+    monkeypatch.setattr(CatalogConnection, "load", classmethod(lambda cls, path=None: connection))
+    monkeypatch.setattr(CatalogConnection, "linked", classmethod(lambda cls: connection))
+    monkeypatch.setattr(CatalogConnection, "_recent", {})
+    monkeypatch.setattr(catalog_connection, "time", SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0], sleep=lambda _: None))
+    AgentCatalog.refresh(connection)   # a copy of each on disk, as an earlier start left it
+    for first in START_READS.values():
+        first()
+    if between == "server failed since":   # the read after the window fell back to the copy: that confirms nothing
+        clock[0] += 100
+        down[0] = True
+        CatalogConnection._recent.clear()
+        for first in START_READS.values():
+            first()
+        down[0] = False
+    if renewer is not None:
+        monkeypatch.setattr(CatalogConnection, "REUSE_SECONDS", CatalogConnection.REUSE_SECONDS)
+        CatalogConnection.renew_every(renewer)
+        CatalogConnection._recent.clear()
+        with CatalogConnection.renewing():
+            for first in START_READS.values():
+                first()
+        CatalogConnection.REUSE_SECONDS = 5.0   # the start is another process, with a start's own window
+    if between == "access refused":
+        with connection.connect() as client:
+            connection.invalidate_access(client)
+        AgentCatalog.refresh(connection)
+        for path in CatalogConnection.path().parent.glob("confirmed-agent-catalog-*.json"):
+            stamp = json.loads(path.read_text())
+            path.write_text(json.dumps({**stamp, "access_generation": str(uuid4())}))
+    if between == "a rule written from here":
+        with connection.connect() as client:
+            client.put(f"/v1/workspaces/{connection.workspace_id}/agent-prompt-refs", json={})
+    if between == "the copy replaced":
+        value, tools = snapshot(2), AgentToolList(revision="tools-2")
+        AgentCatalog.refresh(connection, cache_path=AgentCatalog.cache_path(connection))
+        PRIVATE_FILES.replace_text(ToolGateway(connection=connection).cache_path, tools.model_dump_json())
+        if read == "switch rule":
+            pytest.skip("a rule carries no tag: its one copy is its latest answer")
+    CatalogConnection._recent.clear()   # another process
+    asked.clear()
+    clock[0] += later
+    if between == "renewing":
+        with CatalogConnection.renewing():
+            START_READS[read]()
+    else:
+        START_READS[read]()
+    assert len(asked) == asks

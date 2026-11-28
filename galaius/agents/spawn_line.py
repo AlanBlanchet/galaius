@@ -236,10 +236,11 @@ class Spawn(BaseModel):
                       "asked_by": asked_by, "inherited_asks": inherited}
         if self.relaunches is not None:
             arguments["passed_over"] = self.relaunches.passed_over
+        asker = self._asker()   # a critic's round, when it is one (`CriticRounds`): who asks, read while its process is still there
+        role, turn = self._role_name(), turn_of(asker)
         with reg.session_context(self.session_id, parent_run_id=self.parent_run_id):
             handle = await (runner or run_agent)(provider_for(self.provider) if self.provider is not None else None, self.task, run_id=run_id, **arguments)
-        asker = self._asker()   # a critic's round, when it is one (`CriticRounds`)
-        CriticRounds.here().note(self._role_name(), self.for_run, run_id, asker=asker, turn=turn_of(asker))
+        CriticRounds.here().note(role, self.for_run, run_id, asker=asker, turn=turn)
         if predecessor is not None:
             relations.succeed(predecessor.run_id, run_id, cross_project=self.cross_project)
         if self.relaunches is not None:
@@ -1209,6 +1210,14 @@ class SpawnLine(BaseModel):
         except (OSError, subprocess.SubprocessError):
             return ("galaius.agents.spawn_line", run_id)
         return lean if probe.returncode == 0 else ("galaius.agents.spawn_line", run_id)
+
+    def claim(self, run_id: str) -> None:
+        """`run_id`'s starting place held by this process from now on: the one that took it is returning (`Detached`)."""
+        me = os.getpid()
+        with self._places() as places:
+            for index, place in enumerate(places):
+                if place.run_id == run_id and place.state == "starting":
+                    places[index] = place.model_copy(update={"holder": me, "holder_started": process_started(me)})
 
     def leave(self, run_id: str) -> None:
         """Its run is on record (counted from there) or never started: the place is free."""

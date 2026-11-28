@@ -3,13 +3,18 @@
 import asyncio
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, NoReturn
 from uuid import UUID
 from cyclopts import Parameter
 from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
 from galaius.machine.peer.words import place
+from galaius.account.caller import Caller
 from galaius.agents.catalog import relations
+from galaius.agents.limits.ceiling import leave_for_own_scope
+from galaius.host.processes import Detached
+from galaius.upgrade.store import Runtime, RuntimeStore
 from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.entries import AgentCatalog
@@ -34,9 +39,8 @@ def _spawn_on_machine(machine: str, project: str | None, folder: str | None, tas
         raise SystemExit(2) from None
 
 
-#: A terminal launch waits for the vendor's own refusal rather than handing back a run that is
-#: about to die at $0.00: the human is already watching this command, and a dead candidate costs
-#: them a relaunch. In-process callers keep the short window.
+#: How long a terminal launch watches its new agent for the vendor's own quota refusal, so the next ranked model
+#: takes over instead of a run dying at $0.00. The command has returned by then (`Detached`).
 CLI_QUOTA_WINDOW = 20.0
 
 
@@ -45,6 +49,11 @@ async def _run_agent_for_cli(provider, task, **kwargs):
 
     kwargs.setdefault("quota_window", CLI_QUOTA_WINDOW)
     return await run_agent(provider, task, **kwargs)
+
+
+def _refuse(error: Exception) -> NoReturn:
+    print(f"ERROR: {error}", file=sys.stderr)
+    raise SystemExit(2) from None
 
 
 @agents_app.command(name="spawn")
@@ -65,7 +74,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
                  cross_project: Annotated[bool, Parameter(name="--cross-project")] = False,
                  community: str | None = None,
                  read: Annotated[list[Path] | None, Parameter(name="--read")] = None) -> None:
-    """Start an agent and return its id immediately, without waiting for it to finish.
+    """Start an agent and print its id as soon as it is on record with its process up, without waiting for it.
 
     --community <entry id> starts the community library's entry (`galaius agents community "<need>"` lists them) as the
     child of the agent run asking, under its control: its role, tools, folder and permission mode, no MCP server.
@@ -100,9 +109,9 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     (launch_app, screenshot, run_actions, …) and saves their outputs in that scratch folder. Elsewhere it runs on its
     CLI's own read-only mode and calls only galaius tools that change nothing (conversation_search, agent_list, …),
     app tools refused. A critic that drives the browser (navigate) or the real desktop runs with its usual mode.
-    --quota-window is how many seconds the new child is watched for a vendor quota refusal
-    before the id is printed (a refusal inside it falls through to the next candidate); a
-    supervisor that shows the run at once passes a short one.
+    --quota-window is how many seconds the new child is watched for a vendor quota refusal (a refusal
+    inside it falls through to the next candidate), after the id is printed on Linux; where the command
+    cannot leave that watch running (macOS, Windows), the id comes after it.
     --fence names a file holding what the run's OS fence is built from (`galaius.isolation.fence.FenceSpec`
     JSON); every turn builds it again from the machine's levels. The machine runner writes it.
     The role's relation to the caller's (its `relations`) decides where the task goes: `1-N` (the default) starts a new
@@ -195,26 +204,60 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
                 print(admission.sentence())  # its peers stay until it starts: the next --single spawn forgets them
                 print(admission.run_id)
                 return
-            predecessor = spawn.taking_over()
-            launched = asyncio.run(line.launch(admission, spawn, _run_agent_for_cli))
-            if isinstance(launched, Admission):   # held at launch: it waits in line, said why
-                print(launched.sentence())
-                print(launched.run_id)
-                return
-            started = launched.run_id
-            forget_others(started)
-            if (record := reg.get_run(started)) is not None and record.community is not None:
-                print(record.community.started())   # before the id: the run id stays the last stdout line
-            if sentence := spawn.takeover_sentence(predecessor, started):
-                print(sentence)  # before the id: the run id stays the last stdout line
-            print(started)
+            predecessor, caller, detaches = spawn.taking_over(), Caller.current(), Detached.possible()
+
+            def announce(run_id: str) -> None:
+                forget_others(run_id)
+                if (record := reg.get_run(run_id)) is not None and record.community is not None:
+                    print(record.community.started())   # before the id: the run id stays the last stdout line
+                if sentence := spawn.takeover_sentence(predecessor, run_id):
+                    print(sentence)  # before the id: the run id stays the last stdout line
+                print(run_id)
+
+            def start(release: Callable[..., None]) -> None:
+                """The launch, this command returning once the run is on record with its agent's process up: what follows
+                (the look for a vendor's quota refusal, the next ranked model after one) is read on the record."""
+                answered = False
+
+                def registered(run_id: str) -> None:
+                    nonlocal answered
+                    announce(run_id)
+                    answered = True
+                    release(reg.stderr_path(run_id))
+                    if detaches:   # its caller gone on: the run that asked may end and its scope be stopped
+                        leave_for_own_scope()
+
+                async def runner(provider, task, **kwargs):
+                    return await _run_agent_for_cli(provider, task, registered=registered, **kwargs)
+
+                line.claim(admission.run_id)
+                if detaches:
+                    RuntimeStore.default().register(Runtime.own(), os.getpid())  # its runtime stays until it ends
+                try:
+                    with caller.bound():
+                        launched = asyncio.run(line.launch(admission, spawn, runner))
+                except Exception as error:
+                    if answered:  # its caller has its id: the record says why it failed, and reports back
+                        reg.fail_turn(admission.run_id, str(error) or type(error).__name__)
+                        return
+                    if isinstance(error, (ValueError, RuntimeError)):
+                        _refuse(error)
+                    raise
+                if answered:
+                    return
+                if isinstance(launched, Admission):   # held at launch: it waits in line, said why
+                    print(launched.sentence())
+                    print(launched.run_id)
+                else:
+                    announce(launched.run_id)
+
+            Detached.run(start)
     except (ValueError, RuntimeError) as e:
         # argv builder validates permission mode, four frames down; a criterion nothing clears, a
         # nonexistent profile, and a provider switched off all refuse the same way. Without this
         # the CLI printed a traceback where every other galaius failure prints one actionable
         # line.
-        print(f"ERROR: {e}", file=sys.stderr)
-        raise SystemExit(2) from None
+        _refuse(e)
 
 
 @agents_app.command(name="run")

@@ -116,7 +116,7 @@ class ToolGateway(BaseModel):
         if gateway is None:
             listing = AgentToolList()
         else:
-            listing = gateway.connection.recent("agent-tools", lambda _: gateway.refreshed()) if online else gateway.cached()
+            listing = gateway.connection.recent("agent-tools", lambda _: gateway.refreshed(), kept=gateway.kept) if online else gateway.cached()
         try:
             McpAnnouncement.record_gateway(listing.served())
         except OSError as error:
@@ -132,10 +132,15 @@ class ToolGateway(BaseModel):
 
     def cached(self) -> AgentToolList:
         """The last listing this PC read from its server; empty when it never read one (or it is unreadable)."""
+        return self.kept() or AgentToolList()
+
+    def kept(self, revision: str | None = None) -> AgentToolList | None:
+        """The listing on disk (the one at `revision` when named), None when there is none this galaius reads."""
         try:
-            return AgentToolList.model_validate_json(self.cache_path.read_bytes())
+            held = AgentToolList.model_validate_json(self.cache_path.read_bytes())
         except (OSError, ValidationError):
-            return AgentToolList()
+            return None
+        return held if revision is None or held.revision == revision else None
 
     def listing(self) -> AgentToolList:
         """The listing read now (`If-None-Match` the cached one: an unchanged list costs a 304),
@@ -148,6 +153,7 @@ class ToolGateway(BaseModel):
         except httpx.HTTPError as error:
             raise CatalogConnectionError(f"the server's tool list could not be read ({type(error).__name__})") from error
         if response.status_code == 304:
+            self.connection.confirmed("agent-tools", tag=cached.revision)
             return cached
         if response.status_code != 200:
             raise CatalogConnectionError(f"the server refused its tool list (HTTP {response.status_code})")
@@ -156,6 +162,7 @@ class ToolGateway(BaseModel):
         except ValidationError as error:
             raise CatalogConnectionError("the server's tool list is not one this galaius reads") from error
         PRIVATE_FILES.replace_text(self.cache_path, value.model_dump_json())
+        self.connection.confirmed("agent-tools", tag=value.revision)
         return value
 
     def refreshed(self) -> AgentToolList:

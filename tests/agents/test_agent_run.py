@@ -6,6 +6,7 @@ on a vendor binary being installed.
 """
 
 import asyncio
+from types import SimpleNamespace
 import hashlib
 import json
 import os
@@ -1115,3 +1116,47 @@ def test_a_resumed_turn_on_the_default_login_registering_galaius_is_never_handed
     arguments = run_module.ResumeLaunch.of(ClaudeCodeProvider(), run, "default-main", model="fixture-model", criterion=None, reasoning=None,
                                            environment={"HOME": str(tmp_path)}).arguments
     assert arguments["mcp_config"] is None
+
+
+@pytest.mark.parametrize(("walk", "code", "said", "recorded"), [
+    ("registers, then watches", None, "{id}", None),
+    ("registers, then fails", None, "{id}", "every candidate refused"),
+    ("fails first", 2, "ERROR: every candidate refused", None),
+    ("returns without registering", None, "{id}", None),
+])
+def test_spawn_says_the_run_id_once_its_run_is_on_record(monkeypatch, tmp_path, capsys, walk, code, said, recorded):
+    """2026-11-28: the id came 15-39 s after the command, which watched the new agent for a quota refusal first. It is said
+    as the run goes on record; a start failing after that is read on the record, one failing before it is refused."""
+    from galaius.agents import registry as reg
+    from galaius.cli.commands.agents import spawn as cli_spawn
+
+    printed_at_registration, failed = [], []
+
+    async def runner(provider, task, **kw):
+        if walk == "fails first":
+            raise RuntimeError("every candidate refused")
+        if walk != "returns without registering":
+            kw["registered"](kw["run_id"])
+            printed_at_registration.append(capsys.readouterr().out)
+        if walk == "registers, then fails":
+            raise RuntimeError("every candidate refused")
+        return SimpleNamespace(run_id=kw["run_id"])
+
+    monkeypatch.setattr(cli_spawn, "_run_agent_for_cli", runner)
+    monkeypatch.setattr(reg, "fail_turn", lambda run_id, reason: failed.append(reason))
+    try:
+        cli_spawn.agents_spawn("review the diff", agent="code-reviewer", cwd=str(tmp_path))
+        ended = None
+    except SystemExit as error:
+        ended = error.code
+    after = capsys.readouterr()
+    out = "".join(printed_at_registration) + after.out + after.err
+    lines = [line for line in out.splitlines() if line and not line.startswith("Session unknown")]
+    assert ended == code and failed == ([recorded] if recorded else [])
+    if code is None:
+        run_id = lines[-1]
+        assert len(run_id) == 36 and lines.count(run_id) == 1
+        if printed_at_registration:
+            assert printed_at_registration[0].splitlines()[-1] == run_id
+    else:
+        assert lines[-1] == said

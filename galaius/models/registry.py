@@ -880,8 +880,13 @@ class Model(RegistryMixin, BaseModel):
         cls, rows: list[tuple[str, dict[str, float]]]
     ) -> None:
         """Attach current source scores to registered models through the benchmark registry."""
+        # One index for the whole board (`match_published`'s answer, the first model of each identity): a scan of the
+        # registry per row computed 38,000 keys for 46 rows, on every command's start.
+        named: dict[str, Model] = {}
+        for registered in cls.registry():
+            named.setdefault(registered.published_id_key, registered)
         for model_name, metrics in rows:
-            model = cls.match_published(model_name)
+            model = named.get(cls.published_key(model_name))
             if model is None:
                 continue
             for benchmark_id, score in metrics.items():

@@ -84,6 +84,13 @@ def _addressed_per_test(monkeypatch):
     monkeypatch.setattr(Addressed, "taken", {})
 
 
+@pytest.fixture(autouse=True)
+def _spawns_start_here(monkeypatch):
+    """A spawn command a test calls starts its run in the test's own process, never in a fork of it (`Detached`)."""
+    from galaius.host.processes import Detached
+    monkeypatch.setattr(Detached, "possible", staticmethod(lambda: False))
+
+
 @pytest.fixture
 def media_output_root() -> Path:
     """Unique private media output outside global /tmp, including repeated/concurrent runs."""

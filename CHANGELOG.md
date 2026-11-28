@@ -6,6 +6,13 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- Agents start sooner. A start works from the catalog, tool list and switch rule on disk while the server's last answer for them still covers the moment
+  (this computer's running service renews them every 15 s; with none, an answer covers 5 s), so it asks the server nothing: a change made on the web
+  reaches new starts at the next renewal. A change this computer writes to its workspace is read again at once. On Linux `galaius agents spawn` returns
+  as soon as the run is on record with its agent's process up; the look for a vendor's quota refusal, and the next ranked model after one, run on after
+  it, and a start failing then marks the run failed and reports back to the run that asked. Benchmark scores are matched through one index at load
+  (147 ms to 4 ms on every command). Measured on one PC (load 7, five starts of one small task): agent process up 8.3 s to 3.5 s, run id printed
+  15.9 s to 3.6 s.
 - Agent runs: one model walk (`galaius.agents.limits.walk`) decides where every turn runs: a launch, a resume, a refusal in the middle of work, an overloaded API and a lost
   login all take the first row of the role's table that nothing shuts (a usage window, a model pool, an overload, a lost sign-in; each a shut entry with its reason and the instant
   it can be asked again), on the first login of his that can run it, else the next program of the table; a request is never refused for what this computer remembers.
