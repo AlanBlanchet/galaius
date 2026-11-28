@@ -22,7 +22,7 @@ from galaius.account.caller import Caller
 from galaius.agents import registry as reg
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
 from galaius.agents.limits import quota, walk
-from galaius.agents.limits.subscriptions import Subscription, SubscriptionRefused
+from galaius.agents.limits.subscriptions import Subscription
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import PROVIDERS, held_environment
 
@@ -93,22 +93,22 @@ def _unread(logins: Sequence[Login], rule: SwitchPolicy) -> list[Login]:
 
 
 async def _vendor(login: Login, environment: Mapping[str, str]) -> None:
-    """`login`'s own program asked its usage once, on that login alone."""
+    """`login`'s own program asked its usage once, on that login alone. Never raises: asked beside the others, an error here
+    would cancel them while their programs start, and the loop never returns from that (2026-11-28)."""
     provider, subscription = login
     if (program := PROVIDERS.get(provider)) is None:
         return
-    own = Subscription.unpinned(environment)
     try:
+        own = Subscription.unpinned(environment)
         named = own if subscription is None else {**own, **Subscription.of(subscription).overlay()}
         asked = time.time()
         usage = await program.current_usage(held_environment(named), timeout=VENDOR_SECONDS)
-    except (SubscriptionRefused, OSError) as error:
-        log.info("the usage of %s login %s could not be read: %s", provider, subscription or "(this PC's own)", error)
-        return
-    if usage:
-        if subscription is not None:
-            Subscription.of(subscription).observe(usage)
-        quota.usage_heard(provider, usage, asked=asked, subscription=subscription)
+        if usage:
+            if subscription is not None:
+                Subscription.of(subscription).observe(usage)
+            quota.usage_heard(provider, usage, asked=asked, subscription=subscription)
+    except Exception as error:   # noqa: BLE001 — see above; the login stays unread, said here
+        log.warning("the usage of %s login %s could not be read: %s", provider, subscription or "(this PC's own)", error)
 
 
 async def read_unread(logins: Sequence[Login], environment: Mapping[str, str], rule: SwitchPolicy, *, vendor: bool = True) -> None:
@@ -123,7 +123,7 @@ async def read_unread(logins: Sequence[Login], environment: Mapping[str, str], r
             if windows := server.of((provider, subscription)):
                 if subscription is None:
                     quota.keep_own_readings(provider, windows)
-                else:
+                elif Subscription.signed_in(subscription):   # one whose folder no longer reads keeps nothing, the others still do
                     Subscription.of(subscription).observe(windows)
         if vendor:
             await asyncio.gather(*(_vendor(login, environment) for login in _unread(due, rule)))

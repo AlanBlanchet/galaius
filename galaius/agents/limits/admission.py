@@ -71,6 +71,9 @@ class Hold(BaseModel):
     #: Held by his switch rule rather than the vendor: at a `share` of his, or `unread` (a login walked to whose usage was never
     #: read). It ends once the login reads under every share.
     switch: Literal["share", "unread"] | None = None
+    #: A hold of the rule on a login walked to, not the run's own: it stands until that login can be walked to, the switch on or
+    #: off (a signed-out own login is left with it off too).
+    walked: bool = False
 
     @model_validator(mode="after")
     def _login_of_its_cause(self) -> Self:
@@ -115,7 +118,8 @@ class Hold(BaseModel):
             at, until, said, switch = 0.0, None, "its usage was never read", "unread"
         else:
             return None
-        return cls(cause=quota.Pause(reason="usage_limit", at=at, until=until, said=said), provider=provider, subscription=subscription, switch=switch)
+        return cls(cause=quota.Pause(reason="usage_limit", at=at, until=until, said=said), provider=provider, subscription=subscription, switch=switch,
+                   walked=walked)
 
     def holding(self, memory: SoftMemory | None, *, now: float | None = None) -> bool:
         """Still holding at `now`, asked again of its cause (`memory` None: no soft limit)."""
@@ -128,7 +132,7 @@ class Hold(BaseModel):
         if self.switch is None:
             return False
         rule, usage = SwitchPolicy.current(online=False), Subscription.readings(self.provider or "", self.subscription)
-        if self.switch == "unread":   # a login walked to: until it reads, under every share
+        if self.walked:   # until it reads, under every share
             return not rule.read(usage) or rule.reached(usage) is not None
         return rule.auto and rule.reached(usage) is not None
 

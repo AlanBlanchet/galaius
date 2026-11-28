@@ -1447,6 +1447,7 @@ class SpawnLine(BaseModel):
                 asyncio.run(turn.spawn.start(run_id))
             except Paused as held:   # its logins paused meanwhile: back in line until one lifts
                 self._defer(run_id, turn.spawn, held.holds, asker=None)
+                time.sleep(POLL_SECONDS)   # never started again at once, whatever its holds read
                 continue
             except Exception as error:  # every way a start fails: the place says why, the run id resolves to it
                 self._settle(run_id, str(error) or type(error).__name__)

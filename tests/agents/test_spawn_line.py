@@ -840,8 +840,10 @@ SHARE_HELD = _place("h", said="en pause", holds=[{"cause": {"reason": "usage_lim
     ("b", [_place("a", state="starting"), _place("b")], None, "wake", 999.0),                # a starting place is no head: "b" is
     ("b", [HELD, _place("b")], None, "wake", 999.0),                                         # a held run is no head
     ("h", [HELD, _place("b")], None, "sleep", 999.0),                                        # held until its named reopening
-    ("h", [TWO_HELD, _place("b")], None, "wake", 999.0),                                     # one of its holds reopened: not the last
-    ("h", [SHARE_HELD, _place("b")], None, "wake", 960.0),                                   # a switch share: a lower reading ends it first
+    ("h", [TWO_HELD, _place("b")], None, "wake", 960.0),                                     # one of its holds reopened: not the last
+    ("h", [TWO_HELD, _place("b")], None, "sleep", 999.0),                                    # ... looked at no more often than any hold
+    ("h", [SHARE_HELD, _place("b")], None, "sleep", 960.0),                                  # a switch share: a lower reading ends it first,
+    ("h", [SHARE_HELD, _place("b")], None, "wake", 600.0),                                   # ... looked at every SWITCH_RECHECK_SECONDS
     ("h", [NO_UNTIL, _place("b")], None, "sleep", 999.0),                                    # a hold naming none: a full waiter looks ...
     ("h", [NO_UNTIL, _place("b")], None, "wake", 960.0),                                     # ... every HOLD_RECHECK_SECONDS
     ("zzz", [_place("a")], None, "gone", 999.0),

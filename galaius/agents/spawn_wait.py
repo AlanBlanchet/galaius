@@ -35,6 +35,9 @@ READY_TTL = 15.0
 STALE_SECONDS = 30.0
 #: A run held by a cause naming no reopening (the memory, a lost login) is looked at by a full waiter this often.
 HOLD_RECHECK_SECONDS = 30.0
+#: One held by the switch rule (a lower reading may end it before any reset), this often: a full waiter costs 2.5 s of CPU and
+#: 94 MB to start (2026-11-28).
+SWITCH_RECHECK_SECONDS = 300.0
 #: What the full waiter exits with when its run may not start yet and is not the head: its lean parent takes the place back.
 YIELDED = 75
 
@@ -73,12 +76,10 @@ def verdict(places_raw: bytes | None, ready_raw: bytes | None, run_id: str, *, n
         holds = [hold if isinstance(hold, dict) else {} for hold in mine.get("holds") or []]
         untils = [(hold.get("cause") or {}).get("until") for hold in holds]
         named = [until for until in untils if isinstance(until, (int, float))]
-        if named and now >= min(named):
-            return "wake"
-        # A cause naming no reopening, or a hold of his switch rule (a lower reading ends it before any reset), is looked at again.
-        if holds and len(named) == len(holds) and not any(hold.get("switch") for hold in holds):
-            return "sleep"
-        return "wake" if now - since > HOLD_RECHECK_SECONDS else "sleep"
+        # A reopening passed, or a cause naming none, is looked at again soon; a hold of the switch rule less often.
+        soon = bool(named and now >= min(named)) or not holds or any(until is None and not hold.get("switch") for hold, until in zip(holds, untils))
+        every = HOLD_RECHECK_SECONDS if soon else SWITCH_RECHECK_SECONDS if any(hold.get("switch") for hold in holds) else None
+        return "wake" if every is not None and now - since > every else "sleep"
     head = next((place for place in places if place.get("state") == "waiting" and not place.get("said")), None)
     if head is not None and head.get("run_id") == run_id:
         return "wake"
