@@ -1,20 +1,31 @@
-"""Which of his logins a run may move to, and what its fence binds there (2026-11-28 threat review of the login walk):
-a workflow step never leaves its login; a login walked to must have a usage reading under his switch rule, the one his app
-holds; a run his server steers keeps its login until its vendor refuses it; a lent run stays lent when started again; a
-fence follows the login it runs on."""
+"""Which of his logins a run may move to, and what its fence binds there (2026-11-28 threat review and tester round of the
+login walk): a workflow step never leaves its login; a login walked to must have a usage reading under his switch rule, the
+one his app holds, read once before it is refused (his server's, else its program's); a window past its reset counts from
+zero; a run his server steers keeps its login until its vendor refuses it; a run started again walks from the login it
+was on; a fence follows the login it runs on."""
 
+import asyncio
+import functools
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
 import httpx
 import pytest
-from galaius_core import AgentRevisionRef, SubscriptionLimits
+from galaius_core import (
+    AgentRevisionRef,
+    SubscriptionChoice,
+    SubscriptionChoices,
+    SubscriptionLimits,
+    UsageWindow,
+)
 
 from galaius.agents import registry as reg
 from galaius.agents import run as run_module
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.agents.catalog.vocabulary import TouchScope
-from galaius.agents.limits import quota, walk
+from galaius.agents.limits import quota, usage_asks, walk
 from galaius.agents.limits.admission import Paused
 from galaius.agents.limits.subscriptions import RunSubscription
 from galaius.agents.limits.switch_policy import SwitchPolicy
@@ -22,11 +33,11 @@ from galaius.agents.spawn_line import Spawn, SpawnLine
 from galaius.cli.commands.agents import spawn as spawn_command
 from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered
 from galaius.machine.connection import runs as machine_runs
-from tests.agents.limits.test_agent_subscriptions import _Claude
+from tests.agents.limits.test_agent_subscriptions import _Claude, _Codex
 from tests.agents.limits.test_resume_swap import _stopped_run, _week_line
 from tests.agents.limits.test_start_logins import login, starts
 from tests.support import register_run
-from tests.support.agents import read_usage
+from tests.support.agents import install_provider, read_usage
 
 _ = starts   # the fixture `starts`: a start of role `tester` on one Claude model, its child saying its login folder
 
@@ -104,8 +115,8 @@ async def test_a_login_walked_to_is_read_and_under_his_share(starts, used: int |
         return
     with pytest.raises(Paused) as paused:
         await starts()
-    held = {hold.subscription for hold in paused.value.holds}
-    assert held == ({None, spare.id} if used is not None else {None}), "a login at his share is waited on; one never read is not"
+    assert {hold.subscription for hold in paused.value.holds} == {None, spare.id}, "waited on beside the held one: a reading under his share wakes the start"
+    assert ("usage claude non lu" in str(paused.value)) is (used is None)
 
 
 async def test_every_login_at_his_share_waits_named_until_a_window_reopens(starts) -> None:
@@ -242,3 +253,199 @@ def test_a_run_the_server_moves_is_the_servers_from_then_on(origin: str | None, 
     run = register_run("moved", pid=None, agent="tester", origin=origin)
     reg.steered_by_server(run.run_id)
     assert reg.get_run(run.run_id).origin == after
+
+
+# ───────────────────────── a run started again walks from the login it was on ─────────────────────────
+
+async def _again(run: reg.AgentRun, tmp_path: Path) -> reg.AgentRun:
+    spawn = Spawn.relaunching(run).model_copy(update={"relaunches": None, "continues": None, "cwd": str(tmp_path)})
+    handle = await spawn.start(str(uuid4()), functools.partial(run_module.run_agent, environment={"PATH": "/usr/bin:/bin"}))
+    await asyncio.wait_for(handle.wait(), 30)
+    return reg.get_run(handle.run_id)
+
+
+def _on(subscription, origin: str | None, **fields) -> reg.AgentRun:
+    quota.record_refusal("claude", "fixture-model", said=_week_line(), subscription=subscription.id)
+    return register_run("old", pid=None, agent="tester", subscription=_pin(subscription), origin=origin, model="fixture-model", **fields)
+
+
+@pytest.mark.parametrize("origin", ["web", "pc", None])
+@pytest.mark.parametrize("own", [99, None])
+async def test_a_run_started_again_never_takes_an_own_login_at_his_share_or_unread(starts, tmp_path: Path, origin: str | None, own: int | None) -> None:
+    held = login("x")
+    if own is not None:
+        read_usage(None, own)
+    old = _on(held, origin)
+    with pytest.raises(Paused):
+        await _again(old, tmp_path)
+    free = login("y", used=5)
+    run = await _again(old, tmp_path)
+    assert (run.subscription_id, run.origin) == (free.id, origin), "his free login takes it; who started it stays as recorded"
+
+
+@pytest.mark.usefixtures("unfenced")
+async def test_a_fenced_run_started_again_on_his_own_login_binds_it(starts, tmp_path: Path) -> None:
+    held = login("x")
+    read_usage(None, 10)
+    fence = _fence(tmp_path).model_copy(update={"homes": _pin(held).homes()})
+    run = await _again(_on(held, "web", fence=fence), tmp_path)
+    assert run.subscription_id is None and "claude" not in run.fence.homes
+    assert not (fence.state / "claude" / ".claude.json").exists()
+
+
+@pytest.mark.parametrize("own", [99, None])
+async def test_a_web_start_with_every_offered_login_held_takes_the_own_one_only_read_under_his_share(starts, own: int | None) -> None:
+    held = login("x")
+    _shut(held)
+    if own is not None:
+        read_usage(None, own)
+    choices = SubscriptionChoices(subscriptions=(SubscriptionChoice(provider="claude", subscription_id=held.id, limits=SubscriptionLimits()),))
+    with pytest.raises(Paused) as paused:
+        await starts(choices=choices)
+    assert {hold.subscription for hold in paused.value.holds} == {held.id, None}
+    read_usage(None, 10)
+    run, _ = await starts(choices=choices)
+    assert run.subscription_id is None
+
+
+@pytest.mark.parametrize(("codex_used", "runs"), [(None, False), (99, False), (10, True)])
+async def test_a_start_moving_to_another_program_reads_its_own_login_first(starts, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                                          codex_used: int | None, runs: bool) -> None:
+    install_provider(monkeypatch, _Codex())
+    monkeypatch.setattr(_Codex, "definition_path", lambda self, agent: tmp_path / "tester.md")
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+        reg.LaunchCandidate(provider="claude", model="fixture-model", rank=0), reg.LaunchCandidate(provider="codex", model="codex-model", rank=1)))
+    read_usage(None, 99)
+    if codex_used is not None:
+        read_usage(None, codex_used, "codex")
+    if runs:
+        run, _ = await starts()
+        assert (run.provider, run.subscription_id) == ("codex", None)
+        return
+    with pytest.raises(Paused):
+        await starts()
+
+
+# ───────────────────────── a waiting start wakes ─────────────────────────
+
+def _waiting(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[SpawnLine, Spawn]:
+    monkeypatch.setattr(SpawnLine, "_hold", lambda self, *_: None)
+    return SpawnLine(limit=6, waiting_flag_minutes=5, waiting_gap_seconds=60, memory=None), Spawn(task="go", cwd=str(tmp_path), agent="tester")
+
+
+async def _queued(line: SpawnLine, spawn: Spawn) -> str:
+    admission = line.enter(spawn)
+    launched = await line.launch(admission, spawn, functools.partial(run_module.run_agent, environment={"PATH": "/usr/bin:/bin"}))
+    assert getattr(launched, "held", ""), "it waits"
+    return admission.run_id
+
+
+async def test_a_waiting_start_wakes_once_an_unread_login_reads_under_his_share(starts, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    spare = login("b", used=None)
+    read_usage(None, 97)
+    line, spawn = _waiting(monkeypatch, tmp_path)
+    run_id = await _queued(line, spawn)
+    assert line._turn(run_id) == "wait"
+    read_usage(spare, 4)
+    assert line._turn(run_id) != "wait"
+
+
+@pytest.mark.parametrize("held_by", ["share", "vendor"])
+async def test_a_login_whose_window_reopened_takes_the_waiting_start(starts, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held_by: str) -> None:
+    spare = login("b", used=None)
+    now = datetime.now(UTC)
+    soon = now + timedelta(seconds=2)
+    spare.observe((UsageWindow(window="weekly", used_percent=100 if held_by == "vendor" else 97, resets_at=soon, observed_at=now),), whole=True)
+    if held_by == "vendor":
+        quota.pause_login("claude", "usage_limit", subscription=spare.id, until=soon.timestamp(), said="weekly limit")
+    _shut(None)
+    line, spawn = _waiting(monkeypatch, tmp_path)
+    run_id = await _queued(line, spawn)
+    end = time.time() + 20
+    while (turn := line._turn(run_id)) == "wait" and time.time() < end:
+        await asyncio.sleep(0.5)
+    assert turn != "wait"
+    handle = await turn.spawn.start(run_id, functools.partial(run_module.run_agent, environment={"PATH": "/usr/bin:/bin"}))
+    await asyncio.wait_for(handle.wait(), 30)
+    assert reg.get_run(run_id).subscription_id == spare.id
+
+
+def test_an_unqueued_roles_resume_never_spends_a_login_at_his_share(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _, logins, _ = _stopped_run(monkeypatch, tmp_path)
+    for one in (*logins.values(), None):
+        read_usage(one, 99)
+    run = reg.save_run(reg.get_run("r1").model_copy(update={"origin": "pc", "agent": "deployer"})) or reg.get_run("r1")
+    line = SpawnLine(limit=6, waiting_flag_minutes=5, waiting_gap_seconds=60, memory=None, unqueued_roles=frozenset({"deployer"}))
+    with line.resuming(run) as admitted:
+        assert not admitted
+    for one in (logins["a"],):
+        read_usage(one, 5)
+    with line.resuming(run) as admitted:
+        assert admitted
+
+
+# ───────────────────────── read once before it is refused ─────────────────────────
+
+def _server(monkeypatch: pytest.MonkeyPatch, answer: dict) -> list[str]:
+    asked: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(200, json=answer) if request.url.path.endswith("subscription-usage") else httpx.Response(404)
+
+    connection = CatalogConnection(endpoint="https://server.test", workspace_id=uuid4(), auth_mode="machine")
+    monkeypatch.setattr(CatalogConnection, "linked", classmethod(lambda cls: connection))
+    monkeypatch.setattr(CatalogConnection, "connect", lambda self, **_: httpx.Client(base_url="https://server.test", transport=httpx.MockTransport(reply)))
+    return asked
+
+
+def _windows(used: float) -> list[dict]:
+    now = datetime.now(UTC)
+    return [{"window": "weekly", "used_percent": used, "resets_at": (now + timedelta(days=2)).isoformat(), "observed_at": now.isoformat()}]
+
+
+def _vendor(monkeypatch: pytest.MonkeyPatch, used: float | None) -> list[str]:
+    asked: list[str] = []
+
+    async def current_usage(self, env, *, timeout=30):
+        asked.append(env.get("CLAUDE_CONFIG_DIR", ""))
+        return None if used is None else tuple(UsageWindow.model_validate(window) for window in _windows(used))
+
+    monkeypatch.setattr(_Claude, "current_usage", current_usage)
+    return asked
+
+
+@pytest.mark.parametrize(("server", "vendor", "taken", "vendor_asks"), [
+    pytest.param(3, None, True, 0, id="the-servers-reading"),
+    pytest.param(None, 79, True, 1, id="else-one-vendor-read"),
+    pytest.param(99, 1, False, 0, id="the-servers-at-his-share-refuses"),
+    pytest.param(None, None, False, 1, id="neither-refuses"),
+])
+async def test_a_login_never_read_here_is_read_once_before_it_is_refused(starts, monkeypatch: pytest.MonkeyPatch, server: float | None,
+                                                                        vendor: float | None, taken: bool, vendor_asks: int) -> None:
+    spare = login("b", used=None)
+    _shut(None)
+    served = _server(monkeypatch, {"subscriptions": {} if server is None else {str(spare.id): _windows(server)}, "logins": {}})
+    asks = _vendor(monkeypatch, vendor)
+    for _ in range(2):   # a second start reads nothing again
+        try:
+            run, _folder = await starts()
+        except Paused:
+            assert not taken
+        else:
+            assert taken and run.subscription_id == spare.id
+    assert len(asks) == vendor_asks and asks in ([], [str(spare.folder)])
+    assert served.count("/v1/machines/subscription-usage") <= 1
+
+
+def test_a_resumed_run_reads_the_logins_it_never_read_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _, logins, _ = _stopped_run(monkeypatch, tmp_path)
+    logins["b"].observe((), whole=True)
+    quota.record_refusal("claude", "fable-fixture", said=_week_line(), subscription=logins["a"].id)
+    served = _server(monkeypatch, {"subscriptions": {str(logins["b"].id): _windows(3)}, "logins": {}})
+    run = reg.get_run("r1")
+    for _ in range(2):
+        usage_asks.read_for_resume(run)
+    step = walk.open_for(run)
+    assert step is not None and step.unit.login == logins["b"].id
+    assert served.count("/v1/machines/subscription-usage") == 1
