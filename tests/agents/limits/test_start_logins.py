@@ -50,7 +50,7 @@ def claude(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 def _login(name: str) -> Subscription:
     held = Subscription.create(uuid4(), "claude")
-    (held.folder / ".credentials.json").write_text(f'{{"token": "{name}"}}', encoding="utf-8")
+    (held.folder / ".credentials.json").write_text(json.dumps({"stand-in": name}), encoding="utf-8")
     return held
 
 
