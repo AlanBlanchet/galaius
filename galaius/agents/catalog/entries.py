@@ -399,7 +399,10 @@ class AgentCatalog(CachedRecord):
             if payload is None:
                 assert held is not None  # a 304 answers only the tag sent
                 with resolved.access_guard(generation):
-                    return held.model_copy(update={"stale": False})
+                    answer = held.model_copy(update={"stale": False})
+                if cache_path is None:
+                    resolved.confirmed("agent-catalog", tag=answer.snapshot.cursor, generation=generation)
+                return answer
             try:
                 snapshot = CatalogSnapshot.model_validate_json(payload)
             except ValueError as error:
@@ -407,7 +410,9 @@ class AgentCatalog(CachedRecord):
             value = cls(connection=resolved, snapshot=snapshot, fetched_at=datetime.now(UTC), access_generation=generation)
             with resolved.access_guard(generation):
                 PRIVATE_FILES.replace_text(target, value.model_dump_json())
-                return value
+            if cache_path is None:
+                resolved.confirmed("agent-catalog", tag=snapshot.cursor, generation=generation)
+            return value
         except CatalogAuthenticationError:
             cls.discard_invalidated_cache(resolved, target)
             # A key this PC was given can be revoked while its own link still works: the agents it
@@ -433,11 +438,20 @@ class AgentCatalog(CachedRecord):
     @classmethod
     def active(cls) -> Self | None:
         """The catalog this process launches from: read at most once per
-        `CatalogConnection.REUSE_SECONDS`, each read a conditional one."""
+        `CatalogConnection.REUSE_SECONDS`, each read a conditional one; the copy on disk while the server's last answer
+        for it covers this moment (`CatalogConnection.recent`)."""
         connection = CatalogConnection.load()
         if connection is None:
             return None
-        return connection.recent("agent-catalog", lambda known: cls.refresh(connection, allow_stale=True, known=known))
+        return connection.recent("agent-catalog", lambda known: cls.refresh(connection, allow_stale=True, known=known),
+                                 kept=lambda cursor: cls.kept(connection, cursor))
+
+    @classmethod
+    def kept(cls, connection: CatalogConnection, cursor: str) -> Self | None:
+        """The head catalog on disk, when it is the one at `cursor` and `connection` may work from it."""
+        held = cls.cached(cls.cache_path(connection))
+        return held if held is not None and held.selection is None and held.snapshot.cursor == cursor \
+            and held.usable_by(connection, connection.access_generation()) else None
 
     def at_revision(self, reference: AgentRevisionRef) -> Self:
         with self.connection.access_guard(self.access_generation):

@@ -8,12 +8,13 @@ content. Standard authentication uses the existing protected token-file reader; 
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import time
 import typing
 import warnings
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from http.cookiejar import LWPCookieJar, LoadError
 from pathlib import Path
@@ -30,6 +31,9 @@ from galaius.host.file_lock import exclusive
 from galaius_core import AgentRefusals, Coded
 
 from galaius.host.private_files import PRIVATE_FILES
+
+
+logger = logging.getLogger(__name__)
 
 
 class CatalogConnectionError(ValueError):
@@ -74,6 +78,24 @@ def _session_payload(client: httpx.Client) -> str:
     return "#LWP-Cookies-2.0\n" + jar.as_lwp_str(ignore_discard=True)
 
 
+class Confirmation(BaseModel):
+    """When the server last answered for what this computer keeps of one read (`CatalogConnection.confirmed`), under which
+    access, and how many seconds another process may work from that copy without asking: the window of the process that
+    asked, so one renewing in the background covers every start between two renewals."""
+
+    model_config = ConfigDict(frozen=True)
+
+    at: float
+    seconds: float
+    access_generation: UUID
+    #: Which answer it was (the entity tag the copy on disk must still carry); "" for a read with none.
+    tag: str = ""
+
+    def covers(self, generation: UUID, now: float) -> bool:
+        """A clock set back reads as expired: never a copy trusted past its window."""
+        return self.access_generation == generation and 0 <= now - self.at < self.seconds
+
+
 class CatalogConnection(BaseModel):
     """Validated connection settings, separate from replaceable catalog content."""
 
@@ -98,6 +120,8 @@ class CatalogConnection(BaseModel):
     #: already held (`AgentCatalog.refresh`, `AgentCatalog.at_revision`) rather than by waiting here.
     RETRY_BACKOFF: ClassVar[tuple[float, ...]] = (0.3, 1.0, 3.0)
     _recent: ClassVar[dict[tuple[str, Any, UUID], tuple[float, Any]]] = {}
+    #: The machine file as last read, with what its stat said then (`_link`).
+    _linked_as: ClassVar[tuple[tuple[Any, ...], Any] | None] = None
     #: Set inside `renewing`: every `recent` read asks the server again, whatever its age.
     _renewing: ClassVar[ContextVar[bool]] = ContextVar("catalog_renewing", default=False)
 
@@ -144,7 +168,15 @@ class CatalogConnection(BaseModel):
         from galaius.machine.connection.runner import MachineRunner
 
         path = MachineRunner.default_config_path()
-        return MachineRunner.read(path) if path.exists() else None
+        try:
+            facts = path.stat()
+        except FileNotFoundError:
+            return None
+        # One start asks this some 25 times at ~17 ms each: read again only once the file changes in any way.
+        stamp = (str(path), facts.st_ino, facts.st_mode, facts.st_size, facts.st_mtime_ns, facts.st_ctime_ns)
+        if (held := CatalogConnection._linked_as) is None or held[0] != stamp:
+            held = CatalogConnection._linked_as = (stamp, MachineRunner.read(path))
+        return held[1]
 
     @classmethod
     def linked(cls) -> Self | None:
@@ -213,7 +245,40 @@ class CatalogConnection(BaseModel):
         return httpx.Client(
             base_url=self.endpoint.rstrip("/"), headers=headers,
             timeout=5, follow_redirects=False, trust_env=False, transport=transport,
+            event_hooks={"response": [self._written]},
         )
+
+    def _written(self, response: httpx.Response) -> None:
+        """A change this computer just made to its workspace (a prompt saved, a role bound): the next start asks again."""
+        if response.request.method not in ("GET", "HEAD") and response.request.url.path.startswith("/v1/workspaces/"):
+            for path in self.path().parent.glob(f"confirmed-*-{self._key()}.json"):
+                with suppress(OSError):
+                    path.unlink(missing_ok=True)
+
+    def _key(self) -> str:
+        identity = f"{self.endpoint.rstrip('/')}\n{self.workspace_id}\n{self.auth_mode}\n{self.token_file}"
+        return hashlib.sha256(identity.encode()).hexdigest()[:16]
+
+    def _confirmation_path(self, what: str) -> Path:
+        return self.path().with_name(f"confirmed-{what}-{self._key()}.json")
+
+    def confirmed(self, what: str, *, tag: str = "", generation: UUID | None = None) -> None:
+        """The server just answered for `what` (200 or 304), `tag` naming that answer, and it is what this computer keeps
+        on disk: every process here works from that copy for this one's reuse window (`recent`)."""
+        value = Confirmation(at=time.time(), seconds=self.REUSE_SECONDS, tag=tag,
+                             access_generation=self.access_generation() if generation is None else generation)
+        try:
+            PRIVATE_FILES.replace_text(self._confirmation_path(what), value.model_dump_json())
+        except OSError as error:  # a folder this process only reads (a fenced run): its next read asks again
+            logger.debug("the server's answer for %s is not shared with other processes (%s)", what, error)
+
+    def _covering(self, what: str, generation: UUID) -> Confirmation | None:
+        """The server's answer for `what` still covering this moment under access `generation`."""
+        try:
+            held = Confirmation.model_validate_json(self._confirmation_path(what).read_bytes())
+        except (OSError, ValueError):
+            return None
+        return held if held.covers(generation, time.time()) else None
 
     def authenticate(self, client: httpx.Client) -> Self:
         if self.auth_mode == "preview":
@@ -339,16 +404,22 @@ class CatalogConnection(BaseModel):
         finally:
             cls._renewing.reset(token)
 
-    def recent(self, what: str, read: Callable[[T | None], T]) -> T:
+    def recent(self, what: str, read: Callable[[T | None], T], *, kept: Callable[[str], T | None] | None = None) -> T:
         """`read(previous)`, or what it returned less than `REUSE_SECONDS` ago in this process for
         this connection and access generation (a denial starts a new generation: nothing read
-        before it is reused). `previous` is the last value read, however old: the validator a
-        conditional read sends, so an unchanged answer costs a 304."""
-        key = (what, self, self.access_generation())
+        before it is reused). `kept(tag)` reads the copy on disk (None unless it is the answer `tag` names), taken
+        instead of asking while that answer still covers this moment (`confirmed`, by any process here). `previous` is the last value read, however
+        old: the validator a conditional read sends, so an unchanged answer costs a 304."""
+        generation = self.access_generation()
+        key = (what, self, generation)
         held = self._recent.get(key)
-        if held is not None and not self._renewing.get() and time.monotonic() - held[0] < self.REUSE_SECONDS:
+        renewing = self._renewing.get()
+        if held is not None and not renewing and time.monotonic() - held[0] < self.REUSE_SECONDS:
             return held[1]
-        value = read(held[1] if held is not None else None)
+        covering = None if kept is None or renewing else self._covering(what, generation)
+        value = None if covering is None else kept(covering.tag)
+        if value is None:
+            value = read(held[1] if held is not None else None)
         self._recent[key] = (time.monotonic(), value)
         return value
 

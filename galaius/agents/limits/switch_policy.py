@@ -57,7 +57,7 @@ class SwitchPolicy(BaseModel):
             return cls()
         if not online:
             return cls._kept(connection)
-        return connection.recent("switch-policy", lambda _: cls._asked(connection))
+        return connection.recent("switch-policy", lambda _: cls._asked(connection), kept=lambda _: cls._read(connection))
 
     @staticmethod
     def _path(connection: CatalogConnection) -> Path:
@@ -67,10 +67,15 @@ class SwitchPolicy(BaseModel):
 
     @classmethod
     def _kept(cls, connection: CatalogConnection) -> Self:
+        return cls._read(connection) or cls()
+
+    @classmethod
+    def _read(cls, connection: CatalogConnection) -> Self | None:
+        """The rule on disk, None when there is none this galaius reads."""
         try:
             return cls.model_validate_json(cls._path(connection).read_bytes())
         except (OSError, ValidationError):
-            return cls()
+            return None
 
     @classmethod
     def _asked(cls, connection: CatalogConnection) -> Self:
@@ -86,4 +91,5 @@ class SwitchPolicy(BaseModel):
             log.info("his switch rule could not be read from the server (%s): the last one kept stands", error)
             return cls._kept(connection)
         PRIVATE_FILES.replace_text(cls._path(connection), value.model_dump_json())
+        connection.confirmed("switch-policy")
         return value

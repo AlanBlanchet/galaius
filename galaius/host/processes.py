@@ -11,6 +11,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
+import traceback
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar, Self, TypeVar
@@ -171,6 +173,76 @@ def detached_options() -> dict:
     if os.name == "posix":
         return {"start_new_session": True}
     return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW}
+
+
+class Detached:
+    """A command whose caller waits only for its answer, the rest of its work running on after it returned: the work runs
+    in a fork (its imports and what it read already loaded, so nothing starts twice), and the command returns once that
+    fork calls `release`, with its exit code. The fork then leads its own session and holds none of the caller's streams
+    (a caller reading them sees them close). Where a process cannot be forked safely (not Linux, a second thread), the
+    work runs here and the command returns when it ends."""
+
+    #: Threads a fork may leave behind: whoever names one here has said where it starts how its locks cross a fork
+    #: (`os.register_at_fork`).
+    fork_safe: ClassVar[set[str]] = set()
+
+    @classmethod
+    def possible(cls) -> bool:
+        return sys.platform == "linux" and all(thread is threading.main_thread() or thread.name in cls.fork_safe for thread in threading.enumerate())
+
+    @classmethod
+    def run(cls, work: Callable[[Callable[..., None]], None]) -> None:
+        """`work(release)`: `release(log=None)` returns the command, what the work says after going to `log` (nowhere
+        when None). A work ending or raising `SystemExit` without releasing ends the command with that exit code."""
+        if not cls.possible():
+            work(lambda log=None: None)
+            return
+        for stream in (sys.stdout, sys.stderr):
+            stream.flush()
+        answer, say = os.pipe()
+        if child := os.fork():
+            os.close(say)
+            with os.fdopen(answer, "rb") as told:
+                code = told.read(1)
+            if not code:  # killed before it could say anything
+                code = bytes([os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) % 256 or 1])
+                print("ERROR: the process starting it ended before answering", file=sys.stderr)
+            if code[0]:
+                raise SystemExit(code[0])
+            return
+        os.close(answer)
+        released = False
+
+        def release(log: Path | None = None, code: int = 0) -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            for stream in (sys.stdout, sys.stderr):
+                stream.flush()
+            os.setsid()
+            null = os.open(os.devnull, os.O_RDWR)
+            said = null if log is None else os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            for descriptor, target in ((0, null), (1, null), (2, said)):
+                os.dup2(target, descriptor)
+            os.write(say, bytes([code]))
+            os.close(say)
+
+        status = 1
+        try:
+            work(release)
+            status = 0
+        except SystemExit as ended:
+            status = ended.code if isinstance(ended.code, int) else int(ended.code is not None)
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            try:
+                release(code=status)
+                for stream in (sys.stdout, sys.stderr):
+                    stream.flush()
+            finally:
+                os._exit(status)  # never the parent's exit handlers a second time
 
 
 def end_process_tree(pid: int) -> bool:

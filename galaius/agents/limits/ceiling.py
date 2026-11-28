@@ -179,6 +179,21 @@ def task_scope_name() -> str:
     return f"{TASK_SCOPE_PREFIX}{secrets.token_hex(6)}.scope"
 
 
+def leave_for_own_scope() -> None:
+    """This process moved into a task scope of its own in the agents' slice, so stopping the scope it was started in (its
+    caller's run ending) never ends it; where no user systemd answers it stays where it is."""
+    busctl = shutil.which("busctl")
+    if not Config().agent_ceiling or not sys.platform.startswith("linux") or busctl is None:
+        return
+    properties = ("3", "PIDs", "au", "1", str(os.getpid()), "Slice", "s", SLICE, "CollectMode", "s", "inactive-or-failed")
+    try:
+        subprocess.run([busctl, "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+                        "StartTransientUnit", "ssa(sv)a(sa(sv))", task_scope_name(), "fail", *properties, "0"],
+                       capture_output=True, timeout=_SYSTEMCTL_TIMEOUT, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        log.warning("this start stays in its caller's scope (%s)", error)
+
+
 def is_run_scope(unit: str | None, run_id: str) -> bool:
     """Whether ``unit`` is a scope :func:`contained` made for run ``run_id``: never its launcher's unit (the
     editor, the machine runner, a parent run's scope), which a pid sits in until ``systemd-run`` moves it."""

@@ -61,7 +61,7 @@ from galaius.host.file_stamp import FileStamp
 from galaius.host.folder_changes import FolderChanges
 from galaius.host.pinned_directory import DescriptorDirectory, PinnedDirectory
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.host.processes import detached_options, end_process_tree, platform_signals, process_ancestry, process_started, process_unit, return_free_memory
+from galaius.host.processes import Detached, detached_options, end_process_tree, platform_signals, process_ancestry, process_started, process_unit, return_free_memory
 from galaius.upgrade.store import active_interpreter
 from galaius.mcp.registry import (
     _alive,  # generic pid liveness (Windows-safe, no signal sent)
@@ -3916,6 +3916,18 @@ class _Listing:
 _LISTING = _Listing()
 #: `_LISTING` is one for the process; its listers (a runner's threads) take turns.
 _LISTING_LOCK = threading.RLock()
+
+
+def _trimmer_left_behind() -> None:
+    """A fork holds no trimming thread: its first listing starts one again."""
+    global _cache_trimmer
+    _cache_trimmer = None
+    _LISTING_LOCK.release()
+
+
+if hasattr(os, "register_at_fork"):   # held across a fork, so none ever starts with the cache half trimmed
+    os.register_at_fork(before=_LISTING_LOCK.acquire, after_in_parent=_LISTING_LOCK.release, after_in_child=_trimmer_left_behind)
+    Detached.fork_safe.add("record-cache-trim")
 
 
 def _stored_records() -> list[AgentRun]:
