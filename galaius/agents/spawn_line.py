@@ -47,6 +47,7 @@ from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar, Literal, Self, TypeVar
+from uuid import UUID
 
 from galaius.account.caller import Caller
 from galaius_core import AgentCallees, AgentRelation, AgentRevisionRef
@@ -176,6 +177,9 @@ class Spawn(BaseModel):
     origin: reg.RunOrigin | None = None
     #: A member's lent pin, kept by a run started again (`run_agent`'s `subscription`): it never runs on the owner's logins.
     subscription: RunSubscription | None = None
+    #: The login a run started again was on (program, subscription; None its PC's own): its walk's own, every other one read
+    #: under his shares before it is taken (`run_agent`'s `asked_on`). None: this ask is the start.
+    asked_on: tuple[str, UUID | None] | None = None
     #: Its fields `start` passes to `run_agent` other than by their own names.
     NOT_RUN_ARGUMENTS: ClassVar[frozenset[str]] = frozenset({"task", "provider", "session_id", "for_run", "single", "continues", "helper",
                                                              "cross_project", "relaunches", "fresh", "asker"})
@@ -189,7 +193,8 @@ class Spawn(BaseModel):
                    image_paths=tuple(reg.RunMedia.path(run.run_id, name) for name in run.media), agent_ref=run.agent_ref,
                    parent_run_id=run.parent_run_id, session_id=run.session_id, denied_tools=tuple(run.denied_tools), fence=run.fence,
                    continues=run.run_id, relaunches=reg.Relaunch.of(run), community=run.community, asker=cls._parent_asker(run),
-                   origin=run.origin, subscription=run.subscription if run.subscription is not None and run.subscription.lent else None)
+                   origin=run.origin, subscription=run.subscription if run.subscription is not None and run.subscription.lent else None,
+                   asked_on=(run.provider, run.subscription_id))
 
     @staticmethod
     def _parent_asker(run: reg.AgentRun) -> messaging.Asker:
@@ -1233,12 +1238,14 @@ class SpawnLine(BaseModel):
         """Whether `run`'s next turn may start now (`agent_queue.dispatch`, which asks again every `POLL_SECONDS` until it
         may). Its place waits in line like a spawn's, held by the dispatcher asking, and starts in the same order (or at
         once when it shares its parent's place); while the block starts the turn, the place is taken."""
-        if self._exempt(run):
+        exempt = self._exempt(run)
+        if exempt and self._rule_hold(run) is None:
             yield True
             return
         me = os.getpid()
         with self._places() as places:
-            hold = self._turn_hold(run, places)
+            # One never held for a place or the memory still never spends a login at his share (his own turn asks all the same).
+            hold = self._turn_hold(run, places) if not exempt else None if self._probe(run, places) else self._rule_hold(run)
             place = next((place for place in places if place.run_id == run.run_id), None)
             if place is None or place.state == "failed":
                 if place is not None:
@@ -1251,7 +1258,7 @@ class SpawnLine(BaseModel):
             if place.state == "waiting" and place.said != said:
                 places[index] = place = place.model_copy(update={"said": said})
             head = next((other for other in places if other.queued()), None)
-            admitted = hold is None and place.state == "waiting" and self._admits(places, run.parent_run_id, first=head is place)
+            admitted = hold is None and place.state == "waiting" and (exempt or self._admits(places, run.parent_run_id, first=head is place))
             if admitted:
                 places[index] = place.model_copy(update={"state": "starting", "holder": me, "holder_started": process_started(me)})
             elif head is place:
@@ -1268,11 +1275,16 @@ class SpawnLine(BaseModel):
     def _turn_hold(self, run: reg.AgentRun, places: list[Place]) -> Hold | None:
         """Why `run`'s next turn may not start now (`admission.turn_hold`); asked under its record lock (`agent_queue.dispatch`)
         and the line's (`places`). His own turn passes a login's pause alone (`_probe`)."""
-        hold = turn_hold(run.provider, run.subscription_id, self.memory)
-        if hold is None and run.origin == "pc":
-            # Its login at a share of his and the walk moved it nowhere (`agent_queue.dispatch`): it waits, never spends it.
-            hold = Hold.switch_share(run.provider, run.subscription_id, SwitchPolicy.current(online=False))
+        hold = turn_hold(run.provider, run.subscription_id, self.memory) or self._rule_hold(run)
         return None if hold is not None and hold.reason != "memory" and self._probe(run, places) else hold
+
+    @staticmethod
+    def _rule_hold(run: reg.AgentRun) -> Hold | None:
+        """`run`'s login at a share of his switch rule where this PC steers it, the walk having moved it nowhere
+        (`agent_queue.dispatch`): its turn waits, never spends it."""
+        if run.origin != "pc":
+            return None
+        return Hold.switch_rule(run.provider, run.subscription_id, SwitchPolicy.current(online=False), walked=False)
 
     @staticmethod
     def _every_login(run: reg.AgentRun, hold: Hold) -> tuple[Hold, ...]:
@@ -1281,7 +1293,8 @@ class SpawnLine(BaseModel):
         if hold.reason != "usage_limit":
             return (hold,)
         rule = SwitchPolicy.current(online=False)
-        others = (Hold.usage(run.provider, login) or Hold.switch_share(run.provider, login, rule) for login in walk.logins_of(run, run.provider))
+        others = (Hold.usage(run.provider, login) or Hold.switch_rule(run.provider, login, rule, walked=login != run.subscription_id)
+                  for login in walk.logins_of(run, run.provider))
         return (hold, *(other for other in others if other is not None))
 
     @staticmethod

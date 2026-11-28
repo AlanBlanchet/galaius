@@ -68,8 +68,9 @@ class Hold(BaseModel):
     cause: quota.Pause | MemoryReading = Field(discriminator="reason")
     provider: str | None = None
     subscription: UUID | None = None
-    #: Held by his switch rule (`SwitchPolicy.reached`), not by the vendor: it ends once the login reads under every share.
-    switch: bool = False
+    #: Held by his switch rule rather than the vendor: at a `share` of his, or `unread` (a login walked to whose usage was never
+    #: read). It ends once the login reads under every share.
+    switch: Literal["share", "unread"] | None = None
 
     @model_validator(mode="after")
     def _login_of_its_cause(self) -> Self:
@@ -100,23 +101,29 @@ class Hold(BaseModel):
         return hold if hold is not None and hold.reason == "usage_limit" else None
 
     @classmethod
-    def switch_share(cls, provider: str, subscription: UUID | None, rule: SwitchPolicy) -> Self | None:
-        """This login's hold at a share of his switch rule, until the window that reopens last; None under every one, or with
-        his switch off."""
-        if not rule.auto or (reading := rule.reached(Subscription.readings(provider, subscription))) is None:
+    def switch_rule(cls, provider: str, subscription: UUID | None, rule: SwitchPolicy, *, walked: bool) -> Self | None:
+        """This login's hold by his switch rule: at a share of his, until the window that reopens last; walked to (`walked`: not
+        the run's own) and never read, until it is. None under every share, or with his switch off."""
+        if not rule.auto:
             return None
-        until = None if reading.resets_at is None else reading.resets_at.timestamp() + quota.RESET_SLACK
-        said = f"{reading.used_percent:g}% of its {reading.window} window, his switch share"
-        return cls(cause=quota.Pause(reason="usage_limit", at=reading.observed_at.timestamp(), until=until, said=said),
-                   provider=provider, subscription=subscription, switch=True)
+        usage = Subscription.readings(provider, subscription)
+        if (reading := rule.reached(usage)) is not None:
+            until = None if reading.resets_at is None else reading.resets_at.timestamp() + quota.RESET_SLACK
+            at, said, switch = reading.observed_at.timestamp(), f"{reading.used_percent:g}% of its {reading.window} window, his switch share", "share"
+        elif walked and not rule.read(usage):
+            at, until, said, switch = 0.0, None, "its usage was never read", "unread"
+        else:
+            return None
+        return cls(cause=quota.Pause(reason="usage_limit", at=at, until=until, said=said), provider=provider, subscription=subscription, switch=switch)
 
     def holding(self, memory: SoftMemory | None, *, now: float | None = None) -> bool:
         """Still holding at `now`, asked again of its cause (`memory` None: no soft limit)."""
         if self.reason == "memory":
             return memory is not None and memory.hold(now=now) is not None
-        if self.switch:
-            return Hold.switch_share(self.provider or "", self.subscription, SwitchPolicy.current(online=False)) is not None
-        return Hold.of_login(self.provider or "", self.subscription, now=now) is not None
+        if Hold.of_login(self.provider or "", self.subscription, now=now) is not None:
+            return True
+        return self.switch is not None and Hold.switch_rule(self.provider or "", self.subscription, SwitchPolicy.current(online=False),
+                                                            walked=self.switch == "unread") is not None
 
     def _reopens(self) -> str:
         return _moment(datetime.fromtimestamp(self.until)) if self.until is not None else "sa réouverture"
@@ -131,11 +138,13 @@ class Hold(BaseModel):
         """The line of a turn waiting on `holds` (never empty): the usage limits, each login named with its reopening, the first
         to reopen ahead (« en pause : limite d'usage claude jusqu'à 17:21 (ce PC), claude jusqu'à demain 09:00 (abonnement
         be6a6546), reprise sans clic »); with no usage limit among them, the first one's own line."""
-        limits = sorted((hold for hold in dict.fromkeys(holds) if hold.reason == "usage_limit"), key=lambda hold: hold.until or math.inf)
+        limits = sorted((hold for hold in dict.fromkeys(holds) if hold.reason == "usage_limit" and hold.switch != "unread"),
+                        key=lambda hold: hold.until or math.inf)
+        unread = [f"usage {hold.provider} non lu ({hold.login_name})" for hold in dict.fromkeys(holds) if hold.switch == "unread"]
         if not limits:
-            return holds[0].line(promise=promise)
+            return holds[0].line(promise=promise) if not unread else f"en pause : {', '.join(unread)}" + (", reprise sans clic" if promise else "")
         first, *rest = limits
-        named = [f"jusqu'à {first._reopens()} ({first.login_name})", *(f"{hold.provider} jusqu'à {hold._reopens()} ({hold.login_name})" for hold in rest)]
+        named = [f"jusqu'à {first._reopens()} ({first.login_name})", *(f"{hold.provider} jusqu'à {hold._reopens()} ({hold.login_name})" for hold in rest), *unread]
         return f"en pause : limite d'usage {first.provider} {', '.join(named)}" + (", reprise sans clic" if promise else "")
 
     def line(self, *, promise: bool = True) -> str:

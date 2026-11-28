@@ -384,8 +384,12 @@ class Subscription(BaseModel):
 
     @classmethod
     def readings(cls, provider: str, login: UUID | None) -> tuple[UsageWindow, ...]:
-        """The usage of `provider`'s `login` (None: this PC's own) last read, of the windows not reopened since; never read: empty."""
-        return quota.own_readings(provider) if login is None else cls.of(login).usage()
+        """The usage of `provider`'s `login` (None: this PC's own) as last read, a window past its reset counting from zero again
+        (a login whose window reopened is read, and has room); never read: empty."""
+        now = datetime.now(UTC)
+        last = quota.own_readings(provider) if login is None else cls.of(login).state().usage
+        return tuple(window if window.resets_at is None or window.resets_at > now else window.model_copy(update={"used_percent": 0.0, "resets_at": None})
+                     for window in last)
 
     def check(self, limits: SubscriptionLimits, allowance: SubscriptionAllowance | None = None) -> None:
         """Refused (`SubscriptionCapped`) while a window of its usage is at its cap."""

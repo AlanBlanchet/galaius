@@ -157,6 +157,11 @@ def units_of(table: Sequence["reg.LaunchCandidate"], logins: Mapping[str, Sequen
     return [Unit(row.provider, row.model, login) for row in table for login in logins.get(row.provider, ())]
 
 
+def keyed(program: "AgentProvider") -> bool:
+    """Whether `program` runs on a key rather than a login of his: it spends cash, and no walk moves a conversation to it."""
+    return getattr(program, "program", None) is not None and program.program.keyed
+
+
 def _programs(run: "reg.AgentRun", policy: "Policy", *, across: bool) -> list[str]:
     """The programs the run's table may name: its own, then (`across`) every other one a conversation can move to: installed, able
     to resume, switched on in his policy, taking no key (a key spends cash: it is drawn off until he says), none for a member's
@@ -167,8 +172,7 @@ def _programs(run: "reg.AgentRun", policy: "Policy", *, across: bool) -> list[st
     if run.subscription is not None and run.subscription.lent:
         return names
     for name, program in PROVIDERS.items():
-        if name != run.provider and program.can_resume and program.available() and policy.provider_active(name) \
-                and not (getattr(program, "program", None) is not None and program.program.keyed):
+        if name != run.provider and program.can_resume and program.available() and policy.provider_active(name) and not keyed(program):
             names.append(name)
     return names
 

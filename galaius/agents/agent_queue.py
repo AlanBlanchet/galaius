@@ -31,7 +31,7 @@ from galaius_core.wire import readable
 from pydantic import BaseModel, ConfigDict, Field
 
 from galaius.agents.limits import walk
-from galaius.agents.limits import fallback, quota
+from galaius.agents.limits import fallback, quota, usage_asks
 from galaius.agents.catalog.connection import CatalogAuthenticationError, CatalogConnectionError, CatalogOffline
 from galaius.agents import registry as reg
 from galaius.config.settings import Config
@@ -1262,6 +1262,8 @@ def dispatch(run_id: str, dispatcher_token: str | None = None) -> None:
             handoff: tuple[QueueItem, reg.AgentRun, str] | None = None   # made after the lock (`fallback.hand_on`: the spawn takes it)
             faulted: tuple[QueueItem, reg.AgentRun, str, Exception] | None = None   # likewise (`fallback.relaunch_fresh`)
             pause = _POLL_SECONDS
+            if (stopped := reg.get_run(run_id)) is not None and not stopped.working():
+                usage_asks.read_for_resume(stopped)   # outside every lock: it may ask the server and a program
             with reg.record_lock(run_id):
                 state = _state(run_id)
                 queued_items = _items(state)

@@ -236,6 +236,8 @@ async def test_a_held_login_never_hides_his_next_subscription(tmp_path: Path, mo
             limits[name] = SubscriptionLimits(weekly_percent=80)
     if own == "usage":
         quota.pause_login("claude", "usage_limit", until=time.time() + 7200)
+    else:
+        read_usage(None)   # this PC's own login, walked to, runs only read under every share
     choices = SubscriptionChoices(subscriptions=tuple(SubscriptionChoice(provider="claude", subscription_id=logins[name].id, limits=limits[name]) for name in ("first", "second")))
     launch = run_agent(None, "go", agent="tester", cwd=str(tmp_path), environment={"PATH": "/usr/bin:/bin"}, choices=choices)
     if runs_on != "first" or first != "usage" or second is None:   # "first" is the held one it waits for

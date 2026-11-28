@@ -19,6 +19,7 @@ from pydantic import BaseModel, PrivateAttr
 
 from galaius.agents import registry as reg
 from galaius.agents.limits import quota
+from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.transport.events import stream_lines
 from galaius.agents.providers import PROVIDERS, AgentProvider as Program, held_environment
 from galaius.agents.limits.subscriptions import Subscription, SubscriptionRefused
@@ -90,6 +91,12 @@ class SubscriptionWatch(BaseModel):
                 await asyncio.to_thread(quota.usage_heard, subscription.program.name, usage, asked=asked, subscription=subscription.id)
             if identity is not None:
                 await asyncio.to_thread(subscription.identify, identity)
+        # A login its program says nothing of is read from the server (what his PCs reported): never left unread for want of asking.
+        logins = [(name, None) for name, provider in PROVIDERS.items() if provider.auth_home_env] \
+            + [(subscription.provider, subscription.id) for subscription in await asyncio.to_thread(Subscription.all)]
+        from galaius.agents.limits import usage_asks   # circular: usage_asks walks the registry, which imports this module
+
+        await usage_asks.read_unread(logins, environment, SwitchPolicy.current(online=False), vendor=False)
 
     @staticmethod
     def keeps(usage: tuple[UsageWindow, ...] | None, identity: LoginIdentity | None) -> bool:

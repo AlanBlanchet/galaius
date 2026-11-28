@@ -866,6 +866,7 @@ def test_a_hand_back_to_a_run_holding_context_resolves_its_model_against_the_rea
     from types import SimpleNamespace
 
     from galaius.agents import messaging, run as run_module
+    from galaius.agents.limits.switch_policy import SwitchPolicy
     from galaius.catalog import models as mc
     from galaius.catalog.models import Catalog, ModelInfo
     from tests.support.models import catalog_of, model as registry_model
@@ -876,7 +877,7 @@ def test_a_hand_back_to_a_run_holding_context_resolves_its_model_against_the_rea
         reg.LaunchCandidate(provider="claude", model="claude-haiku-5-5", rank=0, catalog_id="anthropic/claude-haiku-5-5"),))
     monkeypatch.setattr(run_module, "resolve_model", lambda name, env, *, provider, weights="": ({}, name))
     policy = SimpleNamespace(provider_active=lambda name: True, criterion_for=lambda agent: "crit", weights_for=lambda agent: "",
-                             effort_for=lambda agent, chosen=None: None, catalog=object(),
+                             effort_for=lambda agent, chosen=None: None, catalog=object(), switch=SwitchPolicy(),
                              for_launch=lambda agent, reference=None: (policy, None))
     monkeypatch.setattr(messaging, "load_policy", lambda: policy)
     _ended("lead", 100.0, agent="main", provider="claude", model="claude-haiku-5-5", provider_session_id="vendor-lead")
