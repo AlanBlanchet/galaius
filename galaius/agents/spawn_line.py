@@ -58,7 +58,7 @@ from galaius.agents import agent_queue
 from galaius.agents.spawn_wait import POLL_SECONDS, YIELDED, published, verdict
 from galaius.agents.catalog import relations
 from galaius.agents.turns.critic_rounds import CriticRounds, turn_of
-from galaius.agents.limits import walk
+from galaius.agents.limits import usage_asks, walk
 from galaius.agents.limits.admission import Hold, Paused, SoftMemory, turn_hold
 from galaius.agents.limits.subscriptions import RunSubscription
 from galaius.agents.limits.switch_policy import SwitchPolicy
@@ -1388,10 +1388,21 @@ class SpawnLine(BaseModel):
         return [(place, self._said(places, place)) for place in places if place.asked() and place.state != "starting"
                 and (session_id is None or (place.spawn is not None and place.spawn.session_id == session_id))]
 
+    @staticmethod
+    def _read_waited(run_id: str) -> None:
+        """The logins spawn `run_id` waits on whose reading may be missing or past telling (never read; at a share naming no
+        reset), read once more when their try is due (`usage_asks`): a start waits on a reading no runner may bring. Outside
+        the line's lock."""
+        place = next((place for place in _seen("spawn-line", Place) if place.run_id == run_id), None)
+        if place is not None and (unread := [(hold.provider, hold.subscription) for hold in place.holds
+                                             if hold.switch is not None and (hold.switch == "unread" or hold.until is None)]):
+            usage_asks.read_now(unread, dict(Caller.environ()), SwitchPolicy.current(online=False))
+
     def _turn(self, run_id: str) -> Place | Literal["wait", "gone"]:
         """The waiter's look: `run_id`'s place, marked `starting`, when it may start now; else whether it waits or is gone
         (cancelled). The waiter holds the place from its first look on."""
         me = os.getpid()
+        self._read_waited(run_id)
         with self._places() as listed:   # the run it takes over, read outside the lock below (`Spawn.taken_over`)
             asked = next((place.spawn for place in listed if place.run_id == run_id), None)
         gone = asked.taken_over() if asked is not None else frozenset()

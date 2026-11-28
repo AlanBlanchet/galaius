@@ -565,12 +565,16 @@ class AgentRun(OlderTokens, ContextGauge):
         resume`): refused, typed, only while its subscription is at one of HIS caps (`SubscriptionCapped`). A vendor's
         usage limit never refuses it: the reset it named is a forecast (2026-10-13 « session limit · resets 1:40pm » heard
         13:06, the same login answering from 13:10), so what this PC remembers against its login is dropped and the
-        vendor answers the turn itself, unless a unit of its table can run (`walk.open_for`); a refusal then is the run's ending again, its automatic resume rescheduled."""
+        vendor answers the turn itself, unless a unit of its table can run (`walk.open_for`) or another login of its program was
+        never read (`usage_asks`: its dispatcher reads it first); a refusal then is the run's ending again, its automatic
+        resume rescheduled."""
         if self.status in {"running", "waiting"}:
             return
         if self.subscription is not None:
             self.subscription.check()
-        if walk.open_for(self) is None:   # a unit that can run takes the turn: this one's notes are true
+        from galaius.agents.limits import usage_asks   # noqa: PLC0415 — circular: usage_asks reads run records
+
+        if walk.open_for(self) is None and not usage_asks.unread_for_resume(self):   # a unit that can run takes the turn: this one's notes are true
             quota.forget_login(self.provider, subscription=self.subscription_id, keep_pools=True)
 
     @property
@@ -3605,6 +3609,10 @@ def schedule_resumes(*, now: float | None = None) -> list[tuple[AgentRun, CutOwe
     moment = time.time() if now is None else now
     owed: dict[str, tuple[AgentRun, CutOwed]] = {}
     for run in _stored_records():
+        if run.finished_at is not None and moment - run.finished_at <= CUT_RESUME_WINDOW and cut_cause(run) in ("usage_limit", "overloaded", "login_lost"):
+            from galaius.agents.limits import usage_asks   # noqa: PLC0415 — circular: usage_asks reads run records
+
+            usage_asks.read_for_resume(run, refused=True)   # when it comes back is judged on every login it could move to, read
         cut = cut_resume(run, now=moment)
         wanted = (None, None) if cut is None else (cut.resumes, cut.at)
         if wanted == (run.resumes, run.resume_at):

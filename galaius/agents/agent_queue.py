@@ -1223,6 +1223,8 @@ def settle(run_id: str, item: QueueItem, code: int) -> None:
         # (The provider's own refusal, a synthetic text or a `done` carrying it, is no answer.)
         answered = any((item.turn.accepts(event) and not (event.text and quota.classify(event.text) is not None)) or event.kind == "tool"
                        for event in events)
+        if limited and not (stopped or answered) and (refused := reg.get_run(run_id)) is not None:
+            usage_asks.read_for_resume(refused, refused=True)   # outside the lock: the walk below judges every login read
         with reg.record_lock(run_id):
             current = item_locked(run_id, item.id)
             if current is None or current.state != "running":

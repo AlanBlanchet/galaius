@@ -383,10 +383,21 @@ class Subscription(BaseModel):
         return usage
 
     @classmethod
+    def signed_in(cls, identifier: UUID) -> bool:
+        """Whether subscription `identifier` is signed in here now: one removed or signed out is no login to read, walk or wait on."""
+        try:
+            cls.of(identifier)
+        except (SubscriptionRefused, ValueError, OSError):
+            return False
+        return True
+
+    @classmethod
     def readings(cls, provider: str, login: UUID | None) -> tuple[UsageWindow, ...]:
         """The usage of `provider`'s `login` (None: this PC's own) as last read, a window past its reset counting from zero again
         (a login whose window reopened is read, and has room); never read: empty."""
         now = datetime.now(UTC)
+        if login is not None and not cls.signed_in(login):
+            return ()
         last = quota.own_readings(provider) if login is None else cls.of(login).state().usage
         return tuple(window if window.resets_at is None or window.resets_at > now else window.model_copy(update={"used_percent": 0.0, "resets_at": None})
                      for window in last)

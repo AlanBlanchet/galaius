@@ -69,10 +69,15 @@ def verdict(places_raw: bytes | None, ready_raw: bytes | None, run_id: str, *, n
     mine = next((place for place in places if place.get("run_id") == run_id), None)
     if mine is None or mine.get("state") != "waiting" or not isinstance(mine.get("spawn"), dict):
         return "gone"
-    if mine.get("said"):  # held at launch: until its holds lift, or every few seconds when a cause names no reopening
-        untils = [(hold.get("cause") or {}).get("until") if isinstance(hold, dict) else None for hold in mine.get("holds") or []]
-        if untils and all(isinstance(until, (int, float)) for until in untils):
-            return "sleep" if now < max(untils) else "wake"
+    if mine.get("said"):  # held at launch: any one hold lifting starts it, so it wakes at the earliest reopening named
+        holds = [hold if isinstance(hold, dict) else {} for hold in mine.get("holds") or []]
+        untils = [(hold.get("cause") or {}).get("until") for hold in holds]
+        named = [until for until in untils if isinstance(until, (int, float))]
+        if named and now >= min(named):
+            return "wake"
+        # A cause naming no reopening, or a hold of his switch rule (a lower reading ends it before any reset), is looked at again.
+        if holds and len(named) == len(holds) and not any(hold.get("switch") for hold in holds):
+            return "sleep"
         return "wake" if now - since > HOLD_RECHECK_SECONDS else "sleep"
     head = next((place for place in places if place.get("state") == "waiting" and not place.get("said")), None)
     if head is not None and head.get("run_id") == run_id:
