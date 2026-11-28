@@ -6,6 +6,8 @@ was on; a fence follows the login it runs on."""
 
 import asyncio
 import functools
+import sys
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,12 +30,14 @@ from galaius.agents.catalog.connection import CatalogConnection
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.agents.limits import quota, usage_asks, walk
 from galaius.agents.limits.admission import Paused
-from galaius.agents.limits.subscriptions import RunSubscription
+from galaius.agents.limits.subscriptions import RunSubscription, SubscriptionRefused
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import PROVIDERS
+from galaius.agents.run import ModelUnavailable
 from galaius.agents.transport.events import RunCut
 from galaius.agents.spawn_line import Spawn, SpawnLine
 from galaius.cli.commands.agents import spawn as spawn_command
+from galaius.host.processes import ask_process
 from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered
 from galaius.machine.connection import runs as machine_runs
 from galaius.usage_dialects import CountedTokens
@@ -590,3 +594,101 @@ def _vendor_says(monkeypatch: pytest.MonkeyPatch, *answers: float | None) -> lis
     for provider in (_Claude, type(PROVIDERS["claude"])):
         monkeypatch.setattr(provider, "current_usage", current_usage)
     return asked
+
+
+# ───────────────────────── a held start waits quietly; a reading that fails returns ─────────────────────────
+
+def _signed_out_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def authenticated(self, env, *, timeout):
+        return bool(env.get("CLAUDE_CONFIG_DIR"))
+
+    monkeypatch.setattr(_Claude, "authenticated", authenticated)
+    quota.pause_login("claude", "login_lost", said="signed out")
+
+
+@pytest.mark.parametrize("own", ["signed-out", "vendor-held", "at-share"])
+@pytest.mark.parametrize("spare", [97, "97-no-reset", None])
+@pytest.mark.parametrize("auto", [True, False])
+@pytest.mark.parametrize("asked", ["terminal", "web-offering-a-held-login", "child-of-a-held-pin", "started-again"])
+async def test_every_hold_a_start_waits_on_holds_so_its_waiter_never_retries_at_once(starts, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                                                     own: str, spare: object, auto: bool, asked: str) -> None:
+    """The member: switch off, own login signed out, spare at 97 %: 40 starts in 4 s, each hold read as lifted the moment it was made."""
+    held = login("b", used=97 if spare == 97 else None)
+    if spare == "97-no-reset":
+        held.observe((UsageWindow(window="weekly", used_percent=97, observed_at=datetime.now(UTC)),), whole=True)
+    if own == "signed-out":
+        _signed_out_own(monkeypatch)
+    elif own == "vendor-held":
+        _shut(None)
+    else:
+        read_usage(None, 99)
+    rule = SwitchPolicy(auto=auto)
+    starts.policy(rule)
+    monkeypatch.setattr(SwitchPolicy, "current", classmethod(lambda cls, **_: rule))
+    _vendor_says(monkeypatch, None)
+    options: dict[str, object] = {}
+    if asked != "terminal":
+        pinned = login("pin")
+        _shut(pinned)
+        if asked == "web-offering-a-held-login":
+            options = {"choices": SubscriptionChoices(subscriptions=(SubscriptionChoice(provider="claude", subscription_id=pinned.id, limits=SubscriptionLimits()),))}
+        elif asked == "child-of-a-held-pin":
+            register_run("parent", pid=None, agent="tester", subscription=_pin(pinned), origin="pc")
+            options = {"parent_run_id": "parent"}
+        else:
+            options = {"asked_on": ("claude", pinned.id)}
+    try:
+        await starts(**options)
+    except Paused as paused:
+        assert paused.holds and all(hold.holding(None) for hold in paused.holds), [(hold.login_name, hold.switch, hold.reason) for hold in paused.holds]
+    except (ModelUnavailable, SubscriptionRefused):
+        pass   # refused outright: nothing waits
+
+
+async def test_a_start_held_with_the_switch_off_is_started_once_while_nothing_changes(starts, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    login("b", used=97)
+    _signed_out_own(monkeypatch)
+    rule = SwitchPolicy(auto=False)
+    starts.policy(rule)
+    monkeypatch.setattr(SwitchPolicy, "current", classmethod(lambda cls, **_: rule))
+    line, spawn = _waiting(monkeypatch, tmp_path)
+    run_id = await _queued(line, spawn)
+    attempts: list[float] = []
+    original = Spawn.start
+
+    async def counted(self, run_id, *args, **kwargs):
+        attempts.append(time.time())
+        if len(attempts) > 5:
+            raise RuntimeError("a retry loop")
+        return await original(self, run_id, functools.partial(run_module.run_agent, environment={"PATH": "/usr/bin:/bin"}))
+
+    monkeypatch.setattr(Spawn, "start", counted)
+    waiter = threading.Thread(target=line.wait, args=(run_id,), daemon=True)
+    waiter.start()
+    await asyncio.to_thread(waiter.join, 6)
+    line.leave(run_id)
+    await asyncio.to_thread(waiter.join, 8)
+    assert not waiter.is_alive() and len(attempts) <= 1
+
+
+@pytest.mark.parametrize("broken", ["state-file-unparsed", "the-ask-raises"])
+def test_a_reading_that_raises_beside_a_starting_program_returns(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, broken: str) -> None:
+    """The member: one login's read raised while another's program was starting, and `read_now` never returned."""
+    _, logins, _ = _stopped_run(monkeypatch, tmp_path)
+    logins["b"].observe((), whole=True)
+    quota._own_readings_path().unlink(missing_ok=True)
+
+    async def current_usage(self, env, *, timeout=30):
+        if broken == "the-ask-raises" and env.get("CLAUDE_CONFIG_DIR"):
+            raise RuntimeError("unexpected")
+        return await ask_process([sys.executable, "-c", "import time; time.sleep(3)"], cwd=tmp_path, env={}, lines=({"ask": 1},), answer=lambda line: None, timeout=5)
+
+    monkeypatch.setattr(type(PROVIDERS["claude"]), "current_usage", current_usage)
+    if broken == "state-file-unparsed":
+        logins["b"].state_path.write_text("{not json")
+    for _ in range(3):
+        monkeypatch.setattr(usage_asks, "ASK_AGAIN_SECONDS", 0)
+        worker = threading.Thread(target=usage_asks.read_now, args=([("claude", logins["b"].id), ("claude", None)], {}, SwitchPolicy()), daemon=True)
+        worker.start()
+        worker.join(20)
+        assert not worker.is_alive()
