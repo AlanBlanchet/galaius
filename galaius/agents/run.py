@@ -1818,23 +1818,40 @@ async def run_agent(
     own_program = Subscription.of(pinned.subscription_id).program.name if pinned is not None and pinned.subscription_id is not None else \
         next((each.provider for each in candidates if each.provider in by_name and by_name[each.provider].available() and policy.provider_active(each.provider)), None)
     current = asked_on if asked_on is not None else (own_program, pinned_id)
-    walkable = {cli: walk.logins_from(cli, current[1] if cli == current[0] else pinned_id) for cli in walked_clis}
-    # With every login offered of a program held or signed out, this PC's own is looked at (`_own_login_takes`): walked to.
-    beyond = [(cli, None) for cli, options in offered.items() if options and not _keyed(by_name[cli])
-              and all(quota.login_pause(cli, subscription=option.subscription_id) is not None for option in options)]
-    unread = [(cli, login) for cli, walked in walkable.items() for login in walked if (cli, login) != current] + beyond
-    if unread:   # never refused for want of a reading before it is read once (`usage_asks`)
-        await usage_asks.read_unread(unread, environment, policy.switch)
+    walkable = {cli: [login for login in walk.logins_from(cli, current[1] if cli == current[0] else pinned_id)
+                      if login is None or Subscription.signed_in(login)] for cli in walked_clis}
     leaving = current[0] is not None and walk.login_lost(*current)
-    ruled = {cli: {login: walk.switch_shut(cli, login, policy.switch, current=(cli, login) == current, kept=named_login, leaving=leaving)
-                   for login in walked} for cli, walked in walkable.items()}
-    spares: dict[str, list[UUID | None]] = {cli: [login for login, entry in entries.items() if entry is None] for cli, entries in ruled.items()}
-    # Per CLI, the logins his rule left out: waited on beside the held ones.
-    at_share = {cli: tuple(hold for login, entry in entries.items() if entry is not None
-                           and (hold := admission.Hold.switch_rule(cli, login, policy.switch, walked=(cli, login) != current)) is not None)
-                for cli, entries in ruled.items()}
+    spares: dict[str, list[UUID | None]] = {}
+    at_share: dict[str, tuple[admission.Hold, ...]] = {}   # per CLI, the logins his rule left out: waited on beside the held ones
+    read_for: set[str] = set()   # the CLIs whose unread logins this start has read
+
+    def judge(cli: str) -> None:
+        """`cli`'s walked logins under his rule now: the ones a turn may take, and the holds of the ones it may not."""
+        entries = {login: walk.switch_shut(cli, login, policy.switch, current=(cli, login) == current, kept=named_login, leaving=leaving)
+                   for login in walkable[cli]}
+        spares[cli] = [login for login, entry in entries.items() if entry is None]
+        left = tuple(hold for login, entry in entries.items() if entry is not None and (hold := admission.Hold.switch_rule(
+            cli, login, policy.switch, walked=(cli, login) != current, leaving=leaving)) is not None)
+        # Beside them, its own login signed out: signed in again, it starts there.
+        lost = admission.Hold.of_login(cli, current[1]) if left and leaving and cli == current[0] else None
+        at_share[cli] = (*left, *((lost,) if lost is not None else ()))
+        if cli in logins:
+            logins[cli] = spares[cli]
+
+    logins: dict[str, list[UUID | None]] = {}
+    for cli in walkable:
+        judge(cli)
+
+    async def read_unless_open(cli: str, model: str) -> None:
+        """Nothing a turn may take on `cli` is open for `model`: the logins never read are read once and judged again, never
+        before (a start on an open login waits for no reading)."""
+        if cli in walkable and cli not in read_for and not any(quota.shut(cli, model, subscription=login) is None for login in spares[cli]):
+            read_for.add(cli)
+            await usage_asks.read_unread([(cli, login) for login in walkable[cli] if (cli, login) != current], environment, policy.switch)
+            judge(cli)
+
     # The logins a candidate may run on: its provider's offered ones, in his order, else its walked ones, else the run's own.
-    logins = {provider: [option.subscription_id for option in options] for provider, options in offered.items()} | spares
+    logins |= {provider: [option.subscription_id for option in options] for provider, options in offered.items()} | spares
     # A quota note is read against the login a candidate would first run on: the first one whose window is open.
     noted = {index: until for index, candidate in enumerate(candidates)
              if (until := _noted_until(candidate.provider, candidate.model, logins.get(candidate.provider, [pinned_id]))) is not None}
@@ -1863,7 +1880,8 @@ async def run_agent(
         candidate_pin, candidate_env = pinned, environment
         own_login = False   # runs on this PC's own login though logins were offered (`_own_login_takes`)
         if candidate.provider not in offered:
-            walked = logins.get(candidate.provider, [pinned_id])
+            await read_unless_open(candidate.provider, candidate.model)
+            walked = spares.get(candidate.provider, logins.get(candidate.provider, [pinned_id]))
             ready = [login for login in walked if admission.Hold.usage(candidate.provider, login) is None]
             if not ready:
                 waits[index] = holds = (*_held(candidate.provider, walked), *at_share.get(candidate.provider, ()))
@@ -1885,11 +1903,13 @@ async def run_agent(
                            or candidate_provider.model_name(candidate.model) in known]
             own_login = _own_login_takes(candidate_provider, candidate.model, options)
             barred: tuple[admission.Hold, ...] = ()   # this PC's own login left out by his rule, waited on beside the offered ones
-            if own_login and walk.switch_shut(candidate.provider, None, policy.switch, current=False,
-                                              leaving=all(walk.login_lost(candidate.provider, option.subscription_id) for option in options)) is not None:
-                own_login = False
-                if hold := admission.Hold.switch_rule(candidate.provider, None, policy.switch, walked=True):
-                    barred = (hold,)
+            if own_login:
+                await usage_asks.read_unread([(candidate.provider, None)], environment, policy.switch)
+                all_lost = all(walk.login_lost(candidate.provider, option.subscription_id) for option in options)
+                if walk.switch_shut(candidate.provider, None, policy.switch, current=False, leaving=all_lost) is not None:
+                    own_login = False
+                    if hold := admission.Hold.switch_rule(candidate.provider, None, policy.switch, walked=True, leaving=all_lost):
+                        barred = (hold,)
             if own_login:   # every login he offered is held or signed out, this PC's own answers
                 log.warning("run %s: every %s login offered is held or signed out: %s runs on this PC's own login", (run_id or "-")[:8], candidate.provider, candidate.model)
             else:
@@ -1959,8 +1979,12 @@ async def run_agent(
                 )
         if reason is not None:
             skipped.append(_skip_record(candidate, reason))
-            if reason.code == "unauthenticated" and _next_login_takes(spares, candidate, candidate_pin_id):
-                pending.appendleft(index)  # this login is paused as lost now: the same model on his next one
+            if reason.code == "unauthenticated" and candidate.provider in walkable:
+                leaving = leaving or (candidate.provider, candidate_pin_id) == current
+                judge(candidate.provider)
+                await read_unless_open(candidate.provider, candidate.model)
+                if _next_login_takes(spares, candidate, candidate_pin_id):
+                    pending.appendleft(index)  # this login is paused as lost now: the same model on his next one
             continue
         candidate_effort = policy.effort_for(agent, f"{candidate.provider}/{resolved_model}", chosen=reasoning)
         # Preflight cleared what's knowable BEFORE the child starts. Spawn it and give it a
@@ -2134,8 +2158,10 @@ async def run_agent(
             if candidate.provider in offered and admission.Hold.usage(candidate.provider, candidate_pin_id) is not None \
                     and any(admission.Hold.usage(candidate.provider, login) is None for login in logins[candidate.provider]):
                 pending.appendleft(index)  # its login just reached its limit: the same model on his next one, before any lower one
-            elif _next_login_takes(spares, candidate, candidate_pin_id):
-                pending.appendleft(index)  # its login just shut this model: the same model on his next one, before any lower one
+            else:
+                await read_unless_open(candidate.provider, candidate.model)
+                if _next_login_takes(spares, candidate, candidate_pin_id):
+                    pending.appendleft(index)  # its login just shut this model: the same model on his next one, before any lower one
             continue
         chosen = candidate
         chosen_index = index
@@ -2165,8 +2191,11 @@ async def run_agent(
     if chosen is None or process is None or chosen_provider is None or model is None:
         # Nothing else could start: it starts once a held login reopens, never refused for it — one whose launch was just
         # refused naming its reopening included (`quota.record_refusal` paused it).
-        waits = waits or {index: (*holds, *at_share.get(candidate.provider, ())) for index, candidate in enumerate(candidates)
-                          if (holds := _held(candidate.provider, logins.get(candidate.provider, [pinned_id])))}
+        # A login of his refused it (signed out, its limit) while another is only left out by his rule: waited on, never refused.
+        refused_login = {entry.candidate.provider for entry in skipped if entry.reason in ("unauthenticated", "quota_exceeded")}
+        waits = waits or {index: holds for index, candidate in enumerate(candidates)
+                          if (held := _held(candidate.provider, logins.get(candidate.provider, [pinned_id]))) or candidate.provider in refused_login
+                          if (holds := (*held, *at_share.get(candidate.provider, ())))}
         if waits:
             raise admission.Paused(tuple(dict.fromkeys(hold for holds in waits.values() for hold in holds)))
         if caps:

@@ -50,7 +50,7 @@ class SwitchPolicy(BaseModel):
         kept; the stated defaults on a PC linked to no server or never answered."""
         try:
             connection = CatalogConnection.linked()
-        except CatalogConnectionError as error:
+        except (CatalogConnectionError, ValueError, OSError) as error:
             log.warning("his switch rule could not be read: %s", error)
             connection = None
         if connection is None:
@@ -82,7 +82,7 @@ class SwitchPolicy(BaseModel):
             if response.status_code != 200:
                 raise CatalogConnectionError(f"HTTP {response.status_code}")
             value = cls.model_validate_json(response.content)
-        except (httpx.HTTPError, CatalogConnectionError, ValidationError, OSError) as error:
+        except (httpx.HTTPError, CatalogConnectionError, ValueError, OSError) as error:   # ValueError: an unreadable token, an answer not read
             log.info("his switch rule could not be read from the server (%s): the last one kept stands", error)
             return cls._kept(connection)
         PRIVATE_FILES.replace_text(cls._path(connection), value.model_dump_json())
