@@ -1,22 +1,49 @@
 """Build a client release from source snapshots (run by the server's deploy, never on a worktree).
 
-    release.py build --source <galaius snapshot> --core <galaius-core snapshot> --commit <sha> --released-at <iso> --out <folder> [--key <pem>]
+    release.py build --source <galaius snapshot> --core <galaius-core snapshot> --commit <sha> --released-at <iso> --out <folder> [--key <pem>] [--native-dir <folder>]
+    release.py native --source <galaius snapshot> --released-at <iso> --out <folder>
 
 Stamps the snapshot's `galaius/data/build.json`, builds both wheels, exports the snapshot's uv.lock
 with hashes (galaius-core comes as its wheel, not from the lock) and writes `release.json`: every
 file a client verifies before installing. The release key lives on the release host only and signs
-there; `--key` signs here, for tests with their own key.
+there; `--key` signs here, for tests with their own key. `native` builds the native program (`rust/front`) as this
+computer's platform wheel, as the public `native` workflow does on each platform. `--native-dir` lists in `native`
+the wheels of that folder (the workflow's artifacts for `--commit`) with their GitHub attestations, which the release
+signer verifies before signing.
 """
 
 import argparse
+import os
+import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from galaius.upgrade.release import BuildIdentity, Release
 from galaius.upgrade.source import ReleaseSigner
+
+#: What the `native` workflow's artifacts hold beside each other: a native wheel and its GitHub attestation.
+NATIVE_WHEEL, BUNDLE = re.compile(r"galaius_front-[A-Za-z0-9._+-]+\.whl"), ".sigstore.jsonl"
+
+
+def handed_native(folder: Path, out: Path) -> tuple[Path, ...]:
+    """The native wheels of `folder` (what the public `native` workflow built, fetched by whoever deploys) that have their
+    attestation beside them, copied into `out`. Nothing is trusted here: the release signer verifies each attestation."""
+    found = []
+    for wheel in sorted(folder.glob("*.whl")):
+        bundle = wheel.with_name(f"{wheel.name}{BUNDLE}")
+        if not NATIVE_WHEEL.fullmatch(wheel.name) or not bundle.is_file():
+            print(f"passed over {wheel.name}: no native wheel with its attestation")
+            continue
+        out.mkdir(parents=True, exist_ok=True)
+        for path in (wheel, bundle):
+            shutil.copyfile(path, out / path.name)
+        found.append(out / wheel.name)
+    return tuple(found)
 
 
 class Publisher:
@@ -48,13 +75,45 @@ class Publisher:
         path.write_text("\n".join(kept) + "\n", encoding="utf-8")
         return path
 
-    def build(self, commit: str, released_at: datetime, signer: ReleaseSigner | None) -> Release:
+    def native_wheel(self, released_at: datetime) -> Path:
+        """The native program's wheel for this computer's platform: the one compiler its `Cargo.toml` names, the crates
+        `Cargo.lock` names, the maturin `maturin.txt` names by hash, the build's own folders renamed out of the binary
+        and the commit's time as every file's, so two builds of one commit are the same bytes."""
+        front = self.source / "rust" / "front"
+        wanted = tomllib.loads((front / "Cargo.toml").read_text(encoding="utf-8"))["package"]["metadata"]["release"]["rustc"]
+        found = subprocess.run(["rustc", "--version"], cwd=front, check=True, capture_output=True, text=True).stdout.split()[1]
+        if found != wanted:
+            raise SystemExit(f"the native program builds with rustc {wanted}; this computer's is {found}")
+        self.out.mkdir(parents=True, exist_ok=True)
+        before = set(self.out.glob("*.whl"))
+        with tempfile.TemporaryDirectory(prefix="native-build-") as folder:
+            work = Path(folder).resolve()
+            programs, suffix = work / "maturin" / ("Scripts" if sys.platform == "win32" else "bin"), ".exe" if sys.platform == "win32" else ""
+            python = programs / f"python{suffix}"
+            subprocess.run([self.uv, "venv", "--quiet", str(work / "maturin")], check=True)
+            subprocess.run([self.uv, "pip", "install", "--quiet", "--python", str(python), "--require-hashes", "--no-deps", "-r", str(front / "maturin.txt")],
+                           check=True)
+            sysroot = subprocess.run(["rustc", "--print", "sysroot"], cwd=front, check=True, capture_output=True, text=True).stdout.strip()
+            renamed = ((self.source.resolve(), "/galaius"), (work, "/build"), (sysroot, "/rustc-sysroot"))
+            environment = os.environ | {
+                "CARGO_HOME": str(work / "cargo"), "CARGO_TARGET_DIR": str(work / "target"), "CARGO_INCREMENTAL": "0",
+                "SOURCE_DATE_EPOCH": str(int(released_at.timestamp())),
+                "RUSTFLAGS": " ".join(f"--remap-path-prefix={path}={name}" for path, name in renamed),
+            }
+            subprocess.run([str(programs / f"maturin{suffix}"), "build", "--release", "--locked", "--out", str(self.out.resolve())],
+                           cwd=front, env=environment, check=True)
+        (built,) = set(self.out.glob("*.whl")) - before
+        return built
+
+    def build(self, commit: str, released_at: datetime, signer: ReleaseSigner | None, native_dir: Path | None = None) -> Release:
         self.out.mkdir(parents=True, exist_ok=True)
         stamped = self.source / "galaius" / "data" / BuildIdentity.path
         version = tomllib.loads((self.source / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
         stamped.write_text(BuildIdentity(version=version, released_at=released_at, commit=commit).model_dump_json() + "\n", encoding="utf-8")
         wheels = (self.wheel(self.source), self.wheel(self.core))
-        release = Release.described(wheels, self.lock(), commit, released_at, self.lifetime)
+        lock = self.lock()
+        release = Release.described(wheels, lock, commit, released_at, self.lifetime,
+                                    native=handed_native(native_dir, self.out) if native_dir is not None else ())
         (self.out / "release.json").write_bytes(release.document())
         if signer is not None:
             (self.out / "release.json.sig").write_bytes(signer.signature(release.document()))
@@ -71,8 +130,16 @@ def main() -> None:
     build.add_argument("--released-at", type=datetime.fromisoformat, required=True)
     build.add_argument("--key", type=Path)
     build.add_argument("--out", type=Path, required=True)
+    build.add_argument("--native-dir", type=Path)
+    checked = commands.add_parser("native", help="this platform's native wheel alone (the `native` workflow)")
+    for name, kind in (("--source", Path), ("--released-at", datetime.fromisoformat), ("--out", Path)):
+        checked.add_argument(name, type=kind, required=True)
     args = parser.parse_args()
-    release = Publisher(args.source, args.core, args.out).build(args.commit, args.released_at, ReleaseSigner.load(args.key) if args.key else None)
+    if args.command == "native":
+        print(Publisher(args.source, args.source, args.out).native_wheel(args.released_at))
+        return
+    release = Publisher(args.source, args.core, args.out).build(args.commit, args.released_at, ReleaseSigner.load(args.key) if args.key else None,
+                                                                native_dir=args.native_dir)
     print(f"release {release.label()} {release.commit[:12]} into {args.out}" + (" (signed)" if args.key else " (unsigned: signed on the release host)"))
 
 

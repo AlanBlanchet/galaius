@@ -77,6 +77,29 @@ jobs:
         if: runner.os == 'macOS' && matrix.shard == 0
         run: uv run pytest tests/desktop/backend/test_portable_backend.py -v -rs
 
+  # The native front (rust/): its own tests, then built and run against the Python CLI (those tests skip without the
+  # program, so the suite's shards hold none). A job of its own: inside a shard the build and these tests passed its limit.
+  native:
+    name: native front (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: The program and its own tests
+        working-directory: rust
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+
+      - name: The program against the Python CLI
+        run: uv run pytest -q -rsR tests/agents/test_front.py tests/agents/limits/test_native_waiter.py tests/agents/turns/test_parking.py
+
   # The whole suite on Windows (integration and live-desktop tests auto-skip): every agent, console
   # and provider path a Windows PC runs, not only the install one. -rf names each failure.
   windows-suite:
@@ -209,7 +232,7 @@ jobs:
   # never a side effect of a push. Never tags a broken build. Single source of truth =
   # pyproject.toml version (must match package.json); no-ops if the tag already exists.
   release:
-    needs: [test, windows-suite, desktop, extension]
+    needs: [test, native, windows-suite, desktop, extension]
     if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
     runs-on: ubuntu-latest
     permissions:

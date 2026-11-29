@@ -1,0 +1,416 @@
+"""The native front (`rust/front`) against the Python CLI it stands in front of: the same command on two identical
+registries gives the same bytes, exit code and registry effects.  The binary is built apart (`cargo build --release` in
+`rust/`, or `GALAIUS_FRONT_BIN`); without it those tests skip, the ones of the Python side run everywhere."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+
+from galaius.agents import agent_queue
+from galaius.agents import registry as reg
+from galaius.agents.spawn_line import Aside, SpawnLine
+from galaius.agents.turns import handback
+from galaius.cli.commands.agents import runs as runs_commands
+from galaius.config.place_rules import PLACE_RULES
+from galaius.config.settings import Config
+from galaius.host.file_lock import exclusive
+from galaius.host.processes import process_started
+from galaius.upgrade.handoff import Handoff
+from galaius.upgrade.store import RuntimeStore
+from tests.support import register_run
+
+ROOT = Path(__file__).resolve().parents[2]
+FRONT = Path(os.environ.get("GALAIUS_FRONT_BIN") or ROOT / "rust" / "target" / "release" / "galaius-front")
+CLI = Path(sys.executable).with_name("galaius")
+native = pytest.mark.skipif(sys.platform != "linux" or not FRONT.is_file(), reason="the native front is built apart")
+pytestmark = pytest.mark.timeout(240)
+
+
+def script(path: Path, body: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+    return path
+
+
+def point(store: Path, active: Path) -> None:
+    """The store's pointer naming `active`, a person's pin, written private as the store writes it."""
+    store.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (pointer := store / "current.json").write_text(json.dumps({"active": str(active), "chosen": True}))
+    pointer.chmod(0o600)
+
+
+def entries() -> list[tuple[str, list[str], bool, int]]:
+    """The whole list of runs set aside: each entry's run, what it waits on, whether it still lasts, and which waiting it
+    belongs to (the rank of its `waiting_since`: waits carried into one another share it)."""
+    path = reg.shared_state_path(PLACE_RULES.aside_state)
+    stored = json.loads(path.read_text()) if path.exists() else []
+    starts = sorted({entry["waiting_since"] for entry in stored})
+    return [(entry["run_id"], entry["waits_on"], entry["left_at"] is None, starts.index(entry["waiting_since"])) for entry in stored]
+
+
+def until(holds: Callable[[], bool], process: subprocess.Popen, seconds: float = 60) -> None:
+    deadline = time.monotonic() + seconds
+    while not holds():
+        assert process.poll() is None, f"it ended first: {process.communicate()}"
+        assert time.monotonic() < deadline, "never held"
+        time.sleep(0.1)
+
+
+def waiting_on(run_id: str) -> Callable[[], bool]:
+    return lambda: any(open_ and waits == [run_id] for _, waits, open_, _ in entries())
+
+
+class Computer:
+    """One throw-away registry, and the two programs run against it."""
+
+    def __init__(self, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.home, self.children = home, []
+        for name, folder in (("HOME", ""), ("GALAIUS_AGENTS_DIR", ".galaius/out/agents"), ("GALAIUS_RUNTIMES", "runtimes"),
+                             ("XDG_CONFIG_HOME", ".config"), ("XDG_DATA_HOME", ".local/share")):
+            monkeypatch.setenv(name, str(home / folder))
+        home.mkdir(parents=True)
+
+    def at_work(self, run_id: str, **fields) -> subprocess.Popen:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(200)"])
+        self.children.append(child)
+        register_run(run_id, pid=child.pid, **fields)
+        return child
+
+    def ended(self, run_id: str, said: str, **fields) -> None:
+        register_run(run_id, **fields)
+        self.answer(run_id, said)
+        reg.finish(run_id, exit_code=0, first=0)
+        reg._merge_record_locked(run_id, {"status": "done", "finished_at": 200.0})
+
+    @staticmethod
+    def answer(run_id: str, said: str) -> None:
+        reg.raw_events_path(run_id).write_text("".join(json.dumps(line) + "\n" for line in (
+            {"type": "system", "subtype": "init", "session_id": "s"},
+            {"type": "result", "subtype": "success", "is_error": False, "session_id": "s", "stop_reason": "end_turn", "result": said})))
+
+    def end(self, run_id: str, worker: subprocess.Popen, said: str) -> None:
+        self.answer(run_id, said)
+        reg._merge_record_locked(run_id, {"status": "done", "finished_at": 300.0})
+        worker.kill()
+        worker.wait()
+
+    def start(self, program: str, *arguments: str, asker: str | None = None, environment: dict[str, str] | None = None, **options) -> subprocess.Popen:
+        handed = dict(os.environ) | ({"GALAIUS_RUN_ID": asker} if asker else {}) | (environment or {})
+        if program == "front":
+            handed.setdefault("GALAIUS_FRONT_CLI", str(CLI))
+        process = subprocess.Popen([str(FRONT if program == "front" else CLI), *arguments], env=handed, cwd=self.home,
+                                   **({"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "stdin": subprocess.DEVNULL} | options))
+        self.children.append(process)
+        return process
+
+    def said(self, process: subprocess.Popen) -> tuple[int, str, str]:
+        out, err = process.communicate(timeout=120)
+        return process.returncode, (out or b"").decode(), (err or b"").decode()
+
+
+@pytest.fixture
+def both(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable]:
+    """`both(scene)`: `scene(computer, program)` on a fresh computer for each program; what each returned, equal."""
+    computers: list[Computer] = []
+
+    def run(scene: Callable[[Computer, str], object]) -> object:
+        seen = {}
+        for program in ("python", "front"):
+            computers.append(computer := Computer(tmp_path / f"{len(computers)}-{program}", monkeypatch))
+            seen[program] = scene(computer, program)
+        assert seen["front"] == seen["python"]
+        return seen["front"]
+
+    yield run
+    for computer in computers:
+        for child in computer.children:
+            child.kill()
+            child.wait()
+
+
+@native
+def test_switched_off_pinned_or_mid_upgrade_everything_goes_to_python(tmp_path: Path):
+    """The ways back: `GALAIUS_FRONT=off`, a runtime pin (`galaius upgrade use`) naming another runtime as active, an
+    unfinished handover, a pointer it cannot read. A stand-in runtime tells which program answered."""
+    runtime, store = tmp_path / "runtime", tmp_path / "store"
+    cli = script(runtime / "bin" / "galaius", 'echo "python $*"')
+    metadata = runtime / "lib" / "python3" / "site-packages" / "galaius-9.9.9.dist-info" / "METADATA"
+    metadata.parent.mkdir(parents=True)
+    metadata.write_text("Metadata-Version: 2.3\nName: galaius\nVersion: 9.9.9\n")
+    store.mkdir()
+
+    def answer(**environment: str) -> str:
+        env = dict(os.environ) | {"GALAIUS_FRONT_CLI": str(cli), "GALAIUS_RUNTIMES": str(store)} | environment
+        return subprocess.run([str(FRONT), "--version"], env=env, capture_output=True, check=True, timeout=60).stdout.decode()
+
+    assert answer() == "9.9.9\n" and answer(GALAIUS_FRONT="off") == "python --version\n"
+    (store / "current.json").write_text(json.dumps({"active": str(runtime)}))
+    assert answer() == "9.9.9\n"
+    for pointer in (json.dumps({"active": str(tmp_path / "an-earlier-runtime")}), "{"):
+        (store / "current.json").write_text(pointer)
+        assert answer() == "python --version\n", pointer
+    (store / "current.json").unlink()
+    (store / "handover.json").write_text("{}")
+    assert answer() == "python --version\n"
+
+
+@native
+def test_version_and_every_other_command_line_are_python_s(both):
+    for arguments in (("--version",), ("-v",), ("agents", "list", "--all-sessions"), ("agents", "wait"), ("agents", "wait", "x", "--nope")):
+        rc, out, err = both(lambda computer, program: computer.said(computer.start(program, *arguments)))
+        assert (rc == 0) == (arguments[-1] not in ("wait", "--nope")), (arguments, out, err)
+
+
+@native
+def test_a_version_that_cannot_be_written_exits_as_python_s(both):
+    def full(computer: Computer, program: str):
+        with open("/dev/full", "wb") as sink:
+            return computer.said(computer.start(program, "--version", stdout=sink))[0]
+
+    def gone(computer: Computer, program: str):
+        reading, writing = os.pipe()
+        os.close(reading)
+        try:
+            return computer.said(computer.start(program, "--version", stdout=writing))[0]
+        finally:
+            os.close(writing)
+
+    assert both(full) != 0 and both(gone) != 0
+
+
+@native
+def test_ended_runs_are_reported_alike_by_id_and_by_prefix(both):
+    def scene(computer: Computer, program: str):
+        computer.ended("eng-0001", "DONE: endpoint shipped.", agent="backend-engineer")
+        computer.ended("rev-0001", "Verdict: PASS.", agent="code-reviewer")
+        return computer.said(computer.start(program, "agents", "wait", "eng-0001", "rev", "--timeout", "20"))
+
+    rc, out, _ = both(scene)
+    assert rc == 0 and "DONE: endpoint shipped." in out and "Verdict: PASS." in out
+
+
+@native
+def test_an_unknown_id_is_refused_alike(both):
+    rc, _, err = both(lambda computer, program: computer.said(computer.start(program, "agents", "wait", "nobody", "--timeout", "20")))
+    assert rc == 2 and "no agent run 'nobody'" in err
+
+
+@native
+def test_the_waiting_run_gives_its_place_back_and_reads_the_report_once_the_run_ends(both):
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main")
+        worker = computer.at_work("rev", agent="code-reviewer")  # not its child, so the place given back is free
+        waiting = computer.start(program, "agents", "wait", "rev", "--timeout", "90", asker="lead")
+        until(lambda: SpawnLine.here().set_aside() == {"lead"}, waiting)
+        held = entries()
+        if program == "front":
+            assert Path(f"/proc/{waiting.pid}/exe").resolve() == FRONT.resolve(), "no Python process while it waits"
+        computer.end("rev", worker, "Verdict: PASS.")
+        result = computer.said(waiting)
+        assert SpawnLine.here().set_aside() == frozenset()
+        return result, held, entries(), [event.text for event in reg.read_messages("lead")]
+
+    (rc, out, _), held, after, carried = both(scene)
+    assert rc == 0 and "Verdict: PASS." in out and held == [("lead", ["rev"], True, 0)] and after == [("lead", ["rev"], False, 0)] and len(carried) == 1
+
+
+@native
+def test_a_loop_of_short_waits_is_one_waiting(both):
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main")
+        computer.at_work("rev", agent="code-reviewer")
+        seen = []
+        for _ in range(3):
+            seen.append((computer.said(computer.start(program, "agents", "wait", "rev", "--timeout=9", asker="lead")), entries()))
+        return seen
+
+    seen = both(scene)
+    assert [after for _, after in seen] == [[("lead", ["rev"], False, 0)]] * 3
+    assert all(result[0] == 1 and result[1].endswith("Still at work after 9 s: rev\n") for result, _ in seen)
+
+
+@native
+@pytest.mark.parametrize("second_ends", ["killed", "first-ends"])
+def test_two_waits_of_one_run_at_once(both, second_ends: str):
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main")
+        first_worker = computer.at_work("eng", agent="backend-engineer")
+        computer.at_work("rev", agent="code-reviewer")
+        first = computer.start(program, "agents", "wait", "eng", "--timeout", "90", asker="lead")
+        until(waiting_on("eng"), first)
+        second = computer.start(program, "agents", "wait", "rev", "--timeout", "90", asker="lead")
+        until(waiting_on("rev"), second)
+        both_waiting = entries()
+        if second_ends == "killed":
+            second.kill()
+            second.wait()
+        else:
+            computer.end("eng", first_worker, "Done.")
+            computer.said(first)
+        return both_waiting, entries(), sorted(SpawnLine.here().set_aside())
+
+    both_waiting, after, aside = both(scene)
+    assert [(waits, open_) for _, waits, open_, _ in both_waiting] == [(["eng"], True), (["rev"], True)]
+    assert aside == (["lead"] if second_ends == "killed" else []), after
+
+
+@native
+def test_a_message_for_the_waiting_run_cuts_its_wait_short(both):
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main")
+        computer.at_work("rev", agent="code-reviewer")
+        waiting = computer.start(program, "agents", "wait", "rev", "--timeout", "90", asker="lead")
+        until(lambda: SpawnLine.here().set_aside() == {"lead"}, waiting)
+        agent_queue.enqueue("lead", message_id="m1", sender="operator")
+        return computer.said(waiting), entries()
+
+    (rc, out, _), after = both(scene)
+    assert rc == 3 and "A message for you arrived" in out and out.endswith("Still at work: rev\n") and after == [("lead", ["rev"], False, 0)]
+
+
+@native
+@pytest.mark.parametrize("asker", ["lead", None])
+def test_an_upgrade_or_a_pin_during_a_wait_changes_nothing_of_it(both, asker: str | None):
+    """A wait goes on in the runtime it began in: the pointer moved to another (usable) runtime meanwhile, supervision on."""
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main")
+        computer.at_work("rev", agent="code-reviewer")
+        store = computer.home / "runtimes"
+        script(store / "other" / "bin" / "python", 'echo "the other runtime answered"; exit 9')
+        waiting = computer.start(program, "agents", "wait", "rev", "--timeout", "14", asker=asker, environment={"GALAIUS_SUPERVISE": "1"})
+        if asker is None:
+            time.sleep(8)
+            assert waiting.poll() is None
+        else:
+            until(waiting_on("rev"), waiting)
+        point(store, store / "other")
+        return computer.said(waiting), entries()
+
+    (rc, out, _), after = both(scene)
+    assert rc == 1 and out == "\nStill at work after 14 s: rev\n" and after == ([("lead", ["rev"], False, 0)] if asker else [])
+
+
+@native
+@pytest.mark.parametrize("ignored", [False, True], ids=["interrupted", "started-ignoring-it"])
+def test_an_interrupt_ends_the_wait_as_python_s_and_the_next_wait_carries_on(both, ignored: bool):
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main")
+        computer.at_work("rev", agent="code-reviewer")
+        waiting = computer.start(program, "agents", "wait", "rev", "--timeout", "12", asker="lead",
+                                 preexec_fn=(lambda: signal.signal(signal.SIGINT, signal.SIG_IGN)) if ignored else None)
+        until(waiting_on("rev"), waiting)
+        waiting.send_signal(signal.SIGINT)
+        result, after = computer.said(waiting), entries()
+        again = computer.said(computer.start(program, "agents", "wait", "rev", "--timeout=9", asker="lead"))
+        return result, after, again, entries()
+
+    (rc, out, err), after, _, last = both(scene)
+    assert (rc, out, err) == ((1, "\nStill at work after 12 s: rev\n", "") if ignored else (130, "", ""))
+    assert after == [("lead", ["rev"], False, 0)] and last == [("lead", ["rev"], False, 0)]
+
+
+@native
+def test_an_interrupt_while_the_list_is_locked_elsewhere_ends_the_wait_as_python_s(both):
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main")
+        computer.at_work("rev", agent="code-reviewer")
+        lock = reg.shared_state_path(PLACE_RULES.aside_state).with_name(f"#{PLACE_RULES.aside_state}.lock")
+        with exclusive(os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)):
+            waiting = computer.start(program, "agents", "wait", "rev", "--timeout", "90", asker="lead")
+            if program == "python":  # past its start, blocked on the lock
+                until(lambda: "lock" in Path(f"/proc/{waiting.pid}/wchan").read_text(), waiting)
+            else:
+                time.sleep(3)
+                assert waiting.poll() is None
+            waiting.send_signal(signal.SIGINT)
+            result = computer.said(waiting)
+        return result, entries()
+
+    assert both(scene) == ((130, "", ""), [])
+
+
+@native
+def test_a_run_never_set_aside_writes_no_entry(both):
+    def scene(computer: Computer, program: str):
+        computer.at_work("ship", agent="deployer")
+        computer.at_work("rev", agent="code-reviewer")
+        return computer.said(computer.start(program, "agents", "wait", "rev", "--timeout", "8", asker="ship")), entries()
+
+    assert both(scene)[1] == []
+
+
+@native
+def test_a_front_started_through_a_link_keeps_its_runtime_from_pruning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    computer = Computer(tmp_path / "pc", monkeypatch)
+    store = computer.home / "runtimes"
+    script(store / "release" / "bin" / "galaius", f'exec "{CLI}" "$@"')
+    shutil.copy2(FRONT, store / "release" / "bin" / "galaius-front")
+    (link := computer.home / "launcher").symlink_to(store / "release" / "bin" / "galaius-front")
+    computer.at_work("rev", agent="code-reviewer")
+    waiting = subprocess.Popen([str(link), "agents", "wait", "rev", "--timeout", "30"], env=dict(os.environ), cwd=computer.home, stdout=subprocess.PIPE)
+    computer.children.append(waiting)
+    try:
+        until(lambda: RuntimeStore(root=store).in_use() == {(store / "release").resolve()}, waiting, seconds=20)
+    finally:
+        for child in computer.children:
+            child.kill()
+            child.wait()
+
+
+def test_the_rules_both_programs_read_are_settings_of_this_cli():
+    assert set(PLACE_RULES.settings_read_at_default) <= set(Config.model_fields)
+    assert runs_commands.agents_wait.__defaults__ == (PLACE_RULES.wait_default_timeout,)
+
+
+def test_leaving_ends_every_open_wait_of_its_run_and_no_other():
+    register_run("lead", agent="main")
+    line = SpawnLine.here()
+    with line.aside("lead", waits_on=["a"]):
+        with line._asides() as asides:
+            asides += [asides[0].model_copy(update={"waits_on": ["b"]}), asides[0].model_copy(update={"run_id": "other"})]
+        with line.leaving("lead"):
+            assert [open_ for _, _, open_, _ in entries()] == [True, True, True]
+        assert [(run_id, open_) for run_id, _, open_, _ in entries()] == [("lead", False), ("lead", False), ("other", True)]
+
+
+@pytest.mark.parametrize("stepped_aside", [True, False])
+def test_a_wait_the_front_began_ends_the_place_it_gave_back(stepped_aside: bool):
+    register_run("lead", agent="main")
+    register_run("eng")
+    reg.finish("eng", exit_code=0, first=0)
+    with SpawnLine.here()._asides() as asides:
+        asides.append(handback_entry("lead"))
+    handback.wait(["eng"], timeout=0, asker="lead", stepped_aside=stepped_aside)
+    assert [open_ for _, _, open_, _ in entries()] == [not stepped_aside]
+
+
+def handback_entry(run_id: str):
+    """An entry as the front writes it: held by this process, waiting."""
+    now = time.time()
+    return Aside(run_id=run_id, since=now, waiting_since=now, holder=os.getpid(), holder_started=process_started(os.getpid()))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="only the native front, a Linux program, begins such a wait; the stand-in runtime is a script")
+def test_a_wait_the_front_began_stays_in_its_runtime_and_words_the_timeout_asked(monkeypatch, capsys, tmp_path: Path):
+    asked: list[tuple[float, bool]] = []
+    pending = handback.Waited(reports=[handback.Report(run_id="rev", agent=None, status="running", pending=True)])
+    monkeypatch.setattr(handback, "wait", lambda run_ids, *, timeout, asker, stepped_aside: asked.append((timeout, stepped_aside)) or pending)
+    script(tmp_path / "other" / "bin" / "python", "exit 9")
+    point(tmp_path, tmp_path / "other")
+    handoff = Handoff(store=RuntimeStore(root=tmp_path))
+    assert handoff.target(("agents", "wait", "rev"), long_lived=False) is not None, "another runtime is active"
+    monkeypatch.setenv(Handoff.front_wait, json.dumps({"timeout": 600.0, "stepped_aside": True}))
+    assert handoff.target(("agents", "wait", "rev"), long_lived=False) is None
+    with pytest.raises(SystemExit) as ended:
+        runs_commands.agents_wait(["rev"], timeout=0.25)
+    assert ended.value.code == 1 and asked == [(0.25, True)] and capsys.readouterr().out.endswith("Still at work after 600 s: rev\n")
+    assert Handoff.front_wait not in os.environ, "nothing it starts inherits it"

@@ -17,6 +17,7 @@ from typing import ClassVar, NoReturn
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
+from galaius.config.place_rules import PLACE_RULES
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.upgrade.store import EXIT_HANDOVER, Addressed, Runtime, RuntimeStore
 
@@ -61,6 +62,9 @@ class Handoff(BaseModel):
     #: runtime's, and knows which process waits for it (a venv's python.exe is a launcher that runs
     #: the interpreter as ITS child, so the interpreter's own parent pid is the launcher's).
     child: ClassVar[str] = Addressed.name("GALAIUS_HANDED_OFF")
+    #: Set by the native front (`rust/front`) on the wait it turns into once it stops waiting itself: that wait began in
+    #: this runtime and goes on in it, as a wait in progress does through an upgrade (`handback.FrontWait`).
+    front_wait: ClassVar[str] = Addressed.name(PLACE_RULES.front_wait_variable)
     #: Commands that always run the code they were started with.
     own_code: ClassVar[frozenset[str]] = frozenset({"upgrade"})
     #: The variables a Windows child hands its successor (`replace`), as written.
@@ -69,7 +73,7 @@ class Handoff(BaseModel):
     def target(self, command: tuple[str, ...], long_lived: bool) -> Runtime | None:
         """Where this command line continues, or None to run it here. A supervisor handover that
         never started is rolled back first (said on stderr)."""
-        if (command[:1] and command[0] in self.own_code) or Addressed.get(self.child):
+        if (command[:1] and command[0] in self.own_code) or Addressed.get(self.child) or Addressed.get(self.front_wait):
             return None
         if (back := self.store.failed_handover()) is not None:
             print(f"galaius: the newest runtime never started as a supervisor; back on {back.label()}", file=sys.stderr)

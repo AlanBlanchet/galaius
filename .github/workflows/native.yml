@@ -1,0 +1,65 @@
+name: native
+
+# The native program (rust/front) as one wheel per platform, built from public main and attested by GitHub
+# (build provenance: this workflow, this commit). A release takes a wheel only with that attestation: its builder
+# fetches the artifacts of this workflow's run for the commit it releases (`scripts/release.py`), and its signer
+# verifies each one before signing. A release published before this run ends carries no native wheel.
+
+# Started by hand only (Actions → native → Run workflow) until its attest step has passed once here: no push starts it,
+# so none can fail on it.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux x86_64 (the wheel needs the C library of this image or newer), Windows x86_64, macOS arm64.
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write       # the attestation is signed with this run's identity: no key of ours
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: The compiler the program names
+        shell: bash
+        run: |
+          version=$(uv run --no-project python -c 'import tomllib; print(tomllib.load(open("rust/front/Cargo.toml", "rb"))["package"]["metadata"]["release"]["rustc"])')
+          rustup toolchain install "$version" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+
+      - name: Build the wheel
+        shell: bash
+        run: uv run --frozen python scripts/release.py native --source . --released-at "$(git show -s --format=%cI HEAD)" --out dist
+
+      - name: Attest it
+        id: attest
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.whl
+
+      - name: Its attestation beside it
+        shell: bash
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$(ls dist/*.whl).sigstore.jsonl"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error

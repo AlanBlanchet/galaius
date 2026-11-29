@@ -385,7 +385,8 @@ class RuntimeStore(BaseModel):
 
     # ---- installing --------------------------------------------------------------------------
 
-    def install(self, wheels: dict[str, Path], lock: Path | None, build: BuildIdentity | None, source: ReleaseOrigin, python: str | None = None) -> Runtime:
+    def install(self, wheels: dict[str, Path], lock: Path | None, build: BuildIdentity | None, source: ReleaseOrigin, python: str | None = None,
+                native: tuple[Path, ...] = ()) -> Runtime:
         """A new runtime holding `wheels` (`galaius`, `galaius-core`), not yet active.
 
         Built in a private staging folder (relocatable) and renamed into place only after its import
@@ -409,6 +410,7 @@ class RuntimeStore(BaseModel):
             packages = self.probe(staging)
             if build is not None and packages.get("galaius") != build.version:
                 raise RuntimeError(f"the runtime imports galaius {packages.get('galaius')}, the release says {build.version}")
+            self.add_native(uv, staging.python, native)
             receipt = RuntimeReceipt(build=build, identity=self.digest(wheels["galaius"]), source=source, installed_at=datetime.now(UTC), packages=packages)
             (staging.path / Runtime.receipt_name).write_text(receipt.model_dump_json(indent=2) + "\n", encoding="utf-8")
             runtime = Runtime(path=self.root / f"{build.version if build is not None else 'local'}-{datetime.now(UTC):%Y%m%dT%H%M%S%fZ}")
@@ -419,6 +421,15 @@ class RuntimeStore(BaseModel):
             raise
         self.record("installed", f"installed {runtime.label()} from {source}")
         return runtime
+
+    def add_native(self, uv: "Uv", python: Path, wheels: tuple[Path, ...]) -> None:
+        """Each native wheel this computer can take, beside `python`; one it cannot (another platform, an older C
+        library) is passed over and said: the runtime works without it."""
+        for wheel in wheels:
+            try:
+                uv.run("pip", "install", "--quiet", "--python", str(python), "--no-config", "--no-deps", str(wheel))
+            except RuntimeError as error:
+                self.record("refused", f"{wheel.name} did not install, so this computer keeps the Python waiter: {error}"[:1000])
 
     @staticmethod
     def digest(path: Path) -> str:

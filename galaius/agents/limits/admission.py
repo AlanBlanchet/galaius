@@ -25,6 +25,7 @@ from galaius.agents import registry as reg
 from galaius.agents.limits.ceiling import RUN_SCOPE_PREFIX, slice_cgroup
 from galaius.agents.limits.subscriptions import Subscription
 from galaius.agents.limits.switch_policy import SwitchPolicy
+from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 
 #: Why a turn waits: its login's usage window is shut, its login was lost, or the agents' memory is past its soft limit.
@@ -330,7 +331,7 @@ class SoftMemory(BaseModel):
         stalled = stall is not None and stall[0] >= self.stall_percent and not ours
         stall_clear = stall is None or stall[1] < self.stall_release_percent or ours
         moment = time.time() if now is None else now
-        with reg.shared_state("memory-hold") as (raw, write, _keep):
+        with reg.shared_state(PLACE_RULES.line.memory_state) as (raw, write, _keep):
             since = _since(raw)
             if (slice_clear and pc_clear and stall_clear) or (since is None and not slice_over and not pc_short and not stalled):
                 if since is not None:

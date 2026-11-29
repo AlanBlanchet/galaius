@@ -111,6 +111,7 @@ BYPASSING = {"os.system", "os.popen", "os.spawnl", "os.spawnle", "os.spawnlp", "
 BYPASS_ALLOWED = {
     ("mcp/endpoint.py", "os.execv"): "the shared relay, turned off on win32 a few lines above",
     ("upgrade/handoff.py", "os.execv"): "POSIX only: Windows hands over through a child (`continue_in`, `replace`)",
+    ("agents/turns/parking.py", "os.execv"): "Linux only: a dispatcher parks only where `spawn_line.native_program` finds the native program",
     ("machine/sign_in_browser.py", "os.startfile"): "opens the person's browser, a windowed program, no console",
     ("diagnostics/feedback.py", "os.startfile"): "opens the person's browser, a windowed program, no console",
     ("machine/tray/windows.py", "os.startfile"): "opens the person's browser, a windowed program, no console",

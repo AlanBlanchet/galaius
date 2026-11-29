@@ -19,6 +19,8 @@ from typing import ClassVar, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
+from galaius.config.place_rules import PLACE_RULES
+
 if sys.platform == "win32":
     from ctypes import wintypes
 
@@ -501,7 +503,7 @@ def process_exited(pid: int) -> bool:
     return fields is not None and bool(fields) and fields[0] in ("Z", "X")
 
 
-_SHELLS = frozenset({"bash", "sh", "dash", "zsh"})
+_SHELLS = frozenset(PLACE_RULES.rest_shells)
 
 
 def _children(pid: int) -> list[int]:
@@ -517,7 +519,7 @@ def _children(pid: int) -> list[int]:
 
 def sleeps_in_shell(pid: int) -> bool:
     """Whether `pid` (an agent CLI) only waits out a timer: it has a shell child (a tool call's) and every process
-    at the end of its tool shells' trees is `sleep`, so it runs nothing. A poll loop between two of its commands
+    at the end of its tool shells' trees is `sleep` (`PlaceRules.rest_program`), so it runs nothing. A poll loop between two of its commands
     reads False for that moment. Linux only (`/proc`); False elsewhere, where it cannot tell."""
     if sys.platform in ("win32", "darwin"):
         return False
@@ -529,7 +531,7 @@ def sleeps_in_shell(pid: int) -> bool:
             leaves.extend(process_program(node) for node, children in ended if not children and node != shell)
             below = [child for _node, children in ended for child in children]
             depth += 1
-    return bool(leaves) and all(leaf == "sleep" for leaf in leaves)
+    return bool(leaves) and all(leaf == PLACE_RULES.rest_program for leaf in leaves)
 
 
 #: How a run's own scope is named (`ceiling.run_scope_name`): this prefix, the run id, a nonce.

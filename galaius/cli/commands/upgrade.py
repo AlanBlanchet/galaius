@@ -8,6 +8,7 @@ from cyclopts import App
 
 from galaius.config.user import UserConfig
 from galaius.upgrade.check import UpgradeCheck
+from galaius.upgrade.native import NativeProgram
 from galaius.upgrade.store import Runtime, RuntimeStore
 
 upgrade_app = App(name="upgrade", help="Automatic upgrades: status, check now, pin, turn off, go back.")
@@ -39,9 +40,13 @@ def upgrade_status() -> None:
 @upgrade_app.command(name="check")
 def upgrade_check(background: bool = False) -> None:
     """Check for a newer signed release now; install and activate it when there is one."""
-    outcome = UpgradeCheck.configured().run()
+    check = UpgradeCheck.configured()
+    outcome = check.run()
     if not background:
         print(outcome)
+        return
+    # Compiling takes minutes: the unattended check does it, never one a person is waiting on.
+    NativeProgram(store=check.store, enabled=check.config.native_build).ensure()
 
 
 @upgrade_app.command(name="use")

@@ -20,6 +20,7 @@ from galaius.agents.providers import (
 )
 from galaius.agents.spawn_line import SpawnLine
 from galaius.cli.commands.agents.app import agents_app
+from galaius.config.place_rules import PLACE_RULES
 
 
 
@@ -183,12 +184,13 @@ def agents_events(run_id: str, limit: int = 30, machine: str | None = None) -> N
 
 
 @agents_app.command(name="wait")
-def agents_wait(run_ids: list[str], timeout: float = 600.0) -> None:
+def agents_wait(run_ids: list[str], timeout: float = PLACE_RULES.wait_default_timeout) -> None:
     """Wait until every named run has ended (or --timeout seconds), then print each one's final report. Exit 1 when one
     is still at work at the timeout (its id said, and how long it has been silent), 2 for an id naming no run, 3 when a
     message for the run waiting (`GALAIUS_RUN_ID`) arrived first: it reaches that run at its next step."""
+    front = handback.FrontWait.taken()
     try:
-        waited = handback.wait(run_ids, timeout=timeout, asker=os.environ.get("GALAIUS_RUN_ID"))
+        waited = handback.wait(run_ids, timeout=timeout, asker=os.environ.get("GALAIUS_RUN_ID"), stepped_aside=front is not None and front.stepped_aside)
     except LookupError as error:
         print(f"ERROR: {error}", file=sys.stderr)
         raise SystemExit(2) from None
@@ -198,7 +200,7 @@ def agents_wait(run_ids: list[str], timeout: float = 600.0) -> None:
         print(f"A message for you arrived from {waited.message.writer}: wait cut short. Still at work: {', '.join(pending)}")
         raise SystemExit(3)
     if pending:
-        print(f"Still at work after {timeout:g} s: {', '.join(pending)}")
+        print(f"Still at work after {timeout if front is None else front.timeout:g} s: {', '.join(pending)}")
         raise SystemExit(1)
 
 

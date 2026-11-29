@@ -1,0 +1,20 @@
+# The native program as a platform wheel (`scripts/release.py build --native`): installed, `galaius-front` sits beside
+# the runtime's interpreter, where the Python CLI looks for it. A computer with no wheel for its platform needs none.
+[project]
+name = "galaius-front"
+dynamic = ["version"]
+description = "Native front of the galaius CLI"
+license = "MIT"
+requires-python = ">=3.11"
+
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+bindings = "bin"
+strip = true
+
+# No bill of materials in the wheel: it carries a random serial, and the release host compares builds byte for byte.
+[tool.maturin.sbom]
+rust = false

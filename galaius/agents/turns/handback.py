@@ -27,9 +27,12 @@ from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent, named, quote
 from galaius.agents.catalog.relations import live, one_read, owed
 from galaius.agents.spawn_line import SpawnLine
+from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
+from galaius.upgrade.handoff import Handoff
+from galaius.upgrade.store import Addressed
 
 log = logging.getLogger(__name__)
 
@@ -126,7 +129,7 @@ class Report(BaseModel):
 def _pending(run: reg.AgentRun) -> bool:
     """Still to end: its process is on a turn (or starting one), or a message waits for it that it reads (a run a stop
     holds reads none until a person releases it: `registry.AgentRun.held_at`)."""
-    return (run.status in ("starting", "running", "waiting") and run.process_running()) \
+    return (run.status in PLACE_RULES.at_work and run.process_running()) \
         or (run.held_at is None and any(item.state in {"pending", "running"} for item in agent_queue.items_seen(run.run_id)))   # a look, never a wait on its lock
 
 
@@ -466,19 +469,39 @@ class Waited(BaseModel):
                 for report in self.reports if report.pending]
 
 
-def wait(run_ids: Sequence[str], *, timeout: float, interval: float = 2.0, asker: str | None = None) -> Waited:
+class FrontWait(BaseModel):
+    """What the native front (`rust/front`) hands the `agents wait` it turns into, in `Handoff.front_wait`, once its own
+    waiting ends: the timeout that was asked (`--timeout` is then what is left of it), and whether it gave the asking
+    run's place back, which this wait then ends as its own (`wait(stepped_aside=True)`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    timeout: float
+    stepped_aside: bool
+
+    @classmethod
+    def taken(cls) -> Self | None:
+        """What this process was handed; None for a wait no front began."""
+        said = Addressed.get(Handoff.front_wait)
+        return None if said is None else cls.model_validate_json(said)
+
+
+def wait(run_ids: Sequence[str], *, timeout: float, interval: float = PLACE_RULES.wait_interval_seconds, asker: str | None = None,
+         stepped_aside: bool = False) -> Waited:
     """Each run's report once none of them is pending, or at `timeout` with the pending ones marked; for a run whose brief
     was relaunched on another model (`registry.relaunch_owed`), the run that took it (`live`). A short id is resolved;
     a run still waiting in this computer's line (`SpawnLine`) is pending; an id naming no run is refused (`LookupError`).
     A message `asker` (the run waiting, `GALAIUS_RUN_ID`) reads at its next step (`agent_queue.next_step_read`) ends the
     wait at once, never after a 10-minute wait (2026-10-16: the owner's words reached the coordinator 9.4 min late); one
     it reads only once its turn ends leaves the wait running. While one is pending, `asker`'s place on this computer is
-    free for the line; it counts again as soon as the wait returns (`SpawnLine.aside`)."""
+    free for the line; it counts again as soon as the wait returns (`SpawnLine.aside`). `stepped_aside`: that place was
+    given back already, by the front this wait began in (`FrontWait`)."""
     line = SpawnLine.here()
     waiting = reg.get_run(asker) if asker is not None else None
     deadline = time.monotonic() + timeout
-    stepped_aside = False
     with ExitStack() as aside:
+        if stepped_aside and asker is not None:
+            aside.enter_context(line.leaving(asker))
         while True:
             reports: list[Report] = []
             for asked in run_ids:
