@@ -639,6 +639,13 @@ def test_an_agent_pointing_to_a_tier_runs_under_the_tier_its_catalog_carries(cat
 
     assert policy_under("aa.intelligence >= 93% and provider ~ claude").criterion_for("fixture-worker") == "aa.intelligence >= 93% and provider ~ claude"
     assert policy_under("aa.coding_agent_index >= 95%").criterion_for("fixture-worker") == "aa.coding_agent_index >= 95%"
+    # A parent's older pin of the role (its former rule) starts under the tier its head points to now.
+    head = next(agent for agent in worn if agent.role_key == "fixture-worker")
+    former = head.model_copy(update={"revision": uuid4(), "criteria": "price.in >= 1"})
+    tiered = CatalogSnapshot.model_validate(AgentCatalogSnapshot.create(worn, base.paradigms, tiers=(ModelTier(name="critical", criteria="price.in < 2"),)).model_dump())
+    pinned = AgentCatalog(connection=CatalogConnection(endpoint="http://localhost:8767", auth_mode="machine", workspace_id=uuid4()),
+                          snapshot=tiered, fetched_at=datetime.now(UTC), selection=AgentInstructionSet(agent=former, prompts=base.paradigms))
+    assert Policy.from_catalog(pinned).criterion_for("fixture-worker") == "price.in < 2"
     with pytest.raises(ValidationError):
         CatalogSnapshot.model_validate(AgentCatalogSnapshot.create(worn, base.paradigms, tiers=(ModelTier(name="critical", criteria="not a rule ((("),)).model_dump())
 

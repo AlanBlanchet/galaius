@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any, Literal, get_args
-from galaius_core import AgentRelation, AgentRevisionRef, ReasoningLevel
+from galaius_core import AgentRelation, AgentRevisionRef, ReasoningLevel, tier_of
 
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.catalog.connection import CatalogConnectionError
@@ -179,13 +179,17 @@ class Policy:
             [section for section in raw if section not in ("defaults", "coarse_tool_policy")]
             + [f"defaults.{key}" for key in defaults if key not in LOCAL_DEFAULTS]))
         policy.providers = {program: False for program in catalog.snapshot.programs_off}
+        # An agent the workspace now points at a tier runs under it on every start, a pinned older revision of it included:
+        # instructions are what a pin holds, the model rule is today's (a conversation alive across the change would keep
+        # starting its delegates under their former rule).
+        tiered = {head.id: head.criteria for head in catalog.snapshot.agents if tier_of(head.criteria) is not None}
         # The workspace's tiers are its profiles: an agent's `@critical` runs under the one rule its catalog carries.
         policy.profiles = {tier.name: tier.criteria for tier in catalog.snapshot.tiers}
         for agent in catalog.launch_agents:
             if agent.role_key is None:
                 continue
-            if agent.criteria:
-                policy.agents[agent.role_key] = agent.criteria
+            if criteria := tiered.get(agent.id, agent.criteria):
+                policy.agents[agent.role_key] = criteria
             elif agent.model is not None:
                 policy.agents[agent.role_key] = agent.model.id
             policy.reasoning[agent.role_key] = agent.reasoning
