@@ -31,6 +31,11 @@ WHEEL = b"not really a wheel"
 LOCK = b"# nothing\n"
 
 
+#: The releases here were published yesterday: within their 60 days, whatever day the tests run (a fixed date expired
+#: them all on 2026-11-27), and past the minute the expired one below ran out.
+PUBLISHED = (datetime.now(UTC) - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 def release(version: str, minutes: int, **changes) -> Release:
     at = PUBLISHED + timedelta(minutes=minutes)
     wheels = tuple(ReleaseFile(name=name, version=version, sha256=hashlib.sha256(WHEEL).hexdigest(), file=f"{name.replace('-', '_')}-{version}-py3-none-any.whl")

@@ -20,6 +20,7 @@ from galaius.agents.turns import record_recall
 from galaius.agents.turns import facts as turn_facts
 from galaius.agents.turns import review_marks as turn_review_marks
 from galaius.agents import registry as reg
+from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.host.file_stamp import FileStamp
 from galaius.agents.transport.events import AgentEvent, Relation
@@ -56,7 +57,7 @@ TurnOpener = Literal["person", "report", "continuation", "peer"]
 #: Where an agent's own words start in a message it sent (`registry.AgentRun.handoff_header`).
 _CONTENT = "\n[Agent content]\n"
 #: What a run at work is doing, as its record says (a queued message alone is not work a card names).
-_AT_WORK = frozenset({"starting", "running", "waiting"})
+_AT_WORK = frozenset(PLACE_RULES.at_work)
 #: Ended runs whose session can take a next turn (every ending but a run cancelled before it started): a spawn of its
 #: role hands it the task (`spawn_line.Spawn._misfit`).
 REUSABLE: frozenset[str] = reg.TERMINAL_STATUSES - {"cancelled"}

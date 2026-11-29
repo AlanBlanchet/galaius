@@ -37,6 +37,7 @@ from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.agents.tool_gateway import AgentToolList, ToolGateway
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.catalog.vocabulary import TouchScope
+from galaius.config.place_rules import PLACE_RULES
 from galaius.host.atomic_file import replace_held_open
 from galaius.host.file_lock import exclusive
 from galaius.host.paths import UserPaths
@@ -63,7 +64,7 @@ class PolicyError(ValueError):
 
 #: How vendor CLIs address an MCP server's tools. galaius's own tools are the ones named here,
 #: so the prefix is added rather than typed forty times.
-TOOL_PREFIX = "mcp__galaius__"
+TOOL_PREFIX = PLACE_RULES.tool_prefix
 
 #: What a catalog-connected PC still reads from ~/.galaius/agents.json's `defaults`: the permission its agents start with,
 #: a ceiling the web never raises (`MachineAgentSettings`). Every rule choosing a model or a program is the catalog's.

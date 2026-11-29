@@ -55,6 +55,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.agents import messaging
 from galaius.agents import agent_queue
+from galaius.agents.turns import parking
 from galaius.agents.spawn_wait import POLL_SECONDS, YIELDED, published, verdict
 from galaius.agents.catalog import relations
 from galaius.agents.turns.critic_rounds import CriticRounds, turn_of
@@ -68,6 +69,7 @@ from galaius.agents.policy import TOOL_PREFIX, Policy, PolicyError
 from galaius.agents.providers import provider_for
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, load_policy, resolve_role, run_agent, tools_of
+from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.isolation.fence import FenceSpec
 from galaius.machine.web_runs import WebRuns
@@ -84,9 +86,9 @@ ITS_AGENTS = "ses agents"
 WAITED_NAMED_MAX = 3
 ASIDE = f"attend {ITS_AGENTS}, place rendue"
 #: How long after stepping aside a run's agent may still write (the call it waits in, flushed) and stay aside (`Aside.stands_aside`).
-ASIDE_GRACE_SECONDS = 15.0
+ASIDE_GRACE_SECONDS = PLACE_RULES.aside_grace_seconds
 #: How long a run's agent writes nothing, its tool call only a `sleep`, before its place is given back (`SpawnLine._resting`).
-REST_SECONDS = 60.0
+REST_SECONDS = PLACE_RULES.rest_seconds
 RESTING = "dort dans un sleep, place rendue"
 #: How long a spawn that could not start stays readable (`agents list`, `agents events`) before it is forgotten.
 FAILED_KEPT_SECONDS = 24 * 3600.0
@@ -96,16 +98,17 @@ LOST_TASK_CHARS = 200
 #: (`SpawnLine._prune`, `revive`) before it is told lost: one whose start kills its own process each time must end somewhere.
 REVIVALS_MAX = 3
 
-#: The tools a run may be served and still take no place (`takes_place`): none starts a process or a browser on this PC.
-#: Galaius's own by name after `TOOL_PREFIX`: its conversation reads, and its connector tools (`ext__`: calls to the server).
-LIGHT_TOOLS = frozenset({"Read", "Grep", "Glob", "LS", "NotebookRead", "WebFetch", "WebSearch", "TodoWrite", "SendMessage", "ListAgents",
-                         f"{TOOL_PREFIX}conversation_search", f"{TOOL_PREFIX}conversation_read"})
-LIGHT_PREFIXES = (f"{TOOL_PREFIX}ext__",)
+#: The tools a run may be served and still take no place (`takes_place`), galaius's own among them: its conversation reads
+#: and its connector tools (`ext__`: calls to the server).
+LIGHT_TOOLS = frozenset(PLACE_RULES.light_tools) | {f"{TOOL_PREFIX}{name}" for name in PLACE_RULES.light_own_tools}
+LIGHT_PREFIXES = tuple(f"{TOOL_PREFIX}{start}" for start in PLACE_RULES.light_own_prefixes)
 
+#: The line's shared state (`Place`).
+LINE_STATE = PLACE_RULES.line.state
 #: The head's publication for the lean waiters (`SpawnLine._publish`, `spawn_wait.verdict`), shared state beside the line's.
-READY_STATE = "spawn-ready"
+READY_STATE = PLACE_RULES.line.ready_state
 #: How long an unchanged publication stands before the head writes it again (under `spawn_wait.READY_TTL`).
-READY_REFRESH_SECONDS = 5.0
+READY_REFRESH_SECONDS = PLACE_RULES.line.ready_refresh_seconds
 #: How long the probe for the lean waiter in the active runtime may take (`SpawnLine._waiter`).
 PROBE_SECONDS = 10.0
 
@@ -811,6 +814,30 @@ class AtWork(BaseModel):
         return parent in self.taken and self.taken[parent] not in self.taken and parent not in self.taken.values()
 
 
+class LineGates(BaseModel):
+    """What the native waiter's gates read, as the process starting it reads them (`rust/front`, `waiter::Gates`): the
+    places limit, the agents' soft memory limits, and the files that say who takes a place."""
+
+    model_config = ConfigDict(frozen=True)
+
+    limit: int
+    memory: SoftMemory | None
+    #: The registry folder (`registry.agents_dir`).
+    agents: Path
+    #: The runs the owner started from the web, never counted (`WebRuns`).
+    web_runs: Path
+
+
+def native_program() -> str | None:
+    """The native program of the active runtime (`rust/front`), beside its interpreter; None where it holds none (no
+    release ships it yet), off Linux, switched off (`GALAIUS_FRONT=off`), or with a registry outside the home folder (the
+    program opens it from there only)."""
+    program = Path(active_interpreter()).with_name(PLACE_RULES.line.native_program)
+    if sys.platform != "linux" or os.environ.get("GALAIUS_FRONT") == "off" or not program.is_file() or not os.access(program, os.X_OK):
+        return None
+    return str(program) if reg.agents_dir().is_relative_to(Path.home()) else None
+
+
 class SpawnLine(BaseModel):
     """This computer's line (`registry.shared_state("spawn-line")`)."""
 
@@ -844,7 +871,7 @@ class SpawnLine(BaseModel):
     @contextmanager
     def _places(self) -> Iterator[list[Place]]:
         """The line, pruned (`_listed`). Taken before `_asides` whenever both are."""
-        with _listed("spawn-line", Place) as places:
+        with _listed(LINE_STATE, Place) as places:
             places[:] = self._prune(places)
             yield places
 
@@ -959,7 +986,7 @@ class SpawnLine(BaseModel):
         """The runs set aside, those whose holder is gone dropped, and the waits ended within `waiting_gap_seconds`. Its
         own state: a waiter of an older galaius rewrites the line, and would turn an entry it cannot read there into a
         failed spawn."""
-        with _listed("spawn-aside", Aside) as asides:
+        with _listed(PLACE_RULES.aside_state, Aside) as asides:
             asides[:] = self._live(asides)
             yield asides
 
@@ -970,7 +997,7 @@ class SpawnLine(BaseModel):
     def _places_seen(self) -> list[Place]:
         """The line as `_places` gives it, read without its lock and never written back (`_seen`): what a reader shows
         (`agents list`, `agents events`) never waits behind a spawn holding the line (2026-11-16)."""
-        return self._prune(_seen("spawn-line", Place))
+        return self._prune(_seen(LINE_STATE, Place))
 
     def standing(self) -> tuple[Load, list[Place]]:
         """What works here against the limit now, and the spawns still waiting (a run held, or only for a place), read without
@@ -1049,7 +1076,7 @@ class SpawnLine(BaseModel):
         """What the run list says of each run waiting on its agents, in place of its last activity: past
         `waiting_flag_minutes`, which runs and since when (`Aside.said`, 2026-10-17 « still wasting time / inference /
         usage on stupid things »); before, `ASIDE` while its place is free."""
-        at_work, now, flag = self._at_work([], self._live(_seen("spawn-aside", Aside))), time.time(), self.waiting_flag_minutes * 60
+        at_work, now, flag = self._at_work([], self._live(_seen(PLACE_RULES.aside_state, Aside))), time.time(), self.waiting_flag_minutes * 60
         giving = at_work.giving()
         # a resumed turn held (`resuming`): why, in place of its last activity
         held = {place.run_id: place.said for place in self._places_seen() if place.spawn is None and place.state == "waiting" and place.said}
@@ -1096,12 +1123,19 @@ class SpawnLine(BaseModel):
             asides[:] = [aside for aside in asides if aside.run_id != run.run_id or aside.left_at is None]
             asides.append(Aside(run_id=run.run_id, since=now, waits_on=list(waits_on), waiting_since=min(earlier, default=now),
                                 holder=me, holder_started=process_started(me)))
+        with self.leaving(run.run_id):
+            yield
+
+    @contextmanager
+    def leaving(self, run_id: str) -> Iterator[None]:
+        """Run `run_id`, set aside, counts again as the block ends: every entry of its own still open is ended. The way out
+        of `aside`, and of a wait whose place the native front (`rust/front`) gave back before handing it over."""
         try:
             yield
         finally:
             with self._asides() as asides:
                 left = time.time()
-                asides[:] = [aside.model_copy(update={"left_at": left}) if aside.run_id == run.run_id and aside.left_at is None else aside
+                asides[:] = [aside.model_copy(update={"left_at": left}) if aside.run_id == run_id and aside.left_at is None else aside
                              for aside in asides]
 
     def enter(self, spawn: Spawn) -> Admission:
@@ -1183,10 +1217,13 @@ class SpawnLine(BaseModel):
         return Admission(run_id=run_id, ahead=ahead, load=load, held=said)
 
     def _hold(self, run_id: str, spawn: Spawn, asker: int) -> None:
-        """Start the waiter holding `run_id`'s place, writing to the run's own stderr file (`_prune` quotes it)."""
+        """Start the waiter holding `run_id`'s place (the native one where the active runtime holds it, `_native_waiter`),
+        writing to the run's own stderr file (`_prune` quotes it)."""
         try:
             with reg.open_stderr(run_id, append=True) as stderr:
-                process = reg.start_participant(*self._waiter(run_id), cwd=spawn.cwd, contain=True, stderr=stderr)
+                native = self._native_waiter(run_id)
+                process = (reg.start_detached(native, cwd=spawn.cwd, contain=True, stderr=stderr) if native is not None
+                           else reg.start_participant(*self._waiter(run_id), cwd=spawn.cwd, contain=True, stderr=stderr))
         except OSError as error:
             self._settle(run_id, f"its waiter could not start: {error}")
             raise
@@ -1195,11 +1232,29 @@ class SpawnLine(BaseModel):
                 if place.run_id == run_id and place.state == "waiting" and place.holder == asker:
                     places[index] = place.model_copy(update={"holder": process.pid, "holder_started": process_started(process.pid)})
 
+    def _native_waiter(self, run_id: str) -> list[str] | None:
+        """The command of `run_id`'s native waiter (`rust/front`, `line wait`): a program of a few MB at most that asks the
+        line's gates itself and starts the full waiter only once they let the run start. None without the program."""
+        program = native_program()
+        return None if program is None else [program, "line", "wait", run_id, self.gates().model_dump_json(), active_interpreter()]
+
+    def keeper(self, program: str, kept: parking.Kept) -> list[str]:
+        """The command a dispatcher parked with `kept` becomes (`rust/front`, `hub park`)."""
+        return [program, "hub", "park", kept.model_dump_json(), self.gates().model_dump_json(), active_interpreter()]
+
+    def waits_only_for_a_place(self, run_id: str) -> bool:
+        """Whether `run_id`'s resumed turn waits in line for a place and nothing else: the line's gates alone decide it."""
+        place = next((place for place in self._places_seen() if place.run_id == run_id), None)
+        return place is not None and place.spawn is None and place.queued()
+
+    def gates(self) -> LineGates:
+        return LineGates(limit=self.limit, memory=self.memory, agents=reg.agents_dir(), web_runs=WebRuns.in_folder(UserPaths.config()).path)
+
     @staticmethod
     def _waiter(run_id: str) -> tuple[str, ...]:
         """The module and arguments of `run_id`'s waiter: the lean one, or the full one alone when the active runtime (the
         waiter's, `participant_argv`) is another build than this one and holds no `spawn_wait` (a rollback, a checkout)."""
-        lean = ("galaius.agents.spawn_wait", run_id, str(reg.shared_state_path("spawn-line")), str(reg.shared_state_path(READY_STATE)))
+        lean = ("galaius.agents.spawn_wait", run_id, str(reg.shared_state_path(LINE_STATE)), str(reg.shared_state_path(READY_STATE)))
         interpreter = active_interpreter()
         if interpreter == sys.executable:
             return lean
@@ -1438,14 +1493,15 @@ class SpawnLine(BaseModel):
             places[index] = place = place.model_copy(update={"state": "starting"})
             return place
 
-    def wait(self, run_id: str, *, lean: int | None = None) -> bool:
+    def wait(self, run_id: str, *, lean: int | None = None, once: bool = False) -> bool:
         """The waiter: once `run_id` may start, start it, then free its place; ends when the place is gone. `lean` (the pid of
-        the lean waiter this is the child of, `spawn_wait`): True, the place handed back to it, when the run may not start yet and `spawn_wait.verdict`
-        says it need not be looked at every `POLL_SECONDS`."""
+        the lean or native waiter this is the child of): True, the place handed back to it, when the run may not start yet and
+        `spawn_wait.verdict` says it need not be looked at every `POLL_SECONDS`, or at once when `once` (the native waiter, which
+        judges the head's turn itself)."""
         while True:
             while (turn := self._turn(run_id)) == "wait":
-                if lean is not None and os.getppid() == lean and verdict(reg.shared_state_seen("spawn-line"), reg.shared_state_seen(READY_STATE), run_id, now=time.time(),
-                                      since=time.time()) == "sleep":
+                if lean is not None and os.getppid() == lean and (once or verdict(
+                        reg.shared_state_seen(LINE_STATE), reg.shared_state_seen(READY_STATE), run_id, now=time.time(), since=time.time()) == "sleep"):
                     if self._hand_back(run_id, lean):
                         return True
                 time.sleep(POLL_SECONDS)
@@ -1478,12 +1534,14 @@ class SpawnLine(BaseModel):
 
 def main() -> None:
     arguments = sys.argv[1:]
+    once = arguments[-1:] == ["--once"]
+    arguments = arguments[:-1] if once else arguments
     lean = int(arguments[2]) if len(arguments) == 3 and arguments[1] == "--yields" and arguments[2].isdigit() else None
-    if len(arguments) != 1 and lean is None:
-        raise SystemExit("usage: python -m galaius.agents.spawn_line RUN_ID [--yields LEAN_PID]")
+    if len(arguments) != 1 and lean is None or once and lean is None:
+        raise SystemExit("usage: python -m galaius.agents.spawn_line RUN_ID [--yields WAITER_PID [--once]]")
     share_malloc_arenas()  # one waiter per spawn in line, 12 threads each: ~120 of its 252 MB sat in their arenas (2026-11-09)
     RuntimeStore.default().register(Runtime.own(), os.getpid())  # its runtime stays until it ends
-    raise SystemExit(YIELDED if SpawnLine.here().wait(arguments[0], lean=lean) else 0)
+    raise SystemExit(YIELDED if SpawnLine.here().wait(arguments[0], lean=lean, once=once) else 0)
 
 
 if __name__ == "__main__":

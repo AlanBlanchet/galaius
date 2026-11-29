@@ -55,6 +55,7 @@ from galaius.agents.providers import PROVIDERS, AgentProvider, DeniedTool, held_
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.isolation.fence import FenceSpec
+from galaius.config.place_rules import PLACE_RULES
 from galaius.host.paths import UserPaths
 from galaius.host.file_lock import LockTimeout, SoleHolder, exclusive
 from galaius.host.file_stamp import FileStamp
@@ -80,11 +81,9 @@ RunStatus = Literal[
 ]
 #: The word older records used for "its process is gone and nothing recorded an ending". Coerced
 #: at the typed edge (`AgentRun.settled_word`) so a record written months ago still reads.
-_LEGACY_INTERRUPTED = "crashed"
+_LEGACY_INTERRUPTED = PLACE_RULES.formerly_interrupted
 #: Statuses that mean the run will never do anything again.
-TERMINAL_STATUSES: frozenset[str] = frozenset(
-    {"done", "failed", "cancelled", "interrupted", "stopped"}
-)
+TERMINAL_STATUSES: frozenset[str] = frozenset(PLACE_RULES.terminal_statuses)
 RunKind = Literal["process", "conversation", "provider_child"]
 #: Who started a run: `pc` a terminal or an agent of this PC's owner; `web` his server, with the logins he offers (or one it
 #: has since moved); `workflow` a server step naming none: it and its children never leave the login they start on.
@@ -821,9 +820,14 @@ def start_participant(module: str, *arguments: str, cwd: str, environment: Mappi
     `environment` (`participant_environment` of this process's own when None), in `cwd` when it is a folder
     (`participant_argv`). `contain`:
     in a scope of its own in the agents' slice (`ceiling.contained`), so stopping its starter's scope never ends it."""
-    argv = participant_argv(module, *arguments)
+    return start_detached(participant_argv(module, *arguments), cwd=cwd, environment=environment, contain=contain, stderr=stderr)
+
+
+def start_detached(argv: Sequence[str], *, cwd: str, environment: Mapping[str, str] | None = None,
+                   contain: bool = False, stderr: int | BinaryIO = subprocess.DEVNULL) -> subprocess.Popen:
+    """`argv`, a program working on runs here, started as `start_participant` starts a module of galaius."""
     return subprocess.Popen(
-        contained(argv) if contain else argv, cwd=cwd if cwd and Path(cwd).is_dir() else ".",
+        contained(argv) if contain else list(argv), cwd=cwd if cwd and Path(cwd).is_dir() else ".",
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
         env=participant_environment(Caller.environ(environment)), **detached_options(),
     )
@@ -3076,7 +3080,7 @@ def _status_for(run: AgentRun, *, depth: int = 0) -> RunStatus:
         host = _read_record(run.parent_run_id or run.root_run_id or "") if (run.parent_run_id or run.root_run_id) else None
         if host is None:
             return run.status
-        return run.status if _status_for(host, depth=depth + 1) in ("starting", "running", "waiting") else "interrupted"
+        return run.status if _status_for(host, depth=depth + 1) in PLACE_RULES.at_work else "interrupted"
     if run.kind == "conversation":
         # A conversation resting between turns (`waiting`) holds its process like one at work: with the process gone nothing
         # reads its next message but a resume, so it is cut off like any run (2026-11-21: 12 finished probe runs read `waiting`

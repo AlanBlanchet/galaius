@@ -25,6 +25,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from galaius.agents.history.editor_words import Typed
+from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import FRUSTRATION
 from galaius.host.paths import UserPaths
 
@@ -36,7 +37,7 @@ RECORD = re.compile(rf"^(?![.#])(?!.*\.queue\.json$){_ID}\.json$")
 #: The statuses the registry keeps a run in for good (`registry.TERMINAL_STATUSES`; a test holds the two equal).
 TERMINAL = frozenset({"done", "failed", "cancelled", "interrupted", "stopped"})
 #: The statuses a record keeps while its process is expected to run: only these are checked against the process table.
-AT_WORK = frozenset({"starting", "running", "waiting"})
+AT_WORK = frozenset(PLACE_RULES.at_work)
 #: How long a run may be `starting` with no live process before it reads `gone`: a launch records its process a moment after its record.
 LAUNCH_GRACE = 600.0
 #: How long after its ending is recorded a run still reads as coming back while its queue holds a message (`registry.SETTLE_GAP_SECONDS`).

@@ -13,6 +13,7 @@ from galaius.account.caller import Caller
 from galaius_core.tools.settings import VLM_MIN_DIM_DEFAULT, VLM_MAX_DIM_DEFAULT
 
 from galaius.agents.providers import MEDIA_PROVIDERS
+from galaius.config.place_rules import PLACE_RULES
 from galaius.models.breaker import CircuitBreaker
 from galaius.models.spec import ModelRole
 from galaius.lazy import deferred
@@ -402,6 +403,9 @@ class Config(BaseSettings):
     upgrade_check_seconds: Annotated[int, Field(ge=30)] = 300
     # Fall back to GitHub releases when no Galaius server is set up (never on a server error).
     upgrade_github: bool = False
+    # Compile the native program (`rust/front`) on this computer for the active release, from the public commit it names, at
+    # the lowest priority; Linux with cargo and a C compiler only (`galaius.upgrade.native`). Off: the Python path.
+    native_build: bool = True
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
     vlm_min_dim: int = VLM_MIN_DIM_DEFAULT
     detection_max_retries: int = 3  # judge-driven re-detection passes to recover missed elements
@@ -426,12 +430,12 @@ class Config(BaseSettings):
     agent_runs_max: Annotated[int, Field(ge=1)] = 6
     # Roles whose runs never wait for a place (spawned or resumed): they are counted, never held. The deploy owner behind builders
     # waited 50 min twice (2026-11-24) while the slices it ships waited on it; a deployer's own memory is the memory hold's to refuse.
-    agent_runs_unqueued_roles: tuple[str, ...] = ("deployer",)
+    agent_runs_unqueued_roles: tuple[str, ...] = PLACE_RULES.unqueued_roles
     # Minutes a run's only activity may be waiting on other runs (`galaius agents wait`) before the run list flags it
     # (« attend 83da9bab depuis 14 min »): waiting on another agent, a run ends its turn and the reply resumes it.
     agent_waiting_flag_minutes: Annotated[float, Field(gt=0)] = 5.0
     # Seconds between two such waits of a run within which the second carries on the first's start (a loop of short waits).
-    agent_waiting_gap_seconds: Annotated[float, Field(ge=0)] = 60.0
+    agent_waiting_gap_seconds: Annotated[float, Field(ge=0)] = PLACE_RULES.waiting_gap_seconds
     # How old a message may be for the sweep that hands a message pending behind a dispatcher a power-off took to a dispatcher again
     # (`galaius.agents.agent_queue.revive_orphans`): an older one is told expired and wakes nothing, since an ended run never starts by itself.
     agent_message_expiry_hours: Annotated[float, Field(gt=0)] = 2.0

@@ -6,7 +6,8 @@ real thing. This module imports the standard library alone: it reads the line's 
 at each change, read here with no lock) and the ready file its head publishes (`#spawn-ready.state`), and starts the
 full waiter (`python -m galaius.agents.spawn_line RUN_ID --yields`) as its child once `verdict` says its run may be next.
 That child decides as it always did (`SpawnLine._turn`); a wake that proves wrong costs one full process until it
-looks, then it hands the place back (`SpawnLine.wait`, exit `YIELDED`) and this process sleeps again.
+looks, then it hands the place back (`SpawnLine.wait`, exit `YIELDED`) and this process sleeps again. Where the
+runtime holds the native waiter (`rust/front`, `line wait`), that program waits instead of this one.
 
 Who wakes (`verdict`): the first run waiting only for a place (the head: the one full waiter that stays); a run the head
 published as startable ahead of the line (a child sharing its parent's place, or whose parent set its place aside); a run
@@ -27,19 +28,23 @@ import sys
 import time
 from typing import Literal
 
+#: The line's figures (`galaius.config.place_rules.LineRules`, the native waiter's too), read here from their one file
+#: with the standard library alone.
+with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "place_rules.json"), "rb") as _rules:
+    _LINE = json.load(_rules)["line"]
 #: How often a lean waiter, a full one, or a resume looks whether its turn came (`SpawnLine.wait`, `agent_queue.dispatch`).
-POLL_SECONDS = 3.0
+POLL_SECONDS: float = _LINE["poll_seconds"]
 #: A ready file (`SpawnLine._publish`) older than this names nobody: its head is gone.
-READY_TTL = 15.0
+READY_TTL: float = _LINE["ready_ttl_seconds"]
 #: With no head publishing for this long since the lean waiter began, or since its last publication, every run wakes.
-STALE_SECONDS = 30.0
+STALE_SECONDS: float = _LINE["stale_seconds"]
 #: A run held by a cause naming no reopening (the memory, a lost login) is looked at by a full waiter this often.
-HOLD_RECHECK_SECONDS = 30.0
+HOLD_RECHECK_SECONDS: float = _LINE["hold_recheck_seconds"]
 #: One held by the switch rule (a lower reading may end it before any reset), this often: a full waiter costs 2.5 s of CPU and
 #: 94 MB to start (2026-11-28).
-SWITCH_RECHECK_SECONDS = 300.0
-#: What the full waiter exits with when its run may not start yet and is not the head: its lean parent takes the place back.
-YIELDED = 75
+SWITCH_RECHECK_SECONDS: float = _LINE["switch_recheck_seconds"]
+#: What the full waiter exits with when its run may not start yet and its waiter keeps the place: the waiter takes it back.
+YIELDED: int = _LINE["yielded_exit"]
 
 Verdict = Literal["gone", "wake", "sleep"]
 

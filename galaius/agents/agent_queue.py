@@ -22,7 +22,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
 
@@ -32,8 +32,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from galaius.agents.limits import walk
 from galaius.agents.limits import fallback, quota, usage_asks
+from galaius.agents.turns import parking
 from galaius.agents.catalog.connection import CatalogAuthenticationError, CatalogConnectionError, CatalogOffline
 from galaius.agents import registry as reg
+from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.account.caller import RUN_VARIABLES, Caller
 from galaius.agents.transport.events import AgentEvent, MessageFields
@@ -784,7 +786,7 @@ class Hubs(BaseModel):
 
 
 #: The registry-wide state naming this PC's dispatcher (`Hubs`).
-HUB = "agent-dispatcher"
+HUB = PLACE_RULES.hub.state
 #: How long the dispatcher waits with no run left before it ends (one more message soon reuses it).
 HUB_IDLE_SECONDS = 30.0
 
@@ -878,22 +880,64 @@ def _drained_locked(run_id: str, token: str | None) -> None:
             key: tuple(run for run in runs if key != token or run != run_id) for key, runs in hubs.runs.items()}}))
 
 
-def serve(token: str) -> None:
+def serve(token: str, working: dict[str, threading.Thread] | None = None) -> None:
     """This PC's dispatcher `token`: drains each run handed to it (`ensure_dispatcher_locked`), each in a thread of
-    its own (`dispatch`). It ends once it has none left: at once when it is no longer the current one (a newer
-    runtime's took over), else after `HUB_IDLE_SECONDS`, deciding under the state's lock, so a run handed to it
-    meanwhile is never lost."""
-    working: dict[str, threading.Thread] = {}
+    its own (`dispatch`; `working`: those a resumed one already started, `_resumed`). It ends once it has none left: at
+    once when it is no longer the current one (a newer runtime's took over), else after `HUB_IDLE_SECONDS`, deciding
+    under the state's lock, so a run handed to it meanwhile is never lost. While every thread only waits, it parks
+    (`_park`)."""
+    working = working if working is not None else {}
     idle_since = time.monotonic()
     while True:
         try:
             idle_since = _serve_once(token, working, idle_since)
+            if idle_since is not None:
+                _park(token, working)
         except (OSError, ValueError, RuntimeError) as error:
             # The runs it drains carry on in their threads: a failed read of the shared state ends none of them.
             log.warning("agent dispatcher %s: %s", token[:8], error)
         if idle_since is None:
             return
         time.sleep(_HUB_LOOK_SECONDS)
+
+
+def _park(token: str, working: dict[str, threading.Thread]) -> None:
+    """Hand this process to the native keeper once every thread has only waited for `HUB_IDLE_SECONDS` (`parking`),
+    where the active runtime holds it; the keeper execs this dispatcher back (`--resume`). Asked at every look of
+    `serve`: nothing is read until the threads are quiet."""
+    with parking.PARKING.gate:
+        quiet = parking.PARKING.kept(token, set(working), set(), after=HUB_IDLE_SECONDS)
+    if quiet is None:
+        return
+    # Circular layers: spawn_line imports run (its turns' inbox hook) and machine_agents, both of which import this module.
+    from galaius.agents.spawn_line import SpawnLine, native_program
+
+    if (program := native_program()) is None:
+        parking.PARKING.never()   # this runtime holds no keeper: it stays as it is
+        return
+    command = SpawnLine.here().keeper(program, quiet)
+    with parking.PARKING.gate:
+        raw = reg.shared_state_seen(HUB)
+        handed = set(Hubs.model_validate_json(raw).runs.get(token, ())) if raw else set()
+        if parking.PARKING.kept(token, set(working), handed, after=HUB_IDLE_SECONDS) == quiet:
+            parking.PARKING.hand_over(quiet, command)
+
+
+def _start(run_id: str, token: str, resumed: tuple[str, ContinuationHandle] | None = None) -> threading.Thread:
+    # Not a daemon: the process ends only once each run it took is settled.
+    thread = threading.Thread(target=dispatch, args=(run_id, token) if resumed is None else (run_id, token, resumed), name=f"dispatch-{run_id[:8]}")
+    thread.start()
+    return thread
+
+
+def _resumed(kept: parking.Kept) -> dict[str, threading.Thread]:
+    """The threads of a dispatcher taking itself back from its keeper: each kept turn waited on again, each queued run
+    looking again for its place."""
+    # Circular layers: run imports this module (its turns' inbox hook).
+    from galaius.agents.run import adopt_continuation
+
+    working = {turn.run_id: _start(turn.run_id, kept.token, (turn.item_id, adopt_continuation(turn))) for turn in kept.turns}
+    return working | {run_id: _start(run_id, kept.token) for run_id in kept.queued}
 
 
 def _serve_once(token: str, working: dict[str, threading.Thread], idle_since: float) -> float | None:
@@ -915,9 +959,7 @@ def _serve_once(token: str, working: dict[str, threading.Thread], idle_since: fl
     handed = hubs.runs.get(token, ())
     for run_id in handed:
         if run_id not in working:
-            # Not a daemon: the process ends only once each run it took is settled.
-            working[run_id] = threading.Thread(target=dispatch, args=(run_id, token), name=f"dispatch-{run_id[:8]}")
-            working[run_id].start()
+            working[run_id] = _start(run_id, token)
     return time.monotonic() if handed or working else idle_since
 
 
@@ -1255,15 +1297,34 @@ def _hand_on_locked(run_id: str) -> None:
         log.warning("agent queue %s: no dispatcher for the item sent again: %s", path(run_id), error)
 
 
-def dispatch(run_id: str, dispatcher_token: str | None = None) -> None:
+def _settled(run_id: str, claimed: QueueItem | None, lifecycle: ContinuationHandle) -> None:
+    """Wait for the turn `lifecycle` runs for item `claimed`, parkable meanwhile (`parking`), then settle it; None: its
+    item left the queue while this process was parked, so only the run's resume ends."""
+    if claimed is not None:
+        with suppress(ValueError):   # its error output already closed: the turn ended
+            parking.PARKING.running(parking.Turn(run_id=run_id, item_id=claimed.id, pid=lifecycle.process.pid, raw_index=lifecycle.raw_index,
+                                                 lifecycle_token=lifecycle.lifecycle_token, stderr_fd=lifecycle.stderr_file.fileno()),
+                                    ended=lifecycle.completed.is_set)
+    code = lifecycle.wait()
+    if claimed is not None:
+        settle(run_id, claimed, code)
+    else:
+        with reg.record_lock(run_id):
+            reg.end_resume_locked(run_id)
+
+
+def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[str, ContinuationHandle] | None = None) -> None:
     """Drain one run serially (a thread of the dispatcher `dispatcher_token`, `serve`); safe to call again after a
-    dispatcher crash."""
+    dispatcher crash. `resumed`: the item (its id) and turn this process kept while parked, waited on first."""
     try:
+        if resumed is not None:
+            item_id, lifecycle = resumed
+            _settled(run_id, next((queued for queued in items(run_id) if queued.id == item_id), None), lifecycle)
         while True:
             recover: tuple[QueueItem, reg.AgentRun] | None = None
             handoff: tuple[QueueItem, reg.AgentRun, str] | None = None   # made after the lock (`fallback.hand_on`: the spawn takes it)
             faulted: tuple[QueueItem, reg.AgentRun, str, Exception] | None = None   # likewise (`fallback.relaunch_fresh`)
-            pause = _POLL_SECONDS
+            pause, only_a_place = _POLL_SECONDS, False
             if (stopped := reg.get_run(run_id)) is not None and not stopped.working():
                 usage_asks.read_for_resume(stopped)   # outside every lock: it may ask the server and a program
             with reg.record_lock(run_id):
@@ -1309,8 +1370,10 @@ def dispatch(run_id: str, dispatcher_token: str | None = None) -> None:
                     # run's login (the window that shut it) holds nothing of it (an automatic resume waited on that hold for ever).
                     moving = step is not None and step.unit.provider != run.provider and run_id not in _HANDOFF_REFUSED and isinstance(pending.turn, MessageTurn)
                     # A resumed turn is a run at work like a spawn: it waits for a place on this computer.
-                    with nullcontext(True) if moving else SpawnLine.here().resuming(run) as admitted:
+                    line = SpawnLine.here()
+                    with nullcontext(True) if moving else line.resuming(run) as admitted:
                         pause = _POLL_SECONDS if admitted else POLL_SECONDS
+                        only_a_place = not admitted and line.waits_only_for_a_place(run_id)
                         item = claim_next_locked(run_id) if admitted else None
                         if item is not None:
                             prompt = item.turn.prompt(run, item.message_id)
@@ -1411,10 +1474,13 @@ def dispatch(run_id: str, dispatcher_token: str | None = None) -> None:
                         reg.end_resume_locked(run_id)
                 continue
             if item is None:
-                time.sleep(pause)
+                if only_a_place:
+                    parking.PARKING.rest(run_id, pause)
+                else:
+                    time.sleep(pause)
                 continue
 
-            settle(run_id, item, lifecycle.wait())
+            _settled(run_id, item, lifecycle)
     except BaseException:
         # Drained under the lock where it found nothing left; ended by an error, it lets the run go here.
         with reg.record_lock(run_id):
@@ -1484,11 +1550,11 @@ async def wait_for_item(run_id: str, item_id: str) -> QueueItem | None:
 
 
 def main() -> None:
-    if len(sys.argv) == 3 and sys.argv[1] == "--serve":
+    if len(sys.argv) in {3, 5} and sys.argv[1] == "--serve" and (len(sys.argv) == 3 or sys.argv[3] == "--resume"):
         Caller.serve_none()   # it serves every run of the PC, never as the run whose message started it
         RuntimeStore.default().register(Runtime.own(), os.getpid())  # a run can outlive an upgrade: its runtime stays until it ends
         share_malloc_arenas()  # a thread per run: its own arena each would keep every run's peak
-        serve(sys.argv[2])
+        serve(sys.argv[2], _resumed(parking.Kept.model_validate_json(sys.argv[4])) if len(sys.argv) == 5 else None)
         return
     if len(sys.argv) in {3, 4} and sys.argv[1] == "--dispatch":
         # What a galaius that predates `serve`, still running on this PC (an MCP server started before an upgrade),
@@ -1501,7 +1567,7 @@ def main() -> None:
         if said := inject(sys.argv[2]):
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n\n---\n\n".join(said)}}))
         return
-    raise SystemExit("usage: python -m galaius.agents.agent_queue --serve TOKEN | --dispatch RUN_ID [TOKEN] | --inject RUN_ID")
+    raise SystemExit("usage: python -m galaius.agents.agent_queue --serve TOKEN [--resume STATE] | --dispatch RUN_ID [TOKEN] | --inject RUN_ID")
 
 
 if __name__ == "__main__":

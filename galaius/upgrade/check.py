@@ -24,7 +24,7 @@ from galaius.config.user import UserConfig
 from galaius.host.file_lock import exclusive
 from galaius.machine.connection.runner import MachineRunner
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.upgrade.release import BuildIdentity, Release, ReleaseOrder, ReleaseRefused
+from galaius.upgrade.release import BuildIdentity, Release, ReleaseFile, ReleaseOrder, ReleaseRefused
 from galaius.upgrade.source import ReleaseKeys, ReleaseSource
 from galaius.upgrade.store import Runtime, RuntimeStore
 
@@ -147,7 +147,17 @@ class UpgradeCheck(BaseModel):
             staging = Path(folder)
             wheels = {wheel.name: source.download(http, wheel, staging) for wheel in release.wheels}
             lock = source.download(http, release.lock, staging)
-            return self.store.install(wheels, lock, BuildIdentity.of(release), source.kind)
+            native = tuple(path for file in release.native if file.fits() and (path := self.optional(source, http, file, staging)) is not None)
+            return self.store.install(wheels, lock, BuildIdentity.of(release), source.kind, native=native)
+
+    def optional(self, source: ReleaseSource, http: httpx.Client, file: ReleaseFile, into: Path) -> Path | None:
+        """A native wheel's file, None (said) when it cannot be fetched: the install goes on without it. One whose bytes
+        are not the signed ones still refuses the release."""
+        try:
+            return source.download(http, file, into)
+        except httpx.HTTPError as error:
+            self.store.record("refused", f"{file.file} could not be fetched, so this computer keeps the Python waiter: {error}"[:1000])
+            return None
 
     def refused(self, text: str) -> str:
         """Recorded once per distinct reason (a check every few minutes never floods the log)."""

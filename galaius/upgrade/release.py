@@ -9,7 +9,9 @@ httpx and cryptography, which a supervisor never needs)."""
 
 import hashlib
 import json
+import platform
 import re
+import sys
 from datetime import UTC, datetime, timedelta
 from email.parser import BytesParser
 from importlib.metadata import PackageNotFoundError, distribution
@@ -44,6 +46,15 @@ class ReleaseFile(BaseModel):
                 raise ReleaseRefused(f"{wheel.name} holds {len(records)} package metadata records, not one")
             metadata = BytesParser().parsebytes(archive.read(records[0]))
         return cls(name=metadata["Name"], version=metadata["Version"], sha256=hashlib.sha256(wheel.read_bytes()).hexdigest(), file=wheel.name)
+
+    def fits(self, system: str = sys.platform, machine: str | None = None) -> bool:
+        """Whether this wheel's platform tag names this computer (`sys.platform`, `platform.machine()`): a release
+        carries one native wheel per platform, and a computer fetches its own."""
+        tag = self.file.removesuffix(".whl").rsplit("-", 1)[-1]
+        kernel = {"linux": "linux", "win32": "win_", "darwin": "macosx"}.get(system)
+        named = (machine or platform.machine()).lower()
+        names = {"x86_64": ("x86_64", "amd64"), "amd64": ("x86_64", "amd64"), "arm64": ("arm64", "aarch64"), "aarch64": ("arm64", "aarch64")}.get(named, ())
+        return kernel is not None and kernel in tag and any(tag.endswith(name) for name in names)
 
     def check(self, content: bytes) -> bytes:
         if hashlib.sha256(content).hexdigest() != self.sha256:
@@ -125,12 +136,15 @@ class BuildIdentity(ReleaseOrder):
 
 class Release(BuildIdentity):
     """The signed document: one build and every file installing it takes. `wheels` holds exactly
-    the `galaius` and `galaius-core` wheels."""
+    the `galaius` and `galaius-core` wheels; `native` the platform wheels a computer adds when it can."""
 
     schema_version: Literal[1] = 1
     expires_at: datetime
     wheels: tuple[ReleaseFile, ...]
     lock: ReleaseFile
+    #: The native program's platform wheels (`rust/front`). Apart from `wheels`, which every installed computer refuses to
+    #: read with a third entry, and left out of the document when none: an older computer reads neither.
+    native: tuple[ReleaseFile, ...] = Field(default=(), exclude_if=lambda files: not files)
     packages: ClassVar[tuple[str, ...]] = ("galaius", "galaius-core")
 
     @field_validator("wheels")
@@ -141,12 +155,14 @@ class Release(BuildIdentity):
         return wheels
 
     @classmethod
-    def described(cls, wheels: tuple[Path, ...], lock: Path, commit: str, released_at: datetime, lifetime: timedelta) -> "Release":
+    def described(cls, wheels: tuple[Path, ...], lock: Path, commit: str, released_at: datetime, lifetime: timedelta,
+                  native: tuple[Path, ...] = ()) -> "Release":
         """The document for these built files (names and versions read from each wheel)."""
         described = tuple(ReleaseFile.of(path) for path in wheels)
         version = next(wheel.version for wheel in described if wheel.name == "galaius")
         return cls(version=version, released_at=released_at, commit=commit, expires_at=released_at + lifetime, wheels=described,
-                   lock=ReleaseFile(name="requirements.lock", sha256=hashlib.sha256(lock.read_bytes()).hexdigest(), file=lock.name))
+                   lock=ReleaseFile(name="requirements.lock", sha256=hashlib.sha256(lock.read_bytes()).hexdigest(), file=lock.name),
+                   native=tuple(ReleaseFile.of(path) for path in native))
 
     @property
     def order(self) -> ReleaseOrder:
