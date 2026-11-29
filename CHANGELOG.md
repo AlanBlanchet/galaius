@@ -6,6 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A peer call (`agents spawn --machine` and the others) whose runner closes before answering, as a restart does, is said in one line, never a traceback; for a start, that line says it may have gone through, to check before sending it again.
 - Linux: a native program (`rust/front`) answers `--version` and does the waiting of `agents wait`, holds a queued spawn's place and keeps a dispatcher at rest, so none of them holds a Python process. Each computer builds it itself, from the commit its signed release names, when it has cargo and a C compiler; without it, or switched off (`native_build`, `GALAIUS_FRONT=off`), everything runs in Python.
 - A login one agent start confirmed is believed by the next for 5 minutes while the CLI's sign-in files stand unchanged, instead of two
   `claude auth status` per start. Experimental and off by default, Linux: with `GALAIUS_PRELOADED=1` this computer's running service keeps a
