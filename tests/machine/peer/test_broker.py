@@ -1,11 +1,9 @@
 """The local endpoint: one JSON line in, one out, bounded, never granting; and the link's failure budget."""
 import asyncio
 import json
-import shutil
 import socket
 import struct
 import sys
-import tempfile
 from pathlib import Path
 from uuid import uuid4
 
@@ -55,14 +53,6 @@ def run(link: PeerLink, path: Path, body: bytes) -> dict:
         finally:
             serving.cancel()
     return asyncio.run(scenario())
-
-
-@pytest.fixture
-def path() -> Path:
-    # A unix socket path is limited to ~104 bytes (macOS): pytest's own tmp folder there is longer, so the socket lives in a short folder of its own.
-    folder = Path(tempfile.mkdtemp(prefix="gb-", dir="/tmp" if POSIX_MODES else None))
-    yield folder / "peer.sock"
-    shutil.rmtree(folder, ignore_errors=True)
 
 
 def test_the_peer_credentials_are_read_in_each_platforms_layout(monkeypatch: pytest.MonkeyPatch) -> None:

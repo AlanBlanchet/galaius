@@ -34,7 +34,8 @@ class PeerError(Exception):
 
 
 class PeerUnavailable(Exception):
-    """This PC's runner does not answer on its local socket: it is not running (or this system has no such socket)."""
+    """This PC's runner gave no answer on its local socket: it is not running (or this system has no such socket), or it closed a
+    call before answering it."""
 
 
 class PeerClient:
@@ -66,7 +67,10 @@ class PeerClient:
         except (FileNotFoundError, ConnectionRefusedError, AttributeError, OSError) as error:
             raise PeerUnavailable("this PC's galaius is not running (start it: galaius machine service restart)" if isinstance(error, (FileNotFoundError, ConnectionRefusedError))
                                   else f"this PC's galaius did not answer ({error})") from error
-        answer = json.loads(said or b"{}")
+        if not said.endswith(b"\n"):   # an answer is one whole line: the runner stopped mid-call, or took no more calls
+            raise PeerUnavailable("this PC's galaius closed the call without an answer"
+                                  + ("; the start may have gone through: check your other PCs before sending it again" if isinstance(call, PeerStart) else ""))
+        answer = json.loads(said)
         # A refusal is the runner's own (`refusal`) or the server's (the reply's `refusal`): both are typed, both raise.
         said_no = answer.get("refusal") or answer.get("reply", {}).get("refusal")
         if said_no:
