@@ -1,4 +1,5 @@
 """A command answered by a process that has galaius loaded already: no interpreter start, no imports per command.
+Off by default (`Preloaded.SWITCH_VARIABLE`).
 
 `galaius agents spawn` is how an agent starts another, and a fresh `galaius` process spent ~2 s importing before it did
 anything (2026-11-29: 4.3 s from the command to the agent's launch, a refusal 2.8 s). On Linux the machine runner keeps
@@ -39,7 +40,10 @@ class Preloaded:
     #: The modules those commands need, loaded once by `serve` (the command group registers its commands on import).
     modules: ClassVar[tuple[str, ...]] = ("galaius.cli.commands.agents", "galaius.cli.root", "galaius.machine.peer.broker",
                                           "galaius.machine.connection.runner")  # the PC link a catalog read loads
-    #: `0` (or any other value than `1`) in the program's environment: it runs every command itself (tests).
+    #: Off unless `1`, in the runner's environment (it keeps a preloaded process) and in the program's (it asks one).
+    #: Off by default because a fork does not yet stand in exactly for its caller: its process ancestry is the runner's
+    #: (`reg.ancestor_run`, `Asker.here` read it), and what the preload read once (settings built at import, model and
+    #: benchmark caches, terminal formatting) is the runner's too.
     SWITCH_VARIABLE: ClassVar[str] = "GALAIUS_PRELOADED"
     #: Seconds the program waits for the preloaded process to take its command before running it itself.
     TAKE_SECONDS: ClassVar[float] = 5.0
@@ -78,8 +82,12 @@ class Preloaded:
         return Path(runtime_folder) / "galaius" / f"cli-{cls.key()}.sock"
 
     @classmethod
+    def on(cls) -> bool:
+        return os.environ.get(cls.SWITCH_VARIABLE) == "1"
+
+    @classmethod
     def serves(cls, arguments: tuple[str, ...]) -> bool:
-        return os.environ.get(cls.SWITCH_VARIABLE, "1") == "1" and any(arguments[: len(command)] == command for command in cls.commands)
+        return cls.on() and any(arguments[: len(command)] == command for command in cls.commands)
 
     # ---- the program's side -----------------------------------------------------------------------------------------
 
@@ -428,8 +436,8 @@ class Preloaded:
         import logging
 
         log = logging.getLogger(__name__)
-        if (path := cls.socket_path()) is None or os.environ.get(cls.SWITCH_VARIABLE, "1") != "1":
-            await asyncio.Event().wait()  # off (`SWITCH_VARIABLE`: a test's runner) or no place to listen
+        if (path := cls.socket_path()) is None or not cls.on():
+            await asyncio.Event().wait()  # off (`SWITCH_VARIABLE`) or no place to listen
         command = [sys.executable, "-I" if sys.flags.isolated else "-P", "-m", "galaius.cli.preloaded", str(path)]
         while True:
             process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL)

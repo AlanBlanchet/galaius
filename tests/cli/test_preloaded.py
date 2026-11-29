@@ -139,8 +139,9 @@ def test_a_sandboxed_caller_is_declined_and_runs_the_command_itself(served):
     assert program.stdout == "None\n" and not (tmp_path / "says.json").exists()
 
 
-def test_a_runner_with_the_switch_off_starts_no_preloaded_process(monkeypatch):
-    """A test's machine runner (`GALAIUS_PRELOADED=0`, tests/conftest.py) never starts one in the person's runtime folder."""
+@pytest.mark.parametrize("switch", [None, "", "0"])
+def test_off_unless_asked_no_program_asks_and_no_runner_starts_one(monkeypatch, switch):
+    """Without `GALAIUS_PRELOADED=1`, every command runs in its own process and a machine runner keeps no preloaded one."""
     import asyncio
 
     started = []
@@ -149,7 +150,11 @@ def test_a_runner_with_the_switch_off_starts_no_preloaded_process(monkeypatch):
         started.append(command)
         raise AssertionError("started")
 
-    monkeypatch.setenv(Preloaded.SWITCH_VARIABLE, "0")
+    if switch is None:
+        monkeypatch.delenv(Preloaded.SWITCH_VARIABLE, raising=False)
+    else:
+        monkeypatch.setenv(Preloaded.SWITCH_VARIABLE, switch)
+    assert not Preloaded.serves(("agents", "spawn", "a task"))
     monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
 
     async def a_while():

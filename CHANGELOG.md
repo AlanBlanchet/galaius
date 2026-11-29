@@ -6,13 +6,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
-- Agents start sooner still, on Linux. This computer's running service keeps one process with the CLI already loaded; `galaius agents spawn`
-  hands it its command line, environment, folder and streams, and a fork of it runs the command in the caller's own cgroup, as its run, with its
-  limits, writing to its streams, signals passed on and its exit code handed back (no interpreter start, no imports: a refusal 2.1-3.9 s to
-  0.1-0.5 s). Without that service, from another namespace or a sandbox (no-new-privileges, seccomp) or a fenced run, the command runs in its own
-  process as before; `GALAIUS_PRELOADED=0` turns it off. A login one start confirmed is believed by the next for 5 minutes while the CLI's sign-in
-  files stand unchanged, instead of two `claude auth status` per start. Measured on one PC (load 3-6, ten interleaved starts of one small task):
-  run id printed 4.0 s to 1.2 s, agent's first line 6.6 s to 3.5 s, its answer 14.3 s to 12.1 s (plain `claude -p`: 7.6 s).
+- A login one agent start confirmed is believed by the next for 5 minutes while the CLI's sign-in files stand unchanged, instead of two
+  `claude auth status` per start. Experimental and off by default, Linux: with `GALAIUS_PRELOADED=1` this computer's running service keeps a
+  process with the CLI already loaded and `galaius agents spawn` runs in a fork of it; that fork does not yet see its caller's process
+  ancestry or settings exactly as its own process would.
 - Agents start sooner. A start works from the catalog, tool list and switch rule on disk while the server's last answer for them still covers the moment
   (this computer's running service renews them every 15 s; with none, an answer covers 5 s), so it asks the server nothing: a change made on the web
   reaches new starts at the next renewal. A change this computer writes to its workspace is read again at once. On Linux `galaius agents spawn` returns
