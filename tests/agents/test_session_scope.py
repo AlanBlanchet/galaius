@@ -15,7 +15,7 @@ from galaius.agents import registry as reg
 from galaius.agents import run as run_module
 from galaius.agents.providers import ClaudeCodeProvider, CodexProvider
 from tests.support.agents import use_policy
-from galaius.cli.app import app
+from galaius.cli.root import app
 from galaius.cli.commands.agents import spawn as cli_spawn
 from galaius.server.tools import agents as tools_agents
 from galaius.config.user import UserConfig

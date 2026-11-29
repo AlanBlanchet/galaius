@@ -27,6 +27,7 @@ def test_the_cli_imports_on_this_platform():
     """The import chain the owner's `galaius install` runs. On the Windows CI job this fails on any Unix-only import
     wherever it sits, which the scan below cannot see (`import os, fcntl`, a module outside its list)."""
     assert importlib.import_module("galaius.cli.app") is not None
+    assert importlib.import_module("galaius.cli.root") is not None
 
 
 def test_the_relay_imports_where_fcntl_does_not_exist():

@@ -35,6 +35,7 @@ from galaius.upgrade.quiet import QuietPoint, UpgradeReady
 from galaius.upgrade.store import RuntimeStore
 from galaius.isolation.fence import available
 from galaius.machine.peer.broker import PeerBroker
+from galaius.cli.preloaded import Preloaded
 from galaius.machine.peer.link import PeerLink
 from galaius.machine.peer.seal import INSTANCE, PeerSeal
 from galaius.machine.peer.switch import PeerSwitch
@@ -146,6 +147,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         watched = asyncio.create_task(self._watch_subscriptions(config))
         presenting = asyncio.create_task(self._present(config))
         brokering = asyncio.create_task(self.peer_broker.serve())
+        # The process that answers this PC's `galaius agents spawn` with the CLI already loaded (`Preloaded`).
+        preloading = asyncio.create_task(Preloaded.keep())
         lagging = asyncio.create_task(self._watch_loop_lag())
         swapped = False
         try:
@@ -173,8 +176,9 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             reviewing.cancel()
             presenting.cancel()
             brokering.cancel()
+            preloading.cancel()
             lagging.cancel()
-            await asyncio.gather(settler, handing, silences, reviewing, reports, followed, resumed, watched, presenting, brokering, lagging, return_exceptions=True)
+            await asyncio.gather(settler, handing, silences, reviewing, reports, followed, resumed, watched, presenting, brokering, preloading, lagging, return_exceptions=True)
             for ahead in (self.warm, self.followups):  # a child started ahead never outlives its runner; ended on the loop it lives on
                 AgentSpawns.loop().call_soon_threadsafe(ahead.close)
         if swapped:

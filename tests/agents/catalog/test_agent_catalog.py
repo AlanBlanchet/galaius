@@ -37,7 +37,7 @@ from galaius.config.user import UserConfig
 from galaius.host.private_files import PRIVATE_FILES
 from tests.support.agents import claude_definitions
 from tests.support.private_files import loosen
-from galaius.cli.app import app
+from galaius.cli.root import app
 from galaius.cli.commands.agents import spawn as cli_spawn
 
 #: The conversation tools a role reading files is given (`ToolGateway.granted`).

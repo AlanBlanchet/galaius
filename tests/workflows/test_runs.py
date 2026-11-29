@@ -14,7 +14,7 @@ from galaius_core import ArtifactRef, TriggerInvocation, WorkflowEvent, Workflow
 from galaius_core.identity.accounts import Account, Bootstrap, Workspace
 
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
-from galaius.cli.app import app as cli
+from galaius.cli.root import app as cli
 from galaius.client import AsyncClient, Client
 from galaius.config.user import UserConfig
 from galaius.workflows.runs import WorkflowNotFound, WorkflowRunFailed

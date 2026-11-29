@@ -338,6 +338,44 @@ def test_a_login_status_command_runs_once_per_reuse_window_however_often_it_is_a
     assert all(asyncio.run(poll())) and len(started) == 25, "once per login, not once per poll"
 
 
+def test_a_login_one_process_confirmed_is_believed_by_the_next_until_the_clis_files_change(monkeypatch, tmp_path):
+    """Each `galaius agents spawn` is a process of its own: the login the last one confirmed holds for the next within
+    `LOGIN_REUSE_SECONDS` (no `claude auth status` twice per start), until the CLI's sign-in file is rewritten (a sign-in,
+    a sign-out, a token renewed) or a check finds it signed out."""
+    import asyncio
+
+    from galaius.agents.providers import PROVIDERS, LoginStatus
+
+    provider, started, signed_in = PROVIDERS["claude"], [], [True]
+
+    async def status(self, env, *, timeout=10, named=True):
+        started.append(env)
+        return LoginStatus(signed_in=signed_in[0], account="a", login="0123456789abcdef" if signed_in[0] else "")
+
+    monkeypatch.setattr(type(provider), "login_status", status)
+    monkeypatch.setattr(provider, "_logged_in", {})
+    home = tmp_path / "login"
+    home.mkdir()
+    (home / ".credentials.json").write_text("{}")
+    env = {"CLAUDE_CONFIG_DIR": str(home)}
+
+    def next_process() -> bool | None:
+        provider._logged_in.clear()   # what one process confirmed in memory, the next never has
+        return asyncio.run(provider.authenticated(env))
+
+    assert next_process() and next_process() and len(started) == 1
+    assert provider.login(env) == "0123456789abcdef", "the login the shared confirmation names"
+    time.sleep(0.01)
+    (home / ".credentials.json").write_text('{"renewed": 1}')
+    assert next_process() and len(started) == 2, "a rewritten sign-in file is asked again"
+    signed_in[0] = False
+    monkeypatch.setattr(type(provider), "LOGIN_REUSE_SECONDS", 0.0)
+    assert next_process() is False
+    monkeypatch.setattr(type(provider), "LOGIN_REUSE_SECONDS", 300.0)
+    signed_in[0] = True
+    assert next_process() and len(started) == 4, "a login found signed out is never believed from an older confirmation"
+
+
 # --- 3. a maker closing DONE on a slice that passed its critic and sits on no remote ---------------------------------------------
 
 def _slice(tmp_path: Path, *, pushed: bool, verdict: str | None, critic_after_commit: bool = True) -> str:

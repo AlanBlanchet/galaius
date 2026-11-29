@@ -14,7 +14,7 @@ from textual.widgets import Button, Input, Select, Static, TabbedContent, Tree
 
 from galaius import USER_AGENT
 from galaius.agents.catalog.connection import CatalogAuthenticationError, CatalogConnection
-from galaius.cli.app import app as cli
+from galaius.cli.root import app as cli
 from galaius.cli.tui import GalaiusTUI, WorkspacePane
 from galaius.config.user import UserConfig
 from galaius.account.workspace import AgentEdit, ServerWorkspace, WorkflowConflictError, WorkflowRunRejected, WorkflowRunRequest, WorkflowRunUncertain, WorkspaceConflictError

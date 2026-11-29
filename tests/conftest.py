@@ -20,6 +20,8 @@ import pytest
 os.environ.setdefault("OLLAMA_DISCOVERY", "0")
 # Same for the keyed providers' own model listings (`galaius.inference.listing`).
 os.environ.setdefault("MODEL_LISTING", "0")
+# A `galaius` a test starts runs its command itself, never in a preloaded process of this PC (`galaius.cli.preloaded`).
+os.environ.setdefault("GALAIUS_PRELOADED", "0")
 
 # Same reason, same timing: the registry is rescored from the live Artificial Analysis board AT
 # LOAD, and importing `galaius.runtime` loads it before any fixture can run. A developer box with

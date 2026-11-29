@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from galaius.cli.app import app, version
+from galaius.cli.root import app, version
 from galaius.upgrade.release import BuildIdentity
 
 

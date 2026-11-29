@@ -2633,7 +2633,7 @@ def test_transport_and_cli_import_contracts_are_explicit_and_lightweight() -> No
     assert "run.connection ==" not in host_source
     assert "route.connection ==" not in host_source
     assert "transport_registry" in _ConversationHost.model_fields
-    tree = ast.parse(Path("galaius/cli/app.py").read_text())
+    tree = ast.parse(Path("galaius/cli/root.py").read_text())
     local_imports = [node for node in ast.walk(tree)
                      if isinstance(node, (ast.Import, ast.ImportFrom)) and node.col_offset > 0]
     assert not local_imports
@@ -2653,7 +2653,7 @@ def test_cli_import_and_help_do_not_load_or_discover_conversation_dependencies()
             # The registry, not the `galaius.models` package: its light modules (spec, capability) load with any of it; the
             # registry is what pulls numpy and playwright. A `galaius.lazy.deferred` module sits in sys.modules unexecuted:
             # a `_LazyModule` until its first use.
-            "import sys, types; import galaius.cli.app; "
+            "import sys, types; import galaius.cli.root; "
             "forbidden={'galaius.agents.host','galaius.models.registry'}; "
             "loaded=sorted(name for name in forbidden if type(sys.modules.get(name)) is types.ModuleType); "
             "raise SystemExit('loaded:'+','.join(loaded) if loaded else 0)"
