@@ -179,6 +179,8 @@ class Policy:
             [section for section in raw if section not in ("defaults", "coarse_tool_policy")]
             + [f"defaults.{key}" for key in defaults if key not in LOCAL_DEFAULTS]))
         policy.providers = {program: False for program in catalog.snapshot.programs_off}
+        # The workspace's tiers are its profiles: an agent's `@critical` runs under the one rule its catalog carries.
+        policy.profiles = {tier.name: tier.criteria for tier in catalog.snapshot.tiers}
         for agent in catalog.launch_agents:
             if agent.role_key is None:
                 continue

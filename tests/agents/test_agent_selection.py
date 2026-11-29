@@ -750,3 +750,38 @@ def test_a_further_criterion_adds_its_weighted_points(team, scored, monkeypatch)
         use_policy(monkeypatch, model_relation={"tester": ModelRelation(cost=3.5, criteria=({"name": "aa.mmmu_pro", "weight": 0.5},))})
         ranking = rank("aa.coding_index", {}, providers=[alpha, beta], role="tester")
     assert [c.model for c in ranking.candidates] == ["b", "a"]
+
+
+#: A tier (`ModelTier`, a profile of the catalog) only `b-strong` clears, and one `a-weak` falls below.
+TIER = "cap.vlm and price.in < 0.5"
+TIER_WIDE = "cap.vlm and price.in <= 1"
+
+
+@pytest.mark.asyncio
+async def test_a_tier_role_never_starts_below_its_rule_when_every_clearing_model_is_unavailable(team, tmp_path, monkeypatch):
+    """Owner 2026-11-29 « They should be running on opus... haiku popping up »: the one model the role's tier clears cannot start
+    here (its CLI is missing); the alpha CLI is signed in and runs the models below the rule, and none of them is started: the
+    start is refused naming the model that clears it."""
+    use_policy(monkeypatch, agents={"tester": "@critical"}, profiles={"critical": TIER})
+    _Beta.installed = False
+    with pytest.raises(ModelUnavailable) as caught:
+        await run_agent(None, "t", agent="tester", cwd=str(tmp_path), mesh=False)
+    assert "beta/b-strong" in str(caught.value) and "alpha/" not in str(caught.value)
+    assert not [run for run in reg.list_runs() if run.provider == "alpha"]
+
+
+@pytest.mark.asyncio
+async def test_an_agents_model_below_its_roles_rule_is_refused_a_persons_is_honoured(team, tmp_path, monkeypatch):
+    """`--model a-weak` from an agent run (a parent) for a role whose tier `a-weak` does not clear: refused, nothing starts; one it
+    clears is honoured first. The same `--model` typed by a person (no run above the start) runs as asked."""
+    use_policy(monkeypatch, agents={"tester": "@critical"}, profiles={"critical": TIER_WIDE})
+    parent = register_run("parent-run", agent="main")
+    with pytest.raises(ModelUnavailable, match="below the rule of role 'tester'"):
+        await run_agent(None, "t", agent="tester", cwd=str(tmp_path), mesh=False, model="a-weak", parent_run_id=parent.run_id)
+    assert not [run for run in reg.list_runs() if run.run_id != parent.run_id]
+    cleared = await run_agent(None, "t", agent="tester", cwd=str(tmp_path), mesh=False, model="a-mid", parent_run_id=parent.run_id)
+    await asyncio.wait_for(cleared.wait(), 30)
+    assert reg.get_run(cleared.run_id).model == "a-mid"
+    typed = await run_agent(None, "t", agent="tester", cwd=str(tmp_path), mesh=False, model="a-weak")
+    await asyncio.wait_for(typed.wait(), 30)
+    assert reg.get_run(typed.run_id).model == "a-weak"

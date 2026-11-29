@@ -15,7 +15,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from pydantic import SecretStr, ValidationError
-from galaius_core import AgentCatalogSnapshot, ModelRelation, AgentRevision, AgentRevisionRef, PromptExecutionRef, PromptKey, PromptRevision
+from galaius_core import AgentCatalogSnapshot, ModelRelation, ModelTier, AgentRevision, AgentRevisionRef, PromptExecutionRef, PromptKey, PromptRevision
 
 from galaius.agents.catalog.entries import AgentCatalog, AgentInstructionSet, CatalogSnapshot
 from galaius.agents.catalog import connection as catalog_connection
@@ -622,6 +622,25 @@ def test_configured_policy_obeys_the_catalog_and_names_every_local_rule_it_ignor
         policy.assign_paradigm("fixture-worker", "local-only", "skill")
     (catalog_home / "agents.json").write_text(json.dumps({"defaults": {"touch": "full_access"}}))
     assert Policy.load().ignored == () and Policy.load().ignored_notice() is None
+
+
+def test_an_agent_pointing_to_a_tier_runs_under_the_tier_its_catalog_carries(catalog_home, monkeypatch):
+    """Owner 2026-11-29 « set the criterias to be correct once and for all »: `@critical` on a record is the workspace's tier of
+    that name, as the catalog carries it (`ModelTier`); a new rule of the tier moves the role with no edit of its record."""
+    monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(catalog_home / "registry"))
+    base = snapshot()
+    worn = tuple(agent.model_copy(update={"criteria": "@critical"}) if agent.role_key == "fixture-worker" else agent for agent in base.agents)
+
+    def policy_under(rule: str) -> Policy:
+        tiered = AgentCatalogSnapshot.create(worn, base.paradigms, tiers=(ModelTier(name="critical", criteria=rule),))
+        return Policy.from_catalog(AgentCatalog(
+            connection=CatalogConnection(endpoint="http://localhost:8767", auth_mode="machine", workspace_id=uuid4()),
+            snapshot=CatalogSnapshot.model_validate(tiered.model_dump()), fetched_at=datetime.now(UTC)))
+
+    assert policy_under("aa.intelligence >= 93% and provider ~ claude").criterion_for("fixture-worker") == "aa.intelligence >= 93% and provider ~ claude"
+    assert policy_under("aa.coding_agent_index >= 95%").criterion_for("fixture-worker") == "aa.coding_agent_index >= 95%"
+    with pytest.raises(ValidationError):
+        CatalogSnapshot.model_validate(AgentCatalogSnapshot.create(worn, base.paradigms, tiers=(ModelTier(name="critical", criteria="not a rule ((("),)).model_dump())
 
 
 def test_native_hook_composes_server_role_without_local_authoring(catalog_home, monkeypatch):

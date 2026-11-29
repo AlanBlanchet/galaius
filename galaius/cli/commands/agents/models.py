@@ -315,9 +315,16 @@ def agents_policy(json_out: bool = False) -> None:
     if policy.ignored:
         print(f"not obeyed here (the workspace's rules decide): {', '.join(policy.ignored)} in {policy_path()}")
     if policy.profiles:
-        print("\nprofiles")
+        # A catalog's profiles are the workspace's tiers (`ModelTier`): each rule written once, with what it ranks first.
+        print("\ntiers" if policy.catalog is not None else "\nprofiles")
         for name, rule in policy.profiles.items():
-            print(f"  @{name:<14} {rule}")
+            try:
+                ranked = rank(rule, dict(os.environ), providers=list(agent_providers.PROVIDERS.values()), policy=policy).candidates
+                shown = "  ranked: " + " → ".join(f"{item.provider}/{item.model}" for item in ranked[:3])
+            except ModelUnavailable as err:
+                shown = "  ⇒ NOTHING (" + str(err).splitlines()[0].rstrip(":") + ")"
+            worn = sorted(agent for agent, written in policy.agents.items() if written == f"@{name}")
+            print(f"  @{name:<14} {rule}{shown}" + (f"\n  {'':<15} worn by {len(worn)}: {', '.join(worn)}" if worn else ""))
     if policy.agents:
         print("\nagents")
         for agent, rule in policy.agents.items():

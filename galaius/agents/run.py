@@ -315,6 +315,21 @@ def _ranked_candidates(
     return _apply_provider_constraint(criteria, _without_withdrawn(candidates)), tuple(valued)
 
 
+def _clearing(first: tuple[reg.LaunchCandidate, ...], role_list: tuple[reg.LaunchCandidate, ...], *, agent: str,
+              asked: str) -> tuple[reg.LaunchCandidate, ...]:
+    """The candidates of `asked`, a model an AGENT asked for by name (`--model`), that its role's own rule ranks (`role_list`): an agent's
+    choice narrows its role's list, never widens it (owner 2026-11-29 « Most agents run on Sonnet 5.5... They should be running on
+    opus »: probes launched « role=backend-engineer; model=haiku »). A person's own `--model` is never second-guessed: only an
+    agent run's start comes here. Nothing of it ranked: refused, naming what the rule ranks first."""
+    cleared = {(c.provider, c.model) for c in role_list} | {(c.provider, c.catalog_id) for c in role_list if c.catalog_id}
+    kept = tuple(c for c in first if (c.provider, c.model) in cleared or (c.catalog_id and (c.provider, c.catalog_id) in cleared))
+    if not kept:
+        top = ", ".join(dict.fromkeys(f"{c.provider}/{c.model}" for c in role_list[:3]))
+        raise ModelUnavailable(sentence=f"{asked!r} is below the rule of role {agent!r}, which ranks {top} first: an agent "
+                                        f"starts a role only on a model its rule ranks; leave --model out to run its first one")
+    return kept
+
+
 def _without_withdrawn(candidates: tuple[reg.LaunchCandidate, ...]) -> tuple[reg.LaunchCandidate, ...]:
     """A criterion's list less every model the vendor said may not exist, while its catalogue entry is the one it said it of
     (`quota.withdrawn`): such a model is no fallback, it only costs a refused start per walk (claude-opus-4-7-20260416,
@@ -1772,6 +1787,8 @@ async def run_agent(
         # (the walk passes a cooled candidate over and records it in `skipped`) — owner 2026-11-20 « If fable is not available
         # it should fallback ».
         first = rank_candidates(asked_model, environment, providers=pool, weights=weights, role=agent, among=among)
+        if ancestor is not None or parent_run is not None:
+            first = _clearing(first, candidates, agent=agent, asked=asked_model)
         candidates = tuple({(c.provider, c.model): c for c in (*first, *candidates)}.values())
     skipped: list[reg.SkippedCandidate] = []
     #: How many children this run has already handed to the vendor that owns session ids.
