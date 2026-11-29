@@ -1787,7 +1787,7 @@ async def run_agent(
         # (the walk passes a cooled candidate over and records it in `skipped`) — owner 2026-11-20 « If fable is not available
         # it should fallback ».
         first = rank_candidates(asked_model, environment, providers=pool, weights=weights, role=agent, among=among)
-        if ancestor is not None or parent_run is not None:
+        if parent is not None or ancestor is not None:   # an agent's start: it names a parent (recorded here or not) or descends from a run
             first = _clearing(first, candidates, agent=agent, asked=asked_model)
         candidates = tuple({(c.provider, c.model): c for c in (*first, *candidates)}.values())
     skipped: list[reg.SkippedCandidate] = []

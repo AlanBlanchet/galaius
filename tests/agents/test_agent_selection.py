@@ -779,6 +779,8 @@ async def test_an_agents_model_below_its_roles_rule_is_refused_a_persons_is_hono
     with pytest.raises(ModelUnavailable, match="below the rule of role 'tester'"):
         await run_agent(None, "t", agent="tester", cwd=str(tmp_path), mesh=False, model="a-weak", parent_run_id=parent.run_id)
     assert not [run for run in reg.list_runs() if run.run_id != parent.run_id]
+    with pytest.raises(ModelUnavailable, match="below the rule"):   # a parent this computer holds no record of is still an agent's start
+        await run_agent(None, "t", agent="tester", cwd=str(tmp_path), mesh=False, model="a-weak", parent_run_id="no-such-run")
     cleared = await run_agent(None, "t", agent="tester", cwd=str(tmp_path), mesh=False, model="a-mid", parent_run_id=parent.run_id)
     await asyncio.wait_for(cleared.wait(), 30)
     assert reg.get_run(cleared.run_id).model == "a-mid"
