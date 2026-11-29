@@ -12,7 +12,7 @@ from typing import ClassVar, Self
 from uuid import UUID
 
 import httpx
-from galaius_core import AgentCatalogSnapshot, AgentRevision, AgentRevisionRef, PromptExecutionRef, PromptRevision
+from galaius_core import AgentCatalogSnapshot, tier_of, AgentRevision, AgentRevisionRef, PromptExecutionRef, PromptRevision
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from galaius.agents.catalog.connection import (
@@ -80,7 +80,7 @@ class AgentInstructionSet(BaseModel):
 
     @model_validator(mode="after")
     def complete(self) -> Self:
-        if self.agent.criteria is not None:
+        if self.agent.criteria is not None and tier_of(self.agent.criteria) is None:   # a tier's rule is the catalog's (`CatalogSnapshot`)
             criteria.Criteria.parse(self.agent.criteria)
         criteria.Criteria.validate_weights(self.agent.criteria_weights)
         for reference in (self.agent.prompt, *self.agent.paradigms, *self.agent.skill_paradigms):
@@ -98,9 +98,11 @@ class CatalogSnapshot(AgentCatalogSnapshot):
         if len(self.agents) > 1_000 or len(self.paradigms) > 20_000:
             raise ValueError("agent catalog exceeds its record limit")
         for agent in self.agents:
-            if agent.criteria is not None:
+            if agent.criteria is not None and tier_of(agent.criteria) is None:
                 criteria.Criteria.parse(agent.criteria)
             criteria.Criteria.validate_weights(agent.criteria_weights)
+        for tier in self.tiers:   # an agent's `@name` reads here (core refuses one the catalog does not carry)
+            criteria.Criteria.parse(tier.criteria)
         return self
 
     def role(self, key: str) -> AgentRevision:

@@ -9,7 +9,7 @@ from urllib.parse import quote, urlencode
 from uuid import UUID, uuid4
 
 import httpx
-from galaius_core import CommunityPage, CommunityPrompt, CommunityQuery, CommunitySources, AgentGraph, AgentGraphUpdate, ImageAnswer, ImageRequest, MediaAnswer, MediaRequest, AgentRevision, AgentRevisionRef, AgentStartSpec, AgentTouchScope, ArtifactRef, CompanyProfile, ConfiguredModelRef, MachineRunEvents, MachineSummary, ReasoningLevel, ReleaseInfo, TriggerInvocation, WorkflowEvent, WorkflowRevision, WorkflowRevisionRef, WorkflowRun
+from galaius_core import tier_of, CommunityPage, CommunityPrompt, CommunityQuery, CommunitySources, AgentGraph, AgentGraphUpdate, ImageAnswer, ImageRequest, MediaAnswer, MediaRequest, AgentRevision, AgentRevisionRef, AgentStartSpec, AgentTouchScope, ArtifactRef, CompanyProfile, ConfiguredModelRef, MachineRunEvents, MachineSummary, ReasoningLevel, ReleaseInfo, TriggerInvocation, WorkflowEvent, WorkflowRevision, WorkflowRevisionRef, WorkflowRun
 from galaius_core.identity.accounts import Bootstrap
 from galaius_core.tools.mcp_found import McpLinkRead
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
@@ -67,7 +67,7 @@ class AgentEdit(BaseModel):
 
     def apply(self, current: AgentRevision):
         changes = self.model_dump(exclude_unset=True)
-        if "criteria" in changes and self.criteria:
+        if "criteria" in changes and self.criteria and tier_of(self.criteria) is None:   # `@name`: the server checks its tier
             Criteria.parse(self.criteria)
         if "criteria_weights" in changes:
             Criteria.validate_weights(self.criteria_weights)
