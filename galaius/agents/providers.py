@@ -273,6 +273,18 @@ class LoginStatus(LoginIdentity):
 MODEL_API_KEY = re.compile(r"[A-Za-z0-9_]+_API_KEY")
 
 
+class LoginConfirmation(BaseModel):
+    """A login `AgentProvider.authenticated` confirmed, shared by every process of this computer (`LOGIN_REUSE_SECONDS`):
+    when, which login, and how the CLI's own files stood then (name, size, change time; never their content). Any of
+    them rewritten since (a sign-in, a sign-out, a token renewed) and the next start asks the CLI again."""
+
+    model_config = ConfigDict(frozen=True)
+
+    at: float
+    login: str
+    files: tuple[tuple[str, int, int], ...]
+
+
 class AgentProvider(ABC):
     """How to launch one vendor's agent CLI and read what it emits."""
 
@@ -316,11 +328,12 @@ class AgentProvider(ABC):
     reads_mid_turn: ClassVar[bool] = False
     #: Whether its `command` and `resume_command` take `turn` (`ClaudeTurnSettings`): what galaius sets in each agent turn.
     takes_turn_settings: ClassVar[bool] = False
-    #: Seconds a confirmed login is believed before `authenticated` asks the CLI again: its status
-    #: command is a CLI start of its own (`claude auth status`: 0.6 s), paid by every start before.
-    #: A login lost within it fails that run at its start instead of passing to the next candidate.
+    #: Seconds a confirmed login is believed, by every process of this computer, before `authenticated` asks the CLI
+    #: again: its status commands are CLI starts of their own (`claude auth status` twice: 0.5 s), paid by every start
+    #: before. A login lost within it that left the CLI's files as they were fails that run at its start instead of
+    #: passing to the next candidate.
     LOGIN_REUSE_SECONDS: ClassVar[float] = 300.0
-    #: Each confirmed login: when, and which (`login`).
+    #: Each login this process confirmed: when (wall clock, as the shared `LoginConfirmation`), and which (`login`).
     _logged_in: ClassVar[dict[tuple[str, str], tuple[float, str]]] = {}
     #: Whether a child can start before its task is known and read it as its first message
     #: (`ahead_command`, `task_message`, `startup_files`): its own startup is then paid while
@@ -765,18 +778,48 @@ class AgentProvider(ABC):
 
     async def authenticated(self, env: dict[str, str], *, timeout: float = 10) -> bool | None:
         """CLI login state; None means its status check could not complete. A login confirmed less
-        than `LOGIN_REUSE_SECONDS` ago in this process, for the same environment, is not checked
-        again; a missing or unanswered one always is."""
-        key = self._login_key(env)
-        confirmed = self._logged_in.get(key)
-        if confirmed is not None and time.monotonic() - confirmed[0] < self.LOGIN_REUSE_SECONDS:
+        than `LOGIN_REUSE_SECONDS` ago on this computer, for the same environment, with the CLI's files
+        unchanged since (`LoginConfirmation`), is not checked again; a missing or unanswered one always is."""
+        key, now = self._login_key(env), time.time()
+
+        def fresh(confirmed: tuple[float, str] | None) -> bool:
+            return confirmed is not None and 0 <= now - confirmed[0] < self.LOGIN_REUSE_SECONDS  # a clock set back: asked again
+
+        if fresh(confirmed := self._logged_in.get(key)) or fresh(confirmed := self._shared_login(key, env)):
+            self._logged_in[key] = confirmed
             return True
         status = await self.login_status(env, timeout=timeout, named=False)
+        path = self._login_path(key)
         if status.signed_in:
-            self._logged_in[key] = (time.monotonic(), status.login)
+            self._logged_in[key] = (now, status.login)
+            shared = LoginConfirmation(at=now, login=status.login, files=self._login_files(env))
+            with suppress(OSError):  # a folder this process only reads (a fenced run): the next start asks again
+                PRIVATE_FILES.write_text(path, shared.model_dump_json())
         else:
             self._logged_in.pop(key, None)
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
         return status.signed_in
+
+    def _login_path(self, key: tuple[str, str]) -> Path:
+        return UserPaths.config() / "logins-confirmed" / f"{key[0]}-{key[1][:24]}.json"
+
+    def _login_files(self, env: Mapping[str, str]) -> tuple[tuple[str, int, int], ...]:
+        """How the files this CLI keeps its sign-in and settings in stand (`fenced.read`, under `auth_home`)."""
+        home, stood = self.auth_home(env), []
+        for name in self.fenced.read if self.fenced is not None else ():
+            with suppress(OSError):
+                if (facts := (home / name).stat()).st_mode & 0o170000 == 0o100000:
+                    stood.append((name, facts.st_size, facts.st_ctime_ns))
+        return tuple(stood)
+
+    def _shared_login(self, key: tuple[str, str], env: Mapping[str, str]) -> tuple[float, str] | None:
+        """The login another process of this computer confirmed for `env` (`LoginConfirmation`), its files as they were."""
+        try:
+            shared = LoginConfirmation.model_validate_json(PRIVATE_FILES.read_text(self._login_path(key)))
+        except (OSError, ValueError):
+            return None
+        return (shared.at, shared.login) if shared.files == self._login_files(env) else None
 
     def login(self, env: dict[str, str]) -> str:
         """Which login `authenticated` last confirmed for `env` (`login_status`); "" when none was (a

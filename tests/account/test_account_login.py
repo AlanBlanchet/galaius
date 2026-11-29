@@ -135,7 +135,7 @@ def test_not_online_says_why_here_and_on_its_page(joining: Path, monkeypatch: py
 def test_login_flags_parse(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = {}
     monkeypatch.setattr("galaius.cli.commands.login.sign_in", lambda server, **options: seen.update(options))
-    from galaius.cli.app import app
+    from galaius.cli.root import app
     with pytest.raises(SystemExit, match="0"):
         app(["login", "--server", "x.org", "--agent-folder", "dev", "--agent-folder", "work", "--no-agents",
              "--continue-conversations", "--no-answer-approvals"])

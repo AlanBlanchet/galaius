@@ -44,7 +44,7 @@ EXIT_HANDOVER = 76
 #: What `probe` imports from every new release before activating it. An installed computer runs its
 #: own copy of this list against each release it is offered, so these modules never move: a release
 #: that moves one is refused on every computer still running an older build.
-PROBED_MODULES: tuple[str, ...] = ("galaius", "galaius_core", "galaius.cli.app", "galaius.mcp_relay", "galaius.server.shared")
+PROBED_MODULES: tuple[str, ...] = ("galaius", "galaius_core", "galaius.cli.app", "galaius.cli.root", "galaius.mcp_relay", "galaius.server.shared")
 
 
 class Addressed:

@@ -38,7 +38,7 @@ import time
 # there, l.61), and it runs as a file under `python -I -S`, where `galaius.host.file_lock` — which owns every other lock in
 # galaius, and takes the Windows one — has neither its pydantic nor its pywin32 on the path. 2026-10-23: imported at
 # this level instead, `fcntl` killed the whole CLI on Windows (`galaius install` → ModuleNotFoundError), since
-# `galaius.cli.app` imports this module.
+# `galaius.cli.root` imports this module.
 if sys.platform != "win32":
     import fcntl
 

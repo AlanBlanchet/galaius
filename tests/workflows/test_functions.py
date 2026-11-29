@@ -120,7 +120,7 @@ def test_cli_functions_add_python_list_and_test_round_trip(tmp_path: Path, monke
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     source = tmp_path / "greeter.py"
     source.write_text("import galaius\n\n@galaius.function\ndef greet(name: str) -> str:\n    \"\"\"Greets.\"\"\"\n    return f'hi {name}'\n")
-    from galaius.cli.app import app as cli
+    from galaius.cli.root import app as cli
 
     with pytest.raises(SystemExit) as result:
         cli(["functions", "add", str(source)])
@@ -140,7 +140,7 @@ def test_cli_functions_add_python_list_and_test_round_trip(tmp_path: Path, monke
 
 def test_cli_functions_add_shell_uses_end_of_options_delimiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    from galaius.cli.app import app as cli
+    from galaius.cli.root import app as cli
 
     with pytest.raises(SystemExit) as result:
         cli(["functions", "add", "echoer", "--", "echo", "-n", "{value}"])
