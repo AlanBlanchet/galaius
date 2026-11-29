@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from itertools import groupby
 from typing import TYPE_CHECKING, Literal, NamedTuple
 from uuid import UUID
@@ -198,11 +199,24 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
         return walk((Unit(run.provider, run.model or "", login) for login in (logins_of(run, run.provider) if across else [run.subscription_id])),
                     now=now, gate=gate)
     names = _programs(run, policy, across=across)
-    table = run_module.rank_candidates(criterion, dict(environment), providers=[own if name == run.provider and own is not None else PROVIDERS[name] for name in names],
-                                       weights=policy.weights_for(run.agent), role=run.agent)
-    # A row two programs can run shares one rank (`run.rank`), side by side: the conversation's own program takes it, its session stays
-    # where it is. Only inside such a tie: the table's order (a preferred program's rows first, `_apply_provider_constraint`) stands.
-    table = tuple(row for _, tied in groupby(table, key=lambda row: row.rank) for row in sorted(tied, key=lambda row: row.provider != run.provider))
+    providers = [own if name == run.provider and own is not None else PROVIDERS[name] for name in names]
+
+    def ranked(rule: str) -> tuple["reg.LaunchCandidate", ...]:
+        table = run_module.rank_candidates(rule, dict(environment), providers=providers, weights=policy.weights_for(run.agent), role=run.agent)
+        # A row two programs can run shares one rank (`run.rank`), side by side: the conversation's own program takes it, its session
+        # stays where it is. Only inside such a tie: the table's order (a preferred program's rows first, `_apply_provider_constraint`) stands.
+        return tuple(row for _, tied in groupby(table, key=lambda row: row.rank) for row in sorted(tied, key=lambda row: row.provider != run.provider))
+
+    table = ranked(criterion)
+    if (asked := run.requested_model) and asked != criterion:
+        # What its start asked by name goes first, its role's rule behind it, as `run_agent` walked it: a later turn never falls to the
+        # role's rule alone (2026-11-29: runs spawned --model claude-opus-5-5 took every later turn on Sonnet, the rule's first row).
+        first = ranked(asked)
+        if run.parent_run_id is not None:   # an agent's choice narrows its role's list (`_clearing`); one it no longer ranks: the rule alone
+            with suppress(run_module.ModelUnavailable):
+                table = tuple({(row.provider, row.model): row for row in (*run_module._clearing(first, table, agent=run.agent, asked=asked), *table)}.values())
+        else:
+            table = tuple({(row.provider, row.model): row for row in (*first, *table)}.values())
     if context_tokens:
         window = lambda row: run_module._context_of(row.model, table)   # noqa: E731
         fits = [row for row in table if (size := window(row)) is None or size >= context_tokens]
