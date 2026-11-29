@@ -73,6 +73,7 @@ def served(tmp_path):
     yield environment, tmp_path, server.pid
     server.terminate()
     server.wait(10)
+    assert not socket_path.exists(), "a stopped preloaded process leaves no socket behind"
     shutil.rmtree(runtime, ignore_errors=True)
 
 
@@ -136,3 +137,24 @@ def test_a_sandboxed_caller_is_declined_and_runs_the_command_itself(served):
     asked = "from galaius.cli.preloaded import Preloaded; print(Preloaded.answer(('agents', 'spawn', 'a task', 'done')))"
     program = subprocess.run(["setpriv", "--no-new-privs", sys.executable, "-c", asked], env=environment, capture_output=True, text=True, timeout=30)
     assert program.stdout == "None\n" and not (tmp_path / "says.json").exists()
+
+
+def test_a_runner_with_the_switch_off_starts_no_preloaded_process(monkeypatch):
+    """A test's machine runner (`GALAIUS_PRELOADED=0`, tests/conftest.py) never starts one in the person's runtime folder."""
+    import asyncio
+
+    started = []
+
+    async def start(*command, **options):
+        started.append(command)
+        raise AssertionError("started")
+
+    monkeypatch.setenv(Preloaded.SWITCH_VARIABLE, "0")
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", start)
+
+    async def a_while():
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(Preloaded.keep(), 0.3)
+
+    asyncio.run(a_while())
+    assert started == []

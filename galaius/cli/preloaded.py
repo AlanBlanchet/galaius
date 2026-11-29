@@ -185,6 +185,7 @@ class Preloaded:
         mine, parent, read = os.stat(path).st_ino, os.getppid(), time.monotonic()
         listener.settimeout(1.0)
         signal.signal(signal.SIGCHLD, signal.SIG_IGN)  # forks are reaped by the kernel
+        signal.signal(signal.SIGTERM, lambda _number, _frame: sys.exit(0))  # stopped (its runner leaving): its socket goes too
         try:
             while os.getppid() == parent and cls._holds(path, mine):
                 if time.monotonic() - read > cls.REFRESH_SECONDS:
@@ -229,6 +230,7 @@ class Preloaded:
     def _run_fork(cls, connection: socket.socket, run: Callable[[], None]) -> None:
         """In the fork: become the caller, take the command, run it, report how it ended. Never returns."""
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
         code: dict = {"exit": 1}
         try:
             try:
@@ -426,8 +428,8 @@ class Preloaded:
         import logging
 
         log = logging.getLogger(__name__)
-        if (path := cls.socket_path()) is None:
-            await asyncio.Event().wait()
+        if (path := cls.socket_path()) is None or os.environ.get(cls.SWITCH_VARIABLE, "1") != "1":
+            await asyncio.Event().wait()  # off (`SWITCH_VARIABLE`: a test's runner) or no place to listen
         command = [sys.executable, "-I" if sys.flags.isolated else "-P", "-m", "galaius.cli.preloaded", str(path)]
         while True:
             process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL)
