@@ -1163,6 +1163,66 @@ def test_a_resumed_conversation_is_never_refused_while_a_model_could_answer(
     assert run_module.resume_model(run, policy, {}, provider=PROVIDERS["claude"])[1] == goes_to
 
 
+_ASKED_CRITERION = "aa.intelligence >= 93% and provider ~ claude"
+
+
+@pytest.mark.parametrize(("member", "asked", "held", "goes_to"), [
+    # Owner 2026-11-29 « Most agents run on Sonnet 5.5... They should be running on opus »: run 0df29a72, spawned --model claude-opus-5-5,
+    # ran its later turns on Sonnet, its role's first row; 5ca5d234, asked a criterion, the same.
+    pytest.param("send", _OPUS, {}, _OPUS, id="resumed-by-agents-send-keeps-the-asked-model"),
+    pytest.param("queue-reply", _OPUS, {}, _OPUS, id="resumed-by-a-childs-report-keeps-the-asked-model"),
+    pytest.param("after-cut", _OPUS, {}, _OPUS, id="resumed-after-a-cut-keeps-the-asked-model"),
+    pytest.param("other-pc", _OPUS, {}, _OPUS, id="a-run-of-another-pc-resumed-here-keeps-the-asked-model"),
+    pytest.param("send", _ASKED_CRITERION, {}, _FABLE, id="an-asked-criterion-is-walked-again-never-the-roles"),
+    pytest.param("send", _OPUS, {_OPUS: _POOL}, _SONNET, id="an-asked-model-the-vendor-shut-falls-to-the-same-table"),
+    pytest.param("send", _HAIKU, {}, _SONNET, id="an-asked-model-its-role-no-longer-ranks-runs-the-roles-first"),
+])
+def test_a_resumed_run_keeps_the_model_it_was_asked_for(monkeypatch: pytest.MonkeyPatch, member: str, asked: str,
+                                                        held: dict[str, str], goes_to: str) -> None:
+    """Every later turn of a run started on a named model (or criterion) walks the table its start walked: what it asked first, its
+    role's rule behind it (`run_agent`), never the role's rule alone. Every trigger reads it there: `agents send` and the resume after a
+    cut through `resume_model`, a child's report through the dispatcher's `walk.open_for`, a run carried from another PC as its own."""
+    from galaius.agents.limits import walk
+    from tests.support.agents import setup_queue
+
+    setup_queue(monkeypatch)
+    login = uuid4()
+    rows = {_ASKED_CRITERION: [_FABLE, _OPUS], _OPUS: [_OPUS], _HAIKU: [_HAIKU], "crit": [_SONNET, _OPUS, _FABLE]}
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule_text, env, *, providers, weights="", role=None, among=None: tuple(
+        reg.LaunchCandidate(provider="claude", model=name, rank=index) for index, name in enumerate(rows[rule_text])))
+    monkeypatch.setattr(run_module, "_context_of", lambda name, candidates: _WINDOWS.get(name))
+    monkeypatch.setattr(run_module, "resolve_model", lambda name, env, *, provider, weights="": ({}, name))
+    policy = use_policy(monkeypatch, run_module, agents={"tester": "crit"})
+    for name, said in held.items():
+        quota.record_refusal("claude", name, said=said, subscription=login)
+    run = reg.get_run("r1").model_copy(update={
+        "provider": "claude", "agent": "tester", "model": _SONNET, "requested_model": asked, "requested_criterion": "crit",
+        "parent_run_id": "parent-run", "origin": "web" if member == "other-pc" else "pc",
+        "context_tokens": 180_000 if member == "after-cut" else 0,
+        "subscription": RunSubscription(subscription_id=login, limits=SubscriptionLimits())})
+    if member == "queue-reply":
+        step = walk.of_run(run, policy, {}, own=PROVIDERS["claude"])
+        assert step is not None and step.unit.model == goes_to
+    else:
+        assert run_module.resume_model(run, policy, {}, provider=PROVIDERS["claude"])[1] == goes_to
+
+
+@pytest.mark.parametrize(("next_model", "said"), [
+    pytest.param(_OPUS, f"Galaius: this turn runs on {_OPUS}, the last one ran on {_SONNET} (asked: {_OPUS})", id="a-switch-is-said-in-its-events"),
+    pytest.param(_SONNET, None, id="the-same-model-says-nothing"),
+])
+def test_a_turn_on_another_model_says_the_switch_in_its_events(next_model: str, said: str | None) -> None:
+    """A resumed turn put on another model than the run's last one says it in the run's events, beside the model its start asked."""
+    from tests.support.agents import register_run
+
+    register_run("switch-run", model=_SONNET, requested_model=_OPUS)
+    # A raw stream is authoritative: the events are rebuilt from it and the messages file, never from a line appended to the mirror.
+    reg.raw_events_path("switch-run").write_text(json.dumps({"type": "system", "subtype": "init", "session_id": "s", "model": _SONNET}) + "\n")
+    reg.begin_turn("switch-run", pid=os.getpid(), model=next_model)
+    switches = [event.text for event in reg.read_events("switch-run") if event.raw_type == "model_switch"]
+    assert (reg.get_run("switch-run").model, switches) == (next_model, [said] if said else [])
+
+
 @pytest.mark.parametrize(("model", "window"), [
     pytest.param(_HAIKU, 200_000, id="a-model-the-catalog-states-a-window-for"),
     pytest.param("claude-unlisted-1", None, id="a-registered-model-the-catalog-lacks-is-no-window"),

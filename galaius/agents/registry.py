@@ -2195,25 +2195,17 @@ def begin_turn(
     requested_criterion: str | None = None, reasoning: str | None = None,
 ) -> AgentRun | None:
     """Move one stopped run back to active state for a newly spawned provider turn."""
-    updates = {
-        **_process_identity(pid, run_id), "lifecycle_token": secrets.token_hex(16),
-        "status": "running", **PREVIOUS_ENDING,
-        "pending_model": None, "pending_criterion": None, "pending_reasoning": None,
-    }
-    if model is not None:
-        updates["model"] = model
-    if requested_criterion is not None:
-        updates["requested_criterion"] = requested_criterion
-    if reasoning is not None:
-        updates["reasoning"] = reasoning
-    return _update_fields(run_id, updates)
+    with record_lock(run_id):
+        return begin_turn_locked(run_id, pid=pid, model=model, requested_criterion=requested_criterion, reasoning=reasoning)
 
 
 def begin_turn_locked(
     run_id: str, *, pid: int, model: str | None = None,
     requested_criterion: str | None = None, reasoning: str | None = None,
 ) -> AgentRun | None:
-    """Same transition for a caller already holding ``record_lock(run_id)``."""
+    """Same transition for a caller already holding ``record_lock(run_id)``. A turn put on another model than the run's last one
+    says so in its events, with the model its start asked for: a switch is never only a field rewritten."""
+    before = _read_record(run_id)
     updates = {
         **_process_identity(pid, run_id), "lifecycle_token": secrets.token_hex(16),
         "status": "running", **PREVIOUS_ENDING,
@@ -2225,7 +2217,14 @@ def begin_turn_locked(
         updates["requested_criterion"] = requested_criterion
     if reasoning is not None:
         updates["reasoning"] = reasoning
-    return _merge_record_locked(run_id, updates)
+    current = _merge_record_locked(run_id, updates)
+    if current is not None and before is not None and before.model and model and model != before.model:
+        # In its messages file, the one side channel the raw-stream re-parse keeps (`fail_turn_locked`).
+        asked = before.requested_model or before.requested_criterion
+        event = AgentEvent(kind="other", raw_type="model_switch", event_id=secrets.token_hex(16), at=time.time(), raw_index=raw_line_count(run_id),
+                           text=f"Galaius: this turn runs on {model}, the last one ran on {before.model}" + (f" (asked: {asked})" if asked else ""))
+        _append_private(messages_path(run_id), (event.model_dump_json() + "\n").encode())
+    return current
 
 
 def record_pending_policy(
