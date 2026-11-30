@@ -60,62 +60,247 @@ function alive(pid: number): boolean {
  *  a file still being written). */
 export const isRegistryFile = (name: string): boolean => !name.startsWith(".");
 
-/** A reader of every registry file ending `suffix`, in name order, each parsed once per change of the file (inode, size,
- *  mtime) and held until it goes; one `parse` refuses is left out until it changes. The registry holds thousands of
- *  finished runs whose files never change again: parsing them all on each repaint took 1.4 to 1.6 s (5,616 records,
- *  64 MB, 2026-11-26). Only a listing and one `stat` per file are repeated. */
-function changedOnly<T>(suffix: string, parse: (text: string) => T): (() => T[]) & { generation: () => number } {
-  let held = new Map<string, { stamp: string; value?: T }>();
-  /** Moves each time a file came, changed or went since the last read: what a caller's own derived result is kept against. */
-  let generation = 0;
-  const read = () => {
+/** How long one slice of a full read may hold the extension host before it lets everyone else run. */
+const SLICE_MS = 8;
+/** Files stamped at once while a full read orders them, newest first. */
+const STAT_BATCH = 64;
+
+/** The ONE watch on the run folder, shared by every reader and panel. A reader gets each file name the system reports, and
+ *  no name when which files moved is unknown (events dropped, the folder gone or moved); a panel gets the same, and no name
+ *  when a reader's full read ended. */
+class FolderWatch {
+  private dir: string | undefined;
+  private watcher: fs.FSWatcher | undefined;
+  readonly readers = new Set<(name: string | undefined) => void>();
+  readonly panels = new Set<(name: string | undefined) => void>();
+
+  /** Whether the run folder is watched now; tries again each call while it is not (no folder yet, no watch left). */
+  follow(): boolean {
     const dir = agentsDir();
-    let names: string[];
+    if (dir !== this.dir) {
+      this.watcher?.close();
+      this.watcher = undefined;
+      this.dir = dir;
+    }
+    if (this.watcher) return true;
     try {
-      names = fs.readdirSync(dir).filter((n) => isRegistryFile(n) && n.endsWith(suffix) && !n.endsWith(".queue.json"));
+      this.watcher = fs.watch(dir, (_event, name) => this.moved(name ? String(name) : undefined));
+      this.watcher.unref(); // following the folder never keeps a process alive on its own
+      this.watcher.on("error", () => {
+        this.watcher?.close();
+        this.watcher = undefined;
+        this.moved(undefined);
+      });
+      return true;
     } catch {
-      if (held.size > 0) generation += 1;   // the folder went: what was kept of it goes too
-      held = new Map();
-      return []; // no registry yet — nothing has been spawned
+      return false;
     }
-    const next: typeof held = new Map();
-    const values: T[] = [];
-    for (const name of names.sort()) {
-      const file = path.join(dir, name);
-      let entry: { stamp: string; value?: T };
-      try {
-        // Taken before the read: a write landing in between leaves an older stamp, so it is read again next time.
-        const info = fs.statSync(file);
-        const stamp = `${info.ino}:${info.size}:${info.mtimeMs}`;
-        const known = held.get(file);
-        if (known?.stamp === stamp) {
-          entry = known;
-        } else {
-          const text = fs.readFileSync(file, "utf8");
-          try {
-            entry = { stamp, value: parse(text) };
-          } catch {
-            entry = { stamp };
-          }
-        }
-      } catch {
-        continue; // gone or unreadable now: looked at again next time
-      }
-      next.set(file, entry);
-      if (entry.value !== undefined) values.push(entry.value);
-    }
-    if (next.size !== held.size || [...next].some(([file, entry]) => held.get(file) !== entry)) generation += 1;
-    held = next;
-    return values;
-  };
-  return Object.assign(read, { generation: () => generation });
+  }
+
+  private moved(name: string | undefined): void {
+    for (const reader of [...this.readers]) reader(name);
+    this.tellPanels(name);
+  }
+
+  tellPanels(name: string | undefined): void {
+    for (const panel of [...this.panels]) panel(name);
+  }
 }
 
-const runRecords = changedOnly(".json", (text): AgentRun => {
+const folderWatch = new FolderWatch();
+
+/** Every registry file of one kind (`wanted`), as the panels read it.
+ *
+ *  The folder holds tens of thousands of files (40,029 on 2026-11-30, 7,593 of them run records): listing it and stamping
+ *  every record took 150 to 230 ms on each panel refresh, once a second while a run streams, in the extension host every
+ *  extension shares. Each file is parsed once per change of it (inode, size, mtime); a read stamps again only the files
+ *  the watch named since the last one. A full read (the first; again when events were lost) runs in slices of `SLICE_MS`,
+ *  newest files first, off the caller's turn: 2.2 s of parsing at that size, once. A read meanwhile serves what is read so
+ *  far, and the panels are told when it ends. Without a watch (no folder yet, or none left) each read lists the folder. */
+class RegistryFiles<T> {
+  private dir: string | undefined;
+  private held = new Map<string, { stamp: string; value?: T }>();
+  /** Files the watch named since the last read. */
+  private dirty = new Set<string>();
+  private scanning = false;
+  private scanAgain = false;
+  private watched = false;
+  private moved = 0;
+  /** The held names in order, kept until one comes or goes: a file changing in place leaves it as it is. */
+  private names: string[] | undefined;
+  private listed: { generation: number; values: T[] } | undefined;
+  private readonly settled: (() => void)[] = [];
+
+  private readonly follower = (name: string | undefined): void => {
+    if (name === undefined) this.rescan();
+    else if (this.wanted(name)) this.dirty.add(name);
+  };
+
+  constructor(private readonly wanted: (name: string) => boolean, private readonly parse: (text: string) => T) {}
+
+  /** Every parsed file, in name order. The array is shared: a caller copies it before changing it. */
+  values(): T[] {
+    this.follow();
+    for (const name of this.dirty) this.refresh(name);
+    this.dirty.clear();
+    if (this.listed?.generation === this.moved) return this.listed.values;
+    this.names ??= [...this.held.keys()].sort();
+    const values: T[] = [];
+    for (const name of this.names) {
+      const value = this.held.get(name)!.value;
+      if (value !== undefined) values.push(value);
+    }
+    this.listed = { generation: this.moved, values };
+    return values;
+  }
+
+  /** Moves each time a file came, changed or went: what a caller's own derived result is kept against. */
+  generation(): number {
+    return this.moved;
+  }
+
+  /** Resolves once no full read is in progress. */
+  ready(): Promise<void> {
+    return this.scanning ? new Promise((done) => this.settled.push(done)) : Promise.resolve();
+  }
+
+  private follow(): void {
+    const dir = agentsDir();
+    if (dir !== this.dir) {
+      this.dir = dir;
+      this.dropAllBut(new Set());
+      this.dirty.clear();
+      this.watched = false;
+    }
+    if (!folderWatch.follow()) {
+      this.watched = false;
+      this.listAll();
+      return;
+    }
+    if (this.watched) return;
+    // Followed before the folder is listed: nothing written in between is missed. One callback per reader, however often
+    // the watch is lost and found again (a Set keeps it once).
+    this.watched = true;
+    folderWatch.readers.add(this.follower);
+    this.rescan();
+  }
+
+  private rescan(): void {
+    if (this.scanning) {
+      this.scanAgain = true;
+      return;
+    }
+    this.scanning = true;
+    void this.scan(this.dir!).finally(() => {
+      this.scanning = false;
+      for (const done of this.settled.splice(0)) done();
+      folderWatch.tellPanels(undefined);
+    });
+  }
+
+  private async scan(dir: string): Promise<void> {
+    do {
+      this.scanAgain = false;
+      let names: string[];
+      try {
+        names = (await fs.promises.readdir(dir)).filter(this.wanted);
+      } catch {
+        names = [];
+      }
+      if (dir !== this.dir) return;
+      this.dropAllBut(new Set(names));
+      // Newest first: the runs a person opens are the recent ones, and they are there before the old ones are read.
+      const stamped: { name: string; at: number }[] = [];
+      for (let at = 0; at < names.length; at += STAT_BATCH) {
+        const batch = names.slice(at, at + STAT_BATCH);
+        const infos = await Promise.all(batch.map((name) => fs.promises.stat(path.join(dir, name)).catch(() => undefined)));
+        infos.forEach((info, index) => stamped.push({ name: batch[index], at: info?.mtimeMs ?? 0 }));
+        if (dir !== this.dir) return;
+      }
+      stamped.sort((a, b) => b.at - a.at);
+      let since = performance.now();
+      for (const { name } of stamped) {
+        if (dir !== this.dir) return;
+        this.refresh(name);
+        if (performance.now() - since > SLICE_MS) {
+          await new Promise((resume) => setImmediate(resume));
+          since = performance.now();
+        }
+      }
+    } while (this.scanAgain);
+  }
+
+  /** A read without a watch: the folder listed, every file stamped. */
+  private listAll(): void {
+    let names: string[];
+    try {
+      names = fs.readdirSync(this.dir!).filter(this.wanted);
+    } catch {
+      names = [];
+    }
+    this.dropAllBut(new Set(names));
+    for (const name of names) this.refresh(name);
+  }
+
+  private dropAllBut(present: Set<string>): void {
+    for (const name of this.held.keys()) {
+      if (present.has(name)) continue;
+      this.held.delete(name);
+      this.names = undefined;
+      this.moved += 1;
+    }
+  }
+
+  /** One file read again if its stamp moved; one `parse` refuses is left out until it changes. */
+  private refresh(name: string): void {
+    const file = path.join(this.dir!, name);
+    const known = this.held.get(name);
+    try {
+      // Taken before the read: a write landing in between leaves an older stamp, so it is read again next time.
+      const info = fs.statSync(file);
+      const stamp = `${info.ino}:${info.size}:${info.mtimeMs}`;
+      if (known?.stamp === stamp) return;
+      const text = fs.readFileSync(file, "utf8");
+      let value: T | undefined;
+      try {
+        value = this.parse(text);
+      } catch {
+        value = undefined;
+      }
+      this.held.set(name, { stamp, value });
+      if (!known) this.names = undefined;
+    } catch {
+      if (!known) return; // gone or unreadable now: looked at again when it next moves
+      this.held.delete(name);
+      this.names = undefined;
+    }
+    this.moved += 1;
+  }
+}
+
+function parseRun(text: string): AgentRun {
   const raw = decodeAgentRun(olderWritten(JSON.parse(text)));
   if (!agentFile(raw.run_id, ".json")) throw new Error("unsafe run id");
   return { ...raw, run_id: raw.run_id, provider: raw.provider, name: raw.name, status: runStatusOf(raw.status) };
-});
+}
+
+const runRecords = new RegistryFiles(
+  (name) => isRegistryFile(name) && name.endsWith(".json") && !name.endsWith(".queue.json"), parseRun);
+const messageFiles = new RegistryFiles(
+  (name) => isRegistryFile(name) && name.endsWith(".messages.jsonl"), parseMessages);
+
+/** Follow the run folder: `follower` is called with each file name the one watch reports, and with none when a full read
+ *  ended or which files moved is unknown. The panels refresh from this instead of each watching the folder. */
+export function onRegistryChange(follower: (name: string | undefined) => void): { dispose(): void } {
+  folderWatch.follow();
+  folderWatch.panels.add(follower);
+  return { dispose: () => { folderWatch.panels.delete(follower); } };
+}
+
+/** Resolves once the full reads in progress (a reader's first, or one after lost events) have ended. */
+export async function registryReady(): Promise<void> {
+  await Promise.all([runRecords.ready(), messageFiles.ready()]);
+}
 
 /** The status to show for a record. Liveness is the one field the file cannot vouch for, so a record saying it works is
  *  probed on every read. The agent's own stream is consulted too: a detached run's exit code is written by nobody, so the
@@ -167,16 +352,32 @@ export function readAgentRuns(): AgentRun[] {
   return [...readThisTurn];
 }
 
+/** The records in start order, kept while none came, changed or went. */
+let sorted: { generation: number; runs: AgentRun[] } | undefined;
+
 function readAllRuns(): AgentRun[] {
+  const records = runRecords.values();
+  const generation = runRecords.generation();
+  if (sorted?.generation !== generation) {
+    // Each start read once: the records come in many shapes, and a comparator reading them took 9 ms of a 15 ms read.
+    const started = records.map((record) => record.started_at ?? 0);
+    const order = records.map((_, index) => index).sort((a, b) => started[a] - started[b] || a - b);
+    sorted = { generation, runs: order.map((index) => records[index]) };
+  }
+  // Only a record claiming to work is probed again: every other status is the file's own word.
   const runs: AgentRun[] = [];
-  for (const record of runRecords()) {
+  for (const record of sorted.runs) {
+    if (record.status !== "starting" && record.status !== "running") {
+      runs.push(record);
+      continue;
+    }
     try {
       runs.push({ ...record, status: shownStatus(record) });
     } catch {
       continue;
     }
   }
-  return runs.sort((a, b) => (a.started_at ?? 0) - (b.started_at ?? 0));
+  return runs;
 }
 
 /** Totals for the status line: how many are live, and the API-equivalent value consumed. */
@@ -348,6 +549,12 @@ export function createAgentActivityReader(
 
 const panelActivity = createAgentActivityReader({ eventLimit: 40, transcriptLimit: 300 });
 
+/** A galaius run's last `limit` events (at most the reader's 40): the end of its mirror read once, then only what was appended
+ *  since. `readAgentActivity` reads and parses the whole file, which a panel asking for every run on screen cannot afford. */
+export function recentActivity(runId: string, limit = 40): AgentActivity[] {
+  return panelActivity.read(runId).events.slice(-Math.max(1, limit));
+}
+
 /** A run's activity, whichever kind of run it is: galaius's own normalised stream, or — for a
  *  session galaius did not start — the provider's transcript, mapped. One call site, one rule. */
 export function activityOf(run: AgentRun, limit = 40): AgentActivity[] {
@@ -372,7 +579,7 @@ export interface AgentMessage {
   at?: number | null;
 }
 
-const messageFiles = changedOnly(".messages.jsonl", (text): AgentMessage[] => {
+function parseMessages(text: string): AgentMessage[] {
   const messages: AgentMessage[] = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
@@ -385,14 +592,14 @@ const messageFiles = changedOnly(".messages.jsonl", (text): AgentMessage[] => {
     }
   }
   return messages;
-});
+}
 
 /** Every recorded exchange, in file order. These are the edges a sequence view draws; without
  *  them the panel can only show monologues side by side. */
 let messages: { generation: number; value: AgentMessage[] } | undefined;
 
 export function readAgentMessages(): AgentMessage[] {
-  const files = messageFiles();
+  const files = messageFiles.values();
   const generation = messageFiles.generation();
   // 50 MB of messages (9,222 of them) were deduplicated again on every read: 180 ms of the 267 (perf-critic 2026-11-28).
   if (messages !== undefined && messages.generation === generation) return [...messages.value];

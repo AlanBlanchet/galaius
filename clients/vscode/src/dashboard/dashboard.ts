@@ -23,10 +23,10 @@ import {
   COMMON_CURRENCIES,
 } from "../billing/currency";
 import { scopeStore } from "../workspace/scopeStore";
-import { readAgentRuns, summarise, withDepth, isRegistryFile, refreshLater } from "../agents/agents";
+import { readAgentRuns, summarise, withDepth, isRegistryFile, onRegistryChange, refreshLater } from "../agents/agents";
 import { describeAge as describeBoardAge, readLeaderboard } from "./leaderboard";
 import { describeAge, ageSeconds, isLive, loadCatalog, seeingModels, type Catalog } from "./catalog";
-import { agentsDir, usageLogPathFor, GALAIUS_CONFIG_PATH } from "../paths";
+import { usageLogPathFor, GALAIUS_CONFIG_PATH } from "../paths";
 import { DIM_FOREGROUND } from "../view/themeTokens";
 import { claimColumn, nextColumn, releaseColumn } from "../view/panelColumn";
 import { presentMediaStatus } from "./mediaStatus";
@@ -151,6 +151,7 @@ export class DashboardPanel {
     return (this.measuredStore ??= new CompetenceStore());
   }
   private watchers: fs.FSWatcher[] = [];
+  private following: { dispose(): void } | undefined;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshRevision = 0;
   private settingsSnapshot: ToolSettingsView | null = null;
@@ -201,10 +202,12 @@ export class DashboardPanel {
     const dirs = new Set([
       path.dirname(this.usageLogPath()),
       path.dirname(GALAIUS_CONFIG_PATH),
-      // Agent runs appear and change here; without this a spawned agent would sit invisible
-      // until something else happened to trigger a refresh.
-      agentsDir(),
     ]);
+    // Agent runs appear and change in the run folder, followed by the one watch every panel shares;
+    // without it a spawned agent would sit invisible until something else triggered a refresh.
+    this.following = onRegistryChange((name) => {
+      if (!name || isRegistryFile(name)) this.scheduleRefresh();
+    });
     for (const dir of dirs) {
       try {
         fs.mkdirSync(dir, { recursive: true });
@@ -229,6 +232,8 @@ export class DashboardPanel {
       }
     }
     this.watchers = [];
+    this.following?.dispose();
+    this.following = undefined;
   }
 
   private scheduleRefresh(): void {
