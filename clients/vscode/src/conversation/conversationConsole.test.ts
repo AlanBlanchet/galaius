@@ -781,7 +781,7 @@ test("the installed compiled ChatView cold-starts a root conversation without ch
       dispose() {},
     };
     const localStubs = new Map<string, unknown>([
-      ["../agents/agents", { readAgentRuns: () => [], activityOf: () => [] }],
+      ["../agents/agents", { readAgentRuns: () => [], activityOf: () => [], onRegistryChange: () => ({ dispose() {} }) }],
       ["../workspace/scopeStore", { scopeStore: () => undefined }],
       ["../agents/permissionModes", {
         knownModes: async () => [],
@@ -891,7 +891,7 @@ test("a compatible local bridge that exits before initialize survives a fresh ex
     Uri: { file: (fsPath: string) => ({ scheme: "file", fsPath }), from: (value: unknown) => value },
   }, { get: (target, key) => Reflect.has(target, key) ? Reflect.get(target, key) : inert });
   const localStubs = new Map<string, unknown>([
-    ["../agents/agents", { readAgentRuns: () => [], activityOf: () => [] }],
+    ["../agents/agents", { readAgentRuns: () => [], activityOf: () => [], onRegistryChange: () => ({ dispose() {} }) }],
     ["../workspace/scopeStore", { scopeStore: () => undefined }],
     ["../agents/permissionModes", { knownModes: async () => [], describeMode: () => undefined }],
     ["../paths", { agentsDir: () => workspaceRoot }],
@@ -1007,7 +1007,7 @@ test("stored conversation continuation is gated only by its typed resume capabil
   let currentClient: Record<string, unknown>;
   let cliCalls = 0;
   const localStubs = new Map<string, unknown>([
-    ["../agents/agents", { readAgentRuns: () => [currentRun], activityOf: () => [] }],
+    ["../agents/agents", { readAgentRuns: () => [currentRun], activityOf: () => [], onRegistryChange: () => ({ dispose() {} }) }],
     ["../workspace/scopeStore", { scopeStore: () => undefined }],
     ["../agents/permissionModes", {
       knownModes: async () => [],

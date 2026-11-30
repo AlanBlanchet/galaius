@@ -4,21 +4,19 @@
  *  happens. Read-only and script-free: agent text is untrusted, and a diagram is looked at, not
  *  driven.
  */
-import * as fs from "fs";
 import * as vscode from "vscode";
 
-import { readAgentMessages, readAgentRuns, isRegistryFile, refreshLater } from "../agents/agents";
+import { readAgentMessages, readAgentRuns, isRegistryFile, onRegistryChange, refreshLater } from "../agents/agents";
 import { agentLabel } from "./roster";
 import { companyOf, readOrg } from "./org";
 import { scopeStore } from "../workspace/scopeStore";
-import { agentsDir } from "../paths";
 import { buildSequence, renderSequence } from "./sequenceFormat";
 import { DIM_FOREGROUND } from "../view/themeTokens";
 import { claimColumn, nextColumn, releaseColumn } from "../view/panelColumn";
 
 export class SequencePanel {
   private static current: SequencePanel | undefined;
-  private watcher: fs.FSWatcher | undefined;
+  private watcher: { dispose(): void } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   private constructor(private readonly panel: vscode.WebviewPanel) {
@@ -26,15 +24,10 @@ export class SequencePanel {
     // One column for galaius's surfaces: a new one joins the group its siblings already
     // hold rather than opening yet another beside your code.
     claimColumn("sequence", this.panel.viewColumn);
-    try {
-      this.watcher = fs.watch(agentsDir(), (_event, name) => {
-        if (name && !isRegistryFile(String(name))) return;
-        this.timer = refreshLater(this.timer, () => this.render(), 300);
-      });
-      this.watcher.on("error", () => {});
-    } catch {
-      /* unwatchable → static diagram */
-    }
+    this.watcher = onRegistryChange((name) => {
+      if (name && !isRegistryFile(name)) return;
+      this.timer = refreshLater(this.timer, () => this.render(), 300);
+    });
     this.render();
   }
 
@@ -56,7 +49,7 @@ export class SequencePanel {
 
   private dispose(): void {
     releaseColumn("sequence");
-    this.watcher?.close();
+    this.watcher?.dispose();
     if (this.timer) clearTimeout(this.timer);
     SequencePanel.current = undefined;
   }

@@ -10,7 +10,7 @@ import { OUT, TEST_OUT, outOf } from "../testPaths.ts";
 const require_ = createRequire(import.meta.url);
 const built = path.join(outOf(import.meta.url), "agents.js");
 
-test("generated run and event fields cross the historical registry reader intact", (t) => {
+test("generated run and event fields cross the historical registry reader intact", async (t) => {
   // The old event reader projected nine legacy fields and silently discarded every causal,
   // approval and provider-cursor field even though Python had already normalized them.
   if (!fs.existsSync(built)) return t.skip("run npm run compile first");
@@ -52,6 +52,8 @@ test("generated run and event fields cross the historical registry reader intact
   try {
     delete require_.cache[require_.resolve(built)];
     const reader = require_(built);
+    reader.readAgentRuns();
+    await reader.registryReady();
     assert.deepEqual(reader.readAgentRuns(), [run],
       "an unsafe persisted id must be rejected before stream liveness resolves an event path");
     assert.deepEqual(reader.readAgentActivity("root-1", 10)[0], event,

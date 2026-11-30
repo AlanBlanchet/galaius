@@ -1,4 +1,5 @@
-/** A refresh asked after a burst of writes is never held back past its cap, and one run read serves a whole synchronous turn. */
+/** A refresh asked after a burst of writes is never held back past its cap, one run read serves a whole synchronous turn, and the
+ *  run folder is followed by its watch: a read sees a file once the watch named it, never by listing the folder again. */
 import { strict as assert } from "node:assert";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
@@ -8,6 +9,20 @@ import { outOf, TEST_OUT } from "../testPaths.ts";
 
 const require_ = createRequire(import.meta.url);
 const built = path.join(outOf(import.meta.url), "agents.js");
+
+/** Resolves when the watch reports `name` (subscribed before the write that causes it), fails after 5 s. Its timer also keeps
+ *  the test alive meanwhile: the watch itself never holds a process open. */
+function reported(reader: { onRegistryChange(f: (name?: string) => void): { dispose(): void } }, name: string): Promise<void> {
+  return new Promise((done, fail) => {
+    const late = setTimeout(() => fail(new Error(`the watch never reported ${name}`)), 5000);
+    const following = reader.onRegistryChange((moved) => {
+      if (moved !== name) return;
+      clearTimeout(late);
+      following.dispose();
+      done();
+    });
+  });
+}
 
 test("writes faster than the wait still refresh within the cap, and a quiet burst refreshes after the wait", async (t) => {
   if (!fs.existsSync(built)) return t.skip("run npm run compile first");
@@ -59,16 +74,23 @@ test("one registry read serves every caller of a turn, the next turn reads again
   process.env.HOME = root;
   try {
     delete require_.cache[require_.resolve(built)];
-    const { readAgentRuns } = require_(built);
+    const reader = require_(built);
+    const { readAgentRuns } = reader;
     const write = (id: string) => fs.writeFileSync(path.join(directory, `${id}.json`), JSON.stringify({
       run_id: id, kind: "conversation", provider: "p", name: id, status: "done", root_run_id: id, connection: "local_session",
       cataloged_at: 1, charge_path: "subscription_quota", cost_certainty: "unknown", capabilities: [], tools: [],
     }));
     write("a");
+    readAgentRuns();
+    await reader.registryReady();
+    await new Promise((resolve) => setImmediate(resolve));
     const first = readAgentRuns();
+    assert.equal(first.length, 1, "the first full read ended");
+    const seen = reported(reader, "b.json");
     write("b");
     assert.equal(readAgentRuns().length, first.length, "the same turn: the same read");
     assert.notEqual(readAgentRuns(), readAgentRuns(), "callers get their own array");
+    await seen;
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(readAgentRuns().length, first.length + 1, "the next turn reads again");
   } finally {
@@ -78,7 +100,7 @@ test("one registry read serves every caller of a turn, the next turn reads again
   }
 });
 
-test("the deduplicated messages are kept while no message file changed and follow every change", (t) => {
+test("the deduplicated messages are kept while no message file changed and follow every change", async (t) => {
   if (!fs.existsSync(built)) return t.skip("run npm run compile first");
   const root = path.join(TEST_OUT, `messages-memo-${process.pid}-${Date.now()}`);
   const directory = path.join(root, ".galaius", "out", "agents");
@@ -87,23 +109,76 @@ test("the deduplicated messages are kept while no message file changed and follo
   process.env.HOME = root;
   try {
     delete require_.cache[require_.resolve(built)];
-    const { readAgentMessages } = require_(built);
+    const reader = require_(built);
+    const { readAgentMessages } = reader;
     const line = (text: string) => JSON.stringify({ from_run: "a", to_run: "b", text }) + "\n";
     const file = path.join(directory, "b.messages.jsonl");
     fs.writeFileSync(file, line("one") + line("one"));
+    readAgentMessages();
+    await reader.registryReady();
     const first = readAgentMessages();
     assert.deepEqual(first.map((m: { text: string }) => m.text), ["one"], "a repeated exchange once");
     first.pop();
     assert.equal(readAgentMessages().length, 1, "a caller's change never reaches the kept result");
+    let seen = reported(reader, "b.messages.jsonl");
     fs.appendFileSync(file, line("two"));
+    await seen;
     assert.deepEqual(readAgentMessages().map((m: { text: string }) => m.text), ["one", "two"]);
+    seen = reported(reader, "b.messages.jsonl");
     fs.unlinkSync(file);
+    await seen;
     assert.deepEqual(readAgentMessages(), []);
+    seen = reported(reader, "b.messages.jsonl");
     fs.writeFileSync(file, line("three"));
+    await seen;
     assert.equal(readAgentMessages().length, 1);
+    seen = reported(reader, "b.messages.jsonl");
     fs.rmSync(directory, { recursive: true });   // the run folder gone: nothing is kept of it
+    await seen;
     assert.deepEqual(readAgentMessages(), []);
   } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(root, { recursive: true });
+  }
+});
+
+test("a read after the first full read never lists the folder: it stamps only the files the watch named", async (t) => {
+  if (!fs.existsSync(built)) return t.skip("run npm run compile first");
+  const root = path.join(TEST_OUT, `watched-reads-${process.pid}-${Date.now()}`);
+  const directory = path.join(root, ".galaius", "out", "agents");
+  fs.mkdirSync(directory, { recursive: true });
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  // Counted on the module object the built reader copies at load, so installed before it loads.
+  const calls = { readdirSync: 0, statSync: 0 };
+  const original = { readdirSync: fs.readdirSync, statSync: fs.statSync };
+  const nodeFs = require_("fs");
+  nodeFs.readdirSync = (...args: unknown[]) => { calls.readdirSync += 1; return (original.readdirSync as Function)(...args); };
+  nodeFs.statSync = (...args: unknown[]) => { calls.statSync += 1; return (original.statSync as Function)(...args); };
+  try {
+    delete require_.cache[require_.resolve(built)];
+    const reader = require_(built);
+    const write = (id: string, status: string) => fs.writeFileSync(path.join(directory, `${id}.json`), JSON.stringify({
+      run_id: id, kind: "conversation", provider: "p", name: id, status, root_run_id: id, connection: "local_session",
+      cataloged_at: 1, charge_path: "subscription_quota", cost_certainty: "unknown", capabilities: [], tools: [],
+    }));
+    for (let index = 0; index < 200; index++) write(`run-${index}`, "done");
+    for (let index = 0; index < 200; index++) fs.writeFileSync(path.join(directory, `run-${index}.stderr`), "");
+    reader.readAgentRuns();
+    await reader.registryReady();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(reader.readAgentRuns().length, 200);
+    calls.readdirSync = calls.statSync = 0;
+    const seen = reported(reader, "run-7.json");
+    write("run-7", "failed");
+    await seen;
+    await new Promise((resolve) => setImmediate(resolve));
+    const runs = reader.readAgentRuns();
+    assert.equal(runs.find((run: { run_id: string }) => run.run_id === "run-7").status, "failed", "the named file was read again");
+    assert.deepEqual(calls, { readdirSync: 0, statSync: 1 }, "one stamp for the one file the watch named, no listing");
+  } finally {
+    Object.assign(nodeFs, original);
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     fs.rmSync(root, { recursive: true });

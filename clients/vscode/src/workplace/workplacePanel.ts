@@ -10,8 +10,7 @@
 import * as fs from "fs";
 import * as vscode from "vscode";
 
-import { readAgentActivity, readAgentMessages, readAgentRuns, isRegistryFile, refreshLater } from "../agents/agents";
-import { agentsDir } from "../paths";
+import { recentActivity, readAgentMessages, readAgentRuns, isRegistryFile, onRegistryChange } from "../agents/agents";
 import { buildTeam } from "../team/teamState";
 import { selectedRunId } from "./workplaceMessage";
 import { renderScene, renderWorkplace } from "./workplaceView";
@@ -35,7 +34,10 @@ export class WorkplacePanel {
   private static current: WorkplacePanel | undefined;
   /** What each model is measured at — the one store every surface shares. */
   private readonly measured = new CompetenceStore();
-  private watcher: fs.FSWatcher | undefined;
+  private watcher: { dispose(): void } | undefined;
+  /** How long the last frame took, and when it ended. */
+  private renderMs = 0;
+  private renderedAt = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   private constructor(
@@ -152,11 +154,14 @@ export class WorkplacePanel {
 
   /** Everyone in the building right now, placed by what they are doing. */
   private state(): TeamState {
+    // Read once per frame: asked per run, the org (built from the workspace's agent graph) took 23 s of one minute (2026-11-30).
+    const org = readOrg();
+    const company = companyOf(org) ?? undefined;
     return buildTeam(
       WorkplacePanel.withDeclared(scopeStore()?.runs() ?? readAgentRuns()) as never,
       // The whole recent window, not one event: the vendor emits housekeeping constantly, and a
       // finished worker's room is found by walking back to the last thing it actually did.
-      (runId) => readAgentActivity(runId, STEP_WINDOW),
+      (runId) => recentActivity(runId, STEP_WINDOW),
       Date.now() / 1000,
       readAgentMessages() as never,
       // What each one can DO, read from its own definition file. The parsing lives in
@@ -165,25 +170,21 @@ export class WorkplacePanel {
       // Which DOMAIN each one belongs to. The company file has declared these rooms all along —
       // Quality & Critics, Production & Makers, Research, Records, the Finance Desk — and nothing
       // placed anybody by them, so a finance agent stood among the code reviewers.
-      (agent) => WorkplacePanel.departmentOf(agent),
+      (agent) => WorkplacePanel.departmentOf(org, agent),
       // WHO each run was held with. One body per agent: five sessions recorded as claude are the
       // coordinator five times, not five teammates, and an agent given three errands is one
       // colleague — which is what "I can see multiple 'claude' agents... they're all duplicates"
       // was looking at.
-      (run) => {
-        const company = companyOf(readOrg()) ?? undefined;
-        return {
-          id: roleOf(run as never, company).id,
-          label: agentLabel(run as never, company),
-        };
-      },
+      (run) => ({
+        id: roleOf(run as never, company).id,
+        label: agentLabel(run as never, company),
+      }),
     );
   }
 
   /** The department a definition is filed under, from the company file. Cached with the
    *  faculties, for the same reason: the file changes when someone edits the org, not per frame. */
-  private static departmentOf(agent: string): { id: string; room?: string | null } | null {
-    const org = readOrg();
+  private static departmentOf(org: ReturnType<typeof readOrg>, agent: string): { id: string; room?: string | null } | null {
     if (!org) return null;
     const seat = org.agents.find((a) => a.name === agent);
     if (!seat?.department) return null;
@@ -230,11 +231,23 @@ export class WorkplacePanel {
     const runs = WorkplacePanel.withDeclared(store?.runs() ?? readAgentRuns());
     const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const now = Date.now() / 1000;
+    // Asked once per run per render: the rail ranks a bucket's errands by it inside a sort, and each ask read the run's whole
+    // transcript (a minute of a frozen extension host over 5,900 runs, 2026-11-30).
+    const idle = new Map<string, number>();
+    const idleOf = (run: { run_id: string; status: string }): number => {
+      if (run.status !== "running") return 0; // only a running errand's attention reads how long it has been quiet
+      let seconds = idle.get(run.run_id);
+      if (seconds === undefined) {
+        seconds = Math.max(0, now - (lastObservedAt(recentActivity(run.run_id, 40)) ?? now));
+        idle.set(run.run_id, seconds);
+      }
+      return seconds;
+    };
     const rail = buildRail(
       runs,
       store ? describeScope(store.scope, folder ? projectFor(folder) : "") : "",
       // Idleness is time since the run was last OBSERVED doing something, not since it started.
-      (run) => Math.max(0, now - (lastObservedAt(readAgentActivity(run.run_id, 40)) ?? now)),
+      idleOf,
       undefined,
       this.inside ? { agent: this.inside, roleOf: (r) => roleOf(r as never, company).id } : undefined,
       // The same identity the MAP draws with — so the roster's rows are the sprites, one unit.
@@ -318,6 +331,16 @@ export class WorkplacePanel {
   }
 
   private render(): void {
+    const started = performance.now();
+    try {
+      this.paint();
+    } finally {
+      this.renderedAt = performance.now();
+      this.renderMs = this.renderedAt - started;
+    }
+  }
+
+  private paint(): void {
     const state = this.state();
     // Once the document is up, push the new scene into it instead of replacing it. This is the
     // difference between a slideshow and something you can watch: the engine keeps each body's
@@ -351,20 +374,23 @@ export class WorkplacePanel {
   /** Follow the registry so the room moves as the team works. Short debounce on purpose: this is
    *  meant to be watched, and a second of lag reads as a frozen picture. */
   private watch(): void {
-    try {
-      this.watcher = fs.watch(agentsDir(), (_event, name) => {
-        if (name && !isRegistryFile(String(name))) return;
-        this.timer = refreshLater(this.timer, () => this.render(), 150);
-      });
-    } catch (err) {
-      this.log.appendLine(`workplace is not following changes: ${err}`);
-    }
+    this.watcher = onRegistryChange((name) => {
+      if (name && !isRegistryFile(name)) return;
+      // One frame pending at a time, started no sooner than four times the last frame's length after it ended: runs writing
+      // every few milliseconds never keep the extension host painting back to back (1.4 s frames every 1.5 s, 2026-11-30).
+      if (this.timer !== undefined) return;
+      const rest = Math.max(150, this.renderedAt + 4 * this.renderMs - performance.now());
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        this.render();
+      }, rest);
+    });
   }
 
   private dispose(): void {
     releaseColumn("workplace");
     clearTimeout(this.timer);
-    this.watcher?.close();
+    this.watcher?.dispose();
     this.watcher = undefined;
     WorkplacePanel.current = undefined;
   }

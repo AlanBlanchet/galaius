@@ -12,7 +12,7 @@
 import * as fs from "fs";
 import * as vscode from "vscode";
 
-import { AgentRun as StoredAgentRun, activityOf, readAgentRuns, isRegistryFile, refreshLater } from "../agents/agents";
+import { AgentRun as StoredAgentRun, activityOf, readAgentRuns, isRegistryFile, onRegistryChange, refreshLater } from "../agents/agents";
 import { chatFiles } from "./chatFiles";
 import { CHAT_COMMANDS } from "./chatCommands";
 import { agentLabel, conversationTitle, roleOf } from "../team/roster";
@@ -67,10 +67,12 @@ function currentConversationRuns(views: readonly ConversationActivityView[]): Ag
   return views.flatMap((view) => [view.run, ...currentConversationRuns(view.children)]);
 }
 
+/** The run as the conversation shows it. A record whose status already reads as shown is passed as it is: copying each of the
+ *  thousands of records on every refresh was 15 s of the extension host in two minutes of one streaming run (2026-11-30). */
 function conversationRun(run: AgentRun | StoredAgentRun): ConversationRun | undefined {
   const status = runStatusOf(run.status);
   if (status === "declared") return undefined;
-  return { ...run, status };
+  return status === run.status ? run as ConversationRun : { ...run, status };
 }
 
 export class ChatViewProvider implements vscode.WebviewViewProvider {
@@ -130,7 +132,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   /** What each model is measured at — the one store every surface shares. */
   private readonly measured = new CompetenceStore();
   private runId: string | undefined;
-  private watcher: fs.FSWatcher | undefined;
+  private watcher: { dispose(): void } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private conversationProjection: ReturnType<typeof setTimeout> | undefined;
   private conversationClient: ConversationClient | undefined;
@@ -539,11 +541,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     billing: BillingPresentation;
     spend: ReturnType<typeof teamSpend>;
   } {
-    const selected = this.runId ? this.conversationRuns().find((run) => run.run_id === this.runId) : undefined;
+    const all = this.runId ? this.conversationRuns() : [];
+    const selected = all.find((run) => run.run_id === this.runId);
     if (!selected) return {
       activity: [], billing: billingPresentation([]), spend: teamSpend([], undefined),
     };
-    const byId = new Map(this.conversationRuns().map((run) => [run.run_id, run]));
+    const byId = new Map(all.map((run) => [run.run_id, run]));
     let root = selected;
     const ancestry = new Set<string>([root.run_id]);
     while (root.parent_run_id && byId.has(root.parent_run_id) && !ancestry.has(root.parent_run_id)) {
@@ -551,7 +554,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       root = byId.get(root.parent_run_id)!;
     }
     const rootId = selected.root_run_id ?? root.run_id;
-    const family = this.conversationRuns()
+    const family = all
       .filter((run) => (run.root_run_id ?? run.run_id) === rootId || run.run_id === rootId)
       .sort((left, right) => (left.started_at ?? 0) - (right.started_at ?? 0));
     const children = new Map<string, ConversationRun[]>();
@@ -943,19 +946,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   /** Follow the registry so an agent opened mid-flight keeps updating as it works. */
   private watch(): void {
     this.stopWatching();
-    try {
-      this.watcher = fs.watch(agentsDir(), (_event, name) => {
-        if (name && !isRegistryFile(String(name))) return;
-        this.timer = refreshLater(this.timer, () => this.render(), 250); // coalesce a burst of writes
-      });
-    } catch (err) {
-      this.log.appendLine(`chat view is not following changes: ${err}`);
-    }
+    this.watcher = onRegistryChange((name) => {
+      if (name && !isRegistryFile(name)) return;
+      this.timer = refreshLater(this.timer, () => this.render(), 250); // coalesce a burst of writes
+    });
   }
 
   private stopWatching(): void {
     clearTimeout(this.timer);
-    this.watcher?.close();
+    this.watcher?.dispose();
     this.watcher = undefined;
   }
 }

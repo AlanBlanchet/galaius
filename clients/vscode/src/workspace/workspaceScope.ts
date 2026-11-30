@@ -80,12 +80,23 @@ export function scopeRuns(
   return runs.filter((r) => r.project === wanted);
 }
 
+/** Each folder resolved once: thousands of runs share a few dozen working folders, and resolving every run's on each refresh
+ *  took 6.8 s of the extension host's first 75 s (2026-11-30). A folder moved or relinked while the editor runs is read
+ *  again once the cache is dropped at its bound. */
+const resolved = new Map<string, string>();
+const RESOLVED_BOUND = 4096;
+
 function resolvePath(value: string): string {
+  let real = resolved.get(value);
+  if (real !== undefined) return real;
   try {
-    return fs.realpathSync(path.resolve(value));
+    real = fs.realpathSync(path.resolve(value));
   } catch {
-    return path.resolve(value);
+    real = path.resolve(value);
   }
+  if (resolved.size >= RESOLVED_BOUND) resolved.clear();
+  resolved.set(value, real);
+  return real;
 }
 
 function isWithin(root: string, candidate: string): boolean {
