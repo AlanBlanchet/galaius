@@ -640,6 +640,10 @@ export function railBody(
   /** Which of the three layouts to wear. Defaults to the one the roster has always had, so a
    *  caller that never chose keeps exactly what it rendered before. */
   view: RosterView = "grouped",
+  /** Whether the History fold's rows are sent. Folded, only its one line is: the history is every finished run in scope
+   *  (5,500 of them, 2026-11-30), and building and posting their rows on each repaint held the extension host 1.2 s.
+   *  Opening the fold, or searching, asks for them (`history` message). Defaults to sending them, as before. */
+  historyRows = true,
 ): string {
   // The roster names the measure ONCE, in the words the board uses. It carried the numbers and
   // never said what they were or that they are one measure among several.
@@ -737,8 +741,9 @@ export function railBody(
         if (l.stopped) bits.push(`${l.stopped} stopped`);
         if (l.failed) bits.push(`${l.failed} failed`);
         if (l.cost > 0) bits.push(`$${l.cost.toFixed(2)}`);
-        return `<details class="ledger"><summary>History — ${esc(bits.join(" · "))}</summary>` +
-          `<ul class="runs aged">${l.runs.map(rowHtml).join("")}</ul></details>`;
+        return `<details class="ledger" data-history="${historyRows ? "sent" : "folded"}">` +
+          `<summary>History — ${esc(bits.join(" · "))}</summary>` +
+          `<ul class="runs aged">${historyRows ? l.runs.map(rowHtml).join("") : ""}</ul></details>`;
       })()
     : "";
 
@@ -835,6 +840,14 @@ export function railScript(): string {
   document.querySelectorAll(".views .view").forEach((b) => {
     b.addEventListener("click", () => {
       api.postMessage({ type: "rosterView", view: b.dataset.view });
+    });
+  });
+  // The History fold's rows come only when it is open: say when it opens or shuts, and the host repaints with or
+  // without them. Searching opens every fold, so a search reaches the history too.
+  document.querySelectorAll("details.ledger[data-history]").forEach((d) => {
+    d.addEventListener("toggle", () => {
+      const sent = d.dataset.history === "sent";
+      if (d.open !== sent) api.postMessage({ type: "history", open: d.open });
     });
   });
   document.querySelectorAll(".act").forEach((b) => {

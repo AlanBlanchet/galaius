@@ -204,9 +204,14 @@ test("the ledger is one line that opens, not seven rows that shout", () => {
     runs: [] } as never;
   const html = railBody(built, voiceOf as never, (r: { name: string }) => r.name as never,
     (() => ({ id: "t", label: "t" })) as never);
-  assert.match(html, /<details class="ledger">/);
+  assert.match(html, /<details class="ledger" data-history="sent">/);
   assert.match(html, /1 done · 1 stopped · \$2\.00/);
   assert.ok(html.indexOf("</details>") > html.indexOf('data-run="o1"'), "old rows live inside it");
+  const folded = railBody(built, voiceOf as never, (r: { name: string }) => r.name as never,
+    (() => ({ id: "t", label: "t" })) as never, undefined, undefined, undefined, "grouped", false);
+  assert.match(folded, /<details class="ledger" data-history="folded"><summary>History — 1 done · 1 stopped · \$2\.00/,
+    "folded, the line and its counts stay");
+  assert.ok(!folded.includes('data-run="o1"'), "folded, its rows are not built or sent");
 });
 
 test("staff rest below, named and quiet", () => {
