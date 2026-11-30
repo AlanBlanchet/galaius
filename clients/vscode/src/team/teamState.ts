@@ -6,7 +6,7 @@
  */
 import type { TokenCounts } from "../generated/types";
 import type { Link, TeamState, Worker, ZoneId } from "./team";
-import { addCounts } from "../billing/tokenCounts.ts";
+import { sumCounts } from "../billing/tokenCounts.ts";
 
 /** One recorded step, as the panel already reads them. */
 export interface Step {
@@ -380,7 +380,7 @@ export function buildTeam(
       // rest made the map's team total disagree with the dashboard's on one screen.
       cost_usd: held.some((r) => r.cost_usd != null)
         ? held.reduce((sum, r) => sum + (r.cost_usd ?? 0), 0) : null,
-      usage: held.reduce<TokenCounts | null>((sum, r) => r.usage == null ? sum : sum == null ? r.usage : addCounts(sum, r.usage), null),
+      usage: sumCounts(held.map((r) => r.usage)),
       idle_seconds: Math.max(0, now - since),
       started_at: run.started_at ?? null,
       finished_at: run.finished_at ?? null,

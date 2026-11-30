@@ -221,8 +221,9 @@ export function buildRail(
   const ancient = (r: AgentRun) =>
     nowSeconds !== undefined && !filter && terminal.has(r.status)
     && nowSeconds - (r.started_at ?? nowSeconds) >= RECENT_SECONDS;
-  const aged = inScope.filter(ancient);
-  const fresh = inScope.filter((r) => !ancient(r));
+  const aged: AgentRun[] = [];
+  const fresh: AgentRun[] = [];
+  for (const run of inScope) (ancient(run) ? aged : fresh).push(run);
   let rows: RailRun[];
   if (identify && !filter) {
     // One row per AGENT. The errand that most needs him speaks for the row (same rule as the

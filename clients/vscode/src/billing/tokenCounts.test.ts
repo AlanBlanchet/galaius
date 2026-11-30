@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addCounts, latestCounts, olderWritten, promptTokens } from "./tokenCounts.ts";
+import { addCounts, latestCounts, olderWritten, promptTokens, sumCounts } from "./tokenCounts.ts";
 
 test("a run's tokens add figure by figure; its prompt holds its cached part; nothing reported stays absent", () => {
   const summed = addCounts({ input: 10, output: 5, cache_read: 100 }, { input: 20, cache_write: 4 });
@@ -19,4 +19,14 @@ test("what an older runtime wrote (run record, event line, usage-log row) reads 
   const window = { window: "five_hour", used_percent: 40, observed_at: "2026-10-20T10:00:00Z" };
   assert.deepEqual(olderWritten({ kind: "rate_limit", usage: [window] }), { kind: "rate_limit", windows: [window] });
   assert.deepEqual(olderWritten({ model: "m", usage: { input: 1 } }), { model: "m", usage: { input: 1 } });
+});
+
+test("sumCounts gives what addCounts folded over the readings gives, the lone reading itself, and null for none", () => {
+  const readings = [null, { input: 10, output: 5, cache_read: 100 }, undefined, { input: 20, cache_write: 4 }, { reasoning: 3 }, { output: null }];
+  const folded = readings.reduce<Record<string, number | null> | null>(
+    (sum, reading) => reading == null ? sum : sum == null ? reading as never : addCounts(sum as never, reading as never) as never, null);
+  assert.deepEqual(sumCounts(readings as never), folded);
+  const lone = { input: 7 };
+  assert.equal(sumCounts([null, lone]), lone);
+  assert.equal(sumCounts([null, undefined]), null);
 });

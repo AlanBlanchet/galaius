@@ -17,6 +17,27 @@ export function addCounts(a: TokenCounts, b: TokenCounts): TokenCounts {
   return byFigure(a, b, (x, y) => x + y);
 }
 
+/** Every reading added, as `addCounts` folded over them would give, with one running total instead of a new object per
+ *  reading (thousands of runs summed on each Team frame, 2026-11-30); null when none counted, the reading itself when one did. */
+export function sumCounts(readings: Iterable<TokenCounts | null | undefined>): TokenCounts | null {
+  let first: TokenCounts | null = null;
+  let total: Record<Figure, number | null> | null = null;
+  for (const reading of readings) {
+    if (reading == null) continue;
+    if (first === null) {
+      first = reading;
+      continue;
+    }
+    total ??= { input: first.input ?? null, output: first.output ?? null, cache_read: first.cache_read ?? null,
+                cache_write: first.cache_write ?? null, reasoning: first.reasoning ?? null };
+    for (const name of FIGURES) {
+      const [x, y] = [total[name], reading[name]];
+      total[name] = x == null && y == null ? null : (x ?? 0) + (y ?? 0);
+    }
+  }
+  return total ?? first;
+}
+
 /** The newer of two readings of one cumulative count, figure by figure; undefined when neither counted any. */
 export function latestCounts(a: TokenCounts | null | undefined, b: TokenCounts | null | undefined): TokenCounts | undefined {
   return a == null ? b ?? undefined : b == null ? a : byFigure(a, b, Math.max);
