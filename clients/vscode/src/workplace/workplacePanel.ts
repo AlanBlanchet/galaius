@@ -37,6 +37,9 @@ export class WorkplacePanel {
   private watcher: { dispose(): void } | undefined;
   /** Whether the reader has the History fold open: its rows are built and sent only then. */
   private historyOpen = false;
+  /** A frame is being painted, and another was asked for meanwhile. */
+  private painting = false;
+  private paintAgain = false;
   /** How long the last frame took, and when it ended. */
   private renderMs = 0;
   private renderedAt = 0;
@@ -190,10 +193,7 @@ export class WorkplacePanel {
       // coordinator five times, not five teammates, and an agent given three errands is one
       // colleague — which is what "I can see multiple 'claude' agents... they're all duplicates"
       // was looking at.
-      (run) => ({
-        id: roleOf(run as never, company).id,
-        label: agentLabel(run as never, company),
-      }),
+      (run) => identityOf(run, company),
     );
   }
 
@@ -240,7 +240,12 @@ export class WorkplacePanel {
    *  they should be in the big main panel somewhere" — the room and the roster are two views of one
    *  company, so they share a surface, and the side bar is left for the conversation.
    */
-  private roster({ runs, org } = this.frame()): string {
+  private roster(frame = this.frame()): string {
+    return this.rosterHtml(this.railOf(frame));
+  }
+
+  /** The roster's rows, decided: the half of the roster that walks every run in scope. */
+  private railOf({ runs, org }: { runs: AgentRun[]; org: ReturnType<typeof readOrg> }): { rail: ReturnType<typeof buildRail>; company: NonNullable<ReturnType<typeof companyOf>> | undefined } {
     const company = companyOf(org) ?? undefined;
     const store = scopeStore();
     const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -265,11 +270,16 @@ export class WorkplacePanel {
       undefined,
       this.inside ? { agent: this.inside, roleOf: (r) => roleOf(r as never, company).id } : undefined,
       // The same identity the MAP draws with — so the roster's rows are the sprites, one unit.
-      (r) => ({ id: roleOf(r as never, company).id, label: agentLabel(r as never, company) }),
+      (r) => identityOf(r, company),
       // The clock: old finishes fold to the ledger instead of resting on the surface — the
       // panel led with 8-day-old smoke probes while the living company sat below the fold.
       now,
     );
+    return { rail, company };
+  }
+
+  /** The roster's rows, written. */
+  private rosterHtml({ rail, company }: ReturnType<WorkplacePanel["railOf"]>): string {
     // Asked BY NAME, because every run names a model the ranking does not carry (sonnet,
     // claude-sonnet-5): only a named ask resolves it, and the board on disk fills the rest.
     this.ensureCompetence(modelsOnScreen(rail));
@@ -277,7 +287,7 @@ export class WorkplacePanel {
       rail,
       voiceOf,
       (run) => conversationTitle(run as never),
-      (run) => ({ id: roleOf(run as never, company).id, label: agentLabel(run as never, company) }),
+      (run) => identityOf(run, company),
       (run) => actionsFor(run as never),
       (run) => {
         const model = (run as { model?: string }).model;
@@ -331,7 +341,7 @@ export class WorkplacePanel {
   private static withDeclared(runs: readonly AgentRun[], org: ReturnType<typeof readOrg>): AgentRun[] {
     if (!org) return [...runs];
     const company = companyOf(org) ?? undefined;
-    const present = new Set(runs.map((r) => roleOf(r as never, company).id));
+    const present = new Set(runs.map((r) => identityOf(r, company).id));
     const ready = org.agents
       .filter((a) => !present.has(a.name))
       .map((a) => ({
@@ -344,19 +354,46 @@ export class WorkplacePanel {
     return [...runs, ...ready];
   }
 
+  /** One frame at a time; a frame asked for meanwhile follows it, spaced like any other. */
   private render(): void {
-    const started = performance.now();
-    try {
-      this.paint();
-    } finally {
-      this.renderedAt = performance.now();
-      this.renderMs = this.renderedAt - started;
+    if (this.painting) {
+      this.paintAgain = true;
+      return;
     }
+    this.painting = true;
+    let busy = 0;
+    void this.paint((ms) => { busy += ms; })
+      .catch((err) => this.log.appendLine(`workplace render failed: ${err}`))
+      .finally(() => {
+        this.painting = false;
+        this.renderedAt = performance.now();
+        this.renderMs = busy;
+        if (!this.paintAgain || WorkplacePanel.current !== this) return;
+        this.paintAgain = false;
+        clearTimeout(this.timer);
+        this.timer = setTimeout(() => {
+          this.timer = undefined;
+          this.render();
+        }, Math.max(150, 4 * this.renderMs));
+      });
   }
 
-  private paint(): void {
+  /** A frame in stages, each handing the extension host back before the next: the room, the roster's rows and their
+   *  writing each walk every run in scope, and one block of all three held the host 100 to 150 ms with 5,900 runs
+   *  (2026-11-30). Every stage reads the one snapshot taken first, so the room and the roster never disagree. */
+  private async paint(spent: (ms: number) => void): Promise<void> {
+    let since = performance.now();
+    const turn = async (): Promise<boolean> => {
+      spent(performance.now() - since);
+      // A timer, not setImmediate: the stage after an immediate runs before the loop's timers do, so two stages ran as one block.
+      await new Promise((resume) => setTimeout(resume, 0));
+      since = performance.now();
+      return WorkplacePanel.current === this; // closed meanwhile: nothing more to paint
+    };
     const frame = this.frame();
+    if (!await turn()) return;
     const state = this.state(frame);
+    if (!await turn()) return;
     // Once the document is up, push the new scene into it instead of replacing it. This is the
     // difference between a slideshow and something you can watch: the engine keeps each body's
     // position and facing across the update, so a worker whose room changed WALKS there rather
@@ -365,15 +402,21 @@ export class WorkplacePanel {
       const html = renderScene(state, this.log);
       if (html !== null) {
         void this.panel.webview.postMessage({ type: "team", html, state });
-        void this.panel.webview.postMessage({ type: "roster", html: this.roster(frame) });
+        if (!await turn()) return;
+        const rows = this.railOf(frame);
+        if (!await turn()) return;
+        void this.panel.webview.postMessage({ type: "roster", html: this.rosterHtml(rows) });
+        spent(performance.now() - since);
         return;
       }
       // No scene renderer (an old or broken bundle): fall back to rebuilding rather than freezing.
       this.mounted = false;
     }
+    const rows = this.railOf(frame);
+    if (!await turn()) return;
     try {
       this.panel.webview.html = renderWorkplace(state, nonce(), this.log, {
-        style: railStyle(), body: this.roster(frame), script: railScript(),
+        style: railStyle(), body: this.rosterHtml(rows), script: railScript(),
       });
       this.mounted = true;
       // Straight after a rebuild, or the engine sits on the shell's snapshot until the next
@@ -384,6 +427,7 @@ export class WorkplacePanel {
       this.panel.webview.html = `<!DOCTYPE html><body>${String(err)}</body>`;
       this.mounted = false;
     }
+    spent(performance.now() - since);
   }
 
   /** Follow the registry so the room moves as the team works. Short debounce on purpose: this is
@@ -418,4 +462,24 @@ const STEP_WINDOW = 12;
 /** A fresh nonce per render: the CSP admits only scripts carrying it. */
 function nonce(): string {
   return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+/** Who held a run, as the room and the roster name it, kept per record while the company is the same: every frame asked it
+ *  of each of thousands of runs several times over (2026-11-30). A record that changes is a new object, so it is asked again. */
+const identities = new WeakMap<object, { company: string; id: string; label: string }>();
+
+const companyKeys = new WeakMap<object, string>();
+
+function identityOf(run: object, company: ReturnType<typeof companyOf> | undefined): { id: string; label: string } {
+  let key = company ? companyKeys.get(company) : "";
+  if (key === undefined && company) {
+    key = `${company.coordinator.id}\u0000${company.coordinator.title}\u0000${company.binaries.join("\u0000")}`;
+    companyKeys.set(company, key);
+  }
+  key ??= "";
+  const known = identities.get(run);
+  if (known?.company === key) return known;
+  const identity = { company: key, id: roleOf(run as never, company ?? undefined).id, label: agentLabel(run as never, company ?? undefined) };
+  identities.set(run, identity);
+  return identity;
 }

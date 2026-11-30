@@ -231,7 +231,8 @@ class RegistryFiles<T> {
         if (dir !== this.dir) return;
         this.refresh(name);
         if (performance.now() - since > SLICE_MS) {
-          await new Promise((resume) => setImmediate(resume));
+          // A timer, not setImmediate: what follows an immediate runs before the loop's timers, two slices as one block.
+          await new Promise((resume) => setTimeout(resume, 0));
           since = performance.now();
         }
       }
