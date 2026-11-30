@@ -318,12 +318,17 @@ export function buildRail(
     .map((run) => ({ run, attention: "not-ours" as Attention, depth: 0, brain: false,
                      note: NOTES["not-ours"] }))
     .sort((a, b) => (b.run.started_at ?? 0) - (a.run.started_at ?? 0));
+  // Newest first, each start read once: thousands of aged runs in many record shapes made the comparator's reads the
+  // cost (2026-11-30). Ties keep their order, as the sort it replaces did.
+  const agedStarts = aged.map((run) => run.started_at ?? 0);
   const agedRows: RailRun[] = aged
-    .map((run) => {
+    .map((_, index) => index)
+    .sort((a, b) => agedStarts[b] - agedStarts[a] || a - b)
+    .map((index) => {
+      const run = aged[index];
       const attention = attentionOf(run, idleOf(run), awaitingReply(run));
       return { run, attention, depth: 0, brain: false, note: NOTES[attention] };
-    })
-    .sort((a, b) => (b.run.started_at ?? 0) - (a.run.started_at ?? 0));
+    });
   const ledger: RailLedger | null = agedRows.length ? {
     runs: agedRows,
     done: agedRows.filter((r) => r.attention === "finished").length,

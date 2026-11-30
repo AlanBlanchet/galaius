@@ -23,7 +23,7 @@ import {
   COMMON_CURRENCIES,
 } from "../billing/currency";
 import { scopeStore } from "../workspace/scopeStore";
-import { readAgentRuns, summarise, withDepth, isRegistryFile, onRegistryChange, refreshLater } from "../agents/agents";
+import { readAgentRuns, summarise, withDepth, isRegistryFile, isShownFile, onRegistryChange, refreshLater } from "../agents/agents";
 import { describeAge as describeBoardAge, readLeaderboard } from "./leaderboard";
 import { describeAge, ageSeconds, isLive, loadCatalog, seeingModels, type Catalog } from "./catalog";
 import { usageLogPathFor, GALAIUS_CONFIG_PATH } from "../paths";
@@ -206,7 +206,7 @@ export class DashboardPanel {
     // Agent runs appear and change in the run folder, followed by the one watch every panel shares;
     // without it a spawned agent would sit invisible until something else triggered a refresh.
     this.following = onRegistryChange((name) => {
-      if (!name || isRegistryFile(name)) this.scheduleRefresh();
+      if (!name || isShownFile(name)) this.scheduleRefresh();
     });
     for (const dir of dirs) {
       try {

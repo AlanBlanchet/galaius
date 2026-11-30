@@ -12,7 +12,7 @@
 import * as fs from "fs";
 import * as vscode from "vscode";
 
-import { AgentRun as StoredAgentRun, activityOf, readAgentRuns, isRegistryFile, onRegistryChange, refreshLater } from "../agents/agents";
+import { AgentRun as StoredAgentRun, activityOf, readAgentRuns, isShownFile, onRegistryChange, refreshLater } from "../agents/agents";
 import { chatFiles } from "./chatFiles";
 import { CHAT_COMMANDS } from "./chatCommands";
 import { agentLabel, conversationTitle, roleOf } from "../team/roster";
@@ -947,7 +947,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private watch(): void {
     this.stopWatching();
     this.watcher = onRegistryChange((name) => {
-      if (name && !isRegistryFile(name)) return;
+      // With no conversation open only a run's record changes what is shown; with one open, its mirror too.
+      if (name && !(this.runId ? isShownFile(name) : isShownFile(name) && name.endsWith(".json"))) return;
       this.timer = refreshLater(this.timer, () => this.render(), 250); // coalesce a burst of writes
     });
   }

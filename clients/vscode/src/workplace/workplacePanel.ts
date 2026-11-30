@@ -10,7 +10,7 @@
 import * as fs from "fs";
 import * as vscode from "vscode";
 
-import { recentActivity, readAgentMessages, readAgentRuns, isRegistryFile, onRegistryChange } from "../agents/agents";
+import { recentActivity, readAgentMessages, readAgentRuns, isShownFile, onRegistryChange, type AgentRun } from "../agents/agents";
 import { buildTeam } from "../team/teamState";
 import { selectedRunId } from "./workplaceMessage";
 import { renderScene, renderWorkplace } from "./workplaceView";
@@ -35,6 +35,8 @@ export class WorkplacePanel {
   /** What each model is measured at — the one store every surface shares. */
   private readonly measured = new CompetenceStore();
   private watcher: { dispose(): void } | undefined;
+  /** Whether the reader has the History fold open: its rows are built and sent only then. */
+  private historyOpen = false;
   /** How long the last frame took, and when it ended. */
   private renderMs = 0;
   private renderedAt = 0;
@@ -59,6 +61,14 @@ export class WorkplacePanel {
       const view = (msg as { type?: string; view?: string } | null)?.type === "rosterView"
         ? (msg as { view?: string }).view : undefined;
       if (view) { void this.chooseView(view as RosterView); return; }
+      const history = msg as { type?: string; open?: unknown } | null;
+      if (history?.type === "history" && typeof history.open === "boolean") {
+        if (history.open !== this.historyOpen) {
+          this.historyOpen = history.open;
+          void this.panel.webview.postMessage({ type: "roster", html: this.roster() });
+        }
+        return;
+      }
       // Two shapes on purpose: select/run_id is what the pixel-art scene posts, focus/runId what
       // the plain fallback does. Accepting only one was why clicking a sprite did nothing at all
       // — the hook was there, the two halves just never agreed on the word.
@@ -153,12 +163,17 @@ export class WorkplacePanel {
   private static readonly FACULTIES = new Map<string, string[]>();
 
   /** Everyone in the building right now, placed by what they are doing. */
-  private state(): TeamState {
-    // Read once per frame: asked per run, the org (built from the workspace's agent graph) took 23 s of one minute (2026-11-30).
+  /** One frame's inputs, read once and shared by the room and the roster: each read alone walks every run in scope. */
+  private frame(): { runs: AgentRun[]; org: ReturnType<typeof readOrg> } {
     const org = readOrg();
+    return { runs: WorkplacePanel.withDeclared(scopeStore()?.runs() ?? readAgentRuns(), org), org };
+  }
+
+  private state({ runs, org } = this.frame()): TeamState {
+    // Read once per frame: asked per run, the org (built from the workspace's agent graph) took 23 s of one minute (2026-11-30).
     const company = companyOf(org) ?? undefined;
     return buildTeam(
-      WorkplacePanel.withDeclared(scopeStore()?.runs() ?? readAgentRuns()) as never,
+      runs as never,
       // The whole recent window, not one event: the vendor emits housekeeping constantly, and a
       // finished worker's room is found by walking back to the last thing it actually did.
       (runId) => recentActivity(runId, STEP_WINDOW),
@@ -225,10 +240,9 @@ export class WorkplacePanel {
    *  they should be in the big main panel somewhere" — the room and the roster are two views of one
    *  company, so they share a surface, and the side bar is left for the conversation.
    */
-  private roster(): string {
-    const company = companyOf(readOrg()) ?? undefined;
+  private roster({ runs, org } = this.frame()): string {
+    const company = companyOf(org) ?? undefined;
     const store = scopeStore();
-    const runs = WorkplacePanel.withDeclared(store?.runs() ?? readAgentRuns());
     const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const now = Date.now() / 1000;
     // Asked once per run per render: the rail ranks a bucket's errands by it inside a sort, and each ask read the run's whole
@@ -280,6 +294,7 @@ export class WorkplacePanel {
       },
       (run) => (run as { model?: string }).model,
       this.rosterView,
+      this.historyOpen,
     );
   }
 
@@ -313,8 +328,7 @@ export class WorkplacePanel {
    *  roster; the world seats it — project-independent, because the company exists whether or not
    *  this folder has asked it anything yet.
    */
-  private static withDeclared(runs: readonly import("../agents/agents").AgentRun[]): import("../agents/agents").AgentRun[] {
-    const org = readOrg();
+  private static withDeclared(runs: readonly AgentRun[], org: ReturnType<typeof readOrg>): AgentRun[] {
     if (!org) return [...runs];
     const company = companyOf(org) ?? undefined;
     const present = new Set(runs.map((r) => roleOf(r as never, company).id));
@@ -341,7 +355,8 @@ export class WorkplacePanel {
   }
 
   private paint(): void {
-    const state = this.state();
+    const frame = this.frame();
+    const state = this.state(frame);
     // Once the document is up, push the new scene into it instead of replacing it. This is the
     // difference between a slideshow and something you can watch: the engine keeps each body's
     // position and facing across the update, so a worker whose room changed WALKS there rather
@@ -350,7 +365,7 @@ export class WorkplacePanel {
       const html = renderScene(state, this.log);
       if (html !== null) {
         void this.panel.webview.postMessage({ type: "team", html, state });
-        void this.panel.webview.postMessage({ type: "roster", html: this.roster() });
+        void this.panel.webview.postMessage({ type: "roster", html: this.roster(frame) });
         return;
       }
       // No scene renderer (an old or broken bundle): fall back to rebuilding rather than freezing.
@@ -358,7 +373,7 @@ export class WorkplacePanel {
     }
     try {
       this.panel.webview.html = renderWorkplace(state, nonce(), this.log, {
-        style: railStyle(), body: this.roster(), script: railScript(),
+        style: railStyle(), body: this.roster(frame), script: railScript(),
       });
       this.mounted = true;
       // Straight after a rebuild, or the engine sits on the shell's snapshot until the next
@@ -375,7 +390,7 @@ export class WorkplacePanel {
    *  meant to be watched, and a second of lag reads as a frozen picture. */
   private watch(): void {
     this.watcher = onRegistryChange((name) => {
-      if (name && !isRegistryFile(name)) return;
+      if (name && !isShownFile(name)) return;
       // One frame pending at a time, started no sooner than four times the last frame's length after it ended: runs writing
       // every few milliseconds never keep the extension host painting back to back (1.4 s frames every 1.5 s, 2026-11-30).
       if (this.timer !== undefined) return;

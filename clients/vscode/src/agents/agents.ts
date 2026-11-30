@@ -60,6 +60,14 @@ function alive(pid: number): boolean {
  *  a file still being written). */
 export const isRegistryFile = (name: string): boolean => !name.startsWith(".");
 
+/** A registry file a panel shows: a run's record, its normalised mirror, its messages. Never the provider's raw stream, the
+ *  step log, stderr or locks, which take most of the folder's writes (845 of 936 in 30 s, 2026-11-30) and change nothing
+ *  on screen. */
+export const isShownFile = (name: string): boolean =>
+  isRegistryFile(name)
+  && ((name.endsWith(".json") && !name.endsWith(".queue.json"))
+    || (name.endsWith(".jsonl") && !name.endsWith(".raw.jsonl") && !name.endsWith(".steps.jsonl")));
+
 /** How long one slice of a full read may hold the extension host before it lets everyone else run. */
 const SLICE_MS = 8;
 /** Files stamped at once while a full read orders them, newest first. */
@@ -279,7 +287,11 @@ class RegistryFiles<T> {
 }
 
 function parseRun(text: string): AgentRun {
-  const raw = decodeAgentRun(olderWritten(JSON.parse(text)));
+  const parsed = JSON.parse(text) as Record<string, unknown> | null;
+  // The folder's other JSON files (an origins map of 1.4 MB, receipts, briefs) are no run: refused before the schema walk,
+  // which took up to 80 ms on one of them.
+  if (typeof parsed?.run_id !== "string") throw new Error("not a run record");
+  const raw = decodeAgentRun(olderWritten(parsed));
   if (!agentFile(raw.run_id, ".json")) throw new Error("unsafe run id");
   return { ...raw, run_id: raw.run_id, provider: raw.provider, name: raw.name, status: runStatusOf(raw.status) };
 }

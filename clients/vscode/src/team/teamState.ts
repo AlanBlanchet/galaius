@@ -336,10 +336,14 @@ export function buildTeam(
     const terminal = new Set(["done", "stopped", "failed", "interrupted"]);
     const currentHeld = held.filter((r) =>
       !(terminal.has(r.status) && now - (r.started_at ?? now) >= RECENT_SECONDS));
-    const byNeed = [...(currentHeld.length ? currentHeld : held)].sort((a, b) =>
-      NEEDS_YOU.indexOf(floorStatus(a.status)) - NEEDS_YOU.indexOf(floorStatus(b.status))
-      || (b.started_at ?? 0) - (a.started_at ?? 0));
-    const worst = byNeed[0];
+    // The first of them by need, then newest: one pass, the same run a stable sort puts first. An agent holds thousands of
+    // finished errands, and sorting them all on every frame was a fifth of the Team view's frame (2026-11-30).
+    const needOf = (run: RunLike) => NEEDS_YOU.indexOf(floorStatus(run.status));
+    let worst = (currentHeld.length ? currentHeld : held)[0];
+    for (const candidate of currentHeld.length ? currentHeld : held) {
+      const order = needOf(candidate) - needOf(worst) || (worst.started_at ?? 0) - (candidate.started_at ?? 0);
+      if (order < 0) worst = candidate;
+    }
     const rested = currentHeld.length === 0;
     const run = held.find((r) => r.run_id === brainId) ?? worst;
     const steps = recentSteps(run.run_id);

@@ -68,11 +68,12 @@ export function scopeRuns(
   if (!wanted) return [...runs];
   if (scope.kind === "current" && workspaceFolders.length > 0) {
     const roots = workspaceFolders.map(resolvePath);
+    const rootsKey = roots.join("\0");
     return runs.filter((run) => {
       // A parent workspace can contain several repositories, each with its own project name. The
       // run's cwd is the only value that can answer whether it belongs to this folder tree.
       const cwd = run.cwd;
-      if (cwd) return roots.some((root) => isWithin(root, cwd));
+      if (cwd) return within(rootsKey, roots, cwd);
       // Older/foreign records can lack cwd; retain the previous project-name fallback for those.
       return run.project === wanted;
     });
@@ -97,6 +98,21 @@ function resolvePath(value: string): string {
   if (resolved.size >= RESOLVED_BOUND) resolved.clear();
   resolved.set(value, real);
   return real;
+}
+
+/** Each working folder placed once per set of workspace roots: thousands of runs share a few dozen folders, and placing
+ *  every run's on each refresh was the idle panel's longest work (50 to 80 ms, 2026-11-30). */
+const placed = new Map<string, boolean>();
+
+function within(rootsKey: string, roots: readonly string[], cwd: string): boolean {
+  const key = `${rootsKey}\u0001${cwd}`;
+  let inside = placed.get(key);
+  if (inside === undefined) {
+    inside = roots.some((root) => isWithin(root, cwd));
+    if (placed.size >= RESOLVED_BOUND) placed.clear();
+    placed.set(key, inside);
+  }
+  return inside;
 }
 
 function isWithin(root: string, candidate: string): boolean {

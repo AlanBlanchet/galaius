@@ -6,7 +6,7 @@
  */
 import * as vscode from "vscode";
 
-import { readAgentMessages, readAgentRuns, isRegistryFile, onRegistryChange, refreshLater } from "../agents/agents";
+import { readAgentMessages, readAgentRuns, isShownFile, onRegistryChange, refreshLater } from "../agents/agents";
 import { agentLabel } from "./roster";
 import { companyOf, readOrg } from "./org";
 import { scopeStore } from "../workspace/scopeStore";
@@ -25,7 +25,7 @@ export class SequencePanel {
     // hold rather than opening yet another beside your code.
     claimColumn("sequence", this.panel.viewColumn);
     this.watcher = onRegistryChange((name) => {
-      if (name && !isRegistryFile(name)) return;
+      if (name && !isShownFile(name)) return;
       this.timer = refreshLater(this.timer, () => this.render(), 300);
     });
     this.render();

@@ -15,9 +15,10 @@
 // is erased before either sees it, so this module stays loadable by both.
 import type { AgentRun } from "./agents";
 
-/** How long a discovery answer is reused. Long enough that a busy panel is not shelling out
- *  constantly, short enough that opening a window shows up while you are still looking for it. */
-export const DISCOVERY_TTL_MS = 20_000;
+/** How long a discovery answer is reused. Each asking starts the galaius CLI, 5 s of a core on a loaded machine
+ *  (2026-11-30): every 20 s that was a quarter of a core spent by an editor left idle with a panel open. A window opened
+ *  meanwhile shows up within five minutes. */
+export const DISCOVERY_TTL_MS = 300_000;
 
 export interface Discovery {
   runs: AgentRun[];
@@ -54,7 +55,9 @@ export function mergeDiscovered(
   discovered: readonly AgentRun[],
 ): AgentRun[] {
   const known = new Set(onDisk.map((r) => r.run_id));
-  const merged = [...onDisk, ...discovered.filter((r) => !known.has(r.run_id))];
+  const added = discovered.filter((r) => !known.has(r.run_id));
+  if (added.length === 0 && isStartOrdered(onDisk)) return [...onDisk];
+  const merged = [...onDisk, ...added];
   return merged.sort((a, b) => (a.started_at ?? 0) - (b.started_at ?? 0));
 }
 
@@ -62,4 +65,12 @@ export function mergeDiscovered(
  *  a clock or a subprocess. */
 export function isFresh(cache: Discovery | null, now: number, ttl = DISCOVERY_TTL_MS): boolean {
   return cache !== null && now - cache.at < ttl;
+}
+
+/** Whether the runs already come in start order (the registry reader's own): nothing to sort again on each refresh. */
+function isStartOrdered(runs: readonly AgentRun[]): boolean {
+  for (let index = 1; index < runs.length; index++) {
+    if ((runs[index - 1].started_at ?? 0) > (runs[index].started_at ?? 0)) return false;
+  }
+  return true;
 }
