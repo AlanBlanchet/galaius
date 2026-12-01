@@ -258,8 +258,10 @@ def test_tidying_old_caches_never_follows_a_link_nor_removes_a_folder_it_did_not
     os.utime(outside, (old, old))
     (top / "connections").mkdir()
     (top / "connections" / "00000000000000bb").symlink_to(outside)
-    os.utime(top / "connections" / "00000000000000bb", (old, old), follow_symlinks=False)
+    (top / "connections" / "00000000000000cc").mkdir()   # the control: a real folder, as old as the link, goes
+    monkeypatch.setattr(CatalogConnection, "CACHE_DAYS", -1)   # every folder past its age (a link's own time cannot be set on Windows)
     mine.cache("agent-catalog.json")
+    assert not (top / "connections" / "00000000000000cc").exists()
     assert all((top / name).is_symlink() for name in names) and (top / "agent-tools-cache.json").is_dir()
     assert (top / f"agent-catalog-cache-{'e' * 16}.json").is_dir() and not (top / "connections" / ("e" * 16)).exists()
     assert (outside / "kept.json").read_text() == "kept" and (top / "connections" / "00000000000000bb").is_symlink()
