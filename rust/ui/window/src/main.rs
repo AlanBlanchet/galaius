@@ -26,6 +26,7 @@ fn main() -> std::process::ExitCode {
     application().with_assets(gpui_kit::assets::Assets).run(move |cx: &mut App| {
         gpui_kit::init(cx);
         theme.apply(cx);
+        view::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -35,7 +36,7 @@ fn main() -> std::process::ExitCode {
             window_min_size: Some(size(px(720.0), px(480.0))),
             ..Default::default()
         };
-        let opened = gpui_kit::open_window(options, cx, |_window, cx| cx.new(|cx| view::Galaius::new(cx, server, theme, bench)));
+        let opened = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| view::Galaius::new(window, cx, server, theme, bench)));
         if let Err(error) = opened {
             eprintln!("galaius-window: the window did not open: {error}");
             cx.quit();

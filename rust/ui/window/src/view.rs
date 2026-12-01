@@ -13,6 +13,9 @@ use galaius_ui_core::client::{Client, Error, Server, Session};
 use galaius_ui_core::signin;
 use galaius_ui_core::state::{Effect, Event, Live, Phase, State};
 use galaius_ui_core::stream::{self, Update};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -26,6 +29,30 @@ const LIST_EVERY: Duration = Duration::from_secs(5);
 const LIST_LIMIT: u32 = 100;
 const ROW_HEIGHT: f32 = 64.0;
 const SIDEBAR_WIDTH: f32 = 320.0;
+/// How narrow and wide he can drag the list.
+const SIDEBAR_RANGE: (f32, f32) = (240.0, 520.0);
+
+gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, FollowEnd]);
+
+/// The window's keys: the arrows walk the list, Ctrl+F searches it, End goes back to the stream's newest line.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("down", NextConversation, Some("GalaiusWindow")),
+        KeyBinding::new("up", PreviousConversation, Some("GalaiusWindow")),
+        KeyBinding::new("ctrl-f", Search, Some("GalaiusWindow")),
+        KeyBinding::new("end", FollowEnd, Some("GalaiusWindow")),
+    ]);
+}
+
+/// The list's edge being dragged.
+#[derive(Clone)]
+struct EdgeDrag;
+
+impl Render for EdgeDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
 
 /// What the network threads hand the view.
 pub enum Message {
@@ -72,10 +99,24 @@ pub struct Galaius {
     open_steps: HashSet<usize>,
     /// Lines that arrived while he read above the end.
     unseen: usize,
+    search: Entity<InputState>,
+    query: String,
+    focus: FocusHandle,
+    sidebar_width: Pixels,
 }
 
 impl Galaius {
-    pub fn new(cx: &mut Context<Self>, server: Server, theme: Theme, bench: Option<Bench>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, server: Server, theme: Theme, bench: Option<Bench>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Rechercher une conversation"));
+        cx.subscribe(&search, |view, search, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.query = search.read(cx).value().to_string();
+                cx.notify();
+            }
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let (tx, rx) = async_channel::unbounded::<Message>();
         cx.spawn(async move |this, cx| {
             while let Ok(message) = rx.recv().await {
@@ -104,6 +145,10 @@ impl Galaius {
             sign_in_page: None,
             open_steps: HashSet::new(),
             unseen: 0,
+            search,
+            query: String::new(),
+            focus,
+            sidebar_width: px(SIDEBAR_WIDTH),
         };
         view.sign_in(false);
         view
@@ -223,6 +268,17 @@ impl Galaius {
         self.receive(Message::Core(Event::Selected(run)), cx);
     }
 
+    /// The arrows: the next shown conversation opens, and its row comes into view.
+    fn walk(&mut self, step: isize, cx: &mut Context<Self>) {
+        let shown = self.state.matching(&self.query);
+        if let Some(run) = self.state.neighbour(&shown, step) {
+            if let Some(row) = shown.iter().position(|&index| self.state.conversations[index].run_id == run) {
+                self.rows.scroll_to_item(row, ScrollStrategy::Center);
+            }
+            self.select(run, cx);
+        }
+    }
+
     // ---- drawing ------------------------------------------------------------------------------------------------
 
     fn state_colour(&self, state: RunState) -> Rgba {
@@ -253,7 +309,7 @@ impl Galaius {
         }
     }
 
-    fn row(&self, index: usize, conversation: &Conversation, now: DateTime<Utc>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn row(&self, index: usize, conversation: &Conversation, now: DateTime<Utc>, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let selected = self.state.selected.as_deref() == Some(conversation.run_id.as_str());
         let run = conversation.run_id.clone();
@@ -261,7 +317,7 @@ impl Galaius {
         // A definite width: the list sizes its items to their content, which would push long titles past the panel.
         div()
             .id(index)
-            .w(px(SIDEBAR_WIDTH) - theme.size.s8 * 2.0 - px(1.0))
+            .w(self.sidebar_width - theme.size.s8 * 2.0 - px(1.0))
             .h(px(ROW_HEIGHT))
             .mx(theme.size.s8)
             .px(theme.size.s12)
@@ -271,6 +327,8 @@ impl Galaius {
             .rounded(theme.size.radius_control)
             .cursor_pointer()
             .when(selected, |row| row.bg(colour.primary_ground))
+            // The keys move this row: it carries the focus ring while the list has the keyboard.
+            .when(selected && focused, |row| row.border_2().border_color(colour.primary_border))
             .when(!selected, |row| row.hover(|style| style.bg(colour.hover)))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.select(run.clone(), cx)))
             .child(self.dot(conversation.state))
@@ -293,13 +351,15 @@ impl Galaius {
             )
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
-        let count = self.state.conversations.len();
+        let shown = self.state.matching(&self.query);
+        let count = shown.len();
+        let focused = self.focus.is_focused(window);
         let who = self.state.account.as_ref().map(|account| account.display_name.clone().unwrap_or_else(|| account.email.clone())).unwrap_or_default();
         let now = Utc::now();
         div()
-            .w(px(SIDEBAR_WIDTH))
+            .w(self.sidebar_width)
             .h_full()
             .flex_none()
             .flex()
@@ -340,19 +400,30 @@ impl Galaius {
                         line.child(div().id("list-error").flex_1().min_w_0().truncate().text_color(colour.warning).child(words.clone()).tooltip(move |_, cx| cx.new(|_| Words(words.clone())).into()))
                     })
                     .when(self.state.list_error.is_none(), |line| line.child(div().flex_1()))
-                    .child(count.to_string()),
+                    .child(if self.query.trim().is_empty() { count.to_string() } else { format!("{count} / {}", self.state.conversations.len()) }),
             )
+            .child(div().px(theme.size.s16).pb(theme.size.s8).child(Input::new(&self.search).cleanable(true)))
             .child(
-                uniform_list(
-                    "conversations",
-                    count,
-                    cx.processor(move |view, range: std::ops::Range<usize>, _window, cx| {
-                        range.map(|index| view.row(index, &view.state.conversations[index].clone(), now, cx).into_any_element()).collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&self.rows)
-                .flex_1()
-                .pb(theme.size.s8),
+                div()
+                    .relative()
+                    .flex_1()
+                    .w_full()
+                    .child(
+                        uniform_list(
+                            "conversations",
+                            count,
+                            cx.processor(move |view, range: std::ops::Range<usize>, _window, cx| {
+                                range
+                                    .filter_map(|row| shown.get(row).copied())
+                                    .map(|index| view.row(index, &view.state.conversations[index].clone(), now, focused, cx).into_any_element())
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.rows)
+                        .size_full()
+                        .pb(theme.size.s8),
+                    )
+                    .child(Scrollbar::vertical(&self.rows)),
             )
     }
 
@@ -458,7 +529,16 @@ impl Galaius {
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Check | ItemKind::Compacted | ItemKind::Other => div().text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element(),
         };
-        block.child(body).into_any_element()
+        // Right-click: its words to the clipboard (a step: its whole input).
+        let copied = if item.kind == ItemKind::Step { step_whole(item) } else { item.text.clone() };
+        block
+            .id(("line", index))
+            .child(body)
+            .context_menu(move |menu, _, _| {
+                let copied = copied.clone();
+                menu.item(PopupMenuItem::new("Copier").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
+            })
+            .into_any_element()
     }
 
     fn live_words(&self) -> (Rgba, String, Option<String>) {
@@ -543,6 +623,7 @@ impl Galaius {
                     .flex_1()
                     .w_full()
                     .child(list(self.lines.clone(), cx.processor(|view, index: usize, _window, cx| view.line(index, cx))).size_full().py(theme.size.s12))
+                    .child(Scrollbar::vertical(&self.lines))
                     .when(unseen > 0, |pane| {
                         pane.child(
                             div().absolute().bottom(theme.size.s16).w_full().flex().justify_center().child(
@@ -686,7 +767,28 @@ impl Render for Galaius {
         self.bench_frame(window);
         let theme = self.theme.clone();
         let body = match self.state.phase.clone() {
-            Phase::Ready => div().size_full().flex().child(self.sidebar(cx)).child(self.conversation(cx)).into_any_element(),
+            Phase::Ready => div()
+                .size_full()
+                .flex()
+                .child(self.sidebar(window, cx))
+                // The list's edge: dragged, it sets the list's width.
+                .child(
+                    div()
+                        .id("list-edge")
+                        .w(px(6.0))
+                        .ml(px(-3.0))
+                        .h_full()
+                        .flex_none()
+                        .cursor(CursorStyle::ResizeColumn)
+                        .hover(|style| style.bg(theme.colour.border_weak))
+                        .on_drag(EdgeDrag, |drag, _, _, cx| cx.new(|_| drag.clone())),
+                )
+                .child(self.conversation(cx))
+                .on_drag_move(cx.listener(|view, event: &DragMoveEvent<EdgeDrag>, _, cx| {
+                    view.sidebar_width = event.event.position.x.clamp(px(SIDEBAR_RANGE.0), px(SIDEBAR_RANGE.1));
+                    cx.notify();
+                }))
+                .into_any_element(),
             Phase::SigningIn => self.notice("Connexion à Galaius", "Autorisez cette fenêtre dans la page Galaius ouverte dans votre navigateur.".into(), None, cx),
             Phase::Failed(why) => self.notice("Connexion impossible", error_words(&why, true), Some(why), cx),
         };
@@ -695,6 +797,17 @@ impl Render for Galaius {
         }
         div()
             .size_full()
+            .key_context("GalaiusWindow")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|view, _: &NextConversation, _, cx| view.walk(1, cx)))
+            .on_action(cx.listener(|view, _: &PreviousConversation, _, cx| view.walk(-1, cx)))
+            .on_action(cx.listener(|view, _: &Search, window, cx| view.search.update(cx, |search, cx| search.focus(window, cx))))
+            .on_action(cx.listener(|view, _: &FollowEnd, _, cx| {
+                view.lines.scroll_to_end();
+                view.lines.set_follow_mode(FollowMode::Tail);
+                view.unseen = 0;
+                cx.notify();
+            }))
             .bg(theme.colour.page)
             .text_color(theme.colour.text)
             .font_family(theme.body_font.clone())
