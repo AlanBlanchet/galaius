@@ -1,0 +1,13 @@
+[package]
+name = "galaius-window"
+version = "0.1.0"
+description = "galaius drawn on the GPU (GPUI): his conversations and one conversation's live stream."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+galaius-ui-core = { path = "../core" }
+gpui-kit = "0.12.0"
+async-channel = "2"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

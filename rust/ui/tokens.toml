@@ -1,0 +1,131 @@
+# Galaius design tokens: the ONE source of colours, spacing, type, radii, icon and mark sizes.
+#
+# Each table is a group of CSS custom properties: `[space] 1 = 8` is `--space-1`, `[color.dark] neutral-text` is
+# `--color-neutral-text` under the dark theme. A group split in named variants says in `[variants]` where each applies
+# (`{}`: the variant's name); its default variant also applies on `:root`. A number is px, written in the group's
+# `[units]` on the web (a `…-weight` stays a plain number). `galaius-tokens css` writes them for the web app;
+# the desktop window reads this file into its theme (`galaius_ui_core::tokens`). One name, both surfaces.
+#
+# Colours: today's shipped palette (Ultraviolet 3.1.12, the app's vendored sheets) until the design synthesis repaints
+# them here. Spacing: the scale the design wave agreed, 4 · 8 · 12 · 16 · 24 · 32 · 48.
+
+[units] # how the web writes each group's px (rem: 16 px = 1 rem, so the reader's font size scales it)
+space = "rem"
+radius = "px"
+size = "px"
+typography = "rem"
+density = "px"
+
+[variants]
+color = { selector = ":root[data-theme={}]", default = "light" }
+surface = { selector = ":root[data-theme={}]", default = "light" }
+density = { selector = "html[data-density={}]", default = "default" }
+
+[space] # px
+"0-5" = 4
+"1" = 8
+"1-5" = 12
+"2" = 16
+"3" = 24
+"4" = 32
+"6" = 48
+
+[radius] # px: marks inside text, controls, containers, shells, round
+"1" = 4
+"2" = 8
+"3" = 12
+"4" = 16
+"full" = 9999
+
+[size] # px: icons and marks (avatars, logos)
+"icon-small" = 16
+"icon" = 20
+"mark-small" = 20
+"mark" = 24
+"mark-large" = 40
+"tile" = 40 # rail tile, row avatar box
+"key" = 48
+"control" = 32
+"control-large" = 40
+
+[density.compact] # px: a list row's inner padding and the gap between rows
+"row-pad" = 4
+"list-gap" = 0
+
+[density.default]
+"row-pad" = 8
+"list-gap" = 4
+
+[density.spacious]
+"row-pad" = 12
+"list-gap" = 8
+
+[typography] # families; sizes and line heights in px (rem on the web); weights
+"body-font-family" = "Inter"
+"heading-font-family" = "Space Grotesk"
+"code-font-family" = "JetBrains Mono"
+"caption-font-size" = 12
+"caption-line-height" = 16
+"body-small-font-size" = 14
+"body-small-line-height" = 20
+"body-font-size" = 16
+"body-line-height" = 24
+"heading-small-font-size" = 21
+"heading-small-line-height" = 32
+"body-strong-weight" = 500
+
+[surface.dark]
+"page" = "#0f1320"
+
+[surface.light]
+"page" = "#eff0f1"
+
+[color.dark]
+"neutral-background" = "#151a2d"
+"neutral-background-weak" = "#252a3b"
+"neutral-background-hover" = "#303445"
+"neutral-background-strong" = "#484b5a"
+"neutral-text" = "#b8bac0"
+"neutral-text-weak" = "#7e8291"
+"neutral-text-strong" = "#ffffff"
+"neutral-border" = "#626672"
+"neutral-border-weak" = "#484b5a"
+"neutral-border-strong" = "#7e8291"
+"primary-text" = "#bf96f8"
+"primary-background" = "#2d1c51"
+"primary-background-strong" = "#8d40ee"
+"primary-border" = "#bf96f8"
+"primary-text-strong" = "#ffffff"
+"danger-text" = "#ff72a5"
+"danger-background" = "#4e0921"
+"success-text" = "#3cb589"
+"success-background" = "#0e2b21"
+"warning-text" = "#d39700"
+"warning-background" = "#362200"
+"info-text" = "#34a8ff"
+"info-background" = "#002847"
+
+[color.light]
+"neutral-background" = "#ffffff"
+"neutral-background-weak" = "#f9f9fa"
+"neutral-background-hover" = "#e9eaeb"
+"neutral-background-strong" = "#e9eaeb"
+"neutral-text" = "#3f4250"
+"neutral-text-weak" = "#727683"
+"neutral-text-strong" = "#222638"
+"neutral-border" = "#d9dadd"
+"neutral-border-weak" = "#e9eaeb"
+"neutral-border-strong" = "#b5b7bd"
+"primary-text" = "#641cb3"
+"primary-background" = "#f1eefc"
+"primary-background-strong" = "#8c40ef"
+"primary-border" = "#8c40ef"
+"primary-text-strong" = "#ffffff"
+"danger-text" = "#b3144d"
+"danger-background" = "#ffebf2"
+"success-text" = "#22674e"
+"success-background" = "#daf6ec"
+"warning-text" = "#7c5400"
+"warning-background" = "#fff6e6"
+"info-text" = "#005da3"
+"info-background" = "#e0f2ff"
