@@ -15,6 +15,34 @@ export interface ConversationBackendOptions {
   path?: string;
   platform?: NodeJS.Platform;
   pathExt?: string;
+  /** Versions read on earlier starts (the editor's global state). Each `--version` is a Python start, 1.4 to 3 s under load. */
+  versions?: VersionMemory;
+}
+
+/** The slice of a VS Code `Memento` the version memory uses. */
+export interface VersionMemory {
+  get<T>(key: string): T | undefined;
+  update(key: string, value: unknown): PromiseLike<void>;
+}
+
+const VERSIONS_KEY = "galaius.conversation.runtimeVersions";
+
+/** The executable's identity on disk: an install or upgrade replaces the file (a new runtime folder behind the PATH link), so a
+ *  version read for this stamp stays true until the stamp changes. */
+function fileStamp(command: string): string | undefined {
+  try {
+    const facts = fs.statSync(command);
+    return `${facts.ino}:${facts.size}:${facts.mtimeMs}`;
+  } catch { return undefined; }
+}
+
+async function rememberedVersionOf(command: string, memory: VersionMemory | undefined): Promise<string | undefined> {
+  const stamp = fileStamp(command);
+  const known = memory?.get<Record<string, { stamp: string; version: string }>>(VERSIONS_KEY) ?? {};
+  if (stamp && known[command]?.stamp === stamp) return known[command].version;
+  const version = await versionOf(command);
+  if (memory && stamp && version) await memory.update(VERSIONS_KEY, { [command]: { stamp, version } });
+  return version;
 }
 
 /** The manifest's `galaiusRuntime.minimum`, else the extension's own version. An exact match on the version left the side bar
@@ -111,7 +139,7 @@ export async function resolveConversationBackend(
   }
   let observedVersion: string | undefined;
   for (const command of candidates) {
-    const foundVersion = await versionOf(command);
+    const foundVersion = await rememberedVersionOf(command, options.versions);
     observedVersion ??= foundVersion;
     if (runtimeCompatible(foundVersion, options.minimumVersion)) return { available: true, command, args, origin: "local_path" };
   }

@@ -1436,11 +1436,19 @@ if (form) {
   // that failed (the agent had ended, the CLI was not on PATH) left you with a toast and no
   // message: you lost what you wrote, which is the one thing a chat box must never do.
   let inFlight = "";
+  // A Start is also kept in the webview's own state: one sent on the remembered route list can come back refused after the
+  // live list has repainted this document, and the repaint must not take the text with it.
+  const coldStart = form.dataset.coldStart === "1";
+  const keepUnsent = (text) => vscode.setState({ ...(vscode.getState() || {}), unsentStart: text });
+  const unsent = coldStart ? (vscode.getState() || {}).unsentStart : "";
+  if (unsent && !box.value) { box.value = unsent; keepUnsent(""); }
+  box.addEventListener("input", () => { if (coldStart && (vscode.getState() || {}).unsentStart) keepUnsent(""); });
   const send = () => {
     const text = box.value;
     if (!text.trim()) return;
     if (routeSelect && !routeSelect.value) return;
     inFlight = text;
+    if (coldStart) keepUnsent(text);
     if (routeSelect && selectionBox) {
       vscode.postMessage({ type: "start", text, routeId: routeSelect.value,
                            selectionKind: selectionKind(), selection: selectionBox.value });
@@ -1454,7 +1462,7 @@ if (form) {
     const msg = event.data;
     if (!msg || (msg.type !== "sent" && msg.type !== "started")) return;
     box.removeAttribute("data-sending");
-    if (msg.ok) { inFlight = ""; return; }
+    if (msg.ok) { inFlight = ""; if (coldStart) keepUnsent(""); return; }
     // Put it back exactly as written, and put the cursor where they left it, so the fix is to
     // press Enter again rather than to retype from memory.
     if (inFlight && !box.value) box.value = inFlight;

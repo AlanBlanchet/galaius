@@ -459,7 +459,7 @@ export async function activate(
   setScopeStore(scope);
   // The chat surface, under the agent list in the same side-bar container: the list says what is
   // running, this is where you talk to it.
-  const chatProvider = new ChatViewProvider(log);
+  const chatProvider = new ChatViewProvider(log, context.globalState);
   const workspaceControls = new ServerControls(() => { agentsProvider.refresh(); refreshWorkplace(); });
   context.subscriptions.push(workspaceControls, vscode.commands.registerCommand("galaius.workspace", () => workspaceControls.open()));
   void workspaceControls.refresh().catch(() => {});

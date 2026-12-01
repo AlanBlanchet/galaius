@@ -75,6 +75,9 @@ function conversationRun(run: AgentRun | StoredAgentRun): ConversationRun | unde
   return status === run.status ? run as ConversationRun : { ...run, status };
 }
 
+/** Global-state key of the last catalog the bridge returned. */
+const LAST_CATALOG_KEY = "galaius.conversation.lastCatalog";
+
 export class ChatViewProvider implements vscode.WebviewViewProvider {
   private catalogSnapshot: import("../generated/types").ConversationCatalog | undefined;
   private readonly workspaceSubscription: vscode.Disposable;
@@ -136,14 +139,24 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private conversationProjection: ReturnType<typeof setTimeout> | undefined;
   private conversationClient: ConversationClient | undefined;
+  /** The bridge start in flight, awaited by a Start or a reply sent before it ends. */
+  private consoleLoad: Promise<void> | undefined;
   private conversationGeneration = 0;
-  private consoleState: ConversationConsoleState = { phase: "loading" };
+  private consoleState: ConversationConsoleState;
   private readonly liveRuns = new Map<string, ConversationRun>();
   private readonly approvals = new Map<string, { run_id: string; event: AgentEvent }>();
 
   private readonly disposeOnProcessExit = (): void => this.dispose();
 
-  constructor(private readonly log: vscode.OutputChannel) {
+  /** `memory` (the editor's global state) keeps the last catalog the bridge gave and the runtime version it checked. The bridge is
+   *  two Python starts after a third for `--version`: 17-25 s from a cold editor to a usable composer at load 21 (2026-12-01).
+   *  The composer opens on the last catalog at once; the live one replaces it when the bridge answers, and a Start sent
+   *  before then waits for it. */
+  constructor(private readonly log: vscode.OutputChannel, private readonly memory?: vscode.Memento) {
+    const known = memory?.get<import("../generated/types").ConversationCatalog>(LAST_CATALOG_KEY);
+    this.consoleState = known?.routes
+      ? { phase: known.routes.some((route) => route.availability === "available") ? "ready" : "empty", catalog: known }
+      : { phase: "loading" };
     process.once("exit", this.disposeOnProcessExit);
     this.workspaceSubscription = vscode.workspace.onDidChangeWorkspaceFolders(() => {
       this.catalogSnapshot = undefined;
@@ -251,6 +264,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       if (msg?.type === "reload-conversation") {
         this.conversationClient?.dispose();
         this.conversationClient = undefined;
+        this.consoleLoad = undefined;
         this.consoleState = { phase: "loading" };
         this.rendered = undefined;
         this.render();
@@ -356,9 +370,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   /** Start through the conversation backend: an explicit dev checkout or a same-version local
    * `galaius` executable from PATH. It does not consult the general server resolver or network. */
-  private async loadConversationConsole(): Promise<void> {
-    if (this.conversationClient) return;
+  private loadConversationConsole(): Promise<void> {
+    if (this.consoleLoad) return this.consoleLoad;
+    if (this.conversationClient) return Promise.resolve();
+    const load = this.connectConversationConsole();
+    this.consoleLoad = load;
+    void load.finally(() => { if (this.consoleLoad === load) this.consoleLoad = undefined; });
+    return load;
+  }
+
+  private async connectConversationConsole(): Promise<void> {
     const generation = ++this.conversationGeneration;
+    const began = Date.now();
     let client: ConversationClient | undefined;
     try {
       const workspaceRoot = this.workspaceRoot();
@@ -367,6 +390,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           || process.env.GALAIUS_PROJECT_PATH,
         minimumVersion: conversationRuntimeMinimum(),
         workspaceRoot,
+        versions: this.memory,
       });
       if (!backend.available) throw new Error(backend.reason);
       client = createConversationClient({
@@ -399,10 +423,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       const catalog = await client.catalog();
       if (this.conversationGeneration !== generation || this.conversationClient !== client) return;
       this.catalogSnapshot = catalog;
+      void this.memory?.update(LAST_CATALOG_KEY, catalog);
+      this.log.appendLine(`conversation catalog live after ${Date.now() - began} ms (${catalog.routes.length} routes; ` +
+        `${this.consoleState.catalog ? "composer was open on the remembered one" : "composer waited for it"})`);
+      const shown = this.consoleState;
+      // A Start sent on the remembered catalog is under way: it re-reads this catalog itself, and a repaint would drop its text.
+      if (shown.phase === "starting" || shown.phase === "pending") {
+        this.consoleState = { ...shown, catalog };
+        return;
+      }
       this.consoleState = {
         phase: catalog.routes.some((route) => route.availability === "available") ? "ready" : "empty",
         catalog,
       };
+      // The remembered catalog already on screen: nothing to repaint, and a repaint would clear what is being typed.
+      if (shown.phase === this.consoleState.phase && !shown.error
+          && JSON.stringify(shown.catalog) === JSON.stringify(catalog)) return;
       this.rendered = undefined;
       this.render();
     } catch (error) {
@@ -794,10 +830,25 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     selectionKind: "model" | "criterion",
     selected: string,
   ): Promise<void> {
+    if (this.consoleLoad) {
+      this.consoleState = { ...this.consoleState, phase: "starting", error: undefined };
+      this.postConsoleState("Starting the conversation…", false, false);
+      await this.consoleLoad;
+      const live = this.consoleState.catalog;
+      if (this.consoleState.phase === "starting" && live) {
+        this.consoleState = { ...this.consoleState, phase: live.routes.some((r) => r.availability === "available") ? "ready" : "empty" };
+      }
+    }
     const catalog = this.consoleState.catalog;
     const route = catalog?.routes.find((candidate) => candidate.id === routeId);
     if (!this.conversationClient || !catalog || route?.availability !== "available") {
       void this.view?.webview.postMessage({ type: "started", ok: false });
+      // A remembered route the live catalog no longer runs: show the live routes and why (the webview keeps the unsent text).
+      if (this.conversationClient && catalog && this.consoleState.phase !== "error") {
+        this.consoleState = { ...this.consoleState, error: route?.reason || "This route is no longer available. Choose another." };
+        this.rendered = undefined;
+        this.render();
+      }
       return;
     }
     const value = selected.trim();
@@ -870,6 +921,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       }
       return;
     }
+    await this.consoleLoad;
     if (!this.conversationClient) {
       void this.view?.webview.postMessage({ type: "sent", ok: false });
       return;
