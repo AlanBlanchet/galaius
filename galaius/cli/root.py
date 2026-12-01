@@ -101,6 +101,10 @@ app.command(
     help="Disconnect this computer from your Galaius account.",
 )
 app.command(
+    "galaius.cli.commands.window:window", name="window",
+    help="Open Galaius in its GPU-drawn desktop window.",
+)
+app.command(
     "galaius.cli.commands.machine:machine_app", name="machine",
     help="Connect this computer as a workflow machine.",
 )

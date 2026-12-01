@@ -1,5 +1,6 @@
-"""The native program (`rust/front`), compiled on this computer for the active runtime from the public commit its signed
-release names, and put beside the runtime's interpreter, where `spawn_line.native_program` looks. No compiled file has to
+"""A native program (`rust/front`; `rust/ui`'s window), compiled on this computer for the active runtime from the public
+commit its signed release names, and put beside the runtime's interpreter, where its caller looks (`spawn_line.native_program`,
+`galaius window`). No compiled file has to
 travel in a release: git checks every object it fetches against that commit, cargo every crate against the commit's
 `Cargo.lock`. A computer with no Rust toolchain or C linker, and every system but Linux (the program is Linux's), keeps
 the Python path, as it does after a build that fails."""
@@ -30,7 +31,11 @@ class NativeProgram(BaseModel):
     jobs: int = 2
     #: One fetch or build never runs longer.
     timeout_seconds: int = 900
-    workspace: ClassVar[str] = "rust/Cargo.toml"
+    #: The program, its cargo package and workspace (the front by default).
+    program: str = PLACE_RULES.line.native_program
+    workspace: str = "rust/Cargo.toml"
+    #: The GPU window: its own workspace, compiler (`rust-toolchain.toml`) and lockfile.
+    WINDOW: ClassVar[dict[str, str]] = {"program": "galaius-window", "workspace": "rust/ui/Cargo.toml"}
 
     @property
     def cache(self) -> Path:
@@ -44,10 +49,15 @@ class NativeProgram(BaseModel):
         cargo = shutil.which("cargo") or (str(installed) if installed.is_file() else None)
         return Path(cargo) if cargo is not None and shutil.which("cc") is not None else None
 
+    def path(self) -> Path:
+        """Where the active runtime holds it."""
+        return self.store.active().python.with_name(self.program)
+
     def ensure(self) -> str | None:
         """Builds what the active runtime lacks; what happened in a sentence (also recorded), None when nothing was tried.
         A commit is tried once: it holds no program, or its build failed. A fetch that failed is tried at the next check."""
-        if not self.enabled or sys.platform != "linux" or os.environ.get("GALAIUS_FRONT") == "off":
+        front_off = self.program == PLACE_RULES.line.native_program and os.environ.get("GALAIUS_FRONT") == "off"
+        if not self.enabled or sys.platform != "linux" or front_off:
             return None
         runtime = self.store.active()
         receipt = runtime.receipt()
@@ -55,7 +65,7 @@ class NativeProgram(BaseModel):
         if receipt is None or receipt.build is None or receipt.source == "local":
             return None
         commit = receipt.build.commit
-        program, settled = runtime.python.with_name(PLACE_RULES.line.native_program), self.cache / "settled" / commit
+        program, settled = runtime.python.with_name(self.program), self.cache / "settled" / self.program / commit
         if program.exists() or settled.exists() or (cargo := self.toolchain()) is None:
             return None
         PRIVATE_FILES.directory(self.cache)
@@ -76,10 +86,14 @@ class NativeProgram(BaseModel):
             return None
         # rustup's cargo starts the compiler found on PATH: its own folder goes first.
         environment = {**os.environ, "PATH": os.pathsep.join((str(cargo.parent), os.environ.get("PATH", os.defpath)))}
+        folder = (source / self.workspace).parent
         try:
+            # A workspace that names its compiler (`rust-toolchain.toml`) gets it from rustup first; without rustup, cargo's own.
+            if (folder / "rust-toolchain.toml").is_file() and (rustup := cargo.with_name("rustup")).is_file():
+                self.command((str(rustup), "toolchain", "install", "--profile", "minimal"), folder, environment)
             self.command(("nice", "-n", "19", str(cargo), "build", "--release", "--locked", "--jobs", str(self.jobs),
-                          "--manifest-path", str(source / self.workspace), "--package", PLACE_RULES.line.native_program,
-                          "--target-dir", str(target)), source, environment)
+                          "--manifest-path", str(source / self.workspace), "--package", self.program,
+                          "--target-dir", str(target)), folder, environment)
             staged = program.with_name(f".{program.name}-{os.getpid()}")
             shutil.copyfile(target / "release" / program.name, staged)
             staged.chmod(0o755)
