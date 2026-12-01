@@ -10,7 +10,9 @@ same way before its resumed turn starts (`agent_queue.dispatch`).
 The line's order is the order it is stored in (every waiter, the native one too, starts its head); a place
 goes in by rank (`SpawnLine._rank`): work already under way first — a run's own child, a resumed turn —,
 then a new ask of the conversation asking last, then the other conversations' new asks, each in the order
-asked. 2026-12-01: a maker's tester and critic, their maker ended and waiting on them, queued behind other
+asked. A conversation's asks keep their order and nothing in line moves: a new ask passes the other conversations'
+asks queued after its own conversation's last one, never its own earlier ask (A1, B1, A2 queue as B1, A1, A2).
+A new ask naming no conversation passes no other new ask, nor does one pass it. 2026-12-01: a maker's tester and critic, their maker ended and waiting on them, queued behind other
 conversations' new makers (a ux-critic 69 min); his newest ask behind another project's queue. A place
 waiting past `OVERTAKE_SECONDS` is passed by none.
 
@@ -726,7 +728,8 @@ class Place(Held):
         new ask ahead of another conversation's; never ahead of one waiting past `OVERTAKE_SECONDS`."""
         if now - other.asked_at >= OVERTAKE_SECONDS or other.under_way():
             return False
-        return self.under_way() or (self.spawn is not None and other.spawn is not None and self.spawn.session_id != other.spawn.session_id)
+        mine, theirs = (self.spawn.session_id if self.spawn else None), (other.spawn.session_id if other.spawn else None)
+        return self.under_way() or (mine is not None and theirs is not None and mine != theirs)
 
     @classmethod
     def unreadable(cls, raw: object, error: Exception) -> Place | None:
@@ -884,12 +887,17 @@ class SpawnLine(BaseModel):
 
     @classmethod
     def here(cls) -> SpawnLine:
-        """This computer's line, its `LIVE_SETTINGS` as `config.env` says them now (else as this process was launched)."""
+        """This computer's line, its `LIVE_SETTINGS` as `config.env` says them now; as this process was launched where the file
+        cannot be read or says a value the line refuses (a waiter never dies of a hand edit)."""
         try:
             local = UserConfig.read_local()
-        except OSError:
-            local = {}
-        config = Config(**{name: local[env] for name in LIVE_SETTINGS if (env := f"GALAIUS_{name.upper()}") in local})
+            return cls._of(Config(**{name: local[env] for name in LIVE_SETTINGS if (env := f"GALAIUS_{name.upper()}") in local}))
+        except (OSError, ValueError) as error:   # ValidationError and UnicodeDecodeError are ValueErrors
+            logger.warning("config.env's line settings unread, the launch values kept: %s", error)
+            return cls._of(Config())
+
+    @classmethod
+    def _of(cls, config: Config) -> SpawnLine:
         return cls(limit=config.agent_runs_max, waiting_flag_minutes=config.agent_waiting_flag_minutes,
                    waiting_gap_seconds=config.agent_waiting_gap_seconds, memory=SoftMemory.here(config),
                    unqueued_roles=frozenset(config.agent_runs_unqueued_roles), live=True)
