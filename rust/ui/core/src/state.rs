@@ -131,6 +131,29 @@ impl State {
         }
     }
 
+    /// The conversations every word of `query` is found in (its title or last line, any case), in list order: their
+    /// indexes. An empty query keeps every one.
+    pub fn matching(&self, query: &str) -> Vec<usize> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        (0..self.conversations.len())
+            .filter(|&index| {
+                let row = &self.conversations[index];
+                let said = format!("{}\n{}", row.title, row.last).to_lowercase();
+                words.iter().all(|word| said.contains(word.as_str()))
+            })
+            .collect()
+    }
+
+    /// The conversation `step` rows below (or above) the open one among `shown`, the first when none is open.
+    pub fn neighbour(&self, shown: &[usize], step: isize) -> Option<String> {
+        let at = self.selected.as_deref().and_then(|run| shown.iter().position(|&index| self.conversations[index].run_id == run));
+        let next = match at {
+            Some(at) => (at as isize + step).clamp(0, shown.len() as isize - 1) as usize,
+            None => 0,
+        };
+        shown.get(next).map(|&index| self.conversations[index].run_id.clone())
+    }
+
     pub fn selected_conversation(&self) -> Option<&Conversation> {
         let run = self.selected.as_deref()?;
         self.conversations.iter().find(|conversation| conversation.run_id == run)
@@ -159,6 +182,26 @@ mod tests {
         assert_eq!(effect, Effect::Follow("old-working".into()));
         assert_eq!(state.conversations[0].run_id, "new-done");
         assert_eq!(state.apply(Event::Listed(Ok(vec![row("x", RunState::Working, 5)]))), Effect::None);
+    }
+
+    #[test]
+    fn search_keeps_rows_holding_every_word_and_the_arrows_walk_them() {
+        let mut state = State::default();
+        let mut deploy = row("a", RunState::Done, 3);
+        deploy.title = "Déploie la release".into();
+        let mut logs = row("b", RunState::Done, 2);
+        logs.last = "Lu les LOGS du serveur".into();
+        state.apply(Event::Listed(Ok(vec![deploy, logs, row("c", RunState::Done, 1)])));
+        assert_eq!(state.matching(""), [0, 1, 2]);
+        assert_eq!(state.matching("logs SERVEUR"), [1]);
+        assert_eq!(state.matching("déploie logs"), Vec::<usize>::new());
+        let all = state.matching("");
+        assert_eq!(state.selected.as_deref(), Some("a"));
+        assert_eq!(state.neighbour(&all, 1).as_deref(), Some("b"));
+        assert_eq!(state.neighbour(&all, -1).as_deref(), Some("a"));
+        assert_eq!(state.neighbour(&all, 9).as_deref(), Some("c"));
+        assert_eq!(state.neighbour(&[], 1), None);
+        assert_eq!(state.neighbour(&state.matching("logs"), 1).as_deref(), Some("b")); // the open one filtered out: the first shown
     }
 
     #[test]
