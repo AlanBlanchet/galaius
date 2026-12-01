@@ -3,7 +3,6 @@ actually be automatic based on the criterias i already talked about (90% of dail
 each usage window at which a login is left for another of his, and whether it switches at all. Read from the server when it
 answers, kept beside the agent catalog, read from there otherwise; a PC never told keeps his stated shares."""
 
-import hashlib
 import logging
 from collections.abc import Iterable
 from pathlib import Path
@@ -62,8 +61,7 @@ class SwitchPolicy(BaseModel):
     @staticmethod
     def _path(connection: CatalogConnection) -> Path:
         """One file per server and company: a PC linked elsewhere never reads another's rule."""
-        key = hashlib.sha256(f"{connection.endpoint}\0{connection.workspace_id}".encode()).hexdigest()[:16]
-        return CatalogConnection.path().with_name(f"switch-policy-{key}.json")
+        return connection.cache("switch-policy.json")
 
     @classmethod
     def _kept(cls, connection: CatalogConnection) -> Self:

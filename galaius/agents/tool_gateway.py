@@ -8,12 +8,11 @@ every call again (the PC's owner may run the agent, the server is approved and u
 is switched on for that agent).
 
 Only a LINKED PC (`galaius login`) has a gateway: it is the PC's own machine token that asks. The
-listing is cached beside the agent catalog (``agent-tools-<server+company>.json``, its own file: the catalog's
+listing is cached beside the agent catalog (``agent-tools.json`` in its connection's folder, its own file: the catalog's
 cache is read by older galaius processes that refuse a field they do not know), so a projection
 and a start read it with no network, and a server that does not answer leaves the last list."""
 
 import asyncio
-import hashlib
 import logging
 from pathlib import Path
 from typing import Any, Self
@@ -127,8 +126,7 @@ class ToolGateway(BaseModel):
     @property
     def cache_path(self) -> Path:
         """One file per server and company: a PC re-linked elsewhere never reads another's tools."""
-        key = hashlib.sha256(f"{self.connection.endpoint}\0{self.connection.workspace_id}".encode()).hexdigest()[:16]
-        return CatalogConnection.path().with_name(f"agent-tools-{key}.json")
+        return self.connection.cache("agent-tools.json")
 
     def cached(self) -> AgentToolList:
         """The last listing this PC read from its server; empty when it never read one (or it is unreadable)."""

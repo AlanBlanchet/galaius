@@ -6,6 +6,7 @@ import json
 import multiprocessing
 import os
 import sys
+import time
 from http.cookiejar import LWPCookieJar
 from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
@@ -204,6 +205,42 @@ def test_two_links_on_one_computer_each_start_on_their_own_cached_catalog_while_
         stale = AgentCatalog.refresh(connection, allow_stale=True, transport=httpx.MockTransport(offline))
         assert stale.stale and stale.snapshot.cursor == held.cursor and stale.connection == connection
     assert AgentCatalog.cache_path(mine) != AgentCatalog.cache_path(test_pc)
+
+
+def test_caches_an_older_galaius_kept_at_the_top_of_its_folder_move_into_one_folder_and_an_unused_connection_goes(catalog_home, monkeypatch):
+    """Owner 2026-12-01 « too many weird files » in `~/.galaius`: 46 hash-named caches at its top, the oldest from October. Each
+    connection's catalog, tool list and switch rule now live in `connections/<key>/`; what an older galaius left is moved there
+    (this connection's: still read offline) or deleted (read again on use), and a folder unused for `CACHE_DAYS` goes."""
+    monkeypatch.setattr(CatalogConnection, "_tidied", {})
+    top, day = catalog_home, 86400
+    mine = CatalogConnection(endpoint="http://127.0.0.1:8767", auth_mode="preview", workspace_id=uuid4())
+    own = hashlib.sha256(f"{mine.endpoint}\0{mine.workspace_id}".encode()).hexdigest()[:16]
+    value = snapshot(1)
+    AgentCatalog.refresh(mine, transport=catalog_transport(value), cache_path=top / f"agent-catalog-cache-{mine._key()}.json")
+    (top / f"agent-tools-{own}.json").write_text(AgentToolList(revision="tools-1").model_dump_json())
+    (top / f"switch-policy-{own}.json").write_text(SwitchPolicy(weekly_pct=50).model_dump_json())
+    other = top / "agent-catalog-cache-0123456789abcdef.json"
+    other.write_text("{}")
+    os.utime(other, (time.time() - 3 * day,) * 2)
+    for name in (f"confirmed-agent-catalog-{mine._key()}.json", "agent-tools-fedcba9876543210.json", "switch-policy-fedcba9876543210.json",
+                 "agent-catalog-cache.json", "agent-tools-cache.json", "agents.json"):
+        (top / name).write_text("{}")
+    unused = top / "connections" / "00000000000000aa"
+    unused.mkdir(parents=True)
+    (unused / "agent-catalog.json").write_text("{}")
+    os.utime(unused, (time.time() - (CatalogConnection.CACHE_DAYS + 1) * day,) * 2)
+
+    def offline(request):
+        raise httpx.ConnectError("fixture network failure")
+
+    stale = AgentCatalog.refresh(mine, allow_stale=True, transport=httpx.MockTransport(offline))
+    assert stale.stale and stale.snapshot.cursor == value.cursor   # moved, still read with the server down
+    assert ToolGateway(connection=mine).cached().revision == "tools-1" and SwitchPolicy._read(mine) == SwitchPolicy(weekly_pct=50)
+    assert {path.name for path in top.iterdir() if path.is_file()} == {"agents.json"}   # only named, purposeful files left at the top
+    assert {path.name for path in (top / "connections").iterdir()} == {mine._key(), "0123456789abcdef"}
+    assert {path.name for path in (top / "connections" / mine._key()).iterdir()} == {"agent-catalog.json", "agent-tools.json", "switch-policy.json"}
+    moved = top / "connections" / "0123456789abcdef"
+    assert (moved / "agent-catalog.json").read_text() == "{}" and time.time() - moved.stat().st_mtime > 2 * day   # its age kept: goes in 11 days
 
 
 @pytest.mark.parametrize("refusal", [401, 403, 404])
@@ -851,7 +888,7 @@ def test_historical_response_must_match_every_exact_reference(advanced_catalogs,
     with pytest.raises(CatalogConnectionError):
         current.at_revision(worker_ref)
     assert AgentCatalog.cache_path(current.connection).read_text() == before
-    assert not (AgentCatalog.cache_path(current.connection).parent / "agent-catalog-definitions").exists()
+    assert not (CatalogConnection.path().parent / "agent-catalog-definitions").exists()
 
 
 @pytest.mark.parametrize("status", [401, 403, 404])
@@ -1423,7 +1460,7 @@ def test_real_server_two_revisions_cli_sync_and_cache_recreation(tmp_path):
                         raise RuntimeError(result.stderr)
                     summary = json.loads(result.stdout)
                     cursors.append(summary['cursor'])
-                    cached = json.loads((root / '.galaius/agent-catalog-cache.json').read_text())
+                    cached = json.loads(next((root / '.galaius/connections').glob('*/agent-catalog.json')).read_text())
                     assert cached['snapshot']['agents'][0]['reasoning'] == revised.reasoning
                     definitions = _subprocess.run([str(Path(sys.executable).with_name('galaius')), 'agents', 'definitions', 'codex'], env=env, cwd=public, capture_output=True, text=True, timeout=15)
                     assert definitions.returncode == 0, definitions.stderr
@@ -1444,7 +1481,7 @@ def test_real_server_two_revisions_cli_sync_and_cache_recreation(tmp_path):
                     }),),
                 })
                 client.post(base + '/agents', headers=headers, json=advanced_lead.model_dump(mode='json')).raise_for_status()
-                (root / '.galaius/agent-catalog-cache.json').unlink()
+                next((root / '.galaius/connections').glob('*/agent-catalog.json')).unlink()
                 rebuilt = _subprocess.run(command, env=env, cwd=public, capture_output=True, text=True, timeout=15)
                 assert rebuilt.returncode == 0, rebuilt.stderr
                 current = client.get(base + '/agent-catalog').json()
@@ -1813,9 +1850,9 @@ def test_a_start_works_from_the_answer_another_process_just_had_without_asking(c
         with connection.connect() as client:
             connection.invalidate_access(client)
         AgentCatalog.refresh(connection)
-        for path in CatalogConnection.path().parent.glob("confirmed-agent-catalog-*.json"):
-            stamp = json.loads(path.read_text())
-            path.write_text(json.dumps({**stamp, "access_generation": str(uuid4())}))
+        path = connection.cache("confirmed-agent-catalog.json")
+        stamp = json.loads(path.read_text())
+        path.write_text(json.dumps({**stamp, "access_generation": str(uuid4())}))
     if between == "a rule written from here":
         with connection.connect() as client:
             client.put(f"/v1/workspaces/{connection.workspace_id}/agent-prompt-refs", json={})
