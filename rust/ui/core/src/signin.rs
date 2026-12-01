@@ -67,7 +67,12 @@ pub fn code_of(request_line: &str, state: &str) -> Option<String> {
     code.filter(|_| matched)
 }
 
-const DONE: &str = "<!doctype html><meta charset=utf-8><title>Galaius</title><body style=\"font:16px Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;background:#0f1320;color:#b8bac0\"><p>Galaius est ouvert dans sa fenêtre. Vous pouvez fermer cet onglet.</p>";
+const DONE: &str = "Galaius est ouvert dans sa fenêtre. Vous pouvez fermer cet onglet.";
+const REFUSED: &str = "La fenêtre Galaius n’a pas pu se connecter : elle dit pourquoi et propose de réessayer.";
+
+fn page(words: &str) -> String {
+    format!("<!doctype html><meta charset=utf-8><title>Galaius</title><body style=\"font:16px Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;background:#0f1320;color:#b8bac0\"><p>{words}</p>")
+}
 
 fn answer(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
@@ -81,7 +86,7 @@ pub fn sign_in(server: &Server, open: impl FnOnce(&str) -> std::io::Result<()>) 
     open(&pkce.page(server, port)).map_err(|error| Error::Network(format!("the browser did not open: {error}")))?;
     listener.set_nonblocking(true).map_err(|error| Error::Network(error.to_string()))?;
     let deadline = Instant::now() + PATIENCE;
-    let code = loop {
+    let (mut stream, code) = loop {
         if Instant::now() > deadline {
             return Err(Error::Network("the browser never came back".into()));
         }
@@ -99,23 +104,26 @@ pub fn sign_in(server: &Server, open: impl FnOnce(&str) -> std::io::Result<()>) 
         // One request line, bounded: whoever else reaches the port is answered, never held on.
         let _ = BufReader::new((&stream).take(8192)).read_line(&mut line);
         match code_of(line.trim_end(), &pkce.state) {
-            Some(code) => {
-                answer(&mut stream, "200 OK", DONE);
-                break code;
-            }
+            Some(code) => break (stream, code),
             // Anything else (a favicon, a stray visit, another sign-in's state) is answered and waited past.
             None => answer(&mut stream, "404 Not Found", ""),
         }
     };
-    let body = format!("{{\"code\":{},\"verifier\":{}}}", serde_json::Value::from(code), serde_json::Value::from(pkce.verifier.clone()));
-    let granted: WindowSession = ureq::post(&format!("{}/v1/auth/window/token", server.as_str()))
-        .header("content-type", "application/json")
-        .send(body.as_bytes())?
-        .body_mut()
-        .read_json()?;
+    // The tab is answered once the code is traded: it says what the window will say.
+    let granted = exchange(server, &code, &pkce.verifier);
+    match &granted {
+        Ok(_) => answer(&mut stream, "200 OK", &page(DONE)),
+        Err(_) => answer(&mut stream, "200 OK", &page(REFUSED)),
+    }
+    let granted = granted?;
     let session = Session { server: server.clone(), cookie: granted.cookie, token: granted.token, csrf_token: granted.csrf_token, expires_at: granted.session_expires_at };
     let _ = session.save();
     Ok(session)
+}
+
+fn exchange(server: &Server, code: &str, verifier: &str) -> Result<WindowSession, Error> {
+    let body = format!("{{\"code\":{},\"verifier\":{}}}", serde_json::Value::from(code), serde_json::Value::from(verifier));
+    Ok(ureq::post(&format!("{}/v1/auth/window/token", server.as_str())).header("content-type", "application/json").send(body.as_bytes())?.body_mut().read_json()?)
 }
 
 /// The session kept from an earlier start, else a new sign-in.
