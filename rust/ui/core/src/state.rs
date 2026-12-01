@@ -35,6 +35,9 @@ pub struct State {
     pub live: Live,
     /// The list's last read failure, shown beside it while the rows it had stay.
     pub list_error: Option<Error>,
+    /// While he points at the list, a new read keeps the rows where they are (new ones on top) instead of re-sorting
+    /// them under the pointer.
+    pub hold_order: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,7 +63,7 @@ pub enum Effect {
 
 impl Default for State {
     fn default() -> Self {
-        Self { phase: Phase::SigningIn, account: None, workspace: None, conversations: Vec::new(), selected: None, lines: Vec::new(), live: Live::Opening, list_error: None }
+        Self { phase: Phase::SigningIn, account: None, workspace: None, conversations: Vec::new(), selected: None, lines: Vec::new(), live: Live::Opening, list_error: None, hold_order: false }
     }
 }
 
@@ -88,6 +91,11 @@ impl State {
             Event::Listed(Ok(mut conversations)) => {
                 self.list_error = None;
                 conversations.sort_by_key(|conversation| std::cmp::Reverse(conversation.moved_at()));
+                if self.hold_order {
+                    let place = |run: &str| self.conversations.iter().position(|kept| kept.run_id == run);
+                    // Stable: the new ones (no place yet) stay first, newest first; the kept ones keep their order.
+                    conversations.sort_by_key(|conversation| place(&conversation.run_id).map_or(0, |at| at + 1));
+                }
                 self.conversations = conversations;
                 // A first list opens the conversation at work, else the newest.
                 match &self.selected {
@@ -134,11 +142,11 @@ impl State {
     /// The conversations every word of `query` is found in (its title or last line, any case), in list order: their
     /// indexes. An empty query keeps every one.
     pub fn matching(&self, query: &str) -> Vec<usize> {
-        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let words: Vec<String> = query.split_whitespace().map(folded).collect();
         (0..self.conversations.len())
             .filter(|&index| {
                 let row = &self.conversations[index];
-                let said = format!("{}\n{}", row.title, row.last).to_lowercase();
+                let said = folded(&format!("{}\n{}", row.title, row.last));
                 words.iter().all(|word| said.contains(word.as_str()))
             })
             .collect()
@@ -158,6 +166,27 @@ impl State {
         let run = self.selected.as_deref()?;
         self.conversations.iter().find(|conversation| conversation.run_id == run)
     }
+}
+
+/// Words as search compares them: lower case, accents dropped (« Déploiement » is found by « deploiement »).
+pub fn folded(words: &str) -> String {
+    words
+        .to_lowercase()
+        .chars()
+        .map(|letter| match letter {
+            'à' | 'â' | 'ä' | 'á' | 'ã' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' | 'í' | 'ì' => 'i',
+            'ô' | 'ö' | 'ó' | 'ò' | 'õ' => 'o',
+            'ù' | 'û' | 'ü' | 'ú' => 'u',
+            'ç' => 'c',
+            'ÿ' => 'y',
+            'ñ' => 'n',
+            other => other,
+        })
+        .collect::<String>()
+        .replace('œ', "oe")
+        .replace('æ', "ae")
 }
 
 #[cfg(test)]
@@ -195,6 +224,7 @@ mod tests {
         assert_eq!(state.matching(""), [0, 1, 2]);
         assert_eq!(state.matching("logs SERVEUR"), [1]);
         assert_eq!(state.matching("déploie logs"), Vec::<usize>::new());
+        assert_eq!(state.matching("DEPLOIE"), [0]);
         let all = state.matching("");
         assert_eq!(state.selected.as_deref(), Some("a"));
         assert_eq!(state.neighbour(&all, 1).as_deref(), Some("b"));
@@ -202,6 +232,19 @@ mod tests {
         assert_eq!(state.neighbour(&all, 9).as_deref(), Some("c"));
         assert_eq!(state.neighbour(&[], 1), None);
         assert_eq!(state.neighbour(&state.matching("logs"), 1).as_deref(), Some("b")); // the open one filtered out: the first shown
+    }
+
+    #[test]
+    fn a_held_list_keeps_its_rows_in_place_and_puts_new_ones_first() {
+        let mut state = State::default();
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Done, 2)])));
+        state.hold_order = true;
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Working, 9), row("new", RunState::Working, 8)])));
+        assert_eq!(state.conversations.iter().map(|row| row.run_id.as_str()).collect::<Vec<_>>(), ["new", "a", "b"]);
+        assert_eq!(state.conversations[2].state, RunState::Working); // its news is taken, its place kept
+        state.hold_order = false;
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Working, 9), row("new", RunState::Working, 8)])));
+        assert_eq!(state.conversations[0].run_id, "b");
     }
 
     #[test]
