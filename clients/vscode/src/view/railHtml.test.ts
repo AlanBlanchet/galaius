@@ -7,7 +7,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { buildRail } from "./rail.ts";
-import { railHtml, railBody, railStyle, headerLine, railScript, modelsOnScreen,
+import { HISTORY_ROWS, railHtml, railBody, railStyle, headerLine, railScript, modelsOnScreen,
   ROSTER_VIEWS, type RosterView } from "./railHtml.ts";
 import { voiceOf } from "./statusLanguage.ts";
 import { conversationTitle, roleOf } from "../team/roster.ts";
@@ -425,4 +425,22 @@ test("a repaint waits for a reader on a ROW, never for the control that asked fo
     "containment in the list is too broad — the controls live there too");
   assert.match(script, /closest\(["']li\.row["']\)/,
     "defer only while the keyboard is on a row, which is what the deferral was for");
+});
+
+test("the opened history lists its newest rows up to the cap, and a search reaches the runs it does not list", () => {
+  const runs = Array.from({ length: HISTORY_ROWS + 5 }, (_, index) => ({
+    run: { run_id: `h${index}`, name: index === HISTORY_ROWS + 4 ? "needle" : "t", provider: "claude", status: "done", started_at: 1000 - index },
+    attention: "finished", brain: false, depth: 0, note: "finished",
+  }));
+  const built = { header: { scope: "galaius", working: 0, needsYou: 0, finished: 0 }, chips: [], staff: [],
+    ledger: { runs, done: runs.length, stopped: 0, failed: 0, cost: 0 }, runs: [] } as never;
+  const of = (query: string) => railBody(built, voiceOf as never, (r: { name: string }) => r.name as never,
+    (() => ({ id: "t", label: "t" })) as never, undefined, undefined, undefined, "grouped", { query });
+  const all = of("");
+  assert.equal((all.match(/data-run="h/g) ?? []).length, HISTORY_ROWS, "the newest, up to the cap");
+  assert.match(all, /5 older runs not listed/);
+  assert.ok(!all.includes(`data-run="h${HISTORY_ROWS + 4}"`), "the oldest is not written");
+  const found = of("NEEDLE");
+  assert.ok(found.includes(`data-run="h${HISTORY_ROWS + 4}"`) && (found.match(/data-run="h/g) ?? []).length === 1,
+    "a search finds an unlisted run, and only what matches");
 });
