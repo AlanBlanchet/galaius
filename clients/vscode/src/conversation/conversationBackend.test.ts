@@ -12,7 +12,7 @@ test("conversation backend resolution is explicit, local, version-bound, and spa
   const backend = require_("../../out/conversation/conversationBackend.js") as {
     resolveConversationBackend(options: {
       projectPath?: string;
-      extensionVersion: string;
+      minimumVersion: string;
       workspaceRoot: string;
       path?: string;
       platform?: NodeJS.Platform;
@@ -38,7 +38,7 @@ test("conversation backend resolution is explicit, local, version-bound, and spa
   }
   fs.chmodSync(path.join(nonExecutable, "galaius"), 0o600);
   fs.writeFileSync(`${path.join(stale, "galaius")}.version`, "0.29.0\n");
-  fs.writeFileSync(`${path.join(compatible, "galaius")}.version`, "0.39.0\n");
+  fs.writeFileSync(`${path.join(compatible, "galaius")}.version`, "0.39.4\n");  // newer than the minimum: taken
   fs.writeFileSync(`${path.join(unverifiable, "galaius")}.version`, "not-semver\n");
   fs.rmSync(path.join(nonRegular, "galaius"), { force: true });
   fs.mkdirSync(path.join(nonRegular, "galaius"));
@@ -52,7 +52,7 @@ test("conversation backend resolution is explicit, local, version-bound, and spa
   fs.symlinkSync(root, workspaceAlias, "dir");
 
   const dev = await backend.resolveConversationBackend({
-    projectPath: projectAlias, extensionVersion: "0.39.0", workspaceRoot: workspaceAlias,
+    projectPath: projectAlias, minimumVersion: "0.39.0", workspaceRoot: workspaceAlias,
   });
   assert.deepEqual(dev, {
     available: true,
@@ -63,7 +63,7 @@ test("conversation backend resolution is explicit, local, version-bound, and spa
   });
 
   const local = await backend.resolveConversationBackend({
-    extensionVersion: "0.39.0", workspaceRoot: root, path: compatible,
+    minimumVersion: "0.39.0", workspaceRoot: root, path: compatible,
   });
   assert.equal(local.available, true);
   if (local.available) {
@@ -89,7 +89,7 @@ test("conversation backend resolution is explicit, local, version-bound, and spa
     ["malformed-version-datum", unverifiable, /could not be verified.*0\.39\.0/i],
   ] as const) {
     const resolved = await backend.resolveConversationBackend({
-      extensionVersion: "0.39.0", workspaceRoot: root, path: pathValue,
+      minimumVersion: "0.39.0", workspaceRoot: root, path: pathValue,
     });
     assert.equal(resolved.available, false, name);
     assert.match(resolved.reason ?? "", reason, name);
@@ -97,12 +97,12 @@ test("conversation backend resolution is explicit, local, version-bound, and spa
   }
 
   const onlyStale = await backend.resolveConversationBackend({
-    extensionVersion: "0.39.0", workspaceRoot: root, path: stale,
+    minimumVersion: "0.39.0", workspaceRoot: root, path: stale,
   });
   assert.equal(onlyStale.available, false, "version identity must come from bounded data, not a path name");
   assert.match(onlyStale.reason ?? "", /0\.29\.0.*0\.39\.0/i);
   const exhaustive = await backend.resolveConversationBackend({
-    extensionVersion: "0.39.0", workspaceRoot: root,
+    minimumVersion: "0.39.0", workspaceRoot: root,
     path: [stale, compatible].join(path.delimiter),
   });
   assert.equal(exhaustive.available, true, "a stale first candidate must not hide a later exact version");
@@ -114,7 +114,7 @@ test("conversation backend resolution is explicit, local, version-bound, and spa
   fs.rmSync(windowsExecutable, { force: true });
   fs.symlinkSync(fixture, windowsExecutable);
   const windowsResolved = await backend.resolveConversationBackend({
-    extensionVersion: "0.39.0", workspaceRoot: root,
+    minimumVersion: "0.39.0", workspaceRoot: root,
     path: `${path.join(root, "missing-windows-bin")};${windows}`,
     platform: "win32", pathExt: ".EXE;.CMD",
   });
@@ -130,7 +130,7 @@ test("conversation backend resolution is explicit, local, version-bound, and spa
     ["non-directory-workspace", canonicalProject, nonDirectory],
   ] as const) {
     const resolved = await backend.resolveConversationBackend({
-      projectPath, extensionVersion: "0.39.0", workspaceRoot,
+      projectPath, minimumVersion: "0.39.0", workspaceRoot,
     });
     assert.equal(resolved.available, false, name);
     assert.match(resolved.reason ?? "", /configured.*directory.*reload/i, name);
@@ -142,7 +142,7 @@ test("conversation backend resolution is explicit, local, version-bound, and spa
     for (const versionMode of ["malformed", "failure", "timeout"] as const) {
       process.env.GALAIUS_FAKE_VERSION_MODE = versionMode;
       const resolved = await backend.resolveConversationBackend({
-        extensionVersion: "0.39.0", workspaceRoot: root, path: unverifiable,
+        minimumVersion: "0.39.0", workspaceRoot: root, path: unverifiable,
       });
       assert.equal(resolved.available, false, versionMode);
       assert.match(resolved.reason ?? "", /could not be verified.*0\.39\.0/i, versionMode);
@@ -163,7 +163,7 @@ test("the explicit project path reaches the current Python conversation catalog"
   const workspace = path.join(project, "out", "tests", "conversation-project-path");
   fs.mkdirSync(workspace, { recursive: true });
   const resolved = await backend.resolveConversationBackend({
-    projectPath: project, extensionVersion: "0.39.0", workspaceRoot: workspace,
+    projectPath: project, minimumVersion: "0.39.0", workspaceRoot: workspace,
   });
   assert.equal(resolved.available, true);
   const client = createConversationClient({ ...resolved, cwd: workspace });
@@ -193,4 +193,14 @@ test("conversation launcher documentation agrees with the local backend boundary
     "the historical argument rewriter must not remain part of the public client surface");
   assert.doesNotMatch(testSource, /#!\/usr\/bin\/env python|\bimport json, sys\b/,
     "resolver tests must use the shared executable fixture instead of embedded Python programs");
+});
+
+test("a runtime is taken at the minimum or later within its major, never older or of another major", () => {
+  const { runtimeCompatible } = require_("../../out/conversation/conversationBackend.js") as {
+    runtimeCompatible(found: string | undefined, minimum: string): boolean;
+  };
+  for (const [found, taken] of [
+    ["0.44.2", true], ["0.44.3", true], ["0.45.0", true], ["0.44.1", false], ["0.43.9", false],
+    ["1.0.0", false], [undefined, false], ["0.44", false],
+  ] as const) assert.equal(runtimeCompatible(found, "0.44.2"), taken, String(found));
 });

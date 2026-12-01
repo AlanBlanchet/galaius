@@ -30,7 +30,7 @@ import { usageLogPathFor, GALAIUS_CONFIG_PATH } from "../paths";
 import { DIM_FOREGROUND } from "../view/themeTokens";
 import { claimColumn, nextColumn, releaseColumn } from "../view/panelColumn";
 import { presentMediaStatus } from "./mediaStatus";
-import { conversationExtensionVersion, resolveConversationBackend } from "../conversation/conversationBackend";
+import { conversationRuntimeMinimum, resolveConversationBackend } from "../conversation/conversationBackend";
 import { promptRequest, type PromptEditorState } from "../workspace/promptClient";
 import { PROMPT_ACTIONS, type PromptAction } from "../workspace/promptActions";
 import { comparisonRows } from "./comparison";
@@ -537,7 +537,7 @@ export class DashboardPanel {
     if (!workspaceRoot) return { ok: false, output: "Open a workspace before using prompts." };
     const backend = await resolveConversationBackend({
       projectPath: cfg().get<string>("projectPath") || process.env.GALAIUS_PROJECT_PATH,
-      extensionVersion: conversationExtensionVersion(), workspaceRoot,
+      minimumVersion: conversationRuntimeMinimum(), workspaceRoot,
     });
     if (!backend.available) return { ok: false, output: backend.reason };
     return promptRequest(backend, args, stdin);

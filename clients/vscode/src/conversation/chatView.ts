@@ -51,7 +51,7 @@ import {
 import { sessionTabs } from "./sessionTabs";
 import { IO_SCHEME, ioTarget } from "./format/ioDocument";
 import { agentsDir } from "../paths";
-import { conversationExtensionVersion, resolveConversationBackend } from "./conversationBackend";
+import { conversationRuntimeMinimum, resolveConversationBackend } from "./conversationBackend";
 import type {
   AgentEvent,
   AgentRun,
@@ -365,7 +365,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       const backend = await resolveConversationBackend({
         projectPath: vscode.workspace.getConfiguration("galaius").get<string>("projectPath")
           || process.env.GALAIUS_PROJECT_PATH,
-        extensionVersion: conversationExtensionVersion(),
+        minimumVersion: conversationRuntimeMinimum(),
         workspaceRoot,
       });
       if (!backend.available) throw new Error(backend.reason);
