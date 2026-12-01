@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
-from galaius_core import CommunityAuthor, CommunityPage, CommunityPrompt, CommunitySources
+from galaius_core import CommunityAuthor, CommunityPage, CommunityPrompt, CommunityRank, CommunitySources
 from galaius_core.tools.mcp_found import McpLinkRead, McpLinkServer, McpMatched, McpNeed, McpPackage, McpServerFacts
 
 from galaius.agents.catalog import community
@@ -113,3 +113,16 @@ def test_servers_a_registry_record_describes_come_first_and_the_count_is_what_is
     quoted = inside_quote(text)
     assert "Described" in quoted.splitlines()[0] and "package npm @a/tool" in quoted.splitlines()[1]   # first row, its fact line right under it
     assert sum(1 for line in quoted.splitlines() if line.startswith("- ")) == 10 and "10 listed above" in text
+
+
+def test_each_entry_says_how_much_the_community_uses_it_and_why_one_is_held(served):
+    """The popularity measure the server ranked the page by (`CommunityRank`) is said beside each entry, inside the quote: its
+    score, its installs and installs a week on the registry ranking it highest, a scan that warns, why a held one ranks last."""
+    used = entry("Frontend design", None).model_copy(update={"kind": "skill", "rank": CommunityRank(score=97.4, installs=1194386, installs_week=31845, installs_from="skills.sh")})
+    gamed = entry("Design mobile apps", None).model_copy(update={"kind": "skill", "rank": CommunityRank(score=12, installs=1746819, installs_from="skills.sh", scan="caution",
+                                                                                                         held="gamed")})
+    served(CommunityPage(entries=(used, gamed, entry("Unranked", None).model_copy(update={"kind": "skill"})), next=None, sort="popular"))
+    lines = inside_quote(CommunityAgent.search("design", "skill")).splitlines()
+    assert "score 97/100, 1,194,386 installs, 31,845 a week on skills.sh" in lines[0]
+    assert "score 12/100, 1,746,819 installs on skills.sh, security scan: caution, ranked last: installs out of proportion to its stars" in lines[1]
+    assert "score" not in lines[2]

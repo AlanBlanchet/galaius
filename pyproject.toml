@@ -9,7 +9,7 @@ license-files = ["LICENSE"]
 keywords = ["mcp", "automation", "browser", "desktop", "playwright", "vision", "agent", "llm"]
 requires-python = ">=3.11"
 dependencies = [
-    "galaius-core @ git+https://github.com/AlanBlanchet/galaius-core.git@24f142fb59c5c0171e0a45091a75b9dc9e3d6790",
+    "galaius-core @ git+https://github.com/AlanBlanchet/galaius-core.git@9332b05f3c92ea870477bffdf59313e69bfd7a04",
     "cyclopts>=3.0",
     "rich>=13.0",
     # /dev/uinput absolute input (X11 + Wayland). Same `evdev` import either way: prebuilt wheels
