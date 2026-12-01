@@ -204,3 +204,29 @@ test("a runtime is taken at the minimum or later within its major, never older o
     ["1.0.0", false], [undefined, false], ["0.44", false],
   ] as const) assert.equal(runtimeCompatible(found, "0.44.2"), taken, String(found));
 });
+
+test("a runtime version read once is reused until the executable on disk changes", async () => {
+  const backend = require_("../../out/conversation/conversationBackend.js") as {
+    resolveConversationBackend(options: Record<string, unknown>): Promise<{ available: boolean }>;
+  };
+  const root = path.resolve("..", "out/tests/conversation-backend-memory");
+  fs.rmSync(root, { recursive: true, force: true });
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const executable = path.join(bin, "galaius");
+  fs.copyFileSync(path.resolve("test/fixtures/fakeHost.ts"), executable);
+  fs.chmodSync(executable, 0o700);
+  fs.writeFileSync(`${executable}.version`, "0.44.3\n");
+  const stored = new Map<string, unknown>();
+  const versions = { get: (key: string) => stored.get(key), update: async (key: string, value: unknown) => { stored.set(key, value); } };
+  const resolve = () => backend.resolveConversationBackend({
+    minimumVersion: "0.44.2", workspaceRoot: root, path: bin, platform: "linux", versions,
+  });
+  assert.equal((await resolve()).available, true);
+  // The answer `--version` would now give is too old: an unchanged executable is not asked again.
+  fs.writeFileSync(`${executable}.version`, "0.44.1\n");
+  assert.equal((await resolve()).available, true, "the remembered version answers for the same file");
+  const later = new Date(Date.now() + 5_000);
+  fs.utimesSync(executable, later, later);
+  assert.equal((await resolve()).available, false, "a changed executable is asked again");
+});

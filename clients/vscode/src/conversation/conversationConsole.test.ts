@@ -1449,3 +1449,100 @@ document.body.dataset.childHarness = semanticLock && visuallyMuted && childBound
     if (fs.existsSync(childProfile)) fs.rmSync(childProfile, { recursive: true });
   }
 });
+
+test("a cold composer opens on the remembered catalog and a Start sent before the bridge answers waits for it", async () => {
+  const builtChatView = path.join(OUT, "conversation", "chatView.js");
+  const route = {
+    id: "session-route", label: "Provider session", provider: "provider-a",
+    connection: "local_session", availability: "available", reason: "",
+    charge_path: "subscription_quota", cost_certainty: "unknown",
+    billing_note: "Uses the signed-in provider session.", authenticated: true, capabilities: ["streaming"],
+    models: [{ id: "provider-a/example-model", provider: "provider-a", capabilities: ["llm"] }],
+    default_model: "provider-a/example-model", cataloged_at: 1788220800,
+  };
+  const remembered = { version: 1, routes: [route], criteria: [], cataloged_at: 1788220800 };
+  const cases = [
+    { name: "unchanged live catalog", live: remembered, started: 1, repaints: 0 },
+    { name: "route switched off since", started: 0, repaints: 1,
+      live: { ...remembered, routes: [{ ...route, availability: "policy_blocked", reason: "provider-a is switched off" }] } },
+  ];
+  for (const scenario of cases) {
+    const workspaceRoot = path.resolve(EXTENSION, "..");
+    const starts: unknown[] = [];
+    const stored = new Map<string, unknown>([["galaius.conversation.lastCatalog", remembered]]);
+    const memory = { get: (key: string) => stored.get(key), update: async (key: string, value: unknown) => { stored.set(key, value); } };
+    let answer: (() => void) | undefined;
+    const bridgeAnswered = new Promise<void>((resolve) => { answer = resolve; });
+    let html = "";
+    let paints = 0;
+    let receive: ((message: Record<string, unknown>) => void) | undefined;
+    const view = {
+      visible: true,
+      webview: {
+        options: {},
+        get html(): string { return html; },
+        set html(value: string) { html = value; paints += 1; },
+        onDidReceiveMessage(listener: (message: Record<string, unknown>) => void) { receive = listener; return { dispose() {} }; },
+        postMessage: async () => true,
+      },
+      onDidChangeVisibility: () => ({ dispose() {} }),
+      onDidDispose: () => ({ dispose() {} }),
+      show() {},
+    };
+    let inert: any;
+    inert = new Proxy(() => undefined, { get: () => inert, construct: () => ({}) });
+    const vscodeStub = new Proxy({
+      commands: { executeCommand: async () => undefined },
+      workspace: {
+        workspaceFolders: [{ uri: { scheme: "file", fsPath: workspaceRoot } }],
+        getConfiguration: () => ({ get: () => "" }),
+        onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+      },
+    }, { get: (target, key) => Reflect.has(target, key) ? Reflect.get(target, key) : inert });
+    const client = {
+      catalog: async () => { await bridgeAnswered; return scenario.live; },
+      start: async (request: unknown) => { starts.push(request); return await new Promise<never>(() => undefined); },
+      state: () => "ready",
+      dispose() {},
+    };
+    const localStubs = new Map<string, unknown>([
+      ["../agents/agents", { readAgentRuns: () => [], activityOf: () => [], onRegistryChange: () => ({ dispose() {} }) }],
+      ["../workspace/scopeStore", { scopeStore: () => undefined }],
+      ["../agents/permissionModes", { knownModes: async () => [], describeMode: () => undefined }],
+      ["../paths", { agentsDir: () => workspaceRoot }],
+      ["./conversationBackend", { resolveConversationBackend: async () => ({
+        available: true, command: "galaius", args: ["agents", "console"],
+      }), conversationRuntimeMinimum: () => "0.39.0" }],
+      ["../agents/runStatus", { runStatusOf: (status: unknown) => status }],
+      ["./conversationClient", { createConversationClient: () => client, usesConversationTransport: () => true }],
+    ]);
+    const Module = require_("node:module") as { _load: (request: string, parent: unknown, isMain: boolean) => unknown };
+    const originalLoad = Module._load;
+    Module._load = (request, parent, isMain) => request === "vscode" ? vscodeStub
+      : localStubs.has(request) ? localStubs.get(request) : originalLoad(request, parent, isMain);
+    let provider: { resolveWebviewView: (target: unknown) => void; dispose: () => void } | undefined;
+    try {
+      delete require_.cache[require_.resolve(builtChatView)];
+      const { ChatViewProvider } = require_(builtChatView);
+      provider = new ChatViewProvider({ appendLine() {} }, memory);
+      provider!.resolveWebviewView(view);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.match(html, /<select[^>]*id="route"[\s\S]*Provider session/, `${scenario.name}: routes shown before the bridge answers`);
+      assert.doesNotMatch(html, /id="message"[^>]*disabled/, `${scenario.name}: composer usable before the bridge answers`);
+      assert.doesNotMatch(html, /Loading available routes/, scenario.name);
+      const before = paints;
+      receive!({ type: "start", text: "Explain this workspace", routeId: route.id, selectionKind: "model", selection: "" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(starts.length, 0, `${scenario.name}: the Start waits for the live catalog`);
+      answer!();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(starts.length, scenario.started, scenario.name);
+      assert.equal(paints - before, scenario.repaints, `${scenario.name}: repaints after the bridge answered`);
+      assert.deepEqual(stored.get("galaius.conversation.lastCatalog"), scenario.live, `${scenario.name}: live catalog remembered`);
+      if (scenario.started === 0) assert.match(html, /provider-a is switched off/, `${scenario.name}: says why`);
+    } finally {
+      provider?.dispose();
+      Module._load = originalLoad;
+    }
+  }
+});

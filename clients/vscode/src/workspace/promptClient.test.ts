@@ -8,14 +8,22 @@ import { resolveConversationBackend } from "../conversation/conversationBackend.
 import { promptRequest } from "./promptClient.ts";
 import { restoreEnvironmentAfter } from "../../test/fixtures/environment.ts";
 
+/** A config folder with no machine link: the PC running the suite may be linked to a server, and its link makes the server the prompt
+ *  authority, so these local-source paths would read the account's prompts instead of the fixture. */
+function unlinked(root: string): string {
+  const config = path.join(root, "config");
+  fs.mkdirSync(config, { recursive: true });
+  return config;
+}
+
 test("the verified project backend owns prompt catalog read and CAS write", async () => {
   const data = path.resolve("../out/tests/20260906-panels-conversation-workspace/prompt-client-data");
   fs.rmSync(data, { recursive: true, force: true });
   const source = path.join(data, "galaius", "prompts");
   fs.mkdirSync(source, { recursive: true });
   fs.writeFileSync(path.join(source, "instructions.md"), "first");
-  const restore = restoreEnvironmentAfter(["XDG_DATA_HOME", "UV_OFFLINE", "PYTHONDONTWRITEBYTECODE", "GIT_ASKPASS", "BROWSER"]);
-  Object.assign(process.env, { XDG_DATA_HOME: data, UV_OFFLINE: "1", PYTHONDONTWRITEBYTECODE: "1",
+  const restore = restoreEnvironmentAfter(["XDG_DATA_HOME", "XDG_CONFIG_HOME", "UV_OFFLINE", "PYTHONDONTWRITEBYTECODE", "GIT_ASKPASS", "BROWSER"]);
+  Object.assign(process.env, { XDG_DATA_HOME: data, XDG_CONFIG_HOME: unlinked(data), UV_OFFLINE: "1", PYTHONDONTWRITEBYTECODE: "1",
     GIT_ASKPASS: "/bin/false", BROWSER: "/bin/false" });
   try {
     const backend = await resolveConversationBackend({
@@ -54,9 +62,12 @@ test("a missing Git author identity is actionable before the prompt source is st
     execFileSync("git", ["-C", source, ...args]);
   }
   fs.writeFileSync(path.join(source, "instructions.md"), "operator draft\n");
-  const restore = restoreEnvironmentAfter(["XDG_DATA_HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL",
+  // Git otherwise derives an author from the account name and host, so a PC with a resolvable host never lacks one.
+  const configOnlyIdentity = path.join(root, "gitconfig");
+  fs.writeFileSync(configOnlyIdentity, "[user]\n\tuseConfigOnly = true\n");
+  const restore = restoreEnvironmentAfter(["XDG_DATA_HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL",
     "UV_OFFLINE", "PYTHONDONTWRITEBYTECODE"]);
-  Object.assign(process.env, { XDG_DATA_HOME: data, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+  Object.assign(process.env, { XDG_DATA_HOME: data, XDG_CONFIG_HOME: unlinked(root), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: configOnlyIdentity,
     UV_OFFLINE: "1", PYTHONDONTWRITEBYTECODE: "1" });
   try {
     const backend = await resolveConversationBackend({ projectPath: path.resolve("../.."),
@@ -105,9 +116,9 @@ test("the typed prompt boundary publishes through one local service without expo
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const restore = restoreEnvironmentAfter(["XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+  const restore = restoreEnvironmentAfter(["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
     "GALAIUS_PROMPT_CONSUMER_ROOT", "GALAIUS_PROMPT_VSCODE_ROOT", "UV_OFFLINE", "PYTHONDONTWRITEBYTECODE"]);
-  Object.assign(process.env, { XDG_DATA_HOME: data, XDG_CACHE_HOME: path.join(root, "cache"),
+  Object.assign(process.env, { XDG_DATA_HOME: data, XDG_CONFIG_HOME: unlinked(root), XDG_CACHE_HOME: path.join(root, "cache"),
     XDG_STATE_HOME: path.join(root, "state"), GALAIUS_PROMPT_CONSUMER_ROOT: path.join(root, "consumers"),
     GALAIUS_PROMPT_VSCODE_ROOT: path.join(root, "vscode"), UV_OFFLINE: "1", PYTHONDONTWRITEBYTECODE: "1" });
   try {
