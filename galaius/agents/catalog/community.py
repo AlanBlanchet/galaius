@@ -343,7 +343,7 @@ class CommunityAgent(CommunityEntryRef):
             said += f", {rank.installs:,} installs" + (f", {rank.installs_week:,} a week" if rank.installs_week else "") + f" on {plain_line(rank.installs_from or '?', 40)}"
         if rank.scan in ("caution", "unsafe"):
             said += f", security scan: {rank.scan}"
-        return said + (f", ranked last: {CommunityAgent.HELD[rank.held]}" if rank.held else "")
+        return said + (f", held after the entries as relevant: {CommunityAgent.HELD[rank.held]}" if rank.held else "")
 
     @property
     def source(self) -> str:
