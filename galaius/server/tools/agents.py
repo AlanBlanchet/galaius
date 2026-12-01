@@ -214,7 +214,7 @@ async def agent_spawn(
     try:
         if read and community is None:
             raise ValueError("read hands files to a community agent: name community too")
-        started_from = (await asyncio.to_thread(CommunityAgent.read, community)).handing(read or ()) if community is not None else None
+        started_from = (await asyncio.to_thread(CommunityAgent.read, community, task)).handing(read or ()) if community is not None else None
     except (ValueError, OSError, RuntimeError) as e:
         return f"ERROR: community entry {community!r} cannot start: {e}"
     # No provider named: the launcher ranks the role's criterion across every installed,
@@ -333,7 +333,7 @@ def request_tool(tool: str, why: str, site: str | None = None) -> str:
 @mcp.tool(category="agents", read_only=True)
 @instrumented
 @offloaded
-def community_search(need: str, kind: CommunityKind | None = None) -> str:
+def community_search(need: str, kind: CommunityKind | None = None, subtasks: list[str] | None = None) -> str:
     """Search the community library — agents, skills, prompts, MCP servers and pipelines published by people, imported
     from public repositories under their licence, or found by searching GitHub, npm and the MCP registry — for one made
     for `need` (a few words naming the domain: « reverse engineer a binary », « write release notes »). Search before
@@ -346,9 +346,13 @@ def community_search(need: str, kind: CommunityKind | None = None) -> str:
     need: what you want done, in a few words; entries holding more of them rank first. A link to a public GitHub repository
     (alone) reads its `.mcp.json`, `package.json` and README for the MCP servers they describe, as data.
     kind: "agent", "skill", "prompt", "mcp" or "pipeline" only; every kind when omitted.
+    subtasks: `need` split into 3-5 sub-tasks, the central one first, written BEFORE you read any entry; omitted: a judge
+    splits it. Each agent and skill is judged on them (fit: sub-tasks its text covers, quoted; quality of 6; size; stars)
+    by two model families other than Claude and ordered by it; one below threshold is refused, at agent_spawn too (the
+    fit judged again on its task).
     """
     try:
-        return CommunityAgent.search(need, kind)
+        return CommunityAgent.search(need, kind, subtasks or ())
     except (OSError, RuntimeError, ValueError) as e:
         return f"ERROR: the community library could not be read: {e}"
 
