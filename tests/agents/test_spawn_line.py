@@ -966,6 +966,16 @@ def test_work_under_way_then_the_newest_ask_go_ahead_of_other_conversations_new_
     assert [place.run_id for place in line._places_seen() if place.queued()][-1] == late.run_id
 
 
+def test_a_conversations_asks_keep_their_order_and_an_ask_naming_none_passes_none(at_work, started):
+    """Nothing in line moves: a conversation's newer ask stays behind its own earlier one, which another conversation passed."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("busy")
+    a1, b1, a2 = (line.enter(Spawn(task="t", cwd=".", agent="code-reviewer", session_id=session)) for session in ("a", "b", "a"))
+    unnamed = line.enter(Spawn(task="t", cwd=".", agent="code-reviewer"))
+    b2 = line.enter(Spawn(task="t", cwd=".", agent="code-reviewer", session_id="b"))
+    assert [place.run_id for place in line._places_seen() if place.queued()] == [b1.run_id, a1.run_id, a2.run_id, unnamed.run_id, b2.run_id]
+
+
 def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp_path):
     """Raised in `config.env`, the places count at the next look of every waiter, whatever its process was launched with."""
     from galaius.config.user import UserConfig
@@ -975,3 +985,6 @@ def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp
     assert SpawnLine.here().limit == 6
     (tmp_path / "config.env").write_text("GALAIUS_AGENT_RUNS_MAX=10\n")
     assert SpawnLine.here().limit == 10
+    for unread in (b"GALAIUS_AGENT_RUNS_MAX=ten\n", b"GALAIUS_AGENT_MEMORY_SOFT_PERCENT=41\n", b"\xff\xfe\x00binary"):
+        (tmp_path / "config.env").write_bytes(unread)  # a hand edit the line refuses: the launch values, never a dead waiter
+        assert SpawnLine.here().limit == 6
