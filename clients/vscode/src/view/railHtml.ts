@@ -622,9 +622,13 @@ export const ROSTER_VIEWS: readonly { id: RosterView; label: string; hint: strin
   { id: "table", label: "Table", hint: "One aligned row per agent — the most per screen" },
 ];
 
-/** History rows written at most per repaint: each row carries its whole task, and thousands of them grew the editor past
- *  2.5 GB (2026-11-30). */
-export const HISTORY_ROWS = 200;
+/** History rows written at most per repaint: each row carries its whole task. Thousands of them grew the editor past
+ *  2.5 GB (2026-11-30); 200 still took 50 to 98 ms a repaint (2026-12-01). */
+export const HISTORY_ROWS = 50;
+
+/** What a history run names, lower-cased, kept per record: a search repaint built it for every run (147 ms, tester round 3).
+ *  A record that changes is a new object, so it is built again. */
+const SAID = new WeakMap<object, string>();
 
 export function railBody(
   rail: Rail,
@@ -744,9 +748,14 @@ export function railBody(
   const historyList = (runs: Rail["runs"], query: string): string => {
     const q = query.trim().toLowerCase();
     const said = (r: Rail["runs"][number]) => {
-      const run = r.run as { name?: string; agent?: string | null; status?: string; project?: string | null; task?: string | null };
-      return [titleOf(r.run), roleOf(r.run).label, modelOf(r.run) ?? "", run.name ?? "", run.agent ?? "", run.status ?? "",
-        run.project ?? "", run.task ?? ""].join(" ").toLowerCase();
+      let text = SAID.get(r.run);
+      if (text === undefined) {
+        const run = r.run as { name?: string; agent?: string | null; status?: string; project?: string | null; task?: string | null };
+        text = [titleOf(r.run), roleOf(r.run).label, modelOf(r.run) ?? "", run.name ?? "", run.agent ?? "", run.status ?? "",
+          run.project ?? "", run.task ?? ""].join(" ").toLowerCase();
+        SAID.set(r.run, text);
+      }
+      return text;
     };
     const matching = q ? runs.filter((r) => said(r).includes(q)) : runs;
     const shown = matching.slice(0, HISTORY_ROWS);
