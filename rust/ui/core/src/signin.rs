@@ -2,7 +2,7 @@
 //! the system browser, receives a one-time code on that port, and trades it with its PKCE verifier (RFC 7636, S256) for a
 //! session of the person who allowed it. Nothing secret crosses the browser but that code, useless without the verifier.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -96,7 +96,8 @@ pub fn sign_in(server: &Server, open: impl FnOnce(&str) -> std::io::Result<()>) 
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let mut line = String::new();
-        let _ = BufReader::new(&stream).read_line(&mut line);
+        // One request line, bounded: whoever else reaches the port is answered, never held on.
+        let _ = BufReader::new((&stream).take(8192)).read_line(&mut line);
         match code_of(line.trim_end(), &pkce.state) {
             Some(code) => {
                 answer(&mut stream, "200 OK", DONE);
