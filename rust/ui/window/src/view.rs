@@ -1,6 +1,7 @@
 //! The window's one view: his conversations on the left, the open one's live stream on the right. It draws `State` and
 //! turns clicks and network news into its events; the network runs on threads of its own, never on the drawing thread.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -12,6 +13,7 @@ use galaius_ui_core::client::{Client, Error, Server, Session};
 use galaius_ui_core::signin;
 use galaius_ui_core::state::{Effect, Event, Live, Phase, State};
 use galaius_ui_core::stream::{self, Update};
+use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -29,6 +31,8 @@ const SIDEBAR_WIDTH: f32 = 320.0;
 pub enum Message {
     Core(Event),
     Client(Client),
+    /// The page the browser was asked to open for the sign-in (shown, and opened again on demand).
+    SignInPage(String),
 }
 
 /// `GALAIUS_WINDOW_BENCH=<file>`: once a conversation is open, the stream scrolls up and down on every frame for
@@ -63,6 +67,11 @@ pub struct Galaius {
     opened: Instant,
     listed_after: Option<Duration>,
     bench: Option<Bench>,
+    sign_in_page: Option<String>,
+    /// The steps whose whole input is shown (indexes in `state.lines`).
+    open_steps: HashSet<usize>,
+    /// Lines that arrived while he read above the end.
+    unseen: usize,
 }
 
 impl Galaius {
@@ -76,7 +85,8 @@ impl Galaius {
             }
         })
         .detach();
-        let lines = ListState::new(0, ListAlignment::Bottom, px(800.0));
+        // Top-aligned (a short conversation starts at the top), following the end as lines arrive.
+        let lines = ListState::new(0, ListAlignment::Top, px(800.0));
         lines.set_follow_mode(FollowMode::Tail);
         let mut view = Self {
             state: State::default(),
@@ -91,6 +101,9 @@ impl Galaius {
             opened: Instant::now(),
             listed_after: None,
             bench,
+            sign_in_page: None,
+            open_steps: HashSet::new(),
+            unseen: 0,
         };
         view.sign_in(false);
         view
@@ -101,16 +114,24 @@ impl Galaius {
         self.follow.fetch_add(1, Ordering::SeqCst);
         self.listing.fetch_add(1, Ordering::SeqCst);
         let (tx, server) = (self.tx.clone(), self.server.clone());
+        self.sign_in_page = None;
         std::thread::spawn(move || {
             if again {
                 Session::forget(&server);
             }
+            let opener = {
+                let tx = tx.clone();
+                move |url: &str| {
+                    let _ = tx.send_blocking(Message::SignInPage(url.to_owned()));
+                    signin::open_browser(url)
+                }
+            };
             let fresh = |server: &Server| -> Result<(Client, _), Error> {
-                let client = Client::new(signin::sign_in(server, signin::open_browser)?);
+                let client = Client::new(signin::sign_in(server, opener.clone())?);
                 let bootstrap = client.bootstrap()?;
                 Ok((client, bootstrap))
             };
-            let signed = signin::session(&server, signin::open_browser).and_then(|session| {
+            let signed = signin::session(&server, opener.clone()).and_then(|session| {
                 let mut client = Client::new(session);
                 match client.renew_if_due().and_then(|()| client.bootstrap()) {
                     Ok(bootstrap) => Ok((client, bootstrap)),
@@ -131,6 +152,10 @@ impl Galaius {
     fn receive(&mut self, message: Message, cx: &mut Context<Self>) {
         match message {
             Message::Client(client) => self.client = Some(client),
+            Message::SignInPage(url) => {
+                self.sign_in_page = Some(url);
+                cx.notify();
+            }
             Message::Core(event) => {
                 let fresh = matches!(event, Event::Selected(_) | Event::Stream(Update::Opened { .. }));
                 let first_list = matches!(event, Event::Listed(Ok(_))) && self.listed_after.is_none();
@@ -144,7 +169,12 @@ impl Galaius {
                 let after = self.state.lines.len();
                 if fresh || after < before {
                     self.lines.reset(after);
+                    self.open_steps.clear();
+                    self.unseen = 0;
                 } else if after > before {
+                    if !self.lines.is_following_tail() {
+                        self.unseen += after - before;
+                    }
                     self.lines.splice(before..before, after - before);
                 }
                 self.run(effect);
@@ -205,13 +235,21 @@ impl Galaius {
         }
     }
 
+    /// A run's state as a mark of its own shape (never its colour alone): a lit ring at work, a pause, a tick, a cross, a
+    /// square, a question.
     fn dot(&self, state: RunState) -> Div {
         let colour = self.state_colour(state);
-        let ring = div().size(px(10.0)).rounded_full().bg(colour);
-        if state == RunState::Working {
-            div().size(px(18.0)).flex().items_center().justify_center().rounded_full().bg(colour.alpha(0.18)).child(ring)
-        } else {
-            div().size(px(18.0)).flex().items_center().justify_center().child(ring)
+        let mark = div().size(px(20.0)).flex_none().flex().items_center().justify_center().rounded_full();
+        match state {
+            RunState::Working => mark.bg(colour.alpha(0.18)).child(div().size(px(8.0)).rounded_full().bg(colour)),
+            other => mark.border_1().border_color(colour.alpha(0.5)).text_color(colour).text_size(px(11.0)).font_weight(FontWeight::BOLD).child(match other {
+                RunState::Waiting => "‖",
+                RunState::Done => "✓",
+                RunState::Failed => "✕",
+                RunState::Stopped => "■",
+                RunState::Lost => "?",
+                _ => "·",
+            }),
         }
     }
 
@@ -292,15 +330,18 @@ impl Galaius {
                     .px(theme.size.s16)
                     .pb(theme.size.s8)
                     .flex()
-                    .justify_between()
+                    .gap(theme.size.s8)
                     .text_size(theme.size.caption)
                     .text_color(colour.text_weak)
                     .child("Conversations")
+                    // A failed read is said on this one line (the rows keep their place), its full words on hover.
+                    .when_some(self.state.list_error.as_ref(), |line, error| {
+                        let words = format!("Liste non mise à jour : {}", error_words(error, false));
+                        line.child(div().id("list-error").flex_1().min_w_0().truncate().text_color(colour.warning).child(words.clone()).tooltip(move |_, cx| cx.new(|_| Words(words.clone())).into()))
+                    })
+                    .when(self.state.list_error.is_none(), |line| line.child(div().flex_1()))
                     .child(count.to_string()),
             )
-            .when_some(self.state.list_error.as_ref().map(error_words), |sidebar, error| {
-                sidebar.child(div().mx(theme.size.s16).mb(theme.size.s8).p(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).text_size(theme.size.caption).child(error))
-            })
             .child(
                 uniform_list(
                     "conversations",
@@ -315,76 +356,134 @@ impl Galaius {
             )
     }
 
-    fn line(&self, index: usize) -> AnyElement {
+    /// Who speaks at `index` when the speaker changes there: « Vous » or « Agent », and the time.
+    fn turn(&self, index: usize) -> Option<(&'static str, String)> {
+        let item = self.state.lines.get(index)?;
+        let mine = item.kind == ItemKind::Sent;
+        let previous = index.checked_sub(1).and_then(|before| self.state.lines.get(before));
+        if previous.is_some_and(|before| (before.kind == ItemKind::Sent) == mine) {
+            return None;
+        }
+        let at = DateTime::<Utc>::from_timestamp(item.at as i64, 0).map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
+        Some((if mine { "Vous" } else { "Agent" }, at))
+    }
+
+    /// Words that read as a document: markdown drawn (headings, lists, code, links), selectable.
+    fn prose(&self, index: usize, text: &str) -> TextView {
+        TextView::markdown(("line", index), text.to_owned()).selectable(true)
+    }
+
+    fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let Some(item) = self.state.lines.get(index) else { return div().into_any_element() };
-        let block = div().w_full().px(theme.size.s24).py(theme.size.s4);
-        match item.kind {
-            ItemKind::Sent => block
-                .flex()
-                .justify_end()
-                .child(
-                    div()
-                        .max_w(px(640.0))
-                        .px(theme.size.s12)
-                        .py(theme.size.s8)
-                        .rounded(theme.size.radius_container)
-                        .bg(colour.primary_ground)
-                        .text_color(colour.text_strong)
-                        .text_size(theme.size.small)
-                        .line_height(theme.size.small_line)
-                        .child(item.text.clone()),
-                )
+        let mine = item.kind == ItemKind::Sent;
+        let block = div().w_full().px(theme.size.s24).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
+        let block = match self.turn(index) {
+            Some((who, at)) => block.pt(theme.size.s16).child(
+                div()
+                    .flex()
+                    .gap(theme.size.s8)
+                    .items_baseline()
+                    .child(div().text_color(colour.text_strong).font_weight(FontWeight::SEMIBOLD).child(who))
+                    .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(at)),
+            ),
+            None => block,
+        };
+        let body = match item.kind {
+            ItemKind::Sent => div()
+                .max_w(px(640.0))
+                .px(theme.size.s12)
+                .py(theme.size.s8)
+                .rounded(theme.size.radius_container)
+                .bg(colour.primary_ground)
+                .border_1()
+                .border_color(colour.primary_border)
+                .text_color(colour.text_strong)
+                .child(self.prose(index, &item.text))
                 .into_any_element(),
-            ItemKind::Said | ItemKind::Final | ItemKind::Stated => block
-                .child(
-                    div()
-                        .pl(theme.size.s12)
-                        .border_l_2()
-                        .border_color(if item.kind == ItemKind::Final { colour.primary } else { colour.border_weak })
-                        .text_color(if item.kind == ItemKind::Final { colour.text_strong } else { colour.text })
-                        .text_size(theme.size.small)
-                        .line_height(theme.size.small_line)
-                        .child(item.text.clone()),
-                )
+            // The last word of a turn is its anchor: drawn as the answer it is.
+            ItemKind::Final => div()
+                .w_full()
+                .px(theme.size.s16)
+                .py(theme.size.s12)
+                .rounded(theme.size.radius_container)
+                .bg(colour.raised)
+                .border_l_2()
+                .border_color(colour.primary)
+                .text_color(colour.text_strong)
+                .child(self.prose(index, &item.text))
                 .into_any_element(),
-            ItemKind::Step => block
-                .flex()
-                .items_center()
-                .gap(theme.size.s8)
-                .text_size(theme.size.caption)
-                .line_height(theme.size.caption_line)
-                .child(div().flex_none().size(px(6.0)).rounded_full().bg(colour.info))
-                .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(item.tool.clone().unwrap_or_else(|| "étape".into())))
-                .child(div().flex_1().min_w_0().truncate().font_family(theme.code_font.clone()).text_color(colour.text_weak).child(step_words(item)))
-                .into_any_element(),
-            ItemKind::Error => block
-                .child(div().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).text_size(theme.size.small).child(item.text.clone()))
-                .into_any_element(),
-            ItemKind::Check | ItemKind::Compacted | ItemKind::Other => {
-                block.text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element()
+            ItemKind::Said | ItemKind::Stated => div().w_full().text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
+            ItemKind::Step => {
+                let open = self.open_steps.contains(&index);
+                let whole = step_whole(item);
+                div()
+                    .id(("step", index))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.size.s4)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        if !view.open_steps.remove(&index) {
+                            view.open_steps.insert(index);
+                        }
+                        view.lines.remeasure_items(index..index + 1);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.size.s8)
+                            .text_size(theme.size.caption)
+                            .line_height(theme.size.caption_line)
+                            .child(div().flex_none().text_color(colour.text_weak).child(if open { "▾" } else { "▸" }))
+                            .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(tool_words(item.tool.as_deref())))
+                            .child(div().flex_1().min_w_0().truncate().font_family(theme.code_font.clone()).text_color(colour.text_weak).child(step_words(item))),
+                    )
+                    .when(open && !whole.is_empty(), |step| {
+                        step.child(
+                            div()
+                                .ml(theme.size.s16)
+                                .p(theme.size.s8)
+                                .rounded(theme.size.radius_control)
+                                .bg(colour.raised)
+                                .text_size(theme.size.caption)
+                                .child(TextView::markdown(("step-whole", index), format!("```\n{whole}\n```")).selectable(true)),
+                        )
+                    })
+                    .into_any_element()
             }
-        }
+            ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
+            ItemKind::Check | ItemKind::Compacted | ItemKind::Other => div().text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element(),
+        };
+        block.child(body).into_any_element()
     }
 
-    fn live_words(&self) -> (Rgba, String) {
+    fn live_words(&self) -> (Rgba, String, Option<String>) {
         let colour = &self.theme.colour;
         match &self.state.live {
-            Live::Opening => (colour.text_weak, "Ouverture…".into()),
-            Live::Following => (colour.success, "En direct".into()),
-            Live::Retrying(why) => (colour.warning, format!("Reconnexion… {}", error_words(why))),
-            Live::Stopped(why) => (colour.danger, format!("Arrêté : {}", error_words(why))),
+            Live::Opening => (colour.text_weak, "Ouverture…".into(), None),
+            Live::Following => (colour.success, "En direct".into(), None),
+            Live::Retrying(why) => (colour.warning, "Reconnexion…".into(), Some(error_words(why, false))),
+            Live::Stopped(why) => (colour.danger, "Arrêté".into(), Some(error_words(why, false))),
         }
     }
 
-    fn conversation(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme, colour) = (&self.theme, &self.theme.colour);
+    fn conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.lines.is_following_tail() {
+            self.unseen = 0;
+        }
+        let (theme, colour) = (self.theme.clone(), self.theme.colour);
         let Some(open) = self.state.selected_conversation().cloned() else {
             let empty = if self.state.conversations.is_empty() { "Aucune conversation pour l’instant." } else { "Choisissez une conversation." };
             return div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak).child(empty).into_any_element();
         };
-        let (live_colour, live) = self.live_words();
+        let (live_colour, live, why) = self.live_words();
         let place = open.machine_name.clone().map(|name| format!(" · {name}")).unwrap_or_default();
+        let title = open.title.clone();
+        let unseen = self.unseen;
         div()
             .flex_1()
             .min_w_0()
@@ -407,11 +506,22 @@ impl Galaius {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().font_family(theme.heading_font.clone()).text_size(theme.size.heading).line_height(theme.size.heading_line).text_color(colour.text_strong).child(open.title.clone()))
+                            .child(
+                                div()
+                                    .id("title")
+                                    .truncate()
+                                    .font_family(theme.heading_font.clone())
+                                    .text_size(theme.size.heading)
+                                    .line_height(theme.size.heading_line)
+                                    .text_color(colour.text_strong)
+                                    .child(title.clone())
+                                    .tooltip(move |_, cx| cx.new(|_| Words(title.clone())).into()),
+                            )
                             .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(format!("{}{place}", state_words(open.state)))),
                     )
                     .child(
                         div()
+                            .id("live")
                             .flex_none()
                             .flex()
                             .items_center()
@@ -423,15 +533,64 @@ impl Galaius {
                             .text_size(theme.size.caption)
                             .text_color(live_colour)
                             .child(div().size(px(8.0)).rounded_full().bg(live_colour))
-                            .child(live),
+                            .child(live)
+                            .when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone())).into())),
                     ),
             )
-            .child(list(self.lines.clone(), cx.processor(|view, index: usize, _window, _cx| view.line(index))).flex_1().w_full().py(theme.size.s12))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .w_full()
+                    .child(list(self.lines.clone(), cx.processor(|view, index: usize, _window, cx| view.line(index, cx))).size_full().py(theme.size.s12))
+                    .when(unseen > 0, |pane| {
+                        pane.child(
+                            div().absolute().bottom(theme.size.s16).w_full().flex().justify_center().child(
+                                div()
+                                    .id("unseen")
+                                    .px(theme.size.s12)
+                                    .py(theme.size.s4)
+                                    .rounded_full()
+                                    .bg(colour.primary)
+                                    .text_color(colour.on_primary)
+                                    .text_size(theme.size.caption)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .cursor_pointer()
+                                    .child(format!("{unseen} nouvelle{} ↓", if unseen > 1 { "s lignes" } else { " ligne" }))
+                                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                        view.lines.scroll_to_end();
+                                        view.lines.set_follow_mode(FollowMode::Tail);
+                                        view.unseen = 0;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
-    fn notice(&self, title: &str, words: String, retry: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn button(&self, id: &'static str, words: &'static str, strong: bool) -> Stateful<Div> {
         let (theme, colour) = (&self.theme, &self.theme.colour);
+        div()
+            .id(id)
+            .h(px(44.0))
+            .px(theme.size.s16)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme.size.radius_control)
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .when(strong, |button| button.bg(colour.primary).text_color(colour.on_primary))
+            .when(!strong, |button| button.border_1().border_color(colour.border).text_color(colour.text_strong).hover(|style| style.bg(colour.hover)))
+            .child(words)
+    }
+
+    /// The card shown while signing in, or when it failed: what happens, and what he can do about it.
+    fn notice(&self, title: &str, words: String, failed: Option<Error>, cx: &mut Context<Self>) -> AnyElement {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let page = self.sign_in_page.clone().filter(|_| failed.is_none());
         div()
             .size_full()
             .flex()
@@ -439,7 +598,7 @@ impl Galaius {
             .justify_center()
             .child(
                 div()
-                    .w(px(420.0))
+                    .w(px(440.0))
                     .p(theme.size.s32)
                     .flex()
                     .flex_col()
@@ -451,26 +610,30 @@ impl Galaius {
                     .child(div().size(theme.size.mark_large).rounded_full().bg(colour.primary).flex().items_center().justify_center().text_color(colour.on_primary).text_size(theme.size.heading).font_weight(FontWeight::BOLD).child("G"))
                     .child(div().font_family(theme.heading_font.clone()).text_size(theme.size.heading).line_height(theme.size.heading_line).text_color(colour.text_strong).child(title.to_owned()))
                     .child(div().text_color(colour.text).line_height(theme.size.small_line).child(words))
-                    .when(retry, |card| {
+                    // The page it asked the browser for: openable again, and copyable when no browser opened.
+                    .when_some(page, |card, page| {
+                        let again = page.clone();
                         card.child(
                             div()
-                                .id("retry")
-                                .px(theme.size.s16)
-                                .py(theme.size.s8)
+                                .p(theme.size.s8)
                                 .rounded(theme.size.radius_control)
-                                .bg(colour.primary)
-                                .text_color(colour.on_primary)
-                                .font_weight(FontWeight::MEDIUM)
-                                .cursor_pointer()
-                                .flex()
-                                .justify_center()
-                                .child("Se connecter")
-                                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                                    view.state.phase = Phase::SigningIn;
-                                    view.sign_in(true);
-                                    cx.notify();
-                                })),
+                                .bg(colour.raised)
+                                .text_size(theme.size.caption)
+                                .font_family(theme.code_font.clone())
+                                .child(TextView::markdown("sign-in-page", format!("`{page}`")).selectable(true)),
                         )
+                        .child(self.button("reopen", "Rouvrir la page", false).on_click(move |_, _, _| {
+                            let _ = signin::open_browser(&again);
+                        }))
+                    })
+                    .when_some(failed, |card, failed| {
+                        // Only a lost session asks for a new sign-in; any other failure tries the kept one again.
+                        let again = failed == Error::SignedOut;
+                        card.child(self.button("retry", if again { "Se connecter" } else { "Réessayer" }, true).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                            view.state.phase = Phase::SigningIn;
+                            view.sign_in(again);
+                            cx.notify();
+                        })))
                     }),
             )
             .into_any_element()
@@ -524,13 +687,8 @@ impl Render for Galaius {
         let theme = self.theme.clone();
         let body = match self.state.phase.clone() {
             Phase::Ready => div().size_full().flex().child(self.sidebar(cx)).child(self.conversation(cx)).into_any_element(),
-            Phase::SigningIn => self.notice(
-                "Connexion à Galaius",
-                format!("Autorisez cette fenêtre dans la page qui vient de s’ouvrir dans votre navigateur ({}).", self.server.origin()),
-                false,
-                cx,
-            ),
-            Phase::Failed(why) => self.notice("Connexion impossible", error_words(&why), true, cx),
+            Phase::SigningIn => self.notice("Connexion à Galaius", "Autorisez cette fenêtre dans la page Galaius ouverte dans votre navigateur.".into(), None, cx),
+            Phase::Failed(why) => self.notice("Connexion impossible", error_words(&why, true), Some(why), cx),
         };
         if let Some(bench) = self.bench.as_mut().filter(|bench| bench.started.is_some() && !bench.done) {
             bench.render.push(built.elapsed());
@@ -546,12 +704,13 @@ impl Render for Galaius {
     }
 }
 
-/// A failure in his words.
-fn error_words(error: &Error) -> String {
+/// A failure in his words; `signing_in`: the browser had its part in it.
+fn error_words(error: &Error, signing_in: bool) -> String {
     match error {
         Error::SignedOut => "la session est terminée, reconnectez-vous.".into(),
         Error::Refused(status) => format!("le serveur a refusé (HTTP {status})."),
-        Error::Network(_) => "pas de réponse du serveur ou du navigateur.".into(),
+        Error::Network(_) if signing_in => "pas de réponse du serveur ou du navigateur.".into(),
+        Error::Network(_) => "pas de réponse du serveur.".into(),
         Error::Unreadable(_) => "une réponse que cette fenêtre ne sait pas lire : mettez Galaius à jour.".into(),
     }
 }
@@ -568,10 +727,41 @@ fn state_words(state: RunState) -> &'static str {
     }
 }
 
-/// A step as one line: its input's first line, else its text.
+/// A tool as he would name what it does.
+fn tool_words(tool: Option<&str>) -> String {
+    match tool.unwrap_or("") {
+        "" => "Étape".into(),
+        "Bash" | "shell" | "exec_command" => "Terminal".into(),
+        "thinking" => "Réflexion".into(),
+        "Read" | "read_file" => "Lecture".into(),
+        "Edit" | "Write" | "MultiEdit" | "apply_patch" => "Écriture".into(),
+        "Grep" | "Glob" => "Recherche".into(),
+        "WebSearch" | "WebFetch" => "Web".into(),
+        "Task" | "Agent" => "Agent".into(),
+        other => other.trim_start_matches("mcp__").replace("__", " · "),
+    }
+}
+
+/// A step as one line: the words the stream gives it, else its input's first line.
 fn step_words(item: &TranscriptItem) -> String {
+    let words = if item.text.trim().is_empty() { &item.input } else { &item.text };
+    words.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
+}
+
+/// A step whole, when opened: its input (a JSON input pretty-printed), else its text.
+fn step_whole(item: &TranscriptItem) -> String {
     let words = if item.input.trim().is_empty() { &item.text } else { &item.input };
-    words.lines().find(|line| !line.trim().is_empty()).unwrap_or("").to_owned()
+    serde_json::from_str::<serde_json::Value>(words).ok().and_then(|value| serde_json::to_string_pretty(&value).ok()).unwrap_or_else(|| words.clone())
+}
+
+/// A tooltip of words.
+struct Words(String);
+
+impl Render for Words {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = gpui_kit::component::theme::Theme::global(cx);
+        div().max_w(px(420.0)).px(px(8.0)).py(px(4.0)).rounded(px(6.0)).bg(theme.colors.popover).border_1().border_color(theme.colors.border).text_color(theme.colors.popover_foreground).text_size(px(12.0)).child(self.0.clone())
+    }
 }
 
 /// How long ago, in his words.
@@ -588,7 +778,7 @@ pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, step_words};
+    use super::{ago, step_whole, step_words, tool_words};
     use chrono::{TimeZone, Utc};
     use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
@@ -600,9 +790,11 @@ mod tests {
     }
 
     #[test]
-    fn a_step_reads_its_input_first_line() {
-        let item = TranscriptItem { at: 0.0, kind: ItemKind::Step, text: "ran".into(), tool: Some("Bash".into()), input: "\n  ls -la\nmore".into() };
-        assert_eq!(step_words(&item), "  ls -la");
-        assert_eq!(step_words(&TranscriptItem { input: String::new(), ..item }), "ran");
+    fn a_step_reads_its_words_first_and_opens_on_its_whole_input() {
+        let item = TranscriptItem { at: 0.0, kind: ItemKind::Step, text: "journalctl -u galaius".into(), tool: Some("Bash".into()), input: "{\"command\":\"journalctl -u galaius\"}".into() };
+        assert_eq!(step_words(&item), "journalctl -u galaius");
+        assert!(step_whole(&item).contains("\n  \"command\": "));
+        assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
+        assert_eq!((tool_words(Some("Bash")).as_str(), tool_words(Some("thinking")).as_str(), tool_words(Some("mcp__galaius__screenshot")).as_str()), ("Terminal", "Réflexion", "galaius · screenshot"));
     }
 }

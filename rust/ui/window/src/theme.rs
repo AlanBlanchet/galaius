@@ -24,9 +24,12 @@ colours! {
     text = "color" "neutral-text",
     text_weak = "color" "neutral-text-weak",
     text_strong = "color" "neutral-text-strong",
+    border = "color" "neutral-border",
     border_weak = "color" "neutral-border-weak",
     primary = "color" "primary-background-strong",
     primary_ground = "color" "primary-background",
+    primary_border = "color" "primary-border",
+    primary_text = "color" "primary-text",
     on_primary = "color" "primary-text-strong",
     danger = "color" "danger-text",
     danger_ground = "color" "danger-background",
@@ -60,6 +63,7 @@ sizes! {
 
 #[derive(Debug, Clone)]
 pub struct Theme {
+    pub mode: Mode,
     pub colour: Colours,
     pub size: Sizes,
     pub body_font: String,
@@ -70,12 +74,41 @@ pub struct Theme {
 impl Theme {
     pub fn read(tokens: &Tokens, mode: Mode) -> Result<Self, Missing> {
         Ok(Self {
+            mode,
             colour: Colours::read(tokens, mode)?,
             size: Sizes::read(tokens)?,
             body_font: tokens.text(mode, "typography", "body-font-family")?.to_owned(),
             heading_font: tokens.text(mode, "typography", "heading-font-family")?.to_owned(),
             code_font: tokens.text(mode, "typography", "code-font-family")?.to_owned(),
         })
+    }
+}
+
+impl Theme {
+    /// gpui-component's own theme (its text views, scrollbars, inputs) drawn from the same tokens.
+    pub fn apply(&self, cx: &mut gpui_kit::App) {
+        use gpui_kit::component::theme::{Theme as Kit, ThemeMode};
+        Kit::change(if self.mode == Mode::Dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+        let (colour, size) = (self.colour, self.size);
+        let (body, code) = (self.body_font.clone(), self.code_font.clone());
+        Kit::update(cx, move |kit| {
+            macro_rules! roles {
+                ($($kit:ident = $ours:ident),* $(,)?) => { $(kit.colors.$kit = colour.$ours.into();)* };
+            }
+            roles! {
+                background = page, foreground = text, muted = raised, muted_foreground = text_weak, border = border_weak, input = border,
+                accent = hover, accent_foreground = text_strong, primary = primary, primary_hover = primary, primary_active = primary,
+                primary_foreground = on_primary, link = primary_text, link_hover = primary_text, link_active = primary_text,
+                selection = primary_ground, ring = primary_border, caret = text_strong, popover = panel, popover_foreground = text,
+                danger = danger, success = success, warning = warning, info = info, list = panel, list_hover = hover,
+                list_active = primary_ground, scrollbar = page, scrollbar_thumb = border_weak, scrollbar_thumb_hover = border,
+                sidebar = panel, sidebar_border = border_weak, sidebar_foreground = text, title_bar = panel, title_bar_border = border_weak,
+            }
+            kit.font_family = body.into();
+            kit.mono_font_family = code.into();
+            kit.font_size = size.small;
+            kit.radius = size.radius_control;
+        });
     }
 }
 

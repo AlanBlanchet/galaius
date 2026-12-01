@@ -71,7 +71,10 @@ const DONE: &str = "Galaius est ouvert dans sa fenêtre. Vous pouvez fermer cet 
 const REFUSED: &str = "La fenêtre Galaius n’a pas pu se connecter : elle dit pourquoi et propose de réessayer.";
 
 fn page(words: &str) -> String {
-    format!("<!doctype html><meta charset=utf-8><title>Galaius</title><body style=\"font:16px Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;background:#0f1320;color:#b8bac0\"><p>{words}</p>")
+    // The browser's own theme: a dark window is never followed by a white tab, nor a light one by a black tab.
+    format!(
+        "<!doctype html><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><title>Galaius</title><style>body{{font:16px Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;background:#eff0f1;color:#3f4250}}@media (prefers-color-scheme:dark){{body{{background:#0f1320;color:#b8bac0}}}}</style><p>{words}</p>"
+    )
 }
 
 fn answer(stream: &mut TcpStream, status: &str, body: &str) {
