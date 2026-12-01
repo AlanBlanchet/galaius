@@ -56,11 +56,13 @@ def cargo(folder: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (folder / "bin").mkdir()
     (folder / "bin/cargo").write_text(f"""#!/bin/sh
 echo "$@" >>{calls}
-while [ $# -gt 0 ]; do case "$1" in --manifest-path) manifest=$2; shift ;; --target-dir) target=$2; shift ;; esac; shift; done
+while [ $# -gt 0 ]; do case "$1" in --manifest-path) manifest=$2; shift ;; --target-dir) target=$2; shift ;; --package) package=$2; shift ;; esac; shift; done
 grep -q broken "$manifest" && {{ echo "error[E0000]: broken" >&2; exit 101; }}
-mkdir -p "$target/release" && cp "$manifest" "$target/release/galaius-front"
+mkdir -p "$target/release" && cp "$manifest" "$target/release/$package"
 """)
     (folder / "bin/cargo").chmod(0o755)
+    (folder / "bin/rustup").write_text(f'#!/bin/sh\necho "rustup $@ in $(basename "$PWD")" >>{calls}\n')
+    (folder / "bin/rustup").chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.delenv("GALAIUS_FRONT", raising=False)
     return calls
@@ -144,3 +146,23 @@ def test_only_the_unattended_check_compiles(monkeypatch: pytest.MonkeyPatch, bac
     monkeypatch.setattr(upgrade, "NativeProgram", lambda **_: type("Native", (), {"ensure": lambda self: asked.append(True)})())
     upgrade.upgrade_check(background=background)
     assert bool(asked) is built
+
+
+def test_the_window_builds_from_its_own_workspace_with_the_compiler_it_names(tmp_path: Path, computer) -> None:
+    store, front, calls = computer
+    published(tmp_path / "public", "the front crate")
+    ui = tmp_path / "public/rust/ui"
+    ui.mkdir()
+    (ui / "Cargo.toml").write_text("the window crate")
+    (ui / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.1"\n')
+    git(tmp_path / "public", "add", "-A")
+    git(tmp_path / "public", "commit", "--quiet", "-m", "window")
+    released = git(tmp_path / "public", "rev-parse", "HEAD")
+    active = runtime(store, released)
+    window = NativeProgram(store=store, repository=str(tmp_path / "public"), **NativeProgram.WINDOW)
+    assert window.path() == active.python.with_name("galaius-window")
+    assert "built here from" in window.ensure()
+    assert window.path().read_text() == "the window crate"
+    said = calls.read_text().splitlines()
+    assert said[0] == "rustup toolchain install --profile minimal in ui" and "--package galaius-window" in said[1]
+    assert "built here from" in front.ensure() and active.python.with_name("galaius-front").read_text() == "the front crate"
