@@ -1018,3 +1018,17 @@ def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp
     for unread in (b"GALAIUS_AGENT_RUNS_MAX=ten\n", b"GALAIUS_AGENT_MEMORY_SOFT_PERCENT=41\n", b"\xff\xfe\x00binary"):
         (tmp_path / "config.env").write_bytes(unread)  # a hand edit the line refuses: the launch values, never a dead waiter
         assert SpawnLine.here().limit == 6
+
+
+def test_a_place_held_while_work_under_way_goes_in_is_ranked_behind_it(at_work, started):
+    """2026-12-01, the agents' memory at 86 %: new asks held at that moment were skipped by the ranking, and back in line at
+    their old place once it lifted, ahead of a run's child that went in meanwhile."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("busy")
+    new_ask = line.enter(Spawn(task="build it", cwd=".", agent="code-reviewer", session_id="older"))
+    with line._places() as places:  # its start held, as `_defer` leaves it
+        places[0] = places[0].model_copy(update={"said": "en pause : mémoire des agents à 86 %"})
+    child = line.enter(Spawn(task="test it", cwd=".", agent="code-reviewer", parent_run_id="ended-maker", session_id="older"))
+    with line._places() as places:  # the hold lifts
+        places[:] = [place.model_copy(update={"said": ""}) for place in places]
+    assert [place.run_id for place in line._places_seen() if place.queued()] == [child.run_id, new_ask.run_id]
