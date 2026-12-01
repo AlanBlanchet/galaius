@@ -859,7 +859,7 @@ def test_the_head_publishes_who_starts_ahead_of_the_line_and_a_yielding_waiter_h
     """A child queued before its parent worked takes the parent's place once it does (`AtWork.shares`): the head says so."""
     line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
     at_work("a")
-    head, child = line.enter(_spawn()), line.enter(_spawn(parent="lead"))
+    head, child = line.enter(_spawn(parent="other-lead")), line.enter(_spawn(parent="lead"))  # both under way: in the order asked
     assert line._turn(head.run_id) == "wait" and spawn_wait.published(reg.shared_state_seen(READY_STATE))[1] == frozenset()
     at_work("lead")
     assert line._turn(head.run_id) == "wait"
@@ -942,3 +942,36 @@ def test_the_waiter_is_the_full_one_alone_when_the_active_runtime_holds_no_lean_
     assert SpawnLine._waiter("r")[0] == "galaius.agents.spawn_wait"
     monkeypatch.setattr(spawn_line, "active_interpreter", lambda: "/usr/bin/python3")  # another build, one with no `spawn_wait`
     assert SpawnLine._waiter("r") == ("galaius.agents.spawn_line", "r")
+
+
+def test_work_under_way_then_the_newest_ask_go_ahead_of_other_conversations_new_asks(at_work, started, monkeypatch):
+    """2026-12-01: a maker's tester waited 69 min behind other conversations' new makers, his newest ask behind another
+    project's line. A run's child and a resumed turn go first, then a new ask ahead of other conversations' new asks."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("busy")
+    old_ask = line.enter(Spawn(task="build it", cwd=".", agent="code-reviewer", session_id="older"))
+    old_second = line.enter(Spawn(task="build more", cwd=".", agent="code-reviewer", session_id="older"))
+    newest = line.enter(Spawn(task="his new ask", cwd=".", agent="code-reviewer", session_id="newest"))
+    child = line.enter(Spawn(task="test it", cwd=".", agent="code-reviewer", parent_run_id="ended-maker", session_id="older"))
+    resumed = register_run(run_id="maker", pid=None)
+    with line.resuming(resumed) as admitted:
+        assert not admitted
+    order = [place.run_id for place in line._places_seen() if place.queued()]
+    assert order == [child.run_id, "maker", newest.run_id, old_ask.run_id, old_second.run_id]
+    assert (old_ask.ahead, old_second.ahead, newest.ahead, child.ahead) == (0, 1, 0, 0)
+    # A place waiting past `OVERTAKE_SECONDS` is overtaken by none: the next child goes in behind every one of them.
+    later = time.time() + spawn_line.OVERTAKE_SECONDS + 1
+    monkeypatch.setattr(spawn_line.time, "time", lambda: later)
+    late = line.enter(Spawn(task="test again", cwd=".", agent="code-reviewer", parent_run_id="ended-maker", session_id="older"))
+    assert [place.run_id for place in line._places_seen() if place.queued()][-1] == late.run_id
+
+
+def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp_path):
+    """Raised in `config.env`, the places count at the next look of every waiter, whatever its process was launched with."""
+    from galaius.config.user import UserConfig
+
+    monkeypatch.setenv("GALAIUS_AGENT_RUNS_MAX", "6")
+    monkeypatch.setattr(UserConfig, "PATH", tmp_path / "config.env")
+    assert SpawnLine.here().limit == 6
+    (tmp_path / "config.env").write_text("GALAIUS_AGENT_RUNS_MAX=10\n")
+    assert SpawnLine.here().limit == 10

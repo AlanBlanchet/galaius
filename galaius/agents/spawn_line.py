@@ -3,9 +3,16 @@
 Agents fan out: three conversations each starting their own team put 20+ runs at work at once
 (2026-10-13), the agents' shared memory cap (`galaius.agents.limits.ceiling`) was reached and the kernel
 killed builds, browsers and whole runs. A spawn (`galaius agents spawn`, the `agent_spawn` tool) is
-never refused: past the limit its run id is handed back at once and it waits, in the order asked,
-held by a detached waiter (`main`) in a scope of its own, so it outlives the process that asked. A
-message to an ended run waits the same way before its resumed turn starts (`agent_queue.dispatch`).
+never refused: past the limit its run id is handed back at once and it waits, held by a detached waiter
+(`main`) in a scope of its own, so it outlives the process that asked. A message to an ended run waits the
+same way before its resumed turn starts (`agent_queue.dispatch`).
+
+The line's order is the order it is stored in (every waiter, the native one too, starts its head); a place
+goes in by rank (`SpawnLine._rank`): work already under way first — a run's own child, a resumed turn —,
+then a new ask of the conversation asking last, then the other conversations' new asks, each in the order
+asked. 2026-12-01: a maker's tester and critic, their maker ended and waiting on them, queued behind other
+conversations' new makers (a ux-critic 69 min); his newest ask behind another project's queue. A place
+waiting past `OVERTAKE_SECONDS` is passed by none.
 
 Never counted nor held: the owner's own conversations — his editor sessions (no galaius process),
 the runs he starts from the web (capped there: `WebLimited`). Every other run counts, whatever its
@@ -71,6 +78,7 @@ from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, load_policy, resolve_role, run_agent, tools_of
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
+from galaius.config.user import UserConfig
 from galaius.isolation.fence import FenceSpec
 from galaius.machine.web_runs import WebRuns
 from galaius.host.paths import UserPaths
@@ -111,6 +119,14 @@ READY_STATE = PLACE_RULES.line.ready_state
 READY_REFRESH_SECONDS = PLACE_RULES.line.ready_refresh_seconds
 #: How long the probe for the lean waiter in the active runtime may take (`SpawnLine._waiter`).
 PROBE_SECONDS = 10.0
+#: How long a place may wait before no place of a higher rank goes in ahead of it (`SpawnLine._rank`): ranking never
+#: starves a conversation's new ask.
+OVERTAKE_SECONDS = 1800.0
+#: The settings the line reads from this computer's `config.env` at each look (`SpawnLine.here`), over the ones its
+#: process was launched with: the places raised 6 -> 10 there on 2026-12-01, every run already started, and each waiter
+#: it had put in line, kept the 6 of its launch.
+LIVE_SETTINGS = ("agent_runs_max", "agent_memory_soft_percent", "agent_memory_release_percent", "agent_pc_available_min_percent",
+                 "agent_pc_available_release_percent", "agent_pc_memory_stall_percent", "agent_pc_memory_stall_release_percent")
 
 logger = logging.getLogger(__name__)
 
@@ -701,6 +717,17 @@ class Place(Held):
     def label(self) -> str:
         return (self.spawn.name or self.spawn.agent or "-") if self.spawn is not None else "-"
 
+    def under_way(self) -> bool:
+        """Work already under way: a resumed turn, or a spawn a run asked (its own child) rather than a new ask."""
+        return self.spawn is None or self.parent_run_id is not None
+
+    def overtakes(self, other: Place, now: float) -> bool:
+        """Whether this place goes in ahead of `other`, queued (`SpawnLine._rank`): work under way ahead of a new ask, a
+        new ask ahead of another conversation's; never ahead of one waiting past `OVERTAKE_SECONDS`."""
+        if now - other.asked_at >= OVERTAKE_SECONDS or other.under_way():
+            return False
+        return self.under_way() or (self.spawn is not None and other.spawn is not None and self.spawn.session_id != other.spawn.session_id)
+
     @classmethod
     def unreadable(cls, raw: object, error: Exception) -> Place | None:
         """Kept as failed under its run id (None: it has none)."""
@@ -852,13 +879,20 @@ class SpawnLine(BaseModel):
     memory: SoftMemory | None = None
     #: Roles that never wait for a place (`Config.agent_runs_unqueued_roles`): only the memory hold can hold them.
     unqueued_roles: frozenset[str] = frozenset()
+    #: Built from this computer's settings (`here`): a waiter reads them again at each look (`wait`).
+    live: bool = False
 
     @classmethod
     def here(cls) -> SpawnLine:
-        config = Config()
+        """This computer's line, its `LIVE_SETTINGS` as `config.env` says them now (else as this process was launched)."""
+        try:
+            local = UserConfig.read_local()
+        except OSError:
+            local = {}
+        config = Config(**{name: local[env] for name in LIVE_SETTINGS if (env := f"GALAIUS_{name.upper()}") in local})
         return cls(limit=config.agent_runs_max, waiting_flag_minutes=config.agent_waiting_flag_minutes,
                    waiting_gap_seconds=config.agent_waiting_gap_seconds, memory=SoftMemory.here(config),
-                   unqueued_roles=frozenset(config.agent_runs_unqueued_roles))
+                   unqueued_roles=frozenset(config.agent_runs_unqueued_roles), live=True)
 
     def _memory_hold(self) -> Hold | None:
         return self.memory.hold() if self.memory is not None else None
@@ -1140,7 +1174,7 @@ class SpawnLine(BaseModel):
 
     def enter(self, spawn: Spawn) -> Admission:
         """Take a place for `spawn`: `starting` when it may start now (the caller starts it, then `leave`s), else
-        `waiting` behind every spawn already waiting, held by a waiter started here. Its relation refusing it
+        `waiting` at its rank in line (`_rank`), held by a waiter started here. Its relation refusing it
         (`Spawn.relation_refusal`): `RelationRefused`, no place taken."""
         run_id, me = str(uuid.uuid4()), Caller.current().pid  # the caller asking: a client gone frees its place
         resolved, gone = spawn._role(), spawn.taken_over()
@@ -1148,16 +1182,28 @@ class SpawnLine(BaseModel):
         with self._places() as places:
             if (refused := spawn.relation_refusal(places, gone)) is not None:
                 raise RelationRefused(refused)
-            ahead = sum(place.queued() for place in places)
+            place = Place(run_id=run_id, asked_at=time.time(), state="waiting", holder=me, holder_started=process_started(me),
+                          parent_run_id=spawn.parent_run_id, spawn=spawn, role=role)
+            index = self._rank(places, place)
+            ahead = sum(other.queued() for other in places[:index])
             load = self.load(places)
             starts = (self._memory_hold() is None if spawn.light(resolved) or role in self.unqueued_roles
                       else self._admits(places, spawn.parent_run_id, first=ahead == 0))
-            places.append(Place(run_id=run_id, asked_at=time.time(), state="starting" if starts else "waiting", holder=me,
-                                holder_started=process_started(me), parent_run_id=spawn.parent_run_id, spawn=spawn, role=role))
+            places.insert(index, place.model_copy(update={"state": "starting"}) if starts else place)
         if not starts:
             self._hold(run_id, spawn, me)
         held = self._memory_hold() if not starts else None
         return Admission(run_id=run_id, ahead=None if starts else ahead, load=load, held=held.line() if held is not None else "")
+
+    @staticmethod
+    def _rank(places: list[Place], place: Place) -> int:
+        """Where `place` goes in `places`: right after the last place waiting for a place that it does not overtake
+        (`Place.overtakes`), so it starts after those and before the rest; first of them when it overtakes them all."""
+        now, queued = time.time(), [index for index, other in enumerate(places) if other.queued()]
+        kept = [index for index in queued if not place.overtakes(places[index], now)]
+        if kept:
+            return kept[-1] + 1
+        return queued[0] if queued else len(places)
 
     async def launch(self, admission: Admission, spawn: Spawn, runner: Callable[..., Awaitable[RunHandle]] | None = None) -> RunHandle | Admission:
         """Start `spawn`, admitted now (`enter`), then free its place. Held at launch (`admission.Paused`: every login it
@@ -1316,7 +1362,7 @@ class SpawnLine(BaseModel):
                     places.remove(place)
                 place = Place(run_id=run.run_id, asked_at=time.time(), state="waiting", holder=me,
                               holder_started=process_started(me), parent_run_id=run.parent_run_id)
-                places.append(place)
+                places.insert(self._rank(places, place), place)
             index = places.index(place)
             said = Hold.said(self._every_login(run, hold)) if hold is not None else ""
             if place.state == "waiting" and place.said != said:
@@ -1498,13 +1544,15 @@ class SpawnLine(BaseModel):
         the lean or native waiter this is the child of): True, the place handed back to it, when the run may not start yet and
         `spawn_wait.verdict` says it need not be looked at every `POLL_SECONDS`, or at once when `once` (the native waiter, which
         judges the head's turn itself)."""
+        line = self
         while True:
-            while (turn := self._turn(run_id)) == "wait":
+            while (turn := line._turn(run_id)) == "wait":
                 if lean is not None and os.getppid() == lean and (once or verdict(
                         reg.shared_state_seen(LINE_STATE), reg.shared_state_seen(READY_STATE), run_id, now=time.time(), since=time.time()) == "sleep"):
                     if self._hand_back(run_id, lean):
                         return True
                 time.sleep(POLL_SECONDS)
+                line = SpawnLine.here() if self.live else self
             if turn == "gone":
                 return False
             assert turn.spawn is not None
