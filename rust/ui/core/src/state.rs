@@ -12,7 +12,7 @@ pub enum Phase {
     /// Signed in: the list and the conversation show.
     Ready,
     /// Signed in nowhere, and why.
-    Failed(String),
+    Failed(Error),
 }
 
 /// The followed conversation's stream as last heard.
@@ -20,8 +20,8 @@ pub enum Phase {
 pub enum Live {
     Opening,
     Following,
-    Retrying(String),
-    Stopped(String),
+    Retrying(Error),
+    Stopped(Error),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -34,7 +34,7 @@ pub struct State {
     pub lines: Vec<TranscriptItem>,
     pub live: Live,
     /// The list's last read failure, shown beside it while the rows it had stay.
-    pub list_error: Option<String>,
+    pub list_error: Option<Error>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -74,7 +74,7 @@ impl State {
                 Effect::List
             }
             Event::SignInFailed(error) => {
-                self.phase = Phase::Failed(error.to_string());
+                self.phase = Phase::Failed(error);
                 Effect::None
             }
             Event::Listed(Err(Error::SignedOut)) | Event::Stream(Update::Failed { error: Error::SignedOut, .. }) => {
@@ -82,7 +82,7 @@ impl State {
                 Effect::SignIn
             }
             Event::Listed(Err(error)) => {
-                self.list_error = Some(error.to_string());
+                self.list_error = Some(error);
                 Effect::None
             }
             Event::Listed(Ok(mut conversations)) => {
@@ -123,8 +123,8 @@ impl State {
                         self.lines.extend(lines);
                         self.live = Live::Following;
                     }
-                    Update::Failed { error, retry: Some(_), .. } => self.live = Live::Retrying(error.to_string()),
-                    Update::Failed { error, retry: None, .. } => self.live = Live::Stopped(error.to_string()),
+                    Update::Failed { error, retry: Some(_), .. } => self.live = Live::Retrying(error),
+                    Update::Failed { error, retry: None, .. } => self.live = Live::Stopped(error),
                 }
                 Effect::None
             }

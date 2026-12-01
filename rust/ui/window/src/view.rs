@@ -220,8 +220,10 @@ impl Galaius {
         let selected = self.state.selected.as_deref() == Some(conversation.run_id.as_str());
         let run = conversation.run_id.clone();
         let last = conversation.last.lines().find(|line| !line.trim().is_empty()).unwrap_or("").to_owned();
+        // A definite width: the list sizes its items to their content, which would push long titles past the panel.
         div()
             .id(index)
+            .w(px(SIDEBAR_WIDTH) - theme.size.s8 * 2.0 - px(1.0))
             .h(px(ROW_HEIGHT))
             .mx(theme.size.s8)
             .px(theme.size.s12)
@@ -296,7 +298,7 @@ impl Galaius {
                     .child("Conversations")
                     .child(count.to_string()),
             )
-            .when_some(self.state.list_error.clone(), |sidebar, error| {
+            .when_some(self.state.list_error.as_ref().map(error_words), |sidebar, error| {
                 sidebar.child(div().mx(theme.size.s16).mb(theme.size.s8).p(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).text_size(theme.size.caption).child(error))
             })
             .child(
@@ -370,8 +372,8 @@ impl Galaius {
         match &self.state.live {
             Live::Opening => (colour.text_weak, "Ouverture…".into()),
             Live::Following => (colour.success, "En direct".into()),
-            Live::Retrying(why) => (colour.warning, format!("Reconnexion… ({why})")),
-            Live::Stopped(why) => (colour.danger, format!("Arrêté : {why}")),
+            Live::Retrying(why) => (colour.warning, format!("Reconnexion… {}", error_words(why))),
+            Live::Stopped(why) => (colour.danger, format!("Arrêté : {}", error_words(why))),
         }
     }
 
@@ -528,7 +530,7 @@ impl Render for Galaius {
                 false,
                 cx,
             ),
-            Phase::Failed(why) => self.notice("Connexion impossible", why, true, cx),
+            Phase::Failed(why) => self.notice("Connexion impossible", error_words(&why), true, cx),
         };
         if let Some(bench) = self.bench.as_mut().filter(|bench| bench.started.is_some() && !bench.done) {
             bench.render.push(built.elapsed());
@@ -541,6 +543,16 @@ impl Render for Galaius {
             .text_size(theme.size.small)
             .line_height(theme.size.small_line)
             .child(body)
+    }
+}
+
+/// A failure in his words.
+fn error_words(error: &Error) -> String {
+    match error {
+        Error::SignedOut => "la session est terminée, reconnectez-vous.".into(),
+        Error::Refused(status) => format!("le serveur a refusé (HTTP {status})."),
+        Error::Network(_) => "pas de réponse du serveur ou du navigateur.".into(),
+        Error::Unreadable(_) => "une réponse que cette fenêtre ne sait pas lire : mettez Galaius à jour.".into(),
     }
 }
 
