@@ -1,0 +1,228 @@
+//! The design tokens (`rust/ui/tokens.toml`), built in: read into groups, looked up by their CSS name, written as the CSS
+//! custom properties the web app reads (`Tokens::css`).
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use serde::Deserialize;
+
+/// The file itself, built into every program that draws galaius.
+pub const SOURCE: &str = include_str!("../../tokens.toml");
+
+/// One token: a size in px (or a weight), or a word (a font family, a colour).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    Number(f64),
+    Text(String),
+}
+
+/// A group of tokens: one table, or one table per named variant (`[variants]` says where each applies).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Group {
+    Plain(BTreeMap<String, Value>),
+    Variants(BTreeMap<String, BTreeMap<String, Value>>),
+}
+
+/// Where a variant group's variants apply on the web: `selector` with `{}` its variant's name; `default` also on `:root`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Variants {
+    pub selector: String,
+    pub default: String,
+}
+
+/// The theme a program draws: the `dark` / `light` variant of the colour groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Theme {
+    Dark,
+    Light,
+}
+
+impl Theme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Tokens {
+    /// How the web writes each group's numbers (`rem`, `px`); a group not named keeps plain numbers.
+    #[serde(default)]
+    pub units: BTreeMap<String, String>,
+    #[serde(default)]
+    pub variants: BTreeMap<String, Variants>,
+    #[serde(flatten)]
+    pub groups: BTreeMap<String, Group>,
+}
+
+/// A token asked for that the file does not hold: a typo in a caller, or a token renamed in the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing(pub String);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "no design token {}", self.0)
+    }
+}
+
+impl std::error::Error for Missing {}
+
+impl Tokens {
+    /// The built-in file (its test proves it parses).
+    pub fn built_in() -> Self {
+        Self::parse(SOURCE).expect("tokens.toml is checked by its test")
+    }
+
+    pub fn parse(source: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(source)
+    }
+
+    /// `group`/`key`: a variant group answers its `theme` variant when it has one, else its default.
+    pub fn value(&self, theme: Theme, group: &str, key: &str) -> Result<&Value, Missing> {
+        let missing = || Missing(format!("{group}.{key}"));
+        let table = match self.groups.get(group).ok_or_else(missing)? {
+            Group::Plain(table) => table,
+            Group::Variants(variants) => variants
+                .get(theme.name())
+                .or_else(|| self.variants.get(group).and_then(|placed| variants.get(&placed.default)))
+                .ok_or_else(missing)?,
+        };
+        table.get(key).ok_or_else(missing)
+    }
+
+    pub fn number(&self, theme: Theme, group: &str, key: &str) -> Result<f32, Missing> {
+        match self.value(theme, group, key)? {
+            Value::Number(value) => Ok(*value as f32),
+            Value::Text(_) => Err(Missing(format!("{group}.{key} as a number"))),
+        }
+    }
+
+    pub fn text(&self, theme: Theme, group: &str, key: &str) -> Result<&str, Missing> {
+        match self.value(theme, group, key)? {
+            Value::Text(value) => Ok(value),
+            Value::Number(_) => Err(Missing(format!("{group}.{key} as a word"))),
+        }
+    }
+
+    /// A `#rrggbb` colour as `0xrrggbb`.
+    pub fn rgb(&self, theme: Theme, group: &str, key: &str) -> Result<u32, Missing> {
+        let word = self.text(theme, group, key)?;
+        word.strip_prefix('#')
+            .filter(|hex| hex.len() == 6)
+            .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+            .ok_or_else(|| Missing(format!("{group}.{key} as #rrggbb")))
+    }
+
+    /// The CSS custom properties: plain groups and every default variant on `:root`, then each variant under its own
+    /// selector (the web app's switches: `data-theme`, `data-density`). A variant group missing from `[variants]` is
+    /// named in the answer's error.
+    pub fn css(&self) -> Result<String, Missing> {
+        let mut blocks: BTreeMap<String, String> = BTreeMap::new();
+        let mut root = String::new();
+        for (group, values) in &self.groups {
+            match values {
+                Group::Plain(table) => self.declare(&mut root, group, table),
+                Group::Variants(variants) => {
+                    let placed = self.variants.get(group).ok_or_else(|| Missing(format!("variants.{group}")))?;
+                    let default = variants.get(&placed.default).ok_or_else(|| Missing(format!("{group}.{}", placed.default)))?;
+                    self.declare(&mut root, group, default);
+                    for (name, table) in variants {
+                        self.declare(blocks.entry(placed.selector.replace("{}", name)).or_default(), group, table);
+                    }
+                }
+            }
+        }
+        let mut css = format!("/* Generated by `galaius-tokens css` from galaius rust/ui/tokens.toml: edit that file, never this one. */\n:root {{\n{root}}}\n");
+        for (selector, body) in blocks {
+            let _ = write!(css, "{selector} {{\n{body}}}\n");
+        }
+        Ok(css)
+    }
+
+    fn declare(&self, into: &mut String, group: &str, table: &BTreeMap<String, Value>) {
+        let unit = self.units.get(group).map(String::as_str);
+        for (key, value) in table {
+            let written = match value {
+                Value::Text(word) if word.contains(' ') && !word.starts_with('#') => format!("\"{word}\""),
+                Value::Text(word) => word.clone(),
+                Value::Number(number) if key.ends_with("weight") => format!("{number}"),
+                Value::Number(number) => match unit {
+                    Some("rem") => format!("{}rem", number / 16.0),
+                    Some(unit) => format!("{number}{unit}"),
+                    None => format!("{number}"),
+                },
+            };
+            let _ = writeln!(into, "  --{group}-{key}: {written};");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_built_in_file_parses_and_answers_both_themes() {
+        let tokens = Tokens::built_in();
+        assert_eq!(tokens.number(Theme::Dark, "space", "1").unwrap(), 8.0);
+        assert_eq!(tokens.rgb(Theme::Dark, "color", "neutral-background").unwrap(), 0x151a2d);
+        assert_eq!(tokens.rgb(Theme::Light, "color", "neutral-background").unwrap(), 0xffffff);
+        assert_eq!(tokens.text(Theme::Light, "typography", "body-font-family").unwrap(), "Inter");
+    }
+
+    #[test]
+    fn the_spacing_scale_is_the_agreed_one() {
+        let tokens = Tokens::built_in();
+        let Some(Group::Plain(space)) = tokens.groups.get("space") else { panic!("space is a plain group") };
+        let mut scale: Vec<f64> = space.values().map(|value| match value { Value::Number(px) => *px, Value::Text(_) => f64::NAN }).collect();
+        scale.sort_by(f64::total_cmp);
+        assert_eq!(scale, [4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0]);
+    }
+
+    #[test]
+    fn every_variant_of_a_group_names_the_same_tokens_and_is_placed() {
+        let tokens = Tokens::built_in();
+        for (group, values) in &tokens.groups {
+            if let Group::Variants(variants) = values {
+                let placed = tokens.variants.get(group).unwrap_or_else(|| panic!("[variants] {group}"));
+                assert!(variants.contains_key(&placed.default) && placed.selector.contains("{}"), "{group}");
+                let names: Vec<Vec<&String>> = variants.values().map(|table| table.keys().collect()).collect();
+                assert!(names.windows(2).all(|pair| pair[0] == pair[1]), "{group}");
+                for (key, value) in variants.values().flatten() {
+                    if group == "color" || group == "surface" {
+                        assert!(matches!(value, Value::Text(hex) if hex.len() == 7 && hex.starts_with('#')), "{group}.{key}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn css_writes_units_weights_families_and_the_dark_theme_apart() {
+        let css = Tokens::built_in().css().unwrap();
+        for line in ["--space-0-5: 0.25rem;", "--space-6: 3rem;", "--radius-2: 8px;", "--typography-body-strong-weight: 500;",
+            "--typography-heading-small-font-size: 1.3125rem;", "--typography-heading-font-family: \"Space Grotesk\";", "--surface-page: #eff0f1;", "--size-tile: 40px;",
+            "html[data-density=compact] {\n  --density-list-gap: 0px;\n  --density-row-pad: 4px;\n}"] {
+            assert!(css.contains(line), "{line}");
+        }
+        let (root, rest) = css.split_once("}\n").unwrap();
+        assert!(root.contains("--color-neutral-background: #ffffff;") && root.contains("--density-row-pad: 8px;"));
+        let dark = rest.split(":root[data-theme=dark] {").nth(1).unwrap().split('}').next().unwrap();
+        assert!(dark.contains("--color-neutral-background: #151a2d;") && !dark.contains("--space-"));
+    }
+
+    #[test]
+    fn a_missing_or_mistyped_token_is_named() {
+        let tokens = Tokens::built_in();
+        assert_eq!(tokens.number(Theme::Dark, "space", "7").unwrap_err().0, "space.7");
+        assert!(tokens.rgb(Theme::Dark, "space", "1").is_err());
+        assert!(tokens.number(Theme::Dark, "nothing", "1").is_err());
+        assert_eq!(tokens.number(Theme::Dark, "density", "row-pad").unwrap(), 8.0); // no dark density: the default
+        let unplaced = Tokens::parse("[shade.a]\nx = 1\n").unwrap();
+        assert_eq!(unplaced.css().unwrap_err().0, "variants.shade");
+    }
+}

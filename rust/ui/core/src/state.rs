@@ -1,0 +1,204 @@
+//! What a galaius view shows, changed only by `State::apply`: whoever draws it (the GPU window, a web canvas later) reads
+//! it and sends it events, never edits it.
+
+use crate::api::{Account, Bootstrap, Conversation, TranscriptItem};
+use crate::client::Error;
+use crate::stream::Update;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Phase {
+    /// Waiting for the browser's answer (or a kept session's first read).
+    SigningIn,
+    /// Signed in: the list and the conversation show.
+    Ready,
+    /// Signed in nowhere, and why.
+    Failed(String),
+}
+
+/// The followed conversation's stream as last heard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Live {
+    Opening,
+    Following,
+    Retrying(String),
+    Stopped(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct State {
+    pub phase: Phase,
+    pub account: Option<Account>,
+    pub workspace: Option<String>,
+    pub conversations: Vec<Conversation>,
+    pub selected: Option<String>,
+    pub lines: Vec<TranscriptItem>,
+    pub live: Live,
+    /// The list's last read failure, shown beside it while the rows it had stay.
+    pub list_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    SignedIn(Bootstrap),
+    SignInFailed(Error),
+    Listed(Result<Vec<Conversation>, Error>),
+    Selected(String),
+    Stream(Update),
+}
+
+/// What the view must start after an event (the state never runs anything itself).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// Read the list (now, and on from there).
+    List,
+    /// Follow this run (any follower of another one ends).
+    Follow(String),
+    /// The session is gone: sign in again.
+    SignIn,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self { phase: Phase::SigningIn, account: None, workspace: None, conversations: Vec::new(), selected: None, lines: Vec::new(), live: Live::Opening, list_error: None }
+    }
+}
+
+impl State {
+    pub fn apply(&mut self, event: Event) -> Effect {
+        match event {
+            Event::SignedIn(bootstrap) => {
+                self.phase = Phase::Ready;
+                self.workspace = Some(bootstrap.current_workspace_id);
+                self.account = Some(bootstrap.account);
+                Effect::List
+            }
+            Event::SignInFailed(error) => {
+                self.phase = Phase::Failed(error.to_string());
+                Effect::None
+            }
+            Event::Listed(Err(Error::SignedOut)) | Event::Stream(Update::Failed { error: Error::SignedOut, .. }) => {
+                self.phase = Phase::SigningIn;
+                Effect::SignIn
+            }
+            Event::Listed(Err(error)) => {
+                self.list_error = Some(error.to_string());
+                Effect::None
+            }
+            Event::Listed(Ok(mut conversations)) => {
+                self.list_error = None;
+                conversations.sort_by_key(|conversation| std::cmp::Reverse(conversation.moved_at()));
+                self.conversations = conversations;
+                // A first list opens the conversation at work, else the newest.
+                match &self.selected {
+                    Some(_) => Effect::None,
+                    None => {
+                        let first = self.conversations.iter().find(|conversation| !conversation.state.ended()).or(self.conversations.first());
+                        first.map(|conversation| conversation.run_id.clone()).map_or(Effect::None, |run| self.apply(Event::Selected(run)))
+                    }
+                }
+            }
+            Event::Selected(run) => {
+                if self.selected.as_deref() == Some(run.as_str()) {
+                    return Effect::None;
+                }
+                self.selected = Some(run.clone());
+                self.lines.clear();
+                self.live = Live::Opening;
+                Effect::Follow(run)
+            }
+            Event::Stream(update) => {
+                let about = match &update {
+                    Update::Opened { run, .. } | Update::More { run, .. } | Update::Failed { run, .. } => run,
+                };
+                if self.selected.as_deref() != Some(about.as_str()) {
+                    return Effect::None; // a follower of a conversation he left
+                }
+                match update {
+                    Update::Opened { lines, .. } => {
+                        self.lines = lines;
+                        self.live = Live::Following;
+                    }
+                    Update::More { lines, .. } => {
+                        self.lines.extend(lines);
+                        self.live = Live::Following;
+                    }
+                    Update::Failed { error, retry: Some(_), .. } => self.live = Live::Retrying(error.to_string()),
+                    Update::Failed { error, retry: None, .. } => self.live = Live::Stopped(error.to_string()),
+                }
+                Effect::None
+            }
+        }
+    }
+
+    pub fn selected_conversation(&self) -> Option<&Conversation> {
+        let run = self.selected.as_deref()?;
+        self.conversations.iter().find(|conversation| conversation.run_id == run)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{ItemKind, RunState};
+    use chrono::{TimeZone, Utc};
+
+    fn row(run: &str, state: RunState, minute: u32) -> Conversation {
+        let at = Utc.with_ymd_and_hms(2026, 12, 1, 10, minute, 0).unwrap();
+        Conversation { run_id: run.into(), title: run.into(), state, started_at: at, updated_at: at, last: String::new(), last_at: None, machine_name: None, agents: None }
+    }
+
+    fn line(text: &str) -> TranscriptItem {
+        TranscriptItem { at: 0.0, kind: ItemKind::Said, text: text.into(), tool: None, input: String::new() }
+    }
+
+    #[test]
+    fn the_first_list_opens_the_conversation_at_work_newest_first() {
+        let mut state = State::default();
+        let effect = state.apply(Event::Listed(Ok(vec![row("old-working", RunState::Working, 1), row("new-done", RunState::Done, 9)])));
+        assert_eq!(effect, Effect::Follow("old-working".into()));
+        assert_eq!(state.conversations[0].run_id, "new-done");
+        assert_eq!(state.apply(Event::Listed(Ok(vec![row("x", RunState::Working, 5)]))), Effect::None);
+    }
+
+    #[test]
+    fn an_empty_list_opens_nothing() {
+        let mut state = State::default();
+        assert_eq!(state.apply(Event::Listed(Ok(vec![]))), Effect::None);
+        assert_eq!(state.selected, None);
+    }
+
+    #[test]
+    fn stream_lines_of_a_left_conversation_are_dropped() {
+        let mut state = State::default();
+        state.apply(Event::Selected("a".into()));
+        state.apply(Event::Stream(Update::Opened { run: "a".into(), lines: vec![line("1")] }));
+        assert_eq!(state.apply(Event::Selected("b".into())), Effect::Follow("b".into()));
+        state.apply(Event::Stream(Update::More { run: "a".into(), lines: vec![line("late")] }));
+        assert!(state.lines.is_empty());
+        state.apply(Event::Stream(Update::Opened { run: "b".into(), lines: vec![line("b1")] }));
+        state.apply(Event::Stream(Update::More { run: "b".into(), lines: vec![line("b2")] }));
+        assert_eq!(state.lines.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["b1", "b2"]);
+        assert_eq!(state.apply(Event::Selected("b".into())), Effect::None);
+    }
+
+    #[test]
+    fn a_lost_session_asks_for_a_sign_in_and_a_failed_list_keeps_its_rows() {
+        let mut state = State::default();
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 1)])));
+        assert_eq!(state.apply(Event::Listed(Err(Error::Refused(502)))), Effect::None);
+        assert_eq!((state.conversations.len(), state.list_error.is_some()), (1, true));
+        assert_eq!(state.apply(Event::Listed(Err(Error::SignedOut))), Effect::SignIn);
+        assert_eq!(state.phase, Phase::SigningIn);
+    }
+
+    #[test]
+    fn a_retrying_then_stopped_stream_says_so() {
+        let mut state = State::default();
+        state.apply(Event::Selected("a".into()));
+        state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Network("x".into()), retry: Some(std::time::Duration::from_secs(1)) }));
+        assert!(matches!(state.live, Live::Retrying(_)));
+        state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Refused(404), retry: None }));
+        assert!(matches!(state.live, Live::Stopped(_)));
+    }
+}

@@ -1,0 +1,165 @@
+//! The window signs in through the browser (RFC 8252): it listens on a loopback port, opens the server's consent page in
+//! the system browser, receives a one-time code on that port, and trades it with its PKCE verifier (RFC 7636, S256) for a
+//! session of the person who allowed it. Nothing secret crosses the browser but that code, useless without the verifier.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use sha2::{Digest, Sha256};
+
+use crate::api::WindowSession;
+use crate::client::{Error, Server, Session};
+
+/// How long the window waits for the browser's answer.
+pub const PATIENCE: Duration = Duration::from_secs(10 * 60);
+
+/// One sign-in's secrets: the PKCE verifier (kept here) and the `state` the browser must bring back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pkce {
+    pub verifier: String,
+    pub state: String,
+}
+
+impl Pkce {
+    pub fn new() -> Self {
+        Self { verifier: random(32), state: random(24) }
+    }
+
+    /// The challenge the server seals: base64url(sha256(verifier)).
+    pub fn challenge(&self) -> String {
+        URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()))
+    }
+
+    /// The page the browser opens.
+    pub fn page(&self, server: &Server, port: u16) -> String {
+        format!("{}/v1/auth/window?port={port}&state={}&challenge={}", server.as_str(), self.state, self.challenge())
+    }
+}
+
+impl Default for Pkce {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn random(bytes: usize) -> String {
+    let mut buffer = vec![0u8; bytes];
+    getrandom::fill(&mut buffer).expect("the system's random source");
+    URL_SAFE_NO_PAD.encode(buffer)
+}
+
+/// What the browser brought to the port: the code, when its `state` is this sign-in's.
+pub fn code_of(request_line: &str, state: &str) -> Option<String> {
+    let target = request_line.strip_prefix("GET ")?.split(' ').next()?;
+    let query = target.strip_prefix("/?")?;
+    let mut code = None;
+    let mut matched = false;
+    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
+        match key.as_ref() {
+            "code" => code = Some(value.into_owned()),
+            "state" => matched = value == state,
+            _ => {}
+        }
+    }
+    code.filter(|_| matched)
+}
+
+const DONE: &str = "<!doctype html><meta charset=utf-8><title>Galaius</title><body style=\"font:16px Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;background:#0f1320;color:#b8bac0\"><p>Galaius est ouvert dans sa fenêtre. Vous pouvez fermer cet onglet.</p>";
+
+fn answer(stream: &mut TcpStream, status: &str, body: &str) {
+    let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+}
+
+/// The whole sign-in: `open` shows the page (the system browser); the session is saved for the next start.
+pub fn sign_in(server: &Server, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Session, Error> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| Error::Network(error.to_string()))?;
+    let port = listener.local_addr().map_err(|error| Error::Network(error.to_string()))?.port();
+    let pkce = Pkce::new();
+    open(&pkce.page(server, port)).map_err(|error| Error::Network(format!("the browser did not open: {error}")))?;
+    listener.set_nonblocking(true).map_err(|error| Error::Network(error.to_string()))?;
+    let deadline = Instant::now() + PATIENCE;
+    let code = loop {
+        if Instant::now() > deadline {
+            return Err(Error::Network("the browser never came back".into()));
+        }
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            Err(error) => return Err(Error::Network(error.to_string())),
+        };
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut line = String::new();
+        let _ = BufReader::new(&stream).read_line(&mut line);
+        match code_of(line.trim_end(), &pkce.state) {
+            Some(code) => {
+                answer(&mut stream, "200 OK", DONE);
+                break code;
+            }
+            // Anything else (a favicon, a stray visit, another sign-in's state) is answered and waited past.
+            None => answer(&mut stream, "404 Not Found", ""),
+        }
+    };
+    let body = format!("{{\"code\":{},\"verifier\":{}}}", serde_json::Value::from(code), serde_json::Value::from(pkce.verifier.clone()));
+    let granted: WindowSession = ureq::post(&format!("{}/v1/auth/window/token", server.as_str()))
+        .header("content-type", "application/json")
+        .send(body.as_bytes())?
+        .body_mut()
+        .read_json()?;
+    let session = Session { server: server.clone(), cookie: granted.cookie, token: granted.token, csrf_token: granted.csrf_token, expires_at: granted.session_expires_at };
+    let _ = session.save();
+    Ok(session)
+}
+
+/// The session kept from an earlier start, else a new sign-in.
+pub fn session(server: &Server, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Session, Error> {
+    match Session::load(server) {
+        Some(session) => Ok(session),
+        None => sign_in(server, open),
+    }
+}
+
+/// The system browser on `url`.
+pub fn open_browser(url: &str) -> std::io::Result<()> {
+    let program = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    std::process::Command::new(program).arg(url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_challenge_is_rfc_7636_s256() {
+        // RFC 7636 appendix B.
+        let pkce = Pkce { verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(), state: "s".into() };
+        assert_eq!(pkce.challenge(), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        let fresh = Pkce::new();
+        assert_eq!((fresh.verifier.len(), fresh.state.len(), fresh.challenge().len()), (43, 32, 43));
+        assert_ne!(fresh, Pkce::new());
+    }
+
+    #[test]
+    fn only_this_sign_ins_state_gives_the_code() {
+        let line = "GET /?code=abc%2Bd&state=S1 HTTP/1.1";
+        assert_eq!(code_of(line, "S1").as_deref(), Some("abc+d"));
+        assert_eq!(code_of(line, "S2"), None);
+        assert_eq!(code_of("GET /favicon.ico HTTP/1.1", "S1"), None);
+        assert_eq!(code_of("POST /?code=a&state=S1 HTTP/1.1", "S1"), None);
+        assert_eq!(code_of("GET /?state=S1 HTTP/1.1", "S1"), None);
+    }
+
+    #[test]
+    fn the_page_carries_port_state_and_challenge() {
+        let pkce = Pkce::new();
+        let page = pkce.page(&Server::from("https://galaius.example"), 41234);
+        assert!(page.starts_with("https://galaius.example/v1/auth/window?port=41234&state="));
+        assert!(page.ends_with(&format!("&challenge={}", pkce.challenge())));
+    }
+}

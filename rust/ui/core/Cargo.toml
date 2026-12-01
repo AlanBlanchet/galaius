@@ -1,0 +1,23 @@
+[package]
+name = "galaius-ui-core"
+version = "0.1.0"
+description = "What every galaius UI shares: the design tokens, the /v1 types and client, the window's sign-in, the live stream, the app state."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "galaius-tokens"
+path = "src/bin/tokens.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+ureq = { version = "3", features = ["json"] }
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+form_urlencoded = "1"
+dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
