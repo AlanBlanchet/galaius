@@ -14,15 +14,15 @@ macro_rules! built_in {
 
 /// The faces the tokens name (`typography.*-font-family`), each weight the window draws.
 const FACES: [&[u8]; 9] = built_in!(
-    "fonts/Geologica-Regular.ttf",
-    "fonts/Geologica-Medium.ttf",
-    "fonts/Geologica-SemiBold.ttf",
-    "fonts/Geologica-Bold.ttf",
-    "fonts/Nunito-Regular.ttf",
-    "fonts/Nunito-SemiBold.ttf",
-    "fonts/Nunito-Bold.ttf",
-    "fonts/Nunito-ExtraBold.ttf",
-    "fonts/JetBrainsMono-Regular.ttf",
+    "fonts/geologica/regular.ttf",
+    "fonts/geologica/medium.ttf",
+    "fonts/geologica/semibold.ttf",
+    "fonts/geologica/bold.ttf",
+    "fonts/nunito/regular.ttf",
+    "fonts/nunito/semibold.ttf",
+    "fonts/nunito/bold.ttf",
+    "fonts/nunito/extrabold.ttf",
+    "fonts/mono/regular.ttf",
 );
 /// The mark on light grounds, on dark ones, and on its own light tile (the icon).
 const PICTURES: [&[u8]; 3] = built_in!("mark.svg", "mark-dark.svg", "icon.svg");
