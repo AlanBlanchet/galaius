@@ -70,6 +70,8 @@ export const isShownFile = (name: string): boolean =>
 
 /** How long one slice of a full read may hold the extension host before it lets everyone else run. */
 const SLICE_MS = 8;
+/** The most of an appended file read in one go. */
+const APPEND_CHUNK = 512 * 1024;
 /** Files stamped at once while a full read orders them, newest first. */
 const STAT_BATCH = 64;
 
@@ -127,7 +129,7 @@ const folderWatch = new FolderWatch();
  *  far, and the panels are told when it ends. Without a watch (no folder yet, or none left) each read lists the folder. */
 class RegistryFiles<T> {
   private dir: string | undefined;
-  private held = new Map<string, { stamp: string; value?: T }>();
+  private held = new Map<string, { stamp: string; value?: T; ino?: number; read?: number }>();
   /** Files the watch named since the last read. */
   private dirty = new Set<string>();
   private scanning = false;
@@ -144,12 +146,18 @@ class RegistryFiles<T> {
     else if (this.wanted(name)) this.dirty.add(name);
   };
 
-  constructor(private readonly wanted: (name: string) => boolean, private readonly parse: (text: string) => T) {}
+  /** `append`, for files only ever appended to: what the lines added since the last read add to what they held. Such a file
+   *  is read from where the last read stopped, at most `APPEND_CHUNK` bytes at a time. */
+  constructor(
+    private readonly wanted: (name: string) => boolean,
+    private readonly parse: (text: string) => T,
+    private readonly append?: (held: T, text: string) => T,
+  ) {}
 
   /** Every parsed file, in name order. The array is shared: a caller copies it before changing it. */
   values(): T[] {
     this.follow();
-    for (const name of this.dirty) this.refresh(name);
+    for (const name of this.dirty) while (this.refresh(name));
     this.dirty.clear();
     if (this.listed?.generation === this.moved) return this.listed.values;
     this.names ??= [...this.held.keys()].sort();
@@ -229,7 +237,12 @@ class RegistryFiles<T> {
       let since = performance.now();
       for (const { name } of stamped) {
         if (dir !== this.dir) return;
-        this.refresh(name);
+        while (this.refresh(name)) {
+          if (performance.now() - since <= SLICE_MS) continue;
+          await new Promise((resume) => setTimeout(resume, 0));
+          since = performance.now();
+          if (dir !== this.dir) return;
+        }
         if (performance.now() - since > SLICE_MS) {
           // A timer, not setImmediate: what follows an immediate runs before the loop's timers, two slices as one block.
           await new Promise((resume) => setTimeout(resume, 0));
@@ -248,7 +261,7 @@ class RegistryFiles<T> {
       names = [];
     }
     this.dropAllBut(new Set(names));
-    for (const name of names) this.refresh(name);
+    for (const name of names) while (this.refresh(name));
   }
 
   private dropAllBut(present: Set<string>): void {
@@ -260,15 +273,17 @@ class RegistryFiles<T> {
     }
   }
 
-  /** One file read again if its stamp moved; one `parse` refuses is left out until it changes. */
-  private refresh(name: string): void {
+  /** One file read again if its stamp moved; one `parse` refuses is left out until it changes. True when an appended file has
+   *  more to read than this call took. */
+  private refresh(name: string): boolean {
     const file = path.join(this.dir!, name);
     const known = this.held.get(name);
     try {
       // Taken before the read: a write landing in between leaves an older stamp, so it is read again next time.
       const info = fs.statSync(file);
       const stamp = `${info.ino}:${info.size}:${info.mtimeMs}`;
-      if (known?.stamp === stamp) return;
+      if (known?.stamp === stamp) return false;
+      if (this.append) return this.readOn(name, file, info, known);
       const text = fs.readFileSync(file, "utf8");
       let value: T | undefined;
       try {
@@ -279,11 +294,46 @@ class RegistryFiles<T> {
       this.held.set(name, { stamp, value });
       if (!known) this.names = undefined;
     } catch {
-      if (!known) return; // gone or unreadable now: looked at again when it next moves
+      if (!known) return false; // gone or unreadable now: looked at again when it next moves
       this.held.delete(name);
       this.names = undefined;
     }
     this.moved += 1;
+    return false;
+  }
+
+  /** An appended file read on from where the last read stopped (from the start when it was replaced or cut), up to its last
+   *  whole line and at most `APPEND_CHUNK` bytes: a message log of 4 MB took 60 ms to parse whole, at each new message. */
+  private readOn(name: string, file: string, info: fs.Stats, known: { value?: T; ino?: number; read?: number } | undefined): boolean {
+    const from = known?.ino === info.ino && known.read !== undefined && known.read <= info.size && known.value !== undefined
+      ? known.read : 0;
+    const readFrom = (length: number): Buffer => {
+      const bytes = Buffer.alloc(length);
+      const fd = fs.openSync(file, "r");
+      try {
+        return bytes.subarray(0, fs.readSync(fd, bytes, 0, length, from));
+      } finally {
+        fs.closeSync(fd);
+      }
+    };
+    let bytes = readFrom(Math.min(info.size - from, APPEND_CHUNK));
+    // One line longer than a chunk: read to the end rather than never past it.
+    if (bytes.lastIndexOf(10) < 0 && bytes.length === APPEND_CHUNK) bytes = readFrom(info.size - from);
+    const end = bytes.lastIndexOf(10) + 1;  // through the last newline: a line being written waits
+    const text = bytes.subarray(0, end).toString("utf8");
+    let value: T | undefined;
+    try {
+      value = from > 0 && known?.value !== undefined ? this.append!(known.value, text) : this.parse(text);
+    } catch {
+      value = known?.value;
+    }
+    const read = from + end;
+    // Stamped only once the file is read to its end: a file left part-read is not taken as current.
+    const whole = read >= info.size || end === 0;
+    this.held.set(name, { stamp: whole ? `${info.ino}:${info.size}:${info.mtimeMs}` : "", value, ino: info.ino, read });
+    if (!known) this.names = undefined;
+    if (end > 0 || !known) this.moved += 1;
+    return !whole;
   }
 }
 
@@ -300,7 +350,8 @@ function parseRun(text: string): AgentRun {
 const runRecords = new RegistryFiles(
   (name) => isRegistryFile(name) && name.endsWith(".json") && !name.endsWith(".queue.json"), parseRun);
 const messageFiles = new RegistryFiles(
-  (name) => isRegistryFile(name) && name.endsWith(".messages.jsonl"), parseMessages);
+  (name) => isRegistryFile(name) && name.endsWith(".messages.jsonl"), parseMessages,
+  (held, text) => [...held, ...parseMessages(text)]);
 
 /** Follow the run folder: `follower` is called with each file name the one watch reports, and with none when a full read
  *  ended or which files moved is unknown. The panels refresh from this instead of each watching the folder. */
@@ -616,13 +667,19 @@ export function readAgentMessages(): AgentMessage[] {
   const generation = messageFiles.generation();
   // 50 MB of messages (9,222 of them) were deduplicated again on every read: 180 ms of the 267 (perf-critic 2026-11-28).
   if (messages !== undefined && messages.generation === generation) return [...messages.value];
-  const seen = new Set<string>();
+  // Keyed by who, to whom and how long; the words compared only between messages sharing that key. A key holding the whole
+  // text built megabytes of strings on each change: 25 to 40 ms of a Team frame while the logs were first read (2026-12-01).
+  const seen = new Map<string, string[]>();
   const out: AgentMessage[] = [];
-  for (const message of files.flat()) {
-    const key = `${message.from_run} ${message.to_run} ${message.text}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ ...message });
+  for (const file of files) {
+    for (const message of file) {
+      const key = `${message.from_run}\u0000${message.to_run}\u0000${message.text.length}`;
+      const texts = seen.get(key);
+      if (texts?.includes(message.text)) continue;
+      if (texts) texts.push(message.text);
+      else seen.set(key, [message.text]);
+      out.push({ ...message });
+    }
   }
   messages = { generation, value: out };
   return [...out];

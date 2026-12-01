@@ -184,3 +184,47 @@ test("a read after the first full read never lists the folder: it stamps only th
     fs.rmSync(root, { recursive: true });
   }
 });
+
+test("an appended message log is read on from where the last read stopped, and read whole again once replaced", async (t) => {
+  if (!fs.existsSync(built)) return t.skip("run npm run compile first");
+  const root = path.join(TEST_OUT, `messages-append-${process.pid}-${Date.now()}`);
+  const directory = path.join(root, ".galaius", "out", "agents");
+  fs.mkdirSync(directory, { recursive: true });
+  const previousHome = process.env.HOME;
+  process.env.HOME = root;
+  const reads: number[] = [];
+  const nodeFs = require_("fs");
+  const original = nodeFs.readSync;
+  nodeFs.readSync = (...args: unknown[]) => { const got = (original as Function)(...args); reads.push(got); return got; };
+  try {
+    delete require_.cache[require_.resolve(built)];
+    const reader = require_(built);
+    const line = (text: string) => JSON.stringify({ from_run: "a", to_run: "b", text }) + "\n";
+    const file = path.join(directory, "b.messages.jsonl");
+    fs.writeFileSync(file, Array.from({ length: 2000 }, (_, index) => line(`old ${index}`)).join(""));
+    reader.readAgentMessages();
+    await reader.registryReady();
+    assert.equal(reader.readAgentMessages().length, 2000);
+    reads.length = 0;
+    let seen = reported(reader, "b.messages.jsonl");
+    fs.appendFileSync(file, line("new") + '{"from_run":"a","to_run":"b","text":"half');
+    await seen;
+    assert.deepEqual(reader.readAgentMessages().slice(-1).map((m: { text: string }) => m.text), ["new"], "the half-written line waits");
+    assert.ok(reads.reduce((sum, got) => sum + got, 0) < 200, `only the added bytes were read: ${reads}`);
+    seen = reported(reader, "b.messages.jsonl");
+    fs.appendFileSync(file, ' done"}\n');
+    await seen;
+    assert.deepEqual(reader.readAgentMessages().slice(-2).map((m: { text: string }) => m.text), ["new", "half done"]);
+    const replacement = `${file}.next`;
+    fs.writeFileSync(replacement, line("fresh"));
+    seen = reported(reader, "b.messages.jsonl");
+    fs.renameSync(replacement, file);
+    await seen;
+    assert.deepEqual(reader.readAgentMessages().map((m: { text: string }) => m.text), ["fresh"], "a replaced log is read whole");
+  } finally {
+    nodeFs.readSync = original;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    fs.rmSync(root, { recursive: true });
+  }
+});

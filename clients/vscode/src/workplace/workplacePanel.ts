@@ -39,6 +39,8 @@ export class WorkplacePanel {
   private historyOpen = false;
   /** What the reader searches the history for. */
   private historyQuery = "";
+  /** Whether the first frame's cold reads were done ahead of it. */
+  private warmed = false;
   /** A frame is being painted, and another was asked for meanwhile. */
   private painting = false;
   private paintAgain = false;
@@ -182,19 +184,23 @@ export class WorkplacePanel {
     return { runs: WorkplacePanel.withDeclared(scopeStore()?.runs() ?? readAgentRuns(), org), org };
   }
 
-  private state({ runs, org } = this.frame()): TeamState {
+  private state(
+    { runs, org } = this.frame(),
+    stepsOf: (runId: string) => ReturnType<typeof recentActivity> = (runId) => recentActivity(runId, STEP_WINDOW),
+    facultiesFor: (path: string | null | undefined) => string[] = (path) => WorkplacePanel.facultiesOfDefinition(path),
+  ): TeamState {
     // Read once per frame: asked per run, the org (built from the workspace's agent graph) took 23 s of one minute (2026-11-30).
     const company = companyOf(org) ?? undefined;
     return buildTeam(
       runs as never,
       // The whole recent window, not one event: the vendor emits housekeeping constantly, and a
       // finished worker's room is found by walking back to the last thing it actually did.
-      (runId) => recentActivity(runId, STEP_WINDOW),
+      stepsOf,
       Date.now() / 1000,
       readAgentMessages() as never,
       // What each one can DO, read from its own definition file. The parsing lives in
       // capabilities.ts and the filesystem read lives HERE, at the edge, so teamState stays pure.
-      (run) => WorkplacePanel.facultiesOfDefinition(run.definition_path),
+      (run) => facultiesFor(run.definition_path),
       // Which DOMAIN each one belongs to. The company file has declared these rooms all along —
       // Quality & Critics, Production & Makers, Research, Records, the Finance Desk — and nothing
       // placed anybody by them, so a finance agent stood among the code reviewers.
@@ -402,6 +408,25 @@ export class WorkplacePanel {
     };
     const frame = this.frame();
     if (!await turn()) return;
+    if (!this.warmed) {
+      // The first frame reads every speaking run's transcript tail and every definition cold: 300 ms in one block on
+      // opening (tester round 2). A dry run of the room names what it will read; it is read first, in slices.
+      const asked = new Set<string>(frame.runs.filter((run) => run.status === "running").map((run) => run.run_id));
+      const definitions = new Set<string>();
+      this.state(frame, (runId) => { asked.add(runId); return []; }, (path) => { if (path) definitions.add(path); return []; });
+      if (!await turn()) return;
+      let slice = performance.now();
+      for (const read of [...[...asked].map((runId) => () => recentActivity(runId, STEP_WINDOW)),
+                          ...[...definitions].map((path) => () => WorkplacePanel.facultiesOfDefinition(path))]) {
+        read();
+        if (performance.now() - slice > 8) {
+          if (!await turn()) return;
+          slice = performance.now();
+        }
+      }
+      if (!await turn()) return;
+      this.warmed = true;
+    }
     const state = this.state(frame);
     if (!await turn()) return;
     // Once the document is up, push the new scene into it instead of replacing it. This is the
