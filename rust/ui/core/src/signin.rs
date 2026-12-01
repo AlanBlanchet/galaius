@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::api::WindowSession;
 use crate::client::{Error, Server, Session};
+use crate::tokens::{Theme, Tokens};
 
 /// How long the window waits for the browser's answer.
 pub const PATIENCE: Duration = Duration::from_secs(10 * 60);
@@ -33,9 +34,9 @@ impl Pkce {
         URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()))
     }
 
-    /// The page the browser opens.
-    pub fn page(&self, server: &Server, port: u16) -> String {
-        format!("{}/v1/auth/window?port={port}&state={}&challenge={}", server.as_str(), self.state, self.challenge())
+    /// The page the browser opens; `theme`: the window's, so its consent card is drawn in the same one.
+    pub fn page(&self, server: &Server, port: u16, theme: Theme) -> String {
+        format!("{}/v1/auth/window?port={port}&state={}&challenge={}&theme={}", server.as_str(), self.state, self.challenge(), theme.name())
     }
 }
 
@@ -70,10 +71,18 @@ pub fn code_of(request_line: &str, state: &str) -> Option<String> {
 const DONE: &str = "Galaius est ouvert dans sa fenêtre. Vous pouvez fermer cet onglet.";
 const REFUSED: &str = "La fenêtre Galaius n’a pas pu se connecter : elle dit pourquoi et propose de réessayer.";
 
-fn page(words: &str) -> String {
-    // The browser's own theme: a dark window is never followed by a white tab, nor a light one by a black tab.
+/// The tab's last words, in the window's theme and tokens: a dark window is never followed by a white tab, nor a light one
+/// by a black tab.
+fn page(words: &str, theme: Theme) -> String {
+    let tokens = Tokens::built_in();
+    let token = |group: &str, key: &str| tokens.text(theme, group, key).unwrap_or("inherit").to_owned();
     format!(
-        "<!doctype html><meta charset=utf-8><meta name=color-scheme content=\"light dark\"><title>Galaius</title><style>body{{font:16px Inter,system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;background:#eff0f1;color:#3f4250}}@media (prefers-color-scheme:dark){{body{{background:#0f1320;color:#b8bac0}}}}</style><p>{words}</p>"
+        "<!doctype html><html data-theme={}><meta charset=utf-8><meta name=color-scheme content={}><title>Galaius</title><style>body{{font:16px {},system-ui,sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;background:{};color:{}}}</style><p>{words}</p>",
+        theme.name(),
+        theme.name(),
+        token("typography", "body-font-family"),
+        token("surface", "page"),
+        token("color", "neutral-text"),
     )
 }
 
@@ -81,12 +90,13 @@ fn answer(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
 }
 
-/// The whole sign-in: `open` shows the page (the system browser); the session is saved for the next start.
-pub fn sign_in(server: &Server, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Session, Error> {
+/// The whole sign-in: `open` shows the page (the system browser), drawn in the window's `theme`; the session is saved for
+/// the next start.
+pub fn sign_in(server: &Server, theme: Theme, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Session, Error> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| Error::Network(error.to_string()))?;
     let port = listener.local_addr().map_err(|error| Error::Network(error.to_string()))?.port();
     let pkce = Pkce::new();
-    open(&pkce.page(server, port)).map_err(|error| Error::Network(format!("the browser did not open: {error}")))?;
+    open(&pkce.page(server, port, theme)).map_err(|error| Error::Network(format!("the browser did not open: {error}")))?;
     listener.set_nonblocking(true).map_err(|error| Error::Network(error.to_string()))?;
     let deadline = Instant::now() + PATIENCE;
     let (mut stream, code) = loop {
@@ -115,8 +125,8 @@ pub fn sign_in(server: &Server, open: impl FnOnce(&str) -> std::io::Result<()>) 
     // The tab is answered once the code is traded: it says what the window will say.
     let granted = exchange(server, &code, &pkce.verifier);
     match &granted {
-        Ok(_) => answer(&mut stream, "200 OK", &page(DONE)),
-        Err(_) => answer(&mut stream, "200 OK", &page(REFUSED)),
+        Ok(_) => answer(&mut stream, "200 OK", &page(DONE, theme)),
+        Err(_) => answer(&mut stream, "200 OK", &page(REFUSED, theme)),
     }
     let granted = granted?;
     let session = Session { server: server.clone(), cookie: granted.cookie, token: granted.token, csrf_token: granted.csrf_token, expires_at: granted.session_expires_at };
@@ -130,10 +140,10 @@ fn exchange(server: &Server, code: &str, verifier: &str) -> Result<WindowSession
 }
 
 /// The session kept from an earlier start, else a new sign-in.
-pub fn session(server: &Server, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Session, Error> {
+pub fn session(server: &Server, theme: Theme, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Session, Error> {
     match Session::load(server) {
         Some(session) => Ok(session),
-        None => sign_in(server, open),
+        None => sign_in(server, theme, open),
     }
 }
 
@@ -168,10 +178,20 @@ mod tests {
     }
 
     #[test]
-    fn the_page_carries_port_state_and_challenge() {
+    fn the_page_carries_port_state_challenge_and_the_windows_theme() {
         let pkce = Pkce::new();
-        let page = pkce.page(&Server::from("https://galaius.example"), 41234);
+        let page = pkce.page(&Server::from("https://galaius.example"), 41234, Theme::Dark);
         assert!(page.starts_with("https://galaius.example/v1/auth/window?port=41234&state="));
-        assert!(page.ends_with(&format!("&challenge={}", pkce.challenge())));
+        assert!(page.ends_with(&format!("&challenge={}&theme=dark", pkce.challenge())));
+    }
+
+    #[test]
+    fn the_last_tab_is_drawn_in_the_windows_theme() {
+        let tokens = Tokens::built_in();
+        for theme in [Theme::Dark, Theme::Light] {
+            let tab = page(DONE, theme);
+            assert!(tab.contains(&format!("background:{}", tokens.text(theme, "surface", "page").unwrap())), "{tab}");
+            assert!(tab.contains(&format!("data-theme={}", theme.name())) && !tab.contains("prefers-color-scheme"));
+        }
     }
 }

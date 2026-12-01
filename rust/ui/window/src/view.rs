@@ -20,6 +20,7 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::brand;
 use crate::meter::Meter;
 use crate::theme::Theme;
 
@@ -84,6 +85,8 @@ impl Bench {
 pub struct Galaius {
     state: State,
     theme: Theme,
+    /// The platform's mark, drawn for this theme.
+    mark: Arc<Image>,
     server: Server,
     client: Option<Client>,
     tx: async_channel::Sender<Message>,
@@ -134,6 +137,7 @@ impl Galaius {
         lines.set_follow_mode(FollowMode::Tail);
         let mut view = Self {
             state: State::default(),
+            mark: brand::mark(theme.mode),
             theme,
             server,
             client: None,
@@ -162,7 +166,7 @@ impl Galaius {
     fn sign_in(&mut self, again: bool) {
         self.follow.fetch_add(1, Ordering::SeqCst);
         self.listing.fetch_add(1, Ordering::SeqCst);
-        let (tx, server) = (self.tx.clone(), self.server.clone());
+        let (tx, server, mode) = (self.tx.clone(), self.server.clone(), self.theme.mode);
         self.sign_in_page = None;
         std::thread::spawn(move || {
             if again {
@@ -176,11 +180,11 @@ impl Galaius {
                 }
             };
             let fresh = |server: &Server| -> Result<(Client, _), Error> {
-                let client = Client::new(signin::sign_in(server, opener.clone())?);
+                let client = Client::new(signin::sign_in(server, mode, opener.clone())?);
                 let bootstrap = client.bootstrap()?;
                 Ok((client, bootstrap))
             };
-            let signed = signin::session(&server, opener.clone()).and_then(|session| {
+            let signed = signin::session(&server, mode, opener.clone()).and_then(|session| {
                 let mut client = Client::new(session);
                 match client.renew_if_due().and_then(|()| client.bootstrap()) {
                     Ok(bootstrap) => Ok((client, bootstrap)),
@@ -379,7 +383,7 @@ impl Galaius {
                     .flex()
                     .items_center()
                     .gap(theme.size.s12)
-                    .child(div().size(theme.size.mark).rounded_full().bg(colour.primary).flex().items_center().justify_center().text_color(colour.on_primary).font_weight(FontWeight::BOLD).child("G"))
+                    .child(img(self.mark.clone()).flex_none().size(theme.size.mark))
                     .child(
                         div()
                             .flex()
@@ -401,7 +405,7 @@ impl Galaius {
                     // A failed read is said on this one line (the rows keep their place), its full words on hover.
                     .when_some(self.state.list_error.as_ref(), |line, error| {
                         let words = format!("Liste non mise à jour : {}", error_words(error, false));
-                        line.child(div().id("list-error").flex_1().min_w_0().truncate().text_color(colour.warning).child(words.clone()).tooltip(move |_, cx| cx.new(|_| Words(words.clone())).into()))
+                        line.child(div().id("list-error").flex_1().min_w_0().truncate().text_color(colour.warning).child(words.clone()).tooltip(move |_, cx| cx.new(|_| Words(words.clone(), px(0.0))).into()))
                     })
                     .when(self.state.list_error.is_none(), |line| line.child(div().flex_1()))
                     .child(if self.query.trim().is_empty() { count.to_string() } else { format!("{count} / {}", self.state.conversations.len()) }),
@@ -488,10 +492,14 @@ impl Galaius {
                 .px(theme.size.s16)
                 .py(theme.size.s12)
                 .rounded(theme.size.radius_container)
-                .bg(colour.raised)
-                .border_l_2()
-                .border_color(colour.primary)
+                // The panel's ground and a hairline: a card in both themes (the light page and its weak ground are one shade apart).
+                .bg(colour.panel)
+                .border_1()
+                .border_color(colour.border_weak)
+                .relative()
                 .text_color(colour.text_strong)
+                // Its accent: a bar of its own (an element's border is one colour on every side).
+                .child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).rounded_l(theme.size.radius_container).bg(colour.primary))
                 .child(self.prose(index, &item.text))
                 .into_any_element(),
             ItemKind::Said | ItemKind::Stated => div().w_full().text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
@@ -589,6 +597,7 @@ impl Galaius {
         let ended = open.state.ended();
         let (live_colour, live, why) = self.live_words();
         let place = open.machine_name.clone().map(|name| format!(" · {name}")).unwrap_or_default();
+        let asked = whole_ask(&open.title, &self.state.lines);
         let title = open.title.clone();
         let unseen = self.unseen;
         div()
@@ -621,7 +630,13 @@ impl Galaius {
                                     .text_size(theme.size.heading)
                                     .line_height(theme.size.heading_line)
                                     .text_color(colour.text_strong)
-                                    .child(title),
+                                    .child(title)
+                                    // A name is its ask's first words (the platform's rule: 48 characters, whole words); the whole ask
+                                    // on hover, opened under the title (visual-critic 3b65b9a3 #10).
+                                    .when_some(asked, |title, asked| {
+                                        let below = theme.size.heading_line + theme.size.caption_line;
+                                        title.tooltip(move |_, cx| cx.new(|_| Words(asked.clone(), below)).into())
+                                    }),
                             )
                             .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(format!("{}{place}", state_words(open.state)))),
                     )
@@ -640,7 +655,7 @@ impl Galaius {
                             .text_color(live_colour)
                             .child(div().size(px(8.0)).rounded_full().bg(live_colour))
                             .child(live)
-                            .when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone())).into())),
+                            .when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone(), px(0.0))).into())),
                     )),
             )
             .child(
@@ -714,7 +729,7 @@ impl Galaius {
                     .bg(colour.panel)
                     .border_1()
                     .border_color(colour.border_weak)
-                    .child(div().size(theme.size.mark_large).rounded_full().bg(colour.primary).flex().items_center().justify_center().text_color(colour.on_primary).text_size(theme.size.heading).font_weight(FontWeight::BOLD).child("G"))
+                    .child(img(self.mark.clone()).size(theme.size.mark_large))
                     .child(div().font_family(theme.heading_font.clone()).text_size(theme.size.heading).line_height(theme.size.heading_line).text_color(colour.text_strong).child(title.to_owned()))
                     .child(div().text_color(colour.text).line_height(theme.size.small_line).child(words))
                     // The page it asked the browser for: openable again, and copyable when no browser opened.
@@ -933,13 +948,22 @@ fn step_whole(item: &TranscriptItem) -> String {
     serde_json::from_str::<serde_json::Value>(words).ok().and_then(|value| serde_json::to_string_pretty(&value).ok()).unwrap_or_else(|| words.clone())
 }
 
-/// A tooltip of words.
-struct Words(String);
+/// The words a conversation was started with, when its name (`title`) says less: its first message, up to `ASK_SHOWN` characters.
+fn whole_ask(title: &str, lines: &[TranscriptItem]) -> Option<String> {
+    const ASK_SHOWN: usize = 600;
+    let asked = lines.iter().find(|item| item.kind == ItemKind::Sent)?.text.trim();
+    let shown: String = asked.chars().take(ASK_SHOWN).collect();
+    let shown = if shown.len() < asked.len() { format!("{}…", shown.trim_end()) } else { shown };
+    (!asked.is_empty() && asked != title.trim()).then_some(shown)
+}
+
+/// A tooltip of words, opened `below` the pointer (a title's hover opens under the title, never over it).
+struct Words(String, Pixels);
 
 impl Render for Words {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = gpui_kit::component::theme::Theme::global(cx);
-        div().max_w(px(420.0)).px(px(8.0)).py(px(4.0)).rounded(px(6.0)).bg(theme.colors.popover).border_1().border_color(theme.colors.border).text_color(theme.colors.popover_foreground).text_size(px(12.0)).child(self.0.clone())
+        div().pt(self.1).child(div().max_w(px(420.0)).px(px(8.0)).py(px(4.0)).rounded(px(6.0)).bg(theme.colors.popover).border_1().border_color(theme.colors.border).text_color(theme.colors.popover_foreground).text_size(px(12.0)).child(self.0.clone()))
     }
 }
 
@@ -957,7 +981,7 @@ pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, plain, step_whole, step_words, tool_words};
+    use super::{ago, plain, step_whole, step_words, tool_words, whole_ask};
     use chrono::{TimeZone, Utc};
     use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
@@ -980,5 +1004,18 @@ mod tests {
         assert_eq!(plain("- une étape"), "une étape");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "actions=[{'type': 'click'}]".into(), ..item.clone() }), "[{'type': 'click'}]");
         assert_eq!((tool_words(Some("Bash")).as_str(), tool_words(Some("thinking")).as_str(), tool_words(Some("mcp__galaius__screenshot")).as_str()), ("Terminal", "Réflexion", "galaius · screenshot"));
+    }
+
+    #[test]
+    fn the_title_hover_gives_the_whole_ask_only_when_the_name_says_less() {
+        let sent = |text: &str| TranscriptItem { at: 0.0, kind: ItemKind::Sent, text: text.into(), tool: None, input: String::new() };
+        let said = TranscriptItem { kind: ItemKind::Said, ..sent("Je regarde.") };
+        let ask = "Le déploiement de ce matin a échoué deux fois de suite. Regarde les journaux.";
+        assert_eq!(whole_ask("Le déploiement de ce matin a échoué deux fois de", &[said.clone(), sent(ask), sent("ok")]).as_deref(), Some(ask));
+        assert_eq!(whole_ask("Bonjour", &[sent("Bonjour")]), None);
+        assert_eq!(whole_ask("Bonjour", &[said]), None);
+        let long = "é".repeat(700);
+        let shown = whole_ask("é", &[sent(&long)]).unwrap();
+        assert_eq!((shown.chars().count(), shown.ends_with('…')), (601, true));
     }
 }
