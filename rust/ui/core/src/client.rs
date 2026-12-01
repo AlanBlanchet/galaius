@@ -120,7 +120,11 @@ impl Session {
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        io::Write::write_all(&mut options.open(&path)?, &serde_json::to_vec(self).map_err(io::Error::other)?)
+        let mut file = options.open(&path)?;
+        // A file made before (or by another program) is narrowed too: the mode above only applies at creation.
+        #[cfg(unix)]
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        io::Write::write_all(&mut file, &serde_json::to_vec(self).map_err(io::Error::other)?)
     }
 
     pub fn forget(server: &Server) {
