@@ -791,7 +791,7 @@ test("the installed compiled ChatView cold-starts a root conversation without ch
       ["../shared", { resolveCommand: () => ["galaius", ["mcp"]] }],
       ["./conversationBackend", { resolveConversationBackend: async () => ({
         available: true, command: "galaius", args: ["agents", "console"],
-      }), conversationExtensionVersion: () => "0.39.0" }],
+      }), conversationRuntimeMinimum: () => "0.39.0" }],
       ["../agents/runStatus", { runStatusOf: (status: unknown) => status }],
       ["./conversationClient", {
         createConversationClient: () => conversationClient,
@@ -872,7 +872,7 @@ test("a compatible local bridge that exits before initialize survives a fresh ex
   // version file beside the fixture instead of beside this executable.
   fs.copyFileSync(path.resolve("test/fixtures/fakeHost.ts"), executable);
   fs.chmodSync(executable, 0o700);
-  // Compatible = the version this extension requires (`conversationExtensionVersion`).
+  // Compatible = the version this extension requires (`conversationRuntimeMinimum`).
   const extensionVersion = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8")).version;
   fs.writeFileSync(`${executable}.version`, `${extensionVersion}\n`);
   fs.rmSync(launches, { force: true });
@@ -1017,7 +1017,7 @@ test("stored conversation continuation is gated only by its typed resume capabil
     ["../shared", { resolveCommand: () => ["galaius", ["mcp"]] }],
     ["./conversationBackend", { resolveConversationBackend: async () => ({
       available: true, command: "galaius", args: ["agents", "console"],
-    }), conversationExtensionVersion: () => "0.39.0" }],
+    }), conversationRuntimeMinimum: () => "0.39.0" }],
     ["../agents/runStatus", { runStatusOf: (status: unknown) => status }],
     ["../team/org", { companyOf: () => undefined, definitionFile: () => undefined,
       readOrg: () => undefined }],

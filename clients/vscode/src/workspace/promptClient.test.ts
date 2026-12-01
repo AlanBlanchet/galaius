@@ -19,7 +19,7 @@ test("the verified project backend owns prompt catalog read and CAS write", asyn
     GIT_ASKPASS: "/bin/false", BROWSER: "/bin/false" });
   try {
     const backend = await resolveConversationBackend({
-      projectPath: path.resolve("..", ".."), extensionVersion: "0.39.0", workspaceRoot: data,
+      projectPath: path.resolve("..", ".."), minimumVersion: "0.39.0", workspaceRoot: data,
     });
     assert.equal(backend.available, true);
     if (!backend.available) return;
@@ -60,7 +60,7 @@ test("a missing Git author identity is actionable before the prompt source is st
     UV_OFFLINE: "1", PYTHONDONTWRITEBYTECODE: "1" });
   try {
     const backend = await resolveConversationBackend({ projectPath: path.resolve("../.."),
-      extensionVersion: "0.39.0", workspaceRoot: root });
+      minimumVersion: "0.39.0", workspaceRoot: root });
     assert.equal(backend.available, true);
     if (!backend.available) return;
     const result = await promptRequest(backend, ["commit", "--message", "operator commit"]);
@@ -112,7 +112,7 @@ test("the typed prompt boundary publishes through one local service without expo
     GALAIUS_PROMPT_VSCODE_ROOT: path.join(root, "vscode"), UV_OFFLINE: "1", PYTHONDONTWRITEBYTECODE: "1" });
   try {
     const backend = await resolveConversationBackend({ projectPath: path.resolve("../.."),
-      extensionVersion: "0.39.0", workspaceRoot: root });
+      minimumVersion: "0.39.0", workspaceRoot: root });
     assert.equal(backend.available, true);
     if (!backend.available) return;
     const result = await promptRequest(backend, ["publish", "--endpoint", `http://127.0.0.1:${address.port}`,

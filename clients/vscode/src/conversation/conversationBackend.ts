@@ -9,22 +9,41 @@ export type ConversationBackend =
 
 export interface ConversationBackendOptions {
   projectPath?: string;
-  extensionVersion: string;
+  /** The oldest galaius whose conversation bridge this extension speaks; any later one of the same major is taken. */
+  minimumVersion: string;
   workspaceRoot: string;
   path?: string;
   platform?: NodeJS.Platform;
   pathExt?: string;
 }
 
-export function conversationExtensionVersion(): string {
+/** The manifest's `galaiusRuntime.minimum`, else the extension's own version. An exact match on the version left the side bar
+ *  without its bridge each time the runtime moved ahead of the installed extension (0.44.3 against 0.44.2, 2026-12-01). */
+export function conversationRuntimeMinimum(): string {
   try {
     const manifest = JSON.parse(fs.readFileSync(extensionManifest(), "utf8"));
+    const minimum = manifest.galaiusRuntime?.minimum;
+    if (typeof minimum === "string" && SEMVER.test(minimum)) return minimum;
     return typeof manifest.version === "string" ? manifest.version : "";
   } catch { return ""; }
 }
 
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
+
+/** A runtime the bridge works with: the minimum's major, at or above the minimum (the server's own floor on galaius). */
+export function runtimeCompatible(found: string | undefined, minimum: string): boolean {
+  const have = found?.match(SEMVER)?.slice(1).map(Number);
+  const need = minimum.match(SEMVER)?.slice(1).map(Number);
+  if (!have || !need || have[0] !== need[0]) return false;
+  return have[1] !== need[1] ? have[1] > need[1] : have[2] >= need[2];
+}
+
+/** The CLI is a Python start: 1.4 to 3.0 s on a loaded machine (load 17, 2026-12-01), so 3 s timed out about one start in
+ *  three and the side bar lost its bridge as "could not be verified". The bound every other CLI call has. */
+const VERSION_TIMEOUT_MS = 10_000;
+
 const versionOf = (command: string): Promise<string | undefined> => new Promise((resolve) => {
-  execFile(command, ["--version"], { timeout: 3_000, windowsHide: true }, (error, stdout) => {
+  execFile(command, ["--version"], { timeout: VERSION_TIMEOUT_MS, windowsHide: true }, (error, stdout) => {
     if (error) resolve(undefined);
     else resolve(stdout.match(/\d+\.\d+\.\d+/)?.[0]);
   });
@@ -88,17 +107,17 @@ export async function resolveConversationBackend(
     options.pathExt ?? process.env.PATHEXT ?? ".EXE;.CMD;.BAT",
   );
   if (candidates.length === 0) {
-    return { available: false, reason: `Install galaius ${options.extensionVersion}, then reload the window.` };
+    return { available: false, reason: `Install galaius ${options.minimumVersion} or newer, then reload the window.` };
   }
   let observedVersion: string | undefined;
   for (const command of candidates) {
     const foundVersion = await versionOf(command);
     observedVersion ??= foundVersion;
-    if (foundVersion === options.extensionVersion) return { available: true, command, args, origin: "local_path" };
+    if (runtimeCompatible(foundVersion, options.minimumVersion)) return { available: true, command, args, origin: "local_path" };
   }
   const found = observedVersion ? `Found ${observedVersion}; ` : "The installed version could not be verified; ";
   return {
     available: false,
-    reason: `${found}galaius ${options.extensionVersion} is required. Update it, then reload the window.`,
+    reason: `${found}galaius ${options.minimumVersion} or a later ${options.minimumVersion.split(".")[0]}.x is required. Update it, then reload the window.`,
   };
 }
