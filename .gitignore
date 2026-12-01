@@ -43,3 +43,4 @@ vscode-extension/src/settings.json
 # Stamped by scripts/release.py into a source snapshot, never committed
 galaius/data/build.json
 rust/target/
+rust/ui/target/
