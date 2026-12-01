@@ -586,7 +586,8 @@ impl Galaius {
             let empty = if self.state.conversations.is_empty() { "Aucune conversation pour l’instant." } else { "Choisissez une conversation." };
             return div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak).child(empty).into_any_element();
         };
-        let (live_colour, live, why) = if open.state.ended() { (colour.text_weak, state_words(open.state).to_owned(), None) } else { self.live_words() };
+        let ended = open.state.ended();
+        let (live_colour, live, why) = self.live_words();
         let place = open.machine_name.clone().map(|name| format!(" · {name}")).unwrap_or_default();
         let title = open.title.clone();
         let unseen = self.unseen;
@@ -624,7 +625,7 @@ impl Galaius {
                             )
                             .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(format!("{}{place}", state_words(open.state)))),
                     )
-                    .child(
+                    .when(!ended, |header| header.child(
                         div()
                             .id("live")
                             .flex_none()
@@ -640,7 +641,7 @@ impl Galaius {
                             .child(div().size(px(8.0)).rounded_full().bg(live_colour))
                             .child(live)
                             .when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone())).into())),
-                    ),
+                    )),
             )
             .child(
                 div()
@@ -735,9 +736,9 @@ impl Galaius {
                     .when_some(failed, |card, failed| {
                         // Only a lost session asks for a new sign-in; any other failure tries the kept one again.
                         let again = failed == Error::SignedOut;
-                        card.when_some(self.tried_at, |card, at| {
-                            card.child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(format!("Dernier essai à {}", at.format("%H:%M:%S"))))
-                        })
+                        // Its line is there at rest too (empty): the first press never moves the button (visual-critic 3b65b9a3 N2).
+                        let tried = self.tried_at.map(|at| format!("Dernier essai à {}", at.format("%H:%M:%S"))).unwrap_or_default();
+                        card.child(div().h(theme.size.caption_line).text_size(theme.size.caption).line_height(theme.size.caption_line).text_color(colour.text_weak).child(tried))
                         .child(self.button("retry", if again { "Se connecter" } else { "Réessayer" }, true).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                             view.state.phase = Phase::SigningIn;
                             view.tried_at = Some(chrono::Local::now());
@@ -834,6 +835,7 @@ impl Render for Galaius {
             .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
                 view.search.update(cx, |search, cx| search.set_value("", window, cx));
                 view.query.clear();
+                view.open_steps.clear();
                 window.focus(&view.focus, cx);
                 cx.notify();
             }))
@@ -904,10 +906,15 @@ fn step_words(item: &TranscriptItem) -> String {
             return value.lines().next().unwrap_or("").to_owned();
         }
     }
-    // `key='value' other='…'`: the first value.
+    // `key='value' other='…'`: the first value; unquoted (`actions=[…]`): what follows the `=`, on one line.
     if let Some((_, rest)) = input.split_once("='") {
         if let Some((value, _)) = rest.split_once('\'') {
             return value.to_owned();
+        }
+    }
+    if let Some((key, rest)) = input.split_once('=') {
+        if !key.is_empty() && key.chars().all(|letter| letter.is_alphanumeric() || letter == '_') {
+            return rest.lines().next().unwrap_or("").trim().to_owned();
         }
     }
     input.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
@@ -971,6 +978,7 @@ mod tests {
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "{\"pattern\":\"TODO\",\"path\":\"src\"}".into(), ..item.clone() }), "TODO");
         assert_eq!(plain("## Cause : **4,1 s** dans `door`"), "Cause : 4,1 s dans door");
         assert_eq!(plain("- une étape"), "une étape");
+        assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "actions=[{'type': 'click'}]".into(), ..item.clone() }), "[{'type': 'click'}]");
         assert_eq!((tool_words(Some("Bash")).as_str(), tool_words(Some("thinking")).as_str(), tool_words(Some("mcp__galaius__screenshot")).as_str()), ("Terminal", "Réflexion", "galaius · screenshot"));
     }
 }
