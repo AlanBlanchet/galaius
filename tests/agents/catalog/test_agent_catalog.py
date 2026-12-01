@@ -243,6 +243,29 @@ def test_caches_an_older_galaius_kept_at_the_top_of_its_folder_move_into_one_fol
     assert (moved / "agent-catalog.json").read_text() == "{}" and time.time() - moved.stat().st_mtime > 2 * day   # its age kept: goes in 11 days
 
 
+def test_tidying_old_caches_never_follows_a_link_nor_removes_a_folder_it_did_not_write(catalog_home, monkeypatch, tmp_path_factory):
+    """A legacy name or a connection key held by a link or a folder is not a cache file this galaius wrote: it stays, and what
+    it points at stays too, however old."""
+    monkeypatch.setattr(CatalogConnection, "_tidied", {})
+    top, outside, old = catalog_home, tmp_path_factory.mktemp("outside"), time.time() - 30 * 86400
+    mine = CatalogConnection(endpoint="http://127.0.0.1:8767", auth_mode="preview", workspace_id=uuid4())
+    (outside / "kept.json").write_text("kept")
+    names = [f"agent-catalog-cache-{mine._key()}.json", "agent-catalog-cache-0123456789abcdef.json", "agent-tools-fedcba9876543210.json"]
+    for name in names:
+        (top / name).symlink_to(outside / "kept.json")
+    for name in ("agent-tools-cache.json", f"agent-catalog-cache-{'e' * 16}.json"):
+        (top / name).mkdir()
+    os.utime(outside, (old, old))
+    (top / "connections").mkdir()
+    (top / "connections" / "00000000000000bb").symlink_to(outside)
+    os.utime(top / "connections" / "00000000000000bb", (old, old), follow_symlinks=False)
+    mine.cache("agent-catalog.json")
+    assert all((top / name).is_symlink() for name in names) and (top / "agent-tools-cache.json").is_dir()
+    assert (top / f"agent-catalog-cache-{'e' * 16}.json").is_dir() and not (top / "connections" / ("e" * 16)).exists()
+    assert (outside / "kept.json").read_text() == "kept" and (top / "connections" / "00000000000000bb").is_symlink()
+    assert not (top / "connections" / "0123456789abcdef").exists() and not (top / "connections" / mine._key() / "agent-catalog.json").exists()
+
+
 @pytest.mark.parametrize("refusal", [401, 403, 404])
 def test_deleted_cache_resync_and_network_fallback_auth_revocation(catalog_home, capsys, refusal):
     connection = CatalogConnection(endpoint="http://127.0.0.1:8767", auth_mode="preview", workspace_id=uuid4())
