@@ -329,8 +329,8 @@ class CommunityAgent(CommunityEntryRef):
     @staticmethod
     def facts(entry: CommunityPrompt) -> list[str]:
         """Who made it, how much the community uses it (`ranked`), how popular and how fresh, its licence and its source, each when known."""
-        return [said for said in (plain_line(entry.author.display_name, AUTHOR_MAX), CommunityAgent.ranked(entry.rank), f"{entry.stars} stars" if entry.stars is not None else "",
-                                  f"{entry.downloads} downloads a month" if entry.downloads is not None else "",
+        return [said for said in (plain_line(entry.author.display_name, AUTHOR_MAX), CommunityAgent.ranked(entry.rank), f"{entry.stars:,} stars" if entry.stars is not None else "",
+                                  f"{entry.downloads:,} downloads a month" if entry.downloads is not None else "",
                                   f"updated {entry.source_updated_at:%Y-%m-%d}" if entry.source_updated_at else "", entry.licence or "", entry.origin_url or "") if said]
 
     @staticmethod
