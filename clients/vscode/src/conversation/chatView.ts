@@ -523,7 +523,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }, 0);
   }
 
-  private conversationRuns(): ConversationRun[] {
+  private conversationRuns(): Map<string, ConversationRun> {
     const runs = new Map<string, ConversationRun>();
     for (const run of readAgentRuns()) {
       const displayed = conversationRun(run);
@@ -533,7 +533,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       const merged = conversationRun(mergeConversationRunSnapshot(runs.get(run.run_id), run));
       if (merged) runs.set(run.run_id, merged);
     }
-    return [...runs.values()];
+    return runs;
   }
 
   private conversationActivity(): {
@@ -541,12 +541,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     billing: BillingPresentation;
     spend: ReturnType<typeof teamSpend>;
   } {
-    const all = this.runId ? this.conversationRuns() : [];
-    const selected = all.find((run) => run.run_id === this.runId);
+    // One map of every run, read once: a refresh built it, copied it to a list and built it again (tester round 3).
+    const byId = this.runId ? this.conversationRuns() : new Map<string, ConversationRun>();
+    const selected = this.runId ? byId.get(this.runId) : undefined;
     if (!selected) return {
       activity: [], billing: billingPresentation([]), spend: teamSpend([], undefined),
     };
-    const byId = new Map(all.map((run) => [run.run_id, run]));
     let root = selected;
     const ancestry = new Set<string>([root.run_id]);
     while (root.parent_run_id && byId.has(root.parent_run_id) && !ancestry.has(root.parent_run_id)) {
@@ -554,7 +554,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       root = byId.get(root.parent_run_id)!;
     }
     const rootId = selected.root_run_id ?? root.run_id;
-    const family = all
+    const family = [...byId.values()]
       .filter((run) => (run.root_run_id ?? run.run_id) === rootId || run.run_id === rootId)
       .sort((left, right) => (left.started_at ?? 0) - (right.started_at ?? 0));
     const children = new Map<string, ConversationRun[]>();
