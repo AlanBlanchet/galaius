@@ -950,7 +950,7 @@ pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, step_whole, step_words, tool_words};
+    use super::{ago, plain, step_whole, step_words, tool_words};
     use chrono::{TimeZone, Utc};
     use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
