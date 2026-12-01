@@ -2,6 +2,7 @@
 followed live."""
 
 import os
+import subprocess
 import sys
 from typing import Annotated
 
@@ -28,4 +29,5 @@ def window(server: Annotated[str | None, Parameter(name="--server")] = None) -> 
                 print(f"galaius window: {why}", file=sys.stderr)
                 raise SystemExit(1)
         program = str(path)
-    os.execv(program, [program, *([server] if server else [])])
+    # Through Popen (`subprocess.run`), as every program galaius starts: where a console would open, the window gets none.
+    raise SystemExit(subprocess.run([program, *([server] if server else [])], check=False).returncode)
