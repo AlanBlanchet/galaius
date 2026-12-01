@@ -1,10 +1,9 @@
 """The cheap pass judging an entry for a need before use (`galaius.agents.catalog.assessment`): code gates refuse alone, a
 judge's cover counts only when its quote is in the text, two judges combine by rule, verdicts are kept per text, a refused
-community entry cannot start and one of our own skills is never refused."""
+community entry cannot start (nor one no judge could judge) and one of our own skills is never refused."""
 
 import hashlib
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import ClassVar
 from uuid import uuid4
 
@@ -34,13 +33,13 @@ class Scripted(Judge):
         if "Split this need" in prompt:
             return {"subtasks": ["measure gaps", "compare to the grid", "report offenders"]}
         if "Sub-tasks:" in prompt:
-            return {"covers": [{"subtask": at, "covered": True, "quote": self.quotes[at - 1]} for at in (1, 2, 3)]}
+            return {"covers": [{"subtask": at, "covered": True, "quote": quote} for at, quote in enumerate(self.quotes, 1)]}
         if "CONTRADICT" in prompt:
             return {"contradictions": [{"line_a": 900, "line_b": 901}]}   # lines the text does not have: no contradiction
         if "DEPRECATED" in prompt:
             return {"deprecated": []}
         if "WORKED EXAMPLE" in prompt:
-            return {"pass": True, "quote": ".card { margin: 6px }"}
+            return {"pass": True, "quote": ".card { margin: 6px }  ->  .card { margin: 8px }"}
         return {"pass": self.verdict}
 
     calls: ClassVar[int] = 0
@@ -53,20 +52,29 @@ def judges(*scripted: Scripted) -> Judges:
 
 
 def judge(family: str, verdict: bool = True) -> Scripted:
-    return Scripted(family=family, model="m", base="https://x.example.org", folder=Path("/nowhere"), verdict=verdict)
+    return Scripted(family=family, model="m", base="https://x.example.org", verdict=verdict)
 
 
 @pytest.fixture(autouse=True)
 def store(monkeypatch, tmp_path):
     monkeypatch.setattr(Store, "root", tmp_path / "kept")
     Scripted.calls = 0
-    Scripted.quotes = (COVER, "compare it to the 4 px grid", "Report each margin that is not a multiple")
+    Scripted.quotes = (COVER, COVER, "compare it to the 4 px grid", "Report each margin that is not a multiple")
 
 
-def test_a_quote_counts_only_when_found_word_for_word_and_long_enough():
+def test_a_quote_counts_only_as_whole_words_long_enough_or_a_whole_line():
     assert found("L2: - measure every gap with the browser's   computed style", BODY)
-    assert not found("Measure every gap with a ruler held to the screen", BODY)   # made up
-    assert not found("grid", BODY) and not found(None, BODY)
+    assert found("**Report each margin** that is `not a multiple`", BODY)                  # markdown marks aside
+    assert not found("Measure every gap with a ruler held to the screen", BODY)            # made up
+    assert not found("easure every gap with the browser", BODY)                            # a fragment inside a word
+    assert not found("with its selector", BODY) and not found("grid", BODY)                # a stock phrase, under 5 words
+    assert found("- Use the grid.", "- Use the grid.\n- Check gaps.\n") and not found(None, BODY)   # a whole short line
+    prose = "Use it when you need to fix spacing, hierarchy and layout issues. Use it for a polish pass."
+    assert found("Use it when you need to fix spacing, hierarchy and layout issues.", prose)   # its sentence, the next one after it
+
+
+def test_a_line_number_must_be_a_number():
+    assert not assessment._line(True, ["a line"]) and assessment._line(1, ["a line"])
 
 
 def test_combined_by_rule_never_an_average():
@@ -85,18 +93,30 @@ def test_code_gates_refuse_without_any_judge_call():
 def test_two_agreeing_judges_admit_a_text_that_covers_the_need_and_its_verdict_is_kept():
     pair = judges(judge("gemini"), judge("mistral"))
     first = Assessor(pair).assess("spacing review", [Candidate(key="a", title="t", body=BODY)])[0]
-    assert (first.fit, first.subtasks, first.quality, first.refused, first.split) == (3, 3, 6, False, False)
-    assert "fit 3/3 · quality 6/6" in first.line() and "judges gemini, mistral" in first.line()
+    assert (first.fit, first.subtasks, first.quality, first.refused, first.split) == (4, 4, 6, False, False)   # the need's own words, then 3 facets
+    assert "fit 4/4 · quality 6/6" in first.line() and "judges gemini, mistral" in first.line()
     asked = Scripted.calls
     again = Assessor(pair).assess("spacing review", [Candidate(key="a", title="t", body=BODY)])[0]
-    assert Scripted.calls == asked and again.fit == 3   # kept per text and need: never asked twice
+    assert Scripted.calls == asked and again.fit == 4   # kept per text and need: never asked twice
+    kept = [path for path in Store.root.iterdir() if path.name.startswith("fit-")]
+    assert COVER in kept[0].read_text()                 # each judge's quotes kept: a verdict can be checked afterwards
 
 
-def test_made_up_covers_refuse_on_fit_with_the_uncovered_subtasks_named():
-    Scripted.quotes = ("Measure gaps with a ruler", "invented line about the grid", "Report each margin that is not a multiple")
-    judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=BODY)])[0]
-    assert judged.refused and judged.fit == 1
-    assert "C1 fit 1/3 sub-tasks covered" in judged.refusal() and "« measure gaps »" in judged.refusal()
+def test_a_judge_split_gates_on_the_need_s_own_words_alone_its_facets_only_rank():
+    Scripted.quotes = (COVER, "Measure gaps with a ruler held up", "an invented line about the grid", "Report each margin that is not a multiple")
+    facets = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=BODY)])[0]
+    assert not facets.refused and facets.fit == 2
+    Scripted.quotes = ("a made up cover of the whole need", COVER, COVER, COVER)
+    need = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="b", title="t", body=BODY + "\n")])[0]
+    assert need.refused and "C1 fit the need itself not covered: « spacing review »" in need.refusal()
+
+
+def test_the_asker_s_subtasks_gate_by_share_and_their_first():
+    Scripted.quotes = ("Measure gaps with a ruler held up", COVER, "Report each margin that is not a multiple")
+    judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=BODY)],
+                                                                         subtasks=("measure gaps", "compare to the grid", "report offenders"))[0]
+    assert judged.refused and judged.fit == 2
+    assert "C1 fit 2/3 sub-tasks covered (≥ 60% and the first needed); not covered: « measure gaps »" in judged.refusal()
 
 
 def test_a_split_passes_the_gate_and_ranks_after_unanimous_ones():
@@ -113,14 +133,29 @@ def test_a_stale_source_and_a_text_without_example_lose_their_items():
 
 
 def test_our_own_skill_is_never_refused_but_reported():
-    Scripted.quotes = ("nothing like this", "nor this one here", "nor this other one")
+    Scripted.quotes = ("nothing like this at all here", "nor this one here at all", "nor this other one at all", "nor this last one at all")
     own = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="skill:x", title="t", body=BODY, own=True)])[0]
     assert own.reasons and not own.refused and "reported for librarian" in own.line()
 
 
-def test_no_judge_reachable_leaves_the_code_gates_and_says_so():
+def test_no_judge_reachable_shows_the_code_gates_and_why_and_a_start_fails_closed():
     judged = Assessor(Judges(())).assess("spacing review", [Candidate(key="a", title="t", body=BODY)])[0]
-    assert not judged.refused and judged.fit is None and "fit not judged" in judged.line()
+    assert not judged.refused and judged.fit is None and "fit not judged" in judged.line() and "no judge of another family" in judged.line()
+    start = Assessor(Judges(())).assess("spacing review", [Candidate(key="a", title="t", body=BODY)], closed=True)[0]
+    assert start.refused and "not judged for this task" in start.refusal()
+
+
+def test_a_login_its_vendor_refuses_hands_over_to_the_next():
+    import urllib.error
+
+    class Spent(Scripted):
+        def ask(self, prompt, key):
+            if key == "spent":
+                raise urllib.error.HTTPError("https://x.example.org", 402, "Payment Required", {}, None)
+            return {"pass": True, "key": key}
+
+    pair = Judges([(Spent(family="mistral", model="m", base="https://x.example.org"), [lambda: "spent", lambda: "second"])])
+    assert pair.each("q") == [{"pass": True, "key": "second"}]
 
 
 def entry(title: str, body: str = BODY) -> CommunityPrompt:
@@ -156,7 +191,24 @@ def test_a_refused_entry_is_listed_last_with_its_reasons_and_cannot_start(served
     fits, unfit = entry("Fits"), entry("Unfit", "- Package the app with a signed installer for every platform.\n")
     served((unfit, fits), judge("gemini"), judge("mistral"))
     text = CommunityAgent.search("spacing review")
-    assert text.index("Fits") < text.index("Unfit") and "REFUSED: cannot be started" in text and "C1 fit: 0/3" in text
-    with pytest.raises(ValueError, match="below threshold for this task: C1 fit 0/3"):
+    assert text.index("Fits") < text.index("Unfit") and "REFUSED: cannot be started" in text and "C1 fit: the need itself not covered" in text
+    with pytest.raises(ValueError, match="below threshold for this task: C1 fit the need itself not covered"):
         CommunityAgent.read(str(unfit.id), "spacing review")
     assert CommunityAgent.read(str(fits.id), "spacing review").title == "Fits"
+
+
+def test_an_unknown_named_entry_is_said_and_the_rest_still_listed(served, monkeypatch):
+    from galaius.agents.catalog.connection import CatalogConnectionError
+
+    fits = entry("Fits")
+    served((fits,), judge("gemini"), judge("mistral"))
+    workspace = community.ServerWorkspace.configured()
+
+    def missing(identity):
+        raise CatalogConnectionError("catalog access refused (HTTP 404)")
+
+    monkeypatch.setattr(community.ServerWorkspace, "configured", classmethod(lambda cls: workspace))
+    workspace.community_entry = missing
+    unknown = str(uuid4())
+    text = CommunityAgent.search("spacing review", None, (), (unknown,))
+    assert "Fits" in text and f"{unknown}: no such entry in the community library" in text
