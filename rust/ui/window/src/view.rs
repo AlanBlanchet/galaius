@@ -32,7 +32,7 @@ const SIDEBAR_WIDTH: f32 = 320.0;
 /// How narrow and wide he can drag the list.
 const SIDEBAR_RANGE: (f32, f32) = (240.0, 520.0);
 
-gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, FollowEnd]);
+gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, ClearSearch, FollowEnd]);
 
 /// The window's keys: the arrows walk the list, Ctrl+F searches it, End goes back to the stream's newest line.
 pub fn bind_keys(cx: &mut App) {
@@ -41,6 +41,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", PreviousConversation, Some("GalaiusWindow")),
         KeyBinding::new("ctrl-f", Search, Some("GalaiusWindow")),
         KeyBinding::new("end", FollowEnd, Some("GalaiusWindow")),
+        KeyBinding::new("escape", ClearSearch, Some("GalaiusWindow")),
     ]);
 }
 
@@ -103,6 +104,8 @@ pub struct Galaius {
     query: String,
     focus: FocusHandle,
     sidebar_width: Pixels,
+    /// When « Réessayer » was last pressed: the failure card says the try happened.
+    tried_at: Option<DateTime<chrono::Local>>,
 }
 
 impl Galaius {
@@ -149,6 +152,7 @@ impl Galaius {
             query: String::new(),
             focus,
             sidebar_width: px(SIDEBAR_WIDTH),
+            tried_at: None,
         };
         view.sign_in(false);
         view
@@ -313,7 +317,7 @@ impl Galaius {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let selected = self.state.selected.as_deref() == Some(conversation.run_id.as_str());
         let run = conversation.run_id.clone();
-        let last = conversation.last.lines().find(|line| !line.trim().is_empty()).unwrap_or("").to_owned();
+        let last = plain(conversation.last.lines().find(|line| !line.trim().is_empty()).unwrap_or(""));
         // A definite width: the list sizes its items to their content, which would push long titles past the panel.
         div()
             .id(index)
@@ -423,7 +427,13 @@ impl Galaius {
                         .size_full()
                         .pb(theme.size.s8),
                     )
-                    .child(Scrollbar::vertical(&self.rows)),
+                    .child(Scrollbar::vertical(&self.rows))
+                    .when(count == 0 && !self.query.trim().is_empty(), |pane| {
+                        pane.child(div().absolute().top(theme.size.s16).w_full().px(theme.size.s16).text_color(colour.text_weak).child(format!("Aucune conversation ne contient « {} ».", self.query.trim())))
+                    })
+                    // While he points at the list, its rows stay where they are.
+                    .id("list-pane")
+                    .on_hover(cx.listener(|view, hovered: &bool, _, _| view.state.hold_order = *hovered)),
             )
     }
 
@@ -492,38 +502,54 @@ impl Galaius {
                     .id(("step", index))
                     .w_full()
                     .flex()
-                    .flex_col()
-                    .gap(theme.size.s4)
+                    .items_center()
+                    .gap(theme.size.s8)
+                    .text_size(theme.size.caption)
+                    .line_height(theme.size.caption_line)
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                         if !view.open_steps.remove(&index) {
+                            view.open_steps.clear();
                             view.open_steps.insert(index);
                         }
-                        view.lines.remeasure_items(index..index + 1);
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(theme.size.s8)
-                            .text_size(theme.size.caption)
-                            .line_height(theme.size.caption_line)
-                            .child(div().flex_none().text_color(colour.text_weak).child(if open { "▾" } else { "▸" }))
-                            .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(tool_words(item.tool.as_deref())))
-                            .child(div().flex_1().min_w_0().truncate().font_family(theme.code_font.clone()).text_color(colour.text_weak).child(step_words(item))),
-                    )
+                    .child(div().flex_none().text_color(colour.text_weak).child(if open { "▾" } else { "▸" }))
+                    .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(tool_words(item.tool.as_deref())))
+                    .child(div().flex_1().min_w_0().truncate().font_family(theme.code_font.clone()).text_color(colour.text_weak).child(step_words(item)))
+                    // Opened, its whole input floats over the stream under it: nothing around it moves (visual-critic 3b65b9a3 N1).
                     .when(open && !whole.is_empty(), |step| {
                         step.child(
-                            div()
-                                .ml(theme.size.s16)
-                                .p(theme.size.s8)
-                                .rounded(theme.size.radius_control)
-                                .bg(colour.raised)
-                                .text_size(theme.size.caption)
-                                .child(TextView::markdown(("step-whole", index), format!("```\n{whole}\n```")).selectable(true)),
+                            div().absolute().top_full().left(px(16.0)).h(px(0.0)).child(
+                                deferred(
+                                    anchored().snap_to_window_with_margin(px(8.0)).child(
+                                        div()
+                                            .id(("step-whole", index))
+                                            .occlude()
+                                            .mt(theme.size.s4)
+                                            .max_w(px(640.0))
+                                            .max_h(px(360.0))
+                                            .overflow_y_scroll()
+                                            .p(theme.size.s12)
+                                            .rounded(theme.size.radius_container)
+                                            .bg(colour.panel)
+                                            .border_1()
+                                            .border_color(colour.border)
+                                            .shadow_lg()
+                                            .text_size(theme.size.caption)
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                            .on_mouse_down_out(cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                                                view.open_steps.remove(&index);
+                                                cx.notify();
+                                            }))
+                                            .child(TextView::markdown(("step-whole-text", index), format!("```\n{whole}\n```")).selectable(true)),
+                                    ),
+                                )
+                                .with_priority(1),
+                            ),
                         )
                     })
+                    .relative()
                     .into_any_element()
             }
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
@@ -560,7 +586,7 @@ impl Galaius {
             let empty = if self.state.conversations.is_empty() { "Aucune conversation pour l’instant." } else { "Choisissez une conversation." };
             return div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak).child(empty).into_any_element();
         };
-        let (live_colour, live, why) = self.live_words();
+        let (live_colour, live, why) = if open.state.ended() { (colour.text_weak, state_words(open.state).to_owned(), None) } else { self.live_words() };
         let place = open.machine_name.clone().map(|name| format!(" · {name}")).unwrap_or_default();
         let title = open.title.clone();
         let unseen = self.unseen;
@@ -594,8 +620,7 @@ impl Galaius {
                                     .text_size(theme.size.heading)
                                     .line_height(theme.size.heading_line)
                                     .text_color(colour.text_strong)
-                                    .child(title.clone())
-                                    .tooltip(move |_, cx| cx.new(|_| Words(title.clone())).into()),
+                                    .child(title),
                             )
                             .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(format!("{}{place}", state_words(open.state)))),
                     )
@@ -710,8 +735,12 @@ impl Galaius {
                     .when_some(failed, |card, failed| {
                         // Only a lost session asks for a new sign-in; any other failure tries the kept one again.
                         let again = failed == Error::SignedOut;
-                        card.child(self.button("retry", if again { "Se connecter" } else { "Réessayer" }, true).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        card.when_some(self.tried_at, |card, at| {
+                            card.child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(format!("Dernier essai à {}", at.format("%H:%M:%S"))))
+                        })
+                        .child(self.button("retry", if again { "Se connecter" } else { "Réessayer" }, true).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                             view.state.phase = Phase::SigningIn;
+                            view.tried_at = Some(chrono::Local::now());
                             view.sign_in(again);
                             cx.notify();
                         })))
@@ -802,6 +831,12 @@ impl Render for Galaius {
             .on_action(cx.listener(|view, _: &NextConversation, _, cx| view.walk(1, cx)))
             .on_action(cx.listener(|view, _: &PreviousConversation, _, cx| view.walk(-1, cx)))
             .on_action(cx.listener(|view, _: &Search, window, cx| view.search.update(cx, |search, cx| search.focus(window, cx))))
+            .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
+                view.search.update(cx, |search, cx| search.set_value("", window, cx));
+                view.query.clear();
+                window.focus(&view.focus, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|view, _: &FollowEnd, _, cx| {
                 view.lines.scroll_to_end();
                 view.lines.set_follow_mode(FollowMode::Tail);
@@ -851,14 +886,38 @@ fn tool_words(tool: Option<&str>) -> String {
         "Grep" | "Glob" => "Recherche".into(),
         "WebSearch" | "WebFetch" => "Web".into(),
         "Task" | "Agent" => "Agent".into(),
+        "ToolSearch" => "Outils".into(),
+        "TodoWrite" => "Tâches".into(),
         other => other.trim_start_matches("mcp__").replace("__", " · "),
     }
 }
 
-/// A step as one line: the words the stream gives it, else its input's first line.
+/// A step as one line: the words the stream gives it, else what it acts on (its first argument's value: the path, the
+/// pattern, the address), else its input's first line.
 fn step_words(item: &TranscriptItem) -> String {
-    let words = if item.text.trim().is_empty() { &item.input } else { &item.text };
-    words.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
+    if !item.text.trim().is_empty() {
+        return item.text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned();
+    }
+    let input = item.input.trim();
+    if let Ok(serde_json::Value::Object(arguments)) = serde_json::from_str::<serde_json::Value>(input) {
+        if let Some(value) = arguments.values().find_map(serde_json::Value::as_str) {
+            return value.lines().next().unwrap_or("").to_owned();
+        }
+    }
+    // `key='value' other='…'`: the first value.
+    if let Some((_, rest)) = input.split_once("='") {
+        if let Some((value, _)) = rest.split_once('\'') {
+            return value.to_owned();
+        }
+    }
+    input.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
+}
+
+/// A line of markdown as plain words (a list preview): no heading marks, emphasis, code ticks or quote marks.
+fn plain(line: &str) -> String {
+    let line = line.trim_start_matches(|letter: char| letter == '#' || letter == '>' || letter == ' ');
+    let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
+    line.replace("**", "").replace("__", "").replace('`', "").trim().to_owned()
 }
 
 /// A step whole, when opened: its input (a JSON input pretty-printed), else its text.
@@ -908,6 +967,10 @@ mod tests {
         assert_eq!(step_words(&item), "journalctl -u galaius");
         assert!(step_whole(&item).contains("\n  \"command\": "));
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
+        assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "file_path='/srv/app/main.rs' limit='40'".into(), ..item.clone() }), "/srv/app/main.rs");
+        assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "{\"pattern\":\"TODO\",\"path\":\"src\"}".into(), ..item.clone() }), "TODO");
+        assert_eq!(plain("## Cause : **4,1 s** dans `door`"), "Cause : 4,1 s dans door");
+        assert_eq!(plain("- une étape"), "une étape");
         assert_eq!((tool_words(Some("Bash")).as_str(), tool_words(Some("thinking")).as_str(), tool_words(Some("mcp__galaius__screenshot")).as_str()), ("Terminal", "Réflexion", "galaius · screenshot"));
     }
 }
