@@ -1,7 +1,6 @@
 """Validated server catalog, replaceable local cache, and role prompt composition."""
 
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -292,8 +291,7 @@ class AgentCatalog(CachedRecord):
         connection that wrote it, so the same company read by key and by link must not share one), so two links on one
         computer (its own and the test PC's, 2026-11-24) never overwrite each other's and an outage reads the cache of the
         company it asks for, never « belongs to a different connection » for every agent on the PC."""
-        identity = f"{connection.endpoint.rstrip('/')}\n{connection.workspace_id}\n{connection.auth_mode}\n{connection.token_file}"
-        return CatalogConnection.path().with_name(f"agent-catalog-cache-{hashlib.sha256(identity.encode()).hexdigest()[:16]}.json")
+        return connection.cache("agent-catalog.json")
 
     @classmethod
     def pins_path(cls) -> Path:

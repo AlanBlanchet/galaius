@@ -10,6 +10,9 @@ import ipaddress
 import json
 import logging
 import os
+import re
+import shutil
+import stat
 import time
 import typing
 import warnings
@@ -62,6 +65,10 @@ class CatalogOffline(CatalogConnectionError):
 T = TypeVar("T")
 
 _PREVIEW_SIGN_IN = "/v1/auth/local-preview"
+_DAY = 86400.0
+#: What an older galaius kept at the top of its folder, one file per connection: moved into `CatalogConnection.caches` or
+#: deleted (`CatalogConnection.sweep`). The two names with no key are older still, written by nothing today.
+_LEGACY = re.compile(r"(agent-catalog-cache|agent-tools|switch-policy|confirmed-[a-z-]+)-([0-9a-f]{16})\.json|agent-catalog-cache\.json|agent-tools-cache\.json")
 _UNLINKED = "this PC is no longer linked to its Galaius server; run `galaius login` to link it again"
 
 
@@ -119,6 +126,11 @@ class CatalogConnection(BaseModel):
     #: purpose: a start and a message both read the catalog, and what outlasts this is ridden out by the snapshot
     #: already held (`AgentCatalog.refresh`, `AgentCatalog.at_revision`) rather than by waiting here.
     RETRY_BACKOFF: ClassVar[tuple[float, ...]] = (0.3, 1.0, 3.0)
+    #: Days a connection's folder (`cache`) is kept once no process here has read or written it: a server or company this
+    #: PC no longer reaches (a test link, a PC linked elsewhere) leaves nothing behind.
+    CACHE_DAYS: ClassVar[float] = 14
+    #: When this process last tidied each connection folder and the folder of them (`_tidy`), monotonic.
+    _tidied: ClassVar[dict[str, float]] = {}
     _recent: ClassVar[dict[tuple[str, Any, UUID], tuple[float, Any]]] = {}
     #: The machine file as last read, with what its stat said then (`_link`).
     _linked_as: ClassVar[tuple[tuple[Any, ...], Any] | None] = None
@@ -251,7 +263,7 @@ class CatalogConnection(BaseModel):
     def _written(self, response: httpx.Response) -> None:
         """A change this computer just made to its workspace (a prompt saved, a role bound): the next start asks again."""
         if response.request.method not in ("GET", "HEAD") and response.request.url.path.startswith("/v1/workspaces/"):
-            for path in self.path().parent.glob(f"confirmed-*-{self._key()}.json"):
+            for path in self._folder().glob("confirmed-*.json"):
                 with suppress(OSError):
                     path.unlink(missing_ok=True)
 
@@ -259,8 +271,89 @@ class CatalogConnection(BaseModel):
         identity = f"{self.endpoint.rstrip('/')}\n{self.workspace_id}\n{self.auth_mode}\n{self.token_file}"
         return hashlib.sha256(identity.encode()).hexdigest()[:16]
 
+    @classmethod
+    def caches(cls) -> Path:
+        """The one folder of everything this computer keeps per connection: a subfolder per server, company and way in
+        (`cache`), never a file of them at the top of galaius's own folder (owner 2026-12-01 « too many weird files »)."""
+        return cls.path().with_name("connections")
+
+    def _folder(self) -> Path:
+        return self.caches() / self._key()
+
+    def cache(self, name: str) -> Path:
+        """Where `name` (the catalog, the tool list, the switch rule, each answer's confirmation) is kept for this connection:
+        its own folder, so a PC linked elsewhere never reads another's, and one left unused for `CACHE_DAYS` goes whole."""
+        folder = self._folder()
+        self._tidy(folder)
+        return folder / name
+
+    def _tidy(self, folder: Path) -> None:
+        """At most once a day per process and folder: this connection's files an older galaius kept at the top of its folder
+        moved into `folder`, which is marked used now (a read alone writes nothing, so an offline PC still keeps its
+        catalog); then the whole folder swept once (`sweep`)."""
+        now = time.monotonic()
+        if now - self._tidied.get(str(folder), -_DAY) < _DAY:
+            return
+        self._tidied[str(folder)] = now
+        top = folder.parent.parent
+        # The tool list and the switch rule were kept under their own key (server and company alone).
+        own = hashlib.sha256(f"{self.endpoint}\0{self.workspace_id}".encode()).hexdigest()[:16]
+        for old, new in ((f"agent-catalog-cache-{folder.name}.json", "agent-catalog.json"),
+                         (f"agent-tools-{own}.json", "agent-tools.json"), (f"switch-policy-{own}.json", "switch-policy.json")):
+            self._adopt(top / old, folder / new)
+        with suppress(OSError):  # not made yet, or a folder this process only reads (a fenced run)
+            os.utime(folder)
+        if now - self._tidied.get(str(folder.parent), -_DAY) >= _DAY:
+            self._tidied[str(folder.parent)] = now
+            self.sweep(folder.parent)
+
+    @classmethod
+    def sweep(cls, caches: Path) -> None:
+        """Every per-connection file an older galaius kept beside `caches` moved in (a catalog, under the key its folder
+        has) or deleted (a confirmation, a tool list, a switch rule: read again on that connection's next use), then every
+        connection folder no process has used for `CACHE_DAYS` deleted."""
+        try:
+            beside = [path for path in caches.parent.iterdir() if _LEGACY.fullmatch(path.name)]
+        except OSError:
+            beside = []
+        for path in beside:
+            if (match := _LEGACY.fullmatch(path.name)) and match[1] == "agent-catalog-cache":
+                cls._adopt(path, caches / match[2] / "agent-catalog.json")
+            elif path.is_file() and not path.is_symlink():
+                with suppress(OSError):
+                    path.unlink()
+        cutoff = time.time() - cls.CACHE_DAYS * _DAY
+        try:
+            folders = [path for path in caches.iterdir() if re.fullmatch(r"[0-9a-f]{16}", path.name)]
+        except OSError:
+            return
+        for folder in folders:
+            with suppress(OSError):
+                facts = folder.lstat()
+                if stat.S_ISDIR(facts.st_mode) and facts.st_mtime < cutoff:
+                    shutil.rmtree(folder)
+
+    @staticmethod
+    def _adopt(old: Path, new: Path) -> None:
+        """`old` moved to `new` (dropped when `new` is already there), keeping its age: the folder it lands in reads as used
+        when `old` was last written, never now."""
+        try:
+            facts = old.lstat()
+            if not stat.S_ISREG(facts.st_mode):
+                return
+            if new.exists():
+                old.unlink()
+                return
+            before = new.parent.stat().st_mtime if new.parent.is_dir() else 0.0
+            PRIVATE_FILES.directory(new.parent)
+            os.replace(old, new)
+            stamp = max(before, facts.st_mtime)
+            os.utime(new.parent, (stamp, stamp))
+        except OSError as error:  # another process moved it first, or a folder this process only reads
+            logger.debug("%s was not moved to %s (%s)", old, new, error)
+
     def _confirmation_path(self, what: str) -> Path:
-        return self.path().with_name(f"confirmed-{what}-{self._key()}.json")
+        return self.cache(f"confirmed-{what}.json")
 
     def confirmed(self, what: str, *, tag: str = "", generation: UUID | None = None) -> None:
         """The server just answered for `what` (200 or 304), `tag` naming that answer, and it is what this computer keeps
