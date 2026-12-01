@@ -37,6 +37,8 @@ export class WorkplacePanel {
   private watcher: { dispose(): void } | undefined;
   /** Whether the reader has the History fold open: its rows are built and sent only then. */
   private historyOpen = false;
+  /** What the reader searches the history for. */
+  private historyQuery = "";
   /** A frame is being painted, and another was asked for meanwhile. */
   private painting = false;
   private paintAgain = false;
@@ -64,11 +66,19 @@ export class WorkplacePanel {
       const view = (msg as { type?: string; view?: string } | null)?.type === "rosterView"
         ? (msg as { view?: string }).view : undefined;
       if (view) { void this.chooseView(view as RosterView); return; }
-      const history = msg as { type?: string; open?: unknown } | null;
+      const history = msg as { type?: string; open?: unknown; query?: unknown } | null;
       if (history?.type === "history" && typeof history.open === "boolean") {
         if (history.open !== this.historyOpen) {
           this.historyOpen = history.open;
           void this.panel.webview.postMessage({ type: "roster", html: this.roster() });
+        }
+        return;
+      }
+      if (history?.type === "historySearch" && typeof history.query === "string") {
+        const query = history.query.slice(0, 200);  // untrusted: it arrives from a webview
+        if (query !== this.historyQuery) {
+          this.historyQuery = query;
+          if (this.historyOpen) void this.panel.webview.postMessage({ type: "roster", html: this.roster() });
         }
         return;
       }
@@ -304,7 +314,7 @@ export class WorkplacePanel {
       },
       (run) => (run as { model?: string }).model,
       this.rosterView,
-      this.historyOpen,
+      this.historyOpen ? { query: this.historyQuery } : false,
     );
   }
 

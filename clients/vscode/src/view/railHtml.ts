@@ -547,6 +547,7 @@ details.staffBox > summary.staffHead:hover {
   background: color-mix(in srgb, var(--bd-deep) 78%, var(--bd-ink));
 }
 .runs.aged .row, .runs.staff .row { opacity: .85; }
+.runs.aged .historyMore { list-style: none; padding: 6px 10px; color: ${DIM}; font-size: 12px; }
 /* A report is indented under the lead that sent it, so the roster reads as a company rather than
    a flat list — you can see who is driving what. */
 .row[data-report] { padding-left: 26px; }
@@ -621,6 +622,10 @@ export const ROSTER_VIEWS: readonly { id: RosterView; label: string; hint: strin
   { id: "table", label: "Table", hint: "One aligned row per agent — the most per screen" },
 ];
 
+/** History rows written at most per repaint: each row carries its whole task, and thousands of them grew the editor past
+ *  2.5 GB (2026-11-30). */
+export const HISTORY_ROWS = 200;
+
 export function railBody(
   rail: Rail,
   voiceOf: (attention: string) => Voice,
@@ -640,10 +645,11 @@ export function railBody(
   /** Which of the three layouts to wear. Defaults to the one the roster has always had, so a
    *  caller that never chose keeps exactly what it rendered before. */
   view: RosterView = "grouped",
-  /** Whether the History fold's rows are sent. Folded, only its one line is: the history is every finished run in scope
-   *  (5,500 of them, 2026-11-30), and building and posting their rows on each repaint held the extension host 1.2 s.
-   *  Opening the fold, or searching, asks for them (`history` message). Defaults to sending them, as before. */
-  historyRows = true,
+  /** The History fold's rows: none while it is folded (its one line and counts stay), else the newest `HISTORY_ROWS` of
+   *  those matching `query`. The history is every finished run in scope (5,500 of them, 2026-11-30): building and posting
+   *  them all on each repaint held the extension host 1.2 s, and once opened the editor grew past 2.5 GB in 15 s. Opening
+   *  the fold or searching asks for them (`history` message), the search reaching every run, listed or not. */
+  history: { query: string } | false = { query: "" },
 ): string {
   // The roster names the measure ONCE, in the words the board uses. It carried the numbers and
   // never said what they were or that they are one measure among several.
@@ -733,6 +739,24 @@ export function railBody(
 
   // History is ONE line that opens — never seven rows competing with the living team. The
   // header stops double-counting it too: its "done" is only the recent finishes above.
+  // The newest history rows matching the search, written; the rest counted in one line. Matched on what a row names (its
+  // title, agent, model, status, project, task), so a search reaches runs never listed.
+  const historyList = (runs: Rail["runs"], query: string): string => {
+    const q = query.trim().toLowerCase();
+    const said = (r: Rail["runs"][number]) => {
+      const run = r.run as { name?: string; agent?: string | null; status?: string; project?: string | null; task?: string | null };
+      return [titleOf(r.run), roleOf(r.run).label, modelOf(r.run) ?? "", run.name ?? "", run.agent ?? "", run.status ?? "",
+        run.project ?? "", run.task ?? ""].join(" ").toLowerCase();
+    };
+    const matching = q ? runs.filter((r) => said(r).includes(q)) : runs;
+    const shown = matching.slice(0, HISTORY_ROWS);
+    const rest = matching.length - shown.length;
+    return shown.map(rowHtml).join("") + (rest > 0
+      ? `<li class="historyMore">${rest.toLocaleString("en")} older ${q ? "matching runs" : "runs"} not listed — ` +
+        `${q ? "narrow the search" : "search to find one"}</li>`
+      : "");
+  };
+
   const ledger = rail.ledger
     ? (() => {
         const l = rail.ledger;
@@ -741,9 +765,9 @@ export function railBody(
         if (l.stopped) bits.push(`${l.stopped} stopped`);
         if (l.failed) bits.push(`${l.failed} failed`);
         if (l.cost > 0) bits.push(`$${l.cost.toFixed(2)}`);
-        return `<details class="ledger" data-history="${historyRows ? "sent" : "folded"}">` +
+        return `<details class="ledger" data-history="${history ? "sent" : "folded"}">` +
           `<summary>History — ${esc(bits.join(" · "))}</summary>` +
-          `<ul class="runs aged">${historyRows ? l.runs.map(rowHtml).join("") : ""}</ul></details>`;
+          `<ul class="runs aged">${history ? historyList(l.runs, history.query) : ""}</ul></details>`;
       })()
     : "";
 
@@ -815,6 +839,11 @@ export function railScript(): string {
     const fold = (window.__railFold = window.__railFold || { folded: null });
     if (seek) seek.addEventListener("input", () => {
       const q = seek.value.trim().toLowerCase();
+      // The history lists its newest rows only: the search itself runs where every run is (the extension), debounced.
+      if (document.querySelector("details.ledger[data-history]")) {
+        clearTimeout(window.__historySeek);
+        window.__historySeek = setTimeout(() => api.postMessage({ type: "historySearch", query: q }), 200);
+      }
       document.querySelectorAll(".row").forEach((row) => {
         row.style.display = !q || row.textContent.toLowerCase().includes(q) ? "" : "none";
       });
@@ -868,6 +897,8 @@ export function railScript(): string {
     var open = {};
     host.querySelectorAll("details[class]").forEach(function (d) { open[d.dataset.foldKey || d.className] = d.open; });
     var seek = host.querySelector("#seek"), typed = seek ? seek.value : "", top = host.scrollTop;
+    // The filter itself is inside what is swapped: a repaint while someone typed in it took the keyboard away mid-word.
+    var typing = seek && document.activeElement === seek, caret = typing ? [seek.selectionStart, seek.selectionEnd] : null;
     // ...and WHERE THE KEYBOARD WAS. The swap disconnects the focused row, so a reader tabbing
     // through the roster lost focus every time the list repainted — four times a second — and Tab
     // never reached a row at all. Remember the run, restore the focus onto its new element.
@@ -883,6 +914,7 @@ export function railScript(): string {
     bindRail();
     var seek2 = host.querySelector("#seek");
     if (seek2 && typed) { seek2.value = typed; seek2.dispatchEvent(new Event("input")); }
+    if (seek2 && typing) { seek2.focus(); seek2.setSelectionRange(caret[0], caret[1]); }
     host.scrollTop = top;
   }
   window.addEventListener("message", function (e) {
