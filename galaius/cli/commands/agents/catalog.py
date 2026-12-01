@@ -70,11 +70,25 @@ def agents_policy_hook() -> None:
 
 
 @agents_app.command(name="community")
-def agents_community(need: str, kind: CommunityKind | None = None) -> None:
-    """Search the community library for an agent, skill or prompt made for NEED; start one with
-    `galaius agents spawn --community <id> "<task>"`."""
+def agents_community(need: str, kind: CommunityKind | None = None, *,
+                     subtask: Annotated[tuple[str, ...], Parameter(name="--subtask")] = (),
+                     entry: Annotated[tuple[str, ...], Parameter(name="--entry")] = ()) -> None:
+    """Search the community library for an agent, skill or prompt made for NEED, each agent and skill judged for it (fit,
+    quality, size, stars; a refused one cannot start); start one with `galaius agents spawn --community <id> "<task>"`.
+
+    Parameters
+    ----------
+    subtask
+        NEED split into 3-5 sub-tasks, the central one first, written before reading any entry (repeat it); else a
+        judge splits NEED.
+    entry
+        A community entry id, or one of our own skills as ``skill:<name>``, judged beside what NEED finds (repeat it).
+    """
     try:
-        print(CommunityAgent.search(need, kind))
+        print(CommunityAgent.search(need, kind, subtask, entry))
+    except ValueError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        raise SystemExit(2) from None
     except CatalogConnectionError as error:
         print(f"ERROR: the community library could not be read: {error}", file=sys.stderr)
         raise SystemExit(2) from None

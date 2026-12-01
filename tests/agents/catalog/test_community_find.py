@@ -9,7 +9,7 @@ import pytest
 from galaius_core import CommunityAuthor, CommunityPage, CommunityPrompt, CommunityRank, CommunitySources
 from galaius_core.tools.mcp_found import McpLinkRead, McpLinkServer, McpMatched, McpNeed, McpPackage, McpServerFacts
 
-from galaius.agents.catalog import community
+from galaius.agents.catalog import assessment, community
 from galaius.agents.catalog.community import CommunityAgent
 
 NPM = McpServerFacts.made("io.github.a/tool", "registry", package=McpPackage(kind="npm", identifier="@a/tool", version="1.0.1"), vouched=True)
@@ -44,6 +44,7 @@ def served(monkeypatch):
         workspace = Workspace(page, link)
         monkeypatch.setattr(community.ServerWorkspace, "configured", classmethod(lambda cls: workspace))
         monkeypatch.setattr(CommunityAgent, "installed", staticmethod(lambda words: []))
+        monkeypatch.setattr(assessment.Judges, "reachable", classmethod(lambda cls, wanted=2: cls(())))   # no model call from a test
         return workspace
     return serve
 

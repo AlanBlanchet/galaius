@@ -155,7 +155,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     try:
         if read and community is None:
             raise ValueError("--read hands files to a community agent: pass --community too")
-        started_from = CommunityAgent.read(community).handing(read or ()) if community is not None else None
+        started_from = CommunityAgent.read(community, task).handing(read or ()) if community is not None else None
     except (ValueError, CatalogConnectionError) as error:
         print(f"ERROR: community entry {community!r} cannot start: {error}", file=sys.stderr)
         raise SystemExit(2) from None

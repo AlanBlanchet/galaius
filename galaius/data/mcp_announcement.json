@@ -366,7 +366,7 @@
     },
     {
      "name": "community_search",
-     "description": "Search the community library — agents, skills, prompts, MCP servers and pipelines published by people, imported\nfrom public repositories under their licence, or found by searching GitHub, npm and the MCP registry — for one made\nfor `need` (a few words naming the domain: « reverse engineer a binary », « write release notes »). Search before\nstarting work in a domain, and again for each sub-domain a plan adds. Lists the best matches (id, kind, title, what it\nis for, author, stars or downloads, last update, licence, source); a listed one is shown by link only. An MCP server also\nshows what it starts from (package, version), the hosts it would reach, what it asks of its user, whether its registry vouches\nfor its publisher, and whether Galaius could start it; MCP servers are found and shown, never started by this tool. Start an\nagent or skill with agent_spawn(community=<id>, task=...): it runs as your child, under your control.\n\nneed: what you want done, in a few words; entries holding more of them rank first. A link to a public GitHub repository\n(alone) reads its `.mcp.json`, `package.json` and README for the MCP servers they describe, as data.\nkind: \"agent\", \"skill\", \"prompt\", \"mcp\" or \"pipeline\" only; every kind when omitted.",
+     "description": "Search the community library — agents, skills, prompts, MCP servers and pipelines published by people, imported\nfrom public repositories under their licence, or found by searching GitHub, npm and the MCP registry — for one made\nfor `need` (a few words naming the domain: « reverse engineer a binary », « write release notes »). Search before\nstarting work in a domain, and again for each sub-domain a plan adds. Lists the best matches (id, kind, title, what it\nis for, author, stars or downloads, last update, licence, source); a listed one is shown by link only. An MCP server also\nshows what it starts from (package, version), the hosts it would reach, what it asks of its user, whether its registry vouches\nfor its publisher, and whether Galaius could start it; MCP servers are found and shown, never started by this tool. Start an\nagent or skill with agent_spawn(community=<id>, task=...): it runs as your child, under your control.\n\nneed: what you want done, in a few words; entries holding more of them rank first. A link to a public GitHub repository\n(alone) reads its `.mcp.json`, `package.json` and README for the MCP servers they describe, as data.\nkind: \"agent\", \"skill\", \"prompt\", \"mcp\" or \"pipeline\" only; every kind when omitted.\nsubtasks: `need` split into 3-5 sub-tasks, the central one first, written BEFORE you read any entry; omitted: a judge\nsplits it. Each agent and skill is judged on them (fit: sub-tasks its text covers, quoted; quality of 6; size; stars)\nby two model families other than Claude and ordered by it; one below threshold is refused, at agent_spawn too (the\nfit judged again on its task).",
      "inputSchema": {
       "properties": {
        "need": {
@@ -391,6 +391,21 @@
         ],
         "default": null,
         "title": "Kind"
+       },
+       "subtasks": {
+        "anyOf": [
+         {
+          "items": {
+           "type": "string"
+          },
+          "type": "array"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Subtasks"
        }
       },
       "required": [
