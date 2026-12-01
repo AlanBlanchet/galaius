@@ -1293,9 +1293,11 @@ class SpawnLine(BaseModel):
 
     @staticmethod
     def _rank(places: list[Place], place: Place) -> int:
-        """Where `place` goes in `places`: right after the last place waiting for a place that it does not overtake
-        (`Place.overtakes`), so it starts after those and before the rest; first of them when it overtakes them all."""
-        now, queued = time.time(), [index for index, other in enumerate(places) if other.queued()]
+        """Where `place` goes in `places`: right after the last place waiting that it does not overtake (`Place.overtakes`),
+        so it starts after those and before the rest; first of them when it overtakes them all. A place held (`said`: the
+        agents' memory past its soft limit, a login paused) is ranked like one waiting for a place: it is back in line at its
+        position when its hold lifts (2026-12-01, memory at 86 %: a run's child queued behind three new asks held while it went in)."""
+        now, queued = time.time(), [index for index, other in enumerate(places) if other.state == "waiting"]
         kept = [index for index in queued if not place.overtakes(places[index], now)]
         if kept:
             return kept[-1] + 1
