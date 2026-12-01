@@ -11,19 +11,21 @@ What is measured is a proxy of « an agent given it does the need better than th
   (code) then a judge's quote found verbatim in the text; (d) fails only on a contradicting pair whose two lines exist;
   (e) needs its source changed within `FRESH_DAYS` (code) then no deprecated name a judge cites from an existing line;
   (f) is code alone (lines saying what to do outnumber those banning). Floor: (d) passes and `QUALITY_FLOOR` of 6.
-- C1 fit: the need split into 3-5 sub-tasks, the central one first, BEFORE any candidate is read (`Need`: the asker's
-  own sub-tasks, else a judge's, cached by the need's text); a sub-task is covered when a judge quotes the text covering
-  it and the quote is found verbatim in it (a made-up cover counts as none). Floor: `FIT_SHARE` covered, the first one too.
+- C1 fit: the need split into 3-5 sub-tasks, the central one first, BEFORE any candidate is read (`Need`); a sub-task is
+  covered when a judge quotes the text covering it and the quote is found in it word for word (`found`: a made-up cover
+  counts as none). Sub-tasks the asker wrote: floor `FIT_SHARE` covered, the first one too. None written: the first is
+  the need's own words and the gate is that one alone, the facets a judge adds only rank (two cold splits of one need
+  by a judge differ, 2026-12-01: 4 of 10 verdicts changed with them).
 
 Judges (`Judges.reachable`): two of the key programs his workspace runs (Gemini, Mistral, …: `Provider.key_program`),
 each on a login of his held on this PC, of families other than Claude (the family the entries run on: a judge prefers
 its own family's text). One item is one call per judge; both PASS → pass, both FAIL → fail, a split passes its gate and
 the entry ranks after the unanimous ones. One family reachable: its verdict alone, said « one judge ». None reachable:
-the code gates alone, fit and quality said « not judged ». A call has `TIMEOUT` seconds and one retry; a login refusing
-(402: its plan spent) hands over to his next login of that program.
+a search shows the code gates alone, fit and quality « not judged » and why. A call has `TIMEOUT` seconds and one retry;
+a login refusing (401/402/403: its plan spent, its key revoked) hands over to his next login of that program.
 
-A refused community entry cannot be started (`CommunityAgent.read`); one of our own skills is never refused (it would
-block a role): its failures are reported for `librarian`."""
+A refused community entry cannot be started (`CommunityAgent.read`), nor one no judge could judge for its task (the gate
+fails closed); one of our own skills is never refused (it would block a role): its failures are reported for `librarian`."""
 
 import hashlib
 import json
@@ -42,7 +44,7 @@ from typing import ClassVar, Literal
 from galaius_core import plain_line
 from pydantic import BaseModel, ConfigDict, Field
 
-RUBRIC = "2026-12-01"
+RUBRIC = "2026-12-01.3"
 """The criteria's version: a change of a rubric or a threshold judges every text again."""
 TOKENS_MAX = 8_000
 QUALITY_FLOOR = 4
@@ -52,8 +54,9 @@ FRESH_DAYS = 548
 TIMEOUT = 60
 JUDGED_TOP = 5
 """Entries of a search judged by model (the code gates run on all): the most popular passing the code gates."""
-QUOTE_MIN = 12
-"""Characters a quote holds at least to count as a citation: a word alone is found in any text."""
+QUOTE_WORDS = 5
+"""Words a quote holds at least to count as a citation, unless it is a whole line: a stock phrase (« when you need to »)
+is found in any text."""
 CLAUDE_FAMILY = frozenset({"claude", "anthropic"})
 
 
@@ -62,17 +65,27 @@ def tokens(text: str) -> int:
     return math.ceil(len(text) / 4)
 
 
+_MARKUP = re.compile(r"[^\w\s]|_")
+_BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+
+
 def _flat(text: str) -> str:
-    return " ".join(text.split()).casefold()
+    """`text` as its words alone: punctuation and markdown marks, spacing and case aside."""
+    return " ".join(_MARKUP.sub(" ", text).split()).casefold()
 
 
 def found(quote: object, body: str) -> bool:
-    """Whether `quote` is a citation of `body`: at least `QUOTE_MIN` characters, found in it word for word (spacing and
-    case aside, a leading `L12:` line mark dropped)."""
+    """Whether `quote` is a citation of `body`: whole words of it (never a fragment inside a word), at least `QUOTE_WORDS`
+    of them or a whole line, found in it word for word (markdown marks, spacing and case aside, a leading `L12:` dropped)."""
     if not isinstance(quote, str):
         return False
-    said = _flat(re.sub(r"^\s*L\d+\s*:\s*", "", quote).strip("\"'«» …."))
-    return len(said) >= QUOTE_MIN and said in _flat(body)
+    said = _flat(_BULLET.sub("", re.sub(r"^\s*L\d+\s*:\s*", "", quote)))
+    if not said:
+        return False
+    lines = [_flat(_BULLET.sub("", line)) for line in body.splitlines()]
+    if said in lines:
+        return True
+    return len(said.split()) >= QUOTE_WORDS and f" {said} " in f" {' '.join(lines)} "
 
 
 _EXAMPLE = re.compile(r"^\s*```|^\s*#{1,6}[^\n]*\b(examples?|before|after|usage|sample)\b|^\s*(\*\*)?(examples?|e\.g\.)\b", re.IGNORECASE | re.MULTILINE)
@@ -134,7 +147,6 @@ class Judge(BaseModel):
     family: str
     model: str
     base: str
-    folder: Path
 
     def ask(self, prompt: str, key: str) -> dict:
         """Its JSON answer to `prompt`; OSError / ValueError when it gave none (after one retry of a timeout or 429/5xx)."""
@@ -161,11 +173,11 @@ class Judge(BaseModel):
 
 
 class Judges:
-    """The judges of this pass, each with its credential (read from its login's folder by galaius's own launch path,
-    never printed nor kept)."""
+    """The judges of this pass, each with the credentials of his logins of its program, in his order (read from each
+    login's folder by galaius's own launch path, never printed nor kept)."""
 
-    def __init__(self, judges: Sequence[tuple[Judge, Callable[[], str]]]) -> None:
-        self.judges = tuple(judges)
+    def __init__(self, judges: Sequence[tuple[Judge, Callable[[], str] | Sequence[Callable[[], str]]]]) -> None:
+        self.judges = tuple((judge, tuple(keys) if isinstance(keys, Sequence) else (keys,)) for judge, keys in judges)
 
     @property
     def families(self) -> tuple[str, ...]:
@@ -177,19 +189,26 @@ class Judges:
         return f"judges {', '.join(self.families)}" + (" (one judge)" if len(self.judges) == 1 else "")
 
     def each(self, prompt: str) -> list[dict]:
-        """Every judge's answer to `prompt` (one that fails is left out)."""
+        """Every judge's answer to `prompt` (one that fails is left out), each on the first of its logins its vendor
+        accepts (a 401/402/403 tries the next one)."""
         answers = []
-        for judge, key in self.judges:
-            try:
-                answers.append(judge.ask(prompt, key()))
-            except (OSError, ValueError, KeyError, IndexError):
-                continue
+        for judge, keys in self.judges:
+            for key in keys:
+                try:
+                    answers.append(judge.ask(prompt, key()))
+                except urllib.error.HTTPError as error:
+                    if error.code in (401, 402, 403):
+                        continue
+                except (OSError, ValueError, KeyError, IndexError):
+                    pass
+                break
         return answers
 
     @classmethod
     def reachable(cls, wanted: int = 2) -> "Judges":
         """Up to `wanted` judges of distinct families other than Claude: the key programs his workspace has switched on,
-        in its providers' order, each on the first of his logins held here whose key answers a one-word call."""
+        in its providers' order, each with every login of his held here (no call made: a refusing one is passed over
+        when asked, `each`)."""
         from galaius_core.identity.providers import PROVIDERS as ROWS
 
         from galaius.agents.limits.subscriptions import Subscription
@@ -201,27 +220,21 @@ class Judges:
         except Exception:   # noqa: BLE001 -- an unreadable policy leaves the code gates, never a failed search
             return cls(())
         logins = Subscription.all()
-        found: list[tuple[Judge, Callable[[], str]]] = []
+        found: list[tuple[Judge, list[Callable[[], str]]]] = []
         for row in ROWS:
             if len(found) >= wanted:
                 break
             program = row.key_program()
             if program is None or row.id in CLAUDE_FAMILY or row.id not in PROVIDERS or not policy.provider_active(row.id):
                 continue
-            provider = PROVIDERS[row.id]
+            provider, variable = PROVIDERS[row.id], program.held.variable if program.held is not None else None
+            keys: list[Callable[[], str]] = []
             for login in (login for login in logins if login.provider == row.id):
-                variable = program.held.variable if program.held is not None else None
                 environment = provider.subscription_env({**os.environ, provider.auth_home_env[0]: str(login.folder)}) if provider.auth_home_env else {}
-                if not variable or not environment.get(variable):
-                    continue
-                judge = Judge(family=row.id, model=row.api.model, base=row.api.chat_base(), folder=login.folder)
-                held = environment[variable]
-                try:
-                    judge.ask('Answer {"ok": true}', held)
-                except (OSError, ValueError, KeyError, IndexError):
-                    continue    # its plan spent (402), its key revoked: his next login of that program
-                found.append((judge, lambda held=held: held))
-                break
+                if variable and (held := environment.get(variable)):
+                    keys.append(lambda held=held: held)
+            if keys:
+                found.append((Judge(family=row.id, model=row.api.model, base=row.api.chat_base()), keys))
         return cls(found)
 
 
@@ -231,7 +244,12 @@ class Need(BaseModel):
     text: str
     subtasks: tuple[str, ...] = Field(min_length=1, max_length=5)
     by: str
-    """`asker` (the agent asking wrote them) or the judge family that split it."""
+    """`asker` (the agent asking wrote them) or the judge family that split it (its first sub-task the need's own words)."""
+
+    @property
+    def gated(self) -> int:
+        """How many of its sub-tasks the fit gate weighs: all the asker's; of a judge's split, the need's own words alone."""
+        return len(self.subtasks) if self.by == "asker" else 1
 
     @classmethod
     def of(cls, text: str, subtasks: Sequence[str], judges: Judges, store: "Store") -> "Need | None":
@@ -240,19 +258,19 @@ class Need(BaseModel):
         given = tuple(plain_line(task, 200) for task in subtasks if task.strip())[:5]
         if given:
             return cls(text=text, subtasks=given, by="asker")
-        key = f"need-{hashlib.sha256(text.encode()).hexdigest()}"
+        key = f"need-{RUBRIC}-{hashlib.sha256(text.encode()).hexdigest()}"
         if (kept := store.read(key)) is not None:
             return cls.model_validate(kept)
         for answer in judges.each(SPLIT.format(need=text[:4000]))[:1]:
-            tasks = tuple(plain_line(task, 200) for task in answer.get("subtasks", ()) if isinstance(task, str) and task.strip())[:5]
+            tasks = tuple(plain_line(task, 200) for task in answer.get("subtasks", ()) if isinstance(task, str) and task.strip())[:4]
             if tasks:
-                need = cls(text=text, subtasks=tasks, by=judges.families[0])
+                need = cls(text=text, subtasks=(plain_line(text, 200), *tasks), by=judges.families[0])
                 store.write(key, need.model_dump(mode="json"))
                 return need
         return None
 
 
-SPLIT = """Split this need into 3 to 5 concrete sub-tasks an agent would perform to meet it, the central one first. Each sub-task is one short line.
+SPLIT = """Split this need into 2 to 4 concrete facets of the work it names (what is examined or produced), each one short line. Name only what its words ask: no gathering of inputs, no report writing.
 Need: {need}
 Answer JSON: {{"subtasks": ["...", "..."]}}"""
 
@@ -373,23 +391,31 @@ class Assessor:
             reasons.append(Reason(criterion="C5 size", said=f"{size:,} tokens > {TOKENS_MAX:,}: a per-turn context tax"))
         return reasons
 
-    def assess(self, need: str, candidates: Sequence[Candidate], subtasks: Sequence[str] = (), judged: Iterable[str] | None = None) -> list[Assessment]:
+    def assess(self, need: str, candidates: Sequence[Candidate], subtasks: Sequence[str] = (), judged: Iterable[str] | None = None,
+               closed: bool = False) -> list[Assessment]:
         """Each of `candidates` for `need`, in the order given; the model items only for the keys of `judged` (None:
-        all) passing the code gates, at most 8 calls at once."""
+        all) passing the code gates, at most 8 calls at once. `closed`: one that should have been judged and was not
+        (no judge answered) fails C1 (a start), else it is shown « not judged » and why (a search)."""
         chosen = None if judged is None else set(judged)
         results: dict[str, Assessment] = {}
         to_judge: list[Candidate] = []
         for candidate in candidates:
             reasons = self.code(candidate)
+            selected = not reasons and (chosen is None or candidate.key in chosen)
             results[candidate.key] = Assessment(key=candidate.key, own=candidate.own, tokens=tokens(candidate.body), stars=candidate.stars,
-                                                reasons=tuple(reasons), judged=False)
-            if not reasons and (chosen is None or candidate.key in chosen):
+                                                reasons=tuple(reasons), judged=False, judged_by=self.judges.said() if selected and not self.judges.judges else "")
+            if selected:
                 to_judge.append(candidate)
         if to_judge and self.judges.judges:
             framed = Need.of(need, subtasks, self.judges, self.store)
             with ThreadPoolExecutor(max_workers=8) as pool:
                 for candidate, assessment in zip(to_judge, pool.map(lambda candidate: self.judge(candidate, framed), to_judge)):
                     results[candidate.key] = assessment
+        if closed:
+            for candidate in to_judge:
+                if (unjudged := results[candidate.key]).fit is None and not unjudged.reasons:
+                    results[candidate.key] = unjudged.model_copy(update={"reasons": (Reason(
+                        criterion="C1 fit", said="not judged for this task: no judge of another family than Claude answered; an entry starts only once judged"),)})
         return [results[candidate.key] for candidate in candidates]
 
     def judge(self, candidate: Candidate, need: Need | None) -> Assessment:
@@ -454,24 +480,31 @@ class Assessor:
             listed = "\n".join(f"{at}. {task}" for at, task in enumerate(need.subtasks, 1))
             answers = self.judges.each(self._frame(candidate) + FIT.format(need=plain_line(need.text, 600), subtasks=listed))
             covered: list[list[bool]] = [[] for _ in need.subtasks]
+            quotes: list[list[str]] = [[] for _ in need.subtasks]
             for answer in answers:
-                said = {item.get("subtask"): item for item in answer.get("covers") or () if isinstance(item, dict)}
+                said = {item.get("subtask"): item for item in answer.get("covers") or () if isinstance(item, dict) and not isinstance(item.get("subtask"), bool)}
                 for at in range(len(need.subtasks)):
                     item = said.get(at + 1) or {}
                     covered[at].append(item.get("covered") is True and found(item.get("quote"), candidate.body))
-            kept = {"covered": [combined(votes) for votes in covered]}
+                    quotes[at].append(str(item.get("quote") or "")[:300])
+            # each judge's quotes kept beside the verdict: a refusal can be checked afterwards
+            kept = {"covered": [combined(votes) for votes in covered], "quotes": quotes, "subtasks": list(need.subtasks)}
             if answers:
                 self.store.write(key, kept)
         verdicts: list[Verdict] = kept["covered"]
         if all(verdict == "unjudged" for verdict in verdicts):
             return 0, False, [Reason(criterion="C1 fit", said="no judge answered")]
         count = sum(1 for verdict in verdicts if verdict in ("pass", "split"))
+        gated = verdicts[:need.gated]
+        held = sum(1 for verdict in gated if verdict in ("pass", "split"))
         reasons = []
-        missing = [f"« {need.subtasks[at]} »" for at, verdict in enumerate(verdicts) if verdict not in ("pass", "split")]
-        if count / len(verdicts) < FIT_SHARE or verdicts[0] not in ("pass", "split"):
-            reasons.append(Reason(criterion="C1 fit", said=f"{count}/{len(verdicts)} sub-tasks covered (≥ {FIT_SHARE:.0%} and the first needed); "
-                                                            f"not covered: {', '.join(missing)}"))
-        return count, any(verdict == "split" for verdict in verdicts), reasons
+        missing = ", ".join(f"« {need.subtasks[at]} »" for at, verdict in enumerate(gated) if verdict not in ("pass", "split"))
+        if need.by != "asker":
+            if not held:
+                reasons.append(Reason(criterion="C1 fit", said=f"the need itself not covered: {missing} (its text quoted for it by no judge)"))
+        elif held / len(gated) < FIT_SHARE or gated[0] not in ("pass", "split"):
+            reasons.append(Reason(criterion="C1 fit", said=f"{held}/{len(gated)} sub-tasks covered (≥ {FIT_SHARE:.0%} and the first needed); not covered: {missing}"))
+        return count, any(verdict == "split" for verdict in gated), reasons
 
 
 _FAILED = {"specific": "generic advice", "actionable": "no executable steps", "example": "no worked example",
@@ -480,7 +513,7 @@ _FAILED = {"specific": "generic advice", "actionable": "no executable steps", "e
 
 
 def _line(value: object, lines: list[str]) -> bool:
-    return isinstance(value, int) and 1 <= value <= len(lines) and bool(lines[value - 1].strip())
+    return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= len(lines) and bool(lines[value - 1].strip())
 
 
 def _vote(name: str, answer: dict, body: str, lines: list[str]) -> bool:
