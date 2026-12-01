@@ -25,11 +25,14 @@ fn main() -> std::process::ExitCode {
     let bench = std::env::var_os("GALAIUS_WINDOW_BENCH").map(|out| view::Bench::new(out.into()));
     application().with_assets(gpui_kit::assets::Assets).run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        theme.apply(cx);
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions { title: Some("Galaius".into()), ..Default::default() }),
             app_id: Some("galaius".into()),
+            // Below this the conversation pane has no room for a line (visual-critic 3b65b9a3 #2).
+            window_min_size: Some(size(px(720.0), px(480.0))),
             ..Default::default()
         };
         let opened = gpui_kit::open_window(options, cx, |_window, cx| cx.new(|cx| view::Galaius::new(cx, server, theme, bench)));
