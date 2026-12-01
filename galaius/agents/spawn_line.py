@@ -16,6 +16,11 @@ A new ask naming no conversation passes no other new ask, nor does one pass it. 
 conversations' new makers (a ux-critic 69 min); his newest ask behind another project's queue. A place
 waiting past `OVERTAKE_SECONDS` is passed by none.
 
+Above that rank, the person's own priorities (`RunPriorities`, shared state `PRIORITY_STATE`, written by whoever keeps
+them on this computer): the places waiting for a place whose lineage (`Place.lineage`) a priority names start first,
+highest first, whatever conversation asked them, at every look of the line. 2026-12-01: the fix for his open complaint
+sat 12th-13th in line (~3.5 h) behind other conversations' queued runs.
+
 Never counted nor held: the owner's own conversations — his editor sessions (no galaius process),
 the runs he starts from the web (capped there: `WebLimited`). Every other run counts, whatever its
 role: measured that day, a browser-driving critic held ~0.75 GB, a code reviewer ~0.37 GB, a builder
@@ -121,6 +126,11 @@ READY_STATE = PLACE_RULES.line.ready_state
 READY_REFRESH_SECONDS = PLACE_RULES.line.ready_refresh_seconds
 #: How long the probe for the lean waiter in the active runtime may take (`SpawnLine._waiter`).
 PROBE_SECONDS = 10.0
+#: The shared registry state naming the runs the person wants started first (`RunPriorities`); none written: the line
+#: keeps its stored order.
+PRIORITY_STATE = "run-priority"
+#: How many runs up a place's lineage is read (`lineage`): its asker, the asker's asker, ...
+LINEAGE_DEPTH = 8
 #: How long a place may wait before no place of a higher rank goes in ahead of it (`SpawnLine._rank`): ranking never
 #: starves a conversation's new ask.
 OVERTAKE_SECONDS = 1800.0
@@ -707,6 +717,9 @@ class Place(Held):
     warned: bool = False
     #: How many times its holder went away and it was put back in line, in its place, for `SpawnLine.revive` to hold again.
     revivals: int = 0
+    #: The runs up its asking chain (`lineage`), read once as it takes its place, outside the line's lock: a priority
+    #: naming any of them puts it ahead (`RunPriorities`), so a critic or a deployer serving a run he wants first goes too.
+    lineage: tuple[str, ...] = ()
 
     def queued(self) -> bool:
         """Waiting for a place only: one held (`said`) waits on its cause, never ahead of the line."""
@@ -718,6 +731,13 @@ class Place(Held):
 
     def label(self) -> str:
         return (self.spawn.name or self.spawn.agent or "-") if self.spawn is not None else "-"
+
+    def served(self) -> tuple[str, ...]:
+        """The runs a priority of whose puts this place ahead: its own, the run that asked it, the run it is for, the run
+        it takes over from, and those up their chain (`lineage`)."""
+        spawn = self.spawn
+        runs = (self.run_id, self.parent_run_id, *((spawn.for_run, spawn.continues) if spawn is not None else ()), *self.lineage)
+        return tuple(dict.fromkeys(run for run in runs if run))
 
     def under_way(self) -> bool:
         """Work already under way: a resumed turn, or a spawn a run asked (its own child) rather than a new ask."""
@@ -740,6 +760,70 @@ class Place(Held):
         asked = raw.get("asked_at")
         return cls(run_id=run_id, asked_at=asked if isinstance(asked, (int, float)) else time.time(), state="failed", holder=0, holder_started=None,
                    said=f"its place in line is unreadable by this galaius ({type(error).__name__}); spawn it again")
+
+
+def lineage(*runs: str | None) -> tuple[str, ...]:
+    """`runs` and the runs that asked them, up to `LINEAGE_DEPTH` each (`AgentRun.parent_run_id`, `asked_by`), read
+    from their records."""
+    found: dict[str, None] = {}
+    frontier = [run for run in runs if run]
+    for _ in range(LINEAGE_DEPTH):
+        frontier = [run for run in frontier if run not in found]
+        if not frontier:
+            break
+        found.update(dict.fromkeys(frontier))
+        records = [reg.get_run(run) for run in frontier]
+        frontier = [up for record in records if record is not None for up in (record.parent_run_id, *record.asked_by) if up]
+    return tuple(found)
+
+
+class RunPriority(BaseModel):
+    """One run the person wants started first: `rank` compared highest first, number by number; `why` in its place's line."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    rank: tuple[float, ...] = Field(min_length=1, max_length=8)
+    why: str = Field(default="", max_length=300)
+
+
+class RunPriorities(BaseModel):
+    """`PRIORITY_STATE`: run id, or its first 8 characters, -> its `RunPriority`, written whole by whoever keeps the
+    person's priorities (an asks ledger naming the runs working on his asks). A place waiting for a place takes the
+    highest one of the runs it serves (`Place.served`); unreadable or absent: none, the stored order stands."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    runs: dict[str, RunPriority] = Field(default_factory=dict)
+
+    @classmethod
+    def seen(cls) -> RunPriorities:
+        raw = reg.shared_state_seen(PRIORITY_STATE)
+        try:
+            return cls.model_validate_json(raw) if raw else cls()
+        except ValueError as error:
+            logger.warning("%s unreadable, no priority taken: %s", PRIORITY_STATE, error)
+            return cls()
+
+    def of(self, place: Place) -> RunPriority | None:
+        given = (self.runs.get(run) or self.runs.get(run[:8]) for run in place.served())
+        return max((priority for priority in given if priority is not None), key=lambda priority: priority.rank, default=None)
+
+    def order(self, places: list[Place]) -> list[Place]:
+        """`places`, those waiting for a place (`Place.queued`) re-sorted among their own slots: a prioritized one first,
+        highest rank first; equal ranks, and the places no priority names, keep their stored order. Every other place
+        stays where it stands."""
+        if not self.runs:
+            return places
+        slots = [index for index, place in enumerate(places) if place.queued()]
+
+        def key(place: Place) -> tuple[int, tuple[float, ...]]:
+            priority = self.of(place)
+            return (1, ()) if priority is None else (0, tuple(-number for number in priority.rank))
+
+        ordered = list(places)
+        for slot, place in zip(slots, sorted((places[slot] for slot in slots), key=key), strict=True):
+            ordered[slot] = place
+        return ordered
 
 
 class Aside(Held):
@@ -914,7 +998,7 @@ class SpawnLine(BaseModel):
     def _places(self) -> Iterator[list[Place]]:
         """The line, pruned (`_listed`). Taken before `_asides` whenever both are."""
         with _listed(LINE_STATE, Place) as places:
-            places[:] = self._prune(places)
+            places[:] = RunPriorities.seen().order(self._prune(places))
             yield places
 
     def revive(self) -> list[str]:
@@ -1039,7 +1123,7 @@ class SpawnLine(BaseModel):
     def _places_seen(self) -> list[Place]:
         """The line as `_places` gives it, read without its lock and never written back (`_seen`): what a reader shows
         (`agents list`, `agents events`) never waits behind a spawn holding the line (2026-11-16)."""
-        return self._prune(_seen(LINE_STATE, Place))
+        return RunPriorities.seen().order(self._prune(_seen(LINE_STATE, Place)))
 
     def standing(self) -> tuple[Load, list[Place]]:
         """What works here against the limit now, and the spawns still waiting (a run held, or only for a place), read without
@@ -1187,17 +1271,21 @@ class SpawnLine(BaseModel):
         run_id, me = str(uuid.uuid4()), Caller.current().pid  # the caller asking: a client gone frees its place
         resolved, gone = spawn._role(), spawn.taken_over()
         role = resolved[1] if resolved is not None else spawn.agent
+        served = lineage(spawn.parent_run_id, spawn.for_run, spawn.continues)
         with self._places() as places:
             if (refused := spawn.relation_refusal(places, gone)) is not None:
                 raise RelationRefused(refused)
             place = Place(run_id=run_id, asked_at=time.time(), state="waiting", holder=me, holder_started=process_started(me),
-                          parent_run_id=spawn.parent_run_id, spawn=spawn, role=role)
-            index = self._rank(places, place)
+                          parent_run_id=spawn.parent_run_id, spawn=spawn, role=role, lineage=served)
+            places.insert(self._rank(places, place), place)
+            places[:] = RunPriorities.seen().order(places)
+            index = places.index(place)
             ahead = sum(other.queued() for other in places[:index])
-            load = self.load(places)
+            load = self.load([other for other in places if other is not place])
             starts = (self._memory_hold() is None if spawn.light(resolved) or role in self.unqueued_roles
-                      else self._admits(places, spawn.parent_run_id, first=ahead == 0))
-            places.insert(index, place.model_copy(update={"state": "starting"}) if starts else place)
+                      else self._admits([other for other in places if other is not place], spawn.parent_run_id, first=ahead == 0))
+            if starts:
+                places[index] = place.model_copy(update={"state": "starting"})
         if not starts:
             self._hold(run_id, spawn, me)
         held = self._memory_hold() if not starts else None
@@ -1264,7 +1352,8 @@ class SpawnLine(BaseModel):
             me = os.getpid()
             places.append(Place(run_id=run_id, asked_at=place.asked_at if place is not None else time.time(), state="waiting", holder=me,
                                 holder_started=process_started(me), parent_run_id=spawn.parent_run_id, spawn=spawn, said=said, holds=holds,
-                                role=place.role if place is not None else spawn._role_name()))
+                                role=place.role if place is not None else spawn._role_name(),
+                                lineage=place.lineage if place is not None else ()))
             load = self.load(places)
         if asker is not None:
             self._hold(run_id, spawn, asker)
@@ -1369,8 +1458,9 @@ class SpawnLine(BaseModel):
                 if place is not None:
                     places.remove(place)
                 place = Place(run_id=run.run_id, asked_at=time.time(), state="waiting", holder=me,
-                              holder_started=process_started(me), parent_run_id=run.parent_run_id)
+                              holder_started=process_started(me), parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by))
                 places.insert(self._rank(places, place), place)
+                places[:] = RunPriorities.seen().order(places)
             index = places.index(place)
             said = Hold.said(self._every_login(run, hold)) if hold is not None else ""
             if place.state == "waiting" and place.said != said:
@@ -1462,6 +1552,8 @@ class SpawnLine(BaseModel):
             return memory.line()
         ahead = [other.run_id for other in places if other.queued()].index(place.run_id)
         said = Admission(run_id=place.run_id, ahead=ahead, load=self.load(places)).sentence()
+        if (priority := RunPriorities.seen().of(place)) is not None:
+            said = f"{said}, devant les autres : {priority.why or 'priorité ' + ' / '.join(f'{number:g}' for number in priority.rank)}"
         return f"{said} — {STUCK}" if self._stuck(places) else said
 
     def _stuck(self, places: list[Place]) -> bool:

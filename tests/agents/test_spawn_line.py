@@ -976,6 +976,36 @@ def test_a_conversations_asks_keep_their_order_and_an_ask_naming_none_passes_non
     assert [place.run_id for place in line._places_seen() if place.queued()] == [b1.run_id, a1.run_id, a2.run_id, unnamed.run_id, b2.run_id]
 
 
+def test_a_run_serving_his_most_raised_ask_starts_first_whatever_conversation_queued_it(at_work, started):
+    """2026-12-01: the fix for his open complaint sat 12th-13th in line (~3.5 h) behind other conversations' runs. A place
+    whose lineage a priority names goes first, highest rank first (raised count, then last raised); the rest keep their order."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    busy = at_work("busy")
+    register_run(run_id="lead", pid=None)
+    register_run(run_id="maker", parent_run_id="lead", pid=None)
+    other = line.enter(Spawn(task="t", cwd=".", agent="code-reviewer", session_id="other"))
+    under = line.enter(_spawn(parent="ended-x"))
+    his_new = line.enter(Spawn(task="t", cwd=".", agent="code-reviewer", session_id="his"))
+    critic = line.enter(Spawn(task="t", cwd=".", agent="code-reviewer", session_id="his", parent_run_id="maker"))
+    low = line.enter(Spawn(task="t", cwd=".", agent="code-reviewer", session_id="third"))
+    priorities = {"runs": {his_new.run_id[:8]: {"rank": [10, 100.0], "why": "ask a-1 ×10"},
+                           "lead": {"rank": [10, 200.0], "why": "ask a-2 ×10, raised last"},   # the critic serves it through maker
+                           low.run_id: {"rank": [3, 900.0], "why": "ask a-3 ×3"}}}
+    reg.shared_state_path(spawn_line.PRIORITY_STATE).write_text(json.dumps(priorities))
+    order = [place.run_id for place in line._places_seen() if place.queued()]
+    assert order == [critic.run_id, his_new.run_id, low.run_id, under.run_id, other.run_id]
+    assert line.describe(critic.run_id).startswith("en file : 0 avant elle") and line.describe(critic.run_id).endswith("devant les autres : ask a-2 ×10, raised last")
+    busy.kill()
+    busy.wait()
+    assert line._turn(under.run_id) == "wait" and line._turn(his_new.run_id) == "wait"
+    assert line._turn(critic.run_id).state == "starting"
+    # A new ask is said where it really stands: behind the prioritized places and the work under way, ahead of the other
+    # conversation's ask. An unreadable priority state names none: the stored order stands.
+    assert line.enter(Spawn(task="t", cwd=".", agent="code-reviewer", session_id="his")).ahead == 3
+    reg.shared_state_path(spawn_line.PRIORITY_STATE).write_text("{not json")
+    assert next(place.run_id for place in line._places_seen() if place.queued()) == his_new.run_id
+
+
 def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp_path):
     """Raised in `config.env`, the places count at the next look of every waiter, whatever its process was launched with."""
     from galaius.config.user import UserConfig
