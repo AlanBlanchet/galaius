@@ -1462,7 +1462,9 @@ test("a cold composer opens on the remembered catalog and a Start sent before th
   };
   const remembered = { version: 1, routes: [route], criteria: [], cataloged_at: 1788220800 };
   const cases = [
-    { name: "unchanged live catalog", live: remembered, started: 1, repaints: 0 },
+    // Read again later: the same routes under a newer stamp, as every live catalog is.
+    { name: "same routes read again", started: 1, repaints: 0,
+      live: { ...remembered, cataloged_at: 1788224400, routes: [{ ...route, cataloged_at: 1788224400 }] } },
     { name: "route switched off since", started: 0, repaints: 1,
       live: { ...remembered, routes: [{ ...route, availability: "policy_blocked", reason: "provider-a is switched off" }] } },
   ];
@@ -1544,5 +1546,51 @@ test("a cold composer opens on the remembered catalog and a Start sent before th
       provider?.dispose();
       Module._load = originalLoad;
     }
+  }
+});
+
+test("a cold composer repainted by the live route list keeps the picked route, model and text", () => {
+  const chrome = process.env.CHROME_BIN ?? "/usr/bin/google-chrome";
+  assert.ok(fs.existsSync(chrome), "the extension visual-test image must provide Chrome");
+  const artifactDir = path.resolve(TEST_OUT, "conversation-cold-draft");
+  fs.mkdirSync(artifactDir, { recursive: true });
+  const profile = path.join(artifactDir, `profile-${process.pid}-${Date.now()}`);
+  const page = path.join(artifactDir, `page-${process.pid}-${Date.now()}.html`);
+  const route = (id: string, availability: string) => ({
+    id, label: id, provider: "provider-a", connection: "api", availability, reason: "",
+    charge_path: "metered_api", cost_certainty: "known", billing_note: "Every token is billed.",
+    models: [{ id: `${id}-model`, provider: "provider-a", capabilities: ["llm"] }],
+    default_model: `${id}-model`, cataloged_at: 1787875200,
+  });
+  const html = document({
+    phase: "ready",
+    catalog: { version: 1, routes: [route("first-api", "available"), route("picked-api", "available")], criteria: ["best-fit"],
+      cataloged_at: 1787875200 },
+  }).replace(
+    "const vscode = acquireVsCodeApi();",
+    "const vscode = { messages: [], saved: { coldDraft: { text: 'Explain this workspace', route: 'picked-api', " +
+      "kind: 'model', selection: 'picked-api-model' } }, postMessage(message) { this.messages.push(message); }, " +
+      "getState() { return this.saved; }, setState(value) { this.saved = value; } };",
+  ).replace("</script>", `
+const box = document.getElementById("message");
+const restored = document.getElementById("route").value === "picked-api" &&
+  document.getElementById("selection").value === "picked-api-model" &&
+  box.value === "Explain this workspace" && !box.disabled;
+box.value = "Explain this workspace, briefly";
+box.dispatchEvent(new Event("input", { bubbles: true }));
+const kept = vscode.saved.coldDraft.text === "Explain this workspace, briefly" && vscode.saved.coldDraft.route === "picked-api";
+document.getElementById("composer").requestSubmit();
+window.dispatchEvent(new MessageEvent("message", { data: { type: "started", ok: true } }));
+const dropped = !("coldDraft" in vscode.saved);
+document.body.dataset.draft = [restored, kept, dropped].join(",");
+</script>`);
+  fs.writeFileSync(page, html);
+  try {
+    const rendered = execFileSync(chrome, ["--headless=new", "--no-sandbox", "--disable-gpu", `--user-data-dir=${profile}`,
+      "--dump-dom", page], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    assert.match(rendered, /data-draft="true,true,true"/, "restored, kept on input, dropped once started");
+  } finally {
+    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(page, { force: true });
   }
 });
