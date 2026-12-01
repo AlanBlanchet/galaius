@@ -75,6 +75,16 @@ function conversationRun(run: AgentRun | StoredAgentRun): ConversationRun | unde
   return status === run.status ? run as ConversationRun : { ...run, status };
 }
 
+/** Two catalogs offering the same routes, models and criteria. Every catalog is stamped with the time it was read, so a whole-value
+ *  comparison never matched and the live catalog repainted the composer under whatever was being picked or typed. */
+function sameRoutes(
+  a: import("../generated/types").ConversationCatalog | undefined,
+  b: import("../generated/types").ConversationCatalog,
+): boolean {
+  const unstamped = (key: string, value: unknown) => key === "cataloged_at" ? undefined : value;
+  return a !== undefined && JSON.stringify(a, unstamped) === JSON.stringify(b, unstamped);
+}
+
 /** Global-state key of the last catalog the bridge returned. */
 const LAST_CATALOG_KEY = "galaius.conversation.lastCatalog";
 
@@ -437,8 +447,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         catalog,
       };
       // The remembered catalog already on screen: nothing to repaint, and a repaint would clear what is being typed.
-      if (shown.phase === this.consoleState.phase && !shown.error
-          && JSON.stringify(shown.catalog) === JSON.stringify(catalog)) return;
+      if (shown.phase === this.consoleState.phase && !shown.error && sameRoutes(shown.catalog, catalog)) return;
       this.rendered = undefined;
       this.render();
     } catch (error) {
