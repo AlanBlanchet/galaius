@@ -27,10 +27,10 @@ import stat
 import time
 from pathlib import Path
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import UUID, uuid4
 
-from galaius_core import AUTHOR_MAX, TITLE_MAX, CommunityEntryRef, CommunityKind, CommunityPrompt, CommunityQuery, plain_line, visible
+from galaius_core import AUTHOR_MAX, TITLE_MAX, CommunityEntryRef, CommunityKind, CommunityPrompt, CommunityQuery, CommunityRank, plain_line, visible
 from galaius_core.tools.mcp_found import McpLinkRead
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -323,12 +323,27 @@ class CommunityAgent(CommunityEntryRef):
             return f"{entry.kind}, listed by link: its files are not in the library, open its source"
         return entry.kind if entry.reviewed else f"{entry.kind}, not screened: cannot be started"
 
+    HELD: ClassVar[dict[str, str]] = {"gamed": "installs out of proportion to its stars", "archived": "its repository is archived",
+                                      "unsafe": "a registry's security scan says not to install it"}
+
     @staticmethod
     def facts(entry: CommunityPrompt) -> list[str]:
-        """Who made it, how popular it is and how fresh, its licence and its source, each when known."""
-        return [said for said in (plain_line(entry.author.display_name, AUTHOR_MAX), f"{entry.stars} stars" if entry.stars is not None else "",
+        """Who made it, how much the community uses it (`ranked`), how popular and how fresh, its licence and its source, each when known."""
+        return [said for said in (plain_line(entry.author.display_name, AUTHOR_MAX), CommunityAgent.ranked(entry.rank), f"{entry.stars} stars" if entry.stars is not None else "",
                                   f"{entry.downloads} downloads a month" if entry.downloads is not None else "",
                                   f"updated {entry.source_updated_at:%Y-%m-%d}" if entry.source_updated_at else "", entry.licence or "", entry.origin_url or "") if said]
+
+    @staticmethod
+    def ranked(rank: CommunityRank | None) -> str:
+        """Its popularity measure as one fact: its score, its installs on the registry ranking it highest, a scan that warns, why it is held."""
+        if rank is None:
+            return ""
+        said = f"score {rank.score:.0f}/100"
+        if rank.installs is not None:
+            said += f", {rank.installs:,} installs" + (f", {rank.installs_week:,} a week" if rank.installs_week else "") + f" on {plain_line(rank.installs_from or '?', 40)}"
+        if rank.scan in ("caution", "unsafe"):
+            said += f", security scan: {rank.scan}"
+        return said + (f", ranked last: {CommunityAgent.HELD[rank.held]}" if rank.held else "")
 
     @property
     def source(self) -> str:
