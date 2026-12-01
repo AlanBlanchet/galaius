@@ -169,9 +169,9 @@ mod tests {
     fn the_built_in_file_parses_and_answers_both_themes() {
         let tokens = Tokens::built_in();
         assert_eq!(tokens.number(Theme::Dark, "space", "1").unwrap(), 8.0);
-        assert_eq!(tokens.rgb(Theme::Dark, "color", "neutral-background").unwrap(), 0x151a2d);
+        assert_eq!(tokens.rgb(Theme::Dark, "color", "neutral-background").unwrap(), 0x1e1a1d);
         assert_eq!(tokens.rgb(Theme::Light, "color", "neutral-background").unwrap(), 0xffffff);
-        assert_eq!(tokens.text(Theme::Light, "typography", "body-font-family").unwrap(), "Inter");
+        assert_eq!(tokens.text(Theme::Light, "typography", "body-font-family").unwrap(), "Geologica");
     }
 
     #[test]
@@ -205,14 +205,46 @@ mod tests {
     fn css_writes_units_weights_families_and_the_dark_theme_apart() {
         let css = Tokens::built_in().css().unwrap();
         for line in ["--space-0-5: 0.25rem;", "--space-6: 3rem;", "--radius-2: 8px;", "--typography-body-strong-weight: 500;",
-            "--typography-heading-small-font-size: 1.3125rem;", "--typography-heading-font-family: \"Space Grotesk\";", "--surface-page: #eff0f1;", "--size-tile: 40px;",
+            "--typography-heading-small-font-size: 1.3125rem;", "--typography-heading-font-family: Nunito;", "--typography-code-font-family: \"JetBrains Mono\";", "--surface-page: #f3f5f6;", "--size-tile: 40px;",
             "html[data-density=compact] {\n  --density-list-gap: 0px;\n  --density-row-pad: 4px;\n}"] {
             assert!(css.contains(line), "{line}");
         }
         let (root, rest) = css.split_once("}\n").unwrap();
         assert!(root.contains("--color-neutral-background: #ffffff;") && root.contains("--density-row-pad: 8px;"));
         let dark = rest.split(":root[data-theme=dark] {").nth(1).unwrap().split('}').next().unwrap();
-        assert!(dark.contains("--color-neutral-background: #151a2d;") && !dark.contains("--space-"));
+        assert!(dark.contains("--color-neutral-background: #1e1a1d;") && !dark.contains("--space-"));
+    }
+
+    /// WCAG 2 contrast of two `0xrrggbb` colours.
+    fn contrast(a: u32, b: u32) -> f64 {
+        let luminance = |rgb: u32| {
+            let channel = |shift: u32| {
+                let value = f64::from((rgb >> shift) & 0xff) / 255.0;
+                if value <= 0.039_28 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn every_text_colour_reads_at_4_5_on_every_ground_in_both_themes() {
+        let tokens = Tokens::built_in();
+        let texts = ["neutral-text", "neutral-text-weak", "neutral-text-strong", "primary-text", "danger-text", "success-text", "warning-text", "info-text"];
+        let grounds = [("surface", "page"), ("color", "neutral-background"), ("color", "neutral-background-weak"), ("color", "neutral-background-hover"), ("color", "primary-background")];
+        for theme in [Theme::Dark, Theme::Light] {
+            for text in texts {
+                for (group, ground) in grounds {
+                    let ratio = contrast(tokens.rgb(theme, "color", text).unwrap(), tokens.rgb(theme, group, ground).unwrap());
+                    assert!(ratio >= 4.5, "{} {text} on {ground}: {ratio:.2}", theme.name());
+                }
+            }
+            let on_primary = contrast(tokens.rgb(theme, "color", "primary-text-strong").unwrap(), tokens.rgb(theme, "color", "primary-background-strong").unwrap());
+            assert!(on_primary >= 4.5, "{} on the accent: {on_primary:.2}", theme.name());
+        }
+        // The rule itself, on the colours a critic measured under it: the old light weak text on the old page.
+        assert!(contrast(0x727683, 0xeff0f1) < 4.5);
     }
 
     #[test]

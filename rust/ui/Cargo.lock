@@ -1960,6 +1960,8 @@ dependencies = [
  "chrono",
  "galaius-ui-core",
  "gpui-kit",
+ "image",
+ "resvg",
  "serde_json",
 ]
 
