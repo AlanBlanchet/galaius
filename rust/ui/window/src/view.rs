@@ -32,6 +32,10 @@ const ROW_HEIGHT: f32 = 64.0;
 const SIDEBAR_WIDTH: f32 = 320.0;
 /// How narrow and wide he can drag the list.
 const SIDEBAR_RANGE: (f32, f32) = (240.0, 520.0);
+/// How long the list keeps its order after an arrow press: the next press walks the rows he sees.
+const WALK_HOLD: Duration = Duration::from_secs(8);
+/// A step's card is at most this wide (less in a narrow window).
+const CARD_WIDTH: f32 = 640.0;
 
 gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, ClearSearch, FollowEnd]);
 
@@ -101,6 +105,14 @@ pub struct Galaius {
     sign_in_page: Option<String>,
     /// The steps whose whole input is shown (indexes in `state.lines`).
     open_steps: HashSet<usize>,
+    /// The step a press outside its card just closed: that press's click on the step's own row does not open it again.
+    closed_step: Option<(usize, Instant)>,
+    /// The pointer is over the list.
+    pointing: bool,
+    /// When an arrow last walked the list.
+    walked_at: Option<Instant>,
+    /// The conversation pane's width at the last frame.
+    pane_width: Pixels,
     /// Lines that arrived while he read above the end.
     unseen: usize,
     search: Entity<InputState>,
@@ -151,6 +163,10 @@ impl Galaius {
             bench,
             sign_in_page: None,
             open_steps: HashSet::new(),
+            closed_step: None,
+            pointing: false,
+            walked_at: None,
+            pane_width: px(CARD_WIDTH),
             unseen: 0,
             search,
             query: String::new(),
@@ -213,6 +229,7 @@ impl Galaius {
                 let fresh = matches!(event, Event::Selected(_) | Event::Stream(Update::Opened { .. }));
                 let first_list = matches!(event, Event::Listed(Ok(_))) && self.listed_after.is_none();
                 let before = self.state.lines.len();
+                self.state.hold_order = holds_order(self.pointing, self.walked_at, Instant::now());
                 let effect = self.state.apply(event);
                 if first_list {
                     let after = self.opened.elapsed();
@@ -278,6 +295,7 @@ impl Galaius {
 
     /// The arrows: the next shown conversation opens, and its row comes into view.
     fn walk(&mut self, step: isize, cx: &mut Context<Self>) {
+        self.walked_at = Some(Instant::now());
         let shown = self.state.matching(&self.query);
         if let Some(run) = self.state.neighbour(&shown, step) {
             if let Some(row) = shown.iter().position(|&index| self.state.conversations[index].run_id == run) {
@@ -437,7 +455,7 @@ impl Galaius {
                     })
                     // While he points at the list, its rows stay where they are.
                     .id("list-pane")
-                    .on_hover(cx.listener(|view, hovered: &bool, _, _| view.state.hold_order = *hovered)),
+                    .on_hover(cx.listener(|view, hovered: &bool, _, _| view.pointing = *hovered)),
             )
     }
 
@@ -506,16 +524,19 @@ impl Galaius {
             ItemKind::Step => {
                 let open = self.open_steps.contains(&index);
                 let whole = step_whole(item);
-                div()
+                // Only its row opens and closes it: the card beside the row is no part of it, so a press, a drag or a
+                // double-click in the card selects its words (the window's selection sees every press there).
+                let row = div()
                     .id(("step", index))
                     .w_full()
                     .flex()
                     .items_center()
                     .gap(theme.size.s8)
-                    .text_size(theme.size.caption)
-                    .line_height(theme.size.caption_line)
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        if view.closed_step.take().is_some_and(|(closed, at)| closed == index && at.elapsed() < Duration::from_millis(800)) {
+                            return;
+                        }
                         if !view.open_steps.remove(&index) {
                             view.open_steps.clear();
                             view.open_steps.insert(index);
@@ -524,7 +545,12 @@ impl Galaius {
                     }))
                     .child(div().flex_none().text_color(colour.text_weak).child(if open { "▾" } else { "▸" }))
                     .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(tool_words(item.tool.as_deref())))
-                    .child(div().flex_1().min_w_0().truncate().font_family(theme.code_font.clone()).text_color(colour.text_weak).child(step_words(item)))
+                    .child(div().flex_1().min_w_0().truncate().font_family(theme.code_font.clone()).text_color(colour.text_weak).child(step_words(item)));
+                div()
+                    .w_full()
+                    .text_size(theme.size.caption)
+                    .line_height(theme.size.caption_line)
+                    .child(row)
                     // Opened, its whole input floats over the stream under it: nothing around it moves (visual-critic 3b65b9a3 N1).
                     .when(open && !whole.is_empty(), |step| {
                         step.child(
@@ -535,7 +561,8 @@ impl Galaius {
                                             .id(("step-whole", index))
                                             .occlude()
                                             .mt(theme.size.s4)
-                                            .max_w(px(640.0))
+                                            // Held to the conversation's pane: at the narrowest window it never spreads over the list.
+                                            .max_w(self.card_width())
                                             .max_h(px(360.0))
                                             .overflow_y_scroll()
                                             .p(theme.size.s12)
@@ -545,9 +572,9 @@ impl Galaius {
                                             .border_color(colour.border)
                                             .shadow_lg()
                                             .text_size(theme.size.caption)
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                             .on_mouse_down_out(cx.listener(move |view, _: &MouseDownEvent, _, cx| {
                                                 view.open_steps.remove(&index);
+                                                view.closed_step = Some((index, Instant::now()));
                                                 cx.notify();
                                             }))
                                             .child(TextView::markdown(("step-whole-text", index), format!("```\n{whole}\n```")).selectable(true)),
@@ -692,6 +719,12 @@ impl Galaius {
             .into_any_element()
     }
 
+    /// A step card's width: `CARD_WIDTH`, less where the pane is narrower (its padding and the card's offset kept clear).
+    fn card_width(&self) -> Pixels {
+        let room = self.pane_width - self.theme.size.s24 * 2.0 - px(24.0);
+        if room < px(CARD_WIDTH) { room.max(px(160.0)) } else { px(CARD_WIDTH) }
+    }
+
     fn button(&self, id: &'static str, words: &'static str, strong: bool) -> Stateful<Div> {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         div()
@@ -810,6 +843,7 @@ impl Render for Galaius {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let built = Instant::now();
         self.bench_frame(window);
+        self.pane_width = window.viewport_size().width - self.sidebar_width;
         let theme = self.theme.clone();
         let body = match self.state.phase.clone() {
             Phase::Ready => div()
@@ -957,6 +991,11 @@ fn whole_ask(title: &str, lines: &[TranscriptItem]) -> Option<String> {
     (!asked.is_empty() && asked != title.trim()).then_some(shown)
 }
 
+/// Whether a new list read keeps the rows where they are: while he points at the list, and for `WALK_HOLD` after an arrow.
+fn holds_order(pointing: bool, walked_at: Option<Instant>, now: Instant) -> bool {
+    pointing || walked_at.is_some_and(|at| now.duration_since(at) < WALK_HOLD)
+}
+
 /// A tooltip of words, opened `below` the pointer (a title's hover opens under the title, never over it).
 struct Words(String, Pixels);
 
@@ -981,7 +1020,7 @@ pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, plain, step_whole, step_words, tool_words, whole_ask};
+    use super::{ago, holds_order, plain, step_whole, step_words, tool_words, whole_ask, WALK_HOLD};
     use chrono::{TimeZone, Utc};
     use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
@@ -1017,5 +1056,15 @@ mod tests {
         let long = "é".repeat(700);
         let shown = whole_ask("é", &[sent(&long)]).unwrap();
         assert_eq!((shown.chars().count(), shown.ends_with('…')), (601, true));
+    }
+
+    #[test]
+    fn the_list_holds_its_order_under_the_pointer_and_for_a_while_after_an_arrow() {
+        let now = std::time::Instant::now();
+        let walked = now - std::time::Duration::from_secs(2);
+        assert!(holds_order(true, None, now));
+        assert!(holds_order(false, Some(walked), now));
+        assert!(!holds_order(false, Some(walked), walked + WALK_HOLD + std::time::Duration::from_millis(1)));
+        assert!(!holds_order(false, None, now));
     }
 }
