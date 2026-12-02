@@ -3,6 +3,7 @@
 
 mod brand;
 mod meter;
+mod room;
 mod shown;
 mod theme;
 mod view;
