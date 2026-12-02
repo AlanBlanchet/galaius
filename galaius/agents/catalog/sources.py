@@ -3,11 +3,14 @@
 to it, and two judges sharing that cutoff agree. « Train sentence transformers » was refused on « Version 5.0 does not exist on
 PyPI, current is 3.x », Gemini and Mistral agreeing, while PyPI lists 5.0.0 (2025-07-01) and 6.3.0 (2026-12-02).
 
-A claim is one of these when what its judge says of it is about a release (« does not exist », « not released », « the latest
-is 3.x », a registry's release history with a version). Its line's `name <op> version` pins are read from the registry the
+A claim is one of these when its judge says something does not exist or was not released (« does not exist », « not
+released », « fails to resolve », « exceeds the latest release »); « the latest version of WCAG is 2.2 » or « the latest
+Python image is 3.13 » rules on a document, judged as before (tester 9a1b9cec: such wording took a wrong Docker line past the
+refusal). Its line's `name <op> version` pins are read from the registry the
 judge named (PyPI, npm, crates.io, GitHub releases), else the one the line installs from (`pip install`, `npm install`,
-`cargo add`, a requirements / package.json / Cargo.toml line): a version some release matches refutes the claim, one no
-release of a package the registry holds matches confirms it, anything else (no registry, no pin, a package it does not hold,
+`cargo add`, a requirements / package.json / Cargo.toml line), never a file's own keys (`version = "5.0.0"`,
+`requires-python`): a version some stable release matches refutes the claim, one no release of a package the registry holds
+matches confirms it, anything else (a prerelease alone matching, no registry, no pin, a package it does not hold,
 the registry unreachable) leaves it unread: the claim cannot refuse, it stays disputed unless a majority of judges drops it."""
 
 import json
@@ -33,10 +36,10 @@ WHERE: dict[str, str] = {"pypi": "PyPI", "npm": "npm", "crates": "crates.io", "g
 
 _RELEASE = re.compile(
     r"\b(?:does(?:n'?t| not) exist|no such (?:version|release|package|crate|module|tag)|non-?existent|(?:has |have )?not (?:yet )?(?:been )?(?:released|published)"
-    r"|never (?:been )?(?:released|published)|unreleased|not (?:yet )?available on|(?:latest|current|newest|most recent)\b[^.;]{0,60}?\b(?:is|are|was)\s+v?\d"
-    r"|only (?:goes|exists?) up to|(?:latest|current|newest|highest) (?:stable )?(?:version|release|major)|release history)", re.IGNORECASE)
+    r"|never (?:been )?(?:released|published)|unreleased|not (?:yet )?available on|only (?:goes|exists?) up to|fails? to resolve|cannot be (?:resolved|installed)"
+    r"|no matching (?:distribution|version)|not found on (?:pypi|npm|crates)|(?:exceeds|beyond|newer than|higher than|above) the (?:latest|current|newest|highest))", re.IGNORECASE)
+"""A judge saying a version or package does not exist: the claim its training cutoff gets wrong."""
 _REGISTRY_NAMED = re.compile(r"\b(pypi|npm(?:js)?|crates(?:\.io)?|github)\b", re.IGNORECASE)
-_VERSION_SAID = re.compile(r"\bv?\d+\.\d+|\bversion\b", re.IGNORECASE)
 _INSTALLS: tuple[tuple[Registry, re.Pattern[str]], ...] = (
     ("pypi", re.compile(r"\b(?:pip3?|uv pip|uv|poetry|pipx) (?:install|add)\b|requirements[\w.-]*\.txt|pyproject\.toml", re.IGNORECASE)),
     ("npm", re.compile(r"\b(?:npm (?:i|install|add)|yarn add|pnpm (?:add|install)|npx|bunx?(?: add)?)\b|package\.json", re.IGNORECASE)),
@@ -45,9 +48,13 @@ _PIN = re.compile(r"(?P<name>@?[A-Za-z0-9][\w.\-]*(?:/[\w.\-]+)?)(?:\[[^\]]*\])?
 _JSON_PIN = re.compile(r"\"(?P<name>@?[A-Za-z0-9][\w.\-]*(?:/[\w.\-]+)?)\"\s*:\s*\"(?P<op>[\^~]|>=|=)?v?(?P<version>\d+(?:\.\d+){0,3})")
 _NAMED_PIN = re.compile(r"(?P<name>[A-Za-z][\w.\-]+)\s+v?(?P<version>\d+\.\d+(?:\.\d+){0,2})\b")
 _REPO = re.compile(r"github\.com/(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+?)(?:\.git)?(?:[/#?\s)]|$)")
-_NOT_NAMES = frozenset({"version", "versions", "release", "releases", "v", "python", "python3", "node", "nodejs", "rust", "go", "java",
-                        "since", "from", "and", "or", "to", "is", "at", "the", "api", "step", "phase", "stage", "level", "series", "major", "minor"})
-"""Words a `Name 1.2` guess never takes for a package: « Version 5.0 » names no package."""
+_NOT_NAMES = frozenset({"versions", "release", "releases", "v", "python", "python3", "node", "nodejs", "rust", "go", "java", "requires-python",
+                        "python_requires", "edition", "engines", "name", "since", "from", "and", "or", "to", "is", "at", "the", "api", "step",
+                        "phase", "stage", "level", "series", "major", "minor", "wcag", "material", "ios", "android", "macos", "windows"})
+"""Names no pin takes for a package (nor any ending in « version »: `version = "5.0.0"`, `PYTHON_VERSION=3.11`, « Version 5.0 »):
+a file's own keys, a runtime, a standard."""
+_FINAL = re.compile(r"^\D*\d+(?:\.\d+)*(?:\.post\d+)?$")
+"""A stable release (`5.0.0`, `v2.1.0`, `1.0.post1`); anything after its numbers (`rc1`, `-next-…`, `.dev0`) is a prerelease."""
 _AT_LEAST = frozenset({">=", "~=", "^", "~", "@^", "@~", "="})
 """Operators a later release satisfies (`=` too: Cargo reads `name = "1.2"` as `^1.2`)."""
 
@@ -75,14 +82,15 @@ class Releases(BaseModel):
     """The registry holds no package of that name (a 404)."""
 
     def matching(self, pin: Pin) -> list[str]:
-        """Its releases `pin` asks for: the same version (5.0 → 5.0.0, 5.0.1) or, for an at-least operator, a later one."""
+        """Its releases `pin` asks for: the same version (5.0 → 5.0.0, 5.0.1) or, for an at-least operator, a later one; stable
+        ones first, then the same version before a later one."""
         wanted = _numbers(pin.version)
         if not wanted:
             return []
         same = [version for version in self.versions if (numbers := _numbers(version)) and numbers[:len(wanted)] == wanted]
-        if same or pin.op not in _AT_LEAST:
-            return same
-        return [version for version in self.versions if (numbers := _numbers(version)) and _padded(numbers) >= _padded(wanted)]
+        later = [version for version in self.versions if pin.op in _AT_LEAST and version not in same and (numbers := _numbers(version))
+                 and _padded(numbers) >= _padded(wanted)]
+        return sorted([*same, *later], key=lambda version: (_FINAL.match(version) is None, version not in same))
 
 
 class Reading(BaseModel):
@@ -92,19 +100,26 @@ class Reading(BaseModel):
     said: str
 
 
-def is_release(source: str, says: str) -> bool:
-    """Whether a judge contradicts a line on a release fact: one its training cutoff can have wrong."""
-    return _RELEASE.search(says) is not None or (_REGISTRY_NAMED.search(source) is not None and _VERSION_SAID.search(says) is not None)
+def is_release(says: str) -> bool:
+    """Whether a judge contradicts a line saying a version or package does not exist: one its training cutoff can have wrong."""
+    return _RELEASE.search(says) is not None
+
+
+def _named(name: str) -> bool:
+    """Whether `name` can be a package (`_NOT_NAMES`)."""
+    folded = name.casefold()
+    return folded not in _NOT_NAMES and not folded.endswith("version")
 
 
 def pins(line: str, said: str = "") -> list[Pin]:
     """The `name op version` pins `line` writes (`name[extras]>=5.0`, `react@18.2`, `"react": "^18.2.0"`, `name = "1.2"`), else a
     `Name 1.2` it writes whose name `said` (the judge's words) names too, its operator "" (a guess: it may refute a claim,
     never confirm one); at most `PINS_MAX`."""
-    found = [Pin(name=match["name"], op=match["op"] or "^", version=match["version"]) for pattern in (_PIN, _JSON_PIN) for match in pattern.finditer(line)]
+    found = [Pin(name=match["name"], op=match["op"] or "^", version=match["version"]) for pattern in (_PIN, _JSON_PIN) for match in pattern.finditer(line)
+             if _named(match["name"])]
     if not found:
         found = [Pin(name=match["name"], op="", version=match["version"]) for match in _NAMED_PIN.finditer(line)
-                 if match["name"].casefold() not in _NOT_NAMES and re.search(rf"(?<![\w-]){re.escape(match['name'])}(?![\w-])", said, re.IGNORECASE)]
+                 if _named(match["name"]) and re.search(rf"(?<![\w-]){re.escape(match['name'])}(?![\w-])", said, re.IGNORECASE)]
     return list(dict.fromkeys(found))[:PINS_MAX]
 
 
@@ -130,7 +145,7 @@ class Sources:
     def read(self, line: str, claims: Sequence) -> Reading | None:
         """The registry's word on a line the judges contradict (`claims`: theirs, each with `source` and `says`); None when no
         judge's claim on it is a release claim (judged as before)."""
-        if not any(is_release(claim.source, claim.says) for claim in claims):
+        if not any(is_release(claim.says) for claim in claims):
             return None
         said = " ".join(f"{claim.source} {claim.says}" for claim in claims)
         where = registry(line, said)
@@ -151,7 +166,9 @@ class Sources:
                 continue
             if releases.missing or not releases.versions:
                 unread.append(f"{pin.name}: no such package on {WHERE[where]} under that name")
-            elif matched := releases.matching(pin):
+            elif (matched := releases.matching(pin)) and _FINAL.match(matched[0]) is None:
+                unread.append(f"{pin.name}: only a prerelease on {WHERE[where]} matches {pin.version} ({matched[0]})")
+            elif matched:
                 first = matched[0]
                 found.append(f"{WHERE[where]} lists {releases.name} {first}" + (f" (released {releases.dated[first]})" if first in releases.dated else "")
                              + (f", latest {releases.latest}" if releases.latest and releases.latest != first else ""))

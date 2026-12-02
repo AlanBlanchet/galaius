@@ -30,12 +30,16 @@ class Said:
         self.source, self.says = source, says
 
 
-def test_a_release_claim_is_one_about_a_version_s_existence_never_a_document_s_rule():
-    assert is_release("PyPI release history", "Version 5.0 does not exist on PyPI, current is 3.x")
-    assert is_release("npm", "the latest version is 18.3.1") and is_release("crates.io", "serde 2.0 has not been released")
-    assert not is_release("Docker Documentation (Best practices)", "Using unpinned tags like `latest` causes non-reproducible builds")
-    assert not is_release("WCAG 2.2 SC 2.5.8", "targets are at least 24 by 24 CSS px")
-    assert not is_release("npm docs (npm ci)", "npm ci requires a package-lock.json")   # a registry named, no version: a tool's behaviour
+def test_a_release_claim_is_one_saying_a_version_does_not_exist_never_a_document_s_latest_version():
+    assert is_release("The current major version series is 3.x. Version 5.0 does not exist on PyPI")
+    assert is_release("serde 2.0 has not been released") and is_release("pip install fails to resolve: no matching distribution")
+    assert is_release("19.9 exceeds the latest release, 19.3.1")
+    for said in ("Using unpinned tags like `latest` causes non-reproducible builds", "targets are at least 24 by 24 CSS px",
+                 "Docker recommends pinning a specific image version such as python:3.13-slim",   # tester 9a1b9cec: each of these
+                 "The latest Python image is 3.13; pin python:3.13-slim",                         # took a wrong line past the refusal
+                 "The current version of WCAG is 2.2, which requires 24 by 24 CSS px", "Material 3 is the latest version of Google's design system",
+                 "actions/cache keys on hashFiles of requirements; the latest major is v4", "npm ci requires a package-lock.json of lockfile version 2"):
+        assert not is_release(said), said
 
 
 def test_pins_a_line_writes_and_the_registry_it_names_or_installs_from():
@@ -43,6 +47,8 @@ def test_pins_a_line_writes_and_the_registry_it_names_or_installs_from():
     assert pins("npm install react@19.2 @types/node@22") == [Pin(name="react", op="@", version="19.2"), Pin(name="@types/node", op="@", version="22")]
     assert pins('"react": "^19.2.0",') == [Pin(name="react", op="^", version="19.2.0")] and pins('serde = "1.0.228"')[0].op == "="
     assert pins("Version 5.0 is required", "Version 5.0 does not exist") == []                     # « Version » names no package
+    assert pins('version = "5.0.0"') == [] and pins("ENV PYTHON_VERSION=3.11") == [] and pins('requires-python = ">=3.13"') == []   # a file's own keys
+    assert pins("python>=3.13") == [] and pins('"engines": {"node": ">=20"}') == []
     assert pins("Use FastAPI 0.115 or later", "FastAPI latest is 0.110") == [Pin(name="FastAPI", op="", version="0.115")]
     assert registry("x>=1", "PyPI release history") == "pypi" and registry("cargo add serde@1", "the docs") == "crates"
     assert registry("x@1", "GitHub README") is None and registry("x@1 github.com/a/b", "GitHub releases") == "github"
@@ -50,10 +56,15 @@ def test_pins_a_line_writes_and_the_registry_it_names_or_installs_from():
 
 def test_a_release_some_version_matches_refutes_none_confirms_a_guess_never_confirms():
     held = Releases(registry="pypi", name="p", versions=("3.4.1", "5.0.0", "6.3.0"), latest="6.3.0")
-    assert held.matching(Pin(name="p", op=">=", version="5.0")) == ["5.0.0"] and held.matching(Pin(name="p", op=">=", version="5.5")) == ["6.3.0"]
+    assert held.matching(Pin(name="p", op=">=", version="5.0")) == ["5.0.0", "6.3.0"] and held.matching(Pin(name="p", op=">=", version="5.5")) == ["6.3.0"]
     assert held.matching(Pin(name="p", op="==", version="5.5")) == [] and held.matching(Pin(name="p", op="==", version="5")) == ["5.0.0"]
+    react = Releases(registry="npm", name="react", versions=("18.2.0-next-9f80a48ad-20220427", "18.2.0", "19.3.1"))
+    assert react.matching(Pin(name="react", op="@", version="18.2"))[0] == "18.2.0"           # stable first, never a canary build
+    canary = Sources(Kept(), fetch=lambda url: {"name": "react", "versions": {"19.9.0-canary-1": {}, "19.3.1": {}}, "dist-tags": {"latest": "19.3.1"}})
+    only = canary.read("npm install react@19.9", [Said("npm", "react 19.9 has not been released")])
+    assert only.verdict == "unread" and "only a prerelease on npm matches 19.9 (19.9.0-canary-1)" in only.said
     source = Sources(Kept(), fetch=lambda url: {"info": {"name": "fastapi", "version": "0.110.0"}, "releases": {"0.110.0": [{}]}})
-    guess = source.read("Use FastAPI 0.115 or later", [Said("PyPI", "FastAPI latest is 0.110")])
+    guess = source.read("Use FastAPI 0.115 or later", [Said("PyPI", "FastAPI 0.115 has not been released")])
     assert guess.verdict == "unread" and "no pin to be sure" in guess.said
 
 
