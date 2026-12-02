@@ -1457,14 +1457,15 @@ test("a cold composer opens on the remembered catalog and a Start sent before th
     connection: "local_session", availability: "available", reason: "",
     charge_path: "subscription_quota", cost_certainty: "unknown",
     billing_note: "Uses the signed-in provider session.", authenticated: true, capabilities: ["streaming"],
-    models: [{ id: "provider-a/example-model", provider: "provider-a", capabilities: ["llm"] }],
+    models: [{ id: "provider-a/example-model", provider: "provider-a", capabilities: ["llm", "vlm"] }],
     default_model: "provider-a/example-model", cataloged_at: 1788220800,
   };
   const remembered = { version: 1, routes: [route], criteria: [], cataloged_at: 1788220800 };
   const cases = [
-    // Read again later: the same routes under a newer stamp, as every live catalog is.
+    // Read again later: the same routes under a newer stamp, capabilities in another order (a Python set), as live catalogs come.
     { name: "same routes read again", started: 1, repaints: 0,
-      live: { ...remembered, cataloged_at: 1788224400, routes: [{ ...route, cataloged_at: 1788224400 }] } },
+      live: { ...remembered, cataloged_at: 1788224400, routes: [{ ...route, cataloged_at: 1788224400,
+        models: [{ ...route.models[0], capabilities: ["vlm", "llm"] }] }] } },
     { name: "route switched off since", started: 0, repaints: 1,
       live: { ...remembered, routes: [{ ...route, availability: "policy_blocked", reason: "provider-a is switched off" }] } },
   ];
@@ -1569,13 +1570,14 @@ test("a cold composer repainted by the live route list keeps the picked route, m
   }).replace(
     "const vscode = acquireVsCodeApi();",
     "const vscode = { messages: [], saved: { coldDraft: { text: 'Explain this workspace', route: 'picked-api', " +
-      "kind: 'model', selection: 'picked-api-model' } }, postMessage(message) { this.messages.push(message); }, " +
+      "kind: 'model', selection: 'picked-api-model', focused: true, caret: 7 } }, postMessage(message) { this.messages.push(message); }, " +
       "getState() { return this.saved; }, setState(value) { this.saved = value; } };",
   ).replace("</script>", `
 const box = document.getElementById("message");
 const restored = document.getElementById("route").value === "picked-api" &&
   document.getElementById("selection").value === "picked-api-model" &&
-  box.value === "Explain this workspace" && !box.disabled;
+  box.value === "Explain this workspace" && !box.disabled &&
+  (!document.hasFocus() || (document.activeElement === box && box.selectionStart === 7));
 box.value = "Explain this workspace, briefly";
 box.dispatchEvent(new Event("input", { bubbles: true }));
 const kept = vscode.saved.coldDraft.text === "Explain this workspace, briefly" && vscode.saved.coldDraft.route === "picked-api";

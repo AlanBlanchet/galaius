@@ -75,13 +75,15 @@ function conversationRun(run: AgentRun | StoredAgentRun): ConversationRun | unde
   return status === run.status ? run as ConversationRun : { ...run, status };
 }
 
-/** Two catalogs offering the same routes, models and criteria. Every catalog is stamped with the time it was read, so a whole-value
- *  comparison never matched and the live catalog repainted the composer under whatever was being picked or typed. */
+/** Two catalogs offering the same routes, models and criteria. Every catalog is stamped with the time it was read, and a model's
+ *  capabilities come in a different order from one bridge process to the next (a Python set): compared as whole values, the live
+ *  catalog repainted the composer under whatever was being picked or typed. Lists of names compare as sets. */
 function sameRoutes(
   a: import("../generated/types").ConversationCatalog | undefined,
   b: import("../generated/types").ConversationCatalog,
 ): boolean {
-  const unstamped = (key: string, value: unknown) => key === "cataloged_at" ? undefined : value;
+  const unstamped = (key: string, value: unknown) => key === "cataloged_at" ? undefined
+    : Array.isArray(value) && value.every((item) => typeof item === "string") ? [...value].sort() : value;
   return a !== undefined && JSON.stringify(a, unstamped) === JSON.stringify(b, unstamped);
 }
 
