@@ -226,7 +226,7 @@ def test_running_mcp_server_and_machine_connection_upgrade_themselves_from_n_to_
         second = store.active()
         assert second.receipt().packages["galaius"] == "0.43.1"
         # A command started from N's own interpreter (an installer's `galaius`) runs N+1.
-        assert reported_version(first, environment) == "0.43.1"
+        assert reported_version(first, environment) == "galaius client 0.43.1"
 
         # What the client sees: its tools change under it (`list_changed`) and a note says why; its connection is never dropped.
         until(lambda: any(note.get("method") == "notifications/tools/list_changed" for note in notes) or (notes.append(lines.get(timeout=1)) if not lines.empty() else None), 120, "list_changed")
