@@ -109,12 +109,23 @@ def test_our_role_with_an_entry_keeps_the_role_first_and_names_the_entry():
 
 
 def test_a_page_is_measured_in_chromium_with_nothing_reachable_but_itself():
-    page = """<!doctype html><button data-pilot="mine" style="height:30px">C'était moi</button>
-    <script>fetch("https://example.org/").then(() => document.title = "reached", () => document.title = "blocked")</script>"""
-    probe = rendered.Probe(defect=0, js="""await wait(200); const r = box($("mine"));
+    import socket
+
+    listening = socket.socket()
+    listening.bind(("127.0.0.1", 0))
+    listening.listen()
+    listening.settimeout(0.1)
+    port = listening.getsockname()[1]
+    page = f"""<!doctype html><button data-pilot="mine" style="height:30px">C'était moi</button>
+    <script>fetch("https://example.org/").then(() => document.title = "reached", () => document.title = "blocked");
+    new WebSocket("ws://127.0.0.1:{port}/ws")</script>"""
+    probe = rendered.Probe(defect=0, js="""await wait(300); const r = box($("mine"));
         return {present: r.height < 44, said: `${Math.round(r.height)} px, ${document.title}`};""", widths=(360,))
     found = rendered.measure(page, [probe])
     assert found[0].present and found[0].said == "360 px: 30 px, blocked"
+    with pytest.raises(TimeoutError):   # the page's WebSocket never reached this PC's port
+        listening.accept()
+    listening.close()
 
 
 def test_an_arm_ended_with_no_report_waits_its_quiet_time_and_an_unread_record_is_still_at_work(monkeypatch):
@@ -130,7 +141,9 @@ def test_an_arm_ended_with_no_report_waits_its_quiet_time_and_an_unread_record_i
     monkeypatch.setattr(reg, "get_run", lambda run_id: runs.get(run_id))
     monkeypatch.setattr(handback.Report, "of", classmethod(lambda cls, run: SimpleNamespace(pending=False, text=said["r"])))
     assert module.arm_ended("r") is None                                   # its first turn ended on a progress line: it may go on
-    assert module.arm_ended("gone") is None                                # a record being rewritten reads as none for a moment
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: runs.setdefault("late", runs["r"]))
+    assert module.arm_ended("late") is None                                # a record being rewritten reads as none for a moment
+    assert module.arm_ended("gone") == ("", True)                          # still none when read again: it failed
     said["r"] = "Built it."
     assert module.arm_ended("r") == ("Built it.", False)
     said["r"], runs["r"].finished_at = "", time.time() - module.QUIET_S - 1

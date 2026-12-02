@@ -2,7 +2,7 @@
 Chromium at each width a probe names, nothing reachable but that file, each probe a script reading the page.
 
 The page is a stranger's code: it is served at an address of its own (`ORIGIN`, a `.invalid` host no resolver answers),
-every other request aborted, in a fresh browser context per (probe, width), so it reaches nothing of this PC and keeps
+every other request aborted and every WebSocket held unconnected, in a fresh browser context per (probe, width), so it reaches nothing of this PC and keeps
 nothing between two reads. A probe is the body of an async function given `width` and helpers (`HELPERS`), returning
 `{present: bool, said: str}`: whether the known defect it checks is on screen at that width, and what was measured."""
 
@@ -68,6 +68,7 @@ def measure(html: str, probes: Sequence[Probe]) -> list[Measure]:
                                                   service_workers="block", accept_downloads=False)
                     context.route("**/*", lambda route: route.fulfill(status=200, body=body, content_type="text/html; charset=utf-8")
                                   if route.request.url.split("#")[0] in (PAGE, f"{ORIGIN}/") else route.abort())
+                    context.route_web_socket("**/*", lambda socket: None)   # never routed above: each WebSocket held, unconnected
                     try:
                         page = context.new_page()
                         page.goto(PAGE + probe.hash, wait_until="load", timeout=15_000)
@@ -100,6 +101,7 @@ def text_of(html: str, hashes: Sequence[str] = ("",), width: int = 1440) -> str:
                 context = browser.new_context(viewport={"width": width, "height": HEIGHTS.get(width, 900)}, service_workers="block")
                 context.route("**/*", lambda route: route.fulfill(status=200, body=body, content_type="text/html; charset=utf-8")
                               if route.request.url.split("#")[0] in (PAGE, f"{ORIGIN}/") else route.abort())
+                context.route_web_socket("**/*", lambda socket: None)
                 try:
                     page = context.new_page()
                     page.goto(PAGE + hash_, wait_until="load", timeout=15_000)
