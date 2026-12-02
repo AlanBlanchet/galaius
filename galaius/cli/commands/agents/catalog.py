@@ -76,8 +76,8 @@ def agents_policy_hook() -> None:
 def agents_community(need: str, kind: CommunityKind | None = None, *,
                      subtask: Annotated[tuple[str, ...], Parameter(name="--subtask")] = (),
                      entry: Annotated[tuple[str, ...], Parameter(name="--entry")] = ()) -> None:
-    """Search the community library for an agent, skill or prompt made for NEED, each agent and skill judged for it (fit,
-    quality, size, stars; a refused one cannot start); start one with `galaius agents spawn --community <id> "<task>"`.
+    """Search the community library for an agent, skill or prompt made for NEED, each judged for it (fit, quality,
+    correctness, size, stars; a refused one cannot start); start one with `galaius agents spawn --community <id> "<task>"`.
 
     Parameters
     ----------
@@ -85,7 +85,8 @@ def agents_community(need: str, kind: CommunityKind | None = None, *,
         NEED split into 3-5 sub-tasks, the central one first, written before reading any entry (repeat it); else a
         judge splits NEED.
     entry
-        A community entry id, or one of our own skills as ``skill:<name>``, judged beside what NEED finds (repeat it).
+        A community entry id, or one of our own skills as ``skill:<name>`` or roles as ``role:<name>``, judged beside what
+        NEED finds (repeat it).
     """
     try:
         print(CommunityAgent.search(need, kind, subtask, entry))
@@ -95,6 +96,35 @@ def agents_community(need: str, kind: CommunityKind | None = None, *,
     except CatalogConnectionError as error:
         print(f"ERROR: the community library could not be read: {error}", file=sys.stderr)
         raise SystemExit(2) from None
+
+
+@agents_app.command(name="assess")
+def agents_assess(*name: str, need: str = "", own: bool = False) -> None:
+    """Judge entries an agent may load or start, by NAME: a community entry id (agent, skill or prompt), one of our own skills
+    as ``skill:<name>``, one of our own roles as ``role:<name>``. Each gets its form (quality, 6 items) and its correctness
+    (its concrete claims checked against the sources that govern them, a claim contradicted with its source fails it); its
+    fit when NEED is given. Ours below threshold are listed for librarian, never refused. Exit 1 when one of ours is.
+
+    Parameters
+    ----------
+    need
+        The need its fit is judged for; none: fit not judged.
+    own
+        Every skill and role of this PC's agent catalog, beside those named.
+    """
+    from galaius.agents.catalog.community import own_entries
+
+    try:
+        text, below = CommunityAgent.assess([*name, *(own_entries() if own else ())], need)
+    except ValueError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        raise SystemExit(2) from None
+    except CatalogConnectionError as error:
+        print(f"ERROR: the community library could not be read: {error}", file=sys.stderr)
+        raise SystemExit(2) from None
+    print(text)
+    if below:
+        raise SystemExit(1)
 
 
 @agents_app.command(name="pilot")
