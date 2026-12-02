@@ -2,7 +2,7 @@
   "name": "galaius",
   "displayName": "Galaius",
   "description": "Galaius — browser + desktop automation via an MCP server",
-  "version": "0.48.0",
+  "version": "0.49.0",
   "galaiusRuntime": {
     "minimum": "0.44.2"
   },
