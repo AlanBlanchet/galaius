@@ -134,8 +134,9 @@ pub enum Event {
     /// The page under the read ones.
     ListedMore(Result<Vec<Conversation>, Error>),
     Counted(u64),
-    /// The server's rows for a search's words.
+    /// The server's rows for a search's words, then their count (read beside them: the rows never wait for it).
     Found { query: String, rows: Result<Vec<Conversation>, Error>, total: Option<u64> },
+    FoundTotal { query: String, total: u64 },
     Selected(String),
     Stream(Update),
     /// An older page of `run`.
@@ -302,6 +303,12 @@ impl State {
                 }
                 Effect::None
             }
+            Event::FoundTotal { query, total } => {
+                if let Some((_, _, counted)) = self.found.as_mut().filter(|(found, _, _)| *found == query) {
+                    *counted = Some(total);
+                }
+                Effect::None
+            }
             Event::Selected(run) => {
                 if self.selected.as_deref() == Some(run.as_str()) {
                     return Effect::None;
@@ -404,13 +411,18 @@ impl State {
         }
     }
 
+    /// A search's words are asked and the server has not answered them yet.
+    pub fn searching(&self) -> bool {
+        !self.query.trim().is_empty() && !matches!(&self.found, Some((query, _, _)) if *query == self.query)
+    }
+
     /// How many rows the list holds in all, as its header says it (a search: the server's count for its words).
     pub fn shown_total(&self) -> Option<u64> {
         if self.query.trim().is_empty() {
             return self.total;
         }
         match &self.found {
-            Some((query, rows, total)) if *query == self.query => total.or(Some(rows.len() as u64)),
+            Some((query, _, total)) if *query == self.query => *total,
             _ => None,
         }
     }
@@ -519,7 +531,7 @@ mod tests {
 
     fn row(run: &str, state: RunState, minute: u32) -> Conversation {
         let at = Utc.with_ymd_and_hms(2026, 12, 1, 10, minute, 0).unwrap();
-        Conversation { run_id: run.into(), title: run.into(), state, started_at: at, updated_at: at, last: String::new(), last_at: None, machine_name: None, agents: None, ended_why: None }
+        Conversation { run_id: run.into(), title: run.into(), state, started_at: at, updated_at: at, last: String::new(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: None }
     }
 
     fn line(text: &str) -> TranscriptItem {
@@ -575,12 +587,15 @@ mod tests {
         state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), logs])));
         assert_eq!(state.search("logs"), Effect::Search("logs".into()));
         assert_eq!(ids(&state.shown()), ["b"]);
-        assert_eq!(state.shown_total(), None);
+        assert_eq!((state.shown_total(), state.searching()), (None, true));
         // A late answer for words he changed since is not his.
         state.apply(Event::Found { query: "log".into(), rows: Ok(vec![row("stale", RunState::Done, 1)]), total: Some(1) });
         assert_eq!(ids(&state.shown()), ["b"]);
-        state.apply(Event::Found { query: "logs".into(), rows: Ok(vec![row("far-down", RunState::Done, 1), row("b", RunState::Done, 2)]), total: Some(7) });
-        assert_eq!((ids(&state.shown()), state.shown_total()), (vec!["far-down".to_owned(), "b".into()], Some(7)));
+        state.apply(Event::Found { query: "logs".into(), rows: Ok(vec![row("far-down", RunState::Done, 1), row("b", RunState::Done, 2)]), total: None });
+        assert_eq!((ids(&state.shown()), state.shown_total(), state.searching()), (vec!["far-down".to_owned(), "b".into()], None, false));
+        state.apply(Event::FoundTotal { query: "log".into(), total: 99 }); // another search's count
+        state.apply(Event::FoundTotal { query: "logs".into(), total: 7 });
+        assert_eq!(state.shown_total(), Some(7));
         // A row only the search found opens and names itself.
         state.apply(Event::Selected("far-down".into()));
         assert_eq!(state.selected_conversation().map(|row| row.run_id.as_str()), Some("far-down"));

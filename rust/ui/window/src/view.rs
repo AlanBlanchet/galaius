@@ -22,6 +22,7 @@ use gpui_kit::*;
 
 use crate::brand;
 use crate::meter::Meter;
+use crate::shown::{self, Row};
 use crate::theme::Theme;
 
 /// How often the list is read again (the open conversation is live; the list follows at this pace).
@@ -126,10 +127,16 @@ pub struct Galaius {
     sign_in_page: Option<String>,
     /// The steps whose whole input is shown (indexes in `state.lines`).
     open_steps: HashSet<usize>,
+    /// The conversation's rows as drawn (`shown`), their identities, and the step groups he opened (their first line's key).
+    rows_shown: Vec<Row>,
+    row_ids: Vec<shown::Identity>,
+    opened_groups: HashSet<usize>,
     /// The step a press outside its card just closed: that press's click on the step's own row does not open it again.
     closed_step: Option<(usize, Instant)>,
     /// The pointer is over the list.
     pointing: bool,
+    /// The row under the pointer.
+    hovered: Option<String>,
     /// When an arrow last walked the list.
     walked_at: Option<Instant>,
     /// The conversation pane's width at the last frame.
@@ -169,8 +176,11 @@ impl Galaius {
         .detach();
         let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).placeholder("Écrire à l’agent… (Entrée envoie, Maj+Entrée va à la ligne)"));
         cx.subscribe_in(&composer, window, |view, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                view.send(window, cx);
+            match event {
+                InputEvent::PressEnter { shift: false, .. } => view.send(window, cx),
+                // « Envoyer » says whether there is something to send.
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }
         })
         .detach();
@@ -228,8 +238,12 @@ impl Galaius {
             bench,
             sign_in_page: None,
             open_steps: HashSet::new(),
+            rows_shown: Vec::new(),
+            row_ids: Vec::new(),
+            opened_groups: HashSet::new(),
             closed_step: None,
             pointing: false,
+            hovered: None,
             walked_at: None,
             pane_width: px(CARD_WIDTH),
             unseen: 0,
@@ -244,6 +258,7 @@ impl Galaius {
             sidebar_width: px(SIDEBAR_WIDTH),
             tried_at: None,
         };
+        view.rows_changed(true);
         view.sign_in(false);
         view
     }
@@ -313,20 +328,20 @@ impl Galaius {
                 let after = self.state.lines.len();
                 let above = self.state.prepended.saturating_sub(prepended);
                 if fresh || after < before {
-                    self.lines.reset(after);
                     self.open_steps.clear();
+                    self.opened_groups.clear();
                     self.unseen = 0;
                     self.arrived_from = after;
-                } else if above > 0 {
-                    // An older page above: the line he reads stays where it is.
-                    self.arrived_from = self.arrived_from.saturating_add(above);
-                    self.lines.splice(0..0, above);
-                    self.open_steps = self.open_steps.drain().map(|index| index + above).collect();
-                } else if after > before {
-                    if !self.lines.is_following_tail() {
+                    self.rows_changed(true);
+                } else {
+                    if above > 0 {
+                        // An older page above: the line he reads stays where it is (its rows keep their identity).
+                        self.arrived_from = self.arrived_from.saturating_add(above);
+                        self.open_steps = self.open_steps.drain().map(|index| index + above).collect();
+                    } else if after > before && !self.lines.is_following_tail() {
                         self.unseen += after - before;
                     }
-                    self.lines.splice(before..before, after - before);
+                    self.rows_changed(false);
                 }
                 self.snapshot_due = true;
                 self.run(effect);
@@ -382,15 +397,26 @@ impl Galaius {
                     if searching.load(Ordering::SeqCst) != mine {
                         return; // he typed on
                     }
+                    // The count beside the rows (the server answers each in 1-4 s): the rows never wait for it.
+                    let counting = {
+                        let (client, workspace, query, send) = (client.clone(), workspace.clone(), query.clone(), send.clone());
+                        std::thread::spawn(move || {
+                            if let Ok(total) = client.conversation_count(&workspace, &query) {
+                                send(Event::FoundTotal { query, total });
+                            }
+                        })
+                    };
                     let rows = client.conversations(&workspace, &query, None);
-                    let total = rows.as_ref().ok().and_then(|_| client.conversation_count(&workspace, &query).ok());
-                    send(Event::Found { query, rows, total });
+                    send(Event::Found { query, rows, total: None });
+                    drop(counting);
                 });
             }
             Effect::Follow(run) => {
                 let follow = self.follow.clone();
                 let mine = follow.fetch_add(1, Ordering::SeqCst) + 1;
-                std::thread::spawn(move || stream::follow(&client, &workspace, &run, |update| follow.load(Ordering::SeqCst) == mine && send(Event::Stream(update))));
+                // The PC it ran on, as its row says: an older run is read there when the by-id read no longer finds it.
+                let machine = self.state.conversations.iter().chain(self.state.found.iter().flat_map(|(_, rows, _)| rows.iter())).find(|row| row.run_id == run).and_then(|row| row.machine_id.clone());
+                std::thread::spawn(move || stream::follow(&client, &workspace, &run, machine.as_deref(), |update| follow.load(Ordering::SeqCst) == mine && send(Event::Stream(update))));
             }
             Effect::Older { run, channel, before } => {
                 drop(std::thread::spawn(move || {
@@ -433,6 +459,20 @@ impl Galaius {
             });
         })
         .detach();
+    }
+
+    /// The conversation's rows after its lines or opened groups changed: the list told the smallest change (`fresh`: all
+    /// of it, a conversation opened).
+    fn rows_changed(&mut self, fresh: bool) {
+        let state = &self.state;
+        let rows = shown::rows(&state.lines, &self.opened_groups, |at| state.line_key(at));
+        let ids: Vec<shown::Identity> = rows.iter().map(|row| shown::identity(*row, |at| state.line_key(at))).collect();
+        if fresh {
+            self.lines.reset(rows.len());
+        } else if let Some((range, count)) = shown::change(&self.row_ids, &ids) {
+            self.lines.splice(range, count);
+        }
+        (self.rows_shown, self.row_ids) = (rows, ids);
     }
 
     /// The list draws again at the next frame (it is otherwise reused as it was).
@@ -489,11 +529,24 @@ impl Galaius {
     fn row(&self, index: usize, conversation: &Conversation, now: DateTime<Utc>, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let selected = self.state.selected.as_deref() == Some(conversation.run_id.as_str());
-        let run = conversation.run_id.clone();
+        let hovered = !selected && self.hovered.as_deref() == Some(conversation.run_id.as_str());
+        let at_work = !conversation.state.ended();
+        let (run, pointed) = (conversation.run_id.clone(), conversation.run_id.clone());
         let last = preview(conversation);
+        let radius = theme.size.radius_control;
+        // The row's ground eases in under the pointer and on the open one (each ground keyed by its row: it plays once
+        // per arrival), never a one-frame swap (visual-critic 7595fe80).
+        let ground = |name: &'static str, fill: Rgba, ms: u64| {
+            div().absolute().top_0().left_0().size_full().rounded(radius).bg(fill).with_animation(
+                SharedString::from(format!("{name}-{}", conversation.run_id)),
+                Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()),
+                |ground, delta| ground.opacity(delta),
+            )
+        };
         // A definite width: the list sizes its items to their content, which would push long titles past the panel.
         div()
             .id(index)
+            .relative()
             .w(self.sidebar_width - theme.size.s8 * 2.0 - px(1.0))
             .h(px(ROW_HEIGHT))
             .mx(theme.size.s8)
@@ -501,12 +554,19 @@ impl Galaius {
             .flex()
             .items_center()
             .gap(theme.size.s12)
-            .rounded(theme.size.radius_control)
+            .rounded(radius)
             .cursor_pointer()
-            .when(selected, |row| row.bg(colour.primary_ground))
+            .when(hovered, |row| row.child(ground("hover", colour.hover, 140)))
+            .when(selected, |row| row.child(ground("open", colour.primary_ground, 220)))
             // The keys move this row: it carries the focus ring while the list has the keyboard.
             .when(selected && focused, |row| row.border_2().border_color(colour.primary_border))
-            .when(!selected, |row| row.hover(|style| style.bg(colour.hover)))
+            .on_hover(cx.listener(move |view, inside: &bool, _, cx| {
+                let now = inside.then(|| pointed.clone());
+                if view.hovered != now && (*inside || view.hovered.as_deref() == Some(pointed.as_str())) {
+                    view.hovered = now;
+                    view.list_changed(cx);
+                }
+            }))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.select(run.clone(), cx)))
             .child(self.dot(conversation.state))
             .child(
@@ -521,10 +581,20 @@ impl Galaius {
                             .flex()
                             .items_center()
                             .gap(theme.size.s8)
-                            .child(div().flex_1().min_w_0().truncate().text_color(colour.text_strong).font_weight(FontWeight::MEDIUM).child(conversation.title.clone()))
-                            .child(div().flex_none().text_size(theme.size.caption).text_color(colour.text_weak).child(ago(conversation.moved_at(), now))),
+                            // At work: its name strong; ended: quieter, so the list reads what is moving first.
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(theme.heading_font.clone())
+                                    .text_color(if at_work || selected { colour.text_strong } else { colour.text })
+                                    .font_weight(if at_work { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
+                                    .child(conversation.title.clone()),
+                            )
+                            .child(div().flex_none().text_size(theme.size.caption).text_color(if at_work { colour.success } else { colour.text_weak }).child(ago(conversation.moved_at(), now))),
                     )
-                    .child(div().truncate().text_size(theme.size.caption).line_height(theme.size.caption_line).text_color(colour.text_weak).child(last)),
+                    .when(!last.is_empty(), |words| words.child(div().truncate().text_size(theme.size.caption).line_height(theme.size.caption_line).text_color(colour.text_weak).child(last))),
             )
     }
 
@@ -581,7 +651,7 @@ impl Galaius {
                     // Under a search: what it found of the whole list; else every row he has (read or not yet).
                     .child(match (searching, total) {
                         (_, Some(total)) => total.to_string(),
-                        (true, None) => format!("{count}…"),
+                        (true, None) => "…".into(),
                         (false, None) => count.to_string(),
                     }),
             )
@@ -602,7 +672,19 @@ impl Galaius {
                                     view.run(more);
                                 }
                                 let rows: Vec<Conversation> = view.state.shown().get(range.clone()).unwrap_or_default().iter().map(|row| (*row).clone()).collect();
-                                rows.iter().zip(range).map(|(row, index)| view.row(index, row, now, focused, cx).into_any_element()).collect::<Vec<_>>()
+                                // A search's rows ease in as the server's answer comes (keyed by its words: each answer plays once).
+                                let found = view.state.found.as_ref().filter(|(query, _, _)| *query == view.state.query).map(|(query, _, _)| query.clone());
+                                rows.iter()
+                                    .zip(range)
+                                    .map(|(row, index)| match &found {
+                                        Some(query) => {
+                                            let key = format!("found-{query}-{}", row.run_id);
+                                            let drawn = view.row(index, row, now, focused, cx);
+                                            view.arriving(key, drawn).into_any_element()
+                                        }
+                                        None => view.row(index, row, now, focused, cx).into_any_element(),
+                                    })
+                                    .collect::<Vec<_>>()
                             }),
                         )
                         .track_scroll(&self.rows)
@@ -620,12 +702,16 @@ impl Galaius {
                                     .child(div().h(px(8.0)).w(relative(0.5)).rounded(px(4.0)).bg(colour.raised).opacity(0.6)))
                         })))
                     })
+                    // The server is asked: said, never an empty list with a count of 0.
+                    .when(self.state.searching(), |pane| {
+                        pane.child(div().absolute().top(theme.size.s16).w_full().flex().justify_center().child(self.arriving("pill-search", self.pill("Recherche dans toutes les conversations…"))))
+                    })
                     .when(count == 0 && searching && self.state.found.is_some(), |pane| {
                         pane.child(div().absolute().top(theme.size.s16).w_full().px(theme.size.s16).text_color(colour.text_weak).child(format!("Aucune conversation ne contient « {} ».", self.query.trim())))
                     })
                     // The page under the read rows, on its way.
                     .when(self.state.reading_more, |pane| {
-                        pane.child(div().absolute().bottom(theme.size.s8).w_full().flex().justify_center().child(self.pill("Chargement des conversations…")))
+                        pane.child(div().absolute().bottom(theme.size.s8).w_full().flex().justify_center().child(self.arriving("pill-more", self.pill("Chargement des conversations…"))))
                     })
                     // While he points at the list, its rows stay where they are.
                     .id("list-pane")
@@ -657,6 +743,70 @@ impl Galaius {
         div().px(theme.size.s12).py(theme.size.s4).rounded_full().bg(colour.raised).border_1().border_color(colour.border_weak).text_size(theme.size.caption).text_color(colour.text_weak).child(words.into())
     }
 
+    /// `element` easing in (and up by a few pixels) the first frames it is drawn: what comes on its way never pops.
+    fn arriving(&self, key: impl Into<SharedString>, element: impl IntoElement) -> impl IntoElement {
+        div().child(element).with_animation(key.into(), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |arriving, delta| arriving.opacity(delta).mt(px(6.0 * (1.0 - delta))))
+    }
+
+    /// A run of steps as one row: how many, its tools, and the last one's words; a press opens each step under it.
+    fn steps(&self, first: usize, end: usize, open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let steps = &self.state.lines[first..end];
+        let (count, tools) = shown::summary(steps, tool_words);
+        // What the agent last said while working, else what its last step acts on.
+        let (latest, said) = match shown::latest(steps) {
+            Some(words) => (plain(words), true),
+            None => (steps.iter().rev().find(|line| line.kind == ItemKind::Step).map(step_words).unwrap_or_default(), false),
+        };
+        let key = self.state.line_key(first);
+        // The newest steps of a run at work: its row says the run is in them.
+        let at_work = end == self.state.lines.len() && self.state.selected_conversation().is_some_and(|open| !open.state.ended());
+        let block = div().w_full().px(theme.size.s24).py(theme.size.s4).flex().flex_col().gap(theme.size.s4);
+        let block = match self.turn(first) {
+            Some((who, at)) => block.pt(theme.size.s16).child(
+                div()
+                    .flex()
+                    .gap(theme.size.s8)
+                    .items_baseline()
+                    .child(div().font_family(theme.heading_font.clone()).text_color(colour.text_strong).font_weight(FontWeight::BOLD).child(who))
+                    .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(at)),
+            ),
+            None => block,
+        };
+        block
+            .child(
+                div()
+                    .id(("steps", key))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme.size.s12)
+                    .px(theme.size.s12)
+                    .py(theme.size.s8)
+                    .rounded(theme.size.radius_container)
+                    .bg(colour.raised)
+                    .border_1()
+                    .border_color(if at_work { colour.primary_border } else { colour.border_weak })
+                    .text_size(theme.size.caption)
+                    .line_height(theme.size.caption_line)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(colour.hover))
+                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        if !view.opened_groups.remove(&key) {
+                            view.opened_groups.insert(key);
+                        }
+                        view.rows_changed(false);
+                        cx.notify();
+                    }))
+                    .child(div().flex_none().text_color(colour.text_weak).child(if open { "▾" } else { "▸" }))
+                    .child(div().flex_none().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(format!("{count} étapes")))
+                    .child(div().flex_none().text_color(colour.info).child(tools))
+                    // The agent's words in the reading face; a command's in the code face.
+                    .child(div().flex_1().min_w_0().truncate().font_family(if said { theme.body_font.clone() } else { theme.code_font.clone() }).text_color(colour.text_weak).child(latest)),
+            )
+            .into_any_element()
+    }
+
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let Some(item) = self.state.lines.get(index) else { return div().into_any_element() };
@@ -668,7 +818,7 @@ impl Galaius {
                     .flex()
                     .gap(theme.size.s8)
                     .items_baseline()
-                    .child(div().text_color(colour.text_strong).font_weight(FontWeight::SEMIBOLD).child(who))
+                    .child(div().font_family(theme.heading_font.clone()).text_color(colour.text_strong).font_weight(FontWeight::BOLD).child(who))
                     .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(at)),
             ),
             None => block,
@@ -686,20 +836,29 @@ impl Galaius {
                 .child(self.prose(index, &item.text))
                 .into_any_element(),
             // The last word of a turn is its anchor: drawn as the answer it is.
+            // The turn's answer is its anchor: a card of its own, larger words, named (visual-critic 7595fe80: nothing stood out).
             ItemKind::Final => div()
                 .w_full()
-                .px(theme.size.s16)
-                .py(theme.size.s12)
-                .rounded(theme.size.radius_container)
-                // The panel's ground and a hairline: a card in both themes (the light page and its weak ground are one shade apart).
+                .mt(theme.size.s8)
+                .px(theme.size.s24)
+                .py(theme.size.s16)
+                .rounded(theme.size.radius_shell)
                 .bg(colour.panel)
                 .border_1()
-                .border_color(colour.border_weak)
-                .relative()
-                .text_color(colour.text_strong)
-                // Its accent: a bar of its own (an element's border is one colour on every side).
-                .child(div().absolute().left_0().top_0().bottom_0().w(px(3.0)).rounded_l(theme.size.radius_container).bg(colour.primary))
-                .child(self.prose(index, &item.text))
+                .border_color(colour.primary_border)
+                .shadow_md()
+                .flex()
+                .flex_col()
+                .gap(theme.size.s8)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme.size.s8)
+                        .child(div().size(px(8.0)).rounded_full().bg(colour.primary))
+                        .child(div().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_size(theme.size.caption).text_color(colour.primary_text).child("Réponse")),
+                )
+                .child(div().text_size(theme.size.body).line_height(theme.size.body_line).text_color(colour.text_strong).child(self.prose(index, &item.text)))
                 .into_any_element(),
             ItemKind::Said | ItemKind::Stated => div().w_full().text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Step => {
@@ -819,6 +978,11 @@ impl Galaius {
         let unseen = self.unseen;
         let opening = self.state.live == Live::Opening;
         let empty = self.state.lines.is_empty();
+        // Its lines unread (stopped, or tried again meanwhile): said, never an empty pane (visual-critic 7595fe80).
+        let unread = match &self.state.live {
+            Live::Stopped(why) | Live::Retrying(why) if empty => Some(unread_words(&open, why)),
+            _ => None,
+        };
         let history = self.state.history.clone();
         div()
             .flex_1()
@@ -888,12 +1052,19 @@ impl Galaius {
                         div().size_full().with_animation(SharedString::from(format!("open-{}", open.run_id)), Animation::new(FADE).with_easing(ease_out_quint()), |pane, delta| pane.opacity(0.35 + 0.65 * delta)).child(list(
                             self.lines.clone(),
                             cx.processor(|view, index: usize, _window, cx| {
+                                let Some(row) = view.rows_shown.get(index).copied() else { return Empty.into_any_element() };
+                                let first = match row {
+                                    Row::Line(at) | Row::Steps { first: at, .. } => at,
+                                };
                                 // Near its first line read, the page above is asked.
-                                if index < PAGE_AHEAD {
+                                if first < PAGE_AHEAD {
                                     let older = view.state.want_older();
                                     view.run(older);
                                 }
-                                view.line(index, cx)
+                                match row {
+                                    Row::Line(at) => view.line(at, cx),
+                                    Row::Steps { first, end, open } => view.steps(first, end, open, cx),
+                                }
                             }),
                         )
                         .size_full()
@@ -902,11 +1073,24 @@ impl Galaius {
                     .child(Scrollbar::vertical(&self.lines))
                     // Opening with nothing kept: said in the pane at once, never a blank one.
                     .when(opening && empty, |pane| {
-                        pane.child(div().absolute().top_0().bottom_0().w_full().flex().items_center().justify_center().child(self.pill("Ouverture de la conversation…")))
+                        pane.child(div().absolute().top_0().bottom_0().w_full().flex().items_center().justify_center().child(self.arriving("pill-opening", self.pill("Ouverture de la conversation…"))))
+                    })
+                    // Its lines could not be read: said, with a way to try again (never an empty pane without words).
+                    .when_some(unread, |pane, why| {
+                        let run = open.run_id.clone();
+                        pane.child(
+                            div().absolute().top_0().bottom_0().w_full().flex().flex_col().items_center().justify_center().gap(theme.size.s12)
+                                .child(div().max_w(px(520.0)).text_color(colour.text).child(why))
+                                .child(self.button("read-again", "Réessayer", false).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                                    view.state.live = Live::Opening;
+                                    view.run(Effect::Follow(run.clone()));
+                                    cx.notify();
+                                }))),
+                        )
                     })
                     // Its older lines: on their way, or their read failed (a press asks again).
                     .when(matches!(history, History::Reading(_)), |pane| {
-                        pane.child(div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(self.pill("Lecture des messages précédents…")))
+                        pane.child(div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(self.arriving("pill-older", self.pill("Lecture des messages précédents…"))))
                     })
                     .when(matches!(history, History::Failed(..)), |pane| {
                         pane.child(
@@ -966,7 +1150,7 @@ impl Galaius {
                     .child(
                         self.button("send", if self.sending { "Envoi…" } else { "Envoyer" }, true)
                             .h(px(32.0))
-                            .when(!ready || self.sending, |button| button.opacity(0.5))
+                            .when(!ready || self.sending || self.composer.read(cx).value().trim().is_empty(), |button| button.opacity(0.4))
                             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx))),
                     ),
             )
@@ -1147,6 +1331,9 @@ impl Render for Galaius {
                 view.list_changed(cx);
                 view.search.update(cx, |search, cx| search.set_value("", window, cx));
                 view.query.clear();
+                // The whole list again (visual-critic 7595fe80: Escape emptied the field and kept the results).
+                let effect = view.state.search("");
+                view.run(effect);
                 view.open_steps.clear();
                 window.focus(&view.focus, cx);
                 cx.notify();
@@ -1174,6 +1361,17 @@ fn error_words(error: &Error, signing_in: bool) -> String {
         Error::Network(_) if signing_in => "pas de réponse du serveur ou du navigateur.".into(),
         Error::Network(_) => "pas de réponse du serveur.".into(),
         Error::Unreadable(_) => "une réponse que cette fenêtre ne sait pas lire : mettez Galaius à jour.".into(),
+    }
+}
+
+/// Why a conversation's lines are not shown, in his words: its PC removed or away (the server keeps no copy of it), else
+/// the read's failure.
+fn unread_words(row: &Conversation, why: &Error) -> String {
+    match why {
+        _ if row.pc_removed => "Son ordinateur a été retiré de Galaius : les messages de cette conversation ne sont plus lisibles.".into(),
+        Error::Refused(409) => "Son ordinateur n’est pas connecté : cette conversation se lit quand il revient.".into(),
+        Error::Refused(404) if row.pc_off => "Son ordinateur n’est pas connecté : cette conversation se lit quand il revient.".into(),
+        other => format!("Cette conversation n’a pas pu être lue : {}", error_words(other, false)),
     }
 }
 
@@ -1239,10 +1437,11 @@ fn preview(row: &Conversation) -> String {
     if !status_line(last) {
         return plain(last);
     }
+    // Its mark says it stopped (never the same word beside it: visual-critic 7595fe80); a limit is what the mark cannot say.
     match row.ended_why.as_deref() {
-        Some("usage_limit") => "Arrêtée par une limite d’usage".into(),
-        Some("capped") => "Arrêtée par votre plafond".into(),
-        _ => state_words(row.state).into(),
+        Some("usage_limit") => "Limite d’usage atteinte".into(),
+        Some("capped") => "Votre plafond atteint".into(),
+        _ => String::new(),
     }
 }
 
@@ -1325,7 +1524,7 @@ pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, faithful, holds_order, plain, preview, status_line, step_whole, step_words, tool_words, whole_ask, WALK_HOLD};
+    use super::{ago, faithful, holds_order, plain, preview, status_line, step_whole, step_words, tool_words, unread_words, whole_ask, WALK_HOLD};
     use chrono::{TimeZone, Utc};
     use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
@@ -1379,10 +1578,17 @@ mod tests {
         assert!(status_line("seven_day limit: allowed_warning") && status_line("five_hour limit: rejected; resets 2026-10-04T19:00:00+00:00"));
         assert!(!status_line("La limite: 3 appels") && !status_line("PRET"));
         let at = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
-        let row = |last: &str, ended_why: Option<&str>| Conversation { run_id: "r".into(), title: "t".into(), state: RunState::Stopped, started_at: at, updated_at: at, last: last.into(), last_at: None, machine_name: None, agents: None, ended_why: ended_why.map(str::to_owned) };
-        assert_eq!(preview(&row("seven_day limit: allowed_warning", None)), "Arrêtée");
-        assert_eq!(preview(&row("seven_day limit: rejected", Some("usage_limit"))), "Arrêtée par une limite d’usage");
+        let row = |last: &str, ended_why: Option<&str>| Conversation { run_id: "r".into(), title: "t".into(), state: RunState::Stopped, started_at: at, updated_at: at, last: last.into(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: ended_why.map(str::to_owned) };
+        assert_eq!(preview(&row("seven_day limit: allowed_warning", None)), "");
+        assert_eq!(preview(&row("seven_day limit: rejected", Some("usage_limit"))), "Limite d’usage atteinte");
         assert_eq!(preview(&row("## **Fait** : 3 fichiers", None)), "Fait : 3 fichiers");
+        // Unread lines say why: its PC removed, away, or the read's own failure.
+        use galaius_ui_core::client::Error;
+        let removed = Conversation { pc_removed: true, ..row("", None) };
+        assert!(unread_words(&removed, &Error::Refused(404)).starts_with("Son ordinateur a été retiré"));
+        assert!(unread_words(&row("", None), &Error::Refused(409)).starts_with("Son ordinateur n’est pas connecté"));
+        assert!(unread_words(&Conversation { pc_off: true, ..row("", None) }, &Error::Refused(404)).starts_with("Son ordinateur n’est pas connecté"));
+        assert!(unread_words(&row("", None), &Error::Refused(502)).contains("HTTP 502"));
     }
 
     #[test]
