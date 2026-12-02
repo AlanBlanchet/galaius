@@ -173,6 +173,20 @@ class PilotResult(BaseModel):
 _WORD = re.compile(r"[\w-]+")
 
 
+def is_task(text: str, store: Store) -> bool:
+    """Whether `text` is one of a pilot domain's tasks, word for word (`spawn_arm` starts arms on them): an entry never
+    piloted and not judged correct may start on it, the pilot being how it gets proven."""
+    said = text.strip()
+    for path in (store.root / "pilot").glob("*/tasks.json"):
+        try:
+            tasks = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(tasks, list) and any(isinstance(task, dict) and str(task.get("task", "")).strip() == said for task in tasks):
+            return True
+    return False
+
+
 def result_key(domain: str, digest: str) -> str:
     return f"pilot-{RUBRIC}-{domain}-{digest}"
 

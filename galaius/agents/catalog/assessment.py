@@ -11,6 +11,14 @@ What is measured is a proxy of « an agent given it does the need better than th
   (code) then a judge's quote found verbatim in the text; (d) fails only on a contradicting pair whose two lines exist;
   (e) needs its source changed within `FRESH_DAYS` (code) then no deprecated name a judge cites from an existing line;
   (f) is code alone (lines saying what to do outnumber those banning). Floor: (d) passes and `QUALITY_FLOOR` of 6.
+- C7 correct: each judge lists the text's concrete claims (a value, a threshold, an API, a command, a fact) by line and
+  checks each against the standard or official source governing it (WCAG, a platform's guidelines, a library's docs, an
+  RFC); a claim counts as contradicted only on a line that exists, with the source named and what it states. A claim one
+  judge raised goes to the others with its source: confirmed, it is contradicted by every judge and refuses the entry, its
+  claims printed with their sources; denied, it is dropped; unanswered, it is disputed: the entry passes, ranked lower,
+  and is not « judged correct ». A taste or a house convention no source rules on is never
+  contradicted. Cached by the text's sha256, like C2: the six C2 items judge form (a confident wrong text scores 6/6,
+  2026-12-02), this one judges content.
 - C1 fit: the need split into 3-5 sub-tasks, the central one first, BEFORE any candidate is read (`Need`); a sub-task is
   covered when a judge quotes the text covering it and the quote is found in it word for word (`found`: a made-up cover
   counts as none). Sub-tasks the asker wrote: floor `FIT_SHARE` covered, the first one too. None written: the first is
@@ -26,7 +34,9 @@ a search shows the code gates alone, fit and quality « not judged » and why. A
 a login refusing (401/402/403: its plan spent, its key revoked) hands over to his next login of that program.
 
 A refused community entry cannot be started (`CommunityAgent.read`), nor one no judge could judge for its task (the gate
-fails closed); one of our own skills is never refused (it would block a role): its failures are reported for `librarian`."""
+fails closed), nor one never piloted and not judged correct, unless the task is a pilot's own (`pilot.is_task`: the pilot is
+how it gets proven). A community prompt is judged the same way, never started. One of our own skills or roles is never
+refused (it would block a role): its failures are reported for `librarian`."""
 
 import hashlib
 import json
@@ -47,6 +57,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 RUBRIC = "2026-12-02"
 """The criteria's version: a change of a rubric or a threshold judges every text again."""
+CORRECT_RUBRIC = "2026-12-02.3"
+"""C7's version (`CORRECT`), apart from C2's: a change of it judges every text's claims again, not its form."""
 TOKENS_MAX = 8_000
 QUALITY_FLOOR = 4
 FIT_SHARE = 0.6
@@ -124,10 +136,12 @@ class Candidate(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     key: str
-    """Its id (a community entry's UUID; `skill:<name>` for one of ours)."""
+    """Its id (a community entry's UUID; `skill:<name>` or `role:<name>` for one of ours)."""
     title: str
     body: str
     own: bool = False
+    kind: str = "skill"
+    """`agent`, `skill`, `prompt` (judged, never started), `role` (ours)."""
     screened: bool = True
     """C0: screened clean, its text in the library, of a kind that starts (agent, skill); ours always."""
     updated: datetime | None = None
@@ -198,13 +212,17 @@ class Judges:
         return f"judges {', '.join(self.families)}" + (" (one judge)" if len(self.judges) == 1 else "")
 
     def each(self, prompt: str) -> list[dict]:
-        """Every judge's answer to `prompt` (one that fails is left out), each on the first of its logins its vendor
-        accepts (a 401/402/403 tries the next one)."""
+        """Every judge's answer to `prompt` (one that fails is left out)."""
+        return [answer for _, answer in self.answers(prompt)]
+
+    def answers(self, prompt: str) -> list[tuple[str, dict]]:
+        """Every judge's answer to `prompt` with its family (one that fails is left out), each on the first of its logins
+        its vendor accepts (a 401/402/403 tries the next one)."""
         answers = []
         for judge, keys in self.judges:
             for key in keys:
                 try:
-                    answers.append(judge.ask(prompt, key()))
+                    answers.append((judge.family, judge.ask(prompt, key())))
                 except urllib.error.HTTPError as error:
                     if error.code in (401, 402, 403):
                         continue
@@ -212,6 +230,10 @@ class Judges:
                     pass
                 break
         return answers
+
+    def only(self, family: str) -> "Judges":
+        """The judge of `family` alone, with its logins."""
+        return Judges([(judge, keys) for judge, keys in self.judges if judge.family == family])
 
     @classmethod
     def reachable(cls, wanted: int = 2) -> "Judges":
@@ -308,6 +330,13 @@ ITEMS: dict[str, str] = {
     "fresh": 'Does it name a DEPRECATED or superseded API, library version, model or command as current? List each by line number and the name as written (an empty list when none). Answer JSON: {"reason": "...", "deprecated": [{"line": 7, "name": "..."}]}',
 }
 
+CORRECT = """Is it CORRECT? List the concrete claims it makes that an agent would act on (a value, a threshold, a rule with a number, an API, a command, a fact), each by its line number. Check each against the standard or reference that governs it in its field (for example WCAG 2.2, a platform's human interface or design guidelines, a widely adopted design system, a language's or library's official documentation, an RFC, a vendor's documentation). Mark a claim "contradicted" when you can name that source with its section and say what it states against the claim: a value outside what it allows, a fact or behaviour it states otherwise, a requirement attributed to it that it does not make, or what it prescribes called a defect. A rule stricter than the references or beyond them, and a choice they leave open (a style, a taste, a house convention), is "unsourced", never contradicted.
+Answer JSON: {"reason": "...", "claims": [{"line": 6, "claim": "...", "verdict": "supported" | "contradicted" | "unsourced", "source": "<standard or document, its section>", "says": "<what it states>"}]}"""
+
+CHECK = """Other reviewers say these lines of the text are contradicted by the sources named. For each, check that source yourself: does it state what is said, and does that contradict the line as written (not a rule stricter than the source, not a choice it leaves open, not a line that agrees with it)?
+{claims}
+Answer JSON: {{"reason": "...", "checks": [{{"line": 6, "contradicted": true}}]}}"""
+
 FIT = """The need below was split into sub-tasks before this text was read. For each sub-task, say whether the text covers it (gives guidance an agent would use to do it). When it does, quote the line that covers it exactly as written, without its L number.
 Need: {need}
 Sub-tasks:
@@ -339,6 +368,22 @@ class Reason(BaseModel):
     said: str
 
 
+class Claim(BaseModel):
+    """A claim of a text a judge contradicts (C7): its line as written, the source it named and what that source states."""
+
+    line: int
+    text: str
+    source: str
+    says: str
+    judges: int = 1
+    """How many judges contradict it."""
+    everyone: bool = False
+    """Every judge that answered contradicts it: it refuses the entry."""
+
+    def said(self) -> str:
+        return f"L{self.line} « {self.text} » contradicted by {self.source}: {self.says}"
+
+
 class Assessment(BaseModel):
     """One candidate for one need: its fit, its quality, its size, and whether it is refused and why."""
 
@@ -351,6 +396,11 @@ class Assessment(BaseModel):
     fit: int | None = None
     subtasks: int = 0
     quality: int | None = None
+    kind: str = "skill"
+    correct: Verdict | None = None
+    """C7: `pass` (no claim contradicted: judged correct), `fail` (a claim every judge contradicts: a reason), `split`
+    (claims some judges contradict, `disputed`), None not judged."""
+    disputed: tuple[Claim, ...] = ()
     judged_by: str = ""
     split: bool = False
     """A judges' split on a gate item: it passes, ranked after the unanimous ones."""
@@ -362,6 +412,9 @@ class Assessment(BaseModel):
     """Its pilot verdicts against our own role (`pilot`): `pilot PASS (ui, vs visual-critic)`; "" when none."""
     piloted: bool = False
     """A pilot passed it in some domain (none failed: a failure is a reason)."""
+    trialled: bool = False
+    """A pilot of the need's domain passed it or found it even with our role (none failed): it may start without being judged
+    correct (C7)."""
     track: str = ""
     """Its track record here (`track`), said."""
     proven: bool = False
@@ -372,15 +425,17 @@ class Assessment(BaseModel):
 
     @property
     def tier(self) -> int:
-        """Its tier in a search: proven by its track record, then passed a pilot, then judged and passing, then not judged,
-        then below threshold."""
+        """Its tier in a search: proven by its track record, then passed a pilot, then judged correct and passing, then
+        passing with its correctness disputed or unjudged, then not judged, then below threshold."""
         if self.reasons:
             return 3
         if self.proven:
             return -2
         if self.piloted:
             return -1
-        return 2 if not self.judged or self.fit is None else 0
+        if not self.judged or self.fit is None:
+            return 2
+        return 0 if self.correct == "pass" else 1
 
     def rank(self) -> tuple:
         """Its place in a search: tier, then share of the need's sub-tasks it fits, then a judges' split after the unanimous
@@ -394,21 +449,30 @@ class Assessment(BaseModel):
     def line(self) -> str:
         """`fit 3/4 · quality 5/6 · 1.2k tokens · ★ 50,664 · unproven (judges gemini, mistral)`, then why it is refused."""
         size = f"{self.tokens / 1000:.1f}k tokens" if self.tokens >= 1000 else f"{self.tokens} tokens"
+        contradicted = sum(1 for reason in self.reasons if reason.criterion == "C7 correct" and reason.said.startswith("L"))
+        correct = {"pass": "correct", "fail": f"{contradicted} claim{'s' * (contradicted != 1)} contradicted",
+                   "split": f"correctness disputed ({len(self.disputed)} claim{'s' * (len(self.disputed) != 1)})"}.get(self.correct or "", "correctness not judged")
         parts = [f"fit {self.fit}/{self.subtasks}" if self.fit is not None else "fit not judged",
-                 f"quality {self.quality}/6" if self.quality is not None else "quality not judged", size]
+                 f"quality {self.quality}/6" if self.quality is not None else "quality not judged", correct, size]
         if self.stars is not None:
             parts.append(f"★ {self.stars:,}")
         if self.reasons:
-            state = "below threshold, reported for librarian" if self.own else "REFUSED: cannot be started"
+            state = "below threshold, reported for librarian" if self.own else "REFUSED: do not use" if self.kind == "prompt" else "REFUSED: cannot be started"
+        elif self.kind == "prompt":
+            state = "a prompt: read, never started"
         elif self.proven or self.piloted:
             state = "proven by its track record" if self.proven else "piloted"
+        elif self.own:
+            state = "passes"
         else:
-            state = ("unproven" if self.pilot else "unproven (no pilot yet)") + (", judges split" if self.split else "")
+            state = (("unproven" if self.pilot else "unproven (no pilot yet)") + (", judges split" if self.split else "")
+                     + ("" if self.correct == "pass" or self.trialled else ": starts only once piloted"))
         parts.append(state)
         parts += [said for said in (self.pilot, self.track) if said]
         if self.judged_by:
             parts.append(self.judged_by)
-        return " · ".join(parts) + "".join(f"\n      {reason.criterion}: {reason.said}" for reason in self.reasons)
+        return (" · ".join(parts) + "".join(f"\n      {reason.criterion}: {reason.said}" for reason in self.reasons)
+                + "".join(f"\n      disputed (one judge): {claim.said()}" for claim in self.disputed))
 
     def refusal(self) -> str:
         return "; ".join(f"{reason.criterion} {reason.said}" for reason in self.reasons)
@@ -421,10 +485,10 @@ class Assessor:
         self.judges = judges if judges is not None else Judges.reachable()
         self.store = store or Store()
 
-    def code(self, candidate: Candidate) -> list[Reason]:
-        """The gates code alone decides: screened (C0), size (C5)."""
+    def code(self, candidate: Candidate, start: bool = False) -> list[Reason]:
+        """The gates code alone decides: screened (C0: a prompt is judged unscreened, never started), size (C5)."""
         reasons = []
-        if not candidate.screened:
+        if not candidate.screened and (start or candidate.kind != "prompt"):
             reasons.append(Reason(criterion="C0 safety", said="not screened clean with its text in the library"))
         if (size := tokens(candidate.body)) > TOKENS_MAX:
             reasons.append(Reason(criterion="C5 size", said=f"{size:,} tokens > {TOKENS_MAX:,}: a per-turn context tax"))
@@ -433,30 +497,42 @@ class Assessor:
     def assess(self, need: str, candidates: Sequence[Candidate], subtasks: Sequence[str] = (), judged: Iterable[str] | None = None,
                closed: bool = False, tracks: dict | None = None) -> list[Assessment]:
         """Each of `candidates` for `need`, in the order given; the model items only for the keys of `judged` (None:
-        all) passing the code gates, at most 8 calls at once. `closed`: one that should have been judged and was not
-        (no judge answered) fails C1 (a start), else it is shown « not judged » and why (a search)."""
+        all) passing the code gates, at most 8 calls at once. `closed` (a start): one that should have been judged and was
+        not (no judge answered) fails C1, one never piloted and not judged correct fails C7 unless `need` is a pilot's own
+        task (`pilot.is_task`); else it is shown « not judged » and why (a search). An empty `need` judges no fit."""
         chosen = None if judged is None else set(judged)
         results: dict[str, Assessment] = {}
         to_judge: list[Candidate] = []
         for candidate in candidates:
-            reasons = self.code(candidate)
+            reasons = self.code(candidate, start=closed)
             selected = not reasons and (chosen is None or candidate.key in chosen)
-            results[candidate.key] = Assessment(key=candidate.key, own=candidate.own, tokens=tokens(candidate.body), stars=candidate.stars, score=candidate.score,
+            results[candidate.key] = Assessment(key=candidate.key, own=candidate.own, kind=candidate.kind, tokens=tokens(candidate.body), stars=candidate.stars, score=candidate.score,
                                                 reasons=tuple(reasons), judged=False, judged_by=self.judges.said() if selected and not self.judges.judges else "")
             if selected:
                 to_judge.append(candidate)
         if to_judge and self.judges.judges:
-            framed = Need.of(need, subtasks, self.judges, self.store)
+            framed = Need.of(need, subtasks, self.judges, self.store) if need.strip() else None
             with ThreadPoolExecutor(max_workers=8) as pool:
                 for candidate, assessment in zip(to_judge, pool.map(lambda candidate: self.judge(candidate, framed), to_judge)):
                     results[candidate.key] = assessment
         for candidate in candidates:
             results[candidate.key] = self.measured(candidate, results[candidate.key], (tracks or {}).get(candidate.key), need)
         if closed:
+            from galaius.agents.catalog.pilot import is_task
+
+            piloting = None
             for candidate in to_judge:
                 if (unjudged := results[candidate.key]).fit is None and not unjudged.reasons:
                     results[candidate.key] = unjudged.model_copy(update={"reasons": (Reason(
                         criterion="C1 fit", said="not judged for this task: no judge of another family than Claude answered; an entry starts only once judged"),)})
+                elif not (one := results[candidate.key]).reasons and not one.own and one.correct != "pass" and not (one.trialled or one.proven):
+                    if piloting is None:
+                        piloting = is_task(need, self.store)
+                    if not piloting:
+                        why = ("judges dispute " + "; ".join(claim.said() for claim in one.disputed)) if one.disputed else "its claims not judged"
+                        results[candidate.key] = one.model_copy(update={"reasons": (Reason(criterion="C7 correct", said=(
+                            f"never piloted and not judged correct ({why}): pilot it first (`galaius agents pilot <domain> --entry "
+                            f"{candidate.key}`), or start an entry judged correct")),)})
         return [results[candidate.key] for candidate in candidates]
 
     def measured(self, candidate: Candidate, assessment: Assessment, track=None, need: str = "") -> Assessment:
@@ -470,7 +546,8 @@ class Assessor:
         said = [one.said() + ("" if same else ", of this file at another commit") for one, same in piloted]
         failed = [one for one, _ in piloted if one.verdict == "fail" and one.covers(need, self.judges, self.store)]
         reasons += [Reason(criterion="C3 pilot", said=f"FAIL in {one.domain} against {one.role}: {'; '.join(one.reasons)}") for one in failed]
-        update = {"pilot": ", ".join(said), "piloted": any(one.verdict == "pass" for one, _ in piloted) and not failed}
+        update = {"pilot": ", ".join(said), "piloted": any(one.verdict == "pass" for one, _ in piloted) and not failed,
+                  "trialled": not failed and any(one.verdict != "fail" and one.covers(need, self.judges, self.store) for one, _ in piloted)}
         if track is not None:
             update |= {"track": track.said(), "proven": track.state == "proven"}
             if track.state == "demoted":
@@ -479,15 +556,57 @@ class Assessor:
 
     def judge(self, candidate: Candidate, need: Need | None) -> Assessment:
         quality, quality_split, quality_reasons = self.quality(candidate)
-        reasons, split = list(quality_reasons), quality_split
+        correct, claims = self.correctness(candidate)
+        reasons, split = list(quality_reasons), quality_split or correct == "split"
+        reasons += [Reason(criterion="C7 correct", said=claim.said()) for claim in claims if claim.everyone]
         fit = None
         if need is not None:
             fit, fit_split, fit_reasons = self.fit(candidate, need)
             reasons += fit_reasons
             split = split or fit_split
-        return Assessment(key=candidate.key, own=candidate.own, tokens=tokens(candidate.body), stars=candidate.stars, score=candidate.score, fit=fit,
-                          subtasks=len(need.subtasks) if need else 0, quality=quality, judged_by=self.judges.said(), split=split,
+        return Assessment(key=candidate.key, own=candidate.own, kind=candidate.kind, tokens=tokens(candidate.body), stars=candidate.stars,
+                          score=candidate.score, fit=fit, subtasks=len(need.subtasks) if need else 0, quality=quality, correct=correct,
+                          disputed=tuple(claim for claim in claims if not claim.everyone), judged_by=self.judges.said(), split=split,
                           reasons=tuple(reasons))
+
+    def correctness(self, candidate: Candidate) -> tuple[Verdict | None, list[Claim]]:
+        """C7 for `candidate`'s text, kept by its sha256 and the judges' families. Each judge lists the claims it
+        contradicts with a named source; a claim only some judges raised goes to each other judge with the source it was
+        contradicted by (`CHECK`): confirmed by all of them it is contradicted by `everyone` (a reason), denied by one it is
+        dropped (a judge reading its source again finds no contradiction), unanswered it stays disputed. `fail` when a claim
+        is contradicted by everyone, `split` when one stays disputed, `pass` otherwise; None when no judge answered."""
+        key = f"correct-{CORRECT_RUBRIC}-{'+'.join(self.judges.families)}-{candidate.digest}"
+        if (kept := self.store.read(key)) is None:
+            lines = candidate.body.splitlines()
+            raised = {family: [claim.model_dump() for claim in _contradicted(answer, lines)] for family, answer in self.judges.answers(self._frame(candidate) + CORRECT)}
+            if not raised:
+                return None, []
+            checks: dict[str, dict[str, bool]] = {}
+            for family in raised:
+                others = {claim["line"]: claim for other, said in raised.items() if other != family for claim in said
+                          if all(mine["line"] != claim["line"] for mine in raised[family])}
+                if not others:
+                    continue
+                listed = "\n".join(f"- line {at}: contradicted by {claim['source']}, which states: {claim['says']}" for at, claim in sorted(others.items()))
+                for _, answer in self.judges.only(family).answers(self._frame(candidate) + CHECK.format(claims=listed))[:1]:
+                    checks[family] = {str(item["line"]): item["contradicted"] for item in answer.get("checks") or ()
+                                      if isinstance(item, dict) and item.get("line") in others and isinstance(item.get("contradicted"), bool)}
+            kept = {"claims": raised, "checks": checks}
+            self.store.write(key, kept)
+        raised, checks = kept["claims"], kept["checks"]
+        by_line: dict[int, list[Claim]] = {}
+        for said in raised.values():
+            for claim in map(Claim.model_validate, said):
+                by_line.setdefault(claim.line, []).append(claim)
+        claims = []
+        for at, said in sorted(by_line.items()):
+            silent = [family for family in raised if all(claim["line"] != at for claim in raised[family])]
+            votes = [checks.get(family, {}).get(str(at)) for family in silent]
+            if False in votes:
+                continue
+            confirmed = sum(1 for vote in votes if vote)
+            claims.append(said[0].model_copy(update={"judges": len(said) + confirmed, "everyone": len(said) + confirmed >= len(raised)}))
+        return ("fail" if any(claim.everyone for claim in claims) else "split" if claims else "pass"), claims
 
     def _frame(self, candidate: Candidate) -> str:
         mark = f"<<text-{candidate.digest[:12]}>>"
@@ -524,7 +643,7 @@ class Assessor:
         split = any(verdict == "split" for verdict in items.values())
         failed = [name for name, verdict in items.items() if verdict == "fail"]
         reasons = []
-        said = ", ".join(_FAILED[name] for name in failed)
+        said = ", ".join(_FAILED[name] for name in failed if name != "consistent")
         if items["consistent"] == "fail":
             reasons.append(Reason(criterion="C2 quality", said=f"contradicts itself (two judges cite line pairs that exist){'; also ' + said if said else ''}"))
         elif passed < QUALITY_FLOOR:
@@ -569,6 +688,19 @@ class Assessor:
 _FAILED = {"specific": "generic advice", "actionable": "no executable steps", "example": "no worked example",
            "consistent": "contradicts itself", "fresh": "stale (source older than 18 months, or a deprecated name cited)",
            "positive": "more bans than rules saying what to do"}
+
+
+def _contradicted(answer: dict, lines: list[str]) -> list[Claim]:
+    """The claims one judge contradicts, kept only on a line that exists and with the source named and what it states (a
+    contradiction without its source is an opinion: no vote)."""
+    found_: dict[int, Claim] = {}
+    for item in answer.get("claims") or ():
+        if not isinstance(item, dict) or str(item.get("verdict", "")).strip().casefold() != "contradicted":
+            continue
+        at, source, says = item.get("line"), item.get("source"), item.get("says")
+        if _line(at, lines) and isinstance(source, str) and len(source.strip()) >= 3 and isinstance(says, str) and len(says.strip()) >= 3:
+            found_.setdefault(at, Claim(line=at, text=plain_line(_BULLET.sub("", lines[at - 1]).strip(" #>"), 200), source=plain_line(source, 160), says=plain_line(says, 300)))
+    return list(found_.values())
 
 
 def _line(value: object, lines: list[str]) -> bool:

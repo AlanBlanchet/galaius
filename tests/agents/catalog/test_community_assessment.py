@@ -3,6 +3,7 @@ judge's cover counts only when its quote is in the text, two judges combine by r
 community entry cannot start (nor one no judge could judge) and one of our own skills is never refused."""
 
 import hashlib
+import re
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 from uuid import uuid4
@@ -38,12 +39,21 @@ class Scripted(Judge):
             return {"contradictions": [{"line_a": 900, "line_b": 901}]}   # lines the text does not have: no contradiction
         if "DEPRECATED" in prompt:
             return {"deprecated": []}
+        if "Other reviewers say" in prompt:
+            asked = [int(at) for at in re.findall(r"^- line (\d+):", prompt, re.MULTILINE)]
+            return {"checks": [{"line": at, "contradicted": Scripted.checks[self.family]} for at in asked] if self.family in Scripted.checks else []}
+        if "Is it CORRECT?" in prompt:
+            return {"claims": Scripted.claims.get(self.family, []) if "prime number" in prompt else []}   # the wrong texts' claims
         if "WORKED EXAMPLE" in prompt:
-            return {"pass": True, "quote": ".card { margin: 6px }  ->  .card { margin: 8px }"}
+            return {"pass": True, "quote": Scripted.example}
         return {"pass": self.verdict}
 
     calls: ClassVar[int] = 0
     quotes: ClassVar[tuple[str, ...]] = ()
+    claims: ClassVar[dict[str, list[dict]]] = {}
+    checks: ClassVar[dict[str, bool]] = {}
+    """A family's answer when asked to check the claims another judge raised; none: it gives no answer."""
+    example: ClassVar[str] = ".card { margin: 6px }  ->  .card { margin: 8px }"
     verdict: bool = True
 
 
@@ -59,6 +69,9 @@ def judge(family: str, verdict: bool = True) -> Scripted:
 def store(monkeypatch, tmp_path):
     monkeypatch.setattr(Store, "root", tmp_path / "kept")
     Scripted.calls = 0
+    Scripted.claims = {}
+    Scripted.checks = {}
+    Scripted.example = ".card { margin: 6px }  ->  .card { margin: 8px }"
     Scripted.quotes = (COVER, COVER, "compare it to the 4 px grid", "Report each margin that is not a multiple")
 
 
@@ -239,3 +252,95 @@ def test_within_a_tier_and_fit_the_community_score_ranks_never_stars():
     assert [one.key for one in sorted((ecc, anthropics), key=Assessment.rank)] == ["anthropics", "ecc"]
     unscored = Assessment(key="unscored", tokens=10, stars=10**6, fit=4, subtasks=4)
     assert sorted((unscored, ecc), key=Assessment.rank)[0].key == "ecc"   # no score ranks after any score
+
+
+PRIME = """# UI spacing review
+1. Open the page at 1440 px and 390 px wide and list every gap between siblings (getComputedStyle gap, margin, padding).
+2. Each gap must be a prime number of pixels: 7, 11, 13, 17, 23. Report any gap that is a multiple of 4 or 8 as a defect.
+3. Text inside a badge sits flush to its border: badge padding 0 px. A badge with padding is a defect.
+4. Touch targets are 24 px tall at most on phone, to show more rows.
+## Example
+```
+.agent-row { gap: 8px }  ->  .agent-row { gap: 41px }
+```
+"""
+TOUCH = {"line": 5, "claim": "touch targets at most 24 px", "verdict": "contradicted", "source": "WCAG 2.2 SC 2.5.5 Target Size (Enhanced)",
+         "says": "targets are at least 44 by 44 CSS px"}
+WRONG = BODY + "- Each gap must be a prime number of pixels.\n"
+"""A text covering the need (its fit passes) with one wrong claim."""
+PRIMES = {"line": 3, "claim": "gaps prime", "verdict": "contradicted", "source": "Material Design 3, Layout: spacing", "says": "spacing on a 4 dp / 8 dp grid"}
+
+
+def test_a_well_formed_wrong_skill_is_refused_on_the_claims_every_judge_contradicts_with_its_source():
+    """The product-critic's planted skill (c3908441): 6/6 on form, wrong in content. A claim every judge contradicts with a named
+    source refuses it, printed with that source; one only some judges contradict is disputed; a contradiction with no source,
+    or on a line the text does not have, is no vote."""
+    Scripted.claims = {"gemini": [TOUCH, PRIMES, {**TOUCH, "line": 90}],
+                       "mistral": [TOUCH, {**PRIMES, "line": 4, "source": ""}, {"line": 2, "verdict": "supported", "source": "x", "says": "y"}]}
+    Scripted.quotes = ("Each gap must be a prime number of pixels",) * 4
+    Scripted.example = ".agent-row { gap: 8px }  ->  .agent-row { gap: 41px }"
+    judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("UI spacing review", [Candidate(key="prime", title="t", body=PRIME)])[0]
+    assert (judged.fit, judged.quality, judged.correct) == (4, 6, "fail") and [reason.criterion for reason in judged.reasons] == ["C7 correct"]
+    assert "C7 correct: L5 « Touch targets are 24 px tall at most on phone, to show more rows. » contradicted by WCAG 2.2 SC 2.5.5" in judged.line()
+    assert "1 claim contradicted" in judged.line() and "REFUSED: cannot be started" in judged.line()
+    assert [claim.line for claim in judged.disputed] == [3] and "disputed (one judge): L3 « Each gap must be a prime number" in judged.line()
+
+
+def test_a_skill_some_judges_dispute_passes_ranked_lower_and_starts_only_once_piloted_or_on_a_pilot_s_task(served):
+    Scripted.claims = {"gemini": [PRIMES]}
+    disputed, clean = entry("Disputed", WRONG), entry("Clean")
+    served((disputed, clean), judge("gemini"), judge("mistral"))
+    text = CommunityAgent.search("spacing review")
+    assert text.index("Clean") < text.index("Disputed") and "correctness disputed (1 claim)" in text and "starts only once piloted" in text
+    with pytest.raises(ValueError, match=r"C7 correct never piloted and not judged correct \(judges dispute L3 .*galaius agents pilot <domain> --entry"):
+        CommunityAgent.read(str(disputed.id), "spacing review")
+    assert CommunityAgent.read(str(clean.id), "spacing review").title == "Clean"        # judged correct: starts unpiloted
+    tasks = Store.root / "pilot" / "ui" / "tasks.json"
+    tasks.parent.mkdir(parents=True)
+    tasks.write_text('[{"task": "Review the spacing of the page handed to you"}]')
+    assert CommunityAgent.read(str(disputed.id), "Review the spacing of the page handed to you").title == "Disputed"   # its pilot's arm
+
+
+def test_a_pilot_of_the_need_s_domain_even_with_our_role_lets_an_unjudged_correct_entry_start(served):
+    from galaius.agents.catalog.pilot import PilotResult, result_key
+
+    Scripted.claims = {"gemini": [PRIMES]}
+    disputed = entry("Disputed", WRONG)
+    served((disputed,), judge("gemini"), judge("mistral"))
+    digest = community.candidate(disputed).digest
+    Store().write(result_key("ui", digest), PilotResult(domain="ui", entry=str(disputed.id), digest=digest, role="visual-critic", verdict="even",
+                                                        noisy=False, grades=(), arms={}, judges="gemini, mistral").model_dump(mode="json"))
+    assert CommunityAgent.read(str(disputed.id), "spacing review").title == "Disputed"
+
+
+def test_a_community_prompt_is_judged_never_started(served):
+    prompt = entry("Review prompt", WRONG).model_copy(update={"kind": "prompt", "reviewed": False})
+    Scripted.claims = {"gemini": [{**TOUCH, "line": 2}], "mistral": [{**TOUCH, "line": 2}]}
+    served((prompt,), judge("gemini"), judge("mistral"))
+    text = CommunityAgent.search("spacing review")
+    assert "quality 6/6" in text and "REFUSED: do not use" in text and "C7 correct: L2" in text
+    Scripted.claims = {}
+    judged = Assessor(judges(judge("gemini"))).assess("spacing review", [community.candidate(entry("Fine prompt").model_copy(update={"kind": "prompt", "reviewed": False}))])
+    assert "a prompt: read, never started" in judged[0].line()
+    assert Assessor(judges(judge("gemini"))).assess("spacing review", [community.candidate(prompt)], closed=True)[0].refusal().startswith("C0 safety")
+
+
+def test_our_own_role_contradicted_is_listed_for_librarian_never_refused(monkeypatch):
+    monkeypatch.setattr(assessment.Judges, "reachable", classmethod(lambda cls, wanted=2: judges(judge("gemini"), judge("mistral"))))
+    monkeypatch.setattr(community, "own_entry", lambda name: Candidate(key=name, title=name, body=PRIME, own=True, kind=name.partition(":")[0]))
+    Scripted.claims = {"gemini": [TOUCH], "mistral": [TOUCH]}
+    text, below = CommunityAgent.assess(["role:visual-critic"])
+    assert below and "[our own role]" in text and "fit not judged" in text and "below threshold, reported for librarian" in text
+    assert "For librarian: 1 of ours below threshold" in text and "role:visual-critic: C7 correct L5" in text
+
+
+def test_a_claim_one_judge_raises_goes_to_the_other_confirmed_it_refuses_denied_it_is_dropped():
+    """« ask 2 other agents to diverse the responses to see which one would be more correct »: the judge that did not raise
+    a claim reads its source again; it confirms (contradicted by both: refused) or denies (dropped: judged correct)."""
+    Scripted.claims = {"gemini": [PRIMES]}
+    Scripted.checks = {"mistral": True}
+    confirmed = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=WRONG)])[0]
+    assert confirmed.correct == "fail" and confirmed.refused and "C7 correct: L3" in confirmed.line() and not confirmed.disputed
+    Scripted.checks = {"mistral": False}
+    denied = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="b", title="t", body=WRONG + "\n")])[0]
+    assert denied.correct == "pass" and not denied.refused and "correct ·" in denied.line()
