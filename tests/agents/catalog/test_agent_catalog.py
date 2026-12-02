@@ -227,6 +227,7 @@ def test_caches_an_older_galaius_kept_at_the_top_of_its_folder_move_into_one_fol
         (top / name).write_text("{}")
     unused = top / "connections" / "00000000000000aa"
     unused.mkdir(parents=True)
+    (top / "connections").chmod(0o775)   # as the first release made it: made private again
     (unused / "agent-catalog.json").write_text("{}")
     os.utime(unused, (time.time() - (CatalogConnection.CACHE_DAYS + 1) * day,) * 2)
 
@@ -238,6 +239,7 @@ def test_caches_an_older_galaius_kept_at_the_top_of_its_folder_move_into_one_fol
     assert ToolGateway(connection=mine).cached().revision == "tools-1" and SwitchPolicy._read(mine) == SwitchPolicy(weekly_pct=50)
     assert {path.name for path in top.iterdir() if path.is_file()} == {"agents.json"}   # only named, purposeful files left at the top
     assert {path.name for path in (top / "connections").iterdir()} == {mine._key(), "0123456789abcdef"}
+    assert sys.platform == "win32" or (top / "connections").stat().st_mode & 0o077 == 0   # only this user lists the keys
     assert {path.name for path in (top / "connections" / mine._key()).iterdir()} == {"agent-catalog.json", "agent-tools.json", "switch-policy.json"}
     moved = top / "connections" / "0123456789abcdef"
     assert (moved / "agent-catalog.json").read_text() == "{}" and time.time() - moved.stat().st_mtime > 2 * day   # its age kept: goes in 11 days
