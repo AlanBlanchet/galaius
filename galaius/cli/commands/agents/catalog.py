@@ -122,7 +122,7 @@ def agents_pilot(domain: str, need: str = "", *,
     from galaius.account.workspace import ServerWorkspace
     from galaius.agents.catalog.assessment import Judges
     from galaius.agents.catalog.community import candidate
-    from galaius.agents.catalog.pilot import TASKS, Pilot
+    from galaius.agents.catalog.pilot import TASKS, Pilot, file_of
     from galaius_core import CommunityQuery
 
     try:
@@ -140,7 +140,7 @@ def agents_pilot(domain: str, need: str = "", *,
             chosen = [one for one in ranked if not same(one) & files and not files.update(same(one))][:top]
         else:
             raise ValueError("name --entry, or a NEED whose cheap pass picks them")
-        entries = [(str(one.id), candidate(one).digest) for one in chosen]
+        entries = [(str(one.id), candidate(one).digest, file_of(one.origin_url)) for one in chosen]
         judges = Judges.reachable()
         if not judges.judges:
             raise ValueError("no judge of another family than Claude reachable on this PC: a pilot is graded by two")
@@ -156,8 +156,20 @@ def agents_pilot(domain: str, need: str = "", *,
     for note in notes:
         print(f"- {note}")
     for verdict in verdicts:
-        grades = "; ".join(f"{grade.task} recall {grade.recall_b}/{grade.of} vs {grade.recall_a}/{grade.of}, judged {grade.pairwise}" for grade in verdict.grades)
-        print(f"{verdict.entry}: {verdict.said()} — {grades}{' (pairwise votes noise here)' if verdict.noisy else ''}"
-              + "".join(f"\n    {reason}" for reason in verdict.reasons))
+        grades = "; ".join(f"{grade.task} {grade.recall_b}/{grade.of} vs {grade.recall_a}/{grade.of}, judged {grade.pairwise}" for grade in verdict.grades)
+        print(f"{verdict.entry}: {verdict.said()} — {grades}; two runs of {verdict.role} differed by {verdict.noise}"
+              f"{' (pairwise votes noise here)' if verdict.noisy else ''}" + "".join(f"\n    {reason}" for reason in verdict.reasons))
+    spent = _arms_cost(run for verdict in verdicts for run in verdict.arms.values())
+    if spent:
+        print(f"Arms' cost as their runs record it: {spent[0]:.2f} USD over {spent[1]} runs (on the login each ran on).")
     if len(verdicts) < len(entries):
         raise SystemExit(2)
+
+
+def _arms_cost(runs) -> tuple[float, int] | None:
+    """What the pilot's arm runs cost, as their records say (each run once); None when none says."""
+    from galaius.agents import registry as reg
+
+    seen = {run: reg.get_run(run) for run in dict.fromkeys(runs)}
+    costs = [record.cost_usd for record in seen.values() if record is not None and record.cost_usd is not None]
+    return (sum(costs), len(costs)) if costs else None

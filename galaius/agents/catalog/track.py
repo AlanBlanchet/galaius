@@ -86,7 +86,7 @@ class Track(BaseModel):
         runs, passed = len(mine), sum(row.passed for row in mine)
         base_runs, base_passed = len(base), sum(row.passed for row in base)
         state: Literal["unproven", "proven", "demoted"] = "unproven"
-        if runs >= MIN_RUNS and base_runs:
+        if runs >= MIN_RUNS and base_runs >= MIN_RUNS:   # a base of one run says nothing of the role
             low, high = wilson(passed, runs)
             state = "demoted" if high < base_passed / base_runs else "proven" if low > base_passed / base_runs else "unproven"
         return cls(state=state, runs=runs, passed=passed, role=role, base_runs=base_runs, base_passed=base_passed, days=days)

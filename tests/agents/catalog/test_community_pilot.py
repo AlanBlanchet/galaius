@@ -72,14 +72,16 @@ def test_an_entry_better_on_recall_and_judged_better_passes(pilot):
     (verdicts, _), _ = run(pilot, [("e1", "d1")], {"role:visual-critic": POOR, "e1": GOOD}, at_once=10)
     assert verdicts[0].verdict == "pass" and not verdicts[0].noisy
     assert all((grade.recall_b, grade.recall_a, grade.pairwise) == (2, 0, "b") for grade in verdicts[0].grades)
-    assert "pilot PASS (ui, vs visual-critic)" == verdicts[0].said()
+    assert verdicts[0].said() == "pilot PASS (ui: 6/6 defects vs 0/6 of visual-critic)"
 
 
 def test_an_entry_worse_than_our_role_fails_with_its_reasons_and_is_refused(pilot):
     (verdicts, _), _ = run(pilot, [("e1", "d1")], {"role:visual-critic": GOOD, "e1": POOR}, at_once=10)
-    assert verdicts[0].verdict == "fail" and "t1: recall 0/2 < 2/2 of visual-critic" in verdicts[0].reasons
+    assert verdicts[0].verdict == "fail" and verdicts[0].reasons[0].startswith("named 0 known defects of 6 against 6 for visual-critic")
+    assert "t1: « the chip covers the state word on phones »" in verdicts[0].reasons[0]   # what it missed, named
     body = "Some text"
-    Store().write(result_key("ui", Candidate(key="e9", title="t", body=body).digest), verdicts[0].model_copy(update={"digest": "x"}).model_dump(mode="json"))
+    digest = Candidate(key="e9", title="t", body=body).digest
+    Store().write(result_key("ui", digest), verdicts[0].model_copy(update={"digest": digest}).model_dump(mode="json"))
     judged = Assessor(Judges(())).assess("need", [Candidate(key="e9", title="t", body=body)])[0]
     assert judged.refused and judged.reasons[0].criterion == "C3 pilot"
 
@@ -87,7 +89,7 @@ def test_an_entry_worse_than_our_role_fails_with_its_reasons_and_is_refused(pilo
 def test_judges_picking_a_side_between_two_runs_of_our_role_make_pairwise_noise(pilot):
     Scripted.side = "1"   # always the first shown: consistent in neither order, so a tie; the noise floor needs a real side
     (verdicts, _), _ = run(pilot, [("e1", "d1")], {"role:visual-critic": POOR, "e1": GOOD}, at_once=10)
-    assert not verdicts[0].noisy and verdicts[0].verdict == "fail" and "judged better than visual-critic on no task" in verdicts[0].reasons
+    assert not verdicts[0].noisy and verdicts[0].verdict == "even"   # better recall, never judged better: not proven, not refused
 
 
 def test_a_passed_pilot_ranks_above_unproven_entries(pilot):
@@ -96,7 +98,7 @@ def test_a_passed_pilot_ranks_above_unproven_entries(pilot):
     result = PilotResult(domain="ui", entry="e1", digest=digest, role="visual-critic", verdict="pass", noisy=False, grades=(), arms={}, judges="j")
     Store().write(result_key("ui", digest), result.model_dump(mode="json"))
     judged = Assessor(Judges(())).assess("need", [Candidate(key="e1", title="t", body=body)])[0]
-    assert judged.tier == -1 and "pilot PASS (ui, vs visual-critic)" in judged.line()
+    assert judged.tier == -1 and "pilot PASS (ui: 0/0 defects vs 0/0 of visual-critic)" in judged.line()
 
 
 def test_wilson_bounds_and_the_track_states():
@@ -130,3 +132,35 @@ def test_a_judge_naming_defects_in_an_unrelated_review_is_left_out_of_the_task(p
                            (Scripted(family="gemini", model="m1", base="https://x.example.org"), lambda: "k")])
     task = pilot.tasks()[0]
     assert pilot.calibrated(task).families == ("gemini",)
+
+
+def verdict(verdict: str, digest: str, file: str = "", words: tuple[str, ...] = ()) -> PilotResult:
+    return PilotResult(domain="ui", entry="e", digest=digest, role="visual-critic", verdict=verdict, noisy=True, grades=(), arms={}, judges="j",
+                       reasons=("named 4 known defects of 9 against 6",), file=file, words=words)
+
+
+def test_a_gap_past_one_defect_fails_and_an_even_verdict_is_never_refused(pilot):
+    half = GOOD.replace("2. Between 600 and 1024 px the e-mail is cut much shorter.\n", "")
+    (verdicts, _), _ = run(pilot, [("e1", "d1")], {"role:visual-critic": GOOD, "e1": half}, at_once=10)
+    assert verdicts[0].totals == (3, 6, 6) and verdicts[0].verdict == "fail"   # 3 short: past one defect of slack
+    Store().write(result_key("ui", "d2"), verdict("even", "d2").model_dump(mode="json"))
+    body = "x"
+    Store().write(result_key("ui", Candidate(key="e2", title="t", body=body).digest),
+                  verdict("even", Candidate(key="e2", title="t", body=body).digest).model_dump(mode="json"))
+    judged = Assessor(Judges(())).assess("ui review", [Candidate(key="e2", title="t", body=body)])[0]
+    assert not judged.refused and "pilot EVEN" in judged.line() and judged.tier == 2   # not judged here, not piloted up either
+
+
+def test_a_verdict_applies_to_the_same_file_at_another_commit_and_only_in_its_domain(pilot):
+    body = "Its newer text"
+    Store().write(result_key("ui", "older"), verdict("fail", "older", file="https://github.com/o/r/blob/skills/x.md", words=("ui", "spacing")).model_dump(mode="json"))
+    twin = Candidate(key="e1", title="t", body=body, file="https://github.com/o/r/blob/skills/x.md")
+    judged = Assessor(Judges(())).assess("UI spacing review", [twin])[0]
+    assert judged.refused and "of this file at another commit" in judged.line()
+    assert not Assessor(Judges(())).assess("write release notes", [twin])[0].refused   # outside the domain: said, not refused
+
+
+def test_a_base_of_one_run_never_demotes():
+    one = [Judged(maker="m", role="app-engineer", entry=None, critic="c", passed=True)]
+    mine = [Judged(maker=f"g{at}", role="app-engineer", entry="E", critic="c", passed=at < 4) for at in range(5)]
+    assert Track.of("E", one + mine, 14).state == "unproven"

@@ -132,6 +132,8 @@ class Candidate(BaseModel):
     """C0: screened clean, its text in the library, of a kind that starts (agent, skill); ours always."""
     updated: datetime | None = None
     stars: int | None = None
+    file: str = ""
+    """Its source file whatever the commit (`pilot.file_of`): a pilot of the same file at another commit applies to it."""
 
     @property
     def digest(self) -> str:
@@ -397,7 +399,7 @@ class Assessment(BaseModel):
         elif self.proven or self.piloted:
             state = "proven by its track record" if self.proven else "piloted"
         else:
-            state = "unproven (no pilot yet)" + (", judges split" if self.split else "")
+            state = ("unproven" if self.pilot else "unproven (no pilot yet)") + (", judges split" if self.split else "")
         parts.append(state)
         parts += [said for said in (self.pilot, self.track) if said]
         if self.judged_by:
@@ -445,7 +447,7 @@ class Assessor:
                 for candidate, assessment in zip(to_judge, pool.map(lambda candidate: self.judge(candidate, framed), to_judge)):
                     results[candidate.key] = assessment
         for candidate in candidates:
-            results[candidate.key] = self.measured(candidate, results[candidate.key], (tracks or {}).get(candidate.key))
+            results[candidate.key] = self.measured(candidate, results[candidate.key], (tracks or {}).get(candidate.key), need)
         if closed:
             for candidate in to_judge:
                 if (unjudged := results[candidate.key]).fit is None and not unjudged.reasons:
@@ -453,16 +455,18 @@ class Assessor:
                         criterion="C1 fit", said="not judged for this task: no judge of another family than Claude answered; an entry starts only once judged"),)})
         return [results[candidate.key] for candidate in candidates]
 
-    def measured(self, candidate: Candidate, assessment: Assessment, track=None) -> Assessment:
-        """`assessment` with what was measured of `candidate` beyond its text: its pilots (C3: one failed refuses it) and its
-        track record (C6: demoted refuses it, proven ranks it first)."""
+    def measured(self, candidate: Candidate, assessment: Assessment, track=None, need: str = "") -> Assessment:
+        """`assessment` with what was measured of `candidate` beyond its text: its pilots (C3: a FAIL in the domain of
+        `need` refuses it; one of the same file at another commit applies, said so) and its track record (C6: demoted
+        refuses it, proven ranks it first)."""
         from galaius.agents.catalog.pilot import results
 
         reasons = list(assessment.reasons)
-        piloted = results(self.store, candidate.digest)
-        failed = [one for one in piloted if one.verdict == "fail"]
+        piloted = results(self.store, candidate.digest, candidate.file)
+        said = [one.said() + ("" if same else ", of this file at another commit") for one, same in piloted]
+        failed = [one for one, _ in piloted if one.verdict == "fail" and one.covers(need)]
         reasons += [Reason(criterion="C3 pilot", said=f"FAIL in {one.domain} against {one.role}: {'; '.join(one.reasons)}") for one in failed]
-        update = {"pilot": ", ".join(one.said() for one in piloted), "piloted": bool(piloted) and not failed}
+        update = {"pilot": ", ".join(said), "piloted": any(one.verdict == "pass" for one, _ in piloted) and not failed}
         if track is not None:
             update |= {"track": track.said(), "proven": track.state == "proven"}
             if track.state == "demoted":
