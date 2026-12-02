@@ -169,7 +169,7 @@ def test_a_verdict_applies_to_the_same_file_at_another_commit_and_only_in_its_do
     assert judged.refused and "of this file at another commit" in judged.line()                      # a domain word: in it at once
     assert Assessor(scoper).assess("Review the settings screens for alignment and padding defects", [twin])[0].refused   # no word: a judge says in
     assert not Assessor(scoper).assess("write release notes", [twin])[0].refused                     # a judge says outside: not refused
-    assert Assessor(Judges(())).assess("write the changelog", [twin])[0].refused                    # no judge answering: the refusal holds
+    assert Assessor(Judges(())).assess("the changelog", [twin])[0].refused                          # no judge answering: the refusal holds
 
 
 def test_a_base_of_one_run_never_demotes():

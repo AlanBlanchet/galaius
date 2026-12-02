@@ -225,14 +225,17 @@ class CommunityAgent(CommunityEntryRef):
     def read(cls, entry: str, task: str | None = None) -> "CommunityAgent":
         """Entry `entry` (its id) as the community library serves it to this computer's connection; for `task`, refused
         (ValueError with its reason lines) when the cheap pass judges it below threshold for that task (`assessment`)."""
-        if entry.startswith(BUILTIN):
-            return cls.builtin(entry.removeprefix(BUILTIN))
+        role, _, added = entry.removeprefix(BUILTIN).partition("+") if entry.startswith(BUILTIN) else ("", "", entry)
+        if role and not added:
+            return cls.builtin(role)
         try:
-            identity = UUID(entry)
+            identity = UUID(added)
         except ValueError as error:
-            raise ValueError(f"{entry!r} is not a community entry id (community_search lists them)") from error
+            raise ValueError(f"{added!r} is not a community entry id (community_search lists them)") from error
         served = ServerWorkspace.configured().community_entry(identity)
         agent = cls.of(served)
+        if role:   # our role with the entry added (a build pilot's arm B): the entry's own gates first, then the role's text
+            agent = cls.builtin(role).adding(agent)
         if task is not None:
             assessor = Assessor()
             judged = assessor.assess(task, [candidate(served)], closed=True, tracks=tracks([str(served.id)], assessor.store))[0]
@@ -254,6 +257,15 @@ class CommunityAgent(CommunityEntryRef):
             raise ValueError(f"role {role!r} has no instructions in this PC's catalog")
         return cls(entry=uuid5(NAMESPACE_URL, f"{BUILTIN}{role}"), kind="agent", title=f"{role} (built-in)", author="galaius",
                    instructions=instructions, digest=hashlib.sha256(instructions.encode()).hexdigest(), nonce=secrets.token_hex(8))
+
+    def adding(self, entry: "CommunityAgent") -> "CommunityAgent":
+        """Our role (`builtin`) with `entry`'s text added after its own, as a skill it may use: the community file's source
+        and licence kept, so the frame says where the added text comes from."""
+        instructions = (f"{self.instructions}\n\n## A skill you may use ({entry.title}, {entry.source})\n\n"
+                        f"{entry.instructions.replace(entry.nonce, '')}")
+        return type(self).model_validate({**self.model_dump(), "entry": entry.entry, "kind": entry.kind, "title": f"{self.title} + {entry.title}",
+                                          "author": entry.author, "licence": entry.licence, "origin_url": entry.origin_url,
+                                          "instructions": instructions, "digest": hashlib.sha256(instructions.encode()).hexdigest()})
 
     def handing(self, files: Iterable[Path | str]) -> "CommunityAgent":
         """It with `files` handed to it, each one `_handable` now (and again as it is copied, `fence`); names distinct, at
