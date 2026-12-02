@@ -14,8 +14,9 @@ What is measured is a proxy of « an agent given it does the need better than th
 - C1 fit: the need split into 3-5 sub-tasks, the central one first, BEFORE any candidate is read (`Need`); a sub-task is
   covered when a judge quotes the text covering it and the quote is found in it word for word (`found`: a made-up cover
   counts as none). Sub-tasks the asker wrote: floor `FIT_SHARE` covered, the first one too. None written: the first is
-  the need's own words and the gate is that one alone, the facets a judge adds only rank (two cold splits of one need
-  by a judge differ, 2026-12-01: 4 of 10 verdicts changed with them).
+  the need's own words (a need of `NEED_WORDS` words at most) or the central task the judge states for a longer one (a
+  start's task: no text quotes a paragraph whole), and the gate is that one alone, the facets a judge adds only rank (two
+  cold splits of one need by a judge differ, 2026-12-01: 4 of 10 verdicts changed with them).
 
 Judges (`Judges.reachable`): two of the key programs his workspace runs (Gemini, Mistral, …: `Provider.key_program`),
 each on a login of his held on this PC, of families other than Claude (the family the entries run on: a judge prefers
@@ -44,7 +45,7 @@ from typing import ClassVar, Literal
 from galaius_core import plain_line
 from pydantic import BaseModel, ConfigDict, Field
 
-RUBRIC = "2026-12-01.3"
+RUBRIC = "2026-12-02"
 """The criteria's version: a change of a rubric or a threshold judges every text again."""
 TOKENS_MAX = 8_000
 QUALITY_FLOOR = 4
@@ -58,6 +59,10 @@ QUOTE_WORDS = 5
 """Words a quote holds at least to count as a citation, unless it is a whole line: a stock phrase (« when you need to »)
 is found in any text."""
 CLAUDE_FAMILY = frozenset({"claude", "anthropic"})
+JUDGE_MODELS: dict[str, str] = {"mistral": "mistral-medium-latest"}
+"""A family's judge model when its key reaches a better one than its row's check model: Mistral's row names its Vibe
+plan's coding model, which numbered a pilot's defects one off and listed defects that do not exist (2026-12-02);
+mistral-medium-latest answers on the same plan key."""
 
 
 def tokens(text: str) -> int:
@@ -234,7 +239,7 @@ class Judges:
                 if variable and (held := environment.get(variable)):
                     keys.append(lambda held=held: held)
             if keys:
-                found.append((Judge(family=row.id, model=row.api.model, base=row.api.chat_base()), keys))
+                found.append((Judge(family=row.id, model=JUDGE_MODELS.get(row.id, row.api.model), base=row.api.chat_base()), keys))
         return cls(found)
 
 
@@ -248,7 +253,8 @@ class Need(BaseModel):
 
     @property
     def gated(self) -> int:
-        """How many of its sub-tasks the fit gate weighs: all the asker's; of a judge's split, the need's own words alone."""
+        """How many of its sub-tasks the fit gate weighs: all the asker's; of a judge's split, the first alone (the need's own
+        words, or the central task it stated for a longer need: `NEED_WORDS`)."""
         return len(self.subtasks) if self.by == "asker" else 1
 
     @classmethod
@@ -261,14 +267,23 @@ class Need(BaseModel):
         key = f"need-{RUBRIC}-{hashlib.sha256(text.encode()).hexdigest()}"
         if (kept := store.read(key)) is not None:
             return cls.model_validate(kept)
-        for answer in judges.each(SPLIT.format(need=text[:4000]))[:1]:
+        short = len(text.split()) <= NEED_WORDS
+        for answer in judges.each((SPLIT if short else SPLIT_TASK).format(need=text[:4000]))[:1]:
             tasks = tuple(plain_line(task, 200) for task in answer.get("subtasks", ()) if isinstance(task, str) and task.strip())[:4]
             if tasks:
-                need = cls(text=text, subtasks=(plain_line(text, 200), *tasks), by=judges.families[0])
+                need = cls(text=text, subtasks=(plain_line(text, 200), *tasks) if short else tasks, by=judges.families[0])
                 store.write(key, need.model_dump(mode="json"))
                 return need
         return None
 
+
+NEED_WORDS = 12
+"""A need this short (a search's few words) is its own central sub-task; a longer one (a start's task, a paragraph that no
+text can quote whole) is stated in a line by the judge splitting it, first of its sub-tasks."""
+
+SPLIT_TASK = """State the central task of this request in one short line (at most 10 words), then 2 to 3 concrete facets of the work it names (what is examined or produced), each one short line. Name only what its words ask: no gathering of inputs, no report writing.
+Request: {need}
+Answer JSON: {{"subtasks": ["<central task>", "...", "..."]}}"""
 
 SPLIT = """Split this need into 2 to 4 concrete facets of the work it names (what is examined or produced), each one short line. Name only what its words ask: no gathering of inputs, no report writing.
 Need: {need}
@@ -337,6 +352,13 @@ class Assessment(BaseModel):
     """The gates it fails: what was measured against what is asked."""
     judged: bool = True
     """False: outside the judged top of a search (code gates only)."""
+    pilot: str = ""
+    """Its pilot verdicts against our own role (`pilot`): `pilot PASS (ui, vs visual-critic)`; "" when none."""
+    piloted: bool = False
+    """A pilot passed it in some domain (none failed: a failure is a reason)."""
+    track: str = ""
+    """Its track record here (`track`), said."""
+    proven: bool = False
 
     @property
     def refused(self) -> bool:
@@ -344,19 +366,24 @@ class Assessment(BaseModel):
 
     @property
     def tier(self) -> int:
-        """Its tier in a search: judged and passing, then passing on a judges' split, then not judged, then below threshold."""
+        """Its tier in a search: proven by its track record, then passed a pilot, then judged and passing, then not judged,
+        then below threshold."""
         if self.reasons:
             return 3
-        if not self.judged or self.fit is None:
-            return 2
-        return 1 if self.split else 0
+        if self.proven:
+            return -2
+        if self.piloted:
+            return -1
+        return 2 if not self.judged or self.fit is None else 0
 
     def rank(self) -> tuple:
-        """Its place in a search: tier, then share of the need's sub-tasks it fits. Equals keep the server's order (relevance,
-        then its popularity measure, `CommunityRank`): stars alone would put a repository's every file above the skill the
-        community installs most (« frontend design »: ECC's 314 k stars over anthropics' 1.2 M installs)."""
+        """Its place in a search: tier, then share of the need's sub-tasks it fits, then a judges' split after the unanimous
+        (design § 4: a split passes its gate and ranks below the unanimous ones; fit first: a unanimous 2/5 never outranks a
+        split 5/5). Equals keep the server's order (relevance, then its popularity measure, `CommunityRank`): stars alone
+        would put a repository's every file above the skill the community installs most (« frontend design »: ECC's 314 k
+        stars over anthropics' 1.2 M installs)."""
         share = (self.fit or 0) / self.subtasks if self.subtasks else 0
-        return self.tier, -share
+        return self.tier, -share, self.split
 
     def line(self) -> str:
         """`fit 3/4 · quality 5/6 · 1.2k tokens · ★ 50,664 · unproven (judges gemini, mistral)`, then why it is refused."""
@@ -367,9 +394,12 @@ class Assessment(BaseModel):
             parts.append(f"★ {self.stars:,}")
         if self.reasons:
             state = "below threshold, reported for librarian" if self.own else "REFUSED: cannot be started"
+        elif self.proven or self.piloted:
+            state = "proven by its track record" if self.proven else "piloted"
         else:
             state = "unproven (no pilot yet)" + (", judges split" if self.split else "")
         parts.append(state)
+        parts += [said for said in (self.pilot, self.track) if said]
         if self.judged_by:
             parts.append(self.judged_by)
         return " · ".join(parts) + "".join(f"\n      {reason.criterion}: {reason.said}" for reason in self.reasons)
@@ -395,7 +425,7 @@ class Assessor:
         return reasons
 
     def assess(self, need: str, candidates: Sequence[Candidate], subtasks: Sequence[str] = (), judged: Iterable[str] | None = None,
-               closed: bool = False) -> list[Assessment]:
+               closed: bool = False, tracks: dict | None = None) -> list[Assessment]:
         """Each of `candidates` for `need`, in the order given; the model items only for the keys of `judged` (None:
         all) passing the code gates, at most 8 calls at once. `closed`: one that should have been judged and was not
         (no judge answered) fails C1 (a start), else it is shown « not judged » and why (a search)."""
@@ -414,12 +444,30 @@ class Assessor:
             with ThreadPoolExecutor(max_workers=8) as pool:
                 for candidate, assessment in zip(to_judge, pool.map(lambda candidate: self.judge(candidate, framed), to_judge)):
                     results[candidate.key] = assessment
+        for candidate in candidates:
+            results[candidate.key] = self.measured(candidate, results[candidate.key], (tracks or {}).get(candidate.key))
         if closed:
             for candidate in to_judge:
                 if (unjudged := results[candidate.key]).fit is None and not unjudged.reasons:
                     results[candidate.key] = unjudged.model_copy(update={"reasons": (Reason(
                         criterion="C1 fit", said="not judged for this task: no judge of another family than Claude answered; an entry starts only once judged"),)})
         return [results[candidate.key] for candidate in candidates]
+
+    def measured(self, candidate: Candidate, assessment: Assessment, track=None) -> Assessment:
+        """`assessment` with what was measured of `candidate` beyond its text: its pilots (C3: one failed refuses it) and its
+        track record (C6: demoted refuses it, proven ranks it first)."""
+        from galaius.agents.catalog.pilot import results
+
+        reasons = list(assessment.reasons)
+        piloted = results(self.store, candidate.digest)
+        failed = [one for one in piloted if one.verdict == "fail"]
+        reasons += [Reason(criterion="C3 pilot", said=f"FAIL in {one.domain} against {one.role}: {'; '.join(one.reasons)}") for one in failed]
+        update = {"pilot": ", ".join(one.said() for one in piloted), "piloted": bool(piloted) and not failed}
+        if track is not None:
+            update |= {"track": track.said(), "proven": track.state == "proven"}
+            if track.state == "demoted":
+                reasons.append(Reason(criterion="C6 track", said=track.said()))
+        return assessment.model_copy(update={**update, "reasons": tuple(reasons)})
 
     def judge(self, candidate: Candidate, need: Need | None) -> Assessment:
         quality, quality_split, quality_reasons = self.quality(candidate)
