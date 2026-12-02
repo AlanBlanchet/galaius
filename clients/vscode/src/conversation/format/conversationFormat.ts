@@ -928,6 +928,32 @@ function emptyRouteState(catalog?: ConversationCatalog): string {
     `${catalog ? unavailableRouteDisclosure(catalog, true) : ""}</section>`;
 }
 
+function routeOptions(catalog: ConversationCatalog): string {
+  const selected = initialRoute(catalog);
+  const chooseRoute = selected ? "" : '<option value="" selected disabled>Choose a route</option>';
+  return chooseRoute + catalog.routes.map((route) => routeOption(route, route.id === selected?.id)).join("");
+}
+
+function modelOptions(catalog: ConversationCatalog): string {
+  return catalog.routes.flatMap((route) => (route.models ?? []).map((model) =>
+    `<option data-model="${escapeHtml(model.id)}" data-route="${escapeHtml(route.id)}"` +
+    ` value="${escapeHtml(model.id)}" label="${escapeHtml(`${model.provider} · ${model.id}`)}"></option>`)).join("");
+}
+
+function selectionSource(catalog: ConversationCatalog): string {
+  return modelOptions(catalog) + catalog.criteria.map((criterion) =>
+    `<option data-criterion="${escapeHtml(criterion)}" value="${escapeHtml(criterion)}"></option>`).join("");
+}
+
+/** What a live catalog changes in a cold composer that already shows a runnable one, patched into the live document: replacing
+ *  the document drops the keys typed during its reload (3-9 at 80 ms a key). None when no route runs (the empty state). */
+export function consoleRoutesPatch(catalog: ConversationCatalog):
+  { type: "routes"; routes: string; selection: string; issues: string } | undefined {
+  if (!catalog.routes.some(routeAvailable)) return undefined;
+  return { type: "routes", routes: routeOptions(catalog), selection: selectionSource(catalog),
+    issues: unavailableRouteDisclosure(catalog) };
+}
+
 function consolePicker(state: ConversationConsoleState): string {
   if (state.phase === "loading" && !state.catalog) {
     return '<section class="console-state loading" role="status">Loading available routes…</section>';
@@ -944,11 +970,7 @@ function consolePicker(state: ConversationConsoleState): string {
   if (!catalog || catalog.routes.length === 0) return emptyRouteState(catalog);
   if (state.phase === "empty") return emptyRouteState(catalog);
   const selected = initialRoute(catalog);
-  const models = catalog.routes.flatMap((route) => (route.models ?? []).map((model) =>
-    `<option data-model="${escapeHtml(model.id)}" data-route="${escapeHtml(route.id)}"` +
-    ` value="${escapeHtml(model.id)}" label="${escapeHtml(`${model.provider} · ${model.id}`)}"></option>`));
-  const criteria = catalog.criteria.map((criterion) =>
-    `<option data-criterion="${escapeHtml(criterion)}" value="${escapeHtml(criterion)}"></option>`);
+  const models = modelOptions(catalog);
   const status = state.error
     ? `<p id="console-live-state" class="console-state error" role="alert">${escapeHtml(state.error)}</p>`
     : state.phase === "starting"
@@ -957,12 +979,10 @@ function consolePicker(state: ConversationConsoleState): string {
         ? '<p id="console-live-state" class="console-state pending" role="status">The agent is answering…</p>'
         : '<p id="console-live-state" class="console-state" role="status" hidden></p>';
   const selection = selected?.default_model ?? "";
-  const chooseRoute = selected ? "" : '<option value="" selected disabled>Choose a route</option>';
   const selectionDisabled = selected ? "" : " disabled";
   return `<section class="console-picker" aria-label="Conversation route and model">
     <label for="route">Route</label>
-    <select id="route" aria-describedby="route-policy billing">${chooseRoute}${catalog.routes.map((route) =>
-      routeOption(route, route.id === selected?.id)).join("")}</select>
+    <select id="route" aria-describedby="route-policy billing">${routeOptions(catalog)}</select>
     <fieldset class="selection-kind"><legend>Choose by</legend>
       <label><input type="radio" name="selection-kind" value="model" checked${selectionDisabled}> Exact model</label>
       <label><input type="radio" name="selection-kind" value="criterion"${selectionDisabled}> Criterion</label>
@@ -970,8 +990,8 @@ function consolePicker(state: ConversationConsoleState): string {
     <label id="selection-label" for="selection">Model</label>
     <input id="selection" list="selection-options" value="${escapeHtml(selection)}"
            autocomplete="off" placeholder="Search the runnable models"${selectionDisabled}>
-    <datalist id="selection-options">${models.join("")}</datalist>
-    <template id="selection-source">${models.join("")}${criteria.join("")}</template>
+    <datalist id="selection-options">${models}</datalist>
+    <template id="selection-source">${selectionSource(catalog)}</template>
     <p id="route-policy" class="route-policy"${selected?.reason ? "" : " hidden"}>` +
       `<b>Provider policy</b><br>${escapeHtml(selected?.reason ?? "")}</p>
     <p id="billing" class="billing"><b>${escapeHtml(selected?.charge_path ?? "Choose a route")}</b>` +
@@ -1395,7 +1415,7 @@ if (coldDraftKept) {
   // Typing goes on into the repainted box: keys sent after a repaint that left the box unfocused went nowhere.
   // Only while this webview holds focus (VS Code hands it back to a replaced document a few ms after load), never from the editor.
   if (draft && draft.focused && !messageBox.disabled) {
-    const caret = Math.min(Number(draft.caret) || messageBox.value.length, messageBox.value.length);
+    const caret = Math.min(Number.isInteger(draft.caret) ? draft.caret : messageBox.value.length, messageBox.value.length);
     const resume = () => { messageBox.focus(); messageBox.setSelectionRange(caret, caret); };
     if (document.hasFocus()) resume();
     else {
@@ -1412,6 +1432,24 @@ if (coldDraftKept) {
   routeSelect.addEventListener("change", keep);
   document.querySelectorAll('input[name="selection-kind"]').forEach((radio) => radio.addEventListener("change", keep));
 }
+// The live route list, patched in place: the picked route and model stay when the route still runs, the box keeps focus and text.
+window.addEventListener("message", (event) => {
+  const msg = event.data;
+  if (!msg || msg.type !== "routes" || !routeSelect || !selectionBox || !selectionSource) return;
+  const picked = routeSelect.value;
+  const model = selectionBox.value;
+  routeSelect.innerHTML = msg.routes;
+  const kept = Boolean(picked) && Array.from(routeSelect.options)
+    .some((option) => option.value === picked && option.dataset.available === "1");
+  if (kept) routeSelect.value = picked;
+  selectionSource.innerHTML = msg.selection;
+  const issues = document.querySelector(".console-picker .route-issues");
+  if (issues) issues.remove();
+  if (msg.issues && billing) billing.insertAdjacentHTML("afterend", msg.issues);
+  refreshSelection(!kept);
+  if (kept) selectionBox.value = model;
+  if (coldDraftKept) keepColdDraft(messageBox.value);
+});
 
 // One interaction is one transaction. Collect every provider-advertised field, then cross the
 // bridge once; changing one input never resolves a request by itself.

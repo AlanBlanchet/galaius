@@ -22,6 +22,7 @@ import {
   CONVERSATION_ACTIVITY_EVENT_LIMIT,
   boundedConversationActivityChildren,
   chatDocument,
+  consoleRoutesPatch,
   conversationApprovalKey,
   conversationApprovalsAfterEvent,
   conversationActivityFragment,
@@ -1463,11 +1464,14 @@ test("a cold composer opens on the remembered catalog and a Start sent before th
   const remembered = { version: 1, routes: [route], criteria: [], cataloged_at: 1788220800 };
   const cases = [
     // Read again later: the same routes under a newer stamp, capabilities in another order (a Python set), as live catalogs come.
-    { name: "same routes read again", started: 1, repaints: 0,
+    { name: "same routes read again", start: true, started: 1, repaints: 0, patches: 0,
       live: { ...remembered, cataloged_at: 1788224400, routes: [{ ...route, cataloged_at: 1788224400,
         models: [{ ...route.models[0], capabilities: ["vlm", "llm"] }] }] } },
-    { name: "route switched off since", started: 0, repaints: 1,
+    { name: "route switched off since", start: true, started: 0, repaints: 1, patches: 0,
       live: { ...remembered, routes: [{ ...route, availability: "policy_blocked", reason: "provider-a is switched off" }] } },
+    // Other runnable routes while typing: patched into the live document, which a reload would take from the typist.
+    { name: "another route since, nothing sent", start: false, started: 0, repaints: 0, patches: 1,
+      live: { ...remembered, routes: [route, { ...route, id: "second-route", label: "Second route" }] } },
   ];
   for (const scenario of cases) {
     const workspaceRoot = path.resolve(EXTENSION, "..");
@@ -1478,6 +1482,7 @@ test("a cold composer opens on the remembered catalog and a Start sent before th
     const bridgeAnswered = new Promise<void>((resolve) => { answer = resolve; });
     let html = "";
     let paints = 0;
+    const posted: Array<{ type?: string }> = [];
     let receive: ((message: Record<string, unknown>) => void) | undefined;
     const view = {
       visible: true,
@@ -1486,7 +1491,7 @@ test("a cold composer opens on the remembered catalog and a Start sent before th
         get html(): string { return html; },
         set html(value: string) { html = value; paints += 1; },
         onDidReceiveMessage(listener: (message: Record<string, unknown>) => void) { receive = listener; return { dispose() {} }; },
-        postMessage: async () => true,
+        postMessage: async (message: { type?: string }) => { posted.push(message); return true; },
       },
       onDidChangeVisibility: () => ({ dispose() {} }),
       onDidDispose: () => ({ dispose() {} }),
@@ -1534,15 +1539,21 @@ test("a cold composer opens on the remembered catalog and a Start sent before th
       assert.doesNotMatch(html, /id="message"[^>]*disabled/, `${scenario.name}: composer usable before the bridge answers`);
       assert.doesNotMatch(html, /Loading available routes/, scenario.name);
       const before = paints;
-      receive!({ type: "start", text: "Explain this workspace", routeId: route.id, selectionKind: "model", selection: "" });
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.equal(starts.length, 0, `${scenario.name}: the Start waits for the live catalog`);
+      posted.length = 0;
+      if (scenario.start) {
+        receive!({ type: "start", text: "Explain this workspace", routeId: route.id, selectionKind: "model", selection: "" });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        assert.equal(starts.length, 0, `${scenario.name}: the Start waits for the live catalog`);
+      }
       answer!();
       await new Promise((resolve) => setTimeout(resolve, 10));
       assert.equal(starts.length, scenario.started, scenario.name);
       assert.equal(paints - before, scenario.repaints, `${scenario.name}: repaints after the bridge answered`);
       assert.deepEqual(stored.get("galaius.conversation.lastCatalog"), scenario.live, `${scenario.name}: live catalog remembered`);
-      if (scenario.started === 0) assert.match(html, /provider-a is switched off/, `${scenario.name}: says why`);
+      if (scenario.start && scenario.started === 0) assert.match(html, /provider-a is switched off/, `${scenario.name}: says why`);
+      const patches = posted.filter((message) => message.type === "routes");
+      assert.equal(patches.length, scenario.patches, `${scenario.name}: route patches`);
+      if (scenario.patches) assert.match(String((patches[0] as { routes?: string }).routes), /Second route/, scenario.name);
     } finally {
       provider?.dispose();
       Module._load = originalLoad;
@@ -1563,6 +1574,8 @@ test("a cold composer repainted by the live route list keeps the picked route, m
     models: [{ id: `${id}-model`, provider: "provider-a", capabilities: ["llm"] }],
     default_model: `${id}-model`, cataloged_at: 1787875200,
   });
+  const patch = consoleRoutesPatch({ version: 1, cataloged_at: 1787875300, criteria: ["best-fit"],
+    routes: [route("picked-api", "available"), route("added-api", "available"), route("first-api", "policy_blocked")] } as never);
   const html = document({
     phase: "ready",
     catalog: { version: 1, routes: [route("first-api", "available"), route("picked-api", "available")], criteria: ["best-fit"],
@@ -1578,19 +1591,26 @@ const restored = document.getElementById("route").value === "picked-api" &&
   document.getElementById("selection").value === "picked-api-model" &&
   box.value === "Explain this workspace" && !box.disabled &&
   (!document.hasFocus() || (document.activeElement === box && box.selectionStart === 7));
+const page = document.documentElement;
+const focusedBefore = document.activeElement;
+window.dispatchEvent(new MessageEvent("message", { data: ${JSON.stringify(patch)} }));
+const patched = document.documentElement === page && document.activeElement === focusedBefore &&
+  document.getElementById("route").value === "picked-api" && document.getElementById("selection").value === "picked-api-model" &&
+  box.value === "Explain this workspace" && Boolean(document.querySelector('#route option[value="added-api"]')) &&
+  /1 unavailable route/.test(document.querySelector(".route-issues")?.textContent || "");
 box.value = "Explain this workspace, briefly";
 box.dispatchEvent(new Event("input", { bubbles: true }));
 const kept = vscode.saved.coldDraft.text === "Explain this workspace, briefly" && vscode.saved.coldDraft.route === "picked-api";
 document.getElementById("composer").requestSubmit();
 window.dispatchEvent(new MessageEvent("message", { data: { type: "started", ok: true } }));
 const dropped = !("coldDraft" in vscode.saved);
-document.body.dataset.draft = [restored, kept, dropped].join(",");
+document.body.dataset.draft = [restored, patched, kept, dropped].join(",");
 </script>`);
   fs.writeFileSync(page, html);
   try {
     const rendered = execFileSync(chrome, ["--headless=new", "--no-sandbox", "--disable-gpu", `--user-data-dir=${profile}`,
       "--dump-dom", page], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    assert.match(rendered, /data-draft="true,true,true"/, "restored, kept on input, dropped once started");
+    assert.match(rendered, /data-draft="true,true,true,true"/, "restored, patched in place, kept on input, dropped once started");
   } finally {
     fs.rmSync(profile, { recursive: true, force: true });
     fs.rmSync(page, { force: true });

@@ -31,6 +31,7 @@ import {
   CONVERSATION_ACTIVITY_EVENT_LIMIT,
   boundedConversationActivityChildren,
   chatDocument,
+  consoleRoutesPatch,
   conversationApprovalKey,
   conversationApprovalsAfterEvent,
   conversationActivityFragment,
@@ -450,6 +451,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       };
       // The remembered catalog already on screen: nothing to repaint, and a repaint would clear what is being typed.
       if (shown.phase === this.consoleState.phase && !shown.error && sameRoutes(shown.catalog, catalog)) return;
+      // Other runnable routes than remembered: patched into the live composer, whose document a reload would take from the typist.
+      const patch = shown.phase === "ready" && !shown.error && this.rendered === null && this.view?.visible && !this.run()
+        ? consoleRoutesPatch(catalog) : undefined;
+      if (patch) {
+        void this.view?.webview.postMessage(patch);
+        return;
+      }
       this.rendered = undefined;
       this.render();
     } catch (error) {
@@ -510,6 +518,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
     const displayed = run ? conversationRun(run) : undefined;
     if (displayed) this.postRunStatus(displayed);
+    // A route patch posted before this document listened would be lost: replay the routes it should show.
+    const catalog = this.consoleState.catalog;
+    if (!run && catalog && this.consoleState.phase === "ready") {
+      const patch = consoleRoutesPatch(catalog);
+      if (patch) void this.view?.webview.postMessage(patch);
+    }
     this.postConversationActivity();
   }
 
