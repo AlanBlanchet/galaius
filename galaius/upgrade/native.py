@@ -2,23 +2,32 @@
 commit its signed release names, and put beside the runtime's interpreter, where its caller looks (`spawn_line.native_program`,
 `galaius window`). No compiled file has to
 travel in a release: git checks every object it fetches against that commit, cargo every crate against the commit's
-`Cargo.lock`. A computer with no Rust toolchain or C linker, and every system but Linux (the program is Linux's), keeps
-the Python path, as it does after a build that fails."""
+`Cargo.lock`. A program with `sources` (the window) is first taken prebuilt from the server this computer signed in to
+(`/install/native/`): kept only when its GitHub attestation names public main's `native` workflow and these bytes, and
+that build's commit holds the release commit's `sources` trees. A computer with no Rust toolchain or C linker, and every
+system but Linux (the program is Linux's), keeps the Python path, as it does after a build that fails."""
 
+import hashlib
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
+import httpx
 from pydantic import BaseModel, ConfigDict
 
 from galaius.config.place_rules import PLACE_RULES
 from galaius.host.file_lock import LockTimeout, exclusive
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.upgrade.store import RuntimeStore
+from galaius.upgrade.attestation import Attestation
+from galaius.upgrade.release import ReleaseRefused
+from galaius.upgrade.source import ReleaseSource
+from galaius.upgrade.store import RuntimeStore, Uv
 
 
 class NativeProgram(BaseModel):
@@ -34,8 +43,13 @@ class NativeProgram(BaseModel):
     #: The program, its cargo package and workspace (the front by default).
     program: str = PLACE_RULES.line.native_program
     workspace: str = "rust/Cargo.toml"
+    #: The folders of galaius the program is built from: set, it is first taken prebuilt from `server`.
+    sources: tuple[str, ...] = ()
+    #: The Galaius server this computer signed in to (`UpgradeCheck.server`), None: nothing is fetched prebuilt.
+    server: str | None = None
     #: The GPU window: its own workspace, compiler (`rust-toolchain.toml`) and lockfile.
-    WINDOW: ClassVar[dict[str, str]] = {"program": "galaius-window", "workspace": "rust/ui/Cargo.toml"}
+    WINDOW: ClassVar[dict[str, Any]] = {"program": "galaius-window", "workspace": "rust/ui/Cargo.toml", "sources": ("rust/ui",)}
+    WHEEL: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.whl")
 
     @property
     def cache(self) -> Path:
@@ -66,14 +80,69 @@ class NativeProgram(BaseModel):
             return None
         commit = receipt.build.commit
         program, settled = runtime.python.with_name(self.program), self.cache / "settled" / self.program / commit
-        if program.exists() or settled.exists() or (cargo := self.toolchain()) is None:
+        fetches, cargo = self.server is not None and bool(self.sources), self.toolchain()
+        if program.exists() or settled.exists() or (cargo is None and not fetches):
             return None
         PRIVATE_FILES.directory(self.cache)
         try:
             with exclusive(os.open(self.cache / "build.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), patience=0):
+                said = self.prebuilt(commit, program) if fetches else None
+                if program.exists() or cargo is None:
+                    return said
                 return self.build(cargo, commit, program, settled)
         except LockTimeout:
             return None
+
+    def prebuilt(self, commit: str, program: Path) -> str | None:
+        """The server's prebuilt wheel of this program installed into the active runtime, once its attestation and source
+        check out; what happened in a sentence, None when the server offers none. Never settles: a release whose wheel
+        the server does not carry yet is asked again at the next open."""
+        started = time.monotonic()
+        source = ReleaseSource(base=f"{self.server.rstrip('/')}/install/native", kind="server")
+        try:
+            with source.client() as http:
+                try:
+                    index = json.loads(source.fetch(http, "index.json", 64 << 10))
+                except httpx.HTTPStatusError as error:
+                    if error.response.status_code == 404:   # a server that serves no prebuilt program
+                        return None
+                    raise
+                offered = index.get("programs", []) if isinstance(index, dict) else []
+                entry = next((item for item in offered if isinstance(item, dict) and item.get("program") == self.program), None)
+                if entry is None or not self.WHEEL.fullmatch(name := str(entry.get("file", ""))):
+                    return None
+                wheel = source.fetch(http, name, 256 << 20)
+                bundle = source.fetch(http, f"{name}{Attestation.suffix}", 1 << 20)
+            digest = hashlib.sha256(wheel).hexdigest()
+            built_from = Attestation.read(bundle).verify(name, digest)
+            self.check_sources(built_from, commit)
+        except (httpx.HTTPError, ValueError, ReleaseRefused, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            return self.say("refused", f"prebuilt {self.program} not taken, so this computer builds it: {error}"[:1000])
+        folder = self.cache / "prebuilt"
+        folder.mkdir(parents=True, exist_ok=True)
+        (path := folder / name).write_bytes(wheel)
+        self.store.add_native(Uv.find(), self.store.active().python, (path,))
+        path.unlink(missing_ok=True)
+        if not program.exists():
+            return f"prebuilt {self.program} did not install (galaius upgrade log)"
+        return self.say("installed", f"prebuilt {self.program} installed in {time.monotonic() - started:.0f} s: built by public main's native workflow "
+                                     f"from {built_from[:7]}, the same {', '.join(self.sources)} as {commit[:7]}")
+
+    def check_sources(self, built_from: str, commit: str) -> None:
+        """`built_from` holds the same `sources` trees as `commit` (only commits and trees are fetched, no file content)."""
+        if built_from == commit:
+            return
+        trees = self.cache / "trees"
+        environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+        trees.mkdir(parents=True, exist_ok=True)
+        if not (trees / ".git").is_dir():
+            self.command(("git", "init", "--quiet"), trees, environment)
+        self.command(("git", "-c", "transfer.fsckObjects=true", "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "--no-tags",
+                      self.repository, commit, built_from), trees, environment)
+        for folder in self.sources:
+            ours, theirs = (self.command(("git", "rev-parse", "--verify", "--quiet", f"{sha}:{folder}"), trees, environment) for sha in (commit, built_from))
+            if ours != theirs:
+                raise ReleaseRefused(f"it was built from {built_from[:7]}, whose {folder} is not {commit[:7]}'s")
 
     def build(self, cargo: Path, commit: str, program: Path, settled: Path) -> str | None:
         source, target, started = self.cache / "source", self.cache / "target", time.monotonic()
