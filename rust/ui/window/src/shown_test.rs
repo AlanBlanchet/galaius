@@ -5,7 +5,7 @@ use galaius_ui_core::api::{ItemKind, TranscriptItem};
 use super::{change, group, identity, latest, rows, summary, Row};
 
 fn line(kind: ItemKind, tool: Option<&str>) -> TranscriptItem {
-    TranscriptItem { at: 0.0, kind, text: String::new(), tool: tool.map(str::to_owned), input: String::new() }
+    TranscriptItem { at: 0.0, kind, text: String::new(), tool: tool.map(str::to_owned), input: String::new(), message_id: None }
 }
 
 /// `s` a step, any other letter a said line.

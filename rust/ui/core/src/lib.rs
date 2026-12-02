@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod client;
+pub mod merge;
 pub mod signin;
 pub mod state;
 pub mod stream;

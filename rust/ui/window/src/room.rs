@@ -1,9 +1,9 @@
 //! How the conversation's pane shares its width: the stream's reading column, and the steps drawer on its right
 //! (visual-critic 7595fe80: opened inline, 60 steps pushed the « Réponse » card off screen). The drawer takes the room
-//! right of the column; only when that room is short does the column move left, then narrow; only when even a narrowed
-//! column would be unreadable does the drawer lie over the stream. Pure, so each width is tested apart from drawing.
+//! right of the column; when that room is short the column slides left, its width kept; when the pane cannot hold a
+//! readable column beside the drawer, the drawer lies over the stream. Pure, so each width is tested apart from drawing.
 
-/// The reading column at most (words per line stay readable on a wide screen), and at least beside an open drawer.
+/// The reading column at most (words per line stay readable on a wide screen), and at least beside the drawer.
 pub const READING: f32 = 760.0;
 pub const READING_MIN: f32 = 400.0;
 /// The pane's edge and the gap between column and drawer.
@@ -31,28 +31,28 @@ impl Room {
     }
 }
 
-/// The pane `pane` px wide, its drawer open or not.
+/// The pane `pane` px wide, its drawer open or not. The column is as wide either way (a press never re-wraps a line):
+/// where both fit, as wide as beside the narrowest drawer, centred while the drawer is closed.
 pub fn share(pane: f32, drawer: bool) -> Room {
     let pane = pane.max(0.0);
-    let reading = READING.min(pane - 2.0 * EDGE).max(0.0);
+    let beside = pane - DRAWER.0 - 2.0 * EDGE;
+    let over = beside < READING_MIN;
+    let reading = if over { READING.min(pane - 2.0 * EDGE) } else { READING.min(beside) }.max(0.0);
     let left = ((pane - reading) / 2.0).max(EDGE.min(pane / 2.0));
     let closed = Room { left, right: (pane - left - reading).max(0.0), drawer: 0.0, over: false };
     if !drawer {
         return closed;
     }
-    // The room right of the column, as it stands.
+    if over {
+        return Room { drawer: pane.min(DRAWER.1), over: true, ..closed };
+    }
+    // The room right of the centred column; short of the narrowest drawer, the column slides left beside it.
     let free = pane - (left + reading) - EDGE;
     if free >= DRAWER.0 {
         return Room { drawer: free.min(DRAWER.1), ..closed };
     }
-    // The column's right edge at most beside the narrowest drawer: the column moved left first (its lines kept), then narrowed.
-    let limit = pane - DRAWER.0 - EDGE;
-    let moved = (limit - reading).max(EDGE);
-    let narrowed = limit - moved;
-    if narrowed < READING_MIN.min(reading) || narrowed <= 0.0 {
-        return Room { drawer: pane.min(DRAWER.1), over: true, ..closed };
-    }
-    Room { left: moved, right: pane - moved - narrowed, drawer: DRAWER.0, over: false }
+    let left = pane - DRAWER.0 - EDGE - reading;
+    Room { left, right: pane - left - reading, drawer: DRAWER.0, over: false }
 }
 
 #[cfg(test)]

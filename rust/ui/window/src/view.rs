@@ -160,8 +160,12 @@ pub struct Galaius {
     rows_shown: Vec<Row>,
     row_ids: Vec<shown::Identity>,
     drawer: Option<Drawer>,
-    /// How the pane is shared at the last frame (a change measures the stream's rows again).
+    /// How the pane is shared as shown at the last frame (a new column width measures the stream's rows again), and the
+    /// column's slide under way (from where, to where, since when), and the pane's width at the last frame (a resize
+    /// moves the column at once, never slides it).
     room: Room,
+    slide: Option<(f32, f32, Instant)>,
+    pane_was: f32,
     /// Numbers the motions: the conversation's content coming in (`entered`), each drawer's.
     motions: usize,
     entered: usize,
@@ -276,6 +280,8 @@ impl Galaius {
             row_ids: Vec::new(),
             drawer: None,
             room: room::share(CARD_WIDTH, false),
+            slide: None,
+            pane_was: 0.0,
             motions: 0,
             entered: 0,
             closed_step: None,
@@ -356,6 +362,7 @@ impl Galaius {
                 let fresh = selected || matches!(event, Event::Stream(Update::Opened { .. }));
                 let first_list = matches!(event, Event::Listed(Ok(_))) && self.listed_after.is_none();
                 let (before, prepended) = (self.state.lines.len(), self.state.prepended);
+                let tail = self.state.lines.last().map(|line| (line.kind, line.text.len()));
                 self.state.hold_order = holds_order(self.pointing, self.walked_at, Instant::now());
                 let effect = self.state.apply(event);
                 if first_list {
@@ -388,6 +395,12 @@ impl Galaius {
                         self.unseen += after - before;
                     }
                     self.rows_changed(false);
+                    // The last line held grew in place (words still being written, an answer said then ended on): its
+                    // row measured again, in the stream and the drawer.
+                    let grown = before.checked_sub(1).filter(|at| self.state.lines.get(*at).map(|line| (line.kind, line.text.len())) != tail);
+                    if let Some(at) = grown {
+                        self.line_grew(at);
+                    }
                 }
                 self.snapshot_due = true;
                 self.run(effect);
@@ -538,6 +551,21 @@ impl Galaius {
             drawer.list.reset(now);
         }
         drawer.range = (first, end);
+    }
+
+    /// Line `at` changed in place: the row drawing it is measured again.
+    fn line_grew(&mut self, at: usize) {
+        let row = self.rows_shown.iter().position(|row| match *row {
+            Row::Line(line) => line == at,
+            Row::Steps { first, end } => (first..end).contains(&at),
+        });
+        if let Some(row) = row {
+            self.lines.remeasure_items(row..row + 1);
+        }
+        if let Some(drawer) = self.drawer.as_ref().filter(|drawer| (drawer.range.0..drawer.range.1).contains(&at)) {
+            let inside = at - drawer.range.0;
+            drawer.list.remeasure_items(inside..inside + 1);
+        }
     }
 
     /// The drawer shows the group starting at line `first`, or closes when it showed it.
@@ -850,6 +878,36 @@ impl Galaius {
     /// `element` easing in (and up by a few pixels) the first frames it is drawn: what comes on its way never pops.
     fn arriving(&self, key: impl Into<SharedString>, element: impl IntoElement) -> impl IntoElement {
         div().child(element).with_animation(key.into(), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |arriving, delta| arriving.opacity(delta).mt(px(6.0 * (1.0 - delta))))
+    }
+
+    /// How the pane is shared at this frame: the drawer's room, the column sliding to its place beside it over `ENTER`
+    /// (its width never changes with the drawer: `room::share`), at once when the pane itself was resized.
+    fn shown_room(&mut self, pane: f32, window: &mut Window) -> Room {
+        let target = room::share(pane, self.drawer.as_ref().is_some_and(|drawer| !drawer.closing));
+        let width = |room: &Room| pane - room.left - room.right;
+        let resized = std::mem::replace(&mut self.pane_was, pane) != pane;
+        if (width(&target) - width(&self.room)).abs() > 0.5 {
+            // A new column width (the pane resized): every row measured again.
+            self.lines.remeasure_items(0..self.lines.item_count());
+        }
+        if resized {
+            self.slide = None;
+        } else if (target.left - self.room.left).abs() > 0.5 && self.slide.is_none_or(|(_, to, _)| to != target.left) {
+            self.slide = Some((self.room.left, target.left, Instant::now()));
+        }
+        let room = match self.slide {
+            Some((from, to, since)) if since.elapsed() < ENTER => {
+                window.request_animation_frame();
+                let left = from + (to - from) * ease_out_cubic(since.elapsed().as_secs_f32() / ENTER.as_secs_f32());
+                Room { left, right: pane - left - width(&target), ..target }
+            }
+            _ => {
+                self.slide = None;
+                target
+            }
+        };
+        self.room = room;
+        room
     }
 
     /// The column's insets as the pane is shared at this frame.
@@ -1183,7 +1241,7 @@ impl Galaius {
         }
     }
 
-    fn conversation(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.lines.is_following_tail() {
             self.unseen = 0;
         }
@@ -1214,11 +1272,7 @@ impl Galaius {
         let history = self.state.history.clone();
         // The pane's share: the reading column, and the drawer beside it (its rows measured again when the column moves).
         let pane = f32::from(self.pane_width);
-        let room = room::share(pane, self.drawer.as_ref().is_some_and(|drawer| !drawer.closing));
-        if (room.left, room.right) != (self.room.left, self.room.right) {
-            self.lines.remeasure_items(0..self.lines.item_count());
-        }
-        self.room = room;
+        let room = self.shown_room(pane, window);
         let drawer = self.drawer(px(room.drawer.max(room::DRAWER.0.min(pane))), room.over, cx);
         let title_key = SharedString::from(format!("title-{}", open.run_id));
         div()
@@ -1383,7 +1437,8 @@ impl Galaius {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let ready = self.state.channel.is_some();
         // Under the reading column, where it stands with the drawer closed (the drawer opening never moves the box).
-        let room = room::share(f32::from(self.pane_width), false);
+        // Under the column wherever it stands (it slides beside the drawer: the box goes with it).
+        let room = self.room;
         div()
             .flex_none()
             .pl(px(room.left))
@@ -1599,7 +1654,7 @@ impl Render for Galaius {
                         .hover(|style| style.bg(theme.colour.border_weak))
                         .on_drag(EdgeDrag, |drag, _, _, cx| cx.new(|_| drag.clone())),
                 )
-                .child(self.conversation(cx))
+                .child(self.conversation(window, cx))
                 .on_drag_move(cx.listener(|view, event: &DragMoveEvent<EdgeDrag>, _, cx| {
                     view.sidebar_width = event.event.position.x.clamp(px(SIDEBAR_RANGE.0), px(SIDEBAR_RANGE.1));
                     cx.notify();
@@ -1619,7 +1674,11 @@ impl Render for Galaius {
             .on_action(cx.listener(|view, _: &PreviousConversation, _, cx| view.walk(-1, cx)))
             .on_action(cx.listener(|view, _: &Search, window, cx| view.search.update(cx, |search, cx| search.focus(window, cx))))
             .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
-                // No search to clear: Escape closes the drawer.
+                // A step's floated input closes first; then, with no search to clear, the drawer.
+                if !view.open_steps.is_empty() {
+                    view.open_steps.clear();
+                    return cx.notify();
+                }
                 if view.query.is_empty() && view.drawer.as_ref().is_some_and(|drawer| !drawer.closing) {
                     return view.close_drawer(cx);
                 }
@@ -1832,7 +1891,7 @@ mod tests {
 
     #[test]
     fn a_step_reads_its_words_first_and_opens_on_its_whole_input() {
-        let item = TranscriptItem { at: 0.0, kind: ItemKind::Step, text: "journalctl -u galaius".into(), tool: Some("Bash".into()), input: "{\"command\":\"journalctl -u galaius\"}".into() };
+        let item = TranscriptItem { at: 0.0, kind: ItemKind::Step, text: "journalctl -u galaius".into(), tool: Some("Bash".into()), input: "{\"command\":\"journalctl -u galaius\"}".into(), message_id: None };
         assert_eq!(step_words(&item), "journalctl -u galaius");
         assert!(step_whole(&item).contains("\n  \"command\": "));
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
@@ -1846,7 +1905,7 @@ mod tests {
 
     #[test]
     fn the_title_hover_gives_the_whole_ask_only_when_the_name_says_less() {
-        let sent = |text: &str| TranscriptItem { at: 0.0, kind: ItemKind::Sent, text: text.into(), tool: None, input: String::new() };
+        let sent = |text: &str| TranscriptItem { at: 0.0, kind: ItemKind::Sent, text: text.into(), tool: None, input: String::new(), message_id: None };
         let said = TranscriptItem { kind: ItemKind::Said, ..sent("Je regarde.") };
         let ask = "Le déploiement de ce matin a échoué deux fois de suite. Regarde les journaux.";
         assert_eq!(whole_ask("Le déploiement de ce matin a échoué deux fois de", &[said.clone(), sent(ask), sent("ok")]).as_deref(), Some(ask));
