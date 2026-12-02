@@ -152,9 +152,9 @@ def test_switched_off_pinned_or_mid_upgrade_everything_goes_to_python(tmp_path: 
         env = dict(os.environ) | {"GALAIUS_FRONT_CLI": str(cli), "GALAIUS_RUNTIMES": str(store)} | environment
         return subprocess.run([str(FRONT), "--version"], env=env, capture_output=True, check=True, timeout=60).stdout.decode()
 
-    assert answer() == "9.9.9\n" and answer(GALAIUS_FRONT="off") == "python --version\n"
+    assert answer() == "galaius client 9.9.9\n" and answer(GALAIUS_FRONT="off") == "python --version\n"
     (store / "current.json").write_text(json.dumps({"active": str(runtime)}))
-    assert answer() == "9.9.9\n"
+    assert answer() == "galaius client 9.9.9\n"
     for pointer in (json.dumps({"active": str(tmp_path / "an-earlier-runtime")}), "{"):
         (store / "current.json").write_text(pointer)
         assert answer() == "python --version\n", pointer

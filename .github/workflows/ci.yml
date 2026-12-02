@@ -167,6 +167,8 @@ jobs:
         working-directory: clients/vscode
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}  # the tagged commit: the code computers got as this version
       - name: Install uv  # compile runs the Python type/data generators
         uses: astral-sh/setup-uv@v6
         with:
@@ -231,6 +233,9 @@ jobs:
   # runs this workflow by hand on main or a release branch: a tag and a release are publications,
   # never a side effect of a push. Never tags a broken build. Single source of truth =
   # pyproject.toml version (must match package.json); no-ops if the tag already exists.
+  # The tag names the commit that WROTE the version (the deploy queue's « Version X of galaius »
+  # commit: the code computers got as X), never this run's HEAD: commits above it ship as the next
+  # version. The extension is published from that tag too.
   release:
     needs: [test, native, windows-suite, desktop, extension]
     if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))
@@ -258,13 +263,17 @@ jobs:
       - name: Create & push tag if new
         id: tag
         run: |
-          tag="v${{ steps.version.outputs.version }}"
+          version="${{ steps.version.outputs.version }}"
+          tag="v$version"
           if git rev-parse "$tag" >/dev/null 2>&1; then
             echo "$tag exists — nothing to do"; echo "created=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
+          stamped="$(git log -n 1 --format=%H -G "^version *= *\"${version//./\\.}\"" -- pyproject.toml)"
+          if [ -z "$stamped" ]; then echo "::error::no commit wrote version $version in pyproject.toml"; exit 1; fi
+          echo "$tag names ${stamped}, the commit that wrote $version (HEAD is $(git rev-parse HEAD))"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -a "$tag" -m "galaius $tag"
+          git tag -a "$tag" "$stamped" -m "galaius $tag"
           git push origin "$tag"
           echo "created=true" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -291,6 +300,8 @@ jobs:
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}  # the tagged commit: the code computers got as this version
       - name: Install uv  # compile runs the Python type/data generators
         uses: astral-sh/setup-uv@v6
       - uses: actions/setup-node@v4

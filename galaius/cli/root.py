@@ -25,9 +25,13 @@ def plain_error(error: CycloptsError) -> RenderableType:
     return CycloptsPanel(error) if error.console is not None and error.console.is_terminal else Text(f"ERROR: {error}")
 
 
+#: What `--version` and `version` call this package: the client line (CLI, VS Code extension, installer), numbered apart from the
+#: server line a Galaius site runs (its « Galaius server » version), never one bare number both could be.
+CLIENT = "galaius client"
+
 app = App(
     name="galaius",
-    version=installed_version(),
+    version=f"{CLIENT} {installed_version()}",
     version_flags=["--version", "-v"],
     help="Browser + desktop automation MCP server, plus tools to install and configure it.",
     error_formatter=plain_error,
@@ -140,9 +144,9 @@ app.command(
 
 @app.command
 def version() -> None:
-    """Print the running galaius version and, for a released build, which build it is."""
+    """Print the running galaius client version and, for a released build, which build it is."""
     build = BuildIdentity.installed()
-    print(installed_version() if build is None else f"{installed_version()} {build.commit[:7]} ({build.released_at:%Y-%m-%d %H:%M} UTC)")
+    print(f"{CLIENT} {installed_version()}" + ("" if build is None else f" {build.commit[:7]} ({build.released_at:%Y-%m-%d %H:%M} UTC)"))
 
 
 def runs_here(command: tuple[str, ...]) -> bool:

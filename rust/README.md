@@ -6,7 +6,7 @@ its answer is the one Python would give; every other command line, and every dou
 
 | Command line | Answered by |
 |---|---|
-| `--version`, `-v` | the front (Python when the output cannot be written) |
+| `--version`, `-v` | the front, as Python says it (`galaius client X`; Python when the output cannot be written) |
 | `agents wait ID… [--timeout S]` | the front while it waits, then Python (same process) says the result |
 | `line wait RUN_ID GATES PYTHON` (galaius's own) | the waiter holding a queued spawn's place, below |
 | `line gate RUN_ID GATES` (diagnostic) | what the line's gates answer now: `starts`, `places` or `memory` |

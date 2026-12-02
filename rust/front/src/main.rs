@@ -75,7 +75,9 @@ fn main() -> ExitCode {
             if only == "--version" || only == "-v" {
                 if let Some(version) = runtime.version() {
                     let mut out = std::io::stdout().lock();
-                    if writeln!(out, "{version}").and_then(|()| out.flush()).is_ok() {
+                    // Named as Python's `galaius --version` names it (galaius/cli/root.py `CLIENT`): the client line, apart
+                    // from the server's version a Galaius site shows.
+                    if writeln!(out, "galaius client {version}").and_then(|()| out.flush()).is_ok() {
                         return ExitCode::SUCCESS;
                     }
                     // An output that cannot be written (a full disk, a reader gone): Python says so, with its exit code.
