@@ -262,6 +262,6 @@ jobs:
           $installed = Join-Path (uv tool dir --bin).Trim() 'galaius.exe'  # where the one-liner put it
           $version = (& $installed --version).Trim()
           "installer's galaius.exe runs $version"
-          if ($version -ne '9.9.9') { throw "the installer's galaius.exe runs $version, not the active runtime 9.9.9" }
+          if ($version -ne 'galaius client 9.9.9') { throw "the installer's galaius.exe runs $version, not the active runtime 9.9.9" }
       - name: Running processes upgrade N -> N+1 (and the handoff / release rules)
         run: uv run --frozen python -m pytest -v -rfEsR -p no:cacheprovider tests/upgrade/test_upgrade_integration.py tests/upgrade/test_upgrade_release.py tests/upgrade/test_handoff.py
