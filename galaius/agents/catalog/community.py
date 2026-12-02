@@ -34,7 +34,7 @@ from galaius_core import AUTHOR_MAX, TITLE_MAX, CommunityEntryRef, CommunityKind
 from galaius_core.tools.mcp_found import McpLinkRead
 from pydantic import BaseModel, ConfigDict, Field
 
-from galaius.agents.catalog.assessment import JUDGED_TOP, Assessment, Assessor, Candidate
+from galaius.agents.catalog.assessment import FIT_SHARE, JUDGED_TOP, Assessment, Assessor, Candidate
 from galaius.agents.catalog.pilot import file_of
 from galaius.agents.catalog.track import tracks
 from galaius.agents.limits.subscriptions import RunSubscription
@@ -327,8 +327,8 @@ class CommunityAgent(CommunityEntryRef):
             found += ("\npilot: the entry and our own role on the domain's tasks with known defects (from past critic FAILs), known defects each "
                       "review named; FAIL refuses it for needs of that domain (C3); EVEN: within what two runs of our role differ by. track: first "
                       "critic verdicts of runs started from it here against the same role's other runs (C6).")
-            found += ("\nfit: sub-tasks of the need its text covers, each cover quoted from it (no sub-task given: the need's own words gate, a judge's "
-                      "facets rank); quality: of 6 items (specific, actionable, an example, consistent, fresh, stated positively), its form; "
+            found += ("\nfit: sub-tasks of the need its text covers, each cover quoted from it (none given: a judge splits it, the need's own words first); "
+                      f"it passes with the first and ≥ {FIT_SHARE:.0%} of them covered, at a start for the task it is started on; quality: of 6 items (specific, actionable, an example, consistent, fresh, stated positively), its form; "
                       "correct: its concrete claims checked against the sources that govern them (C7), a claim every judge contradicts with its "
                       "source refuses it, one only some do is disputed; an entry neither piloted nor judged correct starts only once piloted; "
                       f"{by or 'not judged'}; kept per text. Refused ones cannot be started; « unproven »: no pilot against our own role yet.")
@@ -362,7 +362,7 @@ class CommunityAgent(CommunityEntryRef):
         judged = assessor.assess(need, candidates, tracks=kept)
         lines = [f"- {one.key} [{'our own ' + one.kind if one.own else one.kind}] {plain_line(one.title, TITLE_MAX)}\n    {said.line()}"
                  for one, said in zip(candidates, judged)]
-        below = [said for said in judged if said.own and said.reasons]
+        below = [said for said in judged if said.reported]
         text = "\n".join(lines)
         if below:
             text += (f"\nFor librarian: {len(below)} of ours below threshold (never refused: each blocks a role): "

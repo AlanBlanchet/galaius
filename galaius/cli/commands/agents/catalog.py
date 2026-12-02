@@ -103,7 +103,8 @@ def agents_assess(*name: str, need: str = "", own: bool = False) -> None:
     """Judge entries an agent may load or start, by NAME: a community entry id (agent, skill or prompt), one of our own skills
     as ``skill:<name>``, one of our own roles as ``role:<name>``. Each gets its form (quality, 6 items) and its correctness
     (its concrete claims checked against the sources that govern them, a claim contradicted with its source fails it); its
-    fit when NEED is given. Ours below threshold are listed for librarian, never refused. Exit 1 when one of ours is.
+    fit when NEED is given. Ours below threshold for a need they cover are listed for librarian, never refused (one NEED does
+    not fit is « not for this need »). Exit 1 when one of ours is listed.
 
     Parameters
     ----------

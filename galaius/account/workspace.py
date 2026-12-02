@@ -15,7 +15,7 @@ from galaius_core.tools.mcp_found import McpLinkRead
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from galaius.agents.catalog.entries import CatalogSnapshot
-from galaius.agents.catalog.connection import CatalogAuthenticationError, CatalogConnection, CatalogConnectionError
+from galaius.agents.catalog.connection import CatalogAuthenticationError, CatalogConnection, CatalogConnectionError, CatalogOffline
 from galaius.catalog.criteria import Criteria
 from galaius.host.atomic_file import replace_held_open
 from galaius.prompts.heads import ServerPrompts
@@ -38,6 +38,9 @@ class PlatformRefused(CatalogConnectionError):
     cap asked, the request, the provider. Its message is the server's own sentence."""
 
 
+#: Seconds a community read waits for the server's answer: a search waits on public sources there (its `live_budget`, 6 s,
+#: then its `facts_now_wait`, 3 s); the catalog's 5 s cut a cold non-UI search and each try asked it again (24 s, 2026-12-02).
+COMMUNITY_SECONDS = 30.0
 #: Seconds one image may take to draw, the provider's slowest included.
 IMAGE_SECONDS = 240.0
 #: Seconds one media job may take (a 3D model is the slowest: minutes on the provider's queue).
@@ -96,8 +99,10 @@ class ServerWorkspace(ServerPrompts):
     def read_record(self, suffix: Literal["agent-graph", "agent-catalog", "workflows", "company", "version", "models"], schema, *, transport=None):
         return self._read("/v1/version" if suffix == "version" else f"{self.workspace_endpoint}/{suffix}", schema, suffix, transport=transport)
 
-    def _read(self, path: str, schema, what: str, *, transport=None):
+    def _read(self, path: str, schema, what: str, *, transport=None, seconds: float | None = None):
         with self.session(transport=transport) as client:
+            if seconds is not None:
+                client.timeout = httpx.Timeout(seconds, connect=5)
             payload = self.connection.request(client, "GET", path)
             try:
                 return TypeAdapter(schema).validate_json(payload)
@@ -107,18 +112,31 @@ class ServerWorkspace(ServerPrompts):
     def community(self, query: CommunityQuery, *, transport=None) -> CommunityPage:
         """A page of the community library, read through this connection's workspace as the account behind it
         (`galaius_core.community`): a PC's own token is enough."""
-        return self._read(f"{self.workspace_endpoint}/community/prompts?{urlencode(query.model_dump(mode='json', exclude_defaults=True))}", CommunityPage,
-                          "community", transport=transport)
+        return self._community(f"/community/prompts?{urlencode(query.model_dump(mode='json', exclude_defaults=True))}", CommunityPage, "community", transport)
+
+    def _community(self, path: str, schema, what: str, transport=None):
+        """`_read` of a community route, `COMMUNITY_SECONDS` a try; the catalog's tries (`RETRY_BACKOFF`) spent with no
+        answer (a timeout, a dropped connection, a 502 while a deploy switches over), `CatalogOffline` in plain words, never a
+        transport error's traceback."""
+        tries = len(self.connection.RETRY_BACKOFF) + 1
+        try:
+            return self._read(f"{self.workspace_endpoint}{path}", schema, what, transport=transport, seconds=COMMUNITY_SECONDS)
+        except CatalogOffline as error:
+            raise CatalogOffline(f"{error}, {tries} tries; try again in a minute") from None
+        except httpx.TimeoutException:
+            raise CatalogOffline(f"the Galaius server gave no answer within {COMMUNITY_SECONDS:.0f} s, {tries} tries; try again in a minute") from None
+        except httpx.TransportError as error:
+            raise CatalogOffline(f"the Galaius server could not be reached ({type(error).__name__}), {tries} tries; try again in a minute") from None
 
     def mcp_link(self, url: str, *, transport=None) -> McpLinkRead:
         """The MCP servers the files of a public GitHub repository describe (`McpLinkRead`), read by the server as data."""
-        return self._read(f"{self.workspace_endpoint}/community/mcp-link?{urlencode({'url': url})}", McpLinkRead, "mcp link", transport=transport)
+        return self._community(f"/community/mcp-link?{urlencode({'url': url})}", McpLinkRead, "mcp link", transport)
 
     def community_entry(self, entry: UUID, *, transport=None) -> CommunityPrompt:
-        return self._read(f"{self.workspace_endpoint}/community/prompts/{entry}", CommunityPrompt, "community entry", transport=transport)
+        return self._community(f"/community/prompts/{entry}", CommunityPrompt, "community entry", transport)
 
     def community_sources(self, *, transport=None) -> CommunitySources:
-        return self._read(f"{self.workspace_endpoint}/community/sources", CommunitySources, "community sources", transport=transport)
+        return self._community("/community/sources", CommunitySources, "community sources", transport)
 
     def graph(self, *, transport=None):
         return self.read_record("agent-graph", AgentGraph, transport=transport)
