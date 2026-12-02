@@ -468,3 +468,41 @@ async def test_tui_keyboard_saves_server_and_retains_conflict_draft(workspace_se
         corrected = pane.workflow_requests[workspace_server["workflow_id"]]
         assert corrected.idempotency_key != rejected.idempotency_key
         assert workspace_server["runs"][corrected.idempotency_key].invocation.values == {"question": "corrected"}
+
+
+def test_a_community_search_waits_for_the_server_s_public_searches_retries_and_fails_in_plain_words(tmp_path, monkeypatch) -> None:
+    """A cold search waits on public sources server-side for seconds: the catalog's 5 s cut it, each try asked again and the
+    last timeout surfaced as an `httpx.ReadTimeout` traceback (product-critic 9897efdb). A community read waits
+    `COMMUNITY_SECONDS` a try, retries a timeout or a 502, and a failure is a `CatalogOffline` sentence."""
+    from galaius_core import CommunityPage, CommunityQuery
+
+    from galaius.account import workspace as workspace_module
+    from galaius.agents.catalog.connection import CatalogOffline
+
+    monkeypatch.setattr(UserConfig, "PATH", tmp_path / "config.env")
+    monkeypatch.setattr(CatalogConnection, "RETRY_BACKOFF", (0.0, 0.0, 0.0))
+    connection = CatalogConnection(endpoint="http://127.0.0.1:8767", auth_mode="preview", workspace_id=uuid4())
+    connection.save()
+    answers: list = []
+    waited: list[float] = []
+
+    def respond(request):
+        if request.url.path == "/v1/auth/local-preview":
+            return httpx.Response(200, headers={"Set-Cookie": "session=synthetic; Path=/"}, json={})
+        waited.append(request.extensions["timeout"]["read"])
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    server = ServerWorkspace(connection=connection)
+    page = CommunityPage(entries=(), next=None, sort="popular").model_dump_json()
+    answers[:] = [httpx.ReadTimeout("slow"), httpx.Response(502), httpx.Response(200, content=page)]
+    assert server.community(CommunityQuery(q="kubernetes helm chart linting"), transport=httpx.MockTransport(respond)).entries == ()
+    assert set(waited) == {workspace_module.COMMUNITY_SECONDS}
+    answers[:] = [httpx.ReadTimeout("slow")] * 4
+    with pytest.raises(CatalogOffline, match=r"^the Galaius server gave no answer within 30 s, 4 tries; try again in a minute$"):
+        server.community(CommunityQuery(q="kubernetes"), transport=httpx.MockTransport(respond))
+    answers[:] = [httpx.Response(502)] * 4
+    with pytest.raises(CatalogOffline, match=r"not answering just now \(HTTP 502\), 4 tries; try again in a minute$"):
+        server.community_entry(uuid4(), transport=httpx.MockTransport(respond))

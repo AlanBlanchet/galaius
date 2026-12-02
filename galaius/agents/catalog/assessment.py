@@ -21,10 +21,12 @@ What is measured is a proxy of « an agent given it does the need better than th
   2026-12-02), this one judges content.
 - C1 fit: the need split into 3-5 sub-tasks, the central one first, BEFORE any candidate is read (`Need`); a sub-task is
   covered when a judge quotes the text covering it and the quote is found in it word for word (`found`: a made-up cover
-  counts as none). Sub-tasks the asker wrote: floor `FIT_SHARE` covered, the first one too. None written: the first is
-  the need's own words (a need of `NEED_WORDS` words at most) or the central task the judge states for a longer one (a
-  start's task: no text quotes a paragraph whole), and the gate is that one alone, the facets a judge adds only rank (two
-  cold splits of one need by a judge differ, 2026-12-01: 4 of 10 verdicts changed with them).
+  counts as none). The gate: the first sub-task covered and `FIT_SHARE` of them all. Sub-tasks the asker wrote are
+  taken as written; none written, a judge splits the need once (kept by its text's sha256: one need is always weighed on
+  the same split), the first the need's own words (a need of `NEED_WORDS` words at most) or the central task the judge
+  states for a longer one (a start's task: no text quotes a paragraph whole), then its facets. The central one alone let
+  an entry that « seems to match » start: a tool for labelling model outputs, fit 1/4 for « UI spacing review », started
+  on it (2026-12-02). A start weighs the task it is started on, never the words it was searched with.
 
 Judges (`Judges.reachable`): two of the key programs his workspace runs (Gemini, Mistral, …: `Provider.key_program`),
 each on a login of his held on this PC, of families other than Claude (the family the entries run on: a judge prefers
@@ -36,7 +38,8 @@ a login refusing (401/402/403: its plan spent, its key revoked) hands over to hi
 A refused community entry cannot be started (`CommunityAgent.read`), nor one no judge could judge for its task (the gate
 fails closed), nor one never piloted and not judged correct, unless the task is a pilot's own (`pilot.is_task`: the pilot is
 how it gets proven). A community prompt is judged the same way, never started. One of our own skills or roles is never
-refused (it would block a role): its failures are reported for `librarian`."""
+refused (it would block a role): its failures are reported for `librarian`, only for a need it covers (one it fails C1 for
+was never written for it: « not for this need », no defect of its own)."""
 
 import hashlib
 import json
@@ -274,14 +277,6 @@ class Need(BaseModel):
 
     text: str
     subtasks: tuple[str, ...] = Field(min_length=1, max_length=5)
-    by: str
-    """`asker` (the agent asking wrote them) or the judge family that split it (its first sub-task the need's own words)."""
-
-    @property
-    def gated(self) -> int:
-        """How many of its sub-tasks the fit gate weighs: all the asker's; of a judge's split, the first alone (the need's own
-        words, or the central task it stated for a longer need: `NEED_WORDS`)."""
-        return len(self.subtasks) if self.by == "asker" else 1
 
     @classmethod
     def of(cls, text: str, subtasks: Sequence[str], judges: Judges, store: "Store") -> "Need | None":
@@ -289,7 +284,7 @@ class Need(BaseModel):
         None when no judge splits it."""
         given = tuple(plain_line(task, 200) for task in subtasks if task.strip())[:5]
         if given:
-            return cls(text=text, subtasks=given, by="asker")
+            return cls(text=text, subtasks=given)
         key = f"need-{RUBRIC}-{hashlib.sha256(text.encode()).hexdigest()}"
         if (kept := store.read(key)) is not None:
             return cls.model_validate(kept)
@@ -297,7 +292,7 @@ class Need(BaseModel):
         for answer in judges.each((SPLIT if short else SPLIT_TASK).format(need=text[:4000]))[:1]:
             tasks = tuple(plain_line(task, 200) for task in answer.get("subtasks", ()) if isinstance(task, str) and task.strip())[:4]
             if tasks:
-                need = cls(text=text, subtasks=(plain_line(text, 200), *tasks) if short else tasks, by=judges.families[0])
+                need = cls(text=text, subtasks=(plain_line(text, 200), *tasks) if short else tasks)
                 store.write(key, need.model_dump(mode="json"))
                 return need
         return None
@@ -418,6 +413,13 @@ class Assessment(BaseModel):
     track: str = ""
     """Its track record here (`track`), said."""
     proven: bool = False
+    foreign: bool = False
+    """One of ours judged for a need it does not cover (C1 failed): not for this need, nothing reported for `librarian`."""
+
+    @property
+    def reported(self) -> bool:
+        """One of ours below threshold for a need it covers: its failures go to `librarian`."""
+        return self.own and bool(self.reasons) and not self.foreign
 
     @property
     def refused(self) -> bool:
@@ -456,7 +458,9 @@ class Assessment(BaseModel):
                  f"quality {self.quality}/6" if self.quality is not None else "quality not judged", correct, size]
         if self.stars is not None:
             parts.append(f"★ {self.stars:,}")
-        if self.reasons:
+        if self.foreign:
+            state = "not for this need: nothing reported"
+        elif self.reasons:
             state = "below threshold, reported for librarian" if self.own else "REFUSED: do not use" if self.kind == "prompt" else "REFUSED: cannot be started"
         elif self.kind == "prompt":
             state = "a prompt: read, never started"
@@ -471,7 +475,8 @@ class Assessment(BaseModel):
         parts += [said for said in (self.pilot, self.track) if said]
         if self.judged_by:
             parts.append(self.judged_by)
-        return (" · ".join(parts) + "".join(f"\n      {reason.criterion}: {reason.said}" for reason in self.reasons)
+        shown = [reason for reason in self.reasons if reason.criterion == "C1 fit"] if self.foreign else self.reasons
+        return (" · ".join(parts) + "".join(f"\n      {reason.criterion}: {reason.said}" for reason in shown)
                 + "".join(f"\n      disputed (one judge): {claim.said()}" for claim in self.disputed))
 
     def refusal(self) -> str:
@@ -559,15 +564,16 @@ class Assessor:
         correct, claims = self.correctness(candidate)
         reasons, split = list(quality_reasons), quality_split or correct == "split"
         reasons += [Reason(criterion="C7 correct", said=claim.said()) for claim in claims if claim.everyone]
-        fit = None
+        fit, foreign = None, False
         if need is not None:
             fit, fit_split, fit_reasons = self.fit(candidate, need)
             reasons += fit_reasons
             split = split or fit_split
+            foreign = candidate.own and any(reason.said != NO_FIT for reason in fit_reasons)
         return Assessment(key=candidate.key, own=candidate.own, kind=candidate.kind, tokens=tokens(candidate.body), stars=candidate.stars,
                           score=candidate.score, fit=fit, subtasks=len(need.subtasks) if need else 0, quality=quality, correct=correct,
                           disputed=tuple(claim for claim in claims if not claim.everyone), judged_by=self.judges.said(), split=split,
-                          reasons=tuple(reasons))
+                          reasons=tuple(reasons), foreign=foreign)
 
     def correctness(self, candidate: Candidate) -> tuple[Verdict | None, list[Claim]]:
         """C7 for `candidate`'s text, kept by its sha256 and the judges' families. Each judge lists the claims it
@@ -674,20 +680,17 @@ class Assessor:
                 self.store.write(key, kept)
         verdicts: list[Verdict] = kept["covered"]
         if all(verdict == "unjudged" for verdict in verdicts):
-            return 0, False, [Reason(criterion="C1 fit", said="no judge answered")]
-        count = sum(1 for verdict in verdicts if verdict in ("pass", "split"))
-        gated = verdicts[:need.gated]
-        held = sum(1 for verdict in gated if verdict in ("pass", "split"))
+            return 0, False, [Reason(criterion="C1 fit", said=NO_FIT)]
+        held = [verdict in ("pass", "split") for verdict in verdicts]
         reasons = []
-        missing = ", ".join(f"« {need.subtasks[at]} »" for at, verdict in enumerate(gated) if verdict not in ("pass", "split"))
-        if need.by != "asker":
-            if not held:
-                reasons.append(Reason(criterion="C1 fit", said=f"the need itself not covered: {missing} (its text quoted for it by no judge)"))
-        elif held / len(gated) < FIT_SHARE or gated[0] not in ("pass", "split"):
-            reasons.append(Reason(criterion="C1 fit", said=f"{held}/{len(gated)} sub-tasks covered (≥ {FIT_SHARE:.0%} and the first needed); not covered: {missing}"))
-        return count, any(verdict == "split" for verdict in gated), reasons
+        if sum(held) / len(held) < FIT_SHARE or not held[0]:
+            missing = ", ".join(f"« {task} »" + (" (the central one)" if not at else "") for at, (task, covered) in enumerate(zip(need.subtasks, held)) if not covered)
+            reasons.append(Reason(criterion="C1 fit", said=(f"{sum(held)}/{len(held)} sub-tasks covered (the central one and ≥ {FIT_SHARE:.0%} needed); "
+                                                            f"not covered, no judge's quote of the text found for: {missing}")))
+        return sum(held), "split" in verdicts, reasons
 
 
+NO_FIT = "no judge answered"
 _FAILED = {"specific": "generic advice", "actionable": "no executable steps", "example": "no worked example",
            "consistent": "contradicts itself", "fresh": "stale (source older than 18 months, or a deprecated name cited)",
            "positive": "more bans than rules saying what to do"}

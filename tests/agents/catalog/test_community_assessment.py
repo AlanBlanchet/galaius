@@ -115,13 +115,42 @@ def test_two_agreeing_judges_admit_a_text_that_covers_the_need_and_its_verdict_i
     assert COVER in kept[0].read_text()                 # each judge's quotes kept: a verdict can be checked afterwards
 
 
-def test_a_judge_split_gates_on_the_need_s_own_words_alone_its_facets_only_rank():
+def test_a_judge_split_gates_on_its_central_one_and_60_percent_of_all():
+    Scripted.quotes = (COVER, "Measure gaps with a ruler held up", "compare it to the 4 px grid", "Report each margin that is not a multiple")
+    three = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=BODY)])[0]
+    assert not three.refused and three.fit == 3                                       # 3/4 with the central one
     Scripted.quotes = (COVER, "Measure gaps with a ruler held up", "an invented line about the grid", "Report each margin that is not a multiple")
-    facets = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=BODY)])[0]
-    assert not facets.refused and facets.fit == 2
+    two = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="b", title="t", body=BODY + "\n")])[0]
+    assert two.refused and "C1 fit 2/4 sub-tasks covered (the central one and ≥ 60% needed); not covered" in two.refusal()
     Scripted.quotes = ("a made up cover of the whole need", COVER, COVER, COVER)
-    need = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="b", title="t", body=BODY + "\n")])[0]
-    assert need.refused and "C1 fit the need itself not covered: « spacing review »" in need.refusal()
+    need = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="c", title="t", body=BODY + "\n\n")])[0]
+    assert need.refused and "3/4 sub-tasks covered" in need.refusal() and "found for: « spacing review » (the central one)" in need.refusal()
+
+
+LABELLING = """# Build a Custom Annotation Interface
+
+## Overview
+
+Build an HTML page that loads traces from a data source (JSON/CSV file), displays one trace at a time with Pass/Fail buttons, a free-text notes field, and Next/Previous navigation. Save labels to a local file (CSV/SQLite/JSON).
+
+## Data Display
+
+- **Color-code by role or status.** Use left-border colors to distinguish user messages, assistant messages, tool calls, and system prompts at a glance.
+- **Highlight what matters most.** Make the primary content reviewers judge visually dominant. Bold key entities (prices, dates, names). Use font size and spacing to create hierarchy.
+"""
+"""Community entry e3112882 « Build review interface » (ai-evals-course/evals-skills, Apache-2.0), its opening lines: a tool for
+labelling model outputs, which a spacing need « seems to match » on one line (product-critic 9897efdb: fit 1/4, yet started)."""
+
+
+def test_an_entry_that_only_seems_to_match_cannot_start_on_a_ui_spacing_task(served):
+    labelling = entry("Build review interface", LABELLING)
+    Scripted.quotes = ("Use font size and spacing to create hierarchy.", "Element margins and padding are measured", "Grid alignment", "spacing tokens")
+    served((labelling,), judge("gemini"), judge("mistral"))
+    with pytest.raises(ValueError, match=r"below threshold for this task: C1 fit 1/4 sub-tasks covered \(the central one and ≥ 60% needed\); not covered"):
+        CommunityAgent.read(str(labelling.id), "UI spacing review")
+    task = "Review the spacing of the settings page against the 4 px grid at 1440 and 390 px and list each off-grid element"
+    with pytest.raises(ValueError, match=r"C1 fit 1/3 sub-tasks covered"):                # a start weighs the task it is started on
+        CommunityAgent.read(str(labelling.id), task)
 
 
 def test_the_asker_s_subtasks_gate_by_share_and_their_first():
@@ -129,7 +158,7 @@ def test_the_asker_s_subtasks_gate_by_share_and_their_first():
     judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=BODY)],
                                                                          subtasks=("measure gaps", "compare to the grid", "report offenders"))[0]
     assert judged.refused and judged.fit == 2
-    assert "C1 fit 2/3 sub-tasks covered (≥ 60% and the first needed); not covered: « measure gaps »" in judged.refusal()
+    assert "C1 fit 2/3 sub-tasks covered (the central one and ≥ 60% needed); not covered, no judge's quote of the text found for: « measure gaps » (the central one)" in judged.refusal()
 
 
 def test_a_split_passes_the_gate_and_ranks_after_unanimous_ones():
@@ -145,10 +174,17 @@ def test_a_stale_source_and_a_text_without_example_lose_their_items():
     assert items["fresh"] == "fail" and items["example"] == "fail"
 
 
-def test_our_own_skill_is_never_refused_but_reported():
+def test_our_own_skill_is_never_refused_but_reported_only_for_a_need_it_covers():
+    Scripted.claims = {"gemini": [TOUCH], "mistral": [TOUCH]}
+    Scripted.quotes = ("Each gap must be a prime number of pixels",) * 4
+    Scripted.example = ".agent-row { gap: 8px }  ->  .agent-row { gap: 41px }"
+    pair = judges(judge("gemini"), judge("mistral"))
+    own = Assessor(pair).assess("spacing review", [Candidate(key="skill:x", title="t", body=PRIME, own=True)])[0]
+    assert own.reported and not own.refused and "reported for librarian" in own.line() and "C7 correct: L5" in own.line()
     Scripted.quotes = ("nothing like this at all here", "nor this one here at all", "nor this other one at all", "nor this last one at all")
-    own = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="skill:x", title="t", body=BODY, own=True)])[0]
-    assert own.reasons and not own.refused and "reported for librarian" in own.line()
+    foreign = Assessor(pair).assess("write a Postgres migration", [Candidate(key="skill:x", title="t", body=PRIME, own=True)])[0]
+    assert foreign.foreign and not foreign.reported and not foreign.refused                # never written for it: no defect of its own
+    assert "not for this need: nothing reported" in foreign.line() and "C7" not in foreign.line().split("\n", 1)[1]
 
 
 def test_no_judge_reachable_shows_the_code_gates_and_why_and_a_start_fails_closed():
@@ -204,8 +240,8 @@ def test_a_refused_entry_is_listed_last_with_its_reasons_and_cannot_start(served
     fits, unfit = entry("Fits"), entry("Unfit", "- Package the app with a signed installer for every platform.\n")
     served((unfit, fits), judge("gemini"), judge("mistral"))
     text = CommunityAgent.search("spacing review")
-    assert text.index("Fits") < text.index("Unfit") and "REFUSED: cannot be started" in text and "C1 fit: the need itself not covered" in text
-    with pytest.raises(ValueError, match="below threshold for this task: C1 fit the need itself not covered"):
+    assert text.index("Fits") < text.index("Unfit") and "REFUSED: cannot be started" in text and "C1 fit: 0/4 sub-tasks covered" in text
+    with pytest.raises(ValueError, match=r"below threshold for this task: C1 fit 0/4 sub-tasks covered .*« spacing review » \(the central one\)"):
         CommunityAgent.read(str(unfit.id), "spacing review")
     assert CommunityAgent.read(str(fits.id), "spacing review").title == "Fits"
 
@@ -240,7 +276,7 @@ def test_a_long_task_gates_on_the_central_task_its_judge_states_never_on_its_who
     task = "Review the change handed to you before it ships, at desktop and phone widths, and list each spacing defect a user would see with its cause"
     pair = judges(judge("gemini"), judge("mistral"))
     need = assessment.Need.of(task, (), pair, Store())
-    assert need.subtasks[0] == "measure gaps" and task not in need.subtasks and need.gated == 1   # the judge's first line, not the paragraph
+    assert need.subtasks[0] == "measure gaps" and task not in need.subtasks   # the judge's first line, not the paragraph
     assert not Assessor(pair).assess(task, [Candidate(key="a", title="t", body=BODY)])[0].refused
 
 
