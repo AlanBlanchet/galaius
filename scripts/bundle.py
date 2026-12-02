@@ -233,7 +233,8 @@ class Bundler(BaseModel):
         clean = {name: value for name, value in os.environ.items() if not name.startswith(("PYTHON", "VIRTUAL_ENV", "UV_", "GALAIUS_"))}
         clean |= {name: str(home / name.lower()) for name in cls.homes}
         said = subprocess.run([str(command), "--version"], env=clean, capture_output=True, text=True, timeout=120, check=False)
-        if said.returncode != 0 or said.stdout.strip() != release.version:
+        # `galaius --version` names the client line (galaius/cli/root.py `CLIENT`): « galaius client X ».
+        if said.returncode != 0 or said.stdout.strip() != f"galaius client {release.version}":
             raise SystemExit(f"the built program does not start: {command} --version said {(said.stdout + said.stderr).strip()[-500:]!r}")
 
     #: What nothing in the program runs: build headers and manuals, the interpreter's own installers and
