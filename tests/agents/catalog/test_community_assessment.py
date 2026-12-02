@@ -34,7 +34,13 @@ class Scripted(Judge):
         if "Split this need" in prompt or "State the central task" in prompt:
             return {"subtasks": ["measure gaps", "compare to the grid", "report offenders"]}
         if "Sub-tasks:" in prompt:
-            return {"covers": [{"subtask": at, "covered": True, "quote": quote} for at, quote in enumerate(self.quotes, 1)]}
+            return {"covers": [{"subtask": at, "covered": self.family not in Scripted.uncovering, "quote": quote} for at, quote in enumerate(self.quotes, 1)]}
+        if "Sub-tasks split on:" in prompt:     # the third judge
+            return {"decisions": [{"subtask": int(at), "reason": Scripted.decision[0], "covered": Scripted.decision[1], "quote": Scripted.decision[2]}
+                                  for at in re.findall(r"^(\d+)\. ", prompt, re.MULTILINE)]}
+        if "Reviewers split on whether these lines" in prompt:
+            asked = [int(at) for at in re.findall(r"^- line (\d+):", prompt, re.MULTILINE)]
+            return {"checks": [{"line": at, "reason": Scripted.decision[0], "contradicted": Scripted.checks[self.family]} for at in asked]}
         if "CONTRADICT" in prompt:
             return {"contradictions": [{"line_a": 900, "line_b": 901}]}   # lines the text does not have: no contradiction
         if "DEPRECATED" in prompt:
@@ -50,6 +56,10 @@ class Scripted(Judge):
 
     calls: ClassVar[int] = 0
     quotes: ClassVar[tuple[str, ...]] = ()
+    uncovering: ClassVar[set[str]] = set()
+    """Families answering every sub-task not covered."""
+    decision: ClassVar[tuple[str, bool, str]] = ("", False, "")
+    """The third judge's reason, verdict and quote on each sub-task split on (its reason on each claim split on)."""
     claims: ClassVar[dict[str, list[dict]]] = {}
     checks: ClassVar[dict[str, bool]] = {}
     """A family's answer when asked to check the claims another judge raised; none: it gives no answer."""
@@ -57,8 +67,8 @@ class Scripted(Judge):
     verdict: bool = True
 
 
-def judges(*scripted: Scripted) -> Judges:
-    return Judges([(judge, lambda: "key") for judge in scripted])
+def judges(*scripted: Scripted, decider: Scripted | None = None) -> Judges:
+    return Judges([(judge, lambda: "key") for judge in scripted], None if decider is None else (decider, lambda: "key"))
 
 
 def judge(family: str, verdict: bool = True) -> Scripted:
@@ -71,6 +81,8 @@ def store(monkeypatch, tmp_path):
     Scripted.calls = 0
     Scripted.claims = {}
     Scripted.checks = {}
+    Scripted.uncovering = set()
+    Scripted.decision = ("", False, "")
     Scripted.example = ".card { margin: 6px }  ->  .card { margin: 8px }"
     Scripted.quotes = (COVER, COVER, "compare it to the 4 px grid", "Report each margin that is not a multiple")
 
@@ -153,6 +165,93 @@ def test_an_entry_that_only_seems_to_match_cannot_start_on_a_ui_spacing_task(ser
         CommunityAgent.read(str(labelling.id), task)
 
 
+CANVAS = """Approve-before-you-build loop for user interface work: you write a quick, self-contained HTML mockup of the component, the
+human opens it in the browser and adjusts it by hand like a website builder, and **Save and Finish** hands you the exact result.
+
+## When to Use
+
+- The user asks to redesign, restyle, or add a UI component and wants to see it before you commit, rerun, or rebuild.
+- Feedback is visual ("make it tighter", "move that up", "lose the border") and is faster done by hand than typed.
+"""
+"""Community entry b1b44d6d « Ui canvas », its opening lines: a mockup editor where a person moves elements by hand. For « UI
+spacing review » Gemini found no cover, Mistral quoted « make it tighter »: split on all 4 sub-tasks, and it started
+(product-critic 68c8f086, round 3)."""
+TIGHTER = 'Feedback is visual ("make it tighter", "move that up", "lose the border") and is faster done by hand than typed.'
+
+
+def test_a_split_on_fit_is_decided_by_a_third_judge_its_reason_shown_and_refused_when_it_says_not_covered(served):
+    canvas = entry("Ui canvas", CANVAS)
+    Scripted.quotes, Scripted.uncovering = (TIGHTER,) * 4, {"gemini"}
+    Scripted.decision = ("a mockup editor a person adjusts by hand; it gives no spacing check to run", False, "")
+    served((canvas,), judge("gemini"), judge("mistral"), decider=judge("openai"))
+    with pytest.raises(ValueError, match=r"C1 fit 0/4 sub-tasks covered .* judges split on « UI spacing review », decided not covered by openai: "
+                                         r"« a mockup editor a person adjusts by hand; it gives no spacing check to run »"):
+        CommunityAgent.read(str(canvas.id), "UI spacing review")
+    listed = CommunityAgent.search("UI spacing review")
+    assert "Ui canvas" in listed and "REFUSED: cannot be started" in listed and "judges gemini, mistral, a split decided by openai" in listed
+    assert "judges split, decided by openai: « UI spacing review » not covered: « a mockup editor" in listed
+
+
+def test_a_fitting_skill_the_judges_split_on_starts_once_the_third_judge_finds_its_cover():
+    Scripted.quotes, Scripted.uncovering = (COVER, COVER, "compare it to the 4 px grid", "Report each margin that is not a multiple"), {"gemini"}
+    Scripted.decision = ("it measures each gap against the 4 px grid", True, COVER)
+    judged = Assessor(judges(judge("gemini"), judge("mistral"), decider=judge("openai"))).assess(
+        "spacing review", [Candidate(key="a", title="t", body=BODY)], closed=True)[0]
+    assert not judged.refused and judged.fit == 4 and judged.split and not judged.undecided
+    assert "judges split, decided by openai: « spacing review » covered: « it measures each gap" in judged.line()
+    Scripted.decision = ("it measures gaps", True, "a cover the text does not hold")     # a made-up cover counts as none
+    made_up = Assessor(judges(judge("gemini"), judge("mistral"), decider=judge("openai"))).assess(
+        "spacing review", [Candidate(key="b", title="t", body=BODY + "\n")], closed=True)[0]
+    assert made_up.refused and made_up.fit == 0
+
+
+def test_a_split_no_third_judge_decides_stays_listed_and_starts_only_once_piloted(served):
+    from galaius.agents.catalog.pilot import PilotResult, result_key
+
+    canvas = entry("Ui canvas", CANVAS)
+    Scripted.quotes, Scripted.uncovering = (TIGHTER,) * 4, {"gemini"}
+    served((canvas,), judge("gemini"), judge("mistral"))
+    listed = CommunityAgent.search("UI spacing review")
+    assert "Ui canvas" in listed and "judges split on its fit, undecided: starts only once a third judge decides or a pilot passes it" in listed
+    with pytest.raises(ValueError, match=r"C1 fit judges split on « UI spacing review », .* and no third judge decided it \(none of a third family reachable\)"):
+        CommunityAgent.read(str(canvas.id), "UI spacing review")
+    digest = community.candidate(canvas).digest
+    Store().write(result_key("ui", digest), PilotResult(domain="ui", entry=str(canvas.id), digest=digest, role="visual-critic", verdict="pass",
+                                                        noisy=False, grades=(), arms={}, judges="gemini, mistral").model_dump(mode="json"))
+    assert CommunityAgent.read(str(canvas.id), "UI spacing review").title == "Ui canvas"     # a pilot passed decides it
+
+
+def test_a_reasoning_model_refusing_temperature_zero_is_asked_again_with_its_default(monkeypatch):
+    import io
+    import json
+    import urllib.error
+
+    sent = []
+
+    def urlopen(request, timeout):
+        sent.append(json.loads(request.data))
+        if "temperature" in sent[-1]:
+            raise urllib.error.HTTPError(request.full_url, 400, "bad", {}, io.BytesIO(b"Unsupported value: 'temperature' does not support 0"))
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": '{"ok": true}'}}]}).encode())
+
+    monkeypatch.setattr(assessment.urllib.request, "urlopen", urlopen)
+    assert Judge(family="openai", model="gpt-5.5", base="https://x.example.org/v1").ask("q", "key") == {"ok": True}
+    assert len(sent) == 2 and "temperature" not in sent[1]
+
+
+def test_the_third_judge_from_galaius_s_settings_only_when_they_allow_a_metered_call(monkeypatch):
+    from galaius.config import settings, user
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(user.UserConfig, "get", classmethod(lambda cls, key: "k" if key == "OPENAI_API_KEY" else None))
+    monkeypatch.setattr(settings, "Config", lambda: type("C", (), {"media_billing": "api_allowed"})())
+    decider, key = assessment._configured({"gemini", "mistral"})
+    assert (decider.family, decider.model, decider.base, key()) == ("openai", "gpt-5.5", "https://api.openai.com/v1", "k")
+    assert assessment._configured({"gemini", "mistral", "openai"}) is None
+    monkeypatch.setattr(settings, "Config", lambda: type("C", (), {"media_billing": "session_only"})())
+    assert assessment._configured({"gemini", "mistral"}) is None
+
+
 def test_the_asker_s_subtasks_gate_by_share_and_their_first():
     Scripted.quotes = ("Measure gaps with a ruler held up", COVER, "Report each margin that is not a multiple")
     judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=BODY)],
@@ -229,10 +328,10 @@ class Workspace:
 
 @pytest.fixture
 def served(monkeypatch):
-    def serve(entries, *scripted):
+    def serve(entries, *scripted, decider=None):
         monkeypatch.setattr(community.ServerWorkspace, "configured", classmethod(lambda cls: Workspace(entries)))
         monkeypatch.setattr(CommunityAgent, "installed", staticmethod(lambda words: []))
-        monkeypatch.setattr(assessment.Judges, "reachable", classmethod(lambda cls, wanted=2: judges(*scripted)))
+        monkeypatch.setattr(assessment.Judges, "reachable", classmethod(lambda cls, wanted=2: judges(*scripted, decider=decider)))
     return serve
 
 
@@ -370,16 +469,24 @@ def test_our_own_role_contradicted_is_listed_for_librarian_never_refused(monkeyp
     assert "For librarian: 1 of ours below threshold" in text and "role:visual-critic: C7 correct L5" in text
 
 
-def test_a_claim_one_judge_raises_goes_to_the_other_confirmed_it_refuses_denied_it_is_dropped():
+def test_a_claim_one_judge_raises_goes_to_the_other_confirmed_it_refuses_denied_a_third_judge_decides():
     """« ask 2 other agents to diverse the responses to see which one would be more correct »: the judge that did not raise
-    a claim reads its source again; it confirms (contradicted by both: refused) or denies (dropped: judged correct)."""
+    a claim reads its source again; it confirms (contradicted by both: refused) or denies: split, a third judge of a third
+    family decides by majority, its reason on the line; with none the claim stays disputed (round 4: a split decided nothing)."""
     Scripted.claims = {"gemini": [PRIMES]}
     Scripted.checks = {"mistral": True}
     confirmed = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=WRONG)])[0]
     assert confirmed.correct == "fail" and confirmed.refused and "C7 correct: L3" in confirmed.line() and not confirmed.disputed
     Scripted.checks = {"mistral": False}
-    denied = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="b", title="t", body=WRONG + "\n")])[0]
-    assert denied.correct == "pass" and not denied.refused and "correct ·" in denied.line()
+    alone = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="b", title="t", body=WRONG + "\n")])[0]
+    assert alone.correct == "split" and not alone.refused and [claim.line for claim in alone.disputed] == [3]
+    Scripted.checks, Scripted.decision = {"mistral": False, "openai": False}, ("Material 3 sets no prime rule; a stricter house rule", False, "")
+    dropped = Assessor(judges(judge("gemini"), judge("mistral"), decider=judge("openai"))).assess("spacing review", [Candidate(key="c", title="t", body=WRONG + "\n\n")])[0]
+    assert dropped.correct == "pass" and not dropped.refused and not dropped.disputed
+    assert "judges split, decided by openai: L3 «" in dropped.line() and "not contradicted: « Material 3 sets no prime rule" in dropped.line()
+    Scripted.checks, Scripted.decision = {"mistral": False, "openai": True}, ("Material 3 spaces on a 4 dp grid", False, "")
+    refused = Assessor(judges(judge("gemini"), judge("mistral"), decider=judge("openai"))).assess("spacing review", [Candidate(key="d", title="t", body=WRONG + "\n\n\n")])[0]
+    assert refused.correct == "fail" and refused.refused and "C7 correct L3" in refused.refusal() and "judges split, decided by openai: « Material 3 spaces on a 4 dp grid »" in refused.refusal()
 
 
 def test_a_judge_without_its_claims_list_leaves_correctness_unjudged_never_correct_nor_refused_on_the_other_alone(served):
