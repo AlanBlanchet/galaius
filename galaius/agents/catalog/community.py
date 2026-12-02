@@ -281,7 +281,7 @@ class CommunityAgent(CommunityEntryRef):
                 except CatalogConnectionError as error:
                     missing.append(f"\n{identity}: " + ("no such entry in the community library" if "404" in str(error) else f"not read from the community library ({error})"))
         judged = CommunityAgent.assessed(need, entries, own, subtasks, named) if kind != "mcp" else {}
-        entries = sorted(entries, key=lambda entry: judged[str(entry.id)].rank() if str(entry.id) in judged else (2, 0, 0))
+        entries = sorted(entries, key=lambda entry: judged[str(entry.id)].rank() if str(entry.id) in judged else (2, 0))   # stable: equals keep the server's order
         lines = "\n".join([*(f"- {entry.id} [{CommunityAgent.state(entry)}] {plain_line(entry.title, TITLE_MAX)} — {plain_line(entry.summary, SUMMARY_MAX)} "
                               f"({', '.join(CommunityAgent.facts(entry))})" + CommunityAgent.server_line(entry)
                               + (f"\n    {judged[str(entry.id)].line()}" if str(entry.id) in judged else "") for entry in entries),

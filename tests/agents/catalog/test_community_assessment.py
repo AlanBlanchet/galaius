@@ -11,7 +11,7 @@ import pytest
 from galaius_core import CommunityAuthor, CommunityPage, CommunityPrompt, CommunitySources
 
 from galaius.agents.catalog import assessment, community
-from galaius.agents.catalog.assessment import Assessor, Candidate, Judge, Judges, Store, combined, found
+from galaius.agents.catalog.assessment import Assessment, Assessor, Candidate, Judge, Judges, Store, combined, found
 from galaius.agents.catalog.community import CommunityAgent
 
 BODY = """# Spacing review
@@ -212,3 +212,12 @@ def test_an_unknown_named_entry_is_said_and_the_rest_still_listed(served, monkey
     unknown = str(uuid4())
     text = CommunityAgent.search("spacing review", None, (), (unknown,))
     assert "Fits" in text and f"{unknown}: no such entry in the community library" in text
+
+
+def test_equals_in_tier_and_fit_keep_the_servers_popularity_order_never_stars():
+    """The server ranks a search by relevance, then by what the community installs (`CommunityRank`); stars alone put ECC's
+    « Frontend design direction » (314 k stars, no installs) above anthropics' frontend-design (1.2 M installs, 203 k stars)."""
+    installed = Assessment(key="anthropics", tokens=2000, stars=203091, fit=5, subtasks=5, quality=5)
+    starred = Assessment(key="ecc", tokens=2000, stars=314239, fit=5, subtasks=5, quality=5)
+    assert [one.key for one in sorted((installed, starred), key=Assessment.rank)] == ["anthropics", "ecc"]   # the server's order, kept
+    assert sorted((starred, Assessment(key="worse", tokens=10, fit=3, subtasks=5)), key=Assessment.rank)[0].key == "ecc"   # fit still decides first

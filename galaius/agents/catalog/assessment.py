@@ -352,8 +352,11 @@ class Assessment(BaseModel):
         return 1 if self.split else 0
 
     def rank(self) -> tuple:
+        """Its place in a search: tier, then share of the need's sub-tasks it fits. Equals keep the server's order (relevance,
+        then its popularity measure, `CommunityRank`): stars alone would put a repository's every file above the skill the
+        community installs most (« frontend design »: ECC's 314 k stars over anthropics' 1.2 M installs)."""
         share = (self.fit or 0) / self.subtasks if self.subtasks else 0
-        return self.tier, -share, -(self.stars or 0)
+        return self.tier, -share
 
     def line(self) -> str:
         """`fit 3/4 · quality 5/6 · 1.2k tokens · ★ 50,664 · unproven (judges gemini, mistral)`, then why it is refused."""
