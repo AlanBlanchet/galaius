@@ -1,17 +1,18 @@
 """Syncing the agent catalog, its policy hook and community agents."""
 
 import json
-import re
 import sys
 from pathlib import Path
-from uuid import UUID
 from typing import Annotated
+from uuid import UUID
+
 from cyclopts import Parameter
-from pydantic import ValidationError
 from galaius_core import CommunityKind
+from pydantic import ValidationError
+
 from galaius.agents.catalog.community import CommunityAgent
-from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
+from galaius.agents.catalog.entries import AgentCatalog
 from galaius.cli.commands.agents.app import agents_app
 
 
@@ -99,64 +100,89 @@ def agents_community(need: str, kind: CommunityKind | None = None, *,
 @agents_app.command(name="pilot")
 def agents_pilot(domain: str, need: str = "", *,
                  entry: Annotated[tuple[str, ...], Parameter(name="--entry")] = (),
-                 top: int = 2, role: str = "visual-critic", at_once: int = 4, max_arms: int = 10) -> None:
+                 top: int = 2, role: str = "", at_once: int = 4, max_arms: int = 10, max_usd: float = 20.0) -> None:
     """Pilot community entries in DOMAIN against our own ROLE on the domain's 3 tasks (`galaius.agents.catalog.pilot`):
-    each call starts the arms not started and grades what ended; run it again until it prints every verdict (exit 0;
-    2: arms still at work). The arms are fenced children of the run calling it, on its model.
+    review tasks set the entry against our role, build tasks our role with the entry against it alone. Each call starts
+    the arms not started and grades what ended: run it again until it prints every verdict (exit 0; 2: arms still at
+    work). The arms are fenced children of the run calling it, on its model. An entry refused for the domain's task is
+    passed over, said so; the others go on.
 
     Parameters
     ----------
     need
-        The need whose cheap pass picks the entries (its TOP passing agents and skills), when no --entry is named.
+        The need whose cheap pass picks the entries (its TOP passing agents and skills fit for the domain's task), when
+        no --entry is named.
     entry
         A community entry id to pilot (repeat it).
     top
         How many entries the cheap pass of NEED picks.
     role
-        Our role arm A runs (its own text, in the same fence as the entry).
+        Our role arm A runs (its own text, in the same fence as the entry); default by the tasks' kind: visual-critic
+        for a review, app-engineer for a build.
     at_once
         Arms at work at once, at most.
     max_arms
-        Arms started in DOMAIN, at most (the spend cap).
+        Arms started in DOMAIN, at most.
+    max_usd
+        No arm starts once the arms started in DOMAIN cost this much, as their runs record it (the spend cap).
     """
+    from galaius_core import CommunityQuery
+
     from galaius.account.workspace import ServerWorkspace
-    from galaius.agents.catalog.assessment import Judges
+    from galaius.agents.catalog.assessment import Assessor, Judges
     from galaius.agents.catalog.community import candidate
     from galaius.agents.catalog.pilot import TASKS, Pilot, file_of
-    from galaius_core import CommunityQuery
 
     try:
         workspace = ServerWorkspace.configured()
-        if entry:
-            chosen = [workspace.community_entry(UUID(one)) for one in entry]
-        elif need:
-            found = [one for one in workspace.community(CommunityQuery(q=need, listed=True)).entries if one.kind in ("agent", "skill") and not one.listed]
-            judged = CommunityAgent.assessed(need, found, (), (), ())
-            ranked = sorted((one for one in found if str(one.id) in judged and not judged[str(one.id)].refused and judged[str(one.id)].fit is not None),
-                            key=lambda one: judged[str(one.id)].rank())
-            # One copy of a file: the same text, or the same file of a repository pinned at two commits, is one entry to pilot.
-            files: set[str] = set()
-            same = lambda one: {candidate(one).digest, re.sub(r"/blob/[0-9a-f]{40}/", "/blob/", one.origin_url or str(one.id))}   # noqa: E731
-            chosen = [one for one in ranked if not same(one) & files and not files.update(same(one))][:top]
-        else:
-            raise ValueError("name --entry, or a NEED whose cheap pass picks them")
-        entries = [(str(one.id), candidate(one).digest, file_of(one.origin_url)) for one in chosen]
         judges = Judges.reachable()
         if not judges.judges:
             raise ValueError("no judge of another family than Claude reachable on this PC: a pilot is graded by two")
         pilot = Pilot(domain, role, judges)
-        needed = pilot.plan(entries, pilot.tasks())
-        print(f"Pilot {domain}: {', '.join(f'{one.title} ({one.id})' for one in chosen)} against {role}; {TASKS} tasks; "
-              f"{len(needed)} arms planned ({sum(1 for one in needed if one[1] == 'a')} of {role}, the rest the entries'), "
-              f"at most {max_arms} started, {at_once} at once; judged by {judges.said()}.")
-        verdicts, notes = pilot.step(entries, at_once=at_once, max_arms=max_arms)
+        tasks = pilot.tasks()
+        kind = pilot.kind(tasks)
+        pilot.role = role or {"review": "visual-critic", "build": "app-engineer"}[kind]
+        if entry:
+            found = [workspace.community_entry(UUID(one)) for one in entry]
+        elif need:
+            found = [one for one in workspace.community(CommunityQuery(q=need, listed=True)).entries if one.kind in ("agent", "skill") and not one.listed]
+            judged = CommunityAgent.assessed(need, found, (), (), ())
+            found = sorted((one for one in found if str(one.id) in judged and not judged[str(one.id)].refused and judged[str(one.id)].fit is not None),
+                           key=lambda one: judged[str(one.id)].rank())
+        else:
+            raise ValueError("name --entry, or a NEED whose cheap pass picks them")
+        # Fit for the task the arms are started on, entry by entry (NEED only ranked them): one refused is passed over,
+        # the next taken. One copy of a file: the same text, or the same file pinned at two commits, is one entry.
+        assessor, files, chosen, passed_over = Assessor(judges, pilot.store), set(), [], []
+        for one in found:
+            same = {candidate(one).digest, file_of(one.origin_url) or str(one.id)}
+            if same & files or len(chosen) >= (len(entry) or top):
+                continue
+            fit = assessor.assess(tasks[0].task, [candidate(one)], closed=True)[0]
+            if fit.refused:
+                passed_over.append(f"{one.title} ({one.id}): refused for the {domain} task: {fit.refusal()}")
+                continue
+            files |= same
+            chosen.append(one)
+        entries = [(str(one.id), candidate(one).digest, file_of(one.origin_url)) for one in chosen]
+        needed = pilot.plan(entries, tasks)
+        spent = _arms_cost(pilot.started_runs())
+        each = f"; the {spent[1]} arms ended so far cost {spent[0]:.2f} USD, {spent[0] / spent[1]:.2f} each" if spent else ""
+        print(f"Pilot {domain} ({kind}): {', '.join(f'{one.title} ({one.id})' for one in chosen) or 'no entry fit'} against {pilot.role}; {TASKS} tasks; "
+              f"{len(needed)} arms planned ({sum(1 for one in needed if one[1] == 'a')} of {pilot.role}, the rest "
+              f"{'with ' if kind == 'build' else ''}the entries'), at most {max_arms} started, {at_once} at once, none past {max_usd:.2f} USD{each}; "
+              f"judged by {judges.said()}.")
+        for line in passed_over:
+            print(f"- passed over: {line}")
+        verdicts, notes = pilot.step(entries, at_once=at_once, max_arms=max_arms, spent=lambda runs: (_arms_cost(runs) or (0.0, 0))[0], max_usd=max_usd)
     except (ValueError, RuntimeError, CatalogConnectionError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         raise SystemExit(2) from None
     for note in notes:
         print(f"- {note}")
     for verdict in verdicts:
-        grades = "; ".join(f"{grade.task} {grade.recall_b}/{grade.of} vs {grade.recall_a}/{grade.of}, judged {grade.pairwise}" for grade in verdict.grades)
+        grades = "; ".join(f"{grade.task} {grade.recall_b}/{grade.of} vs {grade.recall_a}/{grade.of}" + (f", judged {grade.pairwise}" if verdict.kind == "review" else "")
+                           for grade in verdict.grades)
         print(f"{verdict.entry}: {verdict.said()} — {grades}; two runs of {verdict.role} differed by {verdict.noise}"
               f"{' (pairwise votes noise here)' if verdict.noisy else ''}" + "".join(f"\n    {reason}" for reason in verdict.reasons))
     spent = _arms_cost(run for verdict in verdicts for run in verdict.arms.values())
