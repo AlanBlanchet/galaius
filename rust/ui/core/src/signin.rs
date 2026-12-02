@@ -46,7 +46,8 @@ impl Default for Pkce {
     }
 }
 
-fn random(bytes: usize) -> String {
+/// `bytes` random bytes as base64url: a sign-in's secrets, a message's idempotency key.
+pub fn random(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     getrandom::fill(&mut buffer).expect("the system's random source");
     URL_SAFE_NO_PAD.encode(buffer)

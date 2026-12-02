@@ -11,9 +11,9 @@ use chrono::{DateTime, Utc};
 use galaius_ui_core::api::{Conversation, ItemKind, RunState, TranscriptItem};
 use galaius_ui_core::client::{Client, Error, Server, Session};
 use galaius_ui_core::signin;
-use galaius_ui_core::state::{Effect, Event, Live, Phase, State};
+use galaius_ui_core::state::{Effect, Event, History, Live, Phase, Snapshot, State};
 use galaius_ui_core::stream::{self, Update};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::text::TextView;
@@ -26,8 +26,12 @@ use crate::theme::Theme;
 
 /// How often the list is read again (the open conversation is live; the list follows at this pace).
 const LIST_EVERY: Duration = Duration::from_secs(5);
-/// The rows a list read asks for.
-const LIST_LIMIT: u32 = 100;
+/// How long the search's words rest before the server is asked (each key press asks nothing).
+const SEARCH_REST: Duration = Duration::from_millis(250);
+/// How close to an end of what is read a page is asked: the list's last row, the conversation's first line.
+const PAGE_AHEAD: usize = 30;
+/// How often what the window shows is kept for the next start, when it changed.
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(3);
 const ROW_HEIGHT: f32 = 64.0;
 const SIDEBAR_WIDTH: f32 = 320.0;
 /// How narrow and wide he can drag the list.
@@ -36,6 +40,8 @@ const SIDEBAR_RANGE: (f32, f32) = (240.0, 520.0);
 const WALK_HOLD: Duration = Duration::from_secs(8);
 /// A step's card is at most this wide (less in a narrow window).
 const CARD_WIDTH: f32 = 640.0;
+/// How long a conversation's pane and a line arriving live take to fade in.
+const FADE: Duration = Duration::from_millis(180);
 
 gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, ClearSearch, FollowEnd]);
 
@@ -94,9 +100,14 @@ pub struct Galaius {
     server: Server,
     client: Option<Client>,
     tx: async_channel::Sender<Message>,
-    /// Each follower and list reader runs while its number is the current one.
+    /// Each follower, list reader and search runs while its number is the current one.
     follow: Arc<AtomicU64>,
     listing: Arc<AtomicU64>,
+    searching: Arc<AtomicU64>,
+    /// What the window shows changed since it was last kept for the next start.
+    snapshot_due: bool,
+    /// Its first frame is drawn.
+    drawn: bool,
     lines: ListState,
     rows: UniformListScrollHandle,
     opened: Instant,
@@ -115,8 +126,17 @@ pub struct Galaius {
     pane_width: Pixels,
     /// Lines that arrived while he read above the end.
     unseen: usize,
+    /// The first line that arrived live (the ones before it were there when the conversation opened): those fade in.
+    arrived_from: usize,
     search: Entity<InputState>,
     query: String,
+    /// His message to the open conversation, being written.
+    composer: Entity<TextareaState>,
+    /// A message is on its way.
+    sending: bool,
+    /// The last message the server refused: its words and idempotency key (the same words sent again are the same message,
+    /// never a second one), and why, in his words.
+    refused: Option<(String, String, String)>,
     focus: FocusHandle,
     sidebar_width: Pixels,
     /// When « Réessayer » was last pressed: the failure card says the try happened.
@@ -129,7 +149,16 @@ impl Galaius {
         cx.subscribe(&search, |view, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 view.query = search.read(cx).value().to_string();
+                let effect = view.state.search(&view.query);
+                view.run(effect);
                 cx.notify();
+            }
+        })
+        .detach();
+        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).placeholder("Écrire à l’agent… (Entrée envoie, Maj+Entrée va à la ligne)"));
+        cx.subscribe_in(&composer, window, |view, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
+                view.send(window, cx);
             }
         })
         .detach();
@@ -144,11 +173,27 @@ impl Galaius {
             }
         })
         .detach();
+        // A kept session draws the window at once: what it showed last time (its reads refresh it), never a sign-in card.
+        let state = if Session::load(&server).is_some() { State::starting(Snapshot::load(&server)) } else { State::default() };
         // Top-aligned (a short conversation starts at the top), following the end as lines arrive.
-        let lines = ListState::new(0, ListAlignment::Top, px(800.0));
+        let lines = ListState::new(state.lines.len(), ListAlignment::Top, px(800.0));
         lines.set_follow_mode(FollowMode::Tail);
+        // What it shows is kept for the next start, off the drawing thread, while it changes.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(SNAPSHOT_EVERY).await;
+            let kept = this.update(cx, |view, _| {
+                let due = std::mem::take(&mut view.snapshot_due) && view.state.phase == Phase::Ready;
+                due.then(|| (view.state.snapshot(), view.server.clone()))
+            });
+            match kept {
+                Ok(Some((snapshot, server))) => drop(std::thread::spawn(move || snapshot.save(&server))),
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        })
+        .detach();
         let mut view = Self {
-            state: State::default(),
+            state,
             mark: brand::mark(theme.mode),
             theme,
             server,
@@ -156,6 +201,9 @@ impl Galaius {
             tx,
             follow: Arc::default(),
             listing: Arc::default(),
+            searching: Arc::default(),
+            snapshot_due: false,
+            drawn: false,
             lines,
             rows: UniformListScrollHandle::new(),
             opened: Instant::now(),
@@ -168,8 +216,12 @@ impl Galaius {
             walked_at: None,
             pane_width: px(CARD_WIDTH),
             unseen: 0,
+            arrived_from: usize::MAX,
             search,
             query: String::new(),
+            composer,
+            sending: false,
+            refused: None,
             focus,
             sidebar_width: px(SIDEBAR_WIDTH),
             tried_at: None,
@@ -228,7 +280,7 @@ impl Galaius {
             Message::Core(event) => {
                 let fresh = matches!(event, Event::Selected(_) | Event::Stream(Update::Opened { .. }));
                 let first_list = matches!(event, Event::Listed(Ok(_))) && self.listed_after.is_none();
-                let before = self.state.lines.len();
+                let (before, prepended) = (self.state.lines.len(), self.state.prepended);
                 self.state.hold_order = holds_order(self.pointing, self.walked_at, Instant::now());
                 let effect = self.state.apply(event);
                 if first_list {
@@ -237,16 +289,24 @@ impl Galaius {
                     eprintln!("galaius-window: {} conversations shown {} ms after the window opened", self.state.conversations.len(), after.as_millis());
                 }
                 let after = self.state.lines.len();
+                let above = self.state.prepended.saturating_sub(prepended);
                 if fresh || after < before {
                     self.lines.reset(after);
                     self.open_steps.clear();
                     self.unseen = 0;
+                    self.arrived_from = after;
+                } else if above > 0 {
+                    // An older page above: the line he reads stays where it is.
+                    self.arrived_from = self.arrived_from.saturating_add(above);
+                    self.lines.splice(0..0, above);
+                    self.open_steps = self.open_steps.drain().map(|index| index + above).collect();
                 } else if after > before {
                     if !self.lines.is_following_tail() {
                         self.unseen += after - before;
                     }
                     self.lines.splice(before..before, after - before);
                 }
+                self.snapshot_due = true;
                 self.run(effect);
                 cx.notify();
             }
@@ -255,38 +315,102 @@ impl Galaius {
 
     fn run(&mut self, effect: Effect) {
         let (Some(client), Some(workspace)) = (self.client.clone(), self.state.workspace.clone()) else {
-            if effect == Effect::SignIn {
-                self.sign_in(true);
+            // Before the session is read (a start drawn from its snapshot): nothing is asked, and a page asked is asked again later.
+            match effect {
+                Effect::SignIn => self.sign_in(true),
+                Effect::ListMore(_) => self.state.reading_more = false,
+                Effect::Older { before, .. } => self.state.history = History::From(before),
+                _ => {}
             }
             return;
         };
+        let tx = self.tx.clone();
+        let send = move |event: Event| tx.send_blocking(Message::Core(event)).is_ok();
         match effect {
             Effect::None => {}
             Effect::SignIn => self.sign_in(true),
-            Effect::List => {
-                let (listing, tx) = (self.listing.clone(), self.tx.clone());
+            Effect::List { follow } => {
+                let listing = self.listing.clone();
                 let mine = listing.fetch_add(1, Ordering::SeqCst) + 1;
+                let (client, workspace, send) = (client.clone(), workspace.clone(), send.clone());
                 std::thread::spawn(move || {
                     while listing.load(Ordering::SeqCst) == mine {
-                        let read = client.conversations(&workspace, LIST_LIMIT);
+                        let read = client.conversations(&workspace, "", None);
                         let signed_out = matches!(read, Err(Error::SignedOut));
-                        if tx.send_blocking(Message::Core(Event::Listed(read))).is_err() || signed_out {
+                        if !send(Event::Listed(read)) || signed_out {
                             return;
+                        }
+                        // The count after the rows: the rows draw first.
+                        if let Ok(total) = client.conversation_count(&workspace, "") {
+                            send(Event::Counted(total));
                         }
                         std::thread::sleep(LIST_EVERY);
                     }
                 });
+                if let Some(run) = follow {
+                    self.run(Effect::Follow(run));
+                }
             }
-            Effect::Follow(run) => {
-                let (follow, tx) = (self.follow.clone(), self.tx.clone());
-                let mine = follow.fetch_add(1, Ordering::SeqCst) + 1;
+            Effect::ListMore(before) => drop(std::thread::spawn(move || send(Event::ListedMore(client.conversations(&workspace, "", Some(before)))))),
+            Effect::Search(query) => {
+                let searching = self.searching.clone();
+                let mine = searching.fetch_add(1, Ordering::SeqCst) + 1;
                 std::thread::spawn(move || {
-                    stream::follow(&client, &workspace, &run, |update| {
-                        follow.load(Ordering::SeqCst) == mine && tx.send_blocking(Message::Core(Event::Stream(update))).is_ok()
-                    })
+                    std::thread::sleep(SEARCH_REST);
+                    if searching.load(Ordering::SeqCst) != mine {
+                        return; // he typed on
+                    }
+                    let rows = client.conversations(&workspace, &query, None);
+                    let total = rows.as_ref().ok().and_then(|_| client.conversation_count(&workspace, &query).ok());
+                    send(Event::Found { query, rows, total });
                 });
             }
+            Effect::Follow(run) => {
+                let follow = self.follow.clone();
+                let mine = follow.fetch_add(1, Ordering::SeqCst) + 1;
+                std::thread::spawn(move || stream::follow(&client, &workspace, &run, |update| follow.load(Ordering::SeqCst) == mine && send(Event::Stream(update))));
+            }
+            Effect::Older { run, channel, before } => {
+                drop(std::thread::spawn(move || {
+                    let page = client.older(&workspace, &channel, &run, before);
+                    send(Event::Older { run, page })
+                }))
+            }
         }
+    }
+
+    /// His words to the open conversation: kept by the server (the stream then shows them), the box emptied; a refusal is
+    /// said above the box and the words stay in it.
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.composer.read(cx).value().trim().to_owned();
+        let (Some(client), Some(workspace), Some(run), Some(channel)) = (self.client.clone(), self.state.workspace.clone(), self.state.selected.clone(), self.state.channel.clone()) else { return };
+        if text.is_empty() || self.sending {
+            return;
+        }
+        let key = self.refused.take().filter(|(words, _, _)| *words == text).map_or_else(|| signin::random(18), |(_, key, _)| key);
+        self.sending = true;
+        cx.notify();
+        let sent = {
+            let (text, key) = (text.clone(), key.clone());
+            cx.background_executor().spawn(async move { client.send(&workspace, &channel, &run, &text, &key) })
+        };
+        cx.spawn_in(window, async move |view, cx| {
+            let result = sent.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.sending = false;
+                match result {
+                    Ok(()) => {
+                        view.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
+                        // His words are read: the stream's end comes back into view.
+                        view.lines.scroll_to_end();
+                        view.lines.set_follow_mode(FollowMode::Tail);
+                    }
+                    Err(error) => view.refused = Some((text, key, format!("Message non envoyé : {}", error_words(&error, false)))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn select(&mut self, run: String, cx: &mut Context<Self>) {
@@ -296,9 +420,9 @@ impl Galaius {
     /// The arrows: the next shown conversation opens, and its row comes into view.
     fn walk(&mut self, step: isize, cx: &mut Context<Self>) {
         self.walked_at = Some(Instant::now());
-        let shown = self.state.matching(&self.query);
+        let shown = self.state.shown();
         if let Some(run) = self.state.neighbour(&shown, step) {
-            if let Some(row) = shown.iter().position(|&index| self.state.conversations[index].run_id == run) {
+            if let Some(row) = shown.iter().position(|row| row.run_id == run) {
                 self.rows.scroll_to_item(row, ScrollStrategy::Center);
             }
             self.select(run, cx);
@@ -339,7 +463,7 @@ impl Galaius {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let selected = self.state.selected.as_deref() == Some(conversation.run_id.as_str());
         let run = conversation.run_id.clone();
-        let last = plain(conversation.last.lines().find(|line| !line.trim().is_empty()).unwrap_or(""));
+        let last = preview(conversation);
         // A definite width: the list sizes its items to their content, which would push long titles past the panel.
         div()
             .id(index)
@@ -379,8 +503,9 @@ impl Galaius {
 
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
-        let shown = self.state.matching(&self.query);
-        let count = shown.len();
+        let count = self.state.shown().len();
+        let total = self.state.shown_total();
+        let searching = !self.query.trim().is_empty();
         let focused = self.focus.is_focused(window);
         let who = self.state.account.as_ref().map(|account| account.display_name.clone().unwrap_or_else(|| account.email.clone())).unwrap_or_default();
         let now = Utc::now();
@@ -426,7 +551,12 @@ impl Galaius {
                         line.child(div().id("list-error").flex_1().min_w_0().truncate().text_color(colour.warning).child(words.clone()).tooltip(move |_, cx| cx.new(|_| Words(words.clone(), px(0.0))).into()))
                     })
                     .when(self.state.list_error.is_none(), |line| line.child(div().flex_1()))
-                    .child(if self.query.trim().is_empty() { count.to_string() } else { format!("{count} / {}", self.state.conversations.len()) }),
+                    // Under a search: what it found of the whole list; else every row he has (read or not yet).
+                    .child(match (searching, total) {
+                        (_, Some(total)) => total.to_string(),
+                        (true, None) => format!("{count}…"),
+                        (false, None) => count.to_string(),
+                    }),
             )
             .child(div().px(theme.size.s16).pb(theme.size.s8).child(Input::new(&self.search).cleanable(true)))
             .child(
@@ -439,10 +569,13 @@ impl Galaius {
                             "conversations",
                             count,
                             cx.processor(move |view, range: std::ops::Range<usize>, _window, cx| {
-                                range
-                                    .filter_map(|row| shown.get(row).copied())
-                                    .map(|index| view.row(index, &view.state.conversations[index].clone(), now, focused, cx).into_any_element())
-                                    .collect::<Vec<_>>()
+                                // Near the last row read, the page under it is asked.
+                                if range.end + PAGE_AHEAD >= count {
+                                    let more = view.state.want_more();
+                                    view.run(more);
+                                }
+                                let rows: Vec<Conversation> = view.state.shown().get(range.clone()).unwrap_or_default().iter().map(|row| (*row).clone()).collect();
+                                rows.iter().zip(range).map(|(row, index)| view.row(index, row, now, focused, cx).into_any_element()).collect::<Vec<_>>()
                             }),
                         )
                         .track_scroll(&self.rows)
@@ -450,8 +583,22 @@ impl Galaius {
                         .pb(theme.size.s8),
                     )
                     .child(Scrollbar::vertical(&self.rows))
-                    .when(count == 0 && !self.query.trim().is_empty(), |pane| {
+                    // Nothing read yet: the rows' places, so the list never opens blank.
+                    .when(count == 0 && !searching && self.listed_after.is_none() && self.state.conversations.is_empty(), |pane| {
+                        pane.child(div().absolute().top_0().w_full().flex().flex_col().children((0..8).map(|at| {
+                            div().h(px(ROW_HEIGHT)).mx(theme.size.s8).px(theme.size.s12).flex().items_center().gap(theme.size.s12)
+                                .child(div().size(px(20.0)).rounded_full().bg(colour.raised))
+                                .child(div().flex().flex_col().gap(theme.size.s8).flex_1()
+                                    .child(div().h(px(10.0)).w(relative(0.75 - 0.05 * (at % 3) as f32)).rounded(px(5.0)).bg(colour.raised))
+                                    .child(div().h(px(8.0)).w(relative(0.5)).rounded(px(4.0)).bg(colour.raised).opacity(0.6)))
+                        })))
+                    })
+                    .when(count == 0 && searching && self.state.found.is_some(), |pane| {
                         pane.child(div().absolute().top(theme.size.s16).w_full().px(theme.size.s16).text_color(colour.text_weak).child(format!("Aucune conversation ne contient « {} ».", self.query.trim())))
+                    })
+                    // The page under the read rows, on its way.
+                    .when(self.state.reading_more, |pane| {
+                        pane.child(div().absolute().bottom(theme.size.s8).w_full().flex().justify_center().child(self.pill("Chargement des conversations…")))
                     })
                     // While he points at the list, its rows stay where they are.
                     .id("list-pane")
@@ -471,9 +618,16 @@ impl Galaius {
         Some((if mine { "Vous" } else { "Agent" }, at))
     }
 
-    /// Words that read as a document: markdown drawn (headings, lists, code, links), selectable.
+    /// Words that read as a document: markdown drawn (headings, lists, code, links), each line where it was written,
+    /// selectable.
     fn prose(&self, index: usize, text: &str) -> TextView {
-        TextView::markdown(("line", index), text.to_owned()).selectable(true)
+        TextView::markdown(("line", self.state.line_key(index)), faithful(text)).selectable(true)
+    }
+
+    /// A small rounded word over a pane: what is on its way.
+    fn pill(&self, words: impl Into<SharedString>) -> Div {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        div().px(theme.size.s12).py(theme.size.s4).rounded_full().bg(colour.raised).border_1().border_color(colour.border_weak).text_size(theme.size.caption).text_color(colour.text_weak).child(words.into())
     }
 
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -527,7 +681,7 @@ impl Galaius {
                 // Only its row opens and closes it: the card beside the row is no part of it, so a press, a drag or a
                 // double-click in the card selects its words (the window's selection sees every press there).
                 let row = div()
-                    .id(("step", index))
+                    .id(("step", self.state.line_key(index)))
                     .w_full()
                     .flex()
                     .items_center()
@@ -558,7 +712,7 @@ impl Galaius {
                                 deferred(
                                     anchored().snap_to_window_with_margin(px(8.0)).child(
                                         div()
-                                            .id(("step-whole", index))
+                                            .id(("step-whole", self.state.line_key(index)))
                                             .occlude()
                                             .mt(theme.size.s4)
                                             // Held to the conversation's pane: at the narrowest window it never spreads over the list.
@@ -577,7 +731,7 @@ impl Galaius {
                                                 view.closed_step = Some((index, Instant::now()));
                                                 cx.notify();
                                             }))
-                                            .child(TextView::markdown(("step-whole-text", index), format!("```\n{whole}\n```")).selectable(true)),
+                                            .child(TextView::markdown(("step-whole-text", self.state.line_key(index)), format!("```\n{whole}\n```")).selectable(true)),
                                     ),
                                 )
                                 .with_priority(1),
@@ -592,14 +746,17 @@ impl Galaius {
         };
         // Right-click: its words to the clipboard (a step: its whole input).
         let copied = if item.kind == ItemKind::Step { step_whole(item) } else { item.text.clone() };
-        block
-            .id(("line", index))
-            .child(body)
-            .context_menu(move |menu, _, _| {
-                let copied = copied.clone();
-                menu.item(PopupMenuItem::new("Copier").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
-            })
-            .into_any_element()
+        let key = self.state.line_key(index);
+        let block = block.id(("line", key)).child(body).context_menu(move |menu, _, _| {
+            let copied = copied.clone();
+            menu.item(PopupMenuItem::new("Copier").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
+        });
+        // A line arriving live fades in (once: its key keeps the animation's state); the ones there at opening are just there.
+        if index >= self.arrived_from {
+            block.with_animation(("arrive", key), Animation::new(FADE).with_easing(ease_out_quint()), |block, delta| block.opacity(delta)).into_any_element()
+        } else {
+            block.into_any_element()
+        }
     }
 
     fn live_words(&self) -> (Rgba, String, Option<String>) {
@@ -618,8 +775,14 @@ impl Galaius {
         }
         let (theme, colour) = (self.theme.clone(), self.theme.colour);
         let Some(open) = self.state.selected_conversation().cloned() else {
-            let empty = if self.state.conversations.is_empty() { "Aucune conversation pour l’instant." } else { "Choisissez une conversation." };
-            return div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak).child(empty).into_any_element();
+            let pane = div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak);
+            return match (&self.state.phase, self.state.conversations.is_empty()) {
+                (Phase::Starting, _) => pane.child(self.pill("Connexion à Galaius…")),
+                (_, true) if self.listed_after.is_none() => pane.child(self.pill("Lecture de vos conversations…")),
+                (_, true) => pane.child("Aucune conversation pour l’instant."),
+                (_, false) => pane.child("Choisissez une conversation."),
+            }
+            .into_any_element();
         };
         let ended = open.state.ended();
         let (live_colour, live, why) = self.live_words();
@@ -627,6 +790,9 @@ impl Galaius {
         let asked = whole_ask(&open.title, &self.state.lines);
         let title = open.title.clone();
         let unseen = self.unseen;
+        let opening = self.state.live == Live::Opening;
+        let empty = self.state.lines.is_empty();
+        let history = self.state.history.clone();
         div()
             .flex_1()
             .min_w_0()
@@ -690,8 +856,42 @@ impl Galaius {
                     .relative()
                     .flex_1()
                     .w_full()
-                    .child(list(self.lines.clone(), cx.processor(|view, index: usize, _window, cx| view.line(index, cx))).size_full().py(theme.size.s12))
+                    .child(
+                        // Opening a conversation fades its stream in (keyed by the conversation: each open plays it once).
+                        div().size_full().with_animation(SharedString::from(format!("open-{}", open.run_id)), Animation::new(FADE).with_easing(ease_out_quint()), |pane, delta| pane.opacity(0.35 + 0.65 * delta)).child(list(
+                            self.lines.clone(),
+                            cx.processor(|view, index: usize, _window, cx| {
+                                // Near its first line read, the page above is asked.
+                                if index < PAGE_AHEAD {
+                                    let older = view.state.want_older();
+                                    view.run(older);
+                                }
+                                view.line(index, cx)
+                            }),
+                        )
+                        .size_full()
+                        .py(theme.size.s12)),
+                    )
                     .child(Scrollbar::vertical(&self.lines))
+                    // Opening with nothing kept: said in the pane at once, never a blank one.
+                    .when(opening && empty, |pane| {
+                        pane.child(div().absolute().top_0().bottom_0().w_full().flex().items_center().justify_center().child(self.pill("Ouverture de la conversation…")))
+                    })
+                    // Its older lines: on their way, or their read failed (a press asks again).
+                    .when(matches!(history, History::Reading(_)), |pane| {
+                        pane.child(div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(self.pill("Lecture des messages précédents…")))
+                    })
+                    .when(matches!(history, History::Failed(..)), |pane| {
+                        pane.child(
+                            div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(
+                                self.pill("Messages précédents non lus · Réessayer").id("older-again").cursor_pointer().on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                    let older = view.state.want_older();
+                                    view.run(older);
+                                    cx.notify();
+                                })),
+                            ),
+                        )
+                    })
                     .when(unseen > 0, |pane| {
                         pane.child(
                             div().absolute().bottom(theme.size.s16).w_full().flex().justify_center().child(
@@ -716,7 +916,33 @@ impl Galaius {
                         )
                     }),
             )
+            .child(self.composer_bar(cx))
             .into_any_element()
+    }
+
+    /// The box he writes to the open conversation in, under its stream: open once its stream answered (its channel known).
+    fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let ready = self.state.channel.is_some();
+        div()
+            .flex_none()
+            .px(theme.size.s24)
+            .pt(theme.size.s8)
+            .pb(theme.size.s16)
+            .flex()
+            .flex_col()
+            .gap(theme.size.s8)
+            .when_some(self.refused.as_ref().map(|(_, _, why)| why.clone()), |bar, why| bar.child(div().text_size(theme.size.caption).text_color(colour.danger).child(why)))
+            .child(
+                // The box draws its own field (one border): the button beside it, on its last line.
+                div().flex().items_end().gap(theme.size.s8).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer)))
+                    .child(
+                        self.button("send", if self.sending { "Envoi…" } else { "Envoyer" }, true)
+                            .h(px(32.0))
+                            .when(!ready || self.sending, |button| button.opacity(0.5))
+                            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx))),
+                    ),
+            )
     }
 
     /// A step card's width: `CARD_WIDTH`, less where the pane is narrower (its padding and the card's offset kept clear).
@@ -821,7 +1047,7 @@ impl Galaius {
         let render_p95 = render.get((render.len() * 95 / 100).min(render.len().saturating_sub(1))).copied().unwrap_or(0.0);
         let report = match bench.meter.summary() {
             Some(summary) => format!(
-                "frames {} over {:.1} s scrolling {} lines: frame gap p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms; view build p95 {:.3} ms; first list {} ms\n",
+                "frames {} over {:.1} s scrolling {} lines: frame gap p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms; view build p95 {:.3} ms; drawing thread per frame on CPU p50 {:.2} p95 {:.2} ms, waiting for a CPU p95 {:.2} max {:.2} ms; first list {} ms\n",
                 summary.frames,
                 elapsed.as_secs_f64(),
                 self.state.lines.len(),
@@ -830,6 +1056,10 @@ impl Galaius {
                 summary.p99_ms,
                 summary.max_ms,
                 render_p95,
+                crate::meter::percentile(&bench.meter.on_cpu, 0.5),
+                crate::meter::percentile(&bench.meter.on_cpu, 0.95),
+                crate::meter::percentile(&bench.meter.queued, 0.95),
+                crate::meter::percentile(&bench.meter.queued, 1.0),
                 self.listed_after.map_or(-1, |after| after.as_millis() as i64)
             ),
             None => "no frames measured\n".into(),
@@ -842,11 +1072,16 @@ impl Galaius {
 impl Render for Galaius {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let built = Instant::now();
+        if !std::mem::replace(&mut self.drawn, true) {
+            let since = crate::STARTED.get().map_or(0, |started| started.elapsed().as_millis());
+            eprintln!("galaius-window: first frame {since} ms after the program started ({} conversations kept from the last start)", self.state.conversations.len());
+        }
         self.bench_frame(window);
         self.pane_width = window.viewport_size().width - self.sidebar_width;
         let theme = self.theme.clone();
         let body = match self.state.phase.clone() {
-            Phase::Ready => div()
+            // A kept session draws the window from its first frame: its rows come as they are read.
+            Phase::Ready | Phase::Starting => div()
                 .size_full()
                 .flex()
                 .child(self.sidebar(window, cx))
@@ -969,6 +1204,48 @@ fn step_words(item: &TranscriptItem) -> String {
     input.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
 }
 
+/// A row's second line: its last words, or how it ended when its last line is no words of the agent (a vendor's quota
+/// line such as « seven_day limit: allowed_warning »: visual-critic 6d12db26).
+fn preview(row: &Conversation) -> String {
+    let last = row.last.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
+    if !status_line(last) {
+        return plain(last);
+    }
+    match row.ended_why.as_deref() {
+        Some("usage_limit") => "Arrêtée par une limite d’usage".into(),
+        Some("capped") => "Arrêtée par votre plafond".into(),
+        _ => state_words(row.state).into(),
+    }
+}
+
+/// A PC's status line about a vendor window (« five_hour limit: allowed », « seven_day limit: rejected; resets … »).
+fn status_line(line: &str) -> bool {
+    let word = |part: &str| !part.is_empty() && part.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '_');
+    line.trim().split_once(" limit: ").is_some_and(|(window, said)| word(window) && word(said.split(';').next().unwrap_or("").trim()))
+}
+
+/// Markdown whose every written line break stays one (as the platform's page draws it): a line followed by another of the
+/// same paragraph ends in a hard break; fenced code is left as written.
+fn faithful(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut fenced = false;
+    let mut out = String::with_capacity(text.len() + lines.len() * 2);
+    for (at, line) in lines.iter().enumerate() {
+        let fence = line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~");
+        out.push_str(line);
+        let next_is_words = lines.get(at + 1).is_some_and(|next| !next.trim().is_empty());
+        if fence {
+            fenced = !fenced;
+        } else if !fenced && !line.trim().is_empty() && next_is_words && !line.ends_with("  ") && !line.ends_with('\\') {
+            out.push_str("  ");
+        }
+        if at + 1 < lines.len() {
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// A line of markdown as plain words (a list preview): no heading marks, emphasis, code ticks or quote marks.
 fn plain(line: &str) -> String {
     let line = line.trim_start_matches(|letter: char| letter == '#' || letter == '>' || letter == ' ');
@@ -1020,7 +1297,7 @@ pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, holds_order, plain, step_whole, step_words, tool_words, whole_ask, WALK_HOLD};
+    use super::{ago, faithful, holds_order, plain, preview, status_line, step_whole, step_words, tool_words, whole_ask, WALK_HOLD};
     use chrono::{TimeZone, Utc};
     use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
@@ -1056,6 +1333,28 @@ mod tests {
         let long = "é".repeat(700);
         let shown = whole_ask("é", &[sent(&long)]).unwrap();
         assert_eq!((shown.chars().count(), shown.ends_with('…')), (601, true));
+    }
+
+    #[test]
+    fn each_written_line_stays_a_line_and_code_stays_as_written() {
+        let numbers: String = (1..=4).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        assert_eq!(faithful(&numbers), "1  \n2  \n3  \n4");
+        assert_eq!(faithful("Titre\n\nUn\ndeux"), "Titre\n\nUn  \ndeux");
+        assert_eq!(faithful("```\nls\npwd\n```\nfin"), "```\nls\npwd\n```\nfin");
+        assert_eq!(faithful("déjà  \nfin"), "déjà  \nfin");
+        assert_eq!((faithful(""), faithful("seul")), (String::new(), "seul".into()));
+    }
+
+    #[test]
+    fn a_rows_preview_is_never_a_vendors_status_line() {
+        use galaius_ui_core::api::{Conversation, RunState};
+        assert!(status_line("seven_day limit: allowed_warning") && status_line("five_hour limit: rejected; resets 2026-10-04T19:00:00+00:00"));
+        assert!(!status_line("La limite: 3 appels") && !status_line("PRET"));
+        let at = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let row = |last: &str, ended_why: Option<&str>| Conversation { run_id: "r".into(), title: "t".into(), state: RunState::Stopped, started_at: at, updated_at: at, last: last.into(), last_at: None, machine_name: None, agents: None, ended_why: ended_why.map(str::to_owned) };
+        assert_eq!(preview(&row("seven_day limit: allowed_warning", None)), "Arrêtée");
+        assert_eq!(preview(&row("seven_day limit: rejected", Some("usage_limit"))), "Arrêtée par une limite d’usage");
+        assert_eq!(preview(&row("## **Fait** : 3 fichiers", None)), "Fait : 3 fichiers");
     }
 
     #[test]

@@ -1961,6 +1961,7 @@ dependencies = [
  "galaius-ui-core",
  "gpui-kit",
  "image",
+ "log",
  "resvg",
  "serde_json",
 ]

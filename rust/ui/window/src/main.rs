@@ -10,7 +10,33 @@ use galaius_ui_core::client::Server;
 use galaius_ui_core::tokens::{Theme as Mode, Tokens};
 use gpui_kit::*;
 
+/// The window's log on stderr: warnings and errors of every part, and the renderer's own words on the GPU it picked
+/// (visual-critic 6d12db26: the log never named it).
+struct Said;
+
+impl log::Log for Said {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::Level::Warn || (metadata.level() <= log::Level::Info && metadata.target().starts_with("gpui_wgpu"))
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            let since = STARTED.get().map_or(0, |started| started.elapsed().as_millis());
+            eprintln!("galaius-window: {since} ms [{} {}] {}", record.level(), record.target(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// When the program started: its first frame says how long the window took to show.
+pub static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
 fn main() -> std::process::ExitCode {
+    STARTED.get_or_init(std::time::Instant::now);
+    if log::set_logger(&Said).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
     let Some(server) = std::env::args().nth(1).map(Server::from).or_else(Server::remembered) else {
         eprintln!("galaius-window: which Galaius server? Sign this computer in first (galaius login), or pass its address.");
         return std::process::ExitCode::from(2);

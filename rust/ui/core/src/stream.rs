@@ -10,8 +10,8 @@ use crate::client::{Client, Error};
 /// What a follower tells its view, each naming the run it is about (a view that moved on drops the stale ones).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Update {
-    /// Its newest page.
-    Opened { run: String, lines: Vec<TranscriptItem> },
+    /// Its newest page, the channel it is read on and where its older lines start (None: the page holds its start).
+    Opened { run: String, lines: Vec<TranscriptItem>, channel: Channel, older: Option<i64> },
     /// Lines past what it had.
     More { run: String, lines: Vec<TranscriptItem> },
     /// A read failed; the follower tries again after `retry` (None: it stopped).
@@ -30,8 +30,8 @@ pub fn follow(client: &Client, workspace: &str, run: &str, mut deliver: impl FnM
         match client.stream_page(workspace, run) {
             Ok(page) => {
                 let channel = Channel::from(page.machine_id);
-                let (cursor, seen) = (page.events.cursor.unwrap_or(0), page.events.seen.clone());
-                if !deliver(Update::Opened { run: run.into(), lines: page.events.lines() }) {
+                let (cursor, seen, older) = (page.events.cursor.unwrap_or(0), page.events.seen.clone(), page.events.older());
+                if !deliver(Update::Opened { run: run.into(), lines: page.events.lines(), channel: channel.clone(), older }) {
                     return;
                 }
                 break (channel, cursor, seen);

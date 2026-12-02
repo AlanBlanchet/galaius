@@ -10,12 +10,14 @@ use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Bootstrap, Channel, Conversation, StreamPage, StreamWindow};
+use crate::api::{Bootstrap, Channel, Conversation, ConversationCount, StreamPage, StreamWindow, TranscriptPage};
 
 /// How long the server holds a stream read for news (s; it caps the hold at 25).
 pub const HOLD_SECONDS: u32 = 25;
-/// The newest lines a conversation opens on.
+/// The newest lines a conversation opens on, and the lines of each older page read as he scrolls up.
 pub const FIRST_PAGE: u32 = 150;
+/// The rows of one list page (the server's most).
+pub const LIST_PAGE: u32 = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
@@ -114,24 +116,32 @@ impl Session {
 
     pub fn save(&self) -> io::Result<()> {
         let path = Self::path(&self.server).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no settings folder"))?;
-        let folder = path.parent().expect("a file in a folder");
-        fs::create_dir_all(folder)?;
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&path)?;
-        // A file made before (or by another program) is narrowed too: the mode above only applies at creation.
-        #[cfg(unix)]
-        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-        io::Write::write_all(&mut file, &serde_json::to_vec(self).map_err(io::Error::other)?)
+        write_private(&path, &serde_json::to_vec(self).map_err(io::Error::other)?)
     }
 
+    /// The session gone, and what the window showed with it (`Snapshot`): the next person signing in sees none of it.
     pub fn forget(server: &Server) {
-        if let Some(path) = Self::path(server) {
+        for path in [Self::path(server), crate::state::Snapshot::path(server)].into_iter().flatten() {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+/// `bytes` as the file at `path`, readable by its user alone, whole or not at all (written beside it, then renamed).
+pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    let folder = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no folder"))?;
+    fs::create_dir_all(folder)?;
+    let staged = folder.join(format!(".{}.{}", path.file_name().and_then(|name| name.to_str()).unwrap_or("file"), std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&staged)?;
+    // A file made before (or by another program) is narrowed too: the mode above only applies at creation.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    io::Write::write_all(&mut file, bytes)?;
+    fs::rename(staged, path)
 }
 
 #[derive(Debug, Deserialize)]
@@ -175,9 +185,24 @@ impl Client {
         self.get("/bootstrap")
     }
 
-    /// His conversations, newest first, as his « Tous » list says them.
-    pub fn conversations(&self, workspace: &str, limit: u32) -> Result<Vec<Conversation>, Error> {
-        self.get(&format!("/workspaces/{}/project-conversations?limit={limit}", encode(workspace)))
+    /// His conversations as his « Tous » list says them, latest activity first: the page at or past `before` (the last
+    /// row's `updated_at`; None: the top), only the ones holding every word of `query` (the server searches every one).
+    pub fn conversations(&self, workspace: &str, query: &str, before: Option<DateTime<Utc>>) -> Result<Vec<Conversation>, Error> {
+        self.get(&format!("/workspaces/{}/project-conversations?{}", encode(workspace), list_query(query, before, Some(LIST_PAGE))))
+    }
+
+    /// How many rows that list holds in all.
+    pub fn conversation_count(&self, workspace: &str, query: &str) -> Result<u64, Error> {
+        self.get::<ConversationCount>(&format!("/workspaces/{}/project-conversations/count?{}", encode(workspace), list_query(query, None, None))).map(|counted| counted.count)
+    }
+
+    /// The lines of `run` just older than byte `before` (its cold window's `older`, then each page's own), on the channel
+    /// that answered its first window.
+    pub fn older(&self, workspace: &str, channel: &Channel, run: &str, before: i64) -> Result<TranscriptPage, Error> {
+        self.get(&match channel {
+            Channel::Pc(machine) => format!("/workspaces/{}/machines/{}/agents/{}/transcript?before={before}", encode(workspace), encode(machine), encode(run)),
+            Channel::Mirror => format!("/agent-runs/{}/transcript?before={before}&limit={FIRST_PAGE}", encode(run)),
+        })
     }
 
     /// A conversation's newest page, and the channel it is read on through.
@@ -196,6 +221,24 @@ impl Client {
             Channel::Mirror => format!("/agent-runs/{}/events?{query}", encode(run)),
         };
         self.get(&path)
+    }
+
+    /// His message to `run` on the channel its stream is read on (`POST …/messages`): the server keeps it (202) and the run's
+    /// stream then shows it. `key` makes a send tried again the same message, never a second one.
+    pub fn send(&self, workspace: &str, channel: &Channel, run: &str, text: &str, key: &str) -> Result<(), Error> {
+        let path = match channel {
+            Channel::Pc(machine) => format!("/workspaces/{}/machines/{}/agents/{}/messages", encode(workspace), encode(machine), encode(run)),
+            Channel::Mirror => format!("/agent-runs/{}/messages", encode(run)),
+        };
+        self.agent
+            .post(&self.url(&path))
+            .header("cookie", &self.cookie())
+            .header("x-csrf-token", &self.session.csrf_token)
+            .header("origin", self.session.server.origin())
+            .header("idempotency-key", key)
+            .header("content-type", "application/json")
+            .send(serde_json::json!({ "text": text }).to_string().as_bytes())?;
+        Ok(())
     }
 
     /// Its session traded for a successor before it ends (`POST /v1/auth/session/renew`), kept on disk.
@@ -226,6 +269,21 @@ impl Client {
     }
 }
 
+/// A list read's query: its words, its page's cursor, its size.
+fn list_query(query: &str, before: Option<DateTime<Utc>>, limit: Option<u32>) -> String {
+    let mut parts = Vec::new();
+    if let Some(limit) = limit {
+        parts.push(format!("limit={limit}"));
+    }
+    if let Some(before) = before {
+        parts.push(format!("before={}", encode(&before.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))));
+    }
+    if !query.trim().is_empty() {
+        parts.push(format!("q={}", encode(query.trim())));
+    }
+    parts.join("&")
+}
+
 pub(crate) fn encode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
@@ -240,6 +298,15 @@ mod tests {
         assert_eq!((public.as_str(), public.origin(), public.file_name().as_str()), ("https://galaius.example/plateform", "https://galaius.example", "galaius.example"));
         let local = Server::from("http://127.0.0.1:8817");
         assert_eq!((local.origin(), local.file_name().as_str()), ("http://127.0.0.1:8817", "127.0.0.1_8817"));
+    }
+
+    #[test]
+    fn a_list_read_carries_its_words_cursor_and_size() {
+        use chrono::TimeZone;
+        let at = Utc.with_ymd_and_hms(2026, 12, 2, 4, 10, 0).unwrap() + chrono::Duration::microseconds(5);
+        assert_eq!(list_query("", None, Some(200)), "limit=200");
+        assert_eq!(list_query("  déploie  logs ", Some(at), Some(200)), "limit=200&before=2026-12-02T04%3A10%3A00.000005Z&q=d%C3%A9ploie++logs");
+        assert_eq!(list_query("x", None, None), "q=x");
     }
 
     #[test]
