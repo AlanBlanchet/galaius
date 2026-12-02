@@ -598,13 +598,15 @@ def arm_ended(run_id: str) -> tuple[str, bool] | None:
     """`run_id`'s report and whether it failed, once it ended; None while it works. Ended is what its record says (a
     fenced arm's process is not one this process can see), and a turn ended with no report is final only once
     `QUIET_S` passed without another (2026-12-02: an arm's first turn ended on its progress line, then it went on; a
-    record being rewritten reads as none for a moment)."""
+    record being rewritten reads as none for a moment: read again once)."""
     from galaius.agents import registry as reg
     from galaius.agents.turns.handback import Report
 
     run = reg.get_run(run_id)
     if run is None:
-        return None
+        time.sleep(1)
+        if (run := reg.get_run(run_id)) is None:   # gone, not being rewritten: it failed
+            return "", True
     report = Report.of(run)
     text = report.text or ""
     if run.finished_at is None or report.pending or not text.strip() and time.time() - run.finished_at < QUIET_S:
