@@ -1,8 +1,10 @@
 """Syncing the agent catalog, its policy hook and community agents."""
 
 import json
+import re
 import sys
 from pathlib import Path
+from uuid import UUID
 from typing import Annotated
 from cyclopts import Parameter
 from pydantic import ValidationError
@@ -92,3 +94,70 @@ def agents_community(need: str, kind: CommunityKind | None = None, *,
     except CatalogConnectionError as error:
         print(f"ERROR: the community library could not be read: {error}", file=sys.stderr)
         raise SystemExit(2) from None
+
+
+@agents_app.command(name="pilot")
+def agents_pilot(domain: str, need: str = "", *,
+                 entry: Annotated[tuple[str, ...], Parameter(name="--entry")] = (),
+                 top: int = 2, role: str = "visual-critic", at_once: int = 4, max_arms: int = 10) -> None:
+    """Pilot community entries in DOMAIN against our own ROLE on the domain's 3 tasks (`galaius.agents.catalog.pilot`):
+    each call starts the arms not started and grades what ended; run it again until it prints every verdict (exit 0;
+    2: arms still at work). The arms are fenced children of the run calling it, on its model.
+
+    Parameters
+    ----------
+    need
+        The need whose cheap pass picks the entries (its TOP passing agents and skills), when no --entry is named.
+    entry
+        A community entry id to pilot (repeat it).
+    top
+        How many entries the cheap pass of NEED picks.
+    role
+        Our role arm A runs (its own text, in the same fence as the entry).
+    at_once
+        Arms at work at once, at most.
+    max_arms
+        Arms started in DOMAIN, at most (the spend cap).
+    """
+    from galaius.account.workspace import ServerWorkspace
+    from galaius.agents.catalog.assessment import Judges
+    from galaius.agents.catalog.community import candidate
+    from galaius.agents.catalog.pilot import TASKS, Pilot
+    from galaius_core import CommunityQuery
+
+    try:
+        workspace = ServerWorkspace.configured()
+        if entry:
+            chosen = [workspace.community_entry(UUID(one)) for one in entry]
+        elif need:
+            found = [one for one in workspace.community(CommunityQuery(q=need, listed=True)).entries if one.kind in ("agent", "skill") and not one.listed]
+            judged = CommunityAgent.assessed(need, found, (), (), ())
+            ranked = sorted((one for one in found if str(one.id) in judged and not judged[str(one.id)].refused and judged[str(one.id)].fit is not None),
+                            key=lambda one: judged[str(one.id)].rank())
+            # One copy of a file: the same text, or the same file of a repository pinned at two commits, is one entry to pilot.
+            files: set[str] = set()
+            same = lambda one: {candidate(one).digest, re.sub(r"/blob/[0-9a-f]{40}/", "/blob/", one.origin_url or str(one.id))}   # noqa: E731
+            chosen = [one for one in ranked if not same(one) & files and not files.update(same(one))][:top]
+        else:
+            raise ValueError("name --entry, or a NEED whose cheap pass picks them")
+        entries = [(str(one.id), candidate(one).digest) for one in chosen]
+        judges = Judges.reachable()
+        if not judges.judges:
+            raise ValueError("no judge of another family than Claude reachable on this PC: a pilot is graded by two")
+        pilot = Pilot(domain, role, judges)
+        needed = pilot.plan(entries, pilot.tasks())
+        print(f"Pilot {domain}: {', '.join(f'{one.title} ({one.id})' for one in chosen)} against {role}; {TASKS} tasks; "
+              f"{len(needed)} arms planned ({sum(1 for one in needed if one[1] == 'a')} of {role}, the rest the entries'), "
+              f"at most {max_arms} started, {at_once} at once; judged by {judges.said()}.")
+        verdicts, notes = pilot.step(entries, at_once=at_once, max_arms=max_arms)
+    except (ValueError, RuntimeError, CatalogConnectionError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        raise SystemExit(2) from None
+    for note in notes:
+        print(f"- {note}")
+    for verdict in verdicts:
+        grades = "; ".join(f"{grade.task} recall {grade.recall_b}/{grade.of} vs {grade.recall_a}/{grade.of}, judged {grade.pairwise}" for grade in verdict.grades)
+        print(f"{verdict.entry}: {verdict.said()} — {grades}{' (pairwise votes noise here)' if verdict.noisy else ''}"
+              + "".join(f"\n    {reason}" for reason in verdict.reasons))
+    if len(verdicts) < len(entries):
+        raise SystemExit(2)

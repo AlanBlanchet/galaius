@@ -28,13 +28,14 @@ import time
 from pathlib import Path
 from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, ClassVar, Literal
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from galaius_core import AUTHOR_MAX, TITLE_MAX, CommunityEntryRef, CommunityKind, CommunityPrompt, CommunityQuery, CommunityRank, plain_line, visible
 from galaius_core.tools.mcp_found import McpLinkRead
 from pydantic import BaseModel, ConfigDict, Field
 
 from galaius.agents.catalog.assessment import JUDGED_TOP, Assessment, Assessor, Candidate
+from galaius.agents.catalog.track import tracks
 from galaius.agents.limits.subscriptions import RunSubscription
 from galaius.browser.site import origin
 from galaius.isolation.fence import FenceSpec, FencedProgram, available
@@ -63,6 +64,8 @@ _FORGED = re.compile(r"\[(?=\s*(?:galaius|\w+ agent provenance))|^(?=\s*##)|<(?=
                      re.IGNORECASE | re.MULTILINE)
 
 SHOWN = 10
+BUILTIN = "role:"
+"""What names one of our own roles where a community entry id is asked (`CommunityAgent.builtin`)."""
 _REPOSITORY = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s]*)?")
 """A `need` that is a link to a public GitHub repository: its files are read for the MCP servers they describe."""
 """Entries a search lists."""
@@ -221,6 +224,8 @@ class CommunityAgent(CommunityEntryRef):
     def read(cls, entry: str, task: str | None = None) -> "CommunityAgent":
         """Entry `entry` (its id) as the community library serves it to this computer's connection; for `task`, refused
         (ValueError with its reason lines) when the cheap pass judges it below threshold for that task (`assessment`)."""
+        if entry.startswith(BUILTIN):
+            return cls.builtin(entry.removeprefix(BUILTIN))
         try:
             identity = UUID(entry)
         except ValueError as error:
@@ -228,10 +233,26 @@ class CommunityAgent(CommunityEntryRef):
         served = ServerWorkspace.configured().community_entry(identity)
         agent = cls.of(served)
         if task is not None:
-            judged = Assessor().assess(task, [candidate(served)], closed=True)[0]
+            assessor = Assessor()
+            judged = assessor.assess(task, [candidate(served)], closed=True, tracks=tracks([str(served.id)], assessor.store))[0]
             if judged.refused:
                 raise ValueError(f"below threshold for this task: {judged.refusal()}")
         return agent
+
+    @classmethod
+    def builtin(cls, role: str) -> "CommunityAgent":
+        """Our own role `role` run as a community agent is: its text in the same fence and frame, nothing else changed. The
+        pilot's arm A (`pilot`), so that against an entry's arm B only the instructions differ."""
+        from galaius.agents.catalog.entries import AgentCatalog
+
+        catalog = AgentCatalog.active()
+        if catalog is None:
+            raise ValueError("no agent catalog on this PC (galaius agents sync)")
+        instructions = catalog.instructions(role).strip()
+        if not instructions:
+            raise ValueError(f"role {role!r} has no instructions in this PC's catalog")
+        return cls(entry=uuid5(NAMESPACE_URL, f"{BUILTIN}{role}"), kind="agent", title=f"{role} (built-in)", author="galaius",
+                   instructions=instructions, digest=hashlib.sha256(instructions.encode()).hexdigest(), nonce=secrets.token_hex(8))
 
     def handing(self, files: Iterable[Path | str]) -> "CommunityAgent":
         """It with `files` handed to it, each one `_handable` now (and again as it is copied, `fence`); names distinct, at
@@ -310,7 +331,8 @@ class CommunityAgent(CommunityEntryRef):
             return {}
         assessor = Assessor()
         top = [one.key for one in startable if not assessor.code(one)][:JUDGED_TOP]
-        return {judged.key: judged for judged in assessor.assess(need, candidates, subtasks, judged={*top, *named})}
+        kept = tracks([one.key for one in startable], assessor.store)
+        return {judged.key: judged for judged in assessor.assess(need, candidates, subtasks, judged={*top, *named}, tracks=kept)}
 
     @staticmethod
     def shown(entries, kind: CommunityKind | None) -> list[CommunityPrompt]:

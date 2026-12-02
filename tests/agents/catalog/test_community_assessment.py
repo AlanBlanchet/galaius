@@ -30,7 +30,7 @@ class Scripted(Judge):
 
     def ask(self, prompt: str, key: str) -> dict:
         Scripted.calls += 1
-        if "Split this need" in prompt:
+        if "Split this need" in prompt or "State the central task" in prompt:
             return {"subtasks": ["measure gaps", "compare to the grid", "report offenders"]}
         if "Sub-tasks:" in prompt:
             return {"covers": [{"subtask": at, "covered": True, "quote": quote} for at, quote in enumerate(self.quotes, 1)]}
@@ -122,7 +122,7 @@ def test_the_asker_s_subtasks_gate_by_share_and_their_first():
 def test_a_split_passes_the_gate_and_ranks_after_unanimous_ones():
     pair = judges(judge("gemini"), judge("mistral", verdict=False))
     split = Assessor(pair).assess("spacing review", [Candidate(key="a", title="t", body=BODY)])[0]
-    assert not split.refused and split.split and split.tier == 1
+    assert not split.refused and split.split and split.tier == 0 and split.rank()[2] is True   # after the unanimous at equal fit
 
 
 def test_a_stale_source_and_a_text_without_example_lose_their_items():
@@ -221,3 +221,11 @@ def test_equals_in_tier_and_fit_keep_the_servers_popularity_order_never_stars():
     starred = Assessment(key="ecc", tokens=2000, stars=314239, fit=5, subtasks=5, quality=5)
     assert [one.key for one in sorted((installed, starred), key=Assessment.rank)] == ["anthropics", "ecc"]   # the server's order, kept
     assert sorted((starred, Assessment(key="worse", tokens=10, fit=3, subtasks=5)), key=Assessment.rank)[0].key == "ecc"   # fit still decides first
+
+
+def test_a_long_task_gates_on_the_central_task_its_judge_states_never_on_its_whole_words():
+    task = "Review the change handed to you before it ships, at desktop and phone widths, and list each spacing defect a user would see with its cause"
+    pair = judges(judge("gemini"), judge("mistral"))
+    need = assessment.Need.of(task, (), pair, Store())
+    assert need.subtasks[0] == "measure gaps" and task not in need.subtasks and need.gated == 1   # the judge's first line, not the paragraph
+    assert not Assessor(pair).assess(task, [Candidate(key="a", title="t", body=BODY)])[0].refused
