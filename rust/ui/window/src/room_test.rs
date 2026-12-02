@@ -37,18 +37,31 @@ fn a_wide_pane_opens_the_drawer_without_moving_the_column() {
 }
 
 #[test]
-fn a_middle_pane_moves_the_column_left_then_narrows_it() {
-    // 1280 window, list 320: 960. Moved to the edge, narrowed to what is left beside the narrowest drawer.
-    let room = share(960.0, true);
-    assert!(!room.over);
-    assert_eq!((room.left, room.drawer), (EDGE, DRAWER.0));
-    assert_eq!(room.reading(960.0), 960.0 - DRAWER.0 - 2.0 * EDGE);
-    // A pane where moving left is enough: the column keeps its width.
+fn a_middle_pane_slides_the_column_left_never_rewraps_it() {
+    // 1280 window, list 320: 960. Closed, the column is already as wide as beside the drawer, centred; open, the same
+    // width at the edge (visual-critic 7595fe80 round 3: 760 → 532 px in one frame re-wrapped every line).
+    let (closed, open) = (share(960.0, false), share(960.0, true));
+    assert!(!open.over);
+    assert_eq!(closed.reading(960.0), 960.0 - DRAWER.0 - 2.0 * EDGE);
+    assert_eq!(closed.left, (960.0 - closed.reading(960.0)) / 2.0);
+    assert_eq!((open.left, open.drawer, open.reading(960.0)), (EDGE, DRAWER.0, closed.reading(960.0)));
+    // A pane where sliding left is enough at full width.
     let pane = READING + DRAWER.0 + 2.0 * EDGE + 10.0;
-    let room = share(pane, true);
-    assert_eq!(room.reading(pane), READING);
-    assert!(room.left < share(pane, false).left);
-    assert!(column(&room, pane).1 + EDGE + room.drawer <= pane + 0.01);
+    let open = share(pane, true);
+    assert_eq!(open.reading(pane), READING);
+    assert!(open.left < share(pane, false).left);
+    assert!(column(&open, pane).1 + EDGE + open.drawer <= pane + 0.01);
+}
+
+#[test]
+fn the_column_keeps_its_width_whether_the_drawer_is_open_or_not() {
+    for pane in (0..3000).step_by(7).map(|pane| pane as f32) {
+        let (closed, open) = (share(pane, false), share(pane, true));
+        assert!((closed.reading(pane) - open.reading(pane)).abs() < 0.01, "{pane}: {closed:?} {open:?}");
+        if !open.over {
+            assert!(open.left >= EDGE - 0.01 && column(&open, pane).1 + EDGE + open.drawer <= pane + 0.01, "{pane}: {open:?}");
+        }
+    }
 }
 
 #[test]

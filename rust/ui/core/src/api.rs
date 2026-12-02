@@ -111,6 +111,9 @@ pub struct TranscriptItem {
     pub tool: Option<String>,
     #[serde(default)]
     pub input: String,
+    /// His message's own id (a `sent` line): the same message read again is known by it, whatever its clock says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 /// A window of a run's stream: a PC's, or the mirror's (whose cold read says its lines as `transcript`).

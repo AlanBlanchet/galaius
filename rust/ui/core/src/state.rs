@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{Account, Bootstrap, Channel, Conversation, TranscriptItem, TranscriptPage};
 use crate::client::{write_private, Error, Server, LIST_PAGE};
+use crate::merge;
 use crate::stream::Update;
 
 /// The conversations opened lately whose lines are kept: opened again, they show at once while the stream is read.
@@ -325,14 +326,14 @@ impl State {
                 }
                 match update {
                     Update::Opened { lines, channel, older, .. } => {
-                        self.lines = lines;
+                        self.lines = merge::tidy(lines);
                         self.history = History::of(older);
                         self.channel = Some(channel);
                         self.prepended = 0;
                         self.live = Live::Following;
                     }
                     Update::More { lines, .. } => {
-                        self.lines.extend(lines);
+                        merge::append(&mut self.lines, lines);
                         self.live = Live::Following;
                     }
                     Update::Failed { error, retry: Some(_), .. } => self.live = Live::Retrying(error),
@@ -347,8 +348,7 @@ impl State {
                 }
                 match page {
                     Ok(page) => {
-                        self.prepended += page.items.len();
-                        self.lines.splice(0..0, page.items);
+                        self.prepended += merge::prepend(&mut self.lines, page.items);
                         self.history = History::of(page.before);
                     }
                     Err(error) => self.history = History::Failed(before, error),
@@ -535,7 +535,7 @@ mod tests {
     }
 
     fn line(text: &str) -> TranscriptItem {
-        TranscriptItem { at: 0.0, kind: ItemKind::Said, text: text.into(), tool: None, input: String::new() }
+        TranscriptItem { at: 0.0, kind: ItemKind::Said, text: text.into(), tool: None, input: String::new(), message_id: None }
     }
 
     fn texts(state: &State) -> Vec<&str> {
