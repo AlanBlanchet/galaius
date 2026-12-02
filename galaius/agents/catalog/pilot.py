@@ -30,9 +30,11 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from galaius_core import plain_line
+
 from galaius.agents.catalog.assessment import Judges, Store, combined, found
 
-RUBRIC = "2026-12-02.2"
+RUBRIC = "2026-12-02.3"
 """The grading's version: a change of a prompt or a rule grades the kept arms again."""
 ARMS = "2026-12-02"
 """The arms' version: a change of how an arm is run starts them again (a spend)."""
@@ -49,6 +51,9 @@ class PilotTask(BaseModel):
     """The defects the critic found, each findable from `files`."""
     source: str = ""
     """The critic run whose FAIL it comes from."""
+    words: tuple[str, ...] = ()
+    """Words of a need in this task's domain (« ui », « spacing »): a pilot FAIL refuses an entry only for a need holding
+    one of the domain's words (none named: every need)."""
 
 
 class Arm(BaseModel):
@@ -66,6 +71,9 @@ class TaskGrade(BaseModel):
     of: int
     pairwise: str
     """`a`, `b` or `tie`."""
+    missed_a: tuple[int, ...] = ()
+    missed_b: tuple[int, ...] = ()
+    """The known defects (0-based) each arm's review did not name."""
 
 
 class PilotResult(BaseModel):
@@ -74,30 +82,60 @@ class PilotResult(BaseModel):
     digest: str
     role: str
     verdict: str
-    """`pass` or `fail`."""
+    """`pass`, `even` (within what two runs of our role differ by: not refused) or `fail`."""
     noisy: bool
     grades: tuple[TaskGrade, ...]
     arms: dict[str, str]
     judges: str
     reasons: tuple[str, ...] = ()
+    noise: int = 0
+    """How many known defects two runs of our role differed by on the first task (`slack` takes at least one)."""
+    file: str = ""
+    """Its source file whatever the commit (`file_of`): the verdict applies to the same file pinned at another commit."""
+    words: tuple[str, ...] = ()
+
+    @property
+    def totals(self) -> tuple[int, int, int]:
+        """Known defects named by the entry, by our role, of all, over the tasks."""
+        return sum(grade.recall_b for grade in self.grades), sum(grade.recall_a for grade in self.grades), sum(grade.of for grade in self.grades)
 
     def said(self) -> str:
-        return f"pilot {self.verdict.upper()} ({self.domain}, vs {self.role})"
+        """`pilot FAIL (ui: 4/9 defects vs 6/9 of visual-critic)`."""
+        mine, ours, every = self.totals
+        return f"pilot {self.verdict.upper()} ({self.domain}: {mine}/{every} defects vs {ours}/{every} of {self.role})"
+
+    def covers(self, need: str) -> bool:
+        """Whether `need` is in its domain: it holds one of the domain's words (none named: every need)."""
+        said = " " + " ".join(_WORD.findall(need.casefold())) + " "
+        return not self.words or any(f" {word.casefold()} " in said for word in self.words)
+
+
+_WORD = re.compile(r"[\w-]+")
 
 
 def result_key(domain: str, digest: str) -> str:
     return f"pilot-{RUBRIC}-{domain}-{digest}"
 
 
-def results(store: Store, digest: str) -> list[PilotResult]:
-    """Every pilot verdict kept for the text `digest`, one per domain."""
-    found_ = []
-    for path in sorted(store.root.glob(f"pilot-{RUBRIC}-*-{digest}.json")):
+def file_of(origin: str | None) -> str:
+    """A pinned source link without its commit: the same file of the same repository at any commit."""
+    return re.sub(r"/blob/[0-9a-f]{40}/", "/blob/", origin or "")
+
+
+def results(store: Store, digest: str, file: str = "") -> list[tuple[PilotResult, bool]]:
+    """Every pilot verdict kept for the text `digest`, or for the same `file` at another commit, one per domain, each
+    with whether it judged this very text."""
+    found_: dict[str, tuple[PilotResult, bool]] = {}
+    for path in sorted(store.root.glob(f"pilot-{RUBRIC}-*.json")):
         try:
-            found_.append(PilotResult.model_validate_json(path.read_text(encoding="utf-8")))
+            result = PilotResult.model_validate_json(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-    return found_
+        same = result.digest == digest
+        if same or file and result.file == file:
+            if same or result.domain not in found_:
+                found_[result.domain] = (result, same)
+    return list(found_.values())
 
 
 RECALL = """A known defect of a front-end change:
@@ -160,7 +198,7 @@ class Pilot:
         """Every arm the pilot of `entries` ((id, text digest)) needs: A once per task and again on the first, B once per
         task for each entry with no verdict kept in this domain."""
         needed: list[tuple[str, str, PilotTask, int]] = []
-        waiting = [entry for entry, digest in entries if self.store.read(result_key(self.domain, digest)) is None]
+        waiting = [entry for entry, digest, *_ in entries if self.store.read(result_key(self.domain, digest)) is None]
         if not waiting:
             return []
         needed += [(f"role:{self.role}", "a", task, 1) for task in tasks] + [(f"role:{self.role}", "a", tasks[0], 2)]
@@ -207,7 +245,7 @@ class Pilot:
             at_work += 1
             notes.append(f"{arm} on {task.id}: started {run[:8]}")
         verdicts = []
-        for entry, digest in entries:
+        for entry, digest, *rest in entries:
             if (kept := self.store.read(result_key(self.domain, digest))) is not None:
                 verdicts.append(PilotResult.model_validate(kept))
                 continue
@@ -217,36 +255,49 @@ class Pilot:
             if any(key not in arms or arms[key].report is None and not arms[key].failed for key in keys.values()):
                 notes.append(f"{entry}: arms at work, not graded yet")
                 continue
-            result = self.grade(entry, digest, tasks, {name: arms[key] for name, key in keys.items()})
+            result = self.grade(entry, digest, tasks, {name: arms[key] for name, key in keys.items()}, file=rest[0] if rest else "")
             self.store.write(result_key(self.domain, digest), result.model_dump(mode="json"))
             verdicts.append(result)
         return verdicts, notes
 
-    def grade(self, entry: str, digest: str, tasks: Sequence[PilotTask], arms: dict[str, Arm]) -> PilotResult:
-        """`entry`'s verdict from its arms' reports (`a-<task>`, `a2`, `b-<task>`)."""
-        noisy = self.pairwise(tasks[0], arms[f"a-{tasks[0].id}"], arms["a2"]) != "tie"
+    def grade(self, entry: str, digest: str, tasks: Sequence[PilotTask], arms: dict[str, Arm], file: str = "") -> PilotResult:
+        """`entry`'s verdict from its arms' reports (`a-<task>`, `a2`, `b-<task>`). FAIL: it names fewer known defects in
+        all than our role by more than `slack` (what two runs of our role differ by, one at least: one run per arm), or the
+        judges find it worse more often than better (when their pairwise votes are not noise). PASS: at least our role's
+        recall on every task, and better on one (judged better, or by recall when the votes are noise). Else EVEN."""
+        first = tasks[0]
+        noisy = self.pairwise(first, arms[f"a-{first.id}"], arms["a2"]) != "tie"
+        noise = abs(len(self.missed(first, arms[f"a-{first.id}"])) - len(self.missed(first, arms["a2"])))
+        slack = max(noise, 1)
         uncalibrated = [task.id for task in tasks if not self.calibrated(task).judges]
         grades = []
         for task in tasks:
             a, b = arms[f"a-{task.id}"], arms[f"b-{task.id}"]
-            grades.append(TaskGrade(task=task.id, recall_a=self.recall(task, a), recall_b=self.recall(task, b), of=len(task.key),
-                                    pairwise=self.pairwise(task, a, b)))
-        reasons = [f"{grade.task}: recall {grade.recall_b}/{grade.of} < {grade.recall_a}/{grade.of} of {self.role}"
-                   for grade in grades if grade.recall_b < grade.recall_a]
+            missed_a, missed_b = self.missed(task, a), self.missed(task, b)
+            grades.append(TaskGrade(task=task.id, recall_a=len(task.key) - len(missed_a), recall_b=len(task.key) - len(missed_b), of=len(task.key),
+                                    pairwise=self.pairwise(task, a, b), missed_a=missed_a, missed_b=missed_b))
+        mine, ours = sum(grade.recall_b for grade in grades), sum(grade.recall_a for grade in grades)
+        wins = [grade.task for grade in grades if grade.pairwise == "b"] if not noisy else []
+        losses = [grade.task for grade in grades if grade.pairwise == "a"] if not noisy else []
+        reasons: list[str] = []
         if uncalibrated:
             reasons.append(f"no judge passed the calibration of {', '.join(uncalibrated)}: its recall is not measured")
-        if noisy:
-            if not any(grade.recall_b > grade.recall_a for grade in grades):
-                reasons.append("the judges' pairwise votes are noise here (they picked a side between two runs of the same role) and its recall is above the role's on no task")
-        else:
-            losses = [grade.task for grade in grades if grade.pairwise == "a"]
-            if losses:
-                reasons.append(f"judged worse than {self.role} on {', '.join(losses)} (both judges, both orders)")
-            if not any(grade.pairwise == "b" for grade in grades):
-                reasons.append(f"judged better than {self.role} on no task")
-        return PilotResult(domain=self.domain, entry=entry, digest=digest, role=self.role, verdict="fail" if reasons else "pass",
-                           noisy=noisy, grades=tuple(grades), arms={name: arm.run for name, arm in arms.items()},
-                           judges="; ".join(f"{task.id}: {self.calibrated(task).said()}" for task in tasks), reasons=tuple(reasons))
+        lost = mine < ours - slack
+        if lost:
+            misses = [f"{grade.task}: « {plain_line(task.key[at], 90)} »" for grade, task in zip(grades, tasks)
+                      for at in grade.missed_b if at not in grade.missed_a]
+            reasons.append(f"named {mine} known defects of {sum(grade.of for grade in grades)} against {ours} for {self.role}, "
+                           f"more than the {slack} two runs of {self.role} differ by; missed where {self.role} did not: {'; '.join(misses)}")
+        if len(losses) > len(wins):
+            reasons.append(f"judged worse than {self.role} on {', '.join(losses)}, better on {', '.join(wins) or 'none'} (both judges, both orders)")
+        passed = not uncalibrated and all(grade.recall_b >= grade.recall_a for grade in grades) and not losses and (
+            bool(wins) if not noisy else any(grade.recall_b > grade.recall_a for grade in grades))
+        verdict = "fail" if (lost or len(losses) > len(wins)) and not uncalibrated else "pass" if passed else "even"
+        if verdict == "even" and not reasons:
+            reasons.append(f"within what two runs of {self.role} differ by ({mine} defects against {ours}): neither better nor worse measured")
+        return PilotResult(domain=self.domain, entry=entry, digest=digest, role=self.role, verdict=verdict, noisy=noisy, grades=tuple(grades),
+                           arms={name: arm.run for name, arm in arms.items()}, judges="; ".join(f"{task.id}: {self.calibrated(task).said()}" for task in tasks),
+                           reasons=tuple(reasons), noise=noise, file=file, words=tuple(dict.fromkeys(word for task in tasks for word in task.words)))
 
     def named(self, judges: Judges, defect: str, review: str) -> list[bool]:
         """Each judge's vote: whether `review` names `defect`, its quote found in the review word for word."""
@@ -272,13 +323,19 @@ class Pilot:
                 kept.append((judge, keys))
         return Judges(kept)
 
-    def recall(self, task: PilotTask, arm: Arm) -> int:
-        """The known defects `arm`'s report names, each asked alone, named only when every calibrated judge quotes it."""
+    def missed(self, task: PilotTask, arm: Arm) -> tuple[int, ...]:
+        """The known defects (0-based) `arm`'s report does not name, each asked alone, named only when every calibrated
+        judge quotes it; kept per arm run and grading version."""
+        key = f"missed-{RUBRIC}-{task.id}-{arm.run}"
+        if (kept := self.store.read(key)) is not None:
+            return tuple(kept["missed"])
         review = (arm.report or "")[:ARM_LIMIT]
         judges = self.calibrated(task)
         if not review.strip() or not judges.judges:
-            return 0
-        return sum(1 for defect in task.key if combined(self.named(judges, defect, review)) == "pass")
+            return tuple(range(len(task.key)))
+        missed = tuple(at for at, defect in enumerate(task.key) if combined(self.named(judges, defect, review)) != "pass")
+        self.store.write(key, {"missed": list(missed)})
+        return missed
 
     def pairwise(self, task: PilotTask, a: Arm, b: Arm) -> str:
         """`a`, `b` or `tie`: each judge asked in both orders, its vote counted only when the same in both; the judges agreeing."""
