@@ -22,6 +22,7 @@ use gpui_kit::*;
 
 use crate::brand;
 use crate::meter::Meter;
+use crate::room::{self, Room};
 use crate::shown::{self, Row};
 use crate::theme::Theme;
 
@@ -41,8 +42,28 @@ const SIDEBAR_RANGE: (f32, f32) = (240.0, 520.0);
 const WALK_HOLD: Duration = Duration::from_secs(8);
 /// A step's card is at most this wide (less in a narrow window).
 const CARD_WIDTH: f32 = 640.0;
-/// How long a conversation's pane and a line arriving live take to fade in.
+/// How long a line arriving live takes to fade in.
 const FADE: Duration = Duration::from_millis(180);
+/// A conversation's content and the steps drawer come in over `ENTER` (rising or sliding `TRAVEL` px as they fade in), and
+/// the drawer goes over `EXIT` (visual-critic 7595fe80: both were one-frame cuts).
+const ENTER: Duration = Duration::from_millis(200);
+const EXIT: Duration = Duration::from_millis(140);
+const TRAVEL: f32 = 16.0;
+
+/// Fast start, gentle landing; spread enough that a 60 Hz capture sees ten steps of its 200 ms (a quint's lands in three).
+fn ease_out_cubic(delta: f32) -> f32 {
+    1.0 - (1.0 - delta).powi(3)
+}
+
+/// The steps drawer: the group it shows (its first line's key and lines' range), its own scrolled list, and its
+/// animation's number (each opening and closing plays once).
+struct Drawer {
+    key: usize,
+    range: (usize, usize),
+    list: ListState,
+    motion: usize,
+    closing: bool,
+}
 
 gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, ClearSearch, FollowEnd]);
 
@@ -86,20 +107,28 @@ pub enum Message {
 }
 
 /// `GALAIUS_WINDOW_BENCH=<file>`: once a conversation is open, the stream scrolls up and down on every frame for
-/// `Bench::LENGTH`, and the frame times are written there (and to stderr).
+/// `Bench::LENGTH`; then, for as long, its last steps' drawer opens and closes and its content comes in again every
+/// `Bench::TICK`, the gaps between the frames drawn while one of those plays measured apart. Both are written there (and
+/// to stderr).
 pub struct Bench {
     out: PathBuf,
     meter: Meter,
     render: Vec<Duration>,
     started: Option<Instant>,
     done: bool,
+    /// The transitions played, the last one's start, and the gaps between the frames drawn while one played.
+    played: usize,
+    playing: Option<Instant>,
+    motion: Vec<Duration>,
+    motion_last: Option<Instant>,
 }
 
 impl Bench {
     const LENGTH: Duration = Duration::from_secs(6);
+    const TICK: Duration = Duration::from_millis(500);
 
     pub fn new(out: PathBuf) -> Self {
-        Self { out, meter: Meter::default(), render: Vec::new(), started: None, done: false }
+        Self { out, meter: Meter::default(), render: Vec::new(), started: None, done: false, played: 0, playing: None, motion: Vec::new(), motion_last: None }
     }
 }
 
@@ -127,10 +156,15 @@ pub struct Galaius {
     sign_in_page: Option<String>,
     /// The steps whose whole input is shown (indexes in `state.lines`).
     open_steps: HashSet<usize>,
-    /// The conversation's rows as drawn (`shown`), their identities, and the step groups he opened (their first line's key).
+    /// The conversation's rows as drawn (`shown`) and their identities.
     rows_shown: Vec<Row>,
     row_ids: Vec<shown::Identity>,
-    opened_groups: HashSet<usize>,
+    drawer: Option<Drawer>,
+    /// How the pane is shared at the last frame (a change measures the stream's rows again).
+    room: Room,
+    /// Numbers the motions: the conversation's content coming in (`entered`), each drawer's.
+    motions: usize,
+    entered: usize,
     /// The step a press outside its card just closed: that press's click on the step's own row does not open it again.
     closed_step: Option<(usize, Instant)>,
     /// The pointer is over the list.
@@ -240,7 +274,10 @@ impl Galaius {
             open_steps: HashSet::new(),
             rows_shown: Vec::new(),
             row_ids: Vec::new(),
-            opened_groups: HashSet::new(),
+            drawer: None,
+            room: room::share(CARD_WIDTH, false),
+            motions: 0,
+            entered: 0,
             closed_step: None,
             pointing: false,
             hovered: None,
@@ -315,7 +352,8 @@ impl Galaius {
                 if !matches!(event, Event::Stream(_) | Event::Older { .. }) {
                     self.list_changed(cx);
                 }
-                let fresh = matches!(event, Event::Selected(_) | Event::Stream(Update::Opened { .. }));
+                let selected = matches!(event, Event::Selected(_));
+                let fresh = selected || matches!(event, Event::Stream(Update::Opened { .. }));
                 let first_list = matches!(event, Event::Listed(Ok(_))) && self.listed_after.is_none();
                 let (before, prepended) = (self.state.lines.len(), self.state.prepended);
                 self.state.hold_order = holds_order(self.pointing, self.walked_at, Instant::now());
@@ -327,9 +365,17 @@ impl Galaius {
                 }
                 let after = self.state.lines.len();
                 let above = self.state.prepended.saturating_sub(prepended);
+                // Its content comes in: opened with kept lines, or its first lines read (never twice for one opening, the
+                // kept lines being replaced by the read ones in place).
+                if selected || (before == 0 && after > 0) {
+                    self.motions += 1;
+                    self.entered = self.motions;
+                }
                 if fresh || after < before {
                     self.open_steps.clear();
-                    self.opened_groups.clear();
+                    if selected || after < before {
+                        self.drawer = None;
+                    }
                     self.unseen = 0;
                     self.arrived_from = after;
                     self.rows_changed(true);
@@ -465,7 +511,7 @@ impl Galaius {
     /// of it, a conversation opened).
     fn rows_changed(&mut self, fresh: bool) {
         let state = &self.state;
-        let rows = shown::rows(&state.lines, &self.opened_groups, |at| state.line_key(at));
+        let rows = shown::rows(&state.lines);
         let ids: Vec<shown::Identity> = rows.iter().map(|row| shown::identity(*row, |at| state.line_key(at))).collect();
         if fresh {
             self.lines.reset(rows.len());
@@ -473,6 +519,64 @@ impl Galaius {
             self.lines.splice(range, count);
         }
         (self.rows_shown, self.row_ids) = (rows, ids);
+        self.drawer_follows();
+    }
+
+    /// The drawer after the rows changed: its group's steps as they now are (a step arriving at its end is added to its
+    /// list), closed when its group is gone (its conversation read again otherwise).
+    fn drawer_follows(&mut self) {
+        let Some(drawer) = self.drawer.as_mut() else { return };
+        let first = (drawer.key + self.state.prepended).checked_sub(1 << 40);
+        let Some((first, end)) = first.and_then(|first| shown::group(&self.rows_shown, first)) else {
+            self.drawer = None;
+            return;
+        };
+        let (was, now) = (drawer.range.1 - drawer.range.0, end - first);
+        if now > was {
+            drawer.list.splice(was..was, now - was);
+        } else if now < was {
+            drawer.list.reset(now);
+        }
+        drawer.range = (first, end);
+    }
+
+    /// The drawer shows the group starting at line `first`, or closes when it showed it.
+    fn toggle_drawer(&mut self, first: usize, end: usize, cx: &mut Context<Self>) {
+        let key = self.state.line_key(first);
+        if self.drawer.as_ref().is_some_and(|drawer| drawer.key == key && !drawer.closing) {
+            return self.close_drawer(cx);
+        }
+        let at_work = end == self.state.lines.len() && self.state.selected_conversation().is_some_and(|open| !open.state.ended());
+        let list = ListState::new(end - first, ListAlignment::Top, px(400.0));
+        // A group at work shows its newest step and follows the next ones; a finished one reads from its first.
+        if at_work {
+            list.set_follow_mode(FollowMode::Tail);
+            list.scroll_to_end();
+        }
+        self.motions += 1;
+        self.open_steps.clear();
+        self.drawer = Some(Drawer { key, range: (first, end), list, motion: self.motions, closing: false });
+        cx.notify();
+    }
+
+    /// The drawer slides out, then is gone.
+    fn close_drawer(&mut self, cx: &mut Context<Self>) {
+        let Some(drawer) = self.drawer.as_mut().filter(|drawer| !drawer.closing) else { return };
+        self.motions += 1;
+        let motion = self.motions;
+        (drawer.closing, drawer.motion) = (true, motion);
+        self.open_steps.clear();
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(EXIT).await;
+            let _ = view.update(cx, |view, cx| {
+                if view.drawer.as_ref().is_some_and(|drawer| drawer.motion == motion) {
+                    view.drawer = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// The list draws again at the next frame (it is otherwise reused as it was).
@@ -748,8 +852,30 @@ impl Galaius {
         div().child(element).with_animation(key.into(), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |arriving, delta| arriving.opacity(delta).mt(px(6.0 * (1.0 - delta))))
     }
 
-    /// A run of steps as one row: how many, its tools, and the last one's words; a press opens each step under it.
-    fn steps(&self, first: usize, end: usize, open: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// The column's insets as the pane is shared at this frame.
+    fn column(&self) -> (Pixels, Pixels) {
+        (px(self.room.left), px(self.room.right))
+    }
+
+    /// Who speaks, over a turn's first row.
+    fn speaker(&self, index: usize, block: Div) -> Div {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        match self.turn(index) {
+            Some((who, at)) => block.pt(theme.size.s16).child(
+                div()
+                    .flex()
+                    .gap(theme.size.s8)
+                    .items_baseline()
+                    .child(div().font_family(theme.heading_font.clone()).text_color(colour.text_strong).font_weight(FontWeight::BOLD).child(who))
+                    .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(at)),
+            ),
+            None => block,
+        }
+    }
+
+    /// A run of steps as one row: how many, its tools, and the agent's latest words; a press shows them in the drawer
+    /// beside the stream, which never moves (visual-critic 7595fe80).
+    fn steps(&self, first: usize, end: usize, cx: &mut Context<Self>) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let steps = &self.state.lines[first..end];
         let (count, tools) = shown::summary(steps, tool_words);
@@ -759,24 +885,16 @@ impl Galaius {
             None => (steps.iter().rev().find(|line| line.kind == ItemKind::Step).map(step_words).unwrap_or_default(), false),
         };
         let key = self.state.line_key(first);
+        let shown = self.drawer.as_ref().is_some_and(|drawer| drawer.key == key && !drawer.closing);
         // The newest steps of a run at work: its row says the run is in them.
         let at_work = end == self.state.lines.len() && self.state.selected_conversation().is_some_and(|open| !open.state.ended());
-        let block = div().w_full().px(theme.size.s24).py(theme.size.s4).flex().flex_col().gap(theme.size.s4);
-        let block = match self.turn(first) {
-            Some((who, at)) => block.pt(theme.size.s16).child(
-                div()
-                    .flex()
-                    .gap(theme.size.s8)
-                    .items_baseline()
-                    .child(div().font_family(theme.heading_font.clone()).text_color(colour.text_strong).font_weight(FontWeight::BOLD).child(who))
-                    .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(at)),
-            ),
-            None => block,
-        };
-        block
+        let (left, right) = self.column();
+        let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().gap(theme.size.s4);
+        self.speaker(first, block)
             .child(
                 div()
                     .id(("steps", key))
+                    .relative()
                     .w_full()
                     .flex()
                     .items_center()
@@ -786,43 +904,218 @@ impl Galaius {
                     .rounded(theme.size.radius_container)
                     .bg(colour.raised)
                     .border_1()
-                    .border_color(if at_work { colour.primary_border } else { colour.border_weak })
+                    .border_color(if shown || at_work { colour.primary_border } else { colour.border_weak })
                     .text_size(theme.size.caption)
                     .line_height(theme.size.caption_line)
                     .cursor_pointer()
                     .hover(|style| style.bg(colour.hover))
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                        if !view.opened_groups.remove(&key) {
-                            view.opened_groups.insert(key);
-                        }
-                        view.rows_changed(false);
-                        cx.notify();
-                    }))
-                    .child(div().flex_none().text_color(colour.text_weak).child(if open { "▾" } else { "▸" }))
+                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.toggle_drawer(first, end, cx)))
+                    // Shown in the drawer: its ground eases to the open one's colour.
+                    .when(shown, |row| {
+                        row.child(div().absolute().top_0().left_0().size_full().rounded(theme.size.radius_container).bg(colour.primary_ground).with_animation(
+                            ("steps-shown", key),
+                            Animation::new(ENTER).with_easing(ease_out_cubic),
+                            |ground, delta| ground.opacity(delta),
+                        ))
+                    })
                     .child(div().flex_none().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(format!("{count} étapes")))
                     .child(div().flex_none().text_color(colour.info).child(tools))
                     // The agent's words in the reading face; a command's in the code face.
-                    .child(div().flex_1().min_w_0().truncate().font_family(if said { theme.body_font.clone() } else { theme.code_font.clone() }).text_color(colour.text_weak).child(latest)),
+                    .child(div().flex_1().min_w_0().truncate().font_family(if said { theme.body_font.clone() } else { theme.code_font.clone() }).text_color(colour.text_weak).child(latest))
+                    // Where they open: to the side.
+                    .child(div().flex_none().text_size(theme.size.small).text_color(if shown { colour.primary_text } else { colour.text_weak }).child(if shown { "‹" } else { "›" })),
             )
             .into_any_element()
+    }
+
+    /// A step: its tool and words on one row; a press floats its whole input under it (nothing around it moves).
+    fn step(&self, index: usize, item: &TranscriptItem, cx: &mut Context<Self>) -> Div {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let open = self.open_steps.contains(&index);
+        let whole = step_whole(item);
+        // Only its row opens and closes it: the card beside the row is no part of it, so a press, a drag or a
+        // double-click in the card selects its words (the window's selection sees every press there).
+        let row = div()
+            .id(("step", self.state.line_key(index)))
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(theme.size.s8)
+            .cursor_pointer()
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                if view.closed_step.take().is_some_and(|(closed, at)| closed == index && at.elapsed() < Duration::from_millis(800)) {
+                    return;
+                }
+                if !view.open_steps.remove(&index) {
+                    view.open_steps.clear();
+                    view.open_steps.insert(index);
+                }
+                cx.notify();
+            }))
+            .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(tool_words(item.tool.as_deref())))
+            .child(div().flex_1().min_w_0().truncate().font_family(theme.code_font.clone()).text_color(colour.text_weak).child(step_words(item)));
+        div()
+            .w_full()
+            .text_size(theme.size.caption)
+            .line_height(theme.size.caption_line)
+            .child(row)
+            // Opened, its whole input floats over what is under it: nothing around it moves (visual-critic 3b65b9a3 N1).
+            .when(open && !whole.is_empty(), |step| {
+                step.child(
+                    div().absolute().top_full().left(px(16.0)).h(px(0.0)).child(
+                        deferred(
+                            anchored().snap_to_window_with_margin(px(8.0)).child(
+                                div()
+                                    .id(("step-whole", self.state.line_key(index)))
+                                    .occlude()
+                                    .mt(theme.size.s4)
+                                    // Held to the conversation's pane: at the narrowest window it never spreads over the list.
+                                    .max_w(self.card_width())
+                                    .max_h(px(360.0))
+                                    .overflow_y_scroll()
+                                    .p(theme.size.s12)
+                                    .rounded(theme.size.radius_container)
+                                    .bg(colour.panel)
+                                    .border_1()
+                                    .border_color(colour.border)
+                                    .shadow_lg()
+                                    .text_size(theme.size.caption)
+                                    .on_mouse_down_out(cx.listener(move |view, _: &MouseDownEvent, _, cx| {
+                                        view.open_steps.remove(&index);
+                                        view.closed_step = Some((index, Instant::now()));
+                                        cx.notify();
+                                    }))
+                                    .child(TextView::markdown(("step-whole-text", self.state.line_key(index)), format!("```\n{whole}\n```")).selectable(true)),
+                            ),
+                        )
+                        .with_priority(1),
+                    ),
+                )
+            })
+            .relative()
+    }
+
+    /// One row of the drawer: a step on the rail (its dot), or the agent's words between steps, read in full.
+    fn drawer_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let Some(item) = self.state.lines.get(index) else { return Empty.into_any_element() };
+        let is_step = item.kind == ItemKind::Step;
+        let rail = div().absolute().top_0().bottom_0().left(px(15.0)).w(px(1.0)).bg(colour.border_weak);
+        let row = div().id(("drawer-line", self.state.line_key(index))).relative().w_full().pl(px(32.0)).pr(theme.size.s16).child(rail);
+        let row = if is_step {
+            row.py(px(3.0)).child(div().absolute().top(px(9.0)).left(px(12.0)).size(px(7.0)).rounded_full().bg(colour.info)).child(self.step(index, item, cx))
+        } else {
+            row.py(theme.size.s8).text_color(colour.text).child(self.prose(index, &item.text))
+        };
+        // A step arriving live fades in, as in the stream.
+        if index >= self.arrived_from {
+            row.with_animation(("drawer-arrive", self.state.line_key(index)), Animation::new(FADE).with_easing(ease_out_cubic), |row, delta| row.opacity(delta)).into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }
+
+    /// The drawer beside the stream: the group's count and tools, a way to close it, and each of its steps and the agent's
+    /// words between them in a list of its own. It slides in from the right as it fades in, and back out.
+    fn drawer(&self, width: Pixels, over: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let drawer = self.drawer.as_ref()?;
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let (first, end) = drawer.range;
+        let steps = self.state.lines.get(first..end)?;
+        let (count, tools) = shown::summary(steps, tool_words);
+        let at_work = end == self.state.lines.len() && self.state.selected_conversation().is_some_and(|open| !open.state.ended());
+        let said = steps.len() - count;
+        let caption = match (said, at_work) {
+            (0, false) => tools,
+            (0, true) => format!("{tools} · en cours"),
+            (said, false) => format!("{tools} · {said} messages"),
+            (said, true) => format!("{tools} · {said} messages · en cours"),
+        };
+        let panel = div()
+            .id("drawer")
+            .occlude()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w(width)
+            .flex()
+            .flex_col()
+            .bg(colour.panel)
+            .border_l_1()
+            .border_color(colour.border_weak)
+            .when(!over, |panel| panel.rounded_tl(theme.size.radius_shell))
+            .shadow_lg()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(theme.size.s12)
+                    .pl(theme.size.s16)
+                    .pr(theme.size.s8)
+                    .py(theme.size.s12)
+                    .border_b_1()
+                    .border_color(colour.border_weak)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(format!("{count} étapes")))
+                            .child(div().truncate().text_size(theme.size.caption).text_color(if at_work { colour.primary_text } else { colour.text_weak }).child(caption)),
+                    )
+                    .child(
+                        div()
+                            .id("drawer-close")
+                            .flex_none()
+                            .size(px(32.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.size.radius_control)
+                            .text_color(colour.text_weak)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(colour.hover).text_color(colour.text_strong))
+                            .tooltip(|_, cx| cx.new(|_| Words("Fermer (Échap)".into(), px(0.0))).into())
+                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.close_drawer(cx)))
+                            .child("✕"),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        list(
+                            drawer.list.clone(),
+                            cx.processor(|view, at: usize, _window, cx| match view.drawer.as_ref() {
+                                Some(drawer) => view.drawer_row(drawer.range.0 + at, cx),
+                                None => Empty.into_any_element(),
+                            }),
+                        )
+                        .size_full()
+                        .py(theme.size.s8),
+                    )
+                    .child(Scrollbar::vertical(&drawer.list)),
+            );
+        let slide = TRAVEL * 1.5;
+        Some(if drawer.closing {
+            panel.with_animation(("drawer-out", drawer.motion), Animation::new(EXIT).with_easing(ease_out_cubic), move |panel, delta| panel.opacity(1.0 - delta).right(px(-slide * delta))).into_any_element()
+        } else {
+            panel.with_animation(("drawer-in", drawer.motion), Animation::new(ENTER).with_easing(ease_out_cubic), move |panel, delta| panel.opacity(delta).right(px(-slide * (1.0 - delta)))).into_any_element()
+        })
     }
 
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let Some(item) = self.state.lines.get(index) else { return div().into_any_element() };
         let mine = item.kind == ItemKind::Sent;
-        let block = div().w_full().px(theme.size.s24).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
-        let block = match self.turn(index) {
-            Some((who, at)) => block.pt(theme.size.s16).child(
-                div()
-                    .flex()
-                    .gap(theme.size.s8)
-                    .items_baseline()
-                    .child(div().font_family(theme.heading_font.clone()).text_color(colour.text_strong).font_weight(FontWeight::BOLD).child(who))
-                    .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(at)),
-            ),
-            None => block,
-        };
+        let (left, right) = self.column();
+        let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
+        let block = self.speaker(index, block);
         let body = match item.kind {
             ItemKind::Sent => div()
                 .max_w(px(640.0))
@@ -861,72 +1154,7 @@ impl Galaius {
                 .child(div().text_size(theme.size.body).line_height(theme.size.body_line).text_color(colour.text_strong).child(self.prose(index, &item.text)))
                 .into_any_element(),
             ItemKind::Said | ItemKind::Stated => div().w_full().text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
-            ItemKind::Step => {
-                let open = self.open_steps.contains(&index);
-                let whole = step_whole(item);
-                // Only its row opens and closes it: the card beside the row is no part of it, so a press, a drag or a
-                // double-click in the card selects its words (the window's selection sees every press there).
-                let row = div()
-                    .id(("step", self.state.line_key(index)))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(theme.size.s8)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                        if view.closed_step.take().is_some_and(|(closed, at)| closed == index && at.elapsed() < Duration::from_millis(800)) {
-                            return;
-                        }
-                        if !view.open_steps.remove(&index) {
-                            view.open_steps.clear();
-                            view.open_steps.insert(index);
-                        }
-                        cx.notify();
-                    }))
-                    .child(div().flex_none().text_color(colour.text_weak).child(if open { "▾" } else { "▸" }))
-                    .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(tool_words(item.tool.as_deref())))
-                    .child(div().flex_1().min_w_0().truncate().font_family(theme.code_font.clone()).text_color(colour.text_weak).child(step_words(item)));
-                div()
-                    .w_full()
-                    .text_size(theme.size.caption)
-                    .line_height(theme.size.caption_line)
-                    .child(row)
-                    // Opened, its whole input floats over the stream under it: nothing around it moves (visual-critic 3b65b9a3 N1).
-                    .when(open && !whole.is_empty(), |step| {
-                        step.child(
-                            div().absolute().top_full().left(px(16.0)).h(px(0.0)).child(
-                                deferred(
-                                    anchored().snap_to_window_with_margin(px(8.0)).child(
-                                        div()
-                                            .id(("step-whole", self.state.line_key(index)))
-                                            .occlude()
-                                            .mt(theme.size.s4)
-                                            // Held to the conversation's pane: at the narrowest window it never spreads over the list.
-                                            .max_w(self.card_width())
-                                            .max_h(px(360.0))
-                                            .overflow_y_scroll()
-                                            .p(theme.size.s12)
-                                            .rounded(theme.size.radius_container)
-                                            .bg(colour.panel)
-                                            .border_1()
-                                            .border_color(colour.border)
-                                            .shadow_lg()
-                                            .text_size(theme.size.caption)
-                                            .on_mouse_down_out(cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                                                view.open_steps.remove(&index);
-                                                view.closed_step = Some((index, Instant::now()));
-                                                cx.notify();
-                                            }))
-                                            .child(TextView::markdown(("step-whole-text", self.state.line_key(index)), format!("```\n{whole}\n```")).selectable(true)),
-                                    ),
-                                )
-                                .with_priority(1),
-                            ),
-                        )
-                    })
-                    .relative()
-                    .into_any_element()
-            }
+            ItemKind::Step => self.step(index, item, cx).into_any_element(),
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Check | ItemKind::Compacted | ItemKind::Other => div().text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element(),
         };
@@ -984,6 +1212,15 @@ impl Galaius {
             _ => None,
         };
         let history = self.state.history.clone();
+        // The pane's share: the reading column, and the drawer beside it (its rows measured again when the column moves).
+        let pane = f32::from(self.pane_width);
+        let room = room::share(pane, self.drawer.as_ref().is_some_and(|drawer| !drawer.closing));
+        if (room.left, room.right) != (self.room.left, self.room.right) {
+            self.lines.remeasure_items(0..self.lines.item_count());
+        }
+        self.room = room;
+        let drawer = self.drawer(px(room.drawer.max(room::DRAWER.0.min(pane))), room.over, cx);
+        let title_key = SharedString::from(format!("title-{}", open.run_id));
         div()
             .flex_1()
             .min_w_0()
@@ -1006,6 +1243,7 @@ impl Galaius {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
+                            .with_animation(title_key, Animation::new(ENTER).with_easing(ease_out_cubic), |title, delta| title.opacity(delta))
                             .child(
                                 div()
                                     .id("title")
@@ -1047,28 +1285,35 @@ impl Galaius {
                     .relative()
                     .flex_1()
                     .w_full()
+                    .overflow_hidden()
                     .child(
-                        // Opening a conversation fades its stream in (keyed by the conversation: each open plays it once).
-                        div().size_full().with_animation(SharedString::from(format!("open-{}", open.run_id)), Animation::new(FADE).with_easing(ease_out_quint()), |pane, delta| pane.opacity(0.35 + 0.65 * delta)).child(list(
-                            self.lines.clone(),
-                            cx.processor(|view, index: usize, _window, cx| {
-                                let Some(row) = view.rows_shown.get(index).copied() else { return Empty.into_any_element() };
-                                let first = match row {
-                                    Row::Line(at) | Row::Steps { first: at, .. } => at,
-                                };
-                                // Near its first line read, the page above is asked.
-                                if first < PAGE_AHEAD {
-                                    let older = view.state.want_older();
-                                    view.run(older);
-                                }
-                                match row {
-                                    Row::Line(at) => view.line(at, cx),
-                                    Row::Steps { first, end, open } => view.steps(first, end, open, cx),
-                                }
-                            }),
-                        )
-                        .size_full()
-                        .py(theme.size.s12)),
+                        // Its content comes in rising as it fades in (keyed by each coming in: it plays once; visual-critic
+                        // 7595fe80: keyed by the conversation, it had played out before lines read later arrived).
+                        div()
+                            .size_full()
+                            .with_animation(("enter", self.entered), Animation::new(ENTER).with_easing(ease_out_cubic), |pane, delta| pane.opacity(delta).top(px(TRAVEL * (1.0 - delta))))
+                            .child(
+                                list(
+                                    self.lines.clone(),
+                                    cx.processor(|view, index: usize, _window, cx| {
+                                        let Some(row) = view.rows_shown.get(index).copied() else { return Empty.into_any_element() };
+                                        let first = match row {
+                                            Row::Line(at) | Row::Steps { first: at, .. } => at,
+                                        };
+                                        // Near its first line read, the page above is asked.
+                                        if first < PAGE_AHEAD {
+                                            let older = view.state.want_older();
+                                            view.run(older);
+                                        }
+                                        match row {
+                                            Row::Line(at) => view.line(at, cx),
+                                            Row::Steps { first, end } => view.steps(first, end, cx),
+                                        }
+                                    }),
+                                )
+                                .size_full()
+                                .py(theme.size.s12),
+                            ),
                     )
                     .child(Scrollbar::vertical(&self.lines))
                     // Opening with nothing kept: said in the pane at once, never a blank one.
@@ -1125,7 +1370,9 @@ impl Galaius {
                                     })),
                             ),
                         )
-                    }),
+                    })
+                    // The group's steps, beside the stream (over it only in a pane too narrow for both).
+                    .children(drawer),
             )
             .child(self.composer_bar(cx))
             .into_any_element()
@@ -1135,9 +1382,12 @@ impl Galaius {
     fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let ready = self.state.channel.is_some();
+        // Under the reading column, where it stands with the drawer closed (the drawer opening never moves the box).
+        let room = room::share(f32::from(self.pane_width), false);
         div()
             .flex_none()
-            .px(theme.size.s24)
+            .pl(px(room.left))
+            .pr(px(room.right))
             .pt(theme.size.s8)
             .pb(theme.size.s16)
             .flex()
@@ -1236,7 +1486,7 @@ impl Galaius {
     }
 
     /// The bench's frame: scrolls, asks for the next frame, and writes the times once it is over.
-    fn bench_frame(&mut self, window: &mut Window) {
+    fn bench_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ready = self.state.live == Live::Following && self.state.lines.len() > 20;
         let Some(bench) = self.bench.as_mut().filter(|bench| !bench.done) else { return };
         if !ready {
@@ -1244,11 +1494,44 @@ impl Galaius {
         }
         let now = Instant::now();
         let started = *bench.started.get_or_insert(now);
-        bench.meter.frame(now);
         let elapsed = now - started;
         if elapsed < Bench::LENGTH {
+            bench.meter.frame(now);
             let up = (elapsed.as_millis() / 1500) % 2 == 0;
             self.lines.scroll_by(px(if up { -24.0 } else { 24.0 }));
+            window.request_animation_frame();
+            return;
+        }
+        if elapsed < Bench::LENGTH * 2 {
+            // A frame drawn while a transition plays: its gap counted.
+            if bench.playing.is_some_and(|at| now - at <= ENTER) {
+                if let Some(last) = bench.motion_last.replace(now) {
+                    bench.motion.push(now - last);
+                }
+            }
+            let tick = ((elapsed - Bench::LENGTH).as_millis() / Bench::TICK.as_millis()) as usize;
+            if tick >= bench.played {
+                (bench.played, bench.playing, bench.motion_last) = (tick + 1, Some(now), Some(now));
+                // In, out, in, out, … the newest steps' drawer; every other opening, the content comes in again with it.
+                let group = self.rows_shown.iter().rev().find_map(|row| match *row {
+                    Row::Steps { first, end } => Some((first, end)),
+                    Row::Line(_) => None,
+                });
+                match (group, tick % 2) {
+                    (Some((first, end)), 0) => {
+                        if tick % 4 == 0 {
+                            self.motions += 1;
+                            self.entered = self.motions;
+                        }
+                        self.toggle_drawer(first, end, cx);
+                    }
+                    (Some(_), _) => self.close_drawer(cx),
+                    (None, _) => {
+                        self.motions += 1;
+                        self.entered = self.motions;
+                    }
+                }
+            }
             window.request_animation_frame();
             return;
         }
@@ -1260,7 +1543,7 @@ impl Galaius {
             Some(summary) => format!(
                 "frames {} over {:.1} s scrolling {} lines: frame gap p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms; view build p95 {:.3} ms; drawing thread per frame on CPU p50 {:.2} p95 {:.2} ms, waiting for a CPU p95 {:.2} max {:.2} ms; first list {} ms\n",
                 summary.frames,
-                elapsed.as_secs_f64(),
+                Bench::LENGTH.as_secs_f64(),
                 self.state.lines.len(),
                 summary.p50_ms,
                 summary.p95_ms,
@@ -1275,6 +1558,14 @@ impl Galaius {
             ),
             None => "no frames measured\n".into(),
         };
+        let report = format!(
+            "{report}transitions {} (steps drawer in and out, content coming in every other opening): {} frames drawn while one played, gap p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms\n",
+            bench.played,
+            bench.motion.len(),
+            crate::meter::percentile(&bench.motion, 0.5),
+            crate::meter::percentile(&bench.motion, 0.95),
+            crate::meter::percentile(&bench.motion, 1.0),
+        );
         eprint!("galaius-window bench: {report}");
         let _ = std::fs::write(&bench.out, report);
     }
@@ -1287,7 +1578,7 @@ impl Render for Galaius {
             let since = crate::STARTED.get().map_or(0, |started| started.elapsed().as_millis());
             eprintln!("galaius-window: first frame {since} ms after the program started ({} conversations kept from the last start)", self.state.conversations.len());
         }
-        self.bench_frame(window);
+        self.bench_frame(window, cx);
         self.pane_width = window.viewport_size().width - self.sidebar_width;
         let theme = self.theme.clone();
         let body = match self.state.phase.clone() {
@@ -1317,7 +1608,7 @@ impl Render for Galaius {
             Phase::SigningIn => self.notice("Connexion à Galaius", "Autorisez cette fenêtre dans la page Galaius ouverte dans votre navigateur.".into(), None, cx),
             Phase::Failed(why) => self.notice("Connexion impossible", error_words(&why, true), Some(why), cx),
         };
-        if let Some(bench) = self.bench.as_mut().filter(|bench| bench.started.is_some() && !bench.done) {
+        if let Some(bench) = self.bench.as_mut().filter(|bench| bench.started.is_some_and(|started| started.elapsed() < Bench::LENGTH)) {
             bench.render.push(built.elapsed());
         }
         div()
@@ -1328,6 +1619,10 @@ impl Render for Galaius {
             .on_action(cx.listener(|view, _: &PreviousConversation, _, cx| view.walk(-1, cx)))
             .on_action(cx.listener(|view, _: &Search, window, cx| view.search.update(cx, |search, cx| search.focus(window, cx))))
             .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
+                // No search to clear: Escape closes the drawer.
+                if view.query.is_empty() && view.drawer.as_ref().is_some_and(|drawer| !drawer.closing) {
+                    return view.close_drawer(cx);
+                }
                 view.list_changed(cx);
                 view.search.update(cx, |search, cx| search.set_value("", window, cx));
                 view.query.clear();

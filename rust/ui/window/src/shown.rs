@@ -1,8 +1,7 @@
-//! What the conversation's list draws, row by row: each line, except a run of tool steps, which is one row (« 42 étapes »)
-//! until he opens it (visual-critic 7595fe80: 40-60 mono lines in a row read as a log). Pure, so the list's rows and the
-//! smallest change between two of its versions are computed and tested apart from drawing.
+//! What the conversation's list draws, row by row: each line, except a run of tool steps, which is one row (« 42 étapes »;
+//! visual-critic 7595fe80: 40-60 mono lines in a row read as a log) whose steps show in the drawer beside the stream. Pure,
+//! so the list's rows and the smallest change between two of its versions are computed and tested apart from drawing.
 
-use std::collections::HashSet;
 use std::ops::Range;
 
 use galaius_ui_core::api::{ItemKind, TranscriptItem};
@@ -14,23 +13,23 @@ pub const GROUP_MIN: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
     Line(usize),
-    /// Steps `lines[first..end]`, drawn as one row; `open`: each step follows it as its own row.
-    Steps { first: usize, end: usize, open: bool },
+    /// Steps `lines[first..end]` (with the narration between them), drawn as one row.
+    Steps { first: usize, end: usize },
 }
 
 /// A row's identity across versions of the list (lines named by their own key, `State::line_key`): the same identity is the
 /// same drawing, so its measured height is kept.
-pub type Identity = (u8, usize, usize, bool);
+pub type Identity = (u8, usize, usize);
 
 /// Lines a group may hold between its steps: the agent's narration of them.
 fn narrates(line: &TranscriptItem) -> bool {
     matches!(line.kind, ItemKind::Step | ItemKind::Said | ItemKind::Stated)
 }
 
-/// The rows of `lines`; `opened`: the keys of the groups' first steps he opened; `key`: a line's own key. A group runs from
+/// The rows of `lines`. A group runs from
 /// a step to the last step of the steps and narration that follow it (his message, an answer or an error ends it); the
 /// words after its last step stay rows of their own: the agent's latest words are never folded away.
-pub fn rows(lines: &[TranscriptItem], opened: &HashSet<usize>, key: impl Fn(usize) -> usize) -> Vec<Row> {
+pub fn rows(lines: &[TranscriptItem]) -> Vec<Row> {
     let mut rows = Vec::with_capacity(lines.len());
     let mut at = 0;
     while at < lines.len() {
@@ -39,11 +38,7 @@ pub fn rows(lines: &[TranscriptItem], opened: &HashSet<usize>, key: impl Fn(usiz
             let steps = lines[at..at + stretch].iter().filter(|line| line.kind == ItemKind::Step).count();
             let end = at + lines[at..at + stretch].iter().rposition(|line| line.kind == ItemKind::Step).map_or(1, |last| last + 1);
             if steps >= GROUP_MIN {
-                let open = opened.contains(&key(at));
-                rows.push(Row::Steps { first: at, end, open });
-                if open {
-                    rows.extend((at..end).map(Row::Line));
-                }
+                rows.push(Row::Steps { first: at, end });
                 at = end;
                 continue;
             }
@@ -61,9 +56,17 @@ pub fn latest(lines: &[TranscriptItem]) -> Option<&str> {
 
 pub fn identity(row: Row, key: impl Fn(usize) -> usize) -> Identity {
     match row {
-        Row::Line(at) => (0, key(at), 0, false),
-        Row::Steps { first, end, open } => (1, key(first), key(end - 1), open),
+        Row::Line(at) => (0, key(at), 0),
+        Row::Steps { first, end } => (1, key(first), key(end - 1)),
     }
+}
+
+/// The group of `rows` starting at line `first`: its lines' range.
+pub fn group(rows: &[Row], first: usize) -> Option<(usize, usize)> {
+    rows.iter().find_map(|row| match *row {
+        Row::Steps { first: at, end } if at == first => Some((at, end)),
+        _ => None,
+    })
 }
 
 /// The smallest change from `old` to `new`: the rows replaced and how many take their place (None: the same list). The
