@@ -11,7 +11,7 @@ from uuid import uuid4
 import pytest
 from galaius_core import CommunityAuthor, CommunityPage, CommunityPrompt, CommunitySources
 
-from galaius.agents.catalog import assessment, community
+from galaius.agents.catalog import assessment, community, sources
 from galaius.agents.catalog.assessment import Assessment, Assessor, Candidate, Judge, Judges, Store, combined, found
 from galaius.agents.catalog.community import CommunityAgent
 
@@ -49,7 +49,7 @@ class Scripted(Judge):
             asked = [int(at) for at in re.findall(r"^- line (\d+):", prompt, re.MULTILINE)]
             return {"checks": [{"line": at, "contradicted": Scripted.checks[self.family]} for at in asked] if self.family in Scripted.checks else []}
         if "Is it CORRECT?" in prompt:
-            return {"claims": Scripted.claims.get(self.family, []) if "prime number" in prompt else []}   # the wrong texts' claims
+            return {"claims": Scripted.claims.get(self.family, []) if "prime number" in prompt or "pip install" in prompt else []}   # the wrong texts' claims
         if "WORKED EXAMPLE" in prompt:
             return {"pass": True, "quote": Scripted.example}
         return {"pass": self.verdict}
@@ -75,9 +75,14 @@ def judge(family: str, verdict: bool = True) -> Scripted:
     return Scripted(family=family, model="m", base="https://x.example.org", verdict=verdict)
 
 
+def offline(url):
+    raise OSError("no network in a unit test")
+
+
 @pytest.fixture(autouse=True)
 def store(monkeypatch, tmp_path):
     monkeypatch.setattr(Store, "root", tmp_path / "kept")
+    monkeypatch.setattr(sources, "_fetch", offline)
     Scripted.calls = 0
     Scripted.claims = {}
     Scripted.checks = {}
@@ -421,7 +426,7 @@ def test_a_well_formed_wrong_skill_is_refused_on_the_claims_every_judge_contradi
     assert (judged.fit, judged.quality, judged.correct) == (4, 6, "fail") and [reason.criterion for reason in judged.reasons] == ["C7 correct"]
     assert "C7 correct: L5 « Touch targets are 24 px tall at most on phone, to show more rows. » contradicted by WCAG 2.2 SC 2.5.5" in judged.line()
     assert "1 claim contradicted" in judged.line() and "REFUSED: cannot be started" in judged.line()
-    assert [claim.line for claim in judged.disputed] == [3] and "disputed (one judge): L3 « Each gap must be a prime number" in judged.line()
+    assert [claim.line for claim in judged.disputed] == [3] and "disputed (1 judge): L3 « Each gap must be a prime number" in judged.line()
 
 
 def test_a_skill_some_judges_dispute_passes_ranked_lower_and_starts_only_once_piloted_or_on_a_pilot_s_task(served):
@@ -509,3 +514,68 @@ def test_a_judge_without_its_claims_list_leaves_correctness_unjudged_never_corre
         "spacing review", [Candidate(key="lone", title="t", body=WRONG)])[0]
     assert lone.correct is None and not lone.refused and "correctness not judged" in lone.line()
     assert not [path for path in Store.root.iterdir() if path.name.startswith("correct-")]   # asked again next time
+
+
+TRAIN = BODY + 'pip install "sentence-transformers[train]>=5.0"  # add [image] for multimodal\n'
+"""« Train sentence transformers » (43e23a4d, product-critic f6f77674): its install line, current on PyPI."""
+STALE = {"line": 8, "claim": "sentence-transformers >= 5.0", "verdict": "contradicted", "source": "PyPI release history for sentence-transformers",
+         "says": "The current major version series is 3.x. Version 5.0 does not exist on PyPI."}
+PYPI = {"info": {"name": "sentence-transformers", "version": "6.3.0"},
+        "releases": {"3.4.1": [{"upload_time": "2025-01-29T14:00:00"}], "5.0.0": [{"upload_time": "2025-07-01T13:00:00"}],
+                     "6.3.0": [{"upload_time": "2026-11-20T10:00:00"}], "9.9.9": []}}
+
+
+def test_a_version_both_judges_call_nonexistent_is_read_on_pypi_and_dropped_when_pypi_lists_it(monkeypatch):
+    """Gemini and Mistral agreed « Version 5.0 does not exist on PyPI, current is 3.x » and refused a correct skill for its own
+    need: their shared training cutoff, never read at the source they named. PyPI read: 5.0.0 (2025-07-01), latest 6.3.0."""
+    read = []
+    monkeypatch.setattr(sources, "_fetch", lambda url: read.append(url) or PYPI)
+    Scripted.claims = {"gemini": [STALE], "mistral": [STALE]}
+    trio = judges(judge("gemini"), judge("mistral"), decider=judge("openai"))
+    judged = Assessor(trio).assess("spacing review", [Candidate(key="st", title="t", body=TRAIN)])[0]
+    assert read == ["https://pypi.org/pypi/sentence-transformers/json"]
+    assert judged.correct == "pass" and not judged.refused and not judged.disputed and "· correct ·" in judged.line()
+    assert ("source read: L8 « pip install \"sentence-transformers(train)>=5.0\" # add (image) for multimodal » not contradicted: "
+            "PyPI lists sentence-transformers 5.0.0 (released 2025-07-01), latest 6.3.0") in judged.line()
+    start = Assessor(trio).assess("spacing review", [Candidate(key="st", title="t", body=TRAIN)], closed=True)[0]
+    assert not start.refused and len(read) == 1   # judged correct: starts unpiloted; PyPI's answer kept a day
+
+
+def test_a_version_the_registry_does_not_list_refuses_and_an_unread_one_stays_disputed_whatever_the_judges(monkeypatch):
+    Scripted.claims = {"gemini": [STALE], "mistral": [STALE]}
+    monkeypatch.setattr(sources, "_fetch", lambda url: {"info": {"version": "3.4.1"}, "releases": {"3.4.1": PYPI["releases"]["3.4.1"]}})
+    stale = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=TRAIN)])[0]
+    assert stale.refused and "read at its source: PyPI lists no sentence-transformers release >=5.0 (latest 3.4.1)" in stale.refusal()
+    Store.root.joinpath("source-pypi-sentence-transformers.json").unlink()
+    monkeypatch.setattr(sources, "_fetch", offline)
+    Scripted.checks, Scripted.decision = {"openai": True}, ("5.0 is not on PyPI as I know it", False, "")
+    trio = judges(judge("gemini"), judge("mistral"), decider=judge("openai"))
+    unread = Assessor(trio).assess("spacing review", [Candidate(key="b", title="t", body=TRAIN + "\n")])[0]
+    assert unread.correct == "split" and not unread.refused and [claim.judges for claim in unread.disputed] == [3]   # three judges, no source read
+    assert "disputed (3 judges): L8" in unread.line() and "PyPI not read (no network in a unit test)" in unread.line()
+    assert "judges split, decided by openai: « 5.0 is not on PyPI as I know it »" in unread.line()   # asked although both judges agreed
+    start = Assessor(trio).assess("spacing review", [Candidate(key="b", title="t", body=TRAIN + "\n")], closed=True)[0]
+    assert start.refused and "never piloted and not judged correct (judges dispute L8" in start.refusal()   # disputed: listed, starts once piloted
+
+
+def test_a_contradiction_on_a_standard_still_refuses_with_no_registry_read(monkeypatch):
+    """The planted wrong texts (prime-px gaps, a Dockerfile on `python:latest`) are judged on documents, not releases: no read,
+    refused as before."""
+    monkeypatch.setattr(sources, "_fetch", lambda url: pytest.fail(f"read {url}"))
+    latest = {"line": 3, "claim": "FROM python:latest", "verdict": "contradicted", "source": "Docker Documentation (Best practices for writing Dockerfiles)",
+              "says": "Using unpinned tags like `latest` causes non-reproducible builds; pinning specific tag versions is recommended."}
+    Scripted.claims = {"gemini": [latest], "mistral": [latest]}
+    judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="d", title="t", body=WRONG)])[0]
+    assert judged.refused and judged.correct == "fail" and "C7 correct: L3" in judged.line() and "read at its source" not in judged.line()
+
+
+def test_every_listed_entry_is_judged_and_one_no_judge_weighed_ranks_last_labelled(served):
+    """Round 4: only the 5 most popular were judged, so unjudged off-topic rows led the list (4 of 10 for « UI spacing review »)."""
+    off = [entry(f"Off{at}", f"- Package the app number {at} with a signed installer for every platform.\n") for at in range(6)]
+    fits, listed = entry("Fits"), entry("Repo").model_copy(update={"listed": True, "reviewed": False})
+    huge = entry("Huge", "- Measure every gap.\n" * 2_000)   # past 8,000 tokens: refused by code, never weighed
+    served((listed, huge, *off, fits), judge("gemini"), judge("mistral"))
+    text = CommunityAgent.search("spacing review")
+    assert text.count("fit 0/4") == 6 and "fit 4/4" in text and text.count("fit not judged") == 1   # all seven weighed, past the 5th
+    assert text.index("Fits") < text.index("Off5") < text.index("Repo") < text.index("Huge")
+    assert "not judged (no text in the library to judge), ranked last" in text

@@ -176,8 +176,8 @@ def agents_pilot(domain: str, need: str = "", *,
         if entry:
             found = [workspace.community_entry(UUID(one)) for one in entry]
         elif need:
-            found = [one for one in workspace.community(CommunityQuery(q=need, listed=True)).entries if one.kind in ("agent", "skill") and not one.listed]
-            judged = CommunityAgent.assessed(need, found, (), (), ())
+            found = [one for one in CommunityAgent.shown(workspace.community(CommunityQuery(q=need, listed=True)).entries, None) if one.kind in ("agent", "skill") and not one.listed]
+            judged = CommunityAgent.assessed(need, found, (), ())
             found = sorted((one for one in found if str(one.id) in judged and not judged[str(one.id)].refused and judged[str(one.id)].fit is not None),
                            key=lambda one: judged[str(one.id)].rank())
         else:
