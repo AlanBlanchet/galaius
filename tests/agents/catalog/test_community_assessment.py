@@ -344,3 +344,22 @@ def test_a_claim_one_judge_raises_goes_to_the_other_confirmed_it_refuses_denied_
     Scripted.checks = {"mistral": False}
     denied = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="b", title="t", body=WRONG + "\n")])[0]
     assert denied.correct == "pass" and not denied.refused and "correct ·" in denied.line()
+
+
+def test_a_judge_without_its_claims_list_leaves_correctness_unjudged_never_correct_nor_refused_on_the_other_alone(served):
+    """tester b6458438: an answer with no `claims` list (malformed, cut on a long text) read as « judged correct » let an
+    unpiloted entry start; one judge failing let the other's lone claim refuse with no one to check it."""
+
+    class Mute(Scripted):
+        def ask(self, prompt, key):
+            return {"reason": "cut"} if "Is it CORRECT?" in prompt else super().ask(prompt, key)
+
+    unclear = entry("Unclear", WRONG)
+    served((unclear,), Mute(family="gemini", model="m", base="https://x.example.org"), Mute(family="mistral", model="m", base="https://x.example.org"))
+    with pytest.raises(ValueError, match="never piloted and not judged correct \\(its claims not judged\\)"):
+        CommunityAgent.read(str(unclear.id), "spacing review")
+    Scripted.claims = {"mistral": [TOUCH | {"line": 2}]}
+    lone = Assessor(judges(Mute(family="gemini", model="m", base="https://x.example.org"), judge("mistral"))).assess(
+        "spacing review", [Candidate(key="lone", title="t", body=WRONG)])[0]
+    assert lone.correct is None and not lone.refused and "correctness not judged" in lone.line()
+    assert not [path for path in Store.root.iterdir() if path.name.startswith("correct-")]   # asked again next time

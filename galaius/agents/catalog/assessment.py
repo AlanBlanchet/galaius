@@ -574,12 +574,15 @@ class Assessor:
         contradicts with a named source; a claim only some judges raised goes to each other judge with the source it was
         contradicted by (`CHECK`): confirmed by all of them it is contradicted by `everyone` (a reason), denied by one it is
         dropped (a judge reading its source again finds no contradiction), unanswered it stays disputed. `fail` when a claim
-        is contradicted by everyone, `split` when one stays disputed, `pass` otherwise; None when no judge answered."""
+        is contradicted by everyone, `split` when one stays disputed, `pass` otherwise; None when a judge gave no answer
+        holding its claims list (an error, a malformed or cut answer): never « judged correct » on fewer judges than asked,
+        nor refused on one judge's claim with no other to check it; not kept, asked again next time."""
         key = f"correct-{CORRECT_RUBRIC}-{'+'.join(self.judges.families)}-{candidate.digest}"
         if (kept := self.store.read(key)) is None:
             lines = candidate.body.splitlines()
-            raised = {family: [claim.model_dump() for claim in _contradicted(answer, lines)] for family, answer in self.judges.answers(self._frame(candidate) + CORRECT)}
-            if not raised:
+            raised = {family: [claim.model_dump() for claim in _contradicted(answer, lines)]
+                      for family, answer in self.judges.answers(self._frame(candidate) + CORRECT) if isinstance(answer.get("claims"), list)}
+            if len(raised) < len(self.judges.judges):
                 return None, []
             checks: dict[str, dict[str, bool]] = {}
             for family in raised:
