@@ -167,8 +167,6 @@ jobs:
         working-directory: clients/vscode
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.release.outputs.tag }}  # the tagged commit: the code computers got as this version
       - name: Install uv  # compile runs the Python type/data generators
         uses: astral-sh/setup-uv@v6
         with:
@@ -242,6 +240,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read  # the push run of the tagged commit's code (below)
     outputs:
       created: ${{ steps.tag.outputs.created }}
       tag: ${{ steps.tag.outputs.tag }}
@@ -262,6 +261,8 @@ jobs:
           echo "version=$py" >> "$GITHUB_OUTPUT"
       - name: Create & push tag if new
         id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           version="${{ steps.version.outputs.version }}"
           tag="v$version"
@@ -271,6 +272,11 @@ jobs:
           stamped="$(git log -n 1 --format=%H -G "^version *= *\"${version//./\\.}\"" -- pyproject.toml)"
           if [ -z "$stamped" ]; then echo "::error::no commit wrote version $version in pyproject.toml"; exit 1; fi
           echo "$tag names ${stamped}, the commit that wrote $version (HEAD is $(git rev-parse HEAD))"
+          # This run tested HEAD; the tagged commit is proven by its own push run: a version-only commit
+          # (`[skip ci]`) by the newest commit under it that is not one, whose ci run must have succeeded.
+          code="$(git rev-list -n 1 --invert-grep --grep='via the deploy queue \[skip ci\]' "$stamped")"
+          passed="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$code" --event push --json conclusion --jq 'map(.conclusion) | index("success") != null')"
+          if [ "$passed" != true ]; then echo "::error::$tag: no successful ci push run on ${code} (the code ${stamped} carries); not tagged"; exit 1; fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git tag -a "$tag" "$stamped" -m "galaius $tag"
