@@ -57,7 +57,7 @@ sizes! {
     mark = "size" "mark", mark_large = "size" "mark-large",
     caption = "typography" "caption-font-size", caption_line = "typography" "caption-line-height",
     small = "typography" "body-small-font-size", small_line = "typography" "body-small-line-height",
-    body = "typography" "body-font-size",
+    body = "typography" "body-font-size", body_line = "typography" "body-line-height",
     heading = "typography" "heading-small-font-size", heading_line = "typography" "heading-small-line-height",
 }
 

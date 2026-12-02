@@ -205,9 +205,18 @@ impl Client {
         })
     }
 
-    /// A conversation's newest page, and the channel it is read on through.
-    pub fn stream_page(&self, workspace: &str, run: &str) -> Result<StreamPage, Error> {
-        self.get(&format!("/workspaces/{}/project-conversations/{}/events?page={FIRST_PAGE}", encode(workspace), encode(run)))
+    /// A conversation's newest page, and the channel it is read on through. The by-id read finds a PC run only while its
+    /// PC still lists it (or the server keeps a copy); an older one is read on its PC's own route, as the platform's page
+    /// reads it (visual-critic 7595fe80: 8 of 17 older conversations opened empty on that 404).
+    pub fn stream_page(&self, workspace: &str, run: &str, machine: Option<&str>) -> Result<StreamPage, Error> {
+        match self.get(&format!("/workspaces/{}/project-conversations/{}/events?page={FIRST_PAGE}", encode(workspace), encode(run))) {
+            Err(Error::Refused(404)) if machine.is_some() => {
+                let machine = machine.expect("checked");
+                let events = self.get(&format!("/workspaces/{}/machines/{}/agents/{}/events?wait=0", encode(workspace), encode(machine), encode(run)))?;
+                Ok(StreamPage { machine_id: Some(machine.to_owned()), events })
+            }
+            read => read,
+        }
     }
 
     /// The lines past `cursor`, the server holding the read until there are some (or `HOLD_SECONDS`).

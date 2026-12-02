@@ -24,10 +24,10 @@ pub fn backoff(failures: u32) -> Duration {
 }
 
 /// Follows `run` until `deliver` answers false or the session ends. Blocking: run it on its own thread.
-pub fn follow(client: &Client, workspace: &str, run: &str, mut deliver: impl FnMut(Update) -> bool) {
+pub fn follow(client: &Client, workspace: &str, run: &str, machine: Option<&str>, mut deliver: impl FnMut(Update) -> bool) {
     let mut failures = 0u32;
     let (channel, mut cursor, mut seen) = loop {
-        match client.stream_page(workspace, run) {
+        match client.stream_page(workspace, run, machine) {
             Ok(page) => {
                 let channel = Channel::from(page.machine_id);
                 let (cursor, seen, older) = (page.events.cursor.unwrap_or(0), page.events.seen.clone(), page.events.older());
@@ -51,11 +51,17 @@ pub fn follow(client: &Client, workspace: &str, run: &str, mut deliver: impl FnM
         match client.stream_after(workspace, &channel, run, cursor, seen.as_deref()) {
             Ok(window) => {
                 failures = 0;
+                // A cursor that moved back: the run's record was written again shorter (a resumed run) and the PC read it
+                // from its start, with no word of it (visual-critic 7595fe80: « 150 nouvelles lignes » of 135). Those lines
+                // are the whole stream again, never lines past what is shown.
+                let restarted = restarted(cursor, window.cursor);
                 cursor = window.cursor.unwrap_or(cursor);
                 seen = window.seen.clone().or(seen);
+                let older = window.older();
                 let lines = window.lines();
+                let update = if restarted { Update::Opened { run: run.into(), lines, channel: channel.clone(), older } } else { Update::More { run: run.into(), lines } };
                 // An empty answer (the hold ran out) still asks whether the view is there.
-                if !deliver(Update::More { run: run.into(), lines }) {
+                if !deliver(update) {
                     return;
                 }
             }
@@ -71,6 +77,11 @@ pub fn follow(client: &Client, workspace: &str, run: &str, mut deliver: impl FnM
     }
 }
 
+/// Whether a held read started the stream over: its cursor is behind the one it was asked from.
+fn restarted(asked: i64, read: Option<i64>) -> bool {
+    read.is_some_and(|read| read < asked)
+}
+
 /// Whether a failure is worth trying again: a dropped line or a busy server is; a lost session or a gone run is not.
 fn retries(error: &Error) -> bool {
     !matches!(error, Error::SignedOut | Error::Refused(400..=404) | Error::Unreadable(_))
@@ -84,6 +95,12 @@ mod tests {
     fn backoff_doubles_up_to_thirty_seconds() {
         let waits: Vec<u64> = (1..=8).map(|failures| backoff(failures).as_secs()).collect();
         assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
+    }
+
+    #[test]
+    fn a_cursor_moving_back_starts_the_stream_over() {
+        assert!(restarted(247_371, Some(11_799)));
+        assert!(!restarted(247_371, Some(247_371)) && !restarted(247_371, Some(250_000)) && !restarted(247_371, None));
     }
 
     #[test]

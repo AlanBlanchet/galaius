@@ -63,6 +63,14 @@ pub struct Conversation {
     pub last_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub machine_name: Option<String>,
+    /// The PC it ran on (a PC conversation): its stream is read there when the by-id read no longer finds it.
+    #[serde(default)]
+    pub machine_id: Option<String>,
+    /// Its PC was removed from galaius (its lines are read nowhere now), or is not connected.
+    #[serde(default)]
+    pub pc_removed: bool,
+    #[serde(default)]
+    pub pc_off: bool,
     #[serde(default)]
     pub agents: Option<u32>,
     /// Why it ended, when it says (`usage_limit`, `capped`, `stopped`…): a row says that, never the vendor's status line.
@@ -223,5 +231,6 @@ mod tests {
         assert_eq!((page.items.len(), page.before), (1, Some(100346)));
         let first: TranscriptPage = serde_json::from_value(serde_json::json!({"items": [], "before": null})).unwrap();
         assert_eq!(first.before, None);
+
     }
 }
