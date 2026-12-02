@@ -1371,9 +1371,10 @@ refreshSelection(false);
 // The cold composer's route, model and text live in the webview's own state as well: the live route list repaints this
 // document when it differs from the remembered one, and a Start refused after that repaint must not lose what was written.
 const coldDraftKept = Boolean(form && messageBox && routeSelect && selectionBox && form.dataset.coldStart === "1");
-function keepColdDraft(text) {
+function keepColdDraft(text, focused = document.activeElement === messageBox) {
   vscode.setState({ ...(vscode.getState() || {}), coldDraft: {
-    text, route: routeSelect.value, kind: selectionKind(), selection: selectionBox.value } });
+    text, route: routeSelect.value, kind: selectionKind(), selection: selectionBox.value,
+    focused, caret: messageBox.selectionStart } });
 }
 function dropColdDraft() {
   const { coldDraft, ...rest } = vscode.getState() || {};
@@ -1391,8 +1392,22 @@ if (coldDraftKept) {
   }
   if (draft && draft.text && !messageBox.value) messageBox.value = draft.text;
   refreshComposerAvailability();
+  // Typing goes on into the repainted box: keys sent after a repaint that left the box unfocused went nowhere.
+  // Only while this webview holds focus (VS Code hands it back to a replaced document a few ms after load), never from the editor.
+  if (draft && draft.focused && !messageBox.disabled) {
+    const caret = Math.min(Number(draft.caret) || messageBox.value.length, messageBox.value.length);
+    const resume = () => { messageBox.focus(); messageBox.setSelectionRange(caret, caret); };
+    if (document.hasFocus()) resume();
+    else {
+      window.addEventListener("focus", resume, { once: true });
+      setTimeout(() => window.removeEventListener("focus", resume), 1000);
+    }
+  }
   const keep = () => keepColdDraft(messageBox.value);
   messageBox.addEventListener("input", keep);
+  messageBox.addEventListener("focus", keep);
+  // A document being replaced never runs this timer; focus that really left (another control, the editor) is recorded.
+  messageBox.addEventListener("blur", () => setTimeout(() => keepColdDraft(messageBox.value, false), 0));
   selectionBox.addEventListener("input", keep);
   routeSelect.addEventListener("change", keep);
   document.querySelectorAll('input[name="selection-kind"]').forEach((radio) => radio.addEventListener("change", keep));
