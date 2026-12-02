@@ -295,6 +295,8 @@ class CatalogConnection(BaseModel):
         if now - self._tidied.get(str(folder), -_DAY) < _DAY:
             return
         self._tidied[str(folder)] = now
+        with suppress(OSError):  # made private as it is created, an existing one made private again: no other user lists its keys
+            PRIVATE_FILES.directory(folder.parent)
         top = folder.parent.parent
         # The tool list and the switch rule were kept under their own key (server and company alone).
         own = hashlib.sha256(f"{self.endpoint}\0{self.workspace_id}".encode()).hexdigest()[:16]
