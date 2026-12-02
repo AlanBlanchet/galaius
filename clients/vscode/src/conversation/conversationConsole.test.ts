@@ -182,8 +182,9 @@ test("the cold composer starts on an available session and scales model choice b
   assert.match(explicitApi, /<option value="" selected disabled>Choose a route<\/option>/,
     "without an available local session, no paid route is chosen on the user's behalf");
   assert.doesNotMatch(explicitApi, /<option value="metered-api" selected/);
-  assert.match(explicitApi, /id="message"[^>]*disabled/,
+  assert.match(explicitApi, /<button type="submit" disabled>Start/,
     "Start remains unavailable until the user explicitly chooses the API route");
+  assert.doesNotMatch(explicitApi, /id="message"[^>]*disabled/, "the text can be written before that choice");
   assert.match(explicitApi, /refreshComposerAvailability[\s\S]*routeSelect\.selectedOptions/,
     "route change is what enables the composer after billing has become visible");
   assert.match(explicitApi, /data-charge="metered_api"/,
@@ -826,8 +827,10 @@ test("the installed compiled ChatView cold-starts a root conversation without ch
       } else {
         assert.match(html, /<option value="" selected disabled>Choose a route<\/option>/,
           `${scenario.name} must require an explicit billed-route choice`);
-        assert.match(html, /id="message"[^>]*disabled/,
-          `${scenario.name} must stay disabled before that choice`);
+        assert.doesNotMatch(html, /id="message"[^>]*disabled/,
+          `${scenario.name}: text can be written before that choice`);
+        assert.match(html, /<button type="submit" disabled>Start/,
+          `${scenario.name}: nothing starts before that choice`);
       }
 
       assert.ok(receive, `${scenario.name} did not install the webview message listener`);
@@ -1576,6 +1579,8 @@ test("a cold composer repainted by the live route list keeps the picked route, m
   });
   const patch = consoleRoutesPatch({ version: 1, cataloged_at: 1787875300, criteria: ["best-fit"],
     routes: [route("picked-api", "available"), route("added-api", "available"), route("first-api", "policy_blocked")] } as never);
+  const switchedOff = consoleRoutesPatch({ version: 1, cataloged_at: 1787875400, criteria: ["best-fit"],
+    routes: [{ ...route("picked-api", "policy_blocked"), reason: "provider-a is switched off" }, route("added-api", "available")] } as never);
   const html = document({
     phase: "ready",
     catalog: { version: 1, routes: [route("first-api", "available"), route("picked-api", "available")], criteria: ["best-fit"],
@@ -1604,13 +1609,24 @@ const kept = vscode.saved.coldDraft.text === "Explain this workspace, briefly" &
 document.getElementById("composer").requestSubmit();
 window.dispatchEvent(new MessageEvent("message", { data: { type: "started", ok: true } }));
 const dropped = !("coldDraft" in vscode.saved);
-document.body.dataset.draft = [restored, patched, kept, dropped].join(",");
+box.value = "Typing on";
+box.focus();
+window.dispatchEvent(new MessageEvent("message", { data: ${JSON.stringify(switchedOff)} }));
+const notice = document.getElementById("console-live-state");
+const switched = !box.disabled && document.activeElement === box && box.value === "Typing on" &&
+  document.querySelector('#composer button[type="submit"]').disabled &&
+  /picked-api.*no longer available: provider-a is switched off/.test(notice.textContent) && !notice.hidden;
+const before = vscode.messages.length;
+document.getElementById("composer").requestSubmit();
+const refusedStart = vscode.messages.length === before;
+document.body.dataset.draft = [restored, patched, kept, dropped, switched, refusedStart].join(",");
 </script>`);
   fs.writeFileSync(page, html);
   try {
     const rendered = execFileSync(chrome, ["--headless=new", "--no-sandbox", "--disable-gpu", `--user-data-dir=${profile}`,
       "--dump-dom", page], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    assert.match(rendered, /data-draft="true,true,true,true"/, "restored, patched in place, kept on input, dropped once started");
+    assert.match(rendered, /data-draft="true,true,true,true,true,true"/,
+      "restored, patched in place, kept on input, dropped once started, typeable when the picked route switched off, no start without one");
   } finally {
     fs.rmSync(profile, { recursive: true, force: true });
     fs.rmSync(page, { force: true });

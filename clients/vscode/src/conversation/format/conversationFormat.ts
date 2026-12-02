@@ -1219,7 +1219,7 @@ export function chatDocument(
          data-lifecycle-locked="${lifecycleLocked ? "1" : "0"}">
          <ul id="palette" role="listbox" aria-label="Commands" hidden>${menu}</ul>
          <textarea id="message" rows="3" data-ready-placeholder="${escapeHtml(readyPlaceholder)}"
-                   ${canSend ? "" : "disabled "}placeholder="${
+                   ${canSend || (coldStart && !lifecycleLocked) ? "" : "disabled "}placeholder="${
            canStart || canSend ? escapeHtml(readyPlaceholder)
                 : providerChild ? "Inspect here; continue from the parent conversation"
                 : readOnly ? "One of your own sessions — watch here, reply in its window"
@@ -1330,9 +1330,12 @@ function refreshComposerAvailability() {
     routeSelect && routeSelect.value && routeSelect.selectedOptions[0]?.dataset.available === "1"
   );
   const enabled = lifecycleReady && routeReady;
-  messageBox.disabled = !enabled;
+  // Text can be written before a route is picked, or after the picked one was switched off: only starting needs a route.
+  messageBox.disabled = !lifecycleReady;
   if (enabled && messageBox.dataset.readyPlaceholder) {
     messageBox.placeholder = messageBox.dataset.readyPlaceholder;
+  } else if (lifecycleReady) {
+    messageBox.placeholder = "Choose a route to start a conversation";
   }
   const submit = form.querySelector('button[type="submit"]');
   if (submit) submit.disabled = !enabled;
@@ -1382,7 +1385,11 @@ function refreshSelection(reset) {
   }
   refreshComposerAvailability();
 }
-if (routeSelect) routeSelect.addEventListener("change", () => refreshSelection(true));
+if (routeSelect) routeSelect.addEventListener("change", () => {
+  const notice = document.getElementById("console-live-state");
+  if (notice && notice.dataset.routeGone === "1") { notice.hidden = true; notice.textContent = ""; delete notice.dataset.routeGone; }
+  refreshSelection(true);
+});
 document.querySelectorAll('input[name="selection-kind"]').forEach((radio) => {
   radio.addEventListener("change", () => refreshSelection(true));
 });
@@ -1437,11 +1444,22 @@ window.addEventListener("message", (event) => {
   const msg = event.data;
   if (!msg || msg.type !== "routes" || !routeSelect || !selectionBox || !selectionSource) return;
   const picked = routeSelect.value;
+  const pickedLabel = routeSelect.selectedOptions[0]?.textContent || picked;
   const model = selectionBox.value;
   routeSelect.innerHTML = msg.routes;
-  const kept = Boolean(picked) && Array.from(routeSelect.options)
-    .some((option) => option.value === picked && option.dataset.available === "1");
+  const now = Array.from(routeSelect.options).find((option) => option.value === picked);
+  const kept = Boolean(picked) && now?.dataset.available === "1";
   if (kept) routeSelect.value = picked;
+  // The picked route switched off under the typist: say so where the composer reports its state; the text stays.
+  const notice = document.getElementById("console-live-state");
+  if (picked && !kept && notice) {
+    notice.hidden = false;
+    notice.className = "console-state error";
+    notice.setAttribute("role", "alert");
+    notice.dataset.routeGone = "1";
+    notice.textContent = pickedLabel + " is no longer available" + (now?.dataset.reason ? ": " + now.dataset.reason : "") +
+      ". Choose another route to start.";
+  }
   selectionSource.innerHTML = msg.selection;
   const issues = document.querySelector(".console-picker .route-issues");
   if (issues) issues.remove();
@@ -1522,7 +1540,7 @@ if (form) {
   const send = () => {
     const text = box.value;
     if (!text.trim()) return;
-    if (routeSelect && !routeSelect.value) return;
+    if (routeSelect && !(routeSelect.value && routeSelect.selectedOptions[0]?.dataset.available === "1")) return;
     inFlight = text;
     if (coldDraftKept) keepColdDraft(text);
     if (routeSelect && selectionBox) {
