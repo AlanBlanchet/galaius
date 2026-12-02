@@ -66,6 +66,16 @@ impl Render for EdgeDrag {
     }
 }
 
+/// The list drawn as a view of its own: its last frame is reused while nothing it shows changed (`Galaius::list_changed`),
+/// so the stream scrolling or streaming redraws the conversation alone.
+struct ListPane(WeakEntity<Galaius>);
+
+impl Render for ListPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.0.update(cx, |view, cx| view.sidebar(window, cx).into_any_element()).unwrap_or_else(|_| Empty.into_any_element())
+    }
+}
+
 /// What the network threads hand the view.
 pub enum Message {
     Core(Event),
@@ -130,6 +140,7 @@ pub struct Galaius {
     arrived_from: usize,
     search: Entity<InputState>,
     query: String,
+    list_pane: Entity<ListPane>,
     /// His message to the open conversation, being written.
     composer: Entity<TextareaState>,
     /// A message is on its way.
@@ -148,6 +159,7 @@ impl Galaius {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Rechercher une conversation"));
         cx.subscribe(&search, |view, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                view.list_changed(cx);
                 view.query = search.read(cx).value().to_string();
                 let effect = view.state.search(&view.query);
                 view.run(effect);
@@ -162,7 +174,12 @@ impl Galaius {
             }
         })
         .detach();
+        let me = cx.weak_entity();
+        let list_pane = cx.new(|_| ListPane(me));
         let focus = cx.focus_handle();
+        // The open row's ring says whether the keys walk the list: drawn again when the keyboard comes or goes.
+        cx.on_focus(&focus, window, |view, _, cx| view.list_changed(cx)).detach();
+        cx.on_blur(&focus, window, |view, _, cx| view.list_changed(cx)).detach();
         window.focus(&focus, cx);
         let (tx, rx) = async_channel::unbounded::<Message>();
         cx.spawn(async move |this, cx| {
@@ -219,6 +236,7 @@ impl Galaius {
             arrived_from: usize::MAX,
             search,
             query: String::new(),
+            list_pane,
             composer,
             sending: false,
             refused: None,
@@ -278,6 +296,10 @@ impl Galaius {
                 cx.notify();
             }
             Message::Core(event) => {
+                // The stream's news changes the conversation alone; every other event may change the list.
+                if !matches!(event, Event::Stream(_) | Event::Older { .. }) {
+                    self.list_changed(cx);
+                }
                 let fresh = matches!(event, Event::Selected(_) | Event::Stream(Update::Opened { .. }));
                 let first_list = matches!(event, Event::Listed(Ok(_))) && self.listed_after.is_none();
                 let (before, prepended) = (self.state.lines.len(), self.state.prepended);
@@ -411,6 +433,11 @@ impl Galaius {
             });
         })
         .detach();
+    }
+
+    /// The list draws again at the next frame (it is otherwise reused as it was).
+    fn list_changed(&self, cx: &mut Context<Self>) {
+        self.list_pane.update(cx, |_, cx| cx.notify());
     }
 
     fn select(&mut self, run: String, cx: &mut Context<Self>) {
@@ -1084,7 +1111,7 @@ impl Render for Galaius {
             Phase::Ready | Phase::Starting => div()
                 .size_full()
                 .flex()
-                .child(self.sidebar(window, cx))
+                .child(AnyView::from(self.list_pane.clone()).cached(StyleRefinement::default().w(self.sidebar_width).h_full().flex_none()))
                 // The list's edge: dragged, it sets the list's width.
                 .child(
                     div()
@@ -1117,6 +1144,7 @@ impl Render for Galaius {
             .on_action(cx.listener(|view, _: &PreviousConversation, _, cx| view.walk(-1, cx)))
             .on_action(cx.listener(|view, _: &Search, window, cx| view.search.update(cx, |search, cx| search.focus(window, cx))))
             .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
+                view.list_changed(cx);
                 view.search.update(cx, |search, cx| search.set_value("", window, cx));
                 view.query.clear();
                 view.open_steps.clear();
