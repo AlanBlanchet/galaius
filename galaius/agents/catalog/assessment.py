@@ -134,6 +134,8 @@ class Candidate(BaseModel):
     stars: int | None = None
     file: str = ""
     """Its source file whatever the commit (`pilot.file_of`): a pilot of the same file at another commit applies to it."""
+    score: float | None = None
+    """The server's community score (`CommunityRank.score`: installs a week and all time, stars, copies, freshness)."""
 
     @property
     def digest(self) -> str:
@@ -344,6 +346,8 @@ class Assessment(BaseModel):
     own: bool = False
     tokens: int
     stars: int | None = None
+    score: float | None = None
+    """The server's community score, its last key in a search (`rank`)."""
     fit: int | None = None
     subtasks: int = 0
     quality: int | None = None
@@ -381,11 +385,11 @@ class Assessment(BaseModel):
     def rank(self) -> tuple:
         """Its place in a search: tier, then share of the need's sub-tasks it fits, then a judges' split after the unanimous
         (design § 4: a split passes its gate and ranks below the unanimous ones; fit first: a unanimous 2/5 never outranks a
-        split 5/5). Equals keep the server's order (relevance, then its popularity measure, `CommunityRank`): stars alone
-        would put a repository's every file above the skill the community installs most (« frontend design »: ECC's 314 k
-        stars over anthropics' 1.2 M installs)."""
+        split 5/5), then the server's community score (installs a week and all time first: `CommunityRank`). Equals keep
+        the server's order; stars never rank here: they would put a repository's every file above the skill the community
+        installs most (« frontend design »: ECC's 314 k stars, score 34, over anthropics' 1.2 M installs, score 76)."""
         share = (self.fit or 0) / self.subtasks if self.subtasks else 0
-        return self.tier, -share, self.split
+        return self.tier, -share, self.split, -(self.score if self.score is not None else -1)
 
     def line(self) -> str:
         """`fit 3/4 · quality 5/6 · 1.2k tokens · ★ 50,664 · unproven (judges gemini, mistral)`, then why it is refused."""
@@ -437,7 +441,7 @@ class Assessor:
         for candidate in candidates:
             reasons = self.code(candidate)
             selected = not reasons and (chosen is None or candidate.key in chosen)
-            results[candidate.key] = Assessment(key=candidate.key, own=candidate.own, tokens=tokens(candidate.body), stars=candidate.stars,
+            results[candidate.key] = Assessment(key=candidate.key, own=candidate.own, tokens=tokens(candidate.body), stars=candidate.stars, score=candidate.score,
                                                 reasons=tuple(reasons), judged=False, judged_by=self.judges.said() if selected and not self.judges.judges else "")
             if selected:
                 to_judge.append(candidate)
@@ -481,7 +485,7 @@ class Assessor:
             fit, fit_split, fit_reasons = self.fit(candidate, need)
             reasons += fit_reasons
             split = split or fit_split
-        return Assessment(key=candidate.key, own=candidate.own, tokens=tokens(candidate.body), stars=candidate.stars, fit=fit,
+        return Assessment(key=candidate.key, own=candidate.own, tokens=tokens(candidate.body), stars=candidate.stars, score=candidate.score, fit=fit,
                           subtasks=len(need.subtasks) if need else 0, quality=quality, judged_by=self.judges.said(), split=split,
                           reasons=tuple(reasons))
 
