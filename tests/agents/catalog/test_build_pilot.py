@@ -115,3 +115,23 @@ def test_a_page_is_measured_in_chromium_with_nothing_reachable_but_itself():
         return {present: r.height < 44, said: `${Math.round(r.height)} px, ${document.title}`};""", widths=(360,))
     found = rendered.measure(page, [probe])
     assert found[0].present and found[0].said == "360 px: 30 px, blocked"
+
+
+def test_an_arm_ended_with_no_report_waits_its_quiet_time_and_an_unread_record_is_still_at_work(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    from galaius.agents import registry as reg
+    from galaius.agents.catalog import pilot as module
+    from galaius.agents.turns import handback
+
+    runs = {"r": SimpleNamespace(finished_at=time.time() - 60)}
+    said = {"r": ""}
+    monkeypatch.setattr(reg, "get_run", lambda run_id: runs.get(run_id))
+    monkeypatch.setattr(handback.Report, "of", classmethod(lambda cls, run: SimpleNamespace(pending=False, text=said["r"])))
+    assert module.arm_ended("r") is None                                   # its first turn ended on a progress line: it may go on
+    assert module.arm_ended("gone") is None                                # a record being rewritten reads as none for a moment
+    said["r"] = "Built it."
+    assert module.arm_ended("r") == ("Built it.", False)
+    said["r"], runs["r"].finished_at = "", time.time() - module.QUIET_S - 1
+    assert module.arm_ended("r") == ("", True)                             # quiet past its time: it failed

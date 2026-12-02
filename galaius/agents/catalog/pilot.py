@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
@@ -52,6 +53,8 @@ ARM_LIMIT = 12_000
 """Characters of an arm's report the judges read."""
 BUILT = "index.html"
 """The one file a build arm writes in its own folder: what is graded."""
+QUIET_S = 600
+"""Seconds an arm's run stays ended with no report before it counts as failed (`arm_ended`)."""
 SOURCE_LIMIT = 30_000
 """Characters of a built page's source a judge reads beside what it shows."""
 Kind = Literal["review", "build"]
@@ -489,7 +492,7 @@ class Pilot:
                 avoided = bool(votes) and all(votes)
                 if not avoided:
                     present.add(at)
-                said.append(f"{at + 1}: {'avoided' if avoided else 'present'}, judges {judges.said() or 'none calibrated'}")
+                said.append(f"{at + 1}: {'avoided' if avoided else 'present'}, {judges.said() if judges.judges else 'no judge calibrated'}")
         missed = tuple(sorted(present))
         self.store.write(key, {"missed": list(missed), "said": said})
         return missed, said
@@ -592,14 +595,18 @@ def arm_page(run_id: str, keep: Path) -> str:
 
 
 def arm_ended(run_id: str) -> tuple[str, bool] | None:
-    """`run_id`'s report and whether it failed, once it ended; None while it works."""
+    """`run_id`'s report and whether it failed, once it ended; None while it works. Ended is what its record says (a
+    fenced arm's process is not one this process can see), and a turn ended with no report is final only once
+    `QUIET_S` passed without another (2026-12-02: an arm's first turn ended on its progress line, then it went on; a
+    record being rewritten reads as none for a moment)."""
     from galaius.agents import registry as reg
     from galaius.agents.turns.handback import Report
 
     run = reg.get_run(run_id)
     if run is None:
-        return "", True
-    report = Report.of(run)
-    if report.pending:
         return None
-    return report.text or "", not (report.text or "").strip()
+    report = Report.of(run)
+    text = report.text or ""
+    if run.finished_at is None or report.pending or not text.strip() and time.time() - run.finished_at < QUIET_S:
+        return None
+    return text, not text.strip()
