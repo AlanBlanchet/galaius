@@ -240,15 +240,18 @@ def test_a_reasoning_model_refusing_temperature_zero_is_asked_again_with_its_def
 
 
 def test_the_third_judge_from_galaius_s_settings_only_when_they_allow_a_metered_call(monkeypatch):
-    from galaius.config import settings, user
+    """Read as a galaius command started now runs with, whether or not this process loaded them (`agents` commands do not:
+    tester 07790bf0 found no third judge from the CLI)."""
+    from galaius.config import user
 
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.setattr(user.UserConfig, "get", classmethod(lambda cls, key: "k" if key == "OPENAI_API_KEY" else None))
-    monkeypatch.setattr(settings, "Config", lambda: type("C", (), {"media_billing": "api_allowed"})())
+    held = {"OPENAI_API_KEY": "k", "GALAIUS_MEDIA_BILLING": "api_allowed"}
+    monkeypatch.setattr(user.UserConfig, "applied", classmethod(lambda cls, environment, portable=True: dict(held)))
     decider, key = assessment._configured({"gemini", "mistral"})
     assert (decider.family, decider.model, decider.base, key()) == ("openai", "gpt-5.5", "https://api.openai.com/v1", "k")
     assert assessment._configured({"gemini", "mistral", "openai"}) is None
-    monkeypatch.setattr(settings, "Config", lambda: type("C", (), {"media_billing": "session_only"})())
+    held["GALAIUS_MEDIA_BILLING"] = "session_only"
+    assert assessment._configured({"gemini", "mistral"}) is None
+    del held["GALAIUS_MEDIA_BILLING"]                      # its default: session only
     assert assessment._configured({"gemini", "mistral"}) is None
 
 

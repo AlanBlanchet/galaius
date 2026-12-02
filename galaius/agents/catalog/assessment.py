@@ -808,20 +808,22 @@ def _asked(judge: Judge, keys: Sequence[Callable[[], str]], prompt: str) -> dict
 
 def _configured(excluded: set[str]) -> tuple[Judge, Callable[[], str]] | None:
     """The first provider family outside `excluded` and Claude's whose key galaius's own settings hold, as a third judge;
-    None when they hold none or refuse a metered API call (`media.billing` `session_only`)."""
+    None when they hold none or refuse a metered API call (`media.billing` `session_only`). The settings read as a galaius
+    command started now runs with (`UserConfig.applied`): `agents` commands do not load them at start (tester 07790bf0)."""
     from galaius_core.identity.providers import PROVIDERS as ROWS
 
     from galaius.config.settings import Config
     from galaius.config.user import UserConfig
 
     try:
-        if Config().media_billing != "api_allowed":
+        held = UserConfig.applied(os.environ, portable=False)
+        if held.get(UserConfig.normalize_key("media.billing"), Config.model_fields["media_billing"].default) != "api_allowed":
             return None
         for row in ROWS:
             if row.id in CLAUDE_FAMILY or row.id in excluded or row.api is None:
                 continue
             base = row.api.chat_base() or (f"{str(row.api.endpoint).rstrip('/')}/v1" if row.api.connection == "openai" else None)
-            if base and (model := JUDGE_MODELS.get(row.id) or row.api.model) and (key := os.environ.get(variable := f"{row.id.upper()}_API_KEY") or UserConfig.get(variable)):
+            if base and (model := JUDGE_MODELS.get(row.id) or row.api.model) and (key := held.get(f"{row.id.upper()}_API_KEY")):
                 return Judge(family=row.id, model=model, base=base), (lambda key=key: key)
     except Exception:   # noqa: BLE001 -- unreadable settings leave no third judge, never a failed search
         return None
