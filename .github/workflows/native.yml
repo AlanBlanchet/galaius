@@ -1,13 +1,20 @@
 name: native
 
-# The native program (rust/front) as one wheel per platform, built from public main and attested by GitHub
-# (build provenance: this workflow, this commit). A release takes a wheel only with that attestation: its builder
-# fetches the artifacts of this workflow's run for the commit it releases (`scripts/release.py`), and its signer
-# verifies each one before signing. A release published before this run ends carries no native wheel.
-
-# Started by hand only (Actions → native → Run workflow) until its attest step has passed once here: no push starts it,
-# so none can fail on it.
+# Native programs as platform wheels, built from public main and attested by GitHub (build provenance: this workflow,
+# this commit). A release takes a wheel only with that attestation: whoever deploys hands the release builder this
+# workflow's artifacts (`scripts/release.py build --native-dir`), and the release signer verifies each one before
+# signing, carrying it into every release whose source of that program is still the attested commit's.
+#
+# `window` (the GPU window, `rust/ui/window`, Linux x86_64) runs on each push touching its source. It cannot go red:
+# every step that could fail continues, and a wheel that did not build is only missing from the artifacts (computers
+# then build the window themselves, as before); its summary says which step failed. `wheel` (the native front, three
+# systems) is still started by hand only (Actions → native → Run workflow).
 on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/ui/**"
+      - ".github/workflows/native.yml"
   workflow_dispatch:
 
 permissions:
@@ -16,6 +23,7 @@ permissions:
 jobs:
   wheel:
     name: ${{ matrix.os }}
+    if: github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -63,3 +71,97 @@ jobs:
           name: native-${{ matrix.os }}
           path: dist/*
           if-no-files-found: error
+
+  window:
+    name: window (linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      CACHE: ${{ github.workspace }}/../window-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The system libraries the window links (X11 keyboard) and builds against
+        id: system
+        continue-on-error: true
+        run: |
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q --no-install-recommends pkg-config libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libfontconfig-dev libfreetype-dev libwayland-dev libvulkan-dev libx11-xcb-dev >/dev/null
+
+      - name: Install uv
+        id: uv
+        continue-on-error: true
+        uses: astral-sh/setup-uv@v6
+
+      - name: The compiler its workspace names (rust/ui/rust-toolchain.toml)
+        id: compiler
+        continue-on-error: true
+        working-directory: rust/ui
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+
+      # The crates and the compiler's output of the last build (≈3.5 GB): a cold build takes ≈15 min, a change to the
+      # window's own code a few. Saved even when the build stopped, so the next run goes on from there.
+      - name: Restore the build cache
+        id: restore
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CACHE }}
+          key: window-${{ hashFiles('rust/ui/Cargo.lock', 'rust/ui/rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            window-${{ hashFiles('rust/ui/Cargo.lock', 'rust/ui/rust-toolchain.toml') }}-
+            window-
+
+      - name: Build the wheel
+        id: build
+        continue-on-error: true
+        timeout-minutes: 75
+        run: uv run --frozen python scripts/release.py native --source . --crate rust/ui/window --released-at "$(git show -s --format=%cI HEAD)" --out dist --cache "$CACHE"
+
+      - name: Save the build cache
+        if: always() && steps.restore.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CACHE }}
+          key: window-${{ hashFiles('rust/ui/Cargo.lock', 'rust/ui/rust-toolchain.toml') }}-${{ github.run_id }}
+
+      - name: Attest it
+        id: attest
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/galaius_window-*.whl
+
+      - name: Its attestation beside it
+        id: bundle
+        if: steps.attest.outcome == 'success'
+        continue-on-error: true
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$(ls dist/galaius_window-*.whl).sigstore.jsonl"
+
+      - name: Upload
+        id: upload
+        if: steps.bundle.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-window-linux-x86_64
+          path: dist/galaius_window-*
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: What this run left
+        if: always()
+        env:
+          OUTCOMES: "system=${{ steps.system.outcome }} uv=${{ steps.uv.outcome }} compiler=${{ steps.compiler.outcome }} build=${{ steps.build.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }}"
+        run: |
+          if [ "${{ steps.upload.outcome }}" = success ]; then said="window wheel built, attested and uploaded"; else said="NO window wheel from this run"; fi
+          printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"

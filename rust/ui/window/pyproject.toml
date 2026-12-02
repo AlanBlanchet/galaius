@@ -1,0 +1,21 @@
+# The window as a Linux platform wheel (`scripts/release.py native --crate rust/ui/window`, the `native` workflow):
+# installed, `galaius-window` sits beside the runtime's interpreter, where `galaius window` looks for it. It links the
+# system's X11 keyboard libraries (libxcb, libxkbcommon), so its tag is plain `linux`, not a manylinux one.
+[project]
+name = "galaius-window"
+dynamic = ["version"]
+description = "galaius drawn on the GPU"
+license = "MIT"
+requires-python = ">=3.11"
+
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+bindings = "bin"
+strip = true
+compatibility = "linux"
+
+[tool.maturin.sbom]
+rust = false

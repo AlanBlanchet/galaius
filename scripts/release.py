@@ -1,18 +1,20 @@
 """Build a client release from source snapshots (run by the server's deploy, never on a worktree).
 
     release.py build --source <galaius snapshot> --core <galaius-core snapshot> --commit <sha> --released-at <iso> --out <folder> [--key <pem>] [--native-dir <folder>]
-    release.py native --source <galaius snapshot> --released-at <iso> --out <folder>
+    release.py native --source <galaius snapshot> --released-at <iso> --out <folder> [--crate <folder>] [--cache <folder>]
 
 Stamps the snapshot's `galaius/data/build.json`, builds both wheels, exports the snapshot's uv.lock
 with hashes (galaius-core comes as its wheel, not from the lock) and writes `release.json`: every
 file a client verifies before installing. The release key lives on the release host only and signs
-there; `--key` signs here, for tests with their own key. `native` builds the native program (`rust/front`) as this
-computer's platform wheel, as the public `native` workflow does on each platform. `--native-dir` lists in `native`
+there; `--key` signs here, for tests with their own key. `native` builds a native program (`--crate`: `rust/front` by
+default, `rust/ui/window`) as this computer's platform wheel, as the public `native` workflow does; `--cache` keeps the
+crates and the compiler's output there between builds (the workflow's cache) instead of a folder thrown away. `--native-dir` lists in `native`
 the wheels of that folder (the workflow's artifacts for `--commit`) with their GitHub attestations, which the release
 signer verifies before signing.
 """
 
 import argparse
+import contextlib
 import os
 import re
 import shutil
@@ -27,7 +29,9 @@ from galaius.upgrade.release import BuildIdentity, Release
 from galaius.upgrade.source import ReleaseSigner
 
 #: What the `native` workflow's artifacts hold beside each other: a native wheel and its GitHub attestation.
-NATIVE_WHEEL, BUNDLE = re.compile(r"galaius_front-[A-Za-z0-9._+-]+\.whl"), ".sigstore.jsonl"
+NATIVE_WHEEL, BUNDLE = re.compile(r"galaius_(?:front|window)-[A-Za-z0-9._+-]+\.whl"), ".sigstore.jsonl"
+#: The one maturin every native wheel builds with, pinned by hash.
+MATURIN = Path("rust/front/maturin.txt")
 
 
 def handed_native(folder: Path, out: Path) -> tuple[Path, ...]:
@@ -75,23 +79,38 @@ class Publisher:
         path.write_text("\n".join(kept) + "\n", encoding="utf-8")
         return path
 
-    def native_wheel(self, released_at: datetime) -> Path:
-        """The native program's wheel for this computer's platform: the one compiler its `Cargo.toml` names, the crates
+    def compiler(self, crate: Path) -> str:
+        """The one rustc a crate builds with: its `Cargo.toml`'s `package.metadata.release.rustc`, else the channel of the
+        nearest `rust-toolchain.toml` above it (the window's workspace)."""
+        named = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))["package"].get("metadata", {}).get("release", {}).get("rustc")
+        if named:
+            return named
+        for folder in (crate, *crate.parents):
+            if (toolchain := folder / "rust-toolchain.toml").is_file():
+                return tomllib.loads(toolchain.read_text(encoding="utf-8"))["toolchain"]["channel"]
+            if folder == self.source:
+                break
+        raise SystemExit(f"{crate} names no compiler (package.metadata.release.rustc or a rust-toolchain.toml)")
+
+    def native_wheel(self, released_at: datetime, crate: str = "rust/front", cache: Path | None = None) -> Path:
+        """A native program's wheel for this computer's platform: the one compiler the crate names, the crates its
         `Cargo.lock` names, the maturin `maturin.txt` names by hash, the build's own folders renamed out of the binary
         and the commit's time as every file's, so two builds of one commit are the same bytes."""
-        front = self.source / "rust" / "front"
-        wanted = tomllib.loads((front / "Cargo.toml").read_text(encoding="utf-8"))["package"]["metadata"]["release"]["rustc"]
+        front = self.source / crate
+        wanted = self.compiler(front)
         found = subprocess.run(["rustc", "--version"], cwd=front, check=True, capture_output=True, text=True).stdout.split()[1]
         if found != wanted:
-            raise SystemExit(f"the native program builds with rustc {wanted}; this computer's is {found}")
+            raise SystemExit(f"{crate} builds with rustc {wanted}; this computer's is {found}")
         self.out.mkdir(parents=True, exist_ok=True)
         before = set(self.out.glob("*.whl"))
-        with tempfile.TemporaryDirectory(prefix="native-build-") as folder:
+        if cache is not None:
+            cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="native-build-") if cache is None else contextlib.nullcontext(str(cache)) as folder:
             work = Path(folder).resolve()
             programs, suffix = work / "maturin" / ("Scripts" if sys.platform == "win32" else "bin"), ".exe" if sys.platform == "win32" else ""
             python = programs / f"python{suffix}"
-            subprocess.run([self.uv, "venv", "--quiet", str(work / "maturin")], check=True)
-            subprocess.run([self.uv, "pip", "install", "--quiet", "--python", str(python), "--require-hashes", "--no-deps", "-r", str(front / "maturin.txt")],
+            subprocess.run([self.uv, "venv", "--quiet", "--allow-existing", str(work / "maturin")], check=True)
+            subprocess.run([self.uv, "pip", "install", "--quiet", "--python", str(python), "--require-hashes", "--no-deps", "-r", str(self.source / MATURIN)],
                            check=True)
             sysroot = subprocess.run(["rustc", "--print", "sysroot"], cwd=front, check=True, capture_output=True, text=True).stdout.strip()
             renamed = ((self.source.resolve(), "/galaius"), (work, "/build"), (sysroot, "/rustc-sysroot"))
@@ -134,9 +153,11 @@ def main() -> None:
     checked = commands.add_parser("native", help="this platform's native wheel alone (the `native` workflow)")
     for name, kind in (("--source", Path), ("--released-at", datetime.fromisoformat), ("--out", Path)):
         checked.add_argument(name, type=kind, required=True)
+    checked.add_argument("--crate", default="rust/front")
+    checked.add_argument("--cache", type=Path)
     args = parser.parse_args()
     if args.command == "native":
-        print(Publisher(args.source, args.source, args.out).native_wheel(args.released_at))
+        print(Publisher(args.source, args.source, args.out).native_wheel(args.released_at, args.crate, args.cache))
         return
     release = Publisher(args.source, args.core, args.out).build(args.commit, args.released_at, ReleaseSigner.load(args.key) if args.key else None,
                                                                 native_dir=args.native_dir)
