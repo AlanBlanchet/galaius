@@ -6,6 +6,25 @@ use std::time::{Duration, Instant};
 pub struct Meter {
     last: Option<Instant>,
     gaps: Vec<Duration>,
+    /// The drawing thread's time on a CPU and waiting for one (the kernel's run queue) at the last frame, and between frames.
+    sched: Option<(u64, u64)>,
+    pub on_cpu: Vec<Duration>,
+    pub queued: Vec<Duration>,
+}
+
+/// This thread's time on a CPU and waiting on the run queue so far (ns; `/proc/thread-self/schedstat`), None where the
+/// kernel does not say (another system, schedstats off).
+pub fn sched() -> Option<(u64, u64)> {
+    let said = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let mut fields = said.split_whitespace().map(|field| field.parse::<u64>().ok());
+    Some((fields.next()??, fields.next()??))
+}
+
+/// The `share` percentile of `values` in ms (0 for none).
+pub fn percentile(values: &[Duration], share: f64) -> f64 {
+    let mut ms: Vec<f64> = values.iter().map(|value| value.as_secs_f64() * 1000.0).collect();
+    ms.sort_by(f64::total_cmp);
+    ms.get(((ms.len() as f64 * share).ceil() as usize).clamp(1, ms.len().max(1)) - 1).copied().unwrap_or(0.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,6 +41,12 @@ impl Meter {
         if let Some(last) = self.last.replace(at) {
             self.gaps.push(at - last);
         }
+        let now = sched();
+        if let (Some((cpu, wait)), Some((cpu_before, wait_before))) = (now, self.sched) {
+            self.on_cpu.push(Duration::from_nanos(cpu.saturating_sub(cpu_before)));
+            self.queued.push(Duration::from_nanos(wait.saturating_sub(wait_before)));
+        }
+        self.sched = now;
     }
 
     pub fn summary(&self) -> Option<Summary> {

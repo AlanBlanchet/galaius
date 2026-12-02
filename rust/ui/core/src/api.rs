@@ -3,9 +3,9 @@
 //! and a word this client does not know yet reads as `Other` instead of failing the whole answer.
 
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Account {
     pub account_id: String,
     pub email: String,
@@ -30,7 +30,7 @@ pub struct Bootstrap {
 }
 
 /// galaius-core `RunState`: how every reader says where a run stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RunState {
     Working,
@@ -50,7 +50,7 @@ impl RunState {
 }
 
 /// One row of `GET /v1/workspaces/{w}/project-conversations`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Conversation {
     pub run_id: String,
     pub title: String,
@@ -65,6 +65,9 @@ pub struct Conversation {
     pub machine_name: Option<String>,
     #[serde(default)]
     pub agents: Option<u32>,
+    /// Why it ended, when it says (`usage_limit`, `capped`, `stopped`…): a row says that, never the vendor's status line.
+    #[serde(default)]
+    pub ended_why: Option<String>,
 }
 
 impl Conversation {
@@ -75,7 +78,7 @@ impl Conversation {
 }
 
 /// galaius-core `TranscriptItem` kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemKind {
     Said,
@@ -91,7 +94,7 @@ pub enum ItemKind {
 }
 
 /// galaius-core `TranscriptItem`: one line of a run as a person reads it.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct TranscriptItem {
     pub at: f64,
     pub kind: ItemKind,
@@ -113,13 +116,40 @@ pub struct StreamWindow {
     pub transcript: Vec<TranscriptItem>,
     #[serde(default)]
     pub seen: Option<String>,
+    /// A cold read from inside a long run: the byte its first line starts at, the older page just before it (a PC says
+    /// `before`, the mirror `transcript_before`); absent: the run's start is in the window.
+    #[serde(default)]
+    pub before: Option<i64>,
+    #[serde(default)]
+    pub transcript_before: Option<i64>,
 }
 
 impl StreamWindow {
+    /// Where its older lines are asked from (None: it holds the run's start).
+    pub fn older(&self) -> Option<i64> {
+        self.before.or(self.transcript_before)
+    }
+
     /// Its lines: a cold mirror read says them as `transcript`, every other read as `items`.
     pub fn lines(self) -> Vec<TranscriptItem> {
         if self.items.is_empty() { self.transcript } else { self.items }
     }
+}
+
+/// `GET …/{run}/transcript?before=`: the lines just older than a byte, oldest first, and the byte to ask next (None: the
+/// run's start).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TranscriptPage {
+    #[serde(default)]
+    pub items: Vec<TranscriptItem>,
+    #[serde(default)]
+    pub before: Option<i64>,
+}
+
+/// `GET …/project-conversations/count`: how many rows the list holds in all (its search the same).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct ConversationCount {
+    pub count: u64,
 }
 
 /// `GET /v1/workspaces/{w}/project-conversations/{run}/events?page=`: the first window, and the channel that answered it
@@ -181,5 +211,17 @@ mod tests {
         assert_eq!(Channel::from(pc.machine_id.clone()), Channel::Pc("m1".into()));
         let lines = pc.events.lines();
         assert_eq!((lines.len(), lines[1].kind, lines[1].tool.as_deref()), (2, ItemKind::Step, Some("Bash")));
+    }
+
+    #[test]
+    fn a_long_runs_cold_read_says_where_its_older_lines_start_on_either_channel() {
+        let pc: StreamWindow = serde_json::from_value(serde_json::json!({"cursor": 247371, "truncated": true, "items": [], "before": 198505})).unwrap();
+        let mirror: StreamWindow = serde_json::from_value(serde_json::json!({"cursor": 9, "transcript": [], "transcript_before": 4096})).unwrap();
+        let whole: StreamWindow = serde_json::from_value(serde_json::json!({"cursor": 9, "items": [], "before": null})).unwrap();
+        assert_eq!((pc.older(), mirror.older(), whole.older()), (Some(198505), Some(4096), None));
+        let page: TranscriptPage = serde_json::from_value(serde_json::json!({"items": [{"at": 1.0, "kind": "said", "text": "Appel 25"}], "before": 100346, "selections": {}})).unwrap();
+        assert_eq!((page.items.len(), page.before), (1, Some(100346)));
+        let first: TranscriptPage = serde_json::from_value(serde_json::json!({"items": [], "before": null})).unwrap();
+        assert_eq!(first.before, None);
     }
 }

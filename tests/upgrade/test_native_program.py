@@ -112,6 +112,19 @@ def test_a_source_that_cannot_be_fetched_is_said_once_and_tried_again(tmp_path: 
     assert "built here from" in native.ensure()
 
 
+def test_a_build_cut_by_its_time_limit_is_tried_again(tmp_path: Path, computer) -> None:
+    store, _, calls = computer
+    active = runtime(store, published(tmp_path / "public", "slow"))
+    slow = (tmp_path / "bin/cargo").read_text().replace("grep -q broken", "grep -q slow \"$manifest\" && sleep 5\ngrep -q broken", 1)
+    (tmp_path / "bin/cargo").write_text(slow)
+    hurried = NativeProgram(store=store, repository=str(tmp_path / "public"), timeout_seconds=1)
+    assert "goes on at the next try" in hurried.ensure()
+    assert not active.python.with_name("galaius-front").exists()
+    assert not list((hurried.cache / "settled").rglob("*"))   # never « tried once »
+    assert "built here from" in NativeProgram(store=store, repository=str(tmp_path / "public")).ensure()
+    assert len(calls.read_text().splitlines()) == 2
+
+
 @pytest.mark.parametrize("why", ["turned off", "switched off", "own build", "no toolchain"])
 def test_a_computer_that_does_not_want_or_cannot_build_it_fetches_nothing(
         tmp_path: Path, computer, monkeypatch: pytest.MonkeyPatch, why: str) -> None:

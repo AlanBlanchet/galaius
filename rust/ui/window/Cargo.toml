@@ -10,6 +10,8 @@ publish.workspace = true
 galaius-ui-core = { path = "../core" }
 gpui-kit = "0.12.0"
 async-channel = "2"
+# The renderer says which GPU and backend it drew on (its `log` lines), on stderr.
+log = "0.4"
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # The window icon: the mark drawn once at start (the versions GPUI itself builds, so nothing new compiles).

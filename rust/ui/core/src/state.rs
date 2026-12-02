@@ -1,13 +1,26 @@
 //! What a galaius view shows, changed only by `State::apply`: whoever draws it (the GPU window, a web canvas later) reads
 //! it and sends it events, never edits it.
 
-use crate::api::{Account, Bootstrap, Conversation, TranscriptItem};
-use crate::client::Error;
+use std::collections::VecDeque;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::api::{Account, Bootstrap, Channel, Conversation, TranscriptItem, TranscriptPage};
+use crate::client::{write_private, Error, Server, LIST_PAGE};
 use crate::stream::Update;
+
+/// The conversations opened lately whose lines are kept: opened again, they show at once while the stream is read.
+const HELD: usize = 16;
+/// The ones a start shows before any read (the snapshot on disk), and the lines kept of each.
+const SNAPSHOT_HELD: usize = 4;
+const SNAPSHOT_LINES: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Phase {
-    /// Waiting for the browser's answer (or a kept session's first read).
+    /// A kept session is being checked: the window draws itself (its rows to come), never a sign-in card.
+    Starting,
+    /// Waiting for the browser's answer.
     SigningIn,
     /// Signed in: the list and the conversation show.
     Ready,
@@ -24,15 +37,87 @@ pub enum Live {
     Stopped(Error),
 }
 
+/// Where the open conversation's older lines stand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum History {
+    /// Its first line is shown.
+    Whole,
+    /// More above, from this byte.
+    From(i64),
+    /// That page is being read.
+    Reading(i64),
+    /// Its read failed (he can ask again).
+    Failed(i64, Error),
+}
+
+impl History {
+    fn of(older: Option<i64>) -> Self {
+        older.map_or(Self::Whole, Self::From)
+    }
+}
+
+/// A conversation's lines as last shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    pub run: String,
+    pub lines: Vec<TranscriptItem>,
+    pub older: Option<i64>,
+}
+
+/// What a start shows before its first read: the list and the conversations last open, as the window last drew them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Snapshot {
+    pub account: Option<Account>,
+    pub workspace: Option<String>,
+    pub conversations: Vec<Conversation>,
+    pub total: Option<u64>,
+    pub selected: Option<String>,
+    pub held: Vec<Held>,
+}
+
+impl Snapshot {
+    /// Where this computer keeps it for `server`: beside the session it was shown with (readable by its user alone), so it
+    /// is never shown under another settings folder's session, and goes with it (`Session::forget`).
+    pub fn path(server: &Server) -> Option<std::path::PathBuf> {
+        Some(crate::client::Session::path(server)?.with_extension("shown.json"))
+    }
+
+    pub fn load(server: &Server) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(Self::path(server)?).ok()?).ok()
+    }
+
+    pub fn save(&self, server: &Server) -> std::io::Result<()> {
+        let path = Self::path(server).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no cache folder"))?;
+        write_private(&path, &serde_json::to_vec(self).map_err(std::io::Error::other)?)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub phase: Phase,
     pub account: Option<Account>,
     pub workspace: Option<String>,
+    /// His list as read so far: its top page (read again and again) and the pages under it read as he scrolls.
     pub conversations: Vec<Conversation>,
+    /// How many rows his list holds in all (`/count`).
+    pub total: Option<u64>,
+    /// The list's last page is read.
+    pub list_end: bool,
+    /// A page under the read ones is being read.
+    pub reading_more: bool,
+    /// The search's words, and the server's answer for them (every conversation searched, not only the read ones).
+    pub query: String,
+    pub found: Option<(String, Vec<Conversation>, Option<u64>)>,
     pub selected: Option<String>,
     pub lines: Vec<TranscriptItem>,
     pub live: Live,
+    pub history: History,
+    /// The channel the open conversation is read on, once its first window answered.
+    pub channel: Option<Channel>,
+    /// Lines put above the first ones it opened on: a line's place counted from those stays its own (`line_key`).
+    pub prepended: usize,
+    /// The conversations opened lately (newest first), the open one excepted.
+    pub held: VecDeque<Held>,
     /// The list's last read failure, shown beside it while the rows it had stay.
     pub list_error: Option<Error>,
     /// While he points at the list, a new read keeps the rows where they are (new ones on top) instead of re-sorting
@@ -44,43 +129,118 @@ pub struct State {
 pub enum Event {
     SignedIn(Bootstrap),
     SignInFailed(Error),
+    /// The list's top page.
     Listed(Result<Vec<Conversation>, Error>),
+    /// The page under the read ones.
+    ListedMore(Result<Vec<Conversation>, Error>),
+    Counted(u64),
+    /// The server's rows for a search's words.
+    Found { query: String, rows: Result<Vec<Conversation>, Error>, total: Option<u64> },
     Selected(String),
     Stream(Update),
+    /// An older page of `run`.
+    Older { run: String, page: Result<TranscriptPage, Error> },
 }
 
 /// What the view must start after an event (the state never runs anything itself).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     None,
-    /// Read the list (now, and on from there).
-    List,
+    /// Read the list's top page and its count (now, and on from there), and follow this run when it says one.
+    List { follow: Option<String> },
+    /// Read the page past this row's time.
+    ListMore(DateTime<Utc>),
+    /// Ask the server for these words.
+    Search(String),
     /// Follow this run (any follower of another one ends).
     Follow(String),
+    /// Read the lines of `run` older than `before`.
+    Older { run: String, channel: Channel, before: i64 },
     /// The session is gone: sign in again.
     SignIn,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { phase: Phase::SigningIn, account: None, workspace: None, conversations: Vec::new(), selected: None, lines: Vec::new(), live: Live::Opening, list_error: None, hold_order: false }
+        Self {
+            phase: Phase::SigningIn,
+            account: None,
+            workspace: None,
+            conversations: Vec::new(),
+            total: None,
+            list_end: false,
+            reading_more: false,
+            query: String::new(),
+            found: None,
+            selected: None,
+            lines: Vec::new(),
+            live: Live::Opening,
+            history: History::Whole,
+            channel: None,
+            prepended: 0,
+            held: VecDeque::new(),
+            list_error: None,
+            hold_order: false,
+        }
     }
 }
 
 impl State {
+    /// A start with a kept session: what the window showed last time, at once (its reads refresh it), else its frame alone.
+    pub fn starting(snapshot: Option<Snapshot>) -> Self {
+        let mut state = Self { phase: Phase::Starting, ..Self::default() };
+        let Some(snapshot) = snapshot else { return state };
+        state.phase = Phase::Ready;
+        state.account = snapshot.account;
+        state.workspace = snapshot.workspace;
+        state.conversations = snapshot.conversations;
+        state.total = snapshot.total;
+        state.held = snapshot.held.into_iter().take(HELD).collect();
+        if let Some(run) = snapshot.selected {
+            state.open(run);
+        }
+        state
+    }
+
+    /// What a next start shows first.
+    pub fn snapshot(&self) -> Snapshot {
+        let open = self.selected.clone().map(|run| Held { run, lines: tail(&self.lines), older: self.older_byte() });
+        let held = open.into_iter().chain(self.held.iter().map(|held| Held { lines: tail(&held.lines), ..held.clone() })).take(SNAPSHOT_HELD).collect();
+        Snapshot {
+            account: self.account.clone(),
+            workspace: self.workspace.clone(),
+            conversations: self.conversations.iter().take(LIST_PAGE as usize).cloned().collect(),
+            total: self.total,
+            selected: self.selected.clone(),
+            held,
+        }
+    }
+
     pub fn apply(&mut self, event: Event) -> Effect {
         match event {
             Event::SignedIn(bootstrap) => {
                 self.phase = Phase::Ready;
+                if self.workspace.as_deref() != Some(bootstrap.current_workspace_id.as_str()) {
+                    // A snapshot of another workspace (or account) is not his list here.
+                    self.conversations.clear();
+                    self.total = None;
+                    self.held.clear();
+                    self.selected = None;
+                    self.lines.clear();
+                }
                 self.workspace = Some(bootstrap.current_workspace_id);
                 self.account = Some(bootstrap.account);
-                Effect::List
+                // The conversation a snapshot showed is read again from here: its kept lines stay until its stream answers.
+                Effect::List { follow: self.selected.clone().filter(|_| self.live == Live::Opening) }
             }
             Event::SignInFailed(error) => {
                 self.phase = Phase::Failed(error);
                 Effect::None
             }
-            Event::Listed(Err(Error::SignedOut)) | Event::Stream(Update::Failed { error: Error::SignedOut, .. }) => {
+            Event::Listed(Err(Error::SignedOut))
+            | Event::ListedMore(Err(Error::SignedOut))
+            | Event::Older { page: Err(Error::SignedOut), .. }
+            | Event::Stream(Update::Failed { error: Error::SignedOut, .. }) => {
                 self.phase = Phase::SigningIn;
                 Effect::SignIn
             }
@@ -88,15 +248,24 @@ impl State {
                 self.list_error = Some(error);
                 Effect::None
             }
-            Event::Listed(Ok(mut conversations)) => {
+            Event::Listed(Ok(top)) => {
                 self.list_error = None;
-                conversations.sort_by_key(|conversation| std::cmp::Reverse(conversation.moved_at()));
-                if self.hold_order {
-                    let place = |run: &str| self.conversations.iter().position(|kept| kept.run_id == run);
-                    // Stable: the new ones (no place yet) stay first, newest first; the kept ones keep their order.
-                    conversations.sort_by_key(|conversation| place(&conversation.run_id).map_or(0, |at| at + 1));
+                let full = top.len() >= LIST_PAGE as usize;
+                // The rows under the top page stay (they were read further down); a row the top page holds is the top page's.
+                let oldest = top.iter().map(Conversation::moved_at).min();
+                let under: Vec<Conversation> = self
+                    .conversations
+                    .iter()
+                    .filter(|kept| !top.iter().any(|row| row.run_id == kept.run_id) && oldest.is_some_and(|oldest| kept.moved_at() <= oldest))
+                    .cloned()
+                    .collect();
+                if !full {
+                    self.list_end = true;
                 }
-                self.conversations = conversations;
+                let mut rows = top;
+                rows.sort_by_key(|conversation| std::cmp::Reverse(conversation.moved_at()));
+                rows.extend(under);
+                self.place(rows);
                 // A first list opens the conversation at work, else the newest.
                 match &self.selected {
                     Some(_) => Effect::None,
@@ -106,13 +275,38 @@ impl State {
                     }
                 }
             }
+            Event::ListedMore(page) => {
+                self.reading_more = false;
+                match page {
+                    Ok(page) => {
+                        self.list_end = page.len() < LIST_PAGE as usize;
+                        let fresh: Vec<Conversation> = page.into_iter().filter(|row| !self.conversations.iter().any(|kept| kept.run_id == row.run_id)).collect();
+                        // A page of rows already held moved nothing: its end is the list's.
+                        self.list_end |= fresh.is_empty();
+                        self.conversations.extend(fresh);
+                    }
+                    Err(error) => self.list_error = Some(error),
+                }
+                Effect::None
+            }
+            Event::Counted(total) => {
+                self.total = Some(total);
+                Effect::None
+            }
+            Event::Found { query, rows, total } => {
+                if query == self.query {
+                    match rows {
+                        Ok(rows) => self.found = Some((query, rows, total)),
+                        Err(error) => self.list_error = Some(error),
+                    }
+                }
+                Effect::None
+            }
             Event::Selected(run) => {
                 if self.selected.as_deref() == Some(run.as_str()) {
                     return Effect::None;
                 }
-                self.selected = Some(run.clone());
-                self.lines.clear();
-                self.live = Live::Opening;
+                self.open(run.clone());
                 Effect::Follow(run)
             }
             Event::Stream(update) => {
@@ -123,8 +317,11 @@ impl State {
                     return Effect::None; // a follower of a conversation he left
                 }
                 match update {
-                    Update::Opened { lines, .. } => {
+                    Update::Opened { lines, channel, older, .. } => {
                         self.lines = lines;
+                        self.history = History::of(older);
+                        self.channel = Some(channel);
+                        self.prepended = 0;
                         self.live = Live::Following;
                     }
                     Update::More { lines, .. } => {
@@ -136,6 +333,85 @@ impl State {
                 }
                 Effect::None
             }
+            Event::Older { run, page } => {
+                let History::Reading(before) = self.history else { return Effect::None };
+                if self.selected.as_deref() != Some(run.as_str()) {
+                    return Effect::None;
+                }
+                match page {
+                    Ok(page) => {
+                        self.prepended += page.items.len();
+                        self.lines.splice(0..0, page.items);
+                        self.history = History::of(page.before);
+                    }
+                    Err(error) => self.history = History::Failed(before, error),
+                }
+                Effect::None
+            }
+        }
+    }
+
+    /// He reads near the top of the open conversation (or asks again after a failure): its older page, when there is one
+    /// and none is read now.
+    pub fn want_older(&mut self) -> Effect {
+        let (Some(run), Some(channel)) = (self.selected.clone(), self.channel.clone()) else { return Effect::None };
+        match self.history {
+            History::From(before) | History::Failed(before, _) => {
+                self.history = History::Reading(before);
+                Effect::Older { run, channel, before }
+            }
+            History::Whole | History::Reading(_) => Effect::None,
+        }
+    }
+
+    /// He reads near the end of the list: its next page, when there is one and none is read now (never under a search,
+    /// whose rows are the server's).
+    pub fn want_more(&mut self) -> Effect {
+        if self.list_end || self.reading_more || !self.query.trim().is_empty() {
+            return Effect::None;
+        }
+        match self.conversations.last() {
+            Some(last) => {
+                self.reading_more = true;
+                Effect::ListMore(last.moved_at())
+            }
+            None => Effect::None,
+        }
+    }
+
+    /// The search's words changed: the rows read so far that hold them show at once, the server's answer when it comes.
+    pub fn search(&mut self, query: &str) -> Effect {
+        if query == self.query {
+            return Effect::None;
+        }
+        self.query = query.to_owned();
+        if query.trim().is_empty() {
+            self.found = None;
+            return Effect::None;
+        }
+        Effect::Search(query.to_owned())
+    }
+
+    /// The rows the list shows: every one read, or under a search the server's rows for its words (until they come, the
+    /// read rows holding every word).
+    pub fn shown(&self) -> Vec<&Conversation> {
+        if self.query.trim().is_empty() {
+            return self.conversations.iter().collect();
+        }
+        match &self.found {
+            Some((query, rows, _)) if *query == self.query => rows.iter().collect(),
+            _ => self.matching(&self.query).into_iter().map(|index| &self.conversations[index]).collect(),
+        }
+    }
+
+    /// How many rows the list holds in all, as its header says it (a search: the server's count for its words).
+    pub fn shown_total(&self) -> Option<u64> {
+        if self.query.trim().is_empty() {
+            return self.total;
+        }
+        match &self.found {
+            Some((query, rows, total)) if *query == self.query => total.or(Some(rows.len() as u64)),
+            _ => None,
         }
     }
 
@@ -153,19 +429,65 @@ impl State {
     }
 
     /// The conversation `step` rows below (or above) the open one among `shown`, the first when none is open.
-    pub fn neighbour(&self, shown: &[usize], step: isize) -> Option<String> {
-        let at = self.selected.as_deref().and_then(|run| shown.iter().position(|&index| self.conversations[index].run_id == run));
+    pub fn neighbour(&self, shown: &[&Conversation], step: isize) -> Option<String> {
+        let at = self.selected.as_deref().and_then(|run| shown.iter().position(|row| row.run_id == run));
         let next = match at {
             Some(at) => (at as isize + step).clamp(0, shown.len() as isize - 1) as usize,
             None => 0,
         };
-        shown.get(next).map(|&index| self.conversations[index].run_id.clone())
+        shown.get(next).map(|row| row.run_id.clone())
     }
 
     pub fn selected_conversation(&self) -> Option<&Conversation> {
         let run = self.selected.as_deref()?;
-        self.conversations.iter().find(|conversation| conversation.run_id == run)
+        let found = self.found.iter().flat_map(|(_, rows, _)| rows.iter());
+        self.conversations.iter().chain(found).find(|conversation| conversation.run_id == run)
     }
+
+    /// A line's own key for the view (its place counted from the lines the conversation opened on): an older page put
+    /// above never hands a line another one's drawing state.
+    pub fn line_key(&self, index: usize) -> usize {
+        (index + (1 << 40)) - self.prepended
+    }
+
+    fn older_byte(&self) -> Option<i64> {
+        match self.history {
+            History::Whole => None,
+            History::From(before) | History::Reading(before) | History::Failed(before, _) => Some(before),
+        }
+    }
+
+    /// `run` opened: its kept lines at once (the stream reads it again), the open one kept in their place.
+    fn open(&mut self, run: String) {
+        if let Some(left) = self.selected.take() {
+            let lines = std::mem::take(&mut self.lines);
+            if !lines.is_empty() {
+                self.held.retain(|held| held.run != left);
+                self.held.push_front(Held { run: left, lines, older: self.older_byte() });
+                self.held.truncate(HELD);
+            }
+        }
+        let kept = self.held.iter().position(|held| held.run == run).and_then(|at| self.held.remove(at));
+        (self.lines, self.history) = kept.map_or((Vec::new(), History::Whole), |held| (held.lines, History::of(held.older)));
+        self.selected = Some(run);
+        self.channel = None;
+        self.prepended = 0;
+        self.live = Live::Opening;
+    }
+
+    /// `rows` as the list, its order kept under his pointer (new ones first, the kept ones where they were).
+    fn place(&mut self, mut rows: Vec<Conversation>) {
+        if self.hold_order {
+            let place = |run: &str| self.conversations.iter().position(|kept| kept.run_id == run);
+            rows.sort_by_key(|conversation| place(&conversation.run_id).map_or(0, |at| at + 1));
+        }
+        self.conversations = rows;
+    }
+}
+
+/// The last lines of a conversation, as a snapshot keeps them.
+fn tail(lines: &[TranscriptItem]) -> Vec<TranscriptItem> {
+    lines[lines.len().saturating_sub(SNAPSHOT_LINES)..].to_vec()
 }
 
 /// Words as search compares them: lower case, accents dropped (« Déploiement » is found by « deploiement »).
@@ -197,11 +519,23 @@ mod tests {
 
     fn row(run: &str, state: RunState, minute: u32) -> Conversation {
         let at = Utc.with_ymd_and_hms(2026, 12, 1, 10, minute, 0).unwrap();
-        Conversation { run_id: run.into(), title: run.into(), state, started_at: at, updated_at: at, last: String::new(), last_at: None, machine_name: None, agents: None }
+        Conversation { run_id: run.into(), title: run.into(), state, started_at: at, updated_at: at, last: String::new(), last_at: None, machine_name: None, agents: None, ended_why: None }
     }
 
     fn line(text: &str) -> TranscriptItem {
         TranscriptItem { at: 0.0, kind: ItemKind::Said, text: text.into(), tool: None, input: String::new() }
+    }
+
+    fn texts(state: &State) -> Vec<&str> {
+        state.lines.iter().map(|item| item.text.as_str()).collect()
+    }
+
+    fn opened(run: &str, lines: &[&str], older: Option<i64>) -> Event {
+        Event::Stream(Update::Opened { run: run.into(), lines: lines.iter().map(|text| line(text)).collect(), channel: Channel::Pc("m".into()), older })
+    }
+
+    fn ids(rows: &[&Conversation]) -> Vec<String> {
+        rows.iter().map(|row| row.run_id.clone()).collect()
     }
 
     #[test]
@@ -225,13 +559,57 @@ mod tests {
         assert_eq!(state.matching("logs SERVEUR"), [1]);
         assert_eq!(state.matching("déploie logs"), Vec::<usize>::new());
         assert_eq!(state.matching("DEPLOIE"), [0]);
-        let all = state.matching("");
+        let all = state.shown();
         assert_eq!(state.selected.as_deref(), Some("a"));
         assert_eq!(state.neighbour(&all, 1).as_deref(), Some("b"));
         assert_eq!(state.neighbour(&all, -1).as_deref(), Some("a"));
         assert_eq!(state.neighbour(&all, 9).as_deref(), Some("c"));
         assert_eq!(state.neighbour(&[], 1), None);
-        assert_eq!(state.neighbour(&state.matching("logs"), 1).as_deref(), Some("b")); // the open one filtered out: the first shown
+    }
+
+    #[test]
+    fn a_search_shows_the_read_rows_at_once_then_the_servers_rows_for_its_words_only() {
+        let mut state = State::default();
+        let mut logs = row("b", RunState::Done, 2);
+        logs.last = "les logs".into();
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), logs])));
+        assert_eq!(state.search("logs"), Effect::Search("logs".into()));
+        assert_eq!(ids(&state.shown()), ["b"]);
+        assert_eq!(state.shown_total(), None);
+        // A late answer for words he changed since is not his.
+        state.apply(Event::Found { query: "log".into(), rows: Ok(vec![row("stale", RunState::Done, 1)]), total: Some(1) });
+        assert_eq!(ids(&state.shown()), ["b"]);
+        state.apply(Event::Found { query: "logs".into(), rows: Ok(vec![row("far-down", RunState::Done, 1), row("b", RunState::Done, 2)]), total: Some(7) });
+        assert_eq!((ids(&state.shown()), state.shown_total()), (vec!["far-down".to_owned(), "b".into()], Some(7)));
+        // A row only the search found opens and names itself.
+        state.apply(Event::Selected("far-down".into()));
+        assert_eq!(state.selected_conversation().map(|row| row.run_id.as_str()), Some("far-down"));
+        assert_eq!(state.want_more(), Effect::None); // a search pages nothing
+        assert_eq!(state.search(""), Effect::None);
+        assert_eq!((ids(&state.shown()), state.found.is_none()), (vec!["a".to_owned(), "b".into()], true));
+    }
+
+    #[test]
+    fn the_whole_list_is_read_page_by_page_and_its_top_read_again_keeps_the_pages_under_it() {
+        let mut state = State::default();
+        let top: Vec<Conversation> = (0..LIST_PAGE).map(|at| row(&format!("t{at}"), RunState::Done, 59 - (at % 60))).collect();
+        state.apply(Event::Listed(Ok(top.clone())));
+        state.apply(Event::Counted(517));
+        assert!(!state.list_end);
+        let Effect::ListMore(before) = state.want_more() else { panic!("a next page") };
+        assert_eq!(before, state.conversations.last().unwrap().moved_at());
+        assert_eq!(state.want_more(), Effect::None); // one page at a time
+        // The next page repeats the rows at its cursor (the server's page holds them): dropped.
+        let mut under = vec![state.conversations.last().unwrap().clone()];
+        under.extend((0..3).map(|at| row(&format!("u{at}"), RunState::Done, 0)));
+        state.apply(Event::ListedMore(Ok(under)));
+        assert_eq!((state.conversations.len(), state.list_end, state.total), (LIST_PAGE as usize + 3, true, Some(517)));
+        // The top read again: one row moved up, the rows under it stay.
+        let mut moved = top;
+        moved[0] = row("new", RunState::Working, 59);
+        state.apply(Event::Listed(Ok(moved)));
+        assert_eq!(state.conversations.len(), LIST_PAGE as usize + 3);
+        assert!(state.conversations.iter().any(|row| row.run_id == "u2") && !state.conversations.iter().any(|row| row.run_id == "t0"));
     }
 
     #[test]
@@ -251,21 +629,88 @@ mod tests {
     fn an_empty_list_opens_nothing() {
         let mut state = State::default();
         assert_eq!(state.apply(Event::Listed(Ok(vec![]))), Effect::None);
-        assert_eq!(state.selected, None);
+        assert_eq!((state.selected.clone(), state.list_end, state.want_more()), (None, true, Effect::None));
     }
 
     #[test]
     fn stream_lines_of_a_left_conversation_are_dropped() {
         let mut state = State::default();
         state.apply(Event::Selected("a".into()));
-        state.apply(Event::Stream(Update::Opened { run: "a".into(), lines: vec![line("1")] }));
+        state.apply(opened("a", &["1"], None));
         assert_eq!(state.apply(Event::Selected("b".into())), Effect::Follow("b".into()));
         state.apply(Event::Stream(Update::More { run: "a".into(), lines: vec![line("late")] }));
         assert!(state.lines.is_empty());
-        state.apply(Event::Stream(Update::Opened { run: "b".into(), lines: vec![line("b1")] }));
+        state.apply(opened("b", &["b1"], None));
         state.apply(Event::Stream(Update::More { run: "b".into(), lines: vec![line("b2")] }));
-        assert_eq!(state.lines.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["b1", "b2"]);
+        assert_eq!(texts(&state), ["b1", "b2"]);
         assert_eq!(state.apply(Event::Selected("b".into())), Effect::None);
+    }
+
+    #[test]
+    fn a_conversation_opened_again_shows_its_kept_lines_at_once_then_its_stream() {
+        let mut state = State::default();
+        state.apply(Event::Selected("a".into()));
+        state.apply(opened("a", &["a1", "a2"], Some(400)));
+        state.apply(Event::Selected("b".into()));
+        assert!(state.lines.is_empty() && state.live == Live::Opening);
+        assert_eq!(state.apply(Event::Selected("a".into())), Effect::Follow("a".into()));
+        assert_eq!((texts(&state), state.history.clone(), state.live.clone()), (vec!["a1", "a2"], History::From(400), Live::Opening));
+        assert_eq!(state.want_older(), Effect::None); // no channel until its stream answers
+        state.apply(opened("a", &["a2", "a3"], Some(500)));
+        assert_eq!(texts(&state), ["a2", "a3"]);
+        assert_eq!(state.held.len(), 0); // "b" had no lines: nothing kept
+    }
+
+    #[test]
+    fn older_pages_go_above_until_the_conversations_first_line() {
+        let mut state = State::default();
+        state.apply(Event::Selected("a".into()));
+        state.apply(opened("a", &["51", "52"], Some(900)));
+        let key = state.line_key(0);
+        assert_eq!(state.want_older(), Effect::Older { run: "a".into(), channel: Channel::Pc("m".into()), before: 900 });
+        assert_eq!(state.want_older(), Effect::None); // one read at a time
+        state.apply(Event::Older { run: "a".into(), page: Ok(TranscriptPage { items: vec![line("25"), line("50")], before: Some(100) }) });
+        assert_eq!((texts(&state), state.history.clone()), (vec!["25", "50", "51", "52"], History::From(100)));
+        assert_eq!(state.line_key(2), key); // « 51 » keeps its key
+        state.want_older();
+        state.apply(Event::Older { run: "a".into(), page: Err(Error::Network("reset".into())) });
+        assert!(matches!(state.history, History::Failed(100, _)));
+        assert!(matches!(state.want_older(), Effect::Older { before: 100, .. })); // asked again
+        state.apply(Event::Older { run: "a".into(), page: Ok(TranscriptPage { items: vec![line("1")], before: None }) });
+        assert_eq!((state.lines.len(), state.history.clone(), state.want_older()), (5, History::Whole, Effect::None));
+        // A page of a conversation he left is dropped.
+        state.apply(Event::Selected("b".into()));
+        state.apply(opened("b", &["x"], Some(7)));
+        state.want_older();
+        state.apply(Event::Older { run: "a".into(), page: Ok(TranscriptPage { items: vec![line("stale")], before: None }) });
+        assert_eq!(texts(&state), ["x"]);
+    }
+
+    #[test]
+    fn a_start_shows_the_last_snapshot_at_once_and_reads_it_again() {
+        let mut first = State::default();
+        first.apply(Event::Listed(Ok(vec![row("a", RunState::Working, 3), row("b", RunState::Done, 2)])));
+        first.apply(opened("a", &["hello"], Some(42)));
+        let snapshot: Snapshot = serde_json::from_str(&serde_json::to_string(&first.snapshot()).unwrap()).unwrap();
+        let mut state = State::starting(Some(snapshot));
+        assert_eq!((state.phase.clone(), state.conversations.len(), texts(&state), state.history.clone()), (Phase::Ready, 2, vec!["hello"], History::From(42)));
+        assert_eq!(state.live, Live::Opening);
+        let bootstrap = |workspace: &str| Bootstrap {
+            account: Account { account_id: "x".into(), email: "x@example.com".into(), display_name: None },
+            workspaces: vec![],
+            current_workspace_id: workspace.into(),
+            csrf_token: String::new(),
+            session_expires_at: Utc::now(),
+        };
+        state.workspace = Some("w".into());
+        assert_eq!(state.apply(Event::SignedIn(bootstrap("w"))), Effect::List { follow: Some("a".into()) });
+        assert_eq!((state.selected.as_deref(), texts(&state)), (Some("a"), vec!["hello"]));
+        // Another workspace's snapshot is not shown as this one's list.
+        let mut other = State::starting(Some(first.snapshot()));
+        other.workspace = Some("w".into());
+        other.apply(Event::SignedIn(bootstrap("elsewhere")));
+        assert!(other.conversations.is_empty() && other.selected.is_none() && other.lines.is_empty());
+        assert_eq!(State::starting(None).phase, Phase::Starting);
     }
 
     #[test]

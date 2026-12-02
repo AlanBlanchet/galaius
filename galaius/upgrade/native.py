@@ -167,7 +167,11 @@ class NativeProgram(BaseModel):
             shutil.copyfile(target / "release" / program.name, staged)
             staged.chmod(0o755)
             os.replace(staged, program)
-        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired:
+            # A build cut by its time limit says nothing about the commit (a busy computer: 2026-12-02 one ran 38 min at load
+            # 25-38): the next open goes on from the compiler's kept output, never « never again ».
+            return self.say("refused", f"native program of {commit[:7]}: its build passed {self.timeout_seconds // 60} min here and goes on at the next try")
+        except (RuntimeError, OSError) as error:
             self.settle(settled)
             return self.say("failed", f"native program of {commit[:7]} did not build, so this computer keeps the Python path: {error}"[:2000])
         return self.say("installed", f"native program built here from {commit[:7]} in {time.monotonic() - started:.0f} s")
