@@ -17,7 +17,10 @@ What is measured is a proxy of « an agent given it does the need better than th
   judge raised goes to the others with its source: confirmed, it is contradicted by every judge and refuses the entry, its
   claims printed with their sources; denied or unanswered, the judges split and the third judge checks it: a majority of
   the three contradicting it refuses, a majority denying it drops it, else (or no third judge) it is disputed: the entry
-  passes, ranked lower, and is not « judged correct ». A taste or a house convention no source rules on is never
+  passes, ranked lower, and is not « judged correct ». A version, release or existence claim is read at the registry its
+  judge names before it counts (`sources`: PyPI, npm, crates.io, GitHub releases): two judges share a training cutoff, and
+  « Version 5.0 does not exist on PyPI » refused a correct skill PyPI lists 5.0.0 for (2026-12-02); unread, it stays
+  disputed whatever the judges say. A taste or a house convention no source rules on is never
   contradicted. Cached by the text's sha256, like C2: the six C2 items judge form (a confident wrong text scores 6/6,
   2026-12-02), this one judges content.
 - C1 fit: the need split into 3-5 sub-tasks, the central one first, BEFORE any candidate is read (`Need`); a sub-task is
@@ -75,8 +78,8 @@ FIT_SHARE = 0.6
 FRESH_DAYS = 548
 """18 months."""
 TIMEOUT = 60
-JUDGED_TOP = 5
-"""Entries of a search judged by model (the code gates run on all): the most popular passing the code gates."""
+UNJUDGED = 4
+"""The tier of a row no judge weighed for the need, below every judged one (`Assessment.tier`)."""
 QUOTE_WORDS = 5
 """Words a quote holds at least to count as a citation, unless it is a whole line: a stock phrase (« when you need to »)
 is found in any text."""
@@ -399,9 +402,12 @@ class Claim(BaseModel):
     """A majority contradicts it (every judge that answered, or two of three with the third judge): it refuses the entry."""
     decided: str = ""
     """The third judge's decision on it, the judges split: `openai: « its reason »`."""
+    read: str = ""
+    """What the source it names states, read now, for a version, release or existence claim (`sources`)."""
 
     def said(self) -> str:
-        return f"L{self.line} « {self.text} » contradicted by {self.source}: {self.says}" + (f"; judges split, decided by {self.decided}" if self.decided else "")
+        return (f"L{self.line} « {self.text} » contradicted by {self.source}: {self.says}" + (f"; read at its source: {self.read}" if self.read else "")
+                + (f"; judges split, decided by {self.decided}" if self.decided else ""))
 
 
 class Assessment(BaseModel):
@@ -431,7 +437,7 @@ class Assessment(BaseModel):
     reasons: tuple[Reason, ...] = ()
     """The gates it fails: what was measured against what is asked."""
     judged: bool = True
-    """False: outside the judged top of a search (code gates only)."""
+    """False: no judge weighed it (none reachable, or a code gate failed first)."""
     pilot: str = ""
     """Its pilot verdicts against our own role (`pilot`): `pilot PASS (ui, vs visual-critic)`; "" when none."""
     piloted: bool = False
@@ -457,25 +463,27 @@ class Assessment(BaseModel):
     @property
     def tier(self) -> int:
         """Its tier in a search: proven by its track record, then passed a pilot, then judged correct and passing, then
-        passing with its correctness disputed or unjudged, then not judged, then below threshold."""
+        passing with its correctness disputed or unjudged, then below threshold, then not judged for the need (`UNJUDGED`,
+        one a code gate refused last of them): a row nobody weighed never leads the list (round 4: off-topic unjudged rows
+        ranked first for a GitHub Actions need)."""
         if self.reasons:
-            return 3
+            return UNJUDGED if self.fit is None else 3
         if self.proven:
             return -2
         if self.piloted:
             return -1
         if not self.judged or self.fit is None:
-            return 2
+            return UNJUDGED
         return 0 if self.correct == "pass" else 1
 
     def rank(self) -> tuple:
         """Its place in a search: tier, then share of the need's sub-tasks it fits, then a judges' split after the unanimous
         (design § 4: a split passes its gate and ranks below the unanimous ones; fit first: a unanimous 2/5 never outranks a
-        split 5/5), then the server's community score (installs a week and all time first: `CommunityRank`). Equals keep
+        split 5/5), a refused one after one that is not, then the server's community score (installs a week and all time first: `CommunityRank`). Equals keep
         the server's order; stars never rank here: they would put a repository's every file above the skill the community
         installs most (« frontend design »: ECC's 314 k stars, score 34, over anthropics' 1.2 M installs, score 76)."""
         share = (self.fit or 0) / self.subtasks if self.subtasks else 0
-        return self.tier, -share, self.split, -(self.score if self.score is not None else -1)
+        return self.tier, -share, self.split, bool(self.reasons), -(self.score if self.score is not None else -1)
 
     def line(self) -> str:
         """`fit 3/4 · quality 5/6 · 1.2k tokens · ★ 50,664 · unproven (judges gemini, mistral)`, then why it is refused."""
@@ -497,6 +505,8 @@ class Assessment(BaseModel):
             state = "proven by its track record" if self.proven else "piloted"
         elif self.own:
             state = "passes"
+        elif self.fit is None:
+            state = "not judged for this need, ranked last: starts only once judged"
         else:
             state = (("unproven" if self.pilot else "unproven (no pilot yet)")
                      + (", judges split on its fit, undecided: starts only once a third judge decides or a pilot passes it" if self.undecided
@@ -508,8 +518,8 @@ class Assessment(BaseModel):
             parts.append(self.judged_by)
         shown = [reason for reason in self.reasons if reason.criterion == "C1 fit"] if self.foreign else self.reasons
         return (" · ".join(parts) + "".join(f"\n      {reason.criterion}: {reason.said}" for reason in shown)
-                + "".join(f"\n      disputed (one judge): {claim.said()}" for claim in self.disputed)
-                + "".join(f"\n      judges split, decided by {said}" for said in self.decided))
+                + "".join(f"\n      disputed ({claim.judges} judge{'s' * (claim.judges != 1)}): {claim.said()}" for claim in self.disputed)
+                + "".join(f"\n      {said if said.startswith(('source read', 'judges split')) else 'judges split, decided by ' + said}" for said in self.decided))
 
     def refusal(self) -> str:
         return "; ".join(f"{reason.criterion} {reason.said}" for reason in self.reasons)
@@ -519,8 +529,11 @@ class Assessor:
     """The cheap pass over candidates for one need."""
 
     def __init__(self, judges: Judges | None = None, store: Store | None = None) -> None:
+        from galaius.agents.catalog.sources import Sources
+
         self.judges = judges if judges is not None else Judges.reachable()
         self.store = store or Store()
+        self.sources = Sources(self.store)
 
     def code(self, candidate: Candidate, start: bool = False) -> list[Reason]:
         """The gates code alone decides: screened (C0: a prompt is judged unscreened, never started), size (C5)."""
@@ -620,7 +633,10 @@ class Assessor:
         contradicts with a named source; a claim only some judges raised goes to each other judge with the source it was
         contradicted by (`CHECK`): confirmed by all of them it is contradicted by `everyone` (a reason). The judges split
         (one denies it or gives no answer), the third judge checks it (`DECIDE_CLAIMS`): a majority of the three contradicting
-        it refuses, a majority denying it drops it, else it stays disputed (and so with no third judge). `fail` when a claim
+        it refuses, a majority denying it drops it, else it stays disputed (and so with no third judge). A version, release
+        or existence claim is read at the registry its judge names first (`sources`): refuted there it is dropped, confirmed
+        it refuses, unread it goes to the third judge even when every judge raised it and stays disputed at most (two judges
+        share a training cutoff: « Version 5.0 does not exist on PyPI » while PyPI lists 5.0.0, 2025-07-01). `fail` when a claim
         is contradicted by a majority, `split` when one stays disputed, `pass` otherwise, with the third judge's decisions
         that dropped a claim said; (None, [], ()) when a judge gave no answer
         holding its claims list (an error, a malformed or cut answer): never « judged correct » on fewer judges than asked,
@@ -653,18 +669,25 @@ class Assessor:
         for at, said in by_line.items():
             votes = [checks.get(family, {}).get(str(at)) for family in raised if all(claim["line"] != at for claim in raised[family])]
             tally[at] = (len(said) + votes.count(True), votes.count(False))
-        settled = self.settled_claims(candidate, key, {at: by_line[at][0] for at, (pro, _) in tally.items() if pro < len(raised)})
+        lines = candidate.body.splitlines()
+        read = {at: reading for at, said in by_line.items() if (reading := self.sources.read(lines[at - 1] if at <= len(lines) else "", said)) is not None}
         claims, dropped = [], []
+        for at in [at for at, reading in read.items() if reading.verdict == "refutes"]:
+            dropped.append(f"source read: L{at} « {by_line.pop(at)[0].text} » not contradicted: {read[at].said}")
+        unread = {at for at, reading in read.items() if reading.verdict == "unread"}
+        settled = self.settled_claims(candidate, key, {at: by_line[at][0] for at, (pro, _) in tally.items() if at in by_line and (pro < len(raised) or at in unread)})
         for at, said in sorted(by_line.items()):
             (pro, con), voters = tally[at], len(raised) + (at in settled)
             if at in settled:
                 pro, con = pro + settled[at][0], con + (not settled[at][0])
             decided = f"{self.judges.decider[0].family}: « {settled[at][1]} »" if at in settled and self.judges.decider is not None else ""
-            if con * 2 > voters:
+            confirmed = at in read and read[at].verdict == "confirms"
+            if con * 2 > voters and not confirmed:
                 if decided:
-                    dropped.append(f"{self.judges.decider[0].family}: L{at} « {said[0].text} » not contradicted: « {settled[at][1]} »")
+                    dropped.append(f"judges split, decided by {self.judges.decider[0].family}: L{at} « {said[0].text} » not contradicted: « {settled[at][1]} »")
                 continue
-            claims.append(said[0].model_copy(update={"judges": pro, "everyone": pro * 2 > voters, "decided": decided}))
+            claims.append(said[0].model_copy(update={"judges": pro, "everyone": confirmed or (pro * 2 > voters and at not in unread), "decided": decided,
+                                                     "read": read[at].said if at in read else ""}))
         return ("fail" if any(claim.everyone for claim in claims) else "split" if claims else "pass"), claims, tuple(dropped)
 
     def settled_claims(self, candidate: Candidate, key: str, split: dict[int, Claim]) -> dict[int, tuple[bool, str]]:

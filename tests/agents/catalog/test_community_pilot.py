@@ -6,7 +6,7 @@ from typing import ClassVar
 
 import pytest
 
-from galaius.agents.catalog.assessment import Assessor, Candidate, Judge, Judges, Store
+from galaius.agents.catalog.assessment import UNJUDGED, Assessor, Candidate, Judge, Judges, Store
 from galaius.agents.catalog.pilot import Pilot, PilotResult, result_key
 from galaius.agents.catalog.track import Judged, Track, wilson
 
@@ -156,7 +156,7 @@ def test_a_gap_past_one_defect_fails_and_an_even_verdict_is_never_refused(pilot)
     Store().write(result_key("ui", Candidate(key="e2", title="t", body=body).digest),
                   verdict("even", Candidate(key="e2", title="t", body=body).digest).model_dump(mode="json"))
     judged = Assessor(Judges(())).assess("ui review", [Candidate(key="e2", title="t", body=body)])[0]
-    assert not judged.refused and "pilot EVEN" in judged.line() and judged.tier == 2   # not judged here, not piloted up either
+    assert not judged.refused and "pilot EVEN" in judged.line() and judged.tier == UNJUDGED   # not judged here, not piloted up either: ranked last
 
 
 def test_a_verdict_applies_to_the_same_file_at_another_commit_and_only_in_its_domain(pilot):
