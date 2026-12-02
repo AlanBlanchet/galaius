@@ -134,9 +134,17 @@ def test_a_judge_naming_defects_in_an_unrelated_review_is_left_out_of_the_task(p
     assert pilot.calibrated(task).families == ("gemini",)
 
 
-def verdict(verdict: str, digest: str, file: str = "", words: tuple[str, ...] = ()) -> PilotResult:
+def verdict(verdict: str, digest: str, file: str = "", words: tuple[str, ...] = (), scope: str = "") -> PilotResult:
     return PilotResult(domain="ui", entry="e", digest=digest, role="visual-critic", verdict=verdict, noisy=True, grades=(), arms={}, judges="j",
-                       reasons=("named 4 known defects of 9 against 6",), file=file, words=words)
+                       reasons=("named 4 known defects of 9 against 6",), file=file, words=words, scope=scope)
+
+
+class Scoper(Judge):
+    """Says a request is screen work when it speaks of what a screen shows."""
+
+    def ask(self, prompt: str, key: str) -> dict:
+        request = prompt.split("A request an agent was given")[1].split("\n")[0].casefold()
+        return {"in_domain": any(word in request for word in ("screen", "padding", "alignment", "page"))}
 
 
 def test_a_gap_past_one_defect_fails_and_an_even_verdict_is_never_refused(pilot):
@@ -153,11 +161,15 @@ def test_a_gap_past_one_defect_fails_and_an_even_verdict_is_never_refused(pilot)
 
 def test_a_verdict_applies_to_the_same_file_at_another_commit_and_only_in_its_domain(pilot):
     body = "Its newer text"
-    Store().write(result_key("ui", "older"), verdict("fail", "older", file="https://github.com/o/r/blob/skills/x.md", words=("ui", "spacing")).model_dump(mode="json"))
+    Store().write(result_key("ui", "older"), verdict("fail", "older", file="https://github.com/o/r/blob/skills/x.md", words=("ui", "spacing"),
+                                                     scope="reviewing a screen as a user sees it").model_dump(mode="json"))
     twin = Candidate(key="e1", title="t", body=body, file="https://github.com/o/r/blob/skills/x.md")
-    judged = Assessor(Judges(())).assess("UI spacing review", [twin])[0]
-    assert judged.refused and "of this file at another commit" in judged.line()
-    assert not Assessor(Judges(())).assess("write release notes", [twin])[0].refused   # outside the domain: said, not refused
+    scoper = Judges([(Scoper(family="gemini", model="m", base="https://x.example.org"), lambda: "k")])
+    judged = Assessor(scoper).assess("UI spacing review", [twin])[0]
+    assert judged.refused and "of this file at another commit" in judged.line()                      # a domain word: in it at once
+    assert Assessor(scoper).assess("Review the settings screens for alignment and padding defects", [twin])[0].refused   # no word: a judge says in
+    assert not Assessor(scoper).assess("write release notes", [twin])[0].refused                     # a judge says outside: not refused
+    assert Assessor(Judges(())).assess("write the changelog", [twin])[0].refused                    # no judge answering: the refusal holds
 
 
 def test_a_base_of_one_run_never_demotes():

@@ -468,7 +468,7 @@ class Assessor:
         reasons = list(assessment.reasons)
         piloted = results(self.store, candidate.digest, candidate.file)
         said = [one.said() + ("" if same else ", of this file at another commit") for one, same in piloted]
-        failed = [one for one, _ in piloted if one.verdict == "fail" and one.covers(need)]
+        failed = [one for one, _ in piloted if one.verdict == "fail" and one.covers(need, self.judges, self.store)]
         reasons += [Reason(criterion="C3 pilot", said=f"FAIL in {one.domain} against {one.role}: {'; '.join(one.reasons)}") for one in failed]
         update = {"pilot": ", ".join(said), "piloted": any(one.verdict == "pass" for one, _ in piloted) and not failed}
         if track is not None:
