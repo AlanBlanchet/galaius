@@ -82,3 +82,23 @@ def test_only_native_wheels_with_their_attestation_beside_them_are_released(tmp_
         (folder / file).write_bytes(file.encode())
     assert [path.name for path in publisher().handed_native(folder, out)] == [name]
     assert sorted(path.name for path in out.iterdir()) == [name, f"{name}.sigstore.jsonl"]
+
+
+def test_the_window_wheel_is_handed_like_the_front_and_only_for_linux_x86_64(tmp_path):
+    folder, out, name = tmp_path / "handed", tmp_path / "out", "galaius_window-0.1.0-py3-none-linux_x86_64.whl"
+    folder.mkdir()
+    for file in (name, f"{name}.sigstore.jsonl", "galaius_window-0.1.0-py3-none-linux_x86_64.whl.sig"):
+        (folder / file).write_bytes(file.encode())
+    assert [path.name for path in publisher().handed_native(folder, out)] == [name]
+    assert ReleaseFile.of(wheel(tmp_path, "galaius-window", "py3-none-linux_x86_64")).fits("linux", "x86_64")
+
+
+def test_a_crate_without_a_named_compiler_builds_with_its_workspace_toolchain(tmp_path):
+    crate = tmp_path / "rust" / "ui" / "window"
+    crate.mkdir(parents=True)
+    (crate / "Cargo.toml").write_text('[package]\nname = "galaius-window"\n')
+    (tmp_path / "rust" / "ui" / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.1"\n')
+    script = publisher()
+    assert script.Publisher(tmp_path, tmp_path, tmp_path / "out").compiler(crate) == "1.100.1"
+    repository = Path(__file__).resolve().parents[2]
+    assert script.Publisher(repository, repository, tmp_path).compiler(repository / "rust" / "front") == "1.99.1"
