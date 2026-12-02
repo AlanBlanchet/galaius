@@ -608,7 +608,8 @@ def candidate(entry: CommunityPrompt) -> Candidate:
     screened = (entry.reviewed and not entry.listed and entry.kind in ("agent", "skill")
                 and hashlib.sha256(entry.body.encode()).hexdigest() == entry.source_digest)
     return Candidate(key=str(entry.id), title=entry.title, body=_FRONT_MATTER.sub("", entry.body, count=1).strip() or entry.body,
-                     screened=screened, updated=entry.source_updated_at, stars=entry.stars, file=file_of(entry.origin_url))
+                     screened=screened, updated=entry.source_updated_at, stars=entry.stars, file=file_of(entry.origin_url),
+                     score=entry.rank.score if entry.rank is not None else None)
 
 
 def own_skill(name: str) -> Candidate:

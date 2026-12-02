@@ -229,3 +229,13 @@ def test_a_long_task_gates_on_the_central_task_its_judge_states_never_on_its_who
     need = assessment.Need.of(task, (), pair, Store())
     assert need.subtasks[0] == "measure gaps" and task not in need.subtasks and need.gated == 1   # the judge's first line, not the paragraph
     assert not Assessor(pair).assess(task, [Candidate(key="a", title="t", body=BODY)])[0].refused
+
+
+def test_within_a_tier_and_fit_the_community_score_ranks_never_stars():
+    """An entry named after the server's page (`--entry`) still ranks by the server's community score: anthropics' score 76
+    above ECC's 34 whatever their stars (data-engineer 9cee06b0, « frontend design »)."""
+    ecc = Assessment(key="ecc", tokens=2000, stars=314239, score=34.0, fit=4, subtasks=4, quality=5)
+    anthropics = Assessment(key="anthropics", tokens=2000, stars=203091, score=76.0, fit=4, subtasks=4, quality=5)
+    assert [one.key for one in sorted((ecc, anthropics), key=Assessment.rank)] == ["anthropics", "ecc"]
+    unscored = Assessment(key="unscored", tokens=10, stars=10**6, fit=4, subtasks=4)
+    assert sorted((unscored, ecc), key=Assessment.rank)[0].key == "ecc"   # no score ranks after any score
