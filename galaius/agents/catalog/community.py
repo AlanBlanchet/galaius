@@ -240,7 +240,7 @@ class CommunityAgent(CommunityEntryRef):
             assessor = Assessor()
             judged = assessor.assess(task, [candidate(served)], closed=True, tracks=tracks([str(served.id)], assessor.store))[0]
             if judged.refused:
-                raise ValueError(f"below threshold for this task: {judged.refusal()}")
+                raise ValueError(f"{'not refused, pilot it first for this task' if judged.gated else 'below threshold for this task'}: {judged.refusal()}")
         return agent
 
     @classmethod
@@ -654,7 +654,8 @@ def candidate(entry: CommunityPrompt) -> Candidate:
     screened = (entry.reviewed and not entry.listed and entry.kind in ("agent", "skill")
                 and hashlib.sha256(entry.body.encode()).hexdigest() == entry.source_digest)
     return Candidate(key=str(entry.id), title=entry.title, body=_FRONT_MATTER.sub("", entry.body, count=1).strip() or entry.body,
-                     kind=entry.kind, screened=screened, updated=entry.source_updated_at, stars=entry.stars, file=file_of(entry.origin_url),
+                     kind=entry.kind, screened=screened, updated=entry.source_updated_at, stars=entry.stars, origin=str(entry.origin_url or ""),
+                     file=file_of(entry.origin_url),
                      score=entry.rank.score if entry.rank is not None else None)
 
 

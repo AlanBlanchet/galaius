@@ -38,18 +38,18 @@ class Scripted(Judge):
         if "Sub-tasks split on:" in prompt:     # the third judge
             return {"decisions": [{"subtask": int(at), "reason": Scripted.decision[0], "covered": Scripted.decision[1], "quote": Scripted.decision[2]}
                                   for at in re.findall(r"^(\d+)\. ", prompt, re.MULTILINE)]}
-        if "Reviewers split on whether these lines" in prompt:
+        if "your check decides" in prompt:       # the third judge
             asked = [int(at) for at in re.findall(r"^- line (\d+):", prompt, re.MULTILINE)]
             return {"checks": [{"line": at, "reason": Scripted.decision[0], "contradicted": Scripted.checks[self.family]} for at in asked]}
         if "CONTRADICT" in prompt:
             return {"contradictions": [{"line_a": 900, "line_b": 901}]}   # lines the text does not have: no contradiction
         if "DEPRECATED" in prompt:
             return {"deprecated": []}
-        if "Other reviewers say" in prompt:
+        if "Reviewers say these lines" in prompt:   # each judge, every claim raised, in its context
             asked = [int(at) for at in re.findall(r"^- line (\d+):", prompt, re.MULTILINE)]
             return {"checks": [{"line": at, "contradicted": Scripted.checks[self.family]} for at in asked] if self.family in Scripted.checks else []}
         if "Is it CORRECT?" in prompt:
-            return {"claims": Scripted.claims.get(self.family, []) if "prime number" in prompt or "pip install" in prompt else []}   # the wrong texts' claims
+            return {"claims": Scripted.claims.get(self.family, []) if any(mark in prompt for mark in ("prime number", "pip install", "torch_dtype")) else []}   # the texts with claims
         if "WORKED EXAMPLE" in prompt:
             return {"pass": True, "quote": Scripted.example}
         return {"pass": self.verdict}
@@ -282,10 +282,10 @@ def test_a_stale_source_and_a_text_without_example_lose_their_items():
 
 
 def test_our_own_skill_is_never_refused_but_reported_only_for_a_need_it_covers():
-    Scripted.claims = {"gemini": [TOUCH], "mistral": [TOUCH]}
+    Scripted.claims, Scripted.checks = {"gemini": [TOUCH], "mistral": [TOUCH]}, {"openai": True}
     Scripted.quotes = ("Each gap must be a prime number of pixels",) * 4
     Scripted.example = ".agent-row { gap: 8px }  ->  .agent-row { gap: 41px }"
-    pair = judges(judge("gemini"), judge("mistral"))
+    pair = judges(judge("gemini"), judge("mistral"), decider=judge("openai"))
     own = Assessor(pair).assess("spacing review", [Candidate(key="skill:x", title="t", body=PRIME, own=True)])[0]
     assert own.reported and not own.refused and "reported for librarian" in own.line() and "C7 correct: L5" in own.line()
     Scripted.quotes = ("nothing like this at all here", "nor this one here at all", "nor this other one at all", "nor this last one at all")
@@ -414,19 +414,23 @@ WRONG = BODY + "- Each gap must be a prime number of pixels.\n"
 PRIMES = {"line": 3, "claim": "gaps prime", "verdict": "contradicted", "source": "Material Design 3, Layout: spacing", "says": "spacing on a 4 dp / 8 dp grid"}
 
 
-def test_a_well_formed_wrong_skill_is_refused_on_the_claims_every_judge_contradicts_with_its_source():
-    """The product-critic's planted skill (c3908441): 6/6 on form, wrong in content. A claim every judge contradicts with a named
-    source refuses it, printed with that source; one only some judges contradict is disputed; a contradiction with no source,
-    or on a line the text does not have, is no vote."""
+def test_a_well_formed_wrong_skill_is_refused_on_the_claims_all_three_judges_contradict_with_its_source():
+    """The product-critic's planted skill (c3908441): 6/6 on form, wrong in content. A claim the two judges and the third judge
+    contradict with a named source refuses it, printed with that source; one only some contradict is disputed; a contradiction
+    with no source, or on a line the text does not have, is no vote."""
     Scripted.claims = {"gemini": [TOUCH, PRIMES, {**TOUCH, "line": 90}],
                        "mistral": [TOUCH, {**PRIMES, "line": 4, "source": ""}, {"line": 2, "verdict": "supported", "source": "x", "says": "y"}]}
+    Scripted.checks = {"openai": True}
     Scripted.quotes = ("Each gap must be a prime number of pixels",) * 4
     Scripted.example = ".agent-row { gap: 8px }  ->  .agent-row { gap: 41px }"
-    judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("UI spacing review", [Candidate(key="prime", title="t", body=PRIME)])[0]
+    judged = Assessor(judges(judge("gemini"), judge("mistral"), decider=judge("openai"))).assess("UI spacing review", [Candidate(key="prime", title="t", body=PRIME)])[0]
     assert (judged.fit, judged.quality, judged.correct) == (4, 6, "fail") and [reason.criterion for reason in judged.reasons] == ["C7 correct"]
     assert "C7 correct: L5 « Touch targets are 24 px tall at most on phone, to show more rows. » contradicted by WCAG 2.2 SC 2.5.5" in judged.line()
     assert "1 claim contradicted" in judged.line() and "REFUSED: cannot be started" in judged.line()
-    assert [claim.line for claim in judged.disputed] == [3] and "disputed (1 judge): L3 « Each gap must be a prime number" in judged.line()
+    assert [claim.line for claim in judged.disputed] == [3] and "disputed (2 judges): L3 « Each gap must be a prime number" in judged.line()   # mistral silent
+    Scripted.checks = {}
+    pair = Assessor(judges(judge("gemini"), judge("mistral"))).assess("UI spacing review", [Candidate(key="prime", title="t", body=PRIME)])[0]
+    assert pair.correct == "split" and not pair.refused and "disputed (2 judges): L5" in pair.line()   # two judges alone never refuse: disputed
 
 
 def test_a_skill_some_judges_dispute_passes_ranked_lower_and_starts_only_once_piloted_or_on_a_pilot_s_task(served):
@@ -435,7 +439,7 @@ def test_a_skill_some_judges_dispute_passes_ranked_lower_and_starts_only_once_pi
     served((disputed, clean), judge("gemini"), judge("mistral"))
     text = CommunityAgent.search("spacing review")
     assert text.index("Clean") < text.index("Disputed") and "correctness disputed (1 claim)" in text and "starts only once piloted" in text
-    with pytest.raises(ValueError, match=r"C7 correct never piloted and not judged correct \(judges dispute L3 .*galaius agents pilot <domain> --entry"):
+    with pytest.raises(ValueError, match=r"^not refused, pilot it first for this task: C7 correct never piloted and not judged correct \(judges dispute L3 .*galaius agents pilot <domain> --entry"):
         CommunityAgent.read(str(disputed.id), "spacing review")
     assert CommunityAgent.read(str(clean.id), "spacing review").title == "Clean"        # judged correct: starts unpiloted
     tasks = Store.root / "pilot" / "ui" / "tasks.json"
@@ -458,8 +462,8 @@ def test_a_pilot_of_the_need_s_domain_even_with_our_role_lets_an_unjudged_correc
 
 def test_a_community_prompt_is_judged_never_started(served):
     prompt = entry("Review prompt", WRONG).model_copy(update={"kind": "prompt", "reviewed": False})
-    Scripted.claims = {"gemini": [{**TOUCH, "line": 2}], "mistral": [{**TOUCH, "line": 2}]}
-    served((prompt,), judge("gemini"), judge("mistral"))
+    Scripted.claims, Scripted.checks = {"gemini": [{**TOUCH, "line": 2}], "mistral": [{**TOUCH, "line": 2}]}, {"openai": True}
+    served((prompt,), judge("gemini"), judge("mistral"), decider=judge("openai"))
     text = CommunityAgent.search("spacing review")
     assert "quality 6/6" in text and "REFUSED: do not use" in text and "C7 correct: L2" in text
     Scripted.claims = {}
@@ -469,32 +473,60 @@ def test_a_community_prompt_is_judged_never_started(served):
 
 
 def test_our_own_role_contradicted_is_listed_for_librarian_never_refused(monkeypatch):
-    monkeypatch.setattr(assessment.Judges, "reachable", classmethod(lambda cls, wanted=2: judges(judge("gemini"), judge("mistral"))))
+    monkeypatch.setattr(assessment.Judges, "reachable", classmethod(lambda cls, wanted=2: judges(judge("gemini"), judge("mistral"), decider=judge("openai"))))
     monkeypatch.setattr(community, "own_entry", lambda name: Candidate(key=name, title=name, body=PRIME, own=True, kind=name.partition(":")[0]))
-    Scripted.claims = {"gemini": [TOUCH], "mistral": [TOUCH]}
+    Scripted.claims, Scripted.checks = {"gemini": [TOUCH], "mistral": [TOUCH]}, {"openai": True}
     text, below = CommunityAgent.assess(["role:visual-critic"])
     assert below and "[our own role]" in text and "fit not judged" in text and "below threshold, reported for librarian" in text
     assert "For librarian: 1 of ours below threshold" in text and "role:visual-critic: C7 correct L5" in text
 
 
-def test_a_claim_one_judge_raises_goes_to_the_other_confirmed_it_refuses_denied_a_third_judge_decides():
-    """« ask 2 other agents to diverse the responses to see which one would be more correct »: the judge that did not raise
-    a claim reads its source again; it confirms (contradicted by both: refused) or denies: split, a third judge of a third
-    family decides by majority, its reason on the line; with none the claim stays disputed (round 4: a split decided nothing)."""
+def test_a_claim_is_checked_by_each_judge_in_context_and_refuses_only_when_all_three_contradict_it():
+    """« ask 2 other agents to diverse the responses to see which one would be more correct »: every claim raised goes back to
+    each judge and to the third judge, read in its context. All three contradicting it refuses; a majority denying it drops
+    it, the third judge's reason on the line; anything else (two of three, no third judge) leaves it disputed, never refused
+    (product-critic 77f22414: two judges citing inference docs refused a training rule)."""
     Scripted.claims = {"gemini": [PRIMES]}
     Scripted.checks = {"mistral": True}
-    confirmed = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=WRONG)])[0]
-    assert confirmed.correct == "fail" and confirmed.refused and "C7 correct: L3" in confirmed.line() and not confirmed.disputed
-    Scripted.checks = {"mistral": False}
-    alone = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="b", title="t", body=WRONG + "\n")])[0]
-    assert alone.correct == "split" and not alone.refused and [claim.line for claim in alone.disputed] == [3]
+    pair = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=WRONG)])[0]
+    assert pair.correct == "split" and not pair.refused and "disputed (2 judges): L3" in pair.line()   # no third judge: disputed
+    Scripted.checks, Scripted.decision = {"mistral": True, "openai": True}, ("Material 3 spaces on a 4 dp grid", False, "")
+    trio = judges(judge("gemini"), judge("mistral"), decider=judge("openai"))
+    refused = Assessor(trio).assess("spacing review", [Candidate(key="b", title="t", body=WRONG + "\n")])[0]
+    assert refused.correct == "fail" and refused.refused and "C7 correct L3" in refused.refusal() and "decided by openai: « Material 3 spaces on a 4 dp grid »" in refused.refusal()
+    Scripted.checks = {"mistral": False, "openai": True}
+    two = Assessor(trio).assess("spacing review", [Candidate(key="c", title="t", body=WRONG + "\n\n")])[0]
+    assert two.correct == "split" and not two.refused and "disputed (2 judges): L3" in two.line()   # two of three: disputed
     Scripted.checks, Scripted.decision = {"mistral": False, "openai": False}, ("Material 3 sets no prime rule; a stricter house rule", False, "")
-    dropped = Assessor(judges(judge("gemini"), judge("mistral"), decider=judge("openai"))).assess("spacing review", [Candidate(key="c", title="t", body=WRONG + "\n\n")])[0]
+    dropped = Assessor(trio).assess("spacing review", [Candidate(key="d", title="t", body=WRONG + "\n\n\n")])[0]
     assert dropped.correct == "pass" and not dropped.refused and not dropped.disputed
     assert "judges split, decided by openai: L3 «" in dropped.line() and "not contradicted: « Material 3 sets no prime rule" in dropped.line()
-    Scripted.checks, Scripted.decision = {"mistral": False, "openai": True}, ("Material 3 spaces on a 4 dp grid", False, "")
-    refused = Assessor(judges(judge("gemini"), judge("mistral"), decider=judge("openai"))).assess("spacing review", [Candidate(key="d", title="t", body=WRONG + "\n\n\n")])[0]
-    assert refused.correct == "fail" and refused.refused and "C7 correct L3" in refused.refusal() and "judges split, decided by openai: « Material 3 spaces on a 4 dp grid »" in refused.refusal()
+    Scripted.claims, Scripted.checks = {"gemini": [PRIMES], "mistral": [PRIMES]}, {"gemini": False, "mistral": False, "openai": True}
+    own = Assessor(trio).assess("spacing review", [Candidate(key="e", title="t", body=WRONG + "\n\n\n\n")])[0]
+    assert own.correct == "fail" and own.refused   # its raisers not re-asked with nothing new to read: a lenient recheck withdraws nothing
+
+
+def test_a_claim_on_a_line_citing_the_text_s_own_file_is_checked_with_that_file(monkeypatch):
+    """huggingface/skills' training skill: « precision rules (load fp32 + autocast bf16/fp16, never torch_dtype=bfloat16) » summarises
+    its references/training_args.md, which every judge rechecking it is handed, read at the commit its origin pins."""
+    body = BODY + "- `references/training_args.md`: precision rules (load fp32 + autocast bf16/fp16, never `torch_dtype=bfloat16`).\n"
+    dtype = {"line": 8, "claim": "never bfloat16", "verdict": "contradicted", "source": "Transformers docs, model loading", "says": "torch_dtype=bfloat16 is standard"}
+    asked, prompts = [], []
+    monkeypatch.setattr(sources, "_text", lambda url: asked.append(url) or "Load the model in fp32. Don't pass torch_dtype=torch.bfloat16 to the constructor.")
+
+    class Reading(Scripted):
+        def ask(self, prompt, key):
+            prompts.append(prompt)
+            return super().ask(prompt, key)
+
+    Scripted.claims, Scripted.checks = {"gemini": [dtype], "mistral": [dtype]}, {"gemini": False, "mistral": True, "openai": False}
+    trio = judges(Reading(family="gemini", model="m", base="https://x.example.org"), judge("mistral"), decider=Reading(family="openai", model="m", base="https://x.example.org"))
+    origin = "https://github.com/huggingface/skills/blob/" + "c" * 40 + "/skills/train/SKILL.md"
+    judged = Assessor(trio).assess("spacing review", [Candidate(key="t", title="t", body=body, origin=origin)])[0]
+    assert asked == ["https://raw.githubusercontent.com/huggingface/skills/" + "c" * 40 + "/skills/train/references/training_args.md"]
+    rechecks = [prompt for prompt in prompts if "Reviewers say these lines" in prompt]
+    assert len(rechecks) == 2 and all("Don't pass torch_dtype=torch.bfloat16" in prompt and "training or inference" in prompt for prompt in rechecks)
+    assert judged.correct == "pass" and not judged.refused   # gemini and openai, the file read: not contradicted
 
 
 def test_a_judge_without_its_claims_list_leaves_correctness_unjudged_never_correct_nor_refused_on_the_other_alone(served):
@@ -556,6 +588,7 @@ def test_a_version_the_registry_does_not_list_refuses_and_an_unread_one_stays_di
     assert "judges split, decided by openai: « 5.0 is not on PyPI as I know it »" in unread.line()   # asked although both judges agreed
     start = Assessor(trio).assess("spacing review", [Candidate(key="b", title="t", body=TRAIN + "\n")], closed=True)[0]
     assert start.refused and "never piloted and not judged correct (judges dispute L8" in start.refusal()   # disputed: listed, starts once piloted
+    assert start.gated and "PILOT FIRST (not refused)" in start.line() and "REFUSED" not in start.line()
 
 
 def test_a_contradiction_on_a_standard_still_refuses_with_no_registry_read(monkeypatch):
@@ -564,8 +597,8 @@ def test_a_contradiction_on_a_standard_still_refuses_with_no_registry_read(monke
     monkeypatch.setattr(sources, "_fetch", lambda url: pytest.fail(f"read {url}"))
     latest = {"line": 3, "claim": "FROM python:latest", "verdict": "contradicted", "source": "Docker Documentation (Best practices for writing Dockerfiles)",
               "says": "Using unpinned tags like `latest` causes non-reproducible builds; pinning specific tag versions is recommended."}
-    Scripted.claims = {"gemini": [latest], "mistral": [latest]}
-    judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="d", title="t", body=WRONG)])[0]
+    Scripted.claims, Scripted.checks = {"gemini": [latest], "mistral": [latest]}, {"openai": True}
+    judged = Assessor(judges(judge("gemini"), judge("mistral"), decider=judge("openai"))).assess("spacing review", [Candidate(key="d", title="t", body=WRONG)])[0]
     assert judged.refused and judged.correct == "fail" and "C7 correct: L3" in judged.line() and "read at its source" not in judged.line()
 
 

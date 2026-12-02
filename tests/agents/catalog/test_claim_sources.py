@@ -34,6 +34,8 @@ def test_a_release_claim_is_one_saying_a_version_does_not_exist_never_a_document
     assert is_release("The current major version series is 3.x. Version 5.0 does not exist on PyPI")
     assert is_release("serde 2.0 has not been released") and is_release("pip install fails to resolve: no matching distribution")
     assert is_release("19.9 exceeds the latest release, 19.3.1")
+    assert is_release("Sentence-Transformers is currently at version 3.x (v3.4.0); versions 5.0 and above do not exist.")   # live, 2026-12-03
+    assert is_release("there is no version 6.0 of it") and is_release("6.0 is not a valid release")
     for said in ("Using unpinned tags like `latest` causes non-reproducible builds", "targets are at least 24 by 24 CSS px",
                  "Docker recommends pinning a specific image version such as python:3.13-slim",   # tester 9a1b9cec: each of these
                  "The latest Python image is 3.13; pin python:3.13-slim",                         # took a wrong line past the refusal
@@ -45,7 +47,8 @@ def test_a_release_claim_is_one_saying_a_version_does_not_exist_never_a_document
 def test_pins_a_line_writes_and_the_registry_it_names_or_installs_from():
     assert pins('pip install "sentence-transformers[train]>=5.0"') == [Pin(name="sentence-transformers", op=">=", version="5.0")]
     assert pins("npm install react@19.2 @types/node@22") == [Pin(name="react", op="@", version="19.2"), Pin(name="@types/node", op="@", version="22")]
-    assert pins('"react": "^19.2.0",') == [Pin(name="react", op="^", version="19.2.0")] and pins('serde = "1.0.228"')[0].op == "="
+    assert pins('"react": "^19.2.0",', "npm: react 19.2 does not exist") == [Pin(name="react", op="^", version="19.2.0")]
+    assert pins('serde = "1.0.228"', "crates.io lists no serde 1.0.228")[0].op == "="
     assert pins("Version 5.0 is required", "Version 5.0 does not exist") == []                     # « Version » names no package
     assert pins('version = "5.0.0"') == [] and pins("ENV PYTHON_VERSION=3.11") == [] and pins('requires-python = ">=3.13"') == []   # a file's own keys
     assert pins("python>=3.13") == [] and pins('"engines": {"node": ">=20"}') == []
@@ -72,12 +75,14 @@ def test_a_release_some_version_matches_refutes_none_confirms_a_guess_never_conf
     ("npm", {"name": "react", "versions": {"18.3.1": {}, "19.2.0": {}}, "time": {"19.2.0": "2025-10-01T00:00:00Z", "modified": "x"},
              "dist-tags": {"latest": "19.2.0"}}, "npm install react@19.2"),
     ("crates", {"crate": {"name": "serde", "max_stable_version": "1.0.228"}, "versions": [{"num": "1.0.228", "created_at": "2025-09-27T00:00:00Z"}]},
-     'serde = "1.0.228"'),
+     '```toml\n[dependencies]\nserde = "1.0.228"\n```'),
     ("github", [{"tag_name": "v2.1.0", "published_at": "2026-01-02T00:00:00Z"}], "uses: a/b@v2.1 (github.com/a/b)"),
 ])
 def test_each_registry_s_answer_is_read(where, answer, line):
     asked = []
-    read = Sources(Kept(), fetch=lambda url: asked.append(url) or answer).read(line, [Said(f"{sources.WHERE[where]} release history", "does not exist, latest is 1.0")])
+    text, line = line, line.splitlines()[-2] if "```" in line else line   # a Cargo.toml block: its dependency line, the text declaring it
+    read = Sources(Kept(), fetch=lambda url: asked.append(url) or answer).read(line, [Said(f"{sources.WHERE[where]} release history", "does not exist, latest is 1.0")],
+                                                                               sources.declared(text))
     assert read.verdict == "refutes" and sources.WHERE[where] in read.said and len(asked) == 1
 
 
@@ -90,3 +95,40 @@ def test_a_package_the_registry_does_not_hold_or_an_unreachable_one_is_unread_ne
 
     assert Sources(Kept(), fetch=down).read("pip install x==1.0", [Said("PyPI", "version 1.0 does not exist")]).verdict == "unread"
     assert Sources(Kept(), fetch=down).read("pip install x==1.0", [Said("WCAG", "targets are 24 px")]) is None
+
+
+SKILL = """## Prerequisites
+```bash
+pip install "sentence-transformers[train]>=5.0"        # add [train,image] for multimodal
+                                                       # [MultiVectorEncoder] requires >=6.0
+pip install trackio
+```
+"""
+"""huggingface/skills' sentence-transformers training skill (9f9053ee, product-critic 77f22414): « requires >=6.0 » was read
+as the PyPI package `requires` (latest 0.13.0) and refused it; 6.0.0 is on PyPI (2026-08-18)."""
+
+
+def test_a_version_maps_to_a_package_the_text_declares_or_the_judge_names_never_a_common_word():
+    known = sources.declared(SKILL)
+    assert known == {"sentence-transformers", "trackio"}   # the install lines' packages, never a word of their comments
+    named = "PyPI package repository for sentence-transformers: version 6.0 does not exist"
+    assert pins("# [MultiVectorEncoder] requires >=6.0", named, known) == [Pin(name="sentence-transformers", op=">=", version="6.0")]
+    assert pins("# [MultiVectorEncoder] requires >=6.0", "PyPI: version 6.0 does not exist", known) == []   # no package named: unread
+    assert pins("needs >=2.0 and >=3.0", named, known) == []                                                # two versions: whose? unread
+    asked = []
+    pypi = {"info": {"name": "sentence-transformers", "version": "6.3.0"}, "releases": {"5.0.0": [{"upload_time": "2025-07-01T00:00:00"}],
+                                                                                         "6.0.0": [{"upload_time": "2026-08-18T00:00:00"}]}}
+    read = Sources(Kept(), fetch=lambda url: asked.append(url) or pypi).read("# [MultiVectorEncoder] requires >=6.0", [Said("PyPI", named)], known)
+    assert read.verdict == "refutes" and asked == ["https://pypi.org/pypi/sentence-transformers/json"] and "6.0.0 (released 2026-08-18)" in read.said
+    assert sources.declared('```json\n{"version": "1.0.0", "dependencies": {"react": "^19.2.0", "@types/node": "22"}}\n```\ntimeout = "30"\n') == {"react", "@types/node"}
+
+
+def test_a_file_the_text_cites_is_read_at_its_pinned_commit_never_outside_its_repository():
+    origin = "https://github.com/o/r/blob/" + "a" * 40 + "/skills/s/SKILL.md"
+    asked = []
+    source = Sources(Kept(), text=lambda url: asked.append(url) or "load fp32, autocast bf16")
+    read = source.references(origin, ["- `references/training_args.md`: precision rules", "see ../../../../x/y.md and scripts/t.py"])
+    assert read == [("references/training_args.md", "load fp32, autocast bf16"), ("scripts/t.py", "load fp32, autocast bf16")]
+    assert asked[0] == "https://raw.githubusercontent.com/o/r/" + "a" * 40 + "/skills/s/references/training_args.md" and len(asked) == 2
+    assert source.references(origin, ["- `references/training_args.md`"]) and len(asked) == 2   # a pinned file is read once
+    assert source.references("https://example.org/SKILL.md", ["references/a.md"]) == []          # no pinned origin: nothing read
