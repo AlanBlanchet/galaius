@@ -15,8 +15,9 @@ What is measured is a proxy of « an agent given it does the need better than th
   checks each against the standard or official source governing it (WCAG, a platform's guidelines, a library's docs, an
   RFC); a claim counts as contradicted only on a line that exists, with the source named and what it states. A claim one
   judge raised goes to the others with its source: confirmed, it is contradicted by every judge and refuses the entry, its
-  claims printed with their sources; denied, it is dropped; unanswered, it is disputed: the entry passes, ranked lower,
-  and is not « judged correct ». A taste or a house convention no source rules on is never
+  claims printed with their sources; denied or unanswered, the judges split and the third judge checks it: a majority of
+  the three contradicting it refuses, a majority denying it drops it, else (or no third judge) it is disputed: the entry
+  passes, ranked lower, and is not « judged correct ». A taste or a house convention no source rules on is never
   contradicted. Cached by the text's sha256, like C2: the six C2 items judge form (a confident wrong text scores 6/6,
   2026-12-02), this one judges content.
 - C1 fit: the need split into 3-5 sub-tasks, the central one first, BEFORE any candidate is read (`Need`); a sub-task is
@@ -26,12 +27,18 @@ What is measured is a proxy of « an agent given it does the need better than th
   the same split), the first the need's own words (a need of `NEED_WORDS` words at most) or the central task the judge
   states for a longer one (a start's task: no text quotes a paragraph whole), then its facets. The central one alone let
   an entry that « seems to match » start: a tool for labelling model outputs, fit 1/4 for « UI spacing review », started
-  on it (2026-12-02). A start weighs the task it is started on, never the words it was searched with.
+  on it (2026-12-02). A start weighs the task it is started on, never the words it was searched with. A sub-task the judges
+  split on is decided by the third judge (covered only with its quote found in the text), its reason on the result line;
+  undecided, it counts covered in a search but the entry does not start until a pilot passes it: a mockup editor for
+  « UI spacing review », Gemini finding no cover, Mistral quoting « make it tighter », started on the split (2026-12-02).
 
 Judges (`Judges.reachable`): two of the key programs his workspace runs (Gemini, Mistral, …: `Provider.key_program`),
 each on a login of his held on this PC, of families other than Claude (the family the entries run on: a judge prefers
 its own family's text). One item is one call per judge; both PASS → pass, both FAIL → fail, a split passes its gate and
-the entry ranks after the unanimous ones. One family reachable: its verdict alone, said « one judge ». None reachable:
+the entry ranks after the unanimous ones; a split on fit (C1) or on a claim (C7) goes to a third judge of a third family,
+asked only then (« ask 2 other agents to diverse the responses to see which one would be more correct », 2026-12-01): the
+next key program among his logins, else a key galaius's own settings hold when they allow a metered call (`_configured`).
+One family reachable: its verdict alone, said « one judge ». None reachable:
 a search shows the code gates alone, fit and quality « not judged » and why. A call has `TIMEOUT` seconds and one retry;
 a login refusing (401/402/403: its plan spent, its key revoked) hands over to his next login of that program.
 
@@ -74,10 +81,11 @@ QUOTE_WORDS = 5
 """Words a quote holds at least to count as a citation, unless it is a whole line: a stock phrase (« when you need to »)
 is found in any text."""
 CLAUDE_FAMILY = frozenset({"claude", "anthropic"})
-JUDGE_MODELS: dict[str, str] = {"mistral": "mistral-medium-latest"}
+JUDGE_MODELS: dict[str, str] = {"mistral": "mistral-medium-latest", "openai": "gpt-5.5"}
 """A family's judge model when its key reaches a better one than its row's check model: Mistral's row names its Vibe
 plan's coding model, which numbered a pilot's defects one off and listed defects that do not exist (2026-12-02);
-mistral-medium-latest answers on the same plan key."""
+mistral-medium-latest answers on the same plan key. OpenAI's row names none (its key is checked by listing models); a
+third judge's answer is final, so its strongest general model."""
 
 
 def tokens(text: str) -> int:
@@ -176,21 +184,25 @@ class Judge(BaseModel):
 
     def ask(self, prompt: str, key: str) -> dict:
         """Its JSON answer to `prompt`; OSError / ValueError when it gave none (after one retry of a timeout or 429/5xx)."""
-        payload = json.dumps({"model": self.model, "temperature": 0, "response_format": {"type": "json_object"},
-                              "messages": [{"role": "user", "content": prompt}]}).encode()
-        for attempt in (0, 1):
-            request = urllib.request.Request(f"{self.base.rstrip('/')}/chat/completions", data=payload,
+        sent = {"model": self.model, "temperature": 0, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": prompt}]}
+        attempt = 0
+        while True:
+            request = urllib.request.Request(f"{self.base.rstrip('/')}/chat/completions", data=json.dumps(sent).encode(),
                                              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:
                     text = json.load(answer)["choices"][0]["message"]["content"] or ""
                 break
             except urllib.error.HTTPError as error:
+                if error.code == 400 and "temperature" in sent and "temperature" in error.read().decode("utf-8", "replace"):
+                    del sent["temperature"]   # a reasoning model takes its default alone (gpt-5.5 refuses 0, 2026-12-02)
+                    continue
                 if attempt or not (error.code == 429 or error.code >= 500):
                     raise
             except TimeoutError:
                 if attempt:
                     raise
+            attempt += 1
             time.sleep(2)
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if match is None:
@@ -202,8 +214,11 @@ class Judges:
     """The judges of this pass, each with the credentials of his logins of its program, in his order (read from each
     login's folder by galaius's own launch path, never printed nor kept)."""
 
-    def __init__(self, judges: Sequence[tuple[Judge, Callable[[], str] | Sequence[Callable[[], str]]]]) -> None:
+    def __init__(self, judges: Sequence[tuple[Judge, Callable[[], str] | Sequence[Callable[[], str]]]],
+                 decider: tuple[Judge, Callable[[], str] | Sequence[Callable[[], str]]] | None = None) -> None:
         self.judges = tuple((judge, tuple(keys) if isinstance(keys, Sequence) else (keys,)) for judge, keys in judges)
+        self.decider = None if decider is None else (decider[0], tuple(decider[1]) if isinstance(decider[1], Sequence) else (decider[1],))
+        """The third judge, of a third family: asked only on what the judges split on, its answer decides (`decide`)."""
 
     @property
     def families(self) -> tuple[str, ...]:
@@ -212,7 +227,8 @@ class Judges:
     def said(self) -> str:
         if not self.judges:
             return "not judged: no judge of another family than Claude reachable on this PC"
-        return f"judges {', '.join(self.families)}" + (" (one judge)" if len(self.judges) == 1 else "")
+        return (f"judges {', '.join(self.families)}" + (" (one judge)" if len(self.judges) == 1 else "")
+                + (f", a split decided by {self.decider[0].family}" if self.decider is not None and len(self.judges) > 1 else ""))
 
     def each(self, prompt: str) -> list[dict]:
         """Every judge's answer to `prompt` (one that fails is left out)."""
@@ -221,18 +237,11 @@ class Judges:
     def answers(self, prompt: str) -> list[tuple[str, dict]]:
         """Every judge's answer to `prompt` with its family (one that fails is left out), each on the first of its logins
         its vendor accepts (a 401/402/403 tries the next one)."""
-        answers = []
-        for judge, keys in self.judges:
-            for key in keys:
-                try:
-                    answers.append((judge.family, judge.ask(prompt, key())))
-                except urllib.error.HTTPError as error:
-                    if error.code in (401, 402, 403):
-                        continue
-                except (OSError, ValueError, KeyError, IndexError):
-                    pass
-                break
-        return answers
+        return [(judge.family, answer) for judge, keys in self.judges if (answer := _asked(judge, keys, prompt)) is not None]
+
+    def decide(self, prompt: str) -> dict | None:
+        """The third judge's answer to `prompt`; None: none reachable, or it gave none."""
+        return None if self.decider is None else _asked(*self.decider, prompt)
 
     def only(self, family: str) -> "Judges":
         """The judge of `family` alone, with its logins."""
@@ -242,7 +251,9 @@ class Judges:
     def reachable(cls, wanted: int = 2) -> "Judges":
         """Up to `wanted` judges of distinct families other than Claude: the key programs his workspace has switched on,
         in its providers' order, each with every login of his held here (no call made: a refusing one is passed over
-        when asked, `each`)."""
+        when asked, `each`). The next family found is the third judge deciding their splits; none among his logins, the
+        first other family whose key galaius's own settings hold (`<PROVIDER>_API_KEY`, `galaius config set`), when they
+        allow a metered API call (`media.billing` `api_allowed`)."""
         from galaius_core.identity.providers import PROVIDERS as ROWS
 
         from galaius.agents.limits.subscriptions import Subscription
@@ -256,7 +267,7 @@ class Judges:
         logins = Subscription.all()
         found: list[tuple[Judge, list[Callable[[], str]]]] = []
         for row in ROWS:
-            if len(found) >= wanted:
+            if len(found) > wanted:
                 break
             program = row.key_program()
             if program is None or row.id in CLAUDE_FAMILY or row.id not in PROVIDERS or not policy.provider_active(row.id):
@@ -269,7 +280,9 @@ class Judges:
                     keys.append(lambda held=held: held)
             if keys:
                 found.append((Judge(family=row.id, model=JUDGE_MODELS.get(row.id, row.api.model), base=row.api.chat_base()), keys))
-        return cls(found)
+        if len(found) > wanted:
+            return cls(found[:wanted], found[wanted])
+        return cls(found, _configured({judge.family for judge, _ in found}) if len(found) == wanted else None)
 
 
 class Need(BaseModel):
@@ -332,6 +345,16 @@ CHECK = """Other reviewers say these lines of the text are contradicted by the s
 {claims}
 Answer JSON: {{"reason": "...", "checks": [{{"line": 6, "contradicted": true}}]}}"""
 
+DECIDE_FIT = """Two reviewers split on whether this text covers each sub-task below of the need: one says it does, the other says it does not. Decide each yourself from the text. A sub-task is covered when the text gives guidance an agent would use to do it as the need means it; a line that only names its topic, or guidance for other work, does not cover it. When it is covered, quote the line that covers it exactly as written, without its L number.
+Need: {need}
+Sub-tasks split on:
+{subtasks}
+Answer JSON: {{"decisions": [{{"subtask": 1, "reason": "...", "covered": true, "quote": "..."}}]}}"""
+
+DECIDE_CLAIMS = """Reviewers split on whether these lines of the text are contradicted by the sources named: one says a line is, another says it is not or gave no answer. Check each source yourself: does it state what is said, and does that contradict the line as written (not a rule stricter than the source, not a choice it leaves open, not a line that agrees with it)?
+{claims}
+Answer JSON: {{"checks": [{{"line": 6, "reason": "...", "contradicted": true}}]}}"""
+
 FIT = """The need below was split into sub-tasks before this text was read. For each sub-task, say whether the text covers it (gives guidance an agent would use to do it). When it does, quote the line that covers it exactly as written, without its L number.
 Need: {need}
 Sub-tasks:
@@ -373,10 +396,12 @@ class Claim(BaseModel):
     judges: int = 1
     """How many judges contradict it."""
     everyone: bool = False
-    """Every judge that answered contradicts it: it refuses the entry."""
+    """A majority contradicts it (every judge that answered, or two of three with the third judge): it refuses the entry."""
+    decided: str = ""
+    """The third judge's decision on it, the judges split: `openai: « its reason »`."""
 
     def said(self) -> str:
-        return f"L{self.line} « {self.text} » contradicted by {self.source}: {self.says}"
+        return f"L{self.line} « {self.text} » contradicted by {self.source}: {self.says}" + (f"; judges split, decided by {self.decided}" if self.decided else "")
 
 
 class Assessment(BaseModel):
@@ -399,6 +424,10 @@ class Assessment(BaseModel):
     judged_by: str = ""
     split: bool = False
     """A judges' split on a gate item: it passes, ranked after the unanimous ones."""
+    decided: tuple[str, ...] = ()
+    """The third judge's decisions on what the judges split on (a fit sub-task, a claim), each with its reason."""
+    undecided: tuple[str, ...] = ()
+    """The sub-tasks the judges split on that no third judge decided: listed, it starts only once decided or piloted."""
     reasons: tuple[Reason, ...] = ()
     """The gates it fails: what was measured against what is asked."""
     judged: bool = True
@@ -469,7 +498,9 @@ class Assessment(BaseModel):
         elif self.own:
             state = "passes"
         else:
-            state = (("unproven" if self.pilot else "unproven (no pilot yet)") + (", judges split" if self.split else "")
+            state = (("unproven" if self.pilot else "unproven (no pilot yet)")
+                     + (", judges split on its fit, undecided: starts only once a third judge decides or a pilot passes it" if self.undecided
+                        else ", judges split" if self.split else "")
                      + ("" if self.correct == "pass" or self.trialled else ": starts only once piloted"))
         parts.append(state)
         parts += [said for said in (self.pilot, self.track) if said]
@@ -477,7 +508,8 @@ class Assessment(BaseModel):
             parts.append(self.judged_by)
         shown = [reason for reason in self.reasons if reason.criterion == "C1 fit"] if self.foreign else self.reasons
         return (" · ".join(parts) + "".join(f"\n      {reason.criterion}: {reason.said}" for reason in shown)
-                + "".join(f"\n      disputed (one judge): {claim.said()}" for claim in self.disputed))
+                + "".join(f"\n      disputed (one judge): {claim.said()}" for claim in self.disputed)
+                + "".join(f"\n      judges split, decided by {said}" for said in self.decided))
 
     def refusal(self) -> str:
         return "; ".join(f"{reason.criterion} {reason.said}" for reason in self.reasons)
@@ -530,6 +562,14 @@ class Assessor:
                 if (unjudged := results[candidate.key]).fit is None and not unjudged.reasons:
                     results[candidate.key] = unjudged.model_copy(update={"reasons": (Reason(
                         criterion="C1 fit", said="not judged for this task: no judge of another family than Claude answered; an entry starts only once judged"),)})
+                elif (one := results[candidate.key]).undecided and not one.reasons and not one.own and not (one.trialled or one.proven):
+                    if piloting is None:
+                        piloting = is_task(need, self.store)
+                    if not piloting:
+                        results[candidate.key] = one.model_copy(update={"reasons": (Reason(criterion="C1 fit", said=(
+                            f"judges split on {', '.join(f'« {task} »' for task in one.undecided)} and no third judge decided it "
+                            f"({'none of a third family reachable' if self.judges.decider is None else 'it gave no answer'}): pilot it first "
+                            f"(`galaius agents pilot <domain> --entry {candidate.key}`), or start an entry the judges agree fits")),)})
                 elif not (one := results[candidate.key]).reasons and not one.own and one.correct != "pass" and not (one.trialled or one.proven):
                     if piloting is None:
                         piloting = is_task(need, self.store)
@@ -561,26 +601,28 @@ class Assessor:
 
     def judge(self, candidate: Candidate, need: Need | None) -> Assessment:
         quality, quality_split, quality_reasons = self.quality(candidate)
-        correct, claims = self.correctness(candidate)
-        reasons, split = list(quality_reasons), quality_split or correct == "split"
+        correct, claims, decided = self.correctness(candidate)
+        reasons, split = list(quality_reasons), quality_split or correct == "split" or bool(decided)
         reasons += [Reason(criterion="C7 correct", said=claim.said()) for claim in claims if claim.everyone]
-        fit, foreign = None, False
+        fit, foreign, undecided = None, False, ()
         if need is not None:
-            fit, fit_split, fit_reasons = self.fit(candidate, need)
+            fit, fit_split, fit_reasons, fit_decided, undecided = self.fit(candidate, need)
             reasons += fit_reasons
-            split = split or fit_split
+            split, decided = split or fit_split, (*fit_decided, *decided)
             foreign = candidate.own and any(reason.said != NO_FIT for reason in fit_reasons)
         return Assessment(key=candidate.key, own=candidate.own, kind=candidate.kind, tokens=tokens(candidate.body), stars=candidate.stars,
                           score=candidate.score, fit=fit, subtasks=len(need.subtasks) if need else 0, quality=quality, correct=correct,
                           disputed=tuple(claim for claim in claims if not claim.everyone), judged_by=self.judges.said(), split=split,
-                          reasons=tuple(reasons), foreign=foreign)
+                          decided=decided, undecided=undecided, reasons=tuple(reasons), foreign=foreign)
 
-    def correctness(self, candidate: Candidate) -> tuple[Verdict | None, list[Claim]]:
+    def correctness(self, candidate: Candidate) -> tuple[Verdict | None, list[Claim], tuple[str, ...]]:
         """C7 for `candidate`'s text, kept by its sha256 and the judges' families. Each judge lists the claims it
         contradicts with a named source; a claim only some judges raised goes to each other judge with the source it was
-        contradicted by (`CHECK`): confirmed by all of them it is contradicted by `everyone` (a reason), denied by one it is
-        dropped (a judge reading its source again finds no contradiction), unanswered it stays disputed. `fail` when a claim
-        is contradicted by everyone, `split` when one stays disputed, `pass` otherwise; None when a judge gave no answer
+        contradicted by (`CHECK`): confirmed by all of them it is contradicted by `everyone` (a reason). The judges split
+        (one denies it or gives no answer), the third judge checks it (`DECIDE_CLAIMS`): a majority of the three contradicting
+        it refuses, a majority denying it drops it, else it stays disputed (and so with no third judge). `fail` when a claim
+        is contradicted by a majority, `split` when one stays disputed, `pass` otherwise, with the third judge's decisions
+        that dropped a claim said; (None, [], ()) when a judge gave no answer
         holding its claims list (an error, a malformed or cut answer): never « judged correct » on fewer judges than asked,
         nor refused on one judge's claim with no other to check it; not kept, asked again next time."""
         key = f"correct-{CORRECT_RUBRIC}-{'+'.join(self.judges.families)}-{candidate.digest}"
@@ -589,7 +631,7 @@ class Assessor:
             raised = {family: [claim.model_dump() for claim in _contradicted(answer, lines)]
                       for family, answer in self.judges.answers(self._frame(candidate) + CORRECT) if isinstance(answer.get("claims"), list)}
             if len(raised) < len(self.judges.judges):
-                return None, []
+                return None, [], ()
             checks: dict[str, dict[str, bool]] = {}
             for family in raised:
                 others = {claim["line"]: claim for other, said in raised.items() if other != family for claim in said
@@ -607,15 +649,40 @@ class Assessor:
         for said in raised.values():
             for claim in map(Claim.model_validate, said):
                 by_line.setdefault(claim.line, []).append(claim)
-        claims = []
+        tally: dict[int, tuple[int, int]] = {}
+        for at, said in by_line.items():
+            votes = [checks.get(family, {}).get(str(at)) for family in raised if all(claim["line"] != at for claim in raised[family])]
+            tally[at] = (len(said) + votes.count(True), votes.count(False))
+        settled = self.settled_claims(candidate, key, {at: by_line[at][0] for at, (pro, _) in tally.items() if pro < len(raised)})
+        claims, dropped = [], []
         for at, said in sorted(by_line.items()):
-            silent = [family for family in raised if all(claim["line"] != at for claim in raised[family])]
-            votes = [checks.get(family, {}).get(str(at)) for family in silent]
-            if False in votes:
+            (pro, con), voters = tally[at], len(raised) + (at in settled)
+            if at in settled:
+                pro, con = pro + settled[at][0], con + (not settled[at][0])
+            decided = f"{self.judges.decider[0].family}: « {settled[at][1]} »" if at in settled and self.judges.decider is not None else ""
+            if con * 2 > voters:
+                if decided:
+                    dropped.append(f"{self.judges.decider[0].family}: L{at} « {said[0].text} » not contradicted: « {settled[at][1]} »")
                 continue
-            confirmed = sum(1 for vote in votes if vote)
-            claims.append(said[0].model_copy(update={"judges": len(said) + confirmed, "everyone": len(said) + confirmed >= len(raised)}))
-        return ("fail" if any(claim.everyone for claim in claims) else "split" if claims else "pass"), claims
+            claims.append(said[0].model_copy(update={"judges": pro, "everyone": pro * 2 > voters, "decided": decided}))
+        return ("fail" if any(claim.everyone for claim in claims) else "split" if claims else "pass"), claims, tuple(dropped)
+
+    def settled_claims(self, candidate: Candidate, key: str, split: dict[int, Claim]) -> dict[int, tuple[bool, str]]:
+        """The third judge's check of each claim of `candidate` the judges split on (by line: contradicted, its reason), kept
+        beside their verdict `key`; {} when no third judge answers."""
+        if not split or self.judges.decider is None:
+            return {}
+        where = f"decided-{self.judges.decider[0].family}-{key}"
+        said = self.store.read(where) or {}
+        if any(str(at) not in said for at in split):
+            listed = "\n".join(f"- line {at}: contradicted by {claim.source}, which states: {claim.says}" for at, claim in sorted(split.items()))
+            answer = self.judges.decide(self._frame(candidate) + DECIDE_CLAIMS.format(claims=listed)) or {}
+            said |= {str(item["line"]): {"contradicted": item["contradicted"], "reason": plain_line(str(item.get("reason") or answer.get("reason") or ""), 240)}
+                     for item in answer.get("checks") or () if isinstance(item, dict) and not isinstance(item.get("line"), bool)
+                     and item.get("line") in split and isinstance(item.get("contradicted"), bool)}
+            if said:
+                self.store.write(where, said)
+        return {int(at): (one["contradicted"], one["reason"]) for at, one in said.items() if int(at) in split}
 
     def _frame(self, candidate: Candidate) -> str:
         mark = f"<<text-{candidate.digest[:12]}>>"
@@ -659,8 +726,10 @@ class Assessor:
             reasons.append(Reason(criterion="C2 quality", said=f"{passed}/6 < {QUALITY_FLOOR}: {said}"))
         return passed, split, reasons
 
-    def fit(self, candidate: Candidate, need: Need) -> tuple[int, bool, list[Reason]]:
-        """C1 for `need`, kept by the need's sub-tasks and the text's sha256."""
+    def fit(self, candidate: Candidate, need: Need) -> tuple[int, bool, list[Reason], tuple[str, ...], tuple[str, ...]]:
+        """C1 for `need`, kept by the need's sub-tasks and the text's sha256: the sub-tasks covered, whether the judges split,
+        the gate's reasons, the third judge's decisions said, and the sub-tasks split that no third judge decided (counted
+        covered here: listed, never started, `assess`). A split decided not covered is not covered."""
         key = f"fit-{RUBRIC}-{'+'.join(self.judges.families)}-{hashlib.sha256(json.dumps(need.subtasks).encode()).hexdigest()[:24]}-{candidate.digest}"
         kept = self.store.read(key)
         if kept is None:
@@ -680,20 +749,83 @@ class Assessor:
                 self.store.write(key, kept)
         verdicts: list[Verdict] = kept["covered"]
         if all(verdict == "unjudged" for verdict in verdicts):
-            return 0, False, [Reason(criterion="C1 fit", said=NO_FIT)]
-        held = [verdict in ("pass", "split") for verdict in verdicts]
+            return 0, False, [Reason(criterion="C1 fit", said=NO_FIT)], (), ()
+        settled = self.settled_fit(candidate, need, key, kept)
+        held = [verdict == "pass" or (verdict == "split" and settled.get(at, (True, ""))[0]) for at, verdict in enumerate(verdicts)]
+        by = self.judges.decider[0].family if self.judges.decider is not None else ""
+        decided = tuple(f"{by}: « {need.subtasks[at]} » {'covered' if covered else 'not covered'}: « {why} »" for at, (covered, why) in sorted(settled.items()))
+        undecided = tuple(need.subtasks[at] for at, verdict in enumerate(verdicts) if verdict == "split" and at not in settled)
         reasons = []
         if sum(held) / len(held) < FIT_SHARE or not held[0]:
             missing = ", ".join(f"« {task} »" + (" (the central one)" if not at else "") for at, (task, covered) in enumerate(zip(need.subtasks, held)) if not covered)
+            against = "".join(f"; judges split on « {need.subtasks[at]} », decided not covered by {by}: « {why} »" for at, (covered, why) in sorted(settled.items()) if not covered)
+            unfound = "no quote of the text the judges agree on or the third judge found" if against else "no judge's quote of the text found"
             reasons.append(Reason(criterion="C1 fit", said=(f"{sum(held)}/{len(held)} sub-tasks covered (the central one and ≥ {FIT_SHARE:.0%} needed); "
-                                                            f"not covered, no judge's quote of the text found for: {missing}")))
-        return sum(held), "split" in verdicts, reasons
+                                                            f"not covered, {unfound} for: {missing}{against}")))
+        return sum(held), "split" in verdicts, reasons, decided, undecided
+
+    def settled_fit(self, candidate: Candidate, need: Need, key: str, kept: dict) -> dict[int, tuple[bool, str]]:
+        """The third judge's decision on each sub-task the judges split on (by index: covered, its reason), kept beside
+        their verdict `key`; a cover counts only with its quote found in the text. {} when no third judge answers."""
+        split = [at for at, verdict in enumerate(kept["covered"]) if verdict == "split"]
+        if not split or self.judges.decider is None:
+            return {}
+        where = f"decided-{self.judges.decider[0].family}-{key}"
+        if (said := self.store.read(where)) is None:
+            quotes = kept.get("quotes") or [[] for _ in need.subtasks]
+            listed = "\n".join(f"{at + 1}. {need.subtasks[at]}" + "".join(f"\n   a reviewer quoted: « {quote} »" for quote in quotes[at] if found(quote, candidate.body))
+                               for at in split)
+            answer = self.judges.decide(self._frame(candidate) + DECIDE_FIT.format(need=plain_line(need.text, 600), subtasks=listed)) or {}
+            said = {str(item["subtask"] - 1): {"covered": item["covered"] and found(item.get("quote"), candidate.body),
+                                               "reason": plain_line(str(item.get("reason") or ""), 240), "quote": str(item.get("quote") or "")[:300]}
+                    for item in answer.get("decisions") or () if isinstance(item, dict) and isinstance(item.get("subtask"), int)
+                    and not isinstance(item.get("subtask"), bool) and item["subtask"] - 1 in split and isinstance(item.get("covered"), bool)}
+            if not said:
+                return {}
+            self.store.write(where, said)
+        return {int(at): (one["covered"], one["reason"]) for at, one in said.items() if int(at) in split}
 
 
 NO_FIT = "no judge answered"
 _FAILED = {"specific": "generic advice", "actionable": "no executable steps", "example": "no worked example",
            "consistent": "contradicts itself", "fresh": "stale (source older than 18 months, or a deprecated name cited)",
            "positive": "more bans than rules saying what to do"}
+
+
+def _asked(judge: Judge, keys: Sequence[Callable[[], str]], prompt: str) -> dict | None:
+    """`judge`'s answer to `prompt` on the first of `keys` its vendor accepts (a 401/402/403 tries the next); None: none."""
+    for key in keys:
+        try:
+            return judge.ask(prompt, key())
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 402, 403):
+                continue
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
+        return None
+    return None
+
+
+def _configured(excluded: set[str]) -> tuple[Judge, Callable[[], str]] | None:
+    """The first provider family outside `excluded` and Claude's whose key galaius's own settings hold, as a third judge;
+    None when they hold none or refuse a metered API call (`media.billing` `session_only`)."""
+    from galaius_core.identity.providers import PROVIDERS as ROWS
+
+    from galaius.config.settings import Config
+    from galaius.config.user import UserConfig
+
+    try:
+        if Config().media_billing != "api_allowed":
+            return None
+        for row in ROWS:
+            if row.id in CLAUDE_FAMILY or row.id in excluded or row.api is None:
+                continue
+            base = row.api.chat_base() or (f"{str(row.api.endpoint).rstrip('/')}/v1" if row.api.connection == "openai" else None)
+            if base and (model := JUDGE_MODELS.get(row.id) or row.api.model) and (key := os.environ.get(variable := f"{row.id.upper()}_API_KEY") or UserConfig.get(variable)):
+                return Judge(family=row.id, model=model, base=base), (lambda key=key: key)
+    except Exception:   # noqa: BLE001 -- unreadable settings leave no third judge, never a failed search
+        return None
+    return None
 
 
 def _contradicted(answer: dict, lines: list[str]) -> list[Claim]:
