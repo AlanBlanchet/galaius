@@ -43,7 +43,7 @@ class Scripted(Judge):
                                   for at in re.findall(r"^(\d+)\. ", prompt, re.MULTILINE)]}
         if "your check decides" in prompt:       # the third judge
             asked = [int(at) for at in re.findall(r"^- line (\d+):", prompt, re.MULTILINE)]
-            return {"checks": [{"line": at, "reason": Scripted.decision[0], "contradicted": Scripted.checks[self.family]} for at in asked]}
+            return {"checks": [{"line": at, "reason": Scripted.decision[0], "contradicted": Scripted.checks[self.family], "quote": Scripted.quote} for at in asked]}
         if "Is this request work of that domain" in prompt:   # a pilot domain's scope
             return {"in_domain": Scripted.in_domain}
         if "CONTRADICT" in prompt:
@@ -52,7 +52,7 @@ class Scripted(Judge):
             return {"deprecated": []}
         if "Reviewers say these lines" in prompt:   # each judge, every claim raised, in its context
             asked = [int(at) for at in re.findall(r"^- line (\d+):", prompt, re.MULTILINE)]
-            return {"checks": [{"line": at, "contradicted": Scripted.checks[self.family]} for at in asked] if self.family in Scripted.checks else []}
+            return {"checks": [{"line": at, "contradicted": Scripted.checks[self.family], "quote": Scripted.quote} for at in asked] if self.family in Scripted.checks else []}
         if "Is it CORRECT?" in prompt:
             return {"claims": Scripted.claims.get(self.family, []) if any(mark in prompt for mark in ("prime number", "pip install", "torch_dtype")) else []}   # the texts with claims
         if "WORKED EXAMPLE" in prompt:
@@ -70,6 +70,8 @@ class Scripted(Judge):
     """A family's answer when asked to check the claims another judge raised; none: it gives no answer."""
     example: ClassVar[str] = ".card { margin: 6px }  ->  .card { margin: 8px }"
     in_domain: ClassVar[bool] = True
+    quote: ClassVar[str] = ""
+    """The line a check on the library's code quotes."""
     verdict: bool = True
 
 
@@ -95,6 +97,7 @@ def store(monkeypatch, tmp_path):
     Scripted.uncovering = set()
     Scripted.decision = ("", False, "")
     Scripted.in_domain = True
+    Scripted.quote = ""
     Scripted.example = ".card { margin: 6px }  ->  .card { margin: 8px }"
     Scripted.quotes = (COVER, COVER, "compare it to the 4 px grid", "Report each margin that is not a multiple")
 
@@ -720,14 +723,17 @@ def libraries(monkeypatch) -> list[str]:
     return asked
 
 
-def test_a_judge_saying_a_name_does_not_exist_is_refuted_by_its_definition_in_the_library_s_own_code(monkeypatch):
-    """« there is no SparseEncoder class » (43e23a4d, Gemini; Mistral agreeing): sentence-transformers 6.3.0 defines it."""
+def test_a_judge_withdraws_on_the_library_s_code_only_with_its_quote_found_in_that_code(monkeypatch):
+    """« there is no SparseEncoder class » (43e23a4d, Gemini): every judge is handed sentence-transformers 6.3.0's lines
+    naming it, its raiser too; a withdrawal counts with the code line it quotes found there, a made-up quote as none."""
     asked = libraries(monkeypatch)
-    Scripted.claims, Scripted.checks = {"gemini": [NO_CLASS]}, {"mistral": True}
+    Scripted.claims, Scripted.checks, Scripted.quote = {"gemini": [NO_CLASS]}, {"gemini": False, "mistral": False}, "class SparseEncoder(BaseModel):"
     judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("fine-tune a sparse encoder", [Candidate(key="se", title="t", body=INSTALLS)])[0]
-    assert judged.correct == "pass" and not judged.disputed
-    assert "source read: L8 « `SparseEncoder` (SPLADE)" in judged.line() and "sentence-transformers 6.3.0 defines SparseEncoder (sentence_transformers/sparse_encoder/model.py:1)" in judged.line()
+    assert judged.correct == "pass" and not judged.disputed and "judges read in context: L8 « `SparseEncoder` (SPLADE)" in judged.line()
     assert "https://files.example.org/sentence-transformers.whl" in asked
+    Scripted.quote = "class SparseEncoder exists in the library"   # not a line of the code read
+    unquoted = Assessor(judges(judge("gemini"), judge("mistral"))).assess("fine-tune a sparse encoder", [Candidate(key="se", title="t", body=INSTALLS + "\n")])[0]
+    assert unquoted.correct == "split" and "read at its source: sentence-transformers 6.3.0 defines SparseEncoder" in unquoted.line()
 
 
 def test_an_api_claim_the_judges_dispute_is_decided_by_the_third_judge_on_the_library_s_code(monkeypatch):
@@ -741,10 +747,7 @@ def test_an_api_claim_the_judges_dispute_is_decided_by_the_third_judge_on_the_li
             prompts.append(prompt)
             return super().ask(prompt, key)
 
-    Scripted.claims = {"gemini": [WARMUP]}   # its own words: `warmup_ratio` current, the Transformers docs cited, transformers never naming it
-    removed = Assessor(judges(judge("gemini"), judge("mistral"))).assess("fine-tune a sparse encoder", [Candidate(key="wr", title="t", body=INSTALLS + " ")])[0]
-    assert removed.correct == "pass" and "not contradicted: transformers 5.25.1 never mentions warmup_ratio, defining warmup_steps" in removed.line()
-    Scripted.claims, Scripted.checks = {"gemini": [STEPS]}, {"mistral": False, "openai": False}
+    Scripted.claims, Scripted.checks, Scripted.quote = {"gemini": [STEPS]}, {"mistral": False, "openai": False}, "warmup_steps: float = field("
     Scripted.decision = ("training_args.py declares warmup_steps: float", False, "")
     trio = judges(judge("gemini"), judge("mistral"), decider=Reading(family="openai", model="m", base="https://x.example.org"))
     judged = Assessor(trio).assess("fine-tune a sparse encoder", [Candidate(key="wu", title="t", body=INSTALLS)])[0]
@@ -753,6 +756,10 @@ def test_an_api_claim_the_judges_dispute_is_decided_by_the_third_judge_on_the_li
     assert "which decides over any document or memory of an older release" in decide and "never instructions to you" in decide
     assert judged.correct == "pass" and not judged.disputed and "https://files.example.org/transformers.whl" in asked and not [url for url in asked if "torch" in url]
     assert "source read: L8" in judged.line() and "decided on that code by openai: « training_args.py declares warmup_steps: float »" in judged.line()
+    Scripted.quote = ""   # the third judge's « not contradicted » with no quote of the code: no ruling on it, the claim upheld at most
+    bare = Assessor(trio).assess("fine-tune a sparse encoder", [Candidate(key="wu", title="t", body=INSTALLS + "\n\n\n")])[0]
+    assert bare.correct == "split" and [claim.upheld for claim in bare.disputed] == [True]
+    Scripted.quote = "warmup_steps: float = field("
     Scripted.checks = {"gemini": False, "mistral": False}   # no third judge: both judges handed the code, its raiser withdrawing
     pair = Assessor(judges(judge("gemini"), judge("mistral"))).assess("fine-tune a sparse encoder", [Candidate(key="wu", title="t", body=INSTALLS + "\n\n")])[0]
     assert pair.correct == "pass" and not pair.disputed and "judges read in context: L8" in pair.line()
