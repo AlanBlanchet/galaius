@@ -18,16 +18,31 @@ it, never a common word before an operator: « [MultiVectorEncoder] requires >=6
 (latest 0.13.0) and refused a correct skill (product-critic 77f22414). Such a line's version is the one package the text
 declares and the judge names (sentence-transformers, installed the line above), else it is unread.
 
+A judge saying a package « is at version 3.x » or « the latest release is 0.110 » is read the same way, only on a line that
+installs from a registry: on any other line (« the latest Python image is 3.13 » against a FROM line) it rules on a document.
+
 `reference` reads a file a community text cites (`references/training_args.md`) at the commit its origin pins, for the judges
-weighing a claim in its context (`assessment.Assessor.correctness`)."""
+weighing a claim in its context (`assessment.Assessor.correctness`).
+
+`library` reads the code a disputed API claim is about: the latest release's own files (a PyPI wheel, else its sdist; an npm
+tarball; a crate) of the packages the text installs or imports, the judge's named one first, as data, never run. Two judges
+sharing a training cutoff said « `warmup_steps` takes an int, `warmup_ratio` is not deprecated »: transformers 5.25.1 has
+`warmup_steps: float` and no `warmup_ratio` at all, sentence-transformers 6.3.0 keeps it with « transformers will remove it »
+(product-critic 457d731d); and « there is no SparseEncoder class » of a package defining it. A judge saying a name does not
+exist is refuted by its definition there (code); every other claim is decided by the third judge handed the lines naming it
+(`assessment.Assessor.settled_claims`)."""
 
 import hashlib
+import io
 import json
 import re
+import sys
+import tarfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from collections.abc import Sequence
 from typing import Literal
 
@@ -49,6 +64,9 @@ _RELEASE = re.compile(
     r"|never (?:been )?(?:released|published)|unreleased|not (?:yet )?available on|only (?:goes|exists?) up to|fails? to resolve|cannot be (?:resolved|installed)"
     r"|no matching (?:distribution|version)|not found on (?:pypi|npm|crates)|(?:exceeds|beyond|newer than|higher than|above) the (?:latest|current|newest|highest))", re.IGNORECASE)
 """A judge saying a version or package does not exist: the claim its training cutoff gets wrong."""
+_CURRENT = re.compile(r"\b(?:is|are) (?:currently |still |only )?(?:at|on) (?:version |release |v)?\d|\b(?:current|latest|newest|highest) (?:stable |major )?(?:version|release)s? (?:is|are|was)\b"
+                      r"|\bthe (?:current|latest) (?:stable )?(?:version|release) of \S+ is\b", re.IGNORECASE)
+"""A judge saying which version a package is at: read at the registry only on a line installing from one (`Sources.read`)."""
 _REGISTRY_NAMED = re.compile(r"\b(pypi|npm(?:js)?|crates(?:\.io)?|github)\b", re.IGNORECASE)
 _INSTALLS: tuple[tuple[Registry, re.Pattern[str]], ...] = (
     ("pypi", re.compile(r"\b(?:pip3?|uv pip|uv|poetry|pipx) (?:install|add)\b|requirements[\w.-]*\.txt|pyproject\.toml", re.IGNORECASE)),
@@ -69,6 +87,37 @@ _COMMENT = re.compile(r"\s(?:#|//)\s.*$")
 _CITED = re.compile(r"(?<![\w/.:-])((?:\./)?[\w-]+(?:/[\w.-]+)*/[\w.-]+\.(?:md|mdx|txt|py|ts|js|sh|ya?ml|toml|json))\b")
 """A relative path a text cites (`references/training_args.md`, `scripts/train.py`): one of its own files."""
 _BLOB = re.compile(r"^https://github\.com/(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+)/blob/(?P<commit>[0-9a-f]{40})/(?P<path>.+)$")
+SCAN = "2026-12-03.2"
+"""What a library read keeps (its places, their order and neighbours): a new one reads every package again."""
+LIBRARIES_MAX = 3
+"""Packages read for one claim at most."""
+ARCHIVE_MAX = 40_000_000
+"""Bytes of one release archive at most (transformers' wheel is 13.8 MB; torch's, hundreds, is never read)."""
+FILE_MAX = 2_000_000
+CODE = (".py", ".pyi", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".rs")
+NAMES_MAX = 6
+LIBRARY_CHARS = 12_000
+"""Characters of the source lines handed to the judges for one claim at most."""
+HITS_MAX = 3
+"""Places shown for one name in one package, its definitions first."""
+_IDENT = re.compile(r"(?<![\w./-])([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(?![\w/-])")
+_CODE_LIKE = re.compile(r"_|[a-z][A-Z][a-z]")
+"""A word that is code (`warmup_steps`, `torchDtype`, `SparseEncoder`), never a plain one (`Transformers`, `PyPI`)."""
+_BRANDS = frozenset({"github", "gitlab", "javascript", "typescript", "youtube", "pytorch", "tensorflow", "numpy", "fastapi", "openai", "huggingface",
+                     "postgresql", "mysql", "graphql", "wordpress", "linkedin", "nodejs", "macos", "devops", "deepspeed", "onnxruntime"})
+"""Names a judge writes CamelCased that are products, never a code name to look up."""
+_ABSENT = re.compile(r"\bthere (?:is|are) no (?:such )?`?(?P<a>[A-Za-z_]\w+)`?"
+                     r"|\bno (?:such )?(?:class|function|method|parameter|argument|attribute|field|option|module|property|type|keyword)s? (?:named |called )?`?(?P<b>[A-Za-z_]\w+)`?"
+                     r"|`?(?P<c>[A-Za-z_]\w+)`? (?:class |function |method |parameter |argument |attribute |field |option |module |property |type )?(?:does not|doesn't|do not|don't|never) exists?",
+                     re.IGNORECASE)
+"""A judge saying a name does not exist: refuted by its definition in the package's own code."""
+_SUPPORTED = re.compile(r"\b(?:not (?:been )?deprecated|(?:still|actively|fully|officially) (?:supported|available|valid)|is (?:supported|available|current)\b|remains? (?:supported|available|valid))", re.IGNORECASE)
+"""A judge saying a name is current: refuted when the library its source names never mentions it at its latest release."""
+_CLAUSE = re.compile(r";|\.\s|,?\s+(?:while|whereas|but)\s+")
+_IMPORT = re.compile(r"^\s*(?:from\s+(?P<a>[A-Za-z_]\w*)[\w.]*\s+import\b|import\s+(?P<b>[A-Za-z_]\w*)(?![\w.]*(?:\s*,\s*\{[^}]*\})?\s+from\b))|\bfrom\s+[\"'](?P<c>@?[\w.-]+(?:/[\w.-]+)*)[\"']|"
+                     r"\brequire\(\s*[\"'](?P<d>@?[\w.-]+(?:/[\w.-]+)*)[\"']\s*\)|^\s*use\s+(?P<e>[a-z_]\w*)::", re.MULTILINE)
+"""A package a text's code imports (`from transformers import …`, `import x from "react"`, `use serde::`)."""
+_STDLIB = frozenset(sys.stdlib_module_names) | {"std", "core", "alloc", "crate", "self", "super", "__future__"}
 REFERENCES_MAX = 3
 REFERENCE_CHARS = 20_000
 """Characters of one cited file handed to the judges at most."""
@@ -109,6 +158,8 @@ class Releases(BaseModel):
     latest: str = ""
     missing: bool = False
     """The registry holds no package of that name (a 404)."""
+    requires: tuple[str, ...] | None = None
+    """The packages its latest release depends on (`package` names; PyPI, npm); None: not read (a reading kept before)."""
 
     def matching(self, pin: Pin) -> list[str]:
         """Its releases `pin` asks for: the same version (5.0 → 5.0.0, 5.0.1) or, for an at-least operator, a later one; stable
@@ -127,6 +178,19 @@ class Reading(BaseModel):
 
     verdict: Literal["confirms", "refutes", "unread"]
     said: str
+
+
+class Library(BaseModel):
+    """What a package's own code at its latest release states of the names a claim is about (`Sources.library`)."""
+
+    said: str
+    """Which packages were read, at which version, and the names each defines or never mentions."""
+    text: str = ""
+    """The lines naming them (path:line and their neighbours), handed to the judges as data; "" when none was read."""
+    refutes: str = ""
+    """What the code shows against every judge's claim on the line: where it defines a name said not to exist, or that
+    the library a judge's source names never mentions a name it says is current (`warmup_ratio` « is not deprecated »
+    against transformers 5.25.1, which defines `warmup_steps` and has no `warmup_ratio`); "" when one claim stands."""
 
 
 def is_release(says: str) -> bool:
@@ -173,8 +237,35 @@ def declared(text: str) -> frozenset[str]:
             command = _COMMENT.sub("", line)
             names |= {match["name"] for pattern in (_PIN, _JSON_PIN) for match in pattern.finditer(command)}
             if (installed := _INSTALLED.search(command)) is not None:
-                names |= {found.group() for raw in installed["args"].split() if not (word := raw.strip("\"'`")).startswith("-") and (found := _NAME.match(word))}
+                names |= set(_arguments(installed["args"], command[:installed.start()].count("`") % 2 == 1))
     return frozenset(package(name) for name in names if _named(name))
+
+
+_TAKES_VALUE = frozenset({"-r", "--requirement", "-c", "--constraint", "-e", "--editable", "-i", "--index-url", "--extra-index-url", "-f",
+                          "--find-links", "-t", "--target", "--prefix", "--root", "--registry", "--path", "--git", "--branch", "--tag", "--rev", "--features"})
+
+
+def _arguments(args: str, quoted: bool) -> list[str]:
+    """The package names an install command's `args` give: up to its inline-code span's end when it sits in one (`quoted`:
+    « `RUN pip install -r requirements.txt` AFTER `COPY . /app`, so the dependency layer… » names no `dependency`, tester
+    probe 2026-12-03), a shell separator or a sentence's punctuation; an option and the value it takes skipped (`-r FILE`)."""
+    if quoted:
+        args = args.split("`", 1)[0]
+    args = re.split(r"&&|\|\||[;|`)]|\s\\\s*$", args, maxsplit=1)[0]
+    found, skip = [], False
+    for raw in args.split():
+        word = raw.strip("\"'")
+        if skip:
+            skip = False
+            continue
+        if word.startswith("-"):
+            skip = word in _TAKES_VALUE
+            continue
+        if re.search(r"[,.:!?]$", word) and not re.search(r"\d$", word.rstrip(",.:!?")):
+            break   # prose after the command
+        if (name := _NAME.match(word)) is not None and not word.endswith((".txt", ".toml", ".cfg", ".lock", ".json")):
+            found.append(name.group())
+    return found
 
 
 def _inside(text: str, depth: int) -> tuple[str, int]:
@@ -229,6 +320,58 @@ def pins(line: str, said: str = "", known: frozenset[str] = frozenset()) -> list
     return list(dict.fromkeys(found))[:PINS_MAX]
 
 
+def names(line: str, says: str) -> list[str]:
+    """The code names a claim is about: those of the judge's words (backticked or code-like), else the line's backticked
+    ones; a dotted name by its last part (`torch.bfloat16` → `bfloat16`), a path never. At most `NAMES_MAX`."""
+    def found(text: str, backticked_only: bool) -> list[str]:
+        spans = [span for span in re.findall(r"`([^`]+)`", text) if "/" not in span]   # a path is a file, never a name
+        named = [part for span in spans for part in re.split(r"[^\w.]+", span) if part]
+        if not backticked_only:
+            named += [word for word in _IDENT.findall(re.sub(r"`[^`]*`", " ", text))
+                      if _CODE_LIKE.search(word.rsplit(".", 1)[-1]) and word.casefold() not in _BRANDS]
+        return [word.rsplit(".", 1)[-1] for word in named if re.fullmatch(r"[A-Za-z_][\w.]*", word) and not word[0].isdigit()]
+    chosen = [name for name in found(says, False) if len(name) >= 3]
+    chosen = chosen or [name for name in found(line, True) if len(name) >= 3]
+    return list(dict.fromkeys(chosen))[:NAMES_MAX]
+
+
+_NOT_PACKAGES = _NOT_NAMES | _BRANDS | {
+    "documentation", "docs", "doc", "reference", "references", "api", "apis", "guide", "guides", "official", "package", "packages", "library",
+    "libraries", "notes", "manual", "specification", "spec", "page", "website", "site", "source", "code", "of", "for", "in", "on", "a", "an",
+    "hugging", "face", "pypi", "npm", "readme", "changelog", "tutorial", "index", "installation", "install", "user", "developer", "model",
+    "models", "class", "classes", "function", "method", "parameter", "parameters", "argument", "arguments", "current", "latest", "section",
+    "standard", "rfc", "mdn", "web", "learn", "quickstart", "overview", "configuration", "usage", "history", "blog", "issue", "issues", "pull"}
+CITED_MAX = 4
+
+
+def cited(source: str) -> list[str]:
+    """The packages a judge's named source may be (`package` names): two adjacent words first (« Sentence Transformers » →
+    sentence-transformers), then one (« Hugging Face Transformers Documentation » → transformers); never a code name
+    (`TrainingArguments`), a product or a word of documents. At most `CITED_MAX`, each looked up before it is read."""
+    words = re.findall(r"[A-Za-z][A-Za-z0-9.+-]*|[^\sA-Za-z]+", source)
+    plain = [word if re.fullmatch(r"[A-Za-z][\w.+-]*", word) and word.casefold() not in _NOT_PACKAGES and not _CODE_LIKE.search(word) else "" for word in words]
+    pairs = [f"{a}-{b}" for a, b in zip(plain, plain[1:]) if a and b]
+    return list(dict.fromkeys(package(word) for word in [*pairs, *filter(None, plain)]))[:CITED_MAX]
+
+
+def imported(text: str) -> list[str]:
+    """The packages `text`'s code imports (`package` names), in order, the standard library aside."""
+    found = []
+    for match in _IMPORT.finditer(text):
+        name = next(group for group in match.groups() if group is not None)
+        root = name.split("/", 1)[0] if not name.startswith("@") else "/".join(name.split("/", 2)[:2])
+        if root.split(".")[0] not in _STDLIB and not root.startswith("."):
+            found.append(package(root))
+    return list(dict.fromkeys(found))
+
+
+def _defines(name: str) -> re.Pattern[str]:
+    """A line defining `name`: a class, function, struct, field or assignment, or an export of it."""
+    at = re.escape(name)
+    return re.compile(rf"^\s*(?:(?:export\s+(?:default\s+)?|pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:class|def|fn|function|struct|enum|trait|interface|type|const|let|var|static|mod)\s+{at}\b"
+                      rf"|^\s*{at}\s*(?::(?!:)|=(?!=))|^\s*export\s*\{{[^}}]*\b{at}\b)")
+
+
 def registry(line: str, said: str) -> Registry | None:
     """The registry the judge named (`said`: its source and what it states; GitHub only with a github.com/<owner>/<repo> in
     the line or its words), else the one `line` installs from."""
@@ -244,10 +387,11 @@ def registry(line: str, said: str) -> Registry | None:
 class Sources:
     """Registry reads, kept in `store` a day (`KEPT_SECONDS`); `fetch` reads one URL as JSON (None on a 404)."""
 
-    def __init__(self, store, fetch=None, text=None) -> None:
+    def __init__(self, store, fetch=None, text=None, blob=None) -> None:
         self.store = store
         self.fetch = fetch or _fetch
         self.text = text or _text
+        self.blob = blob or _blob
 
     def references(self, origin: str, lines: Sequence[str]) -> list[tuple[str, str]]:
         """The files `lines` cite (`_CITED`), read beside the file `origin` pins (a github.com blob at a commit): (path, its
@@ -276,9 +420,9 @@ class Sources:
     def read(self, line: str, claims: Sequence, known: frozenset[str] = frozenset()) -> Reading | None:
         """The registry's word on a line the judges contradict (`claims`: theirs, each with `source` and `says`; `known`: the
         packages its text declares); None when no judge's claim on it is a release claim (judged as before)."""
-        if not any(is_release(claim.says) for claim in claims):
-            return None
         said = " ".join(f"{claim.source} {claim.says}" for claim in claims)
+        if not any(is_release(claim.says) for claim in claims) and not (any(_CURRENT.search(claim.says) for claim in claims) and registry(line, "") is not None):
+            return None
         where = registry(line, said)
         if where is None:
             return Reading(verdict="unread", said="source not read: no package registry named nor installed from on this line")
@@ -314,10 +458,110 @@ class Sources:
             return Reading(verdict="refutes", said="; ".join(found))
         return Reading(verdict="unread", said="source not read: " + "; ".join(unread or found))
 
+    def library(self, line: str, claims: Sequence, body: str = "") -> Library | None:
+        """What the packages a claim is about state of its code names (`names`) at their latest release: those `body` imports
+        or installs the judges' words name first, then a dependency of theirs the judge's source names (« Hugging Face
+        Transformers Documentation » for a text installing sentence-transformers: transformers), then the others; at most
+        `LIBRARIES_MAX` read, one mentioning none of the names left out; None when the claim names no code or no package read
+        mentions one."""
+        said = " ".join(f"{claim.source} {claim.says}" for claim in claims)
+        wanted = list(dict.fromkeys(name for claim in claims for name in names(line, claim.says)))[:NAMES_MAX]
+        if not wanted:
+            return None
+        where = registry(line, said) or next((name for name, pattern in _INSTALLS if pattern.search(body)), None) or "pypi"
+        if where == "github":
+            where = "pypi"
+        text = list(dict.fromkeys([*imported(body), *sorted(declared(body)), *declared(line)]))
+        named = [name for name in cited(" ".join(claim.source for claim in claims)) if name not in text]
+        if named:   # a package the judge's source names counts only as one the text's own packages depend on (never `alter`, `layer`)
+            depends = set()
+            for name in text[:LIBRARIES_MAX]:
+                try:
+                    depends |= set(self.releases(where, name).requires or ()) if where in ("pypi", "npm") else set()
+                except (OSError, ValueError):
+                    continue
+            named = [name for name in named if name in depends]
+        candidates = list(dict.fromkeys([*(name for name in text if _says(name, said)), *named, *text]))
+        read: list[tuple[str, str, dict]] = []
+        for name in candidates:
+            if len(read) == LIBRARIES_MAX:
+                break
+            try:
+                found = self._scanned(where, name, wanted)
+            except (OSError, ValueError, zipfile.BadZipFile, tarfile.TarError):
+                continue
+            if found is not None:
+                read.append(found)
+        read = [one for one in read if any(one[2][name]["hits"] for name in wanted)]   # one mentioning none of them tells nothing
+        if not read:
+            return None
+        parts, shown, refutes = [], [], ""
+        for name, version, found in read:
+            defined = [one for one in wanted if found[one]["defined"]]
+            absent = [one for one in wanted if not found[one]["hits"]]
+            parts.append(f"{name} {version}" + (f" defines {', '.join(defined)}" if defined else "")
+                         + (f"{';' if defined else ''} never mentions {', '.join(absent)}" if absent else "")
+                         + ("" if defined or absent else f" mentions {', '.join(wanted)}"))
+            for one in wanted:
+                shown += [f"--- {name} {version} {hit}" for hit in found[one]["hits"]]
+        refuted = []   # one per judge's claim on the line: every judge saying a name it defines does not exist
+        for claim in claims:
+            refuted.append(next((f"{name} {version} defines {one} ({found[one]['defined'][0]})" for match in _ABSENT.finditer(claim.says)
+                                 if (one := next(group for group in match.groups() if group is not None))
+                                 for name, version, found in read if one in found and found[one]["defined"]), ""))
+        for at, claim in enumerate(claims):
+            if refuted[at]:
+                continue
+            governing = [(name, version, found) for name, version, found in read if _says(name, claim.source)]   # the library its source names
+            for clause in _CLAUSE.split(claim.says):
+                current = names("", clause) if _SUPPORTED.search(clause) else []
+                gone = [(f"{name} {version} never mentions {one}, defining {', '.join(other for other in wanted if found[other]['defined'])}")
+                        for one in current for name, version, found in governing
+                        if one in found and not found[one]["hits"] and any(found[other]["defined"] for other in wanted if other != one)]
+                if gone:
+                    refuted[at] = gone[0]
+                    break
+        refutes = "; ".join(dict.fromkeys(refuted)) if refuted and all(refuted) else ""
+        text = "\n".join(dict.fromkeys(shown))
+        return Library(said="; ".join(parts), text=text[:LIBRARY_CHARS], refutes=refutes)
+
+    def _scanned(self, where: Registry, name: str, wanted: Sequence[str]) -> tuple[str, str, dict] | None:
+        """(its registry name, its latest version, per name: its definitions and its places with neighbours) for package
+        `name`'s latest release files, kept in the store per version (a release never changes); None when the registry
+        holds no such package or no archive within `ARCHIVE_MAX`."""
+        if where not in ("pypi", "npm", "crates"):
+            return None
+        releases = self.releases(where, name)
+        if releases.missing or not releases.latest:
+            return None
+        key = f"library-{SCAN}-{where}-{re.sub(r'[^A-Za-z0-9_.-]', '_', name.casefold())}-{releases.latest}-{hashlib.sha256(chr(0).join(wanted).encode()).hexdigest()[:16]}"
+        if (kept := self.store.read(key)) is not None:
+            return releases.name, releases.latest, kept["found"]
+        url = self._archive(where, name, releases.latest)
+        if url is None:
+            return None
+        found = _scan(_files(url, self.blob(url, ARCHIVE_MAX)), wanted)
+        self.store.write(key, {"found": found})
+        return releases.name, releases.latest, found
+
+    def _archive(self, where: Registry, name: str, version: str) -> str | None:
+        """The URL of `name` `version`'s files: a pure-Python wheel, else any wheel, else the sdist (PyPI); the tarball
+        (npm); the .crate (crates.io); None when none is within `ARCHIVE_MAX`."""
+        if where == "crates":
+            return f"https://static.crates.io/crates/{urllib.parse.quote(name)}/{urllib.parse.quote(name)}-{urllib.parse.quote(version)}.crate"
+        if where == "npm":
+            answer = self.fetch(f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}/{urllib.parse.quote(version)}") or {}
+            dist = answer.get("dist") or {}
+            return dist.get("tarball") if int(dist.get("unpackedSize") or 0) <= ARCHIVE_MAX * 4 else None
+        answer = self.fetch(f"https://pypi.org/pypi/{urllib.parse.quote(name)}/{urllib.parse.quote(version)}/json") or {}
+        files = [one for one in answer.get("urls") or () if isinstance(one, dict) and int(one.get("size") or 0) <= ARCHIVE_MAX and one.get("url")]
+        ranked = sorted(files, key=lambda one: (one.get("packagetype") != "bdist_wheel", "none-any" not in str(one.get("filename"))))
+        return ranked[0]["url"] if ranked else None
+
     def releases(self, where: Registry, name: str) -> Releases:
         key = f"source-{where}-{re.sub(r'[^A-Za-z0-9_.-]', '_', name.casefold())}"
         kept = self.store.read(key)
-        if kept is not None and time.time() - kept.get("at", 0) < KEPT_SECONDS:
+        if kept is not None and time.time() - kept.get("at", 0) < KEPT_SECONDS and (kept["releases"].get("requires") is not None or where not in ("pypi", "npm")):
             return Releases.model_validate(kept["releases"])
         releases = getattr(self, f"_{where}")(name)
         self.store.write(key, {"at": time.time(), "releases": releases.model_dump(mode="json")})
@@ -329,17 +573,21 @@ class Sources:
             return Releases(registry="pypi", name=name, missing=True)
         files = answer.get("releases") or {}
         dated = {version: min(str(one.get("upload_time") or "")[:10] for one in uploaded) for version, uploaded in files.items() if uploaded}
+        requires = tuple(dict.fromkeys(package(match.group()) for one in (answer.get("info") or {}).get("requires_dist") or ()
+                                       if isinstance(one, str) and (match := re.match(r"[A-Za-z0-9][\w.-]*", one))))
         return Releases(registry="pypi", name=(answer.get("info") or {}).get("name") or name, versions=tuple(version for version in files if files[version]),
-                        dated=dated, latest=(answer.get("info") or {}).get("version") or "")
+                        dated=dated, latest=(answer.get("info") or {}).get("version") or "", requires=requires)
 
     def _npm(self, name: str) -> Releases:
         answer = self.fetch(f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}")
         if answer is None:
             return Releases(registry="npm", name=name, missing=True)
         times = answer.get("time") or {}
+        latest = (answer.get("dist-tags") or {}).get("latest") or ""
+        depends = ((answer.get("versions") or {}).get(latest) or {}).get("dependencies") or {}
         return Releases(registry="npm", name=answer.get("name") or name, versions=tuple(answer.get("versions") or ()),
                         dated={version: str(at)[:10] for version, at in times.items() if version not in ("created", "modified")},
-                        latest=(answer.get("dist-tags") or {}).get("latest") or "")
+                        latest=latest, requires=tuple(package(one) for one in depends))
 
     def _crates(self, name: str) -> Releases:
         answer = self.fetch(f"https://crates.io/api/v1/crates/{urllib.parse.quote(name)}")
@@ -382,6 +630,63 @@ def _text(url: str) -> str:
         if error.code == 404:
             return ""
         raise
+
+
+def _blob(url: str, limit: int) -> bytes:
+    """`url`'s bytes, at most `limit`; OSError when it gave none (a 404 included) or more."""
+    request = urllib.request.Request(url, headers={"User-Agent": "galaius (community entry check)"})
+    with urllib.request.urlopen(request, timeout=TIMEOUT * 4) as answer:
+        data = answer.read(limit + 1)
+    if len(data) > limit:
+        raise OSError(f"{url} is over {limit} bytes")
+    return data
+
+
+def _files(url: str, data: bytes) -> list[tuple[str, str]]:
+    """The code files (`CODE`) of a release archive (a wheel or zip, a tar.gz sdist, tarball or crate): (path, text), each
+    at most `FILE_MAX` bytes once unpacked, read as data and never run or written out."""
+    found = []
+    if url.endswith((".whl", ".zip")):
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for info in archive.infolist():
+                if info.filename.endswith(CODE) and info.file_size <= FILE_MAX:
+                    found.append((info.filename, archive.read(info).decode("utf-8", "replace")))
+        return found
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
+        for member in archive:
+            if member.isfile() and member.name.endswith(CODE) and member.size <= FILE_MAX and (handle := archive.extractfile(member)) is not None:
+                found.append((member.name, handle.read(FILE_MAX).decode("utf-8", "replace")))
+    return found
+
+
+def _scan(files: Sequence[tuple[str, str]], wanted: Sequence[str]) -> dict:
+    """Per name of `wanted`: `defined` (path:line of its definitions) and `hits` (up to `HITS_MAX` places, definitions
+    first in the files naming more of them (a legacy signature elsewhere never leads), each `path:line` with three lines
+    before and five after: a field's help text)."""
+    found = {name: {"defined": [], "places": []} for name in wanted}
+    words = {name: re.compile(rf"(?<![\w]){re.escape(name)}(?![\w])") for name in wanted}
+    defines = {name: _defines(name) for name in wanted}
+    anyone = re.compile("|".join(re.escape(name) for name in wanted))
+    for path, text in files:
+        if not anyone.search(text):
+            continue
+        holds = -sum(1 for name in wanted if words[name].search(text))   # a file naming more of them first
+        lines = text.splitlines()
+        for at, line in enumerate(lines):
+            for name in wanted:
+                if words[name].search(line):
+                    defining = defines[name].search(line) is not None
+                    if defining:
+                        found[name]["defined"].append(f"{path}:{at + 1}")
+                    found[name]["places"].append((holds, not defining, path, at))
+    result, texts = {}, dict(files)
+    for name, one in found.items():
+        hits = []
+        for _, _, path, at in sorted(one["places"])[:HITS_MAX]:
+            lines = texts[path].splitlines()
+            hits.append(f"{path}:{at + 1}\n" + "\n".join(lines[max(0, at - 3):at + 6]))
+        result[name] = {"defined": one["defined"][:HITS_MAX], "hits": hits}
+    return result
 
 
 def _numbers(version: str) -> tuple[int, ...]:

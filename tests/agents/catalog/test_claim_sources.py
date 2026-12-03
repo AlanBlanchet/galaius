@@ -155,3 +155,83 @@ def test_a_judge_quoting_the_line_names_no_package_and_a_declared_one_comes_firs
 ])
 def test_a_dependencies_list_ends_at_its_bracket_or_table_never_at_the_fence(block):
     assert sources.declared(block) == {"serde"}   # tester 9d77ffc2: a key after the list was declared a package
+
+
+def test_a_package_s_current_version_is_read_only_on_a_line_installing_from_a_registry():
+    """« Sentence Transformers is at version 3.x » (43e23a4d, Gemini) against `pip install "sentence-transformers[train]>=5.0"`:
+    read at PyPI; « the latest Python image is 3.13 » against a FROM line still rules on a document (tester 9a1b9cec)."""
+    pypi = {"info": {"name": "sentence-transformers", "version": "6.3.0"}, "releases": {"5.0.0": [{"upload_time": "2025-07-01T00:00:00"}]}}
+    at = Said("PyPI / Sentence Transformers Installation Guide", "Sentence Transformers is at version 3.x, installed without a train extra.")
+    read = Sources(Kept(), fetch=lambda url: pypi).read('pip install "sentence-transformers[train]>=5.0"', [at])
+    assert read.verdict == "refutes" and "PyPI lists sentence-transformers 5.0.0" in read.said
+    assert Sources(Kept(), fetch=lambda url: pytest.fail(url)).read("FROM python:3.14-slim", [Said("Docker Hub", "The latest Python image is 3.13")]) is None
+
+
+def test_the_names_a_claim_is_about_and_the_packages_a_text_imports():
+    assert sources.names("`warmup_steps` (float) vs deprecated `warmup_ratio`", "`warmup_steps` takes an int; `warmup_ratio` is not deprecated") == ["warmup_steps", "warmup_ratio"]
+    assert sources.names("x", "there is no SparseEncoder class on PyPI or GitHub") == ["SparseEncoder"]          # brand casing is no code
+    assert sources.names("pass `torch.bfloat16` here, see `references/a.md`", "WCAG says so") == ["bfloat16"]   # the line's own, a path never
+    assert sources.imported("from transformers import TrainingArguments\nimport os, json\nimport torch.nn as nn\n"
+                            "import x from \"@scope/pkg/sub\"\nuse serde::Deserialize;\nfrom . import y\n") == ["transformers", "torch", "@scope/pkg", "serde"]
+
+
+def test_a_name_said_not_to_exist_is_refuted_only_when_every_claim_on_the_line_is_one_and_an_archive_over_its_limit_is_never_read(monkeypatch):
+    import io
+    import zipfile
+
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as archive:
+        archive.writestr("pkg/model.py", "class SparseEncoder:\n    pass\n")
+    size = {"value": 10}
+    fetch = lambda url: ({"urls": [{"packagetype": "sdist", "filename": "pkg-1.0.tar.gz", "size": 5, "url": "https://f.example.org/pkg-1.0.tar.gz"},
+                                   {"packagetype": "bdist_wheel", "filename": "pkg-1.0-py3-none-any.whl", "size": size["value"], "url": "https://f.example.org/pkg.whl"}]}
+                         if url.endswith("/1.0/json") else {"info": {"name": "pkg", "version": "1.0"}, "releases": {"1.0": [{}]}})
+    blobs = []
+    source = Sources(Kept(), fetch=fetch, blob=lambda url, limit: blobs.append(url) or held.getvalue())
+    absent, other = Said("pkg docs", "there is no SparseEncoder class"), Said("pkg docs", "SparseEncoder is slow")
+    body = "pip install pkg\n"
+    assert source.library("`SparseEncoder`", [absent], body).refutes == "pkg 1.0 defines SparseEncoder (pkg/model.py:1)" and blobs == ["https://f.example.org/pkg.whl"]
+    both = source.library("`SparseEncoder`", [absent, other], body)
+    assert both.refutes == "" and "pkg 1.0 defines SparseEncoder" in both.said and "class SparseEncoder:" in both.text   # another judge's ground stands
+    size["value"] = sources.ARCHIVE_MAX + 1
+    assert Sources(Kept(), fetch=fetch, blob=lambda url, limit: pytest.fail(url) if url.endswith(".whl") else b"").library("`SparseEncoder`", [absent], body) is None   # the sdist, not a tar: unread
+    assert source.library("a plain line", [Said("WCAG 2.2", "targets are 24 px")], body) is None   # no code named: nothing read
+    asked = []
+    junk = Sources(Kept(), fetch=lambda url: asked.append(url) or fetch(url), blob=lambda url, limit: held.getvalue())
+    assert junk.library("`column_name`", [Said("PostgreSQL Documentation, ALTER TABLE Syntax", "`column_name` takes no NOT VALID")], body) is None
+    assert all("/pkg/" in url for url in asked)   # `alter`, `table`: words of its source, no dependency of pkg: never looked up
+
+
+def test_a_name_a_judge_calls_current_is_refuted_when_the_library_its_source_names_never_mentions_it():
+    """« `warmup_ratio` takes a float and is not deprecated » (9f9053ee, Gemini, citing the Transformers docs): transformers
+    5.25.1 defines `warmup_steps` and never mentions `warmup_ratio`. The same words citing another library, or a library
+    holding none of the claim's names, refute nothing."""
+    import io
+    import zipfile
+
+    def wheel(text):
+        held = io.BytesIO()
+        with zipfile.ZipFile(held, "w") as archive:
+            archive.writestr("transformers/training_args.py", text)
+        return held.getvalue()
+
+    code = {"value": "class TrainingArguments:\n    warmup_steps: float = 0\n"}
+    fetch = lambda url: ({"urls": [{"packagetype": "bdist_wheel", "filename": "t-5.25.1-py3-none-any.whl", "size": 9, "url": "https://f.example.org/t.whl"}]}
+                         if url.endswith("/5.25.1/json") else {"info": {"name": "transformers", "version": "5.25.1"}, "releases": {"5.25.1": [{}]}})
+    says = "`warmup_steps` takes an int, while `warmup_ratio` takes a float and is not deprecated."
+    line, body = "`warmup_steps` (float) vs deprecated `warmup_ratio`", "pip install transformers\n"
+    read = Sources(Kept(), fetch=fetch, blob=lambda url, limit: wheel(code["value"])).library(line, [Said("Hugging Face Transformers Documentation", says)], body)
+    assert read.refutes == "transformers 5.25.1 never mentions warmup_ratio, defining warmup_steps"
+    other = Sources(Kept(), fetch=fetch, blob=lambda url, limit: wheel(code["value"])).library(line, [Said("PyTorch scheduler docs", says)], body)
+    assert other.refutes == "" and "never mentions warmup_ratio" in other.said   # shown, the judge's source being another library's
+    code["value"] = "class TrainingArguments:\n    warmup_steps: float = 0\n    warmup_ratio: float = 0\n"
+    assert Sources(Kept(), fetch=fetch, blob=lambda url, limit: wheel(code["value"])).library(line, [Said("Transformers docs", says)], body).refutes == ""
+
+
+def test_an_install_command_in_prose_declares_only_its_own_arguments():
+    """The planted Dockerfile's « Put `RUN pip install -r requirements.txt` AFTER `COPY . /app`, so the dependency layer is
+    rebuilt… » declared `dependency`, `layer`, `change` as packages, whose PyPI squatters were then read as its library."""
+    assert sources.declared("5. Put `RUN pip install -r requirements.txt` AFTER `COPY . /app`, so the dependency layer is rebuilt on every code change.") == frozenset()
+    assert sources.declared("Run `pip install fastapi uvicorn` first, then start it.") == {"fastapi", "uvicorn"}
+    assert sources.declared("uv pip install torch transformers && python train.py") == {"torch", "transformers"}
+    assert sources.declared("pip install -e . torch") == {"torch"} and sources.declared("cargo add serde --features derive") == {"serde"}
