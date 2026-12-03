@@ -62,6 +62,9 @@ _NAME = re.compile(r"@?[A-Za-z0-9][\w.\-]*(?:/[\w.\-]+)?")
 _DEPENDENCIES = re.compile(r"[\"\[]?\b(?:dev-|build-|dev|peer|optional)?[dD]ependencies\b[\"\]]?\s*[:=\]]|^\s*\[(?:[\w-]+\.)*(?:dev-|build-)?dependencies\]")
 _LISTED = re.compile(r"[\"'](?P<name>@?[A-Za-z][\w.\-]*(?:/[\w.\-]+)?)(?:\[[^\]]*\])?\s*(?:[<>=!~^]=?|[\"'](?!\s*:))")
 """A quoted requirement in a dependencies list (`"sentence-transformers>=5.0"`, `"torch"`)."""
+_HEADER = re.compile(r"^\s*\[[\w.\-\"' ]+\]\s*(?:#.*)?$")
+"""A TOML table header (`[dependencies]`, `[tool.poetry.dependencies]`, `[server]`)."""
+_QUOTED = re.compile(r"«\s*(.+?)\s*»|“(.+?)”|\"(.+?)\"|`(.+?)`")
 _COMMENT = re.compile(r"\s(?:#|//)\s.*$")
 _CITED = re.compile(r"(?<![\w/.:-])((?:\./)?[\w-]+(?:/[\w.-]+)*/[\w.-]+\.(?:md|mdx|txt|py|ts|js|sh|ya?ml|toml|json))\b")
 """A relative path a text cites (`references/training_args.md`, `scripts/train.py`): one of its own files."""
@@ -74,7 +77,9 @@ _RUNTIMES = frozenset({"python", "python3", "node", "nodejs", "rust", "go", "jav
                        "wcag", "material", "ios", "android", "macos", "windows"})
 """Names whose version is a runtime's, a standard's or a file's own: never a package's, nor a version a package takes."""
 _NOT_NAMES = _RUNTIMES | {"versions", "release", "releases", "v", "name", "since", "from", "and", "or", "to", "is", "at", "the", "api", "step",
-                          "phase", "stage", "level", "series", "major", "minor"}
+                          "phase", "stage", "level", "series", "major", "minor", "requires", "require", "required", "needs", "need",
+                          "needed", "use", "uses", "using", "install", "installs", "add", "adds", "upgrade", "pin", "pins", "pinned", "with",
+                          "than", "min", "max", "minimum", "maximum", "supports", "support", "on", "for", "in", "of", "via"}
 """Names no pin takes for a package (nor any ending in « version »: `version = "5.0.0"`, `PYTHON_VERSION=3.11`, « Version 5.0 »):
 a file's own keys, a runtime, a standard."""
 _FINAL = re.compile(r"^\D*\d+(?:\.\d+)*(?:\.post\d+)?$")
@@ -143,22 +148,42 @@ def package(name: str) -> str:
 def declared(text: str) -> frozenset[str]:
     """The packages `text` installs (`package` names): on a line installing (`pip install`, `npm i`, `cargo add`, a
     requirements / package.json / Cargo.toml line), its pins and the install command's arguments, its comment aside; in a
-    code block, the pins after its dependencies key (`"dependencies": {`, `[dependencies]`, `dependencies = [`)."""
+    code block, the pins inside its dependencies list (`"dependencies": {…}`, `dependencies = […]` up to its closing bracket,
+    a `[dependencies]` table up to the next table), never a key after it (`"config": {"timeout": "30"}`, tester 9d77ffc2)."""
     names: set[str] = set()
-    fenced = listing = False
+    fenced, table, depth = False, False, 0
     for line in text.splitlines():
         if line.lstrip().startswith(("```", "~~~")):
-            fenced, listing = not fenced, False
+            fenced, table, depth = not fenced, False, 0
             continue
-        listing = fenced and (listing or _DEPENDENCIES.search(line) is not None)
-        if not listing and not any(pattern.search(line) for _, pattern in _INSTALLS):
+        listed = ""
+        if fenced and _HEADER.match(line):
+            table = _DEPENDENCIES.search(line) is not None
             continue
-        command = _COMMENT.sub("", line)
-        names |= {match["name"] for pattern in (_PIN, _JSON_PIN) for match in pattern.finditer(command)}
-        names |= {match["name"] for match in _LISTED.finditer(command)} if listing else set()
-        if (installed := _INSTALLED.search(command)) is not None:
-            names |= {found.group() for raw in installed["args"].split() if not (word := raw.strip("\"'`")).startswith("-") and (found := _NAME.match(word))}
+        if fenced and depth:
+            listed, depth = _inside(line, depth)
+        elif fenced and table:
+            listed = line
+        elif fenced and (key := _DEPENDENCIES.search(line)) is not None and (opened := re.search(r"[\[{]", line[key.end() - 1:])) is not None:
+            listed, depth = _inside(line[key.end() - 1 + opened.start() + 1:], 1)
+        if listed:
+            listed = _COMMENT.sub("", listed)
+            names |= {match["name"] for pattern in (_PIN, _JSON_PIN, _LISTED) for match in pattern.finditer(listed)}
+        if any(pattern.search(line) for _, pattern in _INSTALLS):
+            command = _COMMENT.sub("", line)
+            names |= {match["name"] for pattern in (_PIN, _JSON_PIN) for match in pattern.finditer(command)}
+            if (installed := _INSTALLED.search(command)) is not None:
+                names |= {found.group() for raw in installed["args"].split() if not (word := raw.strip("\"'`")).startswith("-") and (found := _NAME.match(word))}
     return frozenset(package(name) for name in names if _named(name))
+
+
+def _inside(text: str, depth: int) -> tuple[str, int]:
+    """The part of `text` inside a bracket opened `depth` deep before it, and the depth left at its end (0: it closed)."""
+    for at, char in enumerate(text):
+        depth += {"[": 1, "{": 1, "]": -1, "}": -1}.get(char, 0)
+        if depth == 0:
+            return text[:at], 0
+    return text, depth
 
 
 def _says(name: str, said: str) -> bool:
@@ -166,19 +191,29 @@ def _says(name: str, said: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(package(name))}(?![\w-])", re.sub(r"[_.]", "-", said.casefold())) is not None
 
 
+def _own_words(said: str, line: str) -> str:
+    """The judge's words `said` without its quotes of `line` (« requires >=6.0 »: a quote names no package): a quoted span
+    holding one of the line's `op version` pins, or the line itself."""
+    written = {f"{match['op']}{match['version']}" for match in _PIN.finditer(line)} | {match["version"] for match in _PIN.finditer(line)}
+    flat = " ".join(line.split()).casefold()
+
+    def quoted(span: re.Match) -> str:
+        text = next(group for group in span.groups() if group is not None)
+        inner = re.sub(r"\s+", "", text)
+        return " " if any(pin in inner for pin in written) or (flat and len(text) > 12 and " ".join(text.split()).casefold() in flat) else span.group()
+
+    return _QUOTED.sub(quoted, said)
+
+
 def pins(line: str, said: str = "", known: frozenset[str] = frozenset()) -> list[Pin]:
     """The `name op version` pins `line` writes (`name[extras]>=5.0`, `react@18.2`, `"react": "^18.2.0"`, `name = "1.2"`) whose
-    name is a package: one the text declares (`known`, with the packages `line` installs) or the judge's words `said` name.
-    None, a `Name 1.2` it writes that `said` names, its operator "" (a guess: it may refute a claim, never confirm one). None,
-    the one version an ordinary word pins (`requires >=6.0`) taken for the one package `known` holds that `said` names. At
-    most `PINS_MAX`."""
-    known = known | declared(line)
-    counts = lambda name: _named(name) and (package(name) in known or _says(name, said))
+    name is a package, first one the text declares (`known`, with the packages `line` installs); else the one version an
+    ordinary word pins (`requires >=6.0`) taken for the one package `known` holds that the judge's own words `said` name;
+    else a pin whose name those words name; else a `Name 1.2` they name, its operator "" (a guess: it may refute a claim,
+    never confirm one). The judge's words never count with its quotes of the line (`_own_words`). At most `PINS_MAX`."""
+    known, said = known | declared(line), _own_words(said, line)
     matches = [match for pattern in (_PIN, _JSON_PIN) for match in pattern.finditer(line)]
-    found = [Pin(name=match["name"], op=match["op"] or "^", version=match["version"]) for match in matches if counts(match["name"])]
-    if not found:
-        found = [Pin(name=match["name"], op="", version=match["version"]) for match in _NAMED_PIN.finditer(line)
-                 if _named(match["name"]) and _says(match["name"], said)]
+    found = [Pin(name=match["name"], op=match["op"] or "^", version=match["version"]) for match in matches if _named(match["name"]) and package(match["name"]) in known]
     if not found:
         versions = {(match["op"] or "^", match["version"]) for match in matches
                     if (name := match["name"].casefold()) not in _RUNTIMES and not name.endswith("version") and package(name) not in known}
@@ -186,6 +221,11 @@ def pins(line: str, said: str = "", known: frozenset[str] = frozenset()) -> list
         if len(versions) == 1 and len(named) == 1:
             (op, version), = versions
             found = [Pin(name=named[0], op=op, version=version)]
+    if not found:
+        found = [Pin(name=match["name"], op=match["op"] or "^", version=match["version"]) for match in matches if _named(match["name"]) and _says(match["name"], said)]
+    if not found:
+        found = [Pin(name=match["name"], op="", version=match["version"]) for match in _NAMED_PIN.finditer(line)
+                 if _named(match["name"]) and _says(match["name"], said)]
     return list(dict.fromkeys(found))[:PINS_MAX]
 
 

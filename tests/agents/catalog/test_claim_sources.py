@@ -132,3 +132,26 @@ def test_a_file_the_text_cites_is_read_at_its_pinned_commit_never_outside_its_re
     assert asked[0] == "https://raw.githubusercontent.com/o/r/" + "a" * 40 + "/skills/s/references/training_args.md" and len(asked) == 2
     assert source.references(origin, ["- `references/training_args.md`"]) and len(asked) == 2   # a pinned file is read once
     assert source.references("https://example.org/SKILL.md", ["references/a.md"]) == []          # no pinned origin: nothing read
+
+
+def test_a_judge_quoting_the_line_names_no_package_and_a_declared_one_comes_first():
+    """tester 9d77ffc2: « « requires >=6.0 »: sentence-transformers 6.0 does not exist on PyPI » read `requires` (latest 0.13.0),
+    named by the judge's quote of the line, and confirmed the claim: the refusal round 5 was rejected for."""
+    known = sources.declared(SKILL)
+    line = "# [MultiVectorEncoder] requires >=6.0"
+    quoting = "PyPI: « requires >=6.0 »: sentence-transformers 6.0 does not exist on PyPI"
+    assert pins(line, quoting, known) == [Pin(name="sentence-transformers", op=">=", version="6.0")]
+    assert pins(line, 'PyPI: "requires >=6.0" does not exist', known) == [] and pins(line, "requires 6.0 does not exist on PyPI", known) == []
+    assert pins(line, "PyPI: `sentence-transformers` 6.0 does not exist", known)[0].name == "sentence-transformers"   # a name in backticks still counts
+    read = Sources(Kept(), fetch=lambda url: pytest.fail(f"read {url}")).read(line, [Said("PyPI", 'PyPI: « requires >=6.0 » does not exist')])
+    assert read.verdict == "unread"
+
+
+@pytest.mark.parametrize("block", [
+    '```toml\n[dependencies]\nserde = "1.0"\n[server]\ntimeout = "30"\n```',
+    '```json\n{"dependencies": {"serde": "^1.0"}, "config": {"timeout": "30"}}\n```',
+    '```toml\n[project]\ndependencies = [\n  "serde>=1",\n]\ntimeout = "30"\n```',
+    '```json\n{\n "dependencies": {\n  "serde": "^1.0"\n },\n "config": {"timeout": "30"}\n}\n```',
+])
+def test_a_dependencies_list_ends_at_its_bracket_or_table_never_at_the_fence(block):
+    assert sources.declared(block) == {"serde"}   # tester 9d77ffc2: a key after the list was declared a package
