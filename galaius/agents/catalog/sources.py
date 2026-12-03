@@ -87,7 +87,7 @@ _COMMENT = re.compile(r"\s(?:#|//)\s.*$")
 _CITED = re.compile(r"(?<![\w/.:-])((?:\./)?[\w-]+(?:/[\w.-]+)*/[\w.-]+\.(?:md|mdx|txt|py|ts|js|sh|ya?ml|toml|json))\b")
 """A relative path a text cites (`references/training_args.md`, `scripts/train.py`): one of its own files."""
 _BLOB = re.compile(r"^https://github\.com/(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+)/blob/(?P<commit>[0-9a-f]{40})/(?P<path>.+)$")
-SCAN = "2026-12-03.2"
+SCAN = "2026-12-03.3"
 """What a library read keeps (its places, their order and neighbours): a new one reads every package again."""
 LIBRARIES_MAX = 3
 """Packages read for one claim at most."""
@@ -110,7 +110,12 @@ _ABSENT = re.compile(r"\bthere (?:is|are) no (?:such )?`?(?P<a>[A-Za-z_]\w+)`?"
                      r"|\bno (?:such )?(?:class|function|method|parameter|argument|attribute|field|option|module|property|type|keyword)s? (?:named |called )?`?(?P<b>[A-Za-z_]\w+)`?"
                      r"|`?(?P<c>[A-Za-z_]\w+)`? (?:class |function |method |parameter |argument |attribute |field |option |module |property |type )?(?:does not|doesn't|do not|don't|never) exists?",
                      re.IGNORECASE)
-"""A judge saying a name does not exist: refuted by its definition in the package's own code."""
+"""A judge saying a name does not exist: refuted by its top-level definition in the package's own code."""
+_SCOPED = re.compile(r"\b(?:has no|have no|takes no|accepts? no|parameters?|arguments?|attributes?|fields?|options?|propert(?:y|ies)|keywords?|kwargs?|methods?|flags?|keys?)\b",
+                     re.IGNORECASE)
+"""An absence scoped to an owner (« SparseEncoderTrainer has no parameter `trust_remote_code` »): the code read cannot tell
+which class a name belongs to, so a definition elsewhere never refutes it (tester e1426a10: `trust_remote_code` defined in
+transformers' configuration_utils.py refuted a judge right about the trainer)."""
 _SUPPORTED = re.compile(r"\b(?:not (?:been )?deprecated|(?:still|actively|fully|officially) (?:supported|available|valid)|is (?:supported|available|current)\b|remains? (?:supported|available|valid))", re.IGNORECASE)
 """A judge saying a name is current: refuted when the library its source names never mentions it at its latest release."""
 _CLAUSE = re.compile(r";|\.\s|,?\s+(?:while|whereas|but)\s+")
@@ -354,6 +359,13 @@ def cited(source: str) -> list[str]:
     return list(dict.fromkeys(package(word) for word in [*pairs, *filter(None, plain)]))[:CITED_MAX]
 
 
+def _last_name(text: str) -> str:
+    """The last code name `text` writes (backticked, or code-like as `names` reads one); "" when none."""
+    found = [match.group(1) or match.group(2) for match in re.finditer(r"`([A-Za-z_][\w.]*)`|(?<![\w./-])([A-Za-z_]\w*)(?![\w/-])", text)
+             if match.group(1) or (_CODE_LIKE.search(match.group(2)) and match.group(2).casefold() not in _BRANDS)]
+    return found[-1].rsplit(".", 1)[-1] if found else ""
+
+
 def imported(text: str) -> list[str]:
     """The packages `text`'s code imports (`package` names), in order, the standard library aside."""
     found = []
@@ -363,6 +375,13 @@ def imported(text: str) -> list[str]:
         if root.split(".")[0] not in _STDLIB and not root.startswith("."):
             found.append(package(root))
     return list(dict.fromkeys(found))
+
+
+def _top(name: str) -> re.Pattern[str]:
+    """A line defining `name` at a module's top level: a class, function, struct or type, an export, a module-level assignment."""
+    at = re.escape(name)
+    return re.compile(rf"^(?:(?:export\s+(?:default\s+)?|pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:class|def|fn|function|struct|enum|trait|interface|type|const|mod)\s+{at}\b"
+                      rf"|{at}\s*=(?!=))")
 
 
 def _defines(name: str) -> re.Pattern[str]:
@@ -506,15 +525,18 @@ class Sources:
                 shown += [f"--- {name} {version} {hit}" for hit in found[one]["hits"]]
         refuted = []   # one per judge's claim on the line: every judge saying a name it defines does not exist
         for claim in claims:
-            refuted.append(next((f"{name} {version} defines {one} ({found[one]['defined'][0]})" for match in _ABSENT.finditer(claim.says)
+            refuted.append(next((f"{name} {version} defines {one} ({found[one]['top'][0]})" for match in _ABSENT.finditer(claim.says)
                                  if (one := next(group for group in match.groups() if group is not None))
-                                 for name, version, found in read if one in found and found[one]["defined"]), ""))
+                                 and not _SCOPED.search(claim.says[max(0, match.start() - 40):match.end() + 25])
+                                 for name, version, found in read if one in found and found[one].get("top")), ""))
         for at, claim in enumerate(claims):
             if refuted[at]:
                 continue
             governing = [(name, version, found) for name, version, found in read if _says(name, claim.source)]   # the library its source names
             for clause in _CLAUSE.split(claim.says):
-                current = names("", clause) if _SUPPORTED.search(clause) else []
+                # the name the phrase is said of: the last one before it (« `eval_strategy` is still supported and
+                # `evaluation_strategy` was removed » says it of eval_strategy alone, tester e1426a10)
+                current = list(dict.fromkeys(one for match in _SUPPORTED.finditer(clause) if (one := _last_name(clause[:match.start()]))))
                 gone = [(f"{name} {version} never mentions {one}, defining {', '.join(other for other in wanted if found[other]['defined'])}")
                         for one in current for name, version, found in governing
                         if one in found and not found[one]["hits"] and any(found[other]["defined"] for other in wanted if other != one)]
@@ -660,12 +682,12 @@ def _files(url: str, data: bytes) -> list[tuple[str, str]]:
 
 
 def _scan(files: Sequence[tuple[str, str]], wanted: Sequence[str]) -> dict:
-    """Per name of `wanted`: `defined` (path:line of its definitions) and `hits` (up to `HITS_MAX` places, definitions
+    """Per name of `wanted`: `defined` (path:line of its definitions, `top` of those at a module's top level) and `hits` (up to `HITS_MAX` places, definitions
     first in the files naming more of them (a legacy signature elsewhere never leads), each `path:line` with three lines
     before and five after: a field's help text)."""
-    found = {name: {"defined": [], "places": []} for name in wanted}
+    found = {name: {"defined": [], "top": [], "places": []} for name in wanted}
     words = {name: re.compile(rf"(?<![\w]){re.escape(name)}(?![\w])") for name in wanted}
-    defines = {name: _defines(name) for name in wanted}
+    defines, tops = {name: _defines(name) for name in wanted}, {name: _top(name) for name in wanted}
     anyone = re.compile("|".join(re.escape(name) for name in wanted))
     for path, text in files:
         if not anyone.search(text):
@@ -678,6 +700,8 @@ def _scan(files: Sequence[tuple[str, str]], wanted: Sequence[str]) -> dict:
                     defining = defines[name].search(line) is not None
                     if defining:
                         found[name]["defined"].append(f"{path}:{at + 1}")
+                    if tops[name].search(line):
+                        found[name]["top"].append(f"{path}:{at + 1}")
                     found[name]["places"].append((holds, not defining, path, at))
     result, texts = {}, dict(files)
     for name, one in found.items():
@@ -685,7 +709,7 @@ def _scan(files: Sequence[tuple[str, str]], wanted: Sequence[str]) -> dict:
         for _, _, path, at in sorted(one["places"])[:HITS_MAX]:
             lines = texts[path].splitlines()
             hits.append(f"{path}:{at + 1}\n" + "\n".join(lines[max(0, at - 3):at + 6]))
-        result[name] = {"defined": one["defined"][:HITS_MAX], "hits": hits}
+        result[name] = {"defined": one["defined"][:HITS_MAX], "top": one["top"][:HITS_MAX], "hits": hits}
     return result
 
 
