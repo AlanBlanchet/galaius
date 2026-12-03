@@ -191,6 +191,14 @@ def test_a_name_said_not_to_exist_is_refuted_only_when_every_claim_on_the_line_i
     absent, other = Said("pkg docs", "there is no SparseEncoder class"), Said("pkg docs", "SparseEncoder is slow")
     body = "pip install pkg\n"
     assert source.library("`SparseEncoder`", [absent], body).refutes == "pkg 1.0 defines SparseEncoder (pkg/model.py:1)" and blobs == ["https://f.example.org/pkg.whl"]
+    held2 = io.BytesIO()
+    with zipfile.ZipFile(held2, "w") as archive:
+        archive.writestr("pkg/model.py", "class SparseEncoder:\n    pass\n")
+        archive.writestr("pkg/config.py", "class Config:\n    def __init__(self, trust_remote_code=False):\n        trust_remote_code: bool = False\n")
+    owner = Sources(Kept(), fetch=fetch, blob=lambda url, limit: held2.getvalue())
+    scoped = Said("pkg docs", "SparseEncoderTrainer has no parameter named `trust_remote_code`; it belongs to SparseEncoder.")
+    assert owner.library("pass `trust_remote_code` to SparseEncoderTrainer", [scoped], body).refutes == ""   # tester e1426a10: another class's field
+    assert owner.library("`trust_remote_code`", [Said("pkg docs", "there is no `trust_remote_code`")], body).refutes == ""   # never defined at top level
     both = source.library("`SparseEncoder`", [absent, other], body)
     assert both.refutes == "" and "pkg 1.0 defines SparseEncoder" in both.said and "class SparseEncoder:" in both.text   # another judge's ground stands
     size["value"] = sources.ARCHIVE_MAX + 1
@@ -224,6 +232,9 @@ def test_a_name_a_judge_calls_current_is_refuted_when_the_library_its_source_nam
     assert read.refutes == "transformers 5.25.1 never mentions warmup_ratio, defining warmup_steps"
     other = Sources(Kept(), fetch=fetch, blob=lambda url, limit: wheel(code["value"])).library(line, [Said("PyTorch scheduler docs", says)], body)
     assert other.refutes == "" and "never mentions warmup_ratio" in other.said   # shown, the judge's source being another library's
+    both = "`eval_strategy` is still supported and `warmup_ratio` was removed in v5."   # tester e1426a10: said of eval_strategy alone
+    assert Sources(Kept(), fetch=fetch, blob=lambda url, limit: wheel(code["value"] + "    eval_strategy: str = 'no'\n")).library(
+        "use `warmup_ratio`; `eval_strategy` is deprecated", [Said("Transformers docs", both)], body).refutes == ""
     code["value"] = "class TrainingArguments:\n    warmup_steps: float = 0\n    warmup_ratio: float = 0\n"
     assert Sources(Kept(), fetch=fetch, blob=lambda url, limit: wheel(code["value"])).library(line, [Said("Transformers docs", says)], body).refutes == ""
 
