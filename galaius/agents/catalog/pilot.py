@@ -151,26 +151,49 @@ class PilotResult(BaseModel):
         words (« design a page » for a review verdict) is outside; one saying its kind's and a domain word is inside; any
         other is in it when a judge says it is work of that kind in `scope` (kept per need). With no scope, no judge
         answering, or no need: in it (the refusal holds)."""
-        said = " " + " ".join(_WORD.findall(need.casefold())) + " "
-        holds = lambda words: any(f" {word.casefold()} " in said for word in words)
-        if not need.strip():
-            return True
-        mine, other = holds(KIND_WORDS[self.kind]), holds(word for kind, words in KIND_WORDS.items() if kind != self.kind for word in words)
-        if other and not mine:
-            return False
-        if not self.scope or mine and holds(self.words):
-            return True
-        scope = f"{KIND_SAID[self.kind]}: {self.scope}"
-        key = f"scope-{RUBRIC}-{self.domain}-{hashlib_short(scope + chr(0) + need)}"
-        if (kept := store.read(key)) is None:
-            answers = judges.each(SCOPE.format(scope=scope, need=need[:2000]))
-            kept = {"in": not answers or any(answer.get("in_domain") is not False for answer in answers)}
-            if answers:   # unanswered: the refusal holds now, a judge decides next time
-                store.write(key, kept)
-        return kept["in"]
+        return in_scope(need, self.domain, self.kind, self.words, self.scope, judges, store)
 
 
 _WORD = re.compile(r"[\w-]+")
+
+
+def in_scope(need: str, domain: str, kind: Kind, words: Sequence[str], scope: str, judges: Judges, store: Store) -> bool:
+    """Whether `need` is work of `kind` in a pilot domain (`PilotResult.covers`, `domains`). A need saying only the other
+    kind's words is outside; one saying its kind's and a domain word is inside; any other is in it when a judge says it is
+    work of that kind in `scope` (kept per need). With no scope, no judge answering, or no need: in it."""
+    said = " " + " ".join(_WORD.findall(need.casefold())) + " "
+    holds = lambda listed: any(f" {word.casefold()} " in said for word in listed)
+    if not need.strip():
+        return True
+    mine, other = holds(KIND_WORDS[kind]), holds(word for other_kind, listed in KIND_WORDS.items() if other_kind != kind for word in listed)
+    if other and not mine:
+        return False
+    if not scope or mine and holds(words):
+        return True
+    scope = f"{KIND_SAID[kind]}: {scope}"
+    key = f"scope-{RUBRIC}-{domain}-{hashlib_short(scope + chr(0) + need)}"
+    if (kept := store.read(key)) is None:
+        answers = judges.each(SCOPE.format(scope=scope, need=need[:2000]))
+        kept = {"in": not answers or any(answer.get("in_domain") is not False for answer in answers)}
+        if answers:   # unanswered: in it now, a judge decides next time
+            store.write(key, kept)
+    return kept["in"]
+
+
+def domains(need: str, judges: Judges, store: Store) -> tuple[str, ...]:
+    """The pilot domains `need` is work of (`in_scope` on each domain's first task): where « pilot it first » can be done.
+    An entry disputed for a need no pilot covers is never sent to one: « fine-tune a SparseEncoder model » was told to pilot
+    first with pilots for `ui` and `ui-build` only (product-critic 457d731d)."""
+    found = []
+    for path in sorted((store.root / "pilot").glob("*/tasks.json")):
+        try:
+            tasks = json.loads(path.read_text(encoding="utf-8"))
+            task = PilotTask.model_validate(tasks[0])
+        except (OSError, ValueError, IndexError, KeyError, TypeError):
+            continue
+        if in_scope(need, path.parent.name, task.kind, task.words, task.scope, judges, store):
+            found.append(path.parent.name)
+    return tuple(found)
 
 
 def is_task(text: str, store: Store) -> bool:

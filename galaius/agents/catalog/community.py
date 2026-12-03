@@ -34,7 +34,7 @@ from galaius_core import AUTHOR_MAX, TITLE_MAX, CommunityEntryRef, CommunityKind
 from galaius_core.tools.mcp_found import McpLinkRead
 from pydantic import BaseModel, ConfigDict, Field
 
-from galaius.agents.catalog.assessment import FIT_SHARE, UNJUDGED, Assessment, Assessor, Candidate
+from galaius.agents.catalog.assessment import FIT_SHARE, UNJUDGED, PILOT, Assessment, Assessor, Candidate
 from galaius.agents.catalog.pilot import file_of
 from galaius.agents.catalog.track import tracks
 from galaius.agents.limits.subscriptions import RunSubscription
@@ -240,7 +240,8 @@ class CommunityAgent(CommunityEntryRef):
             assessor = Assessor()
             judged = assessor.assess(task, [candidate(served)], closed=True, tracks=tracks([str(served.id)], assessor.store))[0]
             if judged.refused:
-                raise ValueError(f"{'not refused, pilot it first for this task' if judged.gated else 'below threshold for this task'}: {judged.refusal()}")
+                until = " and ".join(dict.fromkeys(reason.until for reason in judged.reasons))
+                raise ValueError(f"{('not refused, pilot it first for this task' if until == PILOT else f'not refused, starts once {until}') if judged.gated else 'below threshold for this task'}: {judged.refusal()}")
         return agent
 
     @classmethod

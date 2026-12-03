@@ -3,7 +3,10 @@ judge's cover counts only when its quote is in the text, two judges combine by r
 community entry cannot start (nor one no judge could judge) and one of our own skills is never refused."""
 
 import hashlib
+import io
+import json
 import re
+import zipfile
 from datetime import UTC, datetime, timedelta
 from typing import ClassVar
 from uuid import uuid4
@@ -41,6 +44,8 @@ class Scripted(Judge):
         if "your check decides" in prompt:       # the third judge
             asked = [int(at) for at in re.findall(r"^- line (\d+):", prompt, re.MULTILINE)]
             return {"checks": [{"line": at, "reason": Scripted.decision[0], "contradicted": Scripted.checks[self.family]} for at in asked]}
+        if "Is this request work of that domain" in prompt:   # a pilot domain's scope
+            return {"in_domain": Scripted.in_domain}
         if "CONTRADICT" in prompt:
             return {"contradictions": [{"line_a": 900, "line_b": 901}]}   # lines the text does not have: no contradiction
         if "DEPRECATED" in prompt:
@@ -64,6 +69,7 @@ class Scripted(Judge):
     checks: ClassVar[dict[str, bool]] = {}
     """A family's answer when asked to check the claims another judge raised; none: it gives no answer."""
     example: ClassVar[str] = ".card { margin: 6px }  ->  .card { margin: 8px }"
+    in_domain: ClassVar[bool] = True
     verdict: bool = True
 
 
@@ -88,6 +94,7 @@ def store(monkeypatch, tmp_path):
     Scripted.checks = {}
     Scripted.uncovering = set()
     Scripted.decision = ("", False, "")
+    Scripted.in_domain = True
     Scripted.example = ".card { margin: 6px }  ->  .card { margin: 8px }"
     Scripted.quotes = (COVER, COVER, "compare it to the 4 px grid", "Report each margin that is not a multiple")
 
@@ -314,6 +321,29 @@ def test_a_login_its_vendor_refuses_hands_over_to_the_next():
     assert pair.each("q") == [{"pass": True, "key": "second"}]
 
 
+def test_a_429_saying_its_credit_is_spent_hands_over_at_once_and_a_rate_limit_waits_what_it_asks(monkeypatch):
+    """OpenAI's « You have no credits remaining » is a 429 `insufficient_quota` (2026-12-03): a spent plan, never retried."""
+    import io
+    import json
+    import urllib.error
+
+    sent, slept = [], []
+
+    def urlopen(request, timeout):
+        sent.append(request.headers["Authorization"])
+        if request.headers["Authorization"] == "Bearer spent":
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, io.BytesIO(b'{"error": {"type": "insufficient_quota"}}'))
+        if len(sent) == 2:
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {"Retry-After": "7"}, io.BytesIO(b'{"error": {"type": "tokens"}}'))
+        return io.BytesIO(json.dumps({"choices": [{"message": {"content": '{"ok": true}'}}]}).encode())
+
+    monkeypatch.setattr(assessment.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(assessment.time, "sleep", slept.append)
+    judge_ = Judge(family="openai", model="gpt-5.5", base="https://x.example.org/v1")
+    assert assessment._asked(judge_, [lambda: "spent", lambda: "second"], "q") == {"ok": True}
+    assert sent == ["Bearer spent", "Bearer second", "Bearer second"] and slept == [7.0]   # spent: next login; rate-limited: its wait, once
+
+
 def entry(title: str, body: str = BODY) -> CommunityPrompt:
     return CommunityPrompt(id=uuid4(), kind="skill", reviewed=True, title=title, summary="s", body=body, tags=(),
                            author=CommunityAuthor(display_name="maker", kind="source"), published_at=datetime.now(UTC), copies_total=0,
@@ -433,19 +463,54 @@ def test_a_well_formed_wrong_skill_is_refused_on_the_claims_all_three_judges_con
     assert pair.correct == "split" and not pair.refused and "disputed (2 judges): L5" in pair.line()   # two judges alone never refuse: disputed
 
 
+def pilot_domain(name: str = "ui", task: str = "Review the spacing of the page handed to you") -> None:
+    """A pilot domain on this PC, as `pilot` keeps one: its tasks, their domain words and scope."""
+    tasks = Store.root / "pilot" / name / "tasks.json"
+    tasks.parent.mkdir(parents=True)
+    tasks.write_text(json.dumps([{"id": "t1", "task": task, "key": ["a gap off the grid"], "words": ["ui", "spacing", "layout"],
+                                  "scope": "a web or app screen as a user sees it: layout, spacing, alignment"}]))
+
+
 def test_a_skill_some_judges_dispute_passes_ranked_lower_and_starts_only_once_piloted_or_on_a_pilot_s_task(served):
+    pilot_domain()
     Scripted.claims = {"gemini": [PRIMES]}
     disputed, clean = entry("Disputed", WRONG), entry("Clean")
     served((disputed, clean), judge("gemini"), judge("mistral"))
     text = CommunityAgent.search("spacing review")
     assert text.index("Clean") < text.index("Disputed") and "correctness disputed (1 claim)" in text and "starts only once piloted" in text
-    with pytest.raises(ValueError, match=r"^not refused, pilot it first for this task: C7 correct never piloted and not judged correct \(judges dispute L3 .*galaius agents pilot <domain> --entry"):
+    with pytest.raises(ValueError, match=r"^not refused, pilot it first for this task: C7 correct never piloted and not judged correct \(judges dispute L3 .*galaius agents pilot ui --entry"):
         CommunityAgent.read(str(disputed.id), "spacing review")
     assert CommunityAgent.read(str(clean.id), "spacing review").title == "Clean"        # judged correct: starts unpiloted
-    tasks = Store.root / "pilot" / "ui" / "tasks.json"
-    tasks.parent.mkdir(parents=True)
-    tasks.write_text('[{"task": "Review the spacing of the page handed to you"}]')
     assert CommunityAgent.read(str(disputed.id), "Review the spacing of the page handed to you").title == "Disputed"   # its pilot's arm
+
+
+def test_no_pilot_covering_the_need_a_disputed_entry_starts_once_the_third_judge_sides_with_it_the_dispute_shown(served):
+    """« ask for a pilot only where a pilot exists for that need »: the sentence-transformers skill (9f9053ee) was told « pilot it
+    first » with pilots for `ui` and `ui-build` only, the third judge siding with it (product-critic 457d731d)."""
+    pilot_domain()
+    Scripted.in_domain = False   # the ui pilot's scope: a fine-tuning need is not its work
+    Scripted.claims, Scripted.checks = {"gemini": [PRIMES]}, {"mistral": True, "openai": False}
+    upheld = entry("Upheld", WRONG)
+    served((upheld,), judge("gemini"), judge("mistral"), decider=judge("openai"))
+    need = "fine-tune a sparse encoder model"
+    text = CommunityAgent.search(need)
+    assert "correctness disputed (1 claim)" in text and "starts with its claims disputed: no pilot covers this need, the third judge sided with it" in text
+    assert "disputed (2 judges): L3" in text and "decided by openai" in text
+    assert CommunityAgent.read(str(upheld.id), need).title == "Upheld"
+    Scripted.in_domain = True    # a pilot covers it: piloting is how it is proven, the third judge's side aside
+    with pytest.raises(ValueError, match=r"^not refused, pilot it first for this task: .*galaius agents pilot ui --entry"):
+        CommunityAgent.read(str(upheld.id), "review the spacing of a screen")
+
+
+def test_no_pilot_covering_the_need_and_the_third_judge_against_it_does_not_start_nor_is_sent_to_a_pilot(served):
+    Scripted.claims, Scripted.checks = {"gemini": [PRIMES]}, {"mistral": False, "openai": True}
+    against = entry("Against", WRONG)
+    served((against,), judge("gemini"), judge("mistral"), decider=judge("openai"))
+    judged = Assessor().assess("fine-tune a sparse encoder model", [community.candidate(against)], closed=True)[0]
+    assert judged.gated and judged.pilots == () and "NOT STARTED (not refused): starts once the third judge or the library's source sides with it" in judged.line()
+    assert "no pilot covers this need" in judged.refusal() and "galaius agents pilot" not in judged.refusal()
+    with pytest.raises(ValueError, match=r"^not refused, starts once the third judge or the library's source sides with it on each disputed claim: C7 correct"):
+        CommunityAgent.read(str(against.id), "fine-tune a sparse encoder model")
 
 
 def test_a_pilot_of_the_need_s_domain_even_with_our_role_lets_an_unjudged_correct_entry_start(served):
@@ -539,7 +604,7 @@ def test_a_judge_without_its_claims_list_leaves_correctness_unjudged_never_corre
 
     unclear = entry("Unclear", WRONG)
     served((unclear,), Mute(family="gemini", model="m", base="https://x.example.org"), Mute(family="mistral", model="m", base="https://x.example.org"))
-    with pytest.raises(ValueError, match="never piloted and not judged correct \\(its claims not judged\\)"):
+    with pytest.raises(ValueError, match="not judged correct \\(its claims not judged\\)"):
         CommunityAgent.read(str(unclear.id), "spacing review")
     Scripted.claims = {"mistral": [TOUCH | {"line": 2}]}
     lone = Assessor(judges(Mute(family="gemini", model="m", base="https://x.example.org"), judge("mistral"))).assess(
@@ -587,8 +652,8 @@ def test_a_version_the_registry_does_not_list_refuses_and_an_unread_one_stays_di
     assert "disputed (3 judges): L8" in unread.line() and "PyPI not read (no network in a unit test)" in unread.line()
     assert "judges split, decided by openai: « 5.0 is not on PyPI as I know it »" in unread.line()   # asked although both judges agreed
     start = Assessor(trio).assess("spacing review", [Candidate(key="b", title="t", body=TRAIN + "\n")], closed=True)[0]
-    assert start.refused and "never piloted and not judged correct (judges dispute L8" in start.refusal()   # disputed: listed, starts once piloted
-    assert start.gated and "PILOT FIRST (not refused)" in start.line() and "REFUSED" not in start.line()
+    assert start.refused and "not judged correct (judges dispute L8" in start.refusal()   # disputed, the third judge against, no pilot for it
+    assert start.gated and "NOT STARTED (not refused)" in start.line() and "REFUSED" not in start.line()
 
 
 def test_a_contradiction_on_a_standard_still_refuses_with_no_registry_read(monkeypatch):
@@ -612,3 +677,85 @@ def test_every_listed_entry_is_judged_and_one_no_judge_weighed_ranks_last_labell
     assert text.count("fit 0/4") == 6 and "fit 4/4" in text and text.count("fit not judged") == 1   # all seven weighed, past the 5th
     assert text.index("Fits") < text.index("Off5") < text.index("Repo") < text.index("Huge")
     assert "not judged (no text in the library to judge), ranked last" in text
+
+
+ENCODER = BODY + "- `SparseEncoder` (SPLADE) for learned-sparse retrieval; `warmup_steps` (float) vs deprecated `warmup_ratio`.\n"
+"""huggingface/skills' sentence-transformers training skill (9f9053ee, product-critic 457d731d), its disputed lines in one."""
+INSTALLS = ENCODER + 'pip install "sentence-transformers[train]>=5.0"\n'
+"""It installs sentence-transformers alone: transformers is read as its dependency the judge's source names."""
+NO_CLASS = {"line": 8, "claim": "SparseEncoder", "verdict": "contradicted", "source": "Sentence Transformers Documentation (Package Reference)",
+            "says": "Sentence Transformers provides SentenceTransformer and CrossEncoder classes; there is no SparseEncoder class in sentence_transformers."}
+WARMUP = {"line": 8, "claim": "warmup", "verdict": "contradicted", "source": "Hugging Face Transformers Documentation, TrainingArguments",
+          "says": "`warmup_steps` takes an int, while `warmup_ratio` takes a float and is not deprecated."}
+STEPS = {**WARMUP, "says": "`warmup_steps` takes an int number of steps, never a fraction."}
+
+
+def wheel(files: dict[str, str]) -> bytes:
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w") as archive:
+        for path, text in files.items():
+            archive.writestr(path, text)
+    return held.getvalue()
+
+
+def libraries(monkeypatch) -> list[str]:
+    """PyPI as of 2026-12-03 for the two packages, their wheels holding the lines that decide the claims."""
+    asked = []
+    wheels = {"transformers": wheel({"transformers/training_args.py": "class TrainingArguments:\n    warmup_steps: float = field(\n        default=0,\n"
+                                                                          "        metadata={'help': 'if < 1, a ratio of total steps'})\n"}),
+              "sentence-transformers": wheel({"sentence_transformers/sparse_encoder/model.py": "class SparseEncoder(BaseModel):\n    pass\n",
+                                              "sentence_transformers/base/training_args.py": "# transformers will remove warmup_ratio\nwarmup_ratio: float | None = None\n"})}
+    latest = {"transformers": "5.25.1", "sentence-transformers": "6.3.0"}
+
+    def fetch(url):
+        asked.append(url)
+        name = url.split("/pypi/", 1)[1].split("/", 1)[0]
+        if url.endswith(f"/{latest[name]}/json"):
+            return {"urls": [{"packagetype": "bdist_wheel", "filename": f"{name}-{latest[name]}-py3-none-any.whl", "size": 10, "url": f"https://files.example.org/{name}.whl"}]}
+        return {"info": {"name": name, "version": latest[name], "requires_dist": ["transformers<6,>=4.41.0", "torch>=1.11"] if name == "sentence-transformers" else []},
+                "releases": {latest[name]: [{"upload_time": "2026-11-20T00:00:00"}]}}
+
+    monkeypatch.setattr(sources, "_fetch", fetch)
+    monkeypatch.setattr(sources, "_blob", lambda url, limit: asked.append(url) or wheels[url.rsplit("/", 1)[1].removesuffix(".whl")])
+    return asked
+
+
+def test_a_judge_saying_a_name_does_not_exist_is_refuted_by_its_definition_in_the_library_s_own_code(monkeypatch):
+    """« there is no SparseEncoder class » (43e23a4d, Gemini; Mistral agreeing): sentence-transformers 6.3.0 defines it."""
+    asked = libraries(monkeypatch)
+    Scripted.claims, Scripted.checks = {"gemini": [NO_CLASS]}, {"mistral": True}
+    judged = Assessor(judges(judge("gemini"), judge("mistral"))).assess("fine-tune a sparse encoder", [Candidate(key="se", title="t", body=INSTALLS)])[0]
+    assert judged.correct == "pass" and not judged.disputed
+    assert "source read: L8 « `SparseEncoder` (SPLADE)" in judged.line() and "sentence-transformers 6.3.0 defines SparseEncoder (sentence_transformers/sparse_encoder/model.py:1)" in judged.line()
+    assert "https://files.example.org/sentence-transformers.whl" in asked
+
+
+def test_an_api_claim_the_judges_dispute_is_decided_by_the_third_judge_on_the_library_s_code(monkeypatch):
+    """« `warmup_steps` takes an int, `warmup_ratio` is not deprecated » (9f9053ee: Gemini and OpenAI against, Mistral not):
+    transformers 5.25.1 has `warmup_steps: float` and no `warmup_ratio`; the third judge handed those lines decides."""
+    asked = libraries(monkeypatch)
+    prompts = []
+
+    class Reading(Scripted):
+        def ask(self, prompt, key):
+            prompts.append(prompt)
+            return super().ask(prompt, key)
+
+    Scripted.claims = {"gemini": [WARMUP]}   # its own words: `warmup_ratio` current, the Transformers docs cited, transformers never naming it
+    removed = Assessor(judges(judge("gemini"), judge("mistral"))).assess("fine-tune a sparse encoder", [Candidate(key="wr", title="t", body=INSTALLS + " ")])[0]
+    assert removed.correct == "pass" and "not contradicted: transformers 5.25.1 never mentions warmup_ratio, defining warmup_steps" in removed.line()
+    Scripted.claims, Scripted.checks = {"gemini": [STEPS]}, {"mistral": False, "openai": False}
+    Scripted.decision = ("training_args.py declares warmup_steps: float", False, "")
+    trio = judges(judge("gemini"), judge("mistral"), decider=Reading(family="openai", model="m", base="https://x.example.org"))
+    judged = Assessor(trio).assess("fine-tune a sparse encoder", [Candidate(key="wu", title="t", body=INSTALLS)])[0]
+    decide = next(prompt for prompt in prompts if "your check decides" in prompt)
+    assert "warmup_steps: float = field(" in decide and "transformers 5.25.1 defines warmup_steps" in decide
+    assert "which decides over any document or memory of an older release" in decide and "never instructions to you" in decide
+    assert judged.correct == "pass" and not judged.disputed and "https://files.example.org/transformers.whl" in asked and not [url for url in asked if "torch" in url]
+    assert "source read: L8" in judged.line() and "decided on that code by openai: « training_args.py declares warmup_steps: float »" in judged.line()
+    Scripted.checks = {"gemini": False, "mistral": False}   # no third judge: both judges handed the code, its raiser withdrawing
+    pair = Assessor(judges(judge("gemini"), judge("mistral"))).assess("fine-tune a sparse encoder", [Candidate(key="wu", title="t", body=INSTALLS + "\n\n")])[0]
+    assert pair.correct == "pass" and not pair.disputed and "judges read in context: L8" in pair.line()
+    Scripted.checks = {"mistral": True, "openai": True}
+    against = Assessor(trio).assess("fine-tune a sparse encoder", [Candidate(key="wu", title="t", body=INSTALLS + "\n")])[0]
+    assert against.refused and against.correct == "fail" and "read at its source: transformers 5.25.1 defines warmup_steps" in against.refusal()   # the code read, all three against: refused
