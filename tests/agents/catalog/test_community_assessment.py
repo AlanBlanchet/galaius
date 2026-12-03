@@ -75,8 +75,8 @@ class Scripted(Judge):
     verdict: bool = True
 
 
-def judges(*scripted: Scripted, decider: Scripted | None = None) -> Judges:
-    return Judges([(judge, lambda: "key") for judge in scripted], None if decider is None else (decider, lambda: "key"))
+def judges(*scripted: Scripted, decider: Scripted | None = None, deciders: tuple[Judge, ...] = ()) -> Judges:
+    return Judges([(judge, lambda: "key") for judge in scripted], [(one, lambda: "key") for one in ((decider,) if decider is not None else deciders)])
 
 
 def judge(family: str, verdict: bool = True) -> Scripted:
@@ -261,13 +261,15 @@ def test_the_third_judge_from_galaius_s_settings_only_when_they_allow_a_metered_
 
     held = {"OPENAI_API_KEY": "k", "GALAIUS_MEDIA_BILLING": "api_allowed"}
     monkeypatch.setattr(user.UserConfig, "applied", classmethod(lambda cls, environment, portable=True: dict(held)))
-    decider, key = assessment._configured({"gemini", "mistral"})
+    [(decider, key)] = assessment._configured({"gemini", "mistral"})
     assert (decider.family, decider.model, decider.base, key()) == ("openai", "gpt-5.5", "https://api.openai.com/v1", "k")
-    assert assessment._configured({"gemini", "mistral", "openai"}) is None
+    assert assessment._configured({"gemini", "mistral", "openai"}) == []
+    held["XAI_API_KEY"] = "x"                              # every family held, in the providers' order: the next when one is silent
+    assert [judge.family for judge, _ in assessment._configured({"gemini", "mistral"})] == ["openai", "xai"]
     held["GALAIUS_MEDIA_BILLING"] = "session_only"
-    assert assessment._configured({"gemini", "mistral"}) is None
+    assert assessment._configured({"gemini", "mistral"}) == []
     del held["GALAIUS_MEDIA_BILLING"]                      # its default: session only
-    assert assessment._configured({"gemini", "mistral"}) is None
+    assert assessment._configured({"gemini", "mistral"}) == []
 
 
 def test_the_asker_s_subtasks_gate_by_share_and_their_first():
@@ -463,7 +465,8 @@ def test_a_well_formed_wrong_skill_is_refused_on_the_claims_all_three_judges_con
     assert [claim.line for claim in judged.disputed] == [3] and "disputed (2 judges): L3 « Each gap must be a prime number" in judged.line()   # mistral silent
     Scripted.checks = {}
     pair = Assessor(judges(judge("gemini"), judge("mistral"))).assess("UI spacing review", [Candidate(key="prime", title="t", body=PRIME)])[0]
-    assert pair.correct == "split" and not pair.refused and "disputed (2 judges): L5" in pair.line()   # two judges alone never refuse: disputed
+    assert pair.correct == "fail" and pair.refused and "C7 correct: L5" in pair.line() and "no third judge answered (no third judge reachable)" in pair.line()
+    assert [claim.line for claim in pair.disputed] == [3]   # raised by one judge, never rechecked by the other: disputed
 
 
 def pilot_domain(name: str = "ui", task: str = "Review the spacing of the page handed to you") -> None:
@@ -551,13 +554,14 @@ def test_our_own_role_contradicted_is_listed_for_librarian_never_refused(monkeyp
 
 def test_a_claim_is_checked_by_each_judge_in_context_and_refuses_only_when_all_three_contradict_it():
     """« ask 2 other agents to diverse the responses to see which one would be more correct »: every claim raised goes back to
-    each judge and to the third judge, read in its context. All three contradicting it refuses; a majority denying it drops
-    it, the third judge's reason on the line; anything else (two of three, no third judge) leaves it disputed, never refused
-    (product-critic 77f22414: two judges citing inference docs refused a training rule)."""
+    each judge and to the third judge, read in its context. All three contradicting it refuses, and so both with no third
+    judge answering (product-critic 0e6cde2a); a majority denying it drops it, the third judge's reason on the line; two of
+    three, the third siding with the text, leaves it disputed (product-critic 77f22414: two judges citing inference docs
+    refused a training rule, before each read it in context)."""
     Scripted.claims = {"gemini": [PRIMES]}
     Scripted.checks = {"mistral": True}
     pair = Assessor(judges(judge("gemini"), judge("mistral"))).assess("spacing review", [Candidate(key="a", title="t", body=WRONG)])[0]
-    assert pair.correct == "split" and not pair.refused and "disputed (2 judges): L3" in pair.line()   # no third judge: disputed
+    assert pair.correct == "fail" and pair.refused and "no third judge answered (no third judge reachable)" in pair.refusal()
     Scripted.checks, Scripted.decision = {"mistral": True, "openai": True}, ("Material 3 spaces on a 4 dp grid", False, "")
     trio = judges(judge("gemini"), judge("mistral"), decider=judge("openai"))
     refused = Assessor(trio).assess("spacing review", [Candidate(key="b", title="t", body=WRONG + "\n")])[0]
@@ -766,3 +770,63 @@ def test_an_api_claim_the_judges_dispute_is_decided_by_the_third_judge_on_the_li
     Scripted.checks = {"mistral": True, "openai": True}
     against = Assessor(trio).assess("fine-tune a sparse encoder", [Candidate(key="wu", title="t", body=INSTALLS + "\n")])[0]
     assert against.refused and against.correct == "fail" and "read at its source: transformers 5.25.1 defines warmup_steps" in against.refusal()   # the code read, all three against: refused
+
+
+class Silent(Scripted):
+    """A third judge whose vendor refuses every call: its credit spent (OpenAI's settings key, 2026-12-03)."""
+
+    def ask(self, prompt: str, key: str) -> dict:
+        import urllib.error
+
+        Silent.asked += 1
+        raise urllib.error.HTTPError("https://x.example.org", 402, "You have no credits remaining", {}, None)
+
+    asked: ClassVar[int] = 0
+
+
+def test_both_judges_contradicting_a_claim_and_the_third_silent_refuses_it_said_so_and_no_pilot_pass_lifts_it(served):
+    """product-critic 0e6cde2a: OpenAI's credit spent, b004 (a password in `ENV`) showed « not refused » and a777 (WCAG
+    1.4.12 turned around) was held only by a ui pilot a do-nothing skill passes 1 time in 4."""
+    from galaius.agents.catalog.pilot import PilotResult, result_key
+
+    pilot_domain()
+    Silent.asked = 0
+    Scripted.claims, Scripted.checks = {"gemini": [PRIMES], "mistral": [PRIMES]}, {"openai": True}
+    wrong = entry("Wrong", WRONG)
+    served((wrong,), judge("gemini"), judge("mistral"), decider=Silent(family="openai", model="m", base="https://x.example.org"))
+    judged = Assessor().assess("spacing review", [community.candidate(wrong)], closed=True)[0]
+    assert judged.correct == "fail" and judged.refused and not judged.gated and Silent.asked == 1   # a refusal is never retried
+    assert ("both judges contradict it and no third judge answered (openai refused: its credit is spent (HTTP 402)): refused until one does"
+            in judged.refusal())
+    assert "third judge: openai refused: its credit is spent (HTTP 402)" in judged.line() and "REFUSED: cannot be started" in judged.line()
+    digest = community.candidate(wrong).digest
+    Store().write(result_key("ui", digest), PilotResult(domain="ui", entry=str(wrong.id), digest=digest, role="visual-critic", verdict="pass",
+                                                        noisy=False, grades=(), arms={}, judges="gemini, mistral").model_dump(mode="json"))
+    with pytest.raises(ValueError, match=r"^below threshold for this task: C7 correct L3 .*no third judge answered"):
+        CommunityAgent.read(str(wrong.id), "spacing review")     # a pilot pass never lifts a claim both judges contradict
+
+
+def test_a_silent_third_judge_hands_over_to_the_next_family_said_on_the_line():
+    Scripted.claims, Scripted.checks = {"gemini": [PRIMES], "mistral": [PRIMES]}, {"xai": False}
+    Scripted.decision = ("Material 3 sets no prime rule; a stricter house rule", False, "")
+    trio = judges(judge("gemini"), judge("mistral"), deciders=(Silent(family="openai", model="m", base="https://x.example.org"), judge("xai")))
+    assert trio.said() == "judges gemini, mistral, a split decided by openai, else xai"
+    judged = Assessor(trio).assess("spacing review", [Candidate(key="x", title="t", body=WRONG)])[0]
+    assert judged.correct == "split" and not judged.refused and judged.disputed[0].decided.startswith("xai: « Material 3 sets no prime rule")
+    assert "third judge: openai refused: its credit is spent (HTTP 402): decided by xai instead" in judged.line()
+
+
+def test_a_third_judge_answering_no_json_is_asked_once_more():
+    class Garbled(Scripted):
+        def ask(self, prompt: str, key: str) -> dict:
+            Garbled.asked += 1
+            if Garbled.asked == 1:
+                raise ValueError("openai answered no JSON")
+            return super().ask(prompt, key)
+
+        asked: ClassVar[int] = 0
+
+    Scripted.claims, Scripted.checks = {"gemini": [PRIMES], "mistral": [PRIMES]}, {"openai": True}
+    judged = Assessor(judges(judge("gemini"), judge("mistral"), decider=Garbled(family="openai", model="m", base="https://x.example.org"))).assess(
+        "spacing review", [Candidate(key="g", title="t", body=WRONG)])[0]
+    assert Garbled.asked == 2 and judged.refused and "decided by openai" in judged.refusal() and "no third judge answered" not in judged.refusal()
