@@ -52,6 +52,7 @@ from galaius_core import PROJECTS_ROOT, PlaceLevel
 
 from galaius.host.atomic_file import replace_held_open
 from galaius.host.paths import UserPaths
+from galaius.host import person_desktop
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.host.processes import platform_signals
 from galaius_core import AgentRefused, TooLarge
@@ -130,7 +131,7 @@ def without_secrets(text: str) -> str:
 SCAN_DEPTH, SCAN_ENTRIES = 8, 200_000
 #: Variables that point at the desktop or the user's session: gone inside (their sockets are too).
 UNSET = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "XDG_RUNTIME_DIR",
-         "GNOME_KEYRING_CONTROL", "GPG_AGENT_INFO", "DOCKER_HOST")
+         "GNOME_KEYRING_CONTROL", "GPG_AGENT_INFO", "DOCKER_HOST", *person_desktop.HELD)
 #: System folders bound read-only when present; merged-/usr names are recreated as the links they are.
 SYSTEM = ("/usr", "/etc", "/opt", "/nix", "/snap", "/sys")
 MERGED = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")

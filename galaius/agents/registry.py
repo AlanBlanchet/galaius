@@ -55,6 +55,7 @@ from galaius.agents.providers import PROVIDERS, AgentProvider, DeniedTool, held_
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.isolation.fence import FenceSpec
+from galaius.host import person_desktop
 from galaius.config.place_rules import PLACE_RULES
 from galaius.host.paths import UserPaths
 from galaius.host.file_lock import LockTimeout, SoleHolder, exclusive
@@ -801,9 +802,10 @@ def participant_environment(environment: Mapping[str, str]) -> dict[str, str]:
     hook it runs, a dispatcher): carrying this process's registry override, so a scrubbed environment
     (a PC runner's) never sends it to read the default registry, where it finds no run and no message;
     its PATH reaching every agent program's own folder, which a service manager's PATH lacks; a CLI's held login only
-    when it names that login's folder (`held_environment`: a child never inherits its parent's)."""
+    when it names that login's folder (`held_environment`: a child never inherits its parent's); no handle on the person's
+    screen, held for galaius's MCP server alone (`person_desktop`), whatever path launched it."""
     override = os.environ.get(UserPaths.AGENTS_OVERRIDE)
-    found = {**held_environment(environment), "PATH": AgentProvider.search_path(environment.get("PATH", os.defpath))}
+    found = {**person_desktop.held(held_environment(environment)), "PATH": AgentProvider.search_path(environment.get("PATH", os.defpath))}
     return {**found, UserPaths.AGENTS_OVERRIDE: str(agents_dir())} if override else found
 
 
