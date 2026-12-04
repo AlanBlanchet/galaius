@@ -46,10 +46,14 @@ class Watches(Runs):
         except Exception:  # its own failure never stops the runner: a follow-up then starts as before
             logger.exception("queued follow-ups not recovered")
 
-    async def _resume_paused(self, config: MachineConfig) -> None:
+    async def _resume_paused(self, config: MachineConfig, settled: asyncio.Event | None = None) -> None:
         """Every `settle_seconds`, while agents run here: the runs a cut stopped are resumed once what stopped them
         reopened (`MachineAgents.resume_paused`). Local and independent of the server, like `_settle_runs`: web-started
-        and terminal-started runs alike."""
+        and terminal-started runs alike. The first pass waits for `settled` (`_settle_runs`' first sweep ended): a pass
+        reading the records mid-sweep resumes only the runs settled so far (2026-12-04: a restarted PC's runner resumed
+        1 of 5 cut runs, settled at ~1 s each, and was quit before its next pass)."""
+        if settled is not None:
+            await settled.wait()
         while True:
             try:
                 agents = await asyncio.to_thread(self._agents, self._current_config(config))
@@ -115,8 +119,9 @@ class Watches(Runs):
             except Exception:  # never the connection's end: the next pass reports it
                 logger.exception("reporting subscription usage failed")
 
-    async def _settle_runs(self) -> None:
-        """Every `settle_seconds`, mark ended the runs whose process is gone (`registry.settle_gone`)."""
+    async def _settle_runs(self, settled: asyncio.Event | None = None) -> None:
+        """Every `settle_seconds`, mark ended the runs whose process is gone (`registry.settle_gone`); `settled` is set
+        once the first sweep ended, failed or not (`_resume_paused` waits for it)."""
         while True:
             try:
                 for run in await asyncio.to_thread(reg.settle_gone):
@@ -124,6 +129,9 @@ class Watches(Runs):
                     logger.info("run %s settled %s %s", run.run_id[:8], run.status, cause)
             except Exception:  # one unreadable record never stops the sweep
                 logger.exception("settling run records failed")
+            finally:
+                if settled is not None:
+                    settled.set()
             await asyncio.sleep(self.settle_seconds)
 
     async def _hand_back(self) -> None:
