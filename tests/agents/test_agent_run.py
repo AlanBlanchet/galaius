@@ -26,7 +26,8 @@ from galaius.agents.providers import ClaudeCodeProvider, CodexProvider
 from galaius.agents.run import ChildLaunch, mesh_config, run_agent, validate_image_paths
 from galaius.mcp.announcement import GatewayServed
 from galaius.agents.limits.warm import WarmStart
-from tests.support.agents import StreamProvider, install_provider, use_policy
+from galaius.host import person_desktop
+from tests.support.agents import QueueProvider, StreamProvider, install_provider, use_policy
 
 
 @pytest.fixture(autouse=True)
@@ -1160,3 +1161,75 @@ def test_spawn_says_the_run_id_once_its_run_is_on_record(monkeypatch, tmp_path, 
             assert printed_at_registration[0].splitlines()[-1] == run_id
     else:
         assert lines[-1] == said
+
+
+# ── no handle on the person's screen in a run's own process (`person_desktop`) ──────────────────────────────────────────
+
+#: The person's desktop as a launcher has it (his editor's session, a PC runner started from his desktop).
+DESKTOP = {"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0", "XAUTHORITY": "/run/user/1000/gdm/Xauthority"}
+#: A child that writes down what of it it was started with, then streams a done turn.
+SAYS_DESKTOP = ('import json,os,sys\n'
+                'names = ' + repr((*person_desktop.VARIABLES, *person_desktop.HELD)) + '\n'
+                'open(sys.argv[1], "w").write(json.dumps({name: os.environ[name] for name in names if name in os.environ}))\n'
+                'print(json.dumps({"type":"result","subtype":"success","is_error":False,"session_id":"SID"}), flush=True)\n')
+HELD_DESKTOP = {person_desktop.HELD_PREFIX + name: value for name, value in DESKTOP.items()}
+
+
+def _desktop_said(path: Path) -> dict:
+    deadline = time.monotonic() + 30
+    while not path.exists() or not path.read_text():
+        assert time.monotonic() < deadline, "the child never said what it was started with"
+        time.sleep(0.05)
+    return json.loads(path.read_text())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handed", [True, False], ids=["handed by its caller (MCP agent_spawn, a PC runner's request)", "the launcher's own (spawn CLI, machine daemon)"])
+async def test_a_first_turn_starts_with_no_handle_on_the_persons_screen(tmp_path, monkeypatch, handed):
+    """2026-12-04: a run's end-to-end test opened a headed browser on his display :0. Whatever its launcher has, a run's
+    process starts with no `DISPLAY` / `WAYLAND_DISPLAY` / `XAUTHORITY`: only held, for galaius's MCP server."""
+    said = tmp_path / "said.json"
+    provider = StreamProvider()
+    provider.command = lambda task, **arguments: [sys.executable, "-c", SAYS_DESKTOP, str(said)]
+    for name, value in DESKTOP.items():
+        monkeypatch.setenv(name, value)
+    run = await run_agent(provider, "do a thing", agent="tester", cwd=str(tmp_path), environment=dict(os.environ) if handed else None)
+    await asyncio.wait_for(run.wait(), timeout=30)
+    assert _desktop_said(said) == HELD_DESKTOP
+
+
+def test_a_resumed_turn_starts_with_no_handle_on_the_persons_screen(tmp_path, monkeypatch):
+    said = tmp_path / "said.json"
+    provider = QueueProvider()
+    provider.resume_command = lambda session_id, message, **kwargs: [sys.executable, "-c", SAYS_DESKTOP, str(said)]
+    install_provider(monkeypatch, provider)
+    for name, value in DESKTOP.items():
+        monkeypatch.setenv(name, value)
+    run = reg.register(run_id="resumed", pid=None, provider=provider.name, name="tester", agent="tester", cwd=str(tmp_path), session_id="vendor")
+    run_module.launch_continuation(provider, run, "vendor", "and one more thing", model="fixture-model", criterion=None, reasoning=None, raw_index=0)
+    assert _desktop_said(said) == HELD_DESKTOP
+
+
+@pytest.mark.parametrize("environment", [DESKTOP, HELD_DESKTOP], ids=["the launcher's desktop", "a parent run's held one"])
+def test_a_queue_dispatcher_starts_with_no_handle_on_the_persons_screen_and_hands_it_on_held(tmp_path, environment):
+    """The dispatcher a queued message starts (`start_participant`) and every turn it resumes: none, held all the way down."""
+    said = tmp_path / "said.json"
+    reg.start_detached([sys.executable, "-c", SAYS_DESKTOP, str(said)], cwd=str(tmp_path), environment={**os.environ, **environment})
+    assert _desktop_said(said) == HELD_DESKTOP
+
+
+def test_galaius_mcp_takes_the_persons_screen_back(monkeypatch):
+    """galaius's MCP server, started by a run's CLI, drives his screen (desktop target, the visible nested display, his
+    sign-ins): `galaius mcp` gives the held values back, never over one its caller set itself."""
+    from galaius.cli import root
+    for name, value in {**HELD_DESKTOP, "DISPLAY": ":5"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("XAUTHORITY", raising=False)
+    monkeypatch.setattr(sys, "argv", ["galaius", "mcp"])
+    monkeypatch.setattr(root.Supervisor, "eligible", staticmethod(lambda: False))
+    seen = {}
+    monkeypatch.setattr(root, "app", lambda command: seen.update(os.environ))
+    root.run()
+    assert {name: seen.get(name) for name in (*person_desktop.VARIABLES, *person_desktop.HELD)} == {
+        "DISPLAY": ":5", "WAYLAND_DISPLAY": "wayland-0", "XAUTHORITY": DESKTOP["XAUTHORITY"], **dict.fromkeys(person_desktop.HELD)}

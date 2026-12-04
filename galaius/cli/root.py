@@ -1,6 +1,7 @@
 """The root command registry (implementations resolve only when selected) and how a command line runs in this process
 (`run`); the program's entry is `galaius.cli.app.main`."""
 
+import os
 import sys
 
 from cyclopts import App, CycloptsError, CycloptsPanel
@@ -8,6 +9,7 @@ from rich.console import Console, RenderableType
 from rich.text import Text
 
 from galaius import installed_version
+from galaius.host import person_desktop
 from galaius.mcp.endpoint import SharedEndpoint
 from galaius.upgrade.quiet import UpgradeReady
 from galaius.upgrade.handoff import Handoff
@@ -165,6 +167,8 @@ def run() -> None:
     force_utf8_io()
     Addressed.take()
     command = Supervisor.command(tuple(sys.argv[1:]), sys.stdout is not None and sys.stdout.isatty())  # pythonw: no stdout
+    if command == ("mcp",):  # galaius's MCP server drives the person's screen, a run's own process never does
+        person_desktop.restore(os.environ)
     if Supervisor.eligible():
         handoff, long_lived = Handoff(store=RuntimeStore.default()), Supervisor.member(command) is not None
         if (target := handoff.target(command, long_lived)) is not None:
