@@ -137,13 +137,14 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         if (hooked := await asyncio.to_thread(SessionStops().install)) not in SETTINGS_OK:
             logger.warning("the web cannot stop an editor session on this computer: its Claude Code settings are %s", hooked)
         # Local and independent of the server: a run killed while the PC is offline is settled too.
-        settler = asyncio.create_task(self._settle_runs())
+        settled = asyncio.Event()
+        settler = asyncio.create_task(self._settle_runs(settled))
         handing = asyncio.create_task(self._hand_back())
         silences = asyncio.create_task(self._tell_silences())
         reviewing = asyncio.create_task(self._review_turns())
         reports = asyncio.create_task(self._deliver_reports(config))
         followed = asyncio.create_task(self._follow_up(config))
-        resumed = asyncio.create_task(self._resume_paused(config))
+        resumed = asyncio.create_task(self._resume_paused(config, settled))
         watched = asyncio.create_task(self._watch_subscriptions(config))
         presenting = asyncio.create_task(self._present(config))
         brokering = asyncio.create_task(self.peer_broker.serve())
