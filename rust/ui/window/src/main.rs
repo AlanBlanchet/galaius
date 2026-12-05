@@ -42,7 +42,9 @@ fn main() -> std::process::ExitCode {
     if log::set_logger(&Said).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
-    let server = std::env::args().nth(1).map(Server::from).or_else(Server::remembered).unwrap_or_else(Server::built_in);
+    // A `galaius:` link (the web app's « Open desktop app ») reaches the program as its first word: it opens as from its menu.
+    let named = std::env::args().nth(1).filter(|word| !word.starts_with("galaius:"));
+    let server = named.map(Server::from).or_else(Server::remembered).unwrap_or_else(Server::built_in);
     let mode = if std::env::var("GALAIUS_THEME").as_deref() == Ok("light") { Mode::Light } else { Mode::Dark };
     let theme = match theme::Theme::read(&Tokens::built_in(), mode) {
         Ok(theme) => theme,
