@@ -22,7 +22,7 @@ import tarfile
 import tomllib
 import zipfile
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 SOURCE = Path(__file__).resolve().parent.parent
 WINDOW = SOURCE / "rust" / "ui" / "window"
@@ -99,7 +99,7 @@ def deb(program: Path, released_at: datetime, out: Path) -> Path:
 
 def tar(files: dict[str, tuple[bytes, int]], stamp: int) -> bytes:
     """`files` (path -> bytes, mode) as an xz tar owned by root, every folder listed before what it holds, every time `stamp`."""
-    folders = sorted({str(parent) for path in files for parent in Path(path).parents if str(parent) != "."})
+    folders = sorted({str(parent) for path in files for parent in PurePosixPath(path).parents if str(parent) != "."})   # `/` on Windows too
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:xz", format=tarfile.GNU_FORMAT) as archive:
         for name in [".", *folders]:
