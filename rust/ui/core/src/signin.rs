@@ -34,9 +34,11 @@ impl Pkce {
         URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()))
     }
 
-    /// The page the browser opens; `theme`: the window's, so its consent card is drawn in the same one.
+    /// The page the browser opens; `theme`: the window's, so its consent card is drawn in the same one; the installed
+    /// desktop app says so (`app=desktop`): the browser that allows it then offers « Open desktop app ».
     pub fn page(&self, server: &Server, port: u16, theme: Theme) -> String {
-        format!("{}/v1/auth/window?port={port}&state={}&challenge={}&theme={}", server.as_str(), self.state, self.challenge(), theme.name())
+        let app = if installed_app() { "&app=desktop" } else { "" };
+        format!("{}/v1/auth/window?port={port}&state={}&challenge={}&theme={}{app}", server.as_str(), self.state, self.challenge(), theme.name())
     }
 }
 
@@ -44,6 +46,12 @@ impl Default for Pkce {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Whether this program is the installed desktop app (`galaius-desktop`, as its .deb and Windows installer name it), not a
+/// window `galaius window` started.
+pub fn installed_app() -> bool {
+    std::env::current_exe().ok().is_some_and(|path| path.file_stem().is_some_and(|stem| stem == "galaius-desktop"))
 }
 
 /// `bytes` random bytes as base64url: a sign-in's secrets, a message's idempotency key.

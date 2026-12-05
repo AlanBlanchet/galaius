@@ -42,6 +42,11 @@ Section
   File "/oname=${EXE}" "${PROGRAM}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
+  ; `galaius:` links open the app (the web app's « Open desktop app »).
+  WriteRegStr HKCU "Software\Classes\galaius" "" "URL:Galaius"
+  WriteRegStr HKCU "Software\Classes\galaius" "URL Protocol" ""
+  WriteRegStr HKCU "Software\Classes\galaius\DefaultIcon" "" "$INSTDIR\${EXE},0"
+  WriteRegStr HKCU "Software\Classes\galaius\shell\open\command" "" '"$INSTDIR\${EXE}" "%1"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
@@ -61,4 +66,5 @@ Section "Uninstall"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  DeleteRegKey HKCU "Software\Classes\galaius"
 SectionEnd
