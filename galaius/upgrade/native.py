@@ -2,10 +2,10 @@
 commit its signed release names, and put beside the runtime's interpreter, where its caller looks (`spawn_line.native_program`,
 `galaius window`). No compiled file has to
 travel in a release: git checks every object it fetches against that commit, cargo every crate against the commit's
-`Cargo.lock`. A program with `sources` (the window) is first taken prebuilt from the server this computer signed in to
-(`/install/native/`): kept only when its GitHub attestation names public main's `native` workflow and these bytes, and
-that build's commit holds the release commit's `sources` trees. A computer with no Rust toolchain or C linker, and every
-system but Linux (the program is Linux's), keeps the Python path, as it does after a build that fails."""
+`Cargo.lock`. Given the server this computer signed in to, a program is first taken prebuilt from it (`/install/native/`):
+kept only when its GitHub attestation names public main's `native` workflow and these bytes, and that build's commit holds
+the release commit's `sources`. A computer with no Rust toolchain or C linker keeps the Python path when no prebuilt checks
+out, as does every system but Linux (the program is Linux's) and a computer whose C library the wheel's tag refuses."""
 
 import hashlib
 import json
@@ -43,12 +43,14 @@ class NativeProgram(BaseModel):
     #: The program, its cargo package and workspace (the front by default).
     program: str = PLACE_RULES.line.native_program
     workspace: str = "rust/Cargo.toml"
-    #: The folders of galaius the program is built from: set, it is first taken prebuilt from `server`.
-    sources: tuple[str, ...] = ()
+    #: The paths of galaius the program is built from, its build recipe included: a prebuilt wheel counts only for a
+    #: release holding the same ones.
+    sources: tuple[str, ...] = ("rust/front", "rust/Cargo.toml", "rust/Cargo.lock", ".github/workflows/native.yml", "scripts/release.py")
     #: The Galaius server this computer signed in to (`UpgradeCheck.server`), None: nothing is fetched prebuilt.
     server: str | None = None
     #: The GPU window: its own workspace, compiler (`rust-toolchain.toml`) and lockfile.
-    WINDOW: ClassVar[dict[str, Any]] = {"program": "galaius-window", "workspace": "rust/ui/Cargo.toml", "sources": ("rust/ui",)}
+    WINDOW: ClassVar[dict[str, Any]] = {"program": "galaius-window", "workspace": "rust/ui/Cargo.toml",
+                                        "sources": ("rust/ui", "rust/front/maturin.txt", ".github/workflows/native.yml", "scripts/release.py")}
     WHEEL: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.whl")
 
     @property
@@ -109,15 +111,17 @@ class NativeProgram(BaseModel):
                     raise
                 offered = index.get("programs", []) if isinstance(index, dict) else []
                 entry = next((item for item in offered if isinstance(item, dict) and item.get("program") == self.program), None)
-                if entry is None or not self.WHEEL.fullmatch(name := str(entry.get("file", ""))):
+                name = str(entry.get("file", "")) if entry is not None else ""
+                # One program's wheel never passes as another's: its distribution name is the program's.
+                if not self.WHEEL.fullmatch(name) or not name.startswith(f"{self.program.replace('-', '_')}-"):
                     return None
                 wheel = source.fetch(http, name, 256 << 20)
                 bundle = source.fetch(http, f"{name}{Attestation.suffix}", 1 << 20)
             digest = hashlib.sha256(wheel).hexdigest()
             built_from = Attestation.read(bundle).verify(name, digest)
             self.check_sources(built_from, commit)
-        except (httpx.HTTPError, ValueError, ReleaseRefused, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
-            return self.say("refused", f"prebuilt {self.program} not taken, so this computer builds it: {error}"[:1000])
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError, ReleaseRefused, RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            return self.say("refused", f"prebuilt {self.program} not taken: {error}"[:1000])
         folder = self.cache / "prebuilt"
         folder.mkdir(parents=True, exist_ok=True)
         (path := folder / name).write_bytes(wheel)
@@ -126,7 +130,7 @@ class NativeProgram(BaseModel):
         if not program.exists():
             return f"prebuilt {self.program} did not install (galaius upgrade log)"
         return self.say("installed", f"prebuilt {self.program} installed in {time.monotonic() - started:.0f} s: built by public main's native workflow "
-                                     f"from {built_from[:7]}, the same {', '.join(self.sources)} as {commit[:7]}")
+                                     f"from {built_from[:7]}, the same sources as {commit[:7]}")
 
     def check_sources(self, built_from: str, commit: str) -> None:
         """`built_from` holds the same `sources` trees as `commit` (only commits and trees are fetched, no file content)."""

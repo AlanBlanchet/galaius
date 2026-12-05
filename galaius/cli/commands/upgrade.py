@@ -46,7 +46,7 @@ def upgrade_check(background: bool = False) -> None:
         print(outcome)
         return
     # Compiling takes minutes: the unattended check does it, never one a person is waiting on.
-    NativeProgram(store=check.store, enabled=check.config.native_build).ensure()
+    NativeProgram(store=check.store, enabled=check.config.native_build, server=UpgradeCheck.server()).ensure()
 
 
 @upgrade_app.command(name="use")
