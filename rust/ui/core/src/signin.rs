@@ -38,7 +38,8 @@ impl Pkce {
     /// desktop app says so (`app=desktop`): the browser that allows it then offers « Open desktop app ».
     pub fn page(&self, server: &Server, port: u16, theme: Theme) -> String {
         let app = if installed_app() { "&app=desktop" } else { "" };
-        format!("{}/v1/auth/window?port={port}&state={}&challenge={}&theme={}{app}", server.as_str(), self.state, self.challenge(), theme.name())
+        // The window speaks French: its consent card too, whatever the browser's language.
+        format!("{}/v1/auth/window?port={port}&state={}&challenge={}&theme={}&lang=fr{app}", server.as_str(), self.state, self.challenge(), theme.name())
     }
 }
 
@@ -191,7 +192,7 @@ mod tests {
         let pkce = Pkce::new();
         let page = pkce.page(&Server::from("https://galaius.example"), 41234, Theme::Dark);
         assert!(page.starts_with("https://galaius.example/v1/auth/window?port=41234&state="));
-        assert!(page.ends_with(&format!("&challenge={}&theme=dark", pkce.challenge())));
+        assert!(page.ends_with(&format!("&challenge={}&theme=dark&lang=fr", pkce.challenge())));
     }
 
     #[test]

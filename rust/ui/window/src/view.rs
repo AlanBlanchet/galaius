@@ -17,6 +17,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -24,6 +25,7 @@ use crate::brand;
 use crate::meter::Meter;
 use crate::room::{self, Room};
 use crate::shown::{self, Row};
+use crate::step::{self, Fields};
 use crate::theme::Theme;
 
 /// How often the list is read again (the open conversation is live; the list follows at this pace).
@@ -146,8 +148,9 @@ pub struct Galaius {
     searching: Arc<AtomicU64>,
     /// What the window shows changed since it was last kept for the next start.
     snapshot_due: bool,
-    /// Its first frame is drawn.
+    /// Its first frame (the shell) is drawn, and its content.
     drawn: bool,
+    filled: bool,
     lines: ListState,
     rows: UniformListScrollHandle,
     opened: Instant,
@@ -156,6 +159,8 @@ pub struct Galaius {
     chosen_at: Option<Instant>,
     bench: Option<Bench>,
     sign_in_page: Option<String>,
+    /// When the sign-in page's address was last copied.
+    copied_at: Option<Instant>,
     /// The steps whose whole input is shown (indexes in `state.lines`).
     open_steps: HashSet<usize>,
     /// The conversation's rows as drawn (`shown`) and their identities.
@@ -214,7 +219,7 @@ impl Galaius {
             }
         })
         .detach();
-        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).placeholder("Écrire à l’agent… (Entrée envoie, Maj+Entrée va à la ligne)"));
+        let composer = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).placeholder("Écrire à l’agent…"));
         cx.subscribe_in(&composer, window, |view, _, event: &InputEvent, window, cx| {
             match event {
                 InputEvent::PressEnter { shift: false, .. } => view.send(window, cx),
@@ -271,6 +276,7 @@ impl Galaius {
             searching: Arc::default(),
             snapshot_due: false,
             drawn: false,
+            filled: false,
             lines,
             rows: UniformListScrollHandle::new(),
             opened: Instant::now(),
@@ -278,6 +284,7 @@ impl Galaius {
             chosen_at: None,
             bench,
             sign_in_page: None,
+            copied_at: None,
             open_steps: HashSet::new(),
             rows_shown: Vec::new(),
             row_ids: Vec::new(),
@@ -366,6 +373,8 @@ impl Galaius {
                 let first_list = matches!(event, Event::Listed(Ok(_))) && self.listed_after.is_none();
                 let (before, prepended) = (self.state.lines.len(), self.state.prepended);
                 let tail = self.state.lines.last().map(|line| (line.kind, line.text.len()));
+                // An older page goes above what he reads: the line at the top of his view, and how far into its row.
+                let reading = matches!(event, Event::Older { .. }).then(|| self.reading_at()).flatten();
                 self.state.hold_order = holds_order(self.pointing, self.walked_at, Instant::now());
                 let effect = self.state.apply(event);
                 if first_list {
@@ -405,6 +414,11 @@ impl Galaius {
                         self.unseen += after - before;
                     }
                     self.rows_changed(false);
+                    if let Some((key, offset)) = reading.filter(|_| above > 0) {
+                        self.keep_reading(key, offset);
+                        let top = self.lines.logical_scroll_top();
+                        eprintln!("galaius-window: {above} older lines put above; the row read stays {} px into row {}", f32::from(top.offset_in_item), top.item_ix);
+                    }
                     // The last line held grew in place (words still being written, an answer said then ended on): its
                     // row measured again, in the stream and the drawer.
                     let grown = before.checked_sub(1).filter(|at| self.state.lines.get(*at).map(|line| (line.kind, line.text.len())) != tail);
@@ -543,6 +557,30 @@ impl Galaius {
         }
         (self.rows_shown, self.row_ids) = (rows, ids);
         self.drawer_follows();
+    }
+
+    /// The top of his view: the key of the last line of the row there (older lines join a steps row from its start, never
+    /// its end) and how far into that row the view begins.
+    fn reading_at(&self) -> Option<(usize, Pixels)> {
+        let top = self.lines.logical_scroll_top();
+        let line = match *self.rows_shown.get(top.item_ix)? {
+            Row::Line(line) => line,
+            Row::Steps { end, .. } => end.checked_sub(1)?,
+        };
+        Some((self.state.line_key(line), top.offset_in_item))
+    }
+
+    /// The view back on the row holding the line `key` names, as far into it as before: an older page put above, or
+    /// joining the steps row he reads, moves nothing under his pointer (visual-critic e2b7f56c: +48 px, his click missed).
+    fn keep_reading(&mut self, key: usize, offset: Pixels) {
+        let Some(line) = (key + self.state.prepended).checked_sub(1 << 40) else { return };
+        let row = self.rows_shown.iter().position(|row| match *row {
+            Row::Line(at) => at == line,
+            Row::Steps { first, end } => (first..end).contains(&line),
+        });
+        if let Some(item_ix) = row {
+            self.lines.scroll_to(ListOffset { item_ix, offset_in_item: offset });
+        }
     }
 
     /// The drawer after the rows changed: its group's steps as they now are (a step arriving at its end is added to its
@@ -791,13 +829,14 @@ impl Galaius {
                     })
                     .when(self.state.list_error.is_none(), |line| line.child(div().flex_1()))
                     // Under a search: what it found of the whole list; else every row he has (read or not yet).
+                    // No number before the server's: never « 0 », then the rows read, then the whole count (visual-critic e2b7f56c).
                     .child(match (searching, total) {
                         (_, Some(total)) => total.to_string(),
                         (true, None) => "…".into(),
-                        (false, None) => count.to_string(),
+                        (false, None) => String::new(),
                     }),
             )
-            .child(div().px(theme.size.s16).pb(theme.size.s8).child(Input::new(&self.search).cleanable(true)))
+            .child(div().px(theme.size.s16).pb(theme.size.s8).child(Input::new(&self.search).large().min_h(px(44.0)).cleanable(true)))
             .child(
                 div()
                     .relative()
@@ -925,6 +964,19 @@ impl Galaius {
         (px(self.room.left), px(self.room.right))
     }
 
+    /// A speaker's face: his initials on the primary colour, the agent's the platform's mark (who speaks reads before the
+    /// name does, as in a chat app).
+    fn avatar(&self, mine: bool) -> Div {
+        let colour = &self.theme.colour;
+        let face = div().flex_none().size(px(24.0)).rounded_full().flex().items_center().justify_center();
+        if !mine {
+            return face.bg(colour.raised).border_1().border_color(colour.border_weak).child(img(self.mark.clone()).size(px(16.0)));
+        }
+        let name = self.state.account.as_ref().map(|account| account.display_name.clone().unwrap_or_else(|| account.email.clone())).unwrap_or_default();
+        let initials: String = name.split(|letter: char| letter.is_whitespace() || letter == '.' || letter == '@').filter(|part| !part.is_empty()).take(2).filter_map(|part| part.chars().next()).flat_map(char::to_uppercase).collect();
+        face.bg(colour.primary).text_color(colour.on_primary).text_size(px(10.0)).font_weight(FontWeight::BOLD).child(if initials.is_empty() { "V".to_owned() } else { initials })
+    }
+
     /// Who speaks, over a turn's first row.
     fn speaker(&self, index: usize, block: Div) -> Div {
         let (theme, colour) = (&self.theme, &self.theme.colour);
@@ -933,7 +985,8 @@ impl Galaius {
                 div()
                     .flex()
                     .gap(theme.size.s8)
-                    .items_baseline()
+                    .items_center()
+                    .child(self.avatar(who == "Vous"))
                     .child(div().font_family(theme.heading_font.clone()).text_color(colour.text_strong).font_weight(FontWeight::BOLD).child(who))
                     .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(at)),
             ),
@@ -1009,7 +1062,10 @@ impl Galaius {
             .flex()
             .items_center()
             .gap(theme.size.s8)
+            .px(theme.size.s4)
+            .rounded(theme.size.radius_control)
             .cursor_pointer()
+            .hover(|style| style.bg(colour.hover))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 if view.closed_step.take().is_some_and(|(closed, at)| closed == index && at.elapsed() < Duration::from_millis(800)) {
                     return;
@@ -1021,7 +1077,8 @@ impl Galaius {
                 cx.notify();
             }))
             .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(tool_words(item.tool.as_deref())))
-            .child(div().flex_1().min_w_0().truncate().font_family(theme.code_font.clone()).text_color(colour.text_weak).child(step_words(item)));
+            // What the step is for (its own words) reads as prose; only its raw input reads as code.
+            .child(div().flex_1().min_w_0().truncate().font_family(if item.text.trim().is_empty() { theme.code_font.clone() } else { theme.body_font.clone() }).text_color(colour.text_weak).child(step_words(item)));
         div()
             .w_full()
             .text_size(theme.size.caption)
@@ -1053,7 +1110,7 @@ impl Galaius {
                                         view.closed_step = Some((index, Instant::now()));
                                         cx.notify();
                                     }))
-                                    .child(TextView::markdown(("step-whole-text", self.state.line_key(index)), format!("```\n{whole}\n```")).selectable(true)),
+                                    .child(self.step_card(index, item, &whole)),
                             ),
                         )
                         .with_priority(1),
@@ -1061,6 +1118,33 @@ impl Galaius {
                 )
             })
             .relative()
+    }
+
+    /// A step's card: why it runs in words, what it acts on as code, its other fields named; an input that reads as no
+    /// fields stays whole as code (visual-critic e2b7f56c: the raw call was shown).
+    fn step_card(&self, index: usize, item: &TranscriptItem, whole: &str) -> AnyElement {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let key = self.state.line_key(index);
+        let Some(fields) = Fields::read(&item.input) else {
+            return TextView::markdown(("step-whole-text", key), format!("```\n{whole}\n```")).selectable(true).into_any_element();
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.size.s8)
+            .child(div().flex().gap(theme.size.s8).items_baseline().child(div().font_weight(FontWeight::BOLD).text_color(colour.info).child(tool_words(item.tool.as_deref()))).when_some(
+                fields.why.clone(),
+                |head, why| head.child(div().text_size(theme.size.body).text_color(colour.text_strong).child(why)),
+            ))
+            .when_some(fields.main.clone(), |card, main| card.child(TextView::markdown(("step-main", key), format!("```\n{main}\n```")).selectable(true)))
+            .children(fields.rest.iter().enumerate().map(|(at, (name, value))| {
+                div()
+                    .flex()
+                    .gap(theme.size.s8)
+                    .child(div().flex_none().w(px(96.0)).text_color(colour.text_weak).child(step::name_words(name)))
+                    .child(div().flex_1().min_w_0().font_family(theme.code_font.clone()).text_color(colour.text).child(TextView::markdown(("step-field", key * 64 + at), faithful(value)).selectable(true)))
+            }))
+            .into_any_element()
     }
 
     /// One row of the drawer: a step on the rail (its dot), or the agent's words between steps, read in full.
@@ -1182,7 +1266,9 @@ impl Galaius {
         let Some(item) = self.state.lines.get(index) else { return div().into_any_element() };
         let mine = item.kind == ItemKind::Sent;
         let (left, right) = self.column();
-        let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
+        // A faint ground under the pointer, the whole row's width: the line he points at (and right-clicks to copy).
+        let pointed = Rgba { a: colour.hover.a * 0.5, ..colour.hover };
+        let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4).hover(move |style| style.bg(pointed));
         let block = self.speaker(index, block);
         let body = match item.kind {
             ItemKind::Sent => div()
@@ -1307,7 +1393,9 @@ impl Galaius {
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .with_animation(title_key, Animation::new(ENTER).with_easing(ease_out_cubic), |title, delta| title.opacity(delta))
+                            // The title is known from its row: there from the press's frame, easing to full strength (from
+                            // nothing, the pane read as titleless: visual-critic e2b7f56c).
+                            .with_animation(title_key, Animation::new(ENTER).with_easing(ease_out_cubic), |title, delta| title.opacity(0.6 + 0.4 * delta))
                             .child(
                                 div()
                                     .id("title")
@@ -1344,7 +1432,10 @@ impl Galaius {
                             .when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone(), px(0.0))).into())),
                     )),
             )
+            // The stream and the box under it; the drawer beside both, down to the window's edge (visual-critic e2b7f56c:
+            // it stopped 60 px above it, over the box's band).
             .child(
+                div().relative().flex_1().min_h_0().w_full().flex().flex_col().child(
                 div()
                     .relative()
                     .flex_1()
@@ -1380,10 +1471,9 @@ impl Galaius {
                             ),
                     )
                     .child(Scrollbar::vertical(&self.lines))
-                    // Opening with nothing kept: said in the pane at once, never a blank one.
-                    .when(opening && empty, |pane| {
-                        pane.child(div().absolute().top_0().bottom_0().w_full().flex().items_center().justify_center().child(self.arriving("pill-opening", self.pill("Ouverture de la conversation…"))))
-                    })
+                    // Opening with nothing kept: its lines' places drawn at once, pulsing until they come (the header's chip
+                    // says « Ouverture… »), never a blank pane.
+                    .when(opening && empty, |pane| pane.child(self.skeleton()))
                     // Its lines could not be read: said, with a way to try again (never an empty pane without words).
                     .when_some(unread, |pane, why| {
                         let run = open.run_id.clone();
@@ -1435,10 +1525,11 @@ impl Galaius {
                             ),
                         )
                     })
-                    // The group's steps, beside the stream (over it only in a pane too narrow for both).
-                    .children(drawer),
+                )
+                .child(self.composer_bar(cx))
+                // The group's steps, beside the stream (over it only in a pane too narrow for both).
+                .children(drawer),
             )
-            .child(self.composer_bar(cx))
             .into_any_element()
     }
 
@@ -1461,10 +1552,10 @@ impl Galaius {
             .when_some(self.refused.as_ref().map(|(_, _, why)| why.clone()), |bar, why| bar.child(div().text_size(theme.size.caption).text_color(colour.danger).child(why)))
             .child(
                 // The box draws its own field (one border): the button beside it, on its last line.
-                div().flex().items_end().gap(theme.size.s8).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer)))
+                div().flex().items_end().gap(theme.size.s8).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer).large().min_h(px(44.0))))
                     .child(
+                        // 44 px: the box's first line, a target a finger or a quick pointer hits (visual-critic e2b7f56c: 32).
                         self.button("send", if self.sending { "Envoi…" } else { "Envoyer" }, true)
-                            .h(px(32.0))
                             .when(!ready || self.sending || self.composer.read(cx).value().trim().is_empty(), |button| button.opacity(0.4))
                             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx))),
                     ),
@@ -1494,6 +1585,53 @@ impl Galaius {
             .child(words)
     }
 
+    /// Where a conversation's lines will be, while they are read: a speaker and lines of words, in the reading column.
+    fn skeleton(&self) -> impl IntoElement {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let (left, right) = self.column();
+        let bar = |width: f32, height: f32| div().h(px(height)).w(relative(width)).rounded(px(height / 2.0)).bg(colour.raised);
+        let turn = |widths: &[f32]| {
+            div().flex().flex_col().gap(theme.size.s8).child(bar(0.18, 14.0)).children(widths.iter().map(|width| bar(*width, 12.0)))
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .pl(left)
+            .pr(right)
+            .pt(theme.size.s24)
+            .flex()
+            .flex_col()
+            .gap(theme.size.s32)
+            .child(turn(&[0.62]))
+            .child(turn(&[0.94, 0.88, 0.71]))
+            .child(turn(&[0.9, 0.56]))
+            .with_animation(
+                "skeleton",
+                Animation::new(Duration::from_millis(1400)).repeat().with_easing(ease_in_out),
+                // In and out: a breath, never a blink.
+                |skeleton, delta| skeleton.opacity(0.45 + 0.55 * (1.0 - (2.0 * delta - 1.0).abs())),
+            )
+    }
+
+    /// The window's first frame: its grounds, the list's panel with the mark, nothing to lay out or shape.
+    fn shell(&self) -> impl IntoElement {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        div().size_full().flex().bg(colour.page).child(
+            div()
+                .w(self.sidebar_width)
+                .h_full()
+                .flex_none()
+                .bg(colour.panel)
+                .border_r_1()
+                .border_color(colour.border_weak)
+                .px(theme.size.s16)
+                .pt(theme.size.s16)
+                .child(img(self.mark.clone()).size(theme.size.mark)),
+        )
+    }
+
     /// The card shown while signing in, or when it failed: what happens, and what he can do about it.
     fn notice(&self, title: &str, words: String, failed: Option<Error>, cx: &mut Context<Self>) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
@@ -1517,21 +1655,32 @@ impl Galaius {
                     .child(img(self.mark.clone()).size(theme.size.mark_large))
                     .child(div().font_family(theme.heading_font.clone()).text_size(theme.size.heading).line_height(theme.size.heading_line).text_color(colour.text_strong).child(title.to_owned()))
                     .child(div().text_color(colour.text).line_height(theme.size.small_line).child(words))
-                    // The page it asked the browser for: openable again, and copyable when no browser opened.
+                    // The page it asked the browser for: opened again, or its address copied for a browser that did not open
+                    // (never printed: 200 characters of secrets read as a prototype, visual-critic e2b7f56c).
                     .when_some(page, |card, page| {
                         let again = page.clone();
+                        let copied = self.copied_at.is_some_and(|at| at.elapsed() < Duration::from_secs(3));
                         card.child(
                             div()
-                                .p(theme.size.s8)
-                                .rounded(theme.size.radius_control)
-                                .bg(colour.raised)
-                                .text_size(theme.size.caption)
-                                .font_family(theme.code_font.clone())
-                                .child(TextView::markdown("sign-in-page", format!("`{page}`")).selectable(true)),
+                                .flex()
+                                .gap(theme.size.s8)
+                                .child(self.button("reopen", "Rouvrir la page", true).flex_1().on_click(move |_, _, _| {
+                                    let _ = signin::open_browser(&again);
+                                }))
+                                .child(self.button("copy-page", if copied { "Lien copié" } else { "Copier le lien" }, false).flex_1().on_click(cx.listener(
+                                    move |view, _: &ClickEvent, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(page.clone()));
+                                        view.copied_at = Some(Instant::now());
+                                        cx.notify();
+                                        // « Lien copié » goes back to its action once read.
+                                        cx.spawn(async move |view, cx| {
+                                            cx.background_executor().timer(Duration::from_secs(3)).await;
+                                            let _ = view.update(cx, |_, cx| cx.notify());
+                                        })
+                                        .detach();
+                                    },
+                                ))),
                         )
-                        .child(self.button("reopen", "Rouvrir la page", false).on_click(move |_, _, _| {
-                            let _ = signin::open_browser(&again);
-                        }))
                     })
                     .when_some(failed, |card, failed| {
                         // Only a lost session asks for a new sign-in; any other failure tries the kept one again.
@@ -1639,9 +1788,16 @@ impl Galaius {
 impl Render for Galaius {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let built = Instant::now();
+        let since = crate::STARTED.get().map_or(0, |started| started.elapsed().as_millis());
         if !std::mem::replace(&mut self.drawn, true) {
-            let since = crate::STARTED.get().map_or(0, |started| started.elapsed().as_millis());
-            eprintln!("galaius-window: first frame {since} ms after the program started ({} conversations kept from the last start)", self.state.conversations.len());
+            eprintln!("galaius-window: first frame {since} ms after the program started (the window's shell)");
+            // The window's shell first, a light frame the GPU shows at once; its content the frame after (visual-critic
+            // e2b7f56c: 3.4 s of black while the whole first frame was laid out).
+            window.request_animation_frame();
+            return self.shell().into_any_element();
+        }
+        if !std::mem::replace(&mut self.filled, true) {
+            eprintln!("galaius-window: content drawn {since} ms after the program started ({} conversations kept from the last start)", self.state.conversations.len());
         }
         self.bench_frame(window, cx);
         self.pane_width = window.viewport_size().width - self.sidebar_width;
@@ -1714,6 +1870,7 @@ impl Render for Galaius {
             .text_size(theme.size.small)
             .line_height(theme.size.small_line)
             .child(body)
+            .into_any_element()
     }
 }
 
