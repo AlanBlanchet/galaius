@@ -309,6 +309,7 @@ class Preloaded:
         """Take on the calling process's place, identity and streams, or decline before anything ran."""
         from galaius.account.caller import Caller
         from galaius.agents import registry as reg
+        from galaius.config.user import UserConfig
         from galaius.machine.peer.broker import peer_credentials
 
         pid, uid = peer_credentials(connection)
@@ -332,7 +333,10 @@ class Preloaded:
         except OSError as error:
             raise Declined(f"its folder cannot be entered here ({error})") from None
         os.environ.clear()
-        os.environ.update(caller.environment)  # its run variables as its scope says (`Caller._scoped`)
+        # Its run variables as its scope says (`Caller._scoped`), then config.env as the program's own start would apply
+        # it (`command_bootstrap`): without it a spawn from a caller lacking the GALAIUS_AGENT_* lines re-applied the
+        # product's agent limits to the shared slice (45 %, 6 places) between launches applying the person's (2026-12-05).
+        os.environ.update(UserConfig.applied(caller.environment, portable=False))
         time.tzset()
         for descriptor, received in zip((0, 1, 2), streams):
             os.dup2(received, descriptor)
