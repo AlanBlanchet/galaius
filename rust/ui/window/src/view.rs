@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
+use galaius_ui_core::ahead::Ahead;
 use galaius_ui_core::api::{Conversation, ItemKind, RunState, TranscriptItem};
 use galaius_ui_core::client::{Client, Error, Server, Session};
 use galaius_ui_core::signin;
@@ -28,8 +29,14 @@ use crate::shown::{self, Row};
 use crate::step::{self, Fields};
 use crate::theme::Theme;
 
-/// How often the list is read again (the open conversation is live; the list follows at this pace).
-const LIST_EVERY: Duration = Duration::from_secs(5);
+/// How often the list is read again (the open conversation is live; the list follows at this pace; a send reads it at
+/// once). Every 5 s with its count, it doubled the server's answer to an open (visual-critic 02b78485: 490-750 ms with the
+/// window running, 186-277 ms without).
+const LIST_EVERY: Duration = Duration::from_secs(15);
+/// The count read again at least this often, else only when the list's top row moved.
+const COUNT_EVERY: Duration = Duration::from_secs(60);
+/// The longest a list read waits for an open's read still out.
+const LIST_HOLD: Duration = Duration::from_secs(4);
 /// How long the search's words rest before the server is asked (each key press asks nothing).
 const SEARCH_REST: Duration = Duration::from_millis(250);
 /// How close to an end of what is read a page is asked: the list's last row, the conversation's first line.
@@ -42,6 +49,12 @@ const SIDEBAR_WIDTH: f32 = 320.0;
 const SIDEBAR_RANGE: (f32, f32) = (240.0, 520.0);
 /// How long the list keeps its order after an arrow press: the next press walks the rows he sees.
 const WALK_HOLD: Duration = Duration::from_secs(8);
+/// Read ahead, as the platform's page (its `openAhead`): a row pointed at this long, and the list's first rows a step apart.
+const AHEAD_DWELL: Duration = Duration::from_millis(80);
+const AHEAD_FIRST: usize = 3;
+/// How long the header says a sent message is being taken up, at most.
+const RESUME_WAIT: Duration = Duration::from_secs(90);
+const AHEAD_STEP: Duration = Duration::from_millis(150);
 /// A step's card is at most this wide (less in a narrow window).
 const CARD_WIDTH: f32 = 640.0;
 /// How long a line arriving live takes to fade in.
@@ -51,6 +64,9 @@ const FADE: Duration = Duration::from_millis(180);
 const ENTER: Duration = Duration::from_millis(200);
 const EXIT: Duration = Duration::from_millis(140);
 const TRAVEL: f32 = 16.0;
+/// The most the view's motion clock moves in one frame: a slow frame (a first drawer measuring its rows) delays a motion
+/// instead of skipping it (visual-critic 02b78485: the first drawer open in one frame, the column jumping 190 px).
+const FRAME_STEP: Duration = Duration::from_millis(33);
 
 /// Fast start, gentle landing; spread enough that a 60 Hz capture sees ten steps of its 200 ms (a quint's lands in three).
 fn ease_out_cubic(delta: f32) -> f32 {
@@ -65,6 +81,8 @@ struct Drawer {
     list: ListState,
     motion: usize,
     closing: bool,
+    /// When it began opening or closing, on the view's clock.
+    since: Duration,
 }
 
 gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, ClearSearch, FollowEnd]);
@@ -144,6 +162,8 @@ pub struct Galaius {
     tx: async_channel::Sender<Message>,
     /// Each follower, list reader and search runs while its number is the current one.
     follow: Arc<AtomicU64>,
+    /// Conversations read ahead of the press (`Ahead`): the open starts from what is there.
+    ahead: Arc<Ahead>,
     listing: Arc<AtomicU64>,
     searching: Arc<AtomicU64>,
     /// What the window shows changed since it was last kept for the next start.
@@ -171,11 +191,19 @@ pub struct Galaius {
     /// column's slide under way (from where, to where, since when), and the pane's width at the last frame (a resize
     /// moves the column at once, never slides it).
     room: Room,
-    slide: Option<(f32, f32, Instant)>,
+    slide: Option<(f32, f32, Duration)>,
     pane_was: f32,
     /// Numbers the motions: the conversation's content coming in (`entered`), each drawer's.
     motions: usize,
     entered: usize,
+    /// When the content began coming in, on the motion clock.
+    entered_since: Duration,
+    /// His last message: to which run, when, and how many lines the stream held then (the header says the agent is taking it
+    /// up until the agent's first line or the list's state: visual-critic 02b78485, « Arrêtée » for 25 s after a send).
+    sent_at: Option<(String, Instant, usize)>,
+    /// The motion clock: wall time, moving at most `FRAME_STEP` a frame; and when it last moved.
+    clock: Duration,
+    clock_at: Option<Instant>,
     /// The step a press outside its card just closed: that press's click on the step's own row does not open it again.
     closed_step: Option<(usize, Instant)>,
     /// The pointer is over the list.
@@ -272,6 +300,7 @@ impl Galaius {
             client: None,
             tx,
             follow: Arc::default(),
+            ahead: Arc::default(),
             listing: Arc::default(),
             searching: Arc::default(),
             snapshot_due: false,
@@ -294,6 +323,10 @@ impl Galaius {
             pane_was: 0.0,
             motions: 0,
             entered: 0,
+            entered_since: Duration::ZERO,
+            sent_at: None,
+            clock: Duration::ZERO,
+            clock_at: None,
             closed_step: None,
             pointing: false,
             hovered: None,
@@ -381,9 +414,18 @@ impl Galaius {
                     let after = self.opened.elapsed();
                     self.listed_after = Some(after);
                     eprintln!("galaius-window: {} conversations shown {} ms after the window opened", self.state.conversations.len(), after.as_millis());
+                    self.read_first_ahead(cx);
                 }
                 let after = self.state.lines.len();
                 let above = self.state.prepended.saturating_sub(prepended);
+                // The agent's first line after his message: the list read now, so the header's state follows the stream.
+                let answered = self.sent_at.as_ref().is_some_and(|(run, _, held)| {
+                    self.state.selected.as_deref() == Some(run.as_str()) && self.state.lines.iter().skip(*held).any(|line| line.kind != ItemKind::Sent)
+                });
+                if answered {
+                    self.sent_at = None;
+                    self.run(Effect::List { follow: None });
+                }
                 if selected {
                     self.chosen_at = Some(Instant::now());
                 } else if fresh {
@@ -396,6 +438,7 @@ impl Galaius {
                 if selected || (before == 0 && after > 0) {
                     self.motions += 1;
                     self.entered = self.motions;
+                    self.entered_since = self.clock;
                 }
                 if fresh || after < before {
                     self.open_steps.clear();
@@ -452,17 +495,27 @@ impl Galaius {
             Effect::List { follow } => {
                 let listing = self.listing.clone();
                 let mine = listing.fetch_add(1, Ordering::SeqCst) + 1;
-                let (client, workspace, send) = (client.clone(), workspace.clone(), send.clone());
+                let (client, workspace, send, ahead) = (client.clone(), workspace.clone(), send.clone(), self.ahead.clone());
                 std::thread::spawn(move || {
+                    let (mut top, mut counted): (Option<(String, DateTime<Utc>)>, Option<Instant>) = (None, None);
                     while listing.load(Ordering::SeqCst) == mine {
+                        // An open's read goes first (bounded).
+                        let held = Instant::now();
+                        while ahead.out() && held.elapsed() < LIST_HOLD {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
                         let read = client.conversations(&workspace, "", None);
                         let signed_out = matches!(read, Err(Error::SignedOut));
+                        let now_top = read.as_ref().ok().and_then(|rows| rows.first()).map(|row| (row.run_id.clone(), row.updated_at));
                         if !send(Event::Listed(read)) || signed_out {
                             return;
                         }
-                        // The count after the rows: the rows draw first.
-                        if let Ok(total) = client.conversation_count(&workspace, "") {
-                            send(Event::Counted(total));
+                        // The count after the rows (the rows draw first): when the top row moved, or once in a while.
+                        if std::mem::replace(&mut top, now_top.clone()) != now_top || counted.is_none_or(|at| at.elapsed() >= COUNT_EVERY) {
+                            if let Ok(total) = client.conversation_count(&workspace, "") {
+                                send(Event::Counted(total));
+                                counted = Some(Instant::now());
+                            }
                         }
                         std::thread::sleep(LIST_EVERY);
                     }
@@ -498,8 +551,12 @@ impl Galaius {
                 let follow = self.follow.clone();
                 let mine = follow.fetch_add(1, Ordering::SeqCst) + 1;
                 // The PC it ran on, as its row says: an older run is read there when the by-id read no longer finds it.
-                let machine = self.state.conversations.iter().chain(self.state.found.iter().flat_map(|(_, rows, _)| rows.iter())).find(|row| row.run_id == run).and_then(|row| row.machine_id.clone());
-                std::thread::spawn(move || stream::follow(&client, &workspace, &run, machine.as_deref(), |update| follow.load(Ordering::SeqCst) == mine && send(Event::Stream(update))));
+                let machine = self.machine_of(&run);
+                let ahead = self.ahead.clone();
+                std::thread::spawn(move || {
+                    let first = ahead.take(&run);
+                    stream::follow(&client, &workspace, &run, machine.as_deref(), first, |update| follow.load(Ordering::SeqCst) == mine && send(Event::Stream(update)))
+                });
             }
             Effect::Older { run, channel, before } => {
                 drop(std::thread::spawn(move || {
@@ -519,6 +576,7 @@ impl Galaius {
             return;
         }
         let key = self.refused.take().filter(|(words, _, _)| *words == text).map_or_else(|| signin::random(18), |(_, key, _)| key);
+        let sent_to = run.clone();
         self.sending = true;
         cx.notify();
         let sent = {
@@ -532,6 +590,9 @@ impl Galaius {
                 match result {
                     Ok(()) => {
                         view.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
+                        view.sent_at = Some((sent_to.clone(), Instant::now(), view.state.lines.len()));
+                        // The list read again now: its state says the run took it up.
+                        view.run(Effect::List { follow: None });
                         // His words are read: the stream's end comes back into view.
                         view.lines.scroll_to_end();
                         view.lines.set_follow_mode(FollowMode::Tail);
@@ -631,7 +692,7 @@ impl Galaius {
         }
         self.motions += 1;
         self.open_steps.clear();
-        self.drawer = Some(Drawer { key, range: (first, end), list, motion: self.motions, closing: false });
+        self.drawer = Some(Drawer { key, range: (first, end), list, motion: self.motions, closing: false, since: self.clock });
         cx.notify();
     }
 
@@ -639,25 +700,41 @@ impl Galaius {
     fn close_drawer(&mut self, cx: &mut Context<Self>) {
         let Some(drawer) = self.drawer.as_mut().filter(|drawer| !drawer.closing) else { return };
         self.motions += 1;
-        let motion = self.motions;
-        (drawer.closing, drawer.motion) = (true, motion);
+        (drawer.closing, drawer.motion, drawer.since) = (true, self.motions, self.clock);
         self.open_steps.clear();
-        cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(EXIT).await;
-            let _ = view.update(cx, |view, cx| {
-                if view.drawer.as_ref().is_some_and(|drawer| drawer.motion == motion) {
-                    view.drawer = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
         cx.notify();
     }
 
     /// The list draws again at the next frame (it is otherwise reused as it was).
     fn list_changed(&self, cx: &mut Context<Self>) {
         self.list_pane.update(cx, |_, cx| cx.notify());
+    }
+
+    /// The PC `run` ran on, as its row says: an older run is read there when the by-id read no longer finds it.
+    fn machine_of(&self, run: &str) -> Option<String> {
+        self.state.conversations.iter().chain(self.state.found.iter().flat_map(|(_, rows, _)| rows.iter())).find(|row| row.run_id == run).and_then(|row| row.machine_id.clone())
+    }
+
+    /// `run`'s first page read now, ahead of its open (none for the one already open).
+    fn read_ahead(&self, run: &str) {
+        let (Some(client), Some(workspace)) = (self.client.as_ref(), self.state.workspace.as_deref()) else { return };
+        if self.state.selected.as_deref() != Some(run) {
+            self.ahead.start(client, workspace, run, self.machine_of(run).as_deref());
+        }
+    }
+
+    /// The list's first rows read ahead, a step apart once it shows (the page's own reads first), as the platform's page.
+    fn read_first_ahead(&self, cx: &mut Context<Self>) {
+        let first: Vec<String> = self.state.shown().iter().take(AHEAD_FIRST).map(|row| row.run_id.clone()).collect();
+        cx.spawn(async move |view, cx| {
+            for run in first {
+                cx.background_executor().timer(AHEAD_STEP).await;
+                if view.update(cx, |view, _| view.read_ahead(&run)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn select(&mut self, run: String, cx: &mut Context<Self>) {
@@ -673,6 +750,10 @@ impl Galaius {
                 self.rows.scroll_to_item(row, ScrollStrategy::Center);
             }
             self.select(run, cx);
+            // The next one the arrow goes to, read while he reads this one.
+            if let Some(next) = self.state.neighbour(&self.state.shown(), step) {
+                self.read_ahead(&next);
+            }
         }
     }
 
@@ -711,7 +792,7 @@ impl Galaius {
         let selected = self.state.selected.as_deref() == Some(conversation.run_id.as_str());
         let hovered = !selected && self.hovered.as_deref() == Some(conversation.run_id.as_str());
         let at_work = !conversation.state.ended();
-        let (run, pointed) = (conversation.run_id.clone(), conversation.run_id.clone());
+        let (run, pointed, pressed) = (conversation.run_id.clone(), conversation.run_id.clone(), conversation.run_id.clone());
         let last = preview(conversation);
         let radius = theme.size.radius_control;
         // The row's ground eases in under the pointer and on the open one (each ground keyed by its row: it plays once
@@ -746,7 +827,22 @@ impl Galaius {
                     view.hovered = now;
                     view.list_changed(cx);
                 }
+                // Resting on it `AHEAD_DWELL`: read ahead (a pass over the list reads nothing).
+                if *inside {
+                    let pointed = pointed.clone();
+                    cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(AHEAD_DWELL).await;
+                        let _ = view.update(cx, |view, _| {
+                            if view.hovered.as_deref() == Some(pointed.as_str()) {
+                                view.read_ahead(&pointed);
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }))
+            // Pressed: read now, before the press ends.
+            .on_mouse_down(MouseButton::Left, cx.listener(move |view, _: &MouseDownEvent, _, _| view.read_ahead(&pressed)))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.select(run.clone(), cx)))
             .child(self.dot(conversation.state))
             .child(
@@ -942,12 +1038,12 @@ impl Galaius {
         if resized {
             self.slide = None;
         } else if (target.left - self.room.left).abs() > 0.5 && self.slide.is_none_or(|(_, to, _)| to != target.left) {
-            self.slide = Some((self.room.left, target.left, Instant::now()));
+            self.slide = Some((self.room.left, target.left, self.clock));
         }
         let room = match self.slide {
-            Some((from, to, since)) if since.elapsed() < ENTER => {
+            Some((from, to, since)) if self.progress(since, ENTER) < 1.0 => {
                 window.request_animation_frame();
-                let left = from + (to - from) * ease_out_cubic(since.elapsed().as_secs_f32() / ENTER.as_secs_f32());
+                let left = from + (to - from) * ease_out_cubic(self.progress(since, ENTER));
                 Room { left, right: pane - left - width(&target), ..target }
             }
             _ => {
@@ -957,6 +1053,11 @@ impl Galaius {
         };
         self.room = room;
         room
+    }
+
+    /// How far a motion begun at `since` (the view's clock) is through `length`, 0 to 1.
+    fn progress(&self, since: Duration, length: Duration) -> f32 {
+        (self.clock.saturating_sub(since).as_secs_f32() / length.as_secs_f32()).min(1.0)
     }
 
     /// The column's insets as the pane is shared at this frame.
@@ -1254,11 +1355,10 @@ impl Galaius {
                     .child(Scrollbar::vertical(&drawer.list)),
             );
         let slide = TRAVEL * 1.5;
-        Some(if drawer.closing {
-            panel.with_animation(("drawer-out", drawer.motion), Animation::new(EXIT).with_easing(ease_out_cubic), move |panel, delta| panel.opacity(1.0 - delta).right(px(-slide * delta))).into_any_element()
-        } else {
-            panel.with_animation(("drawer-in", drawer.motion), Animation::new(ENTER).with_easing(ease_out_cubic), move |panel, delta| panel.opacity(delta).right(px(-slide * (1.0 - delta)))).into_any_element()
-        })
+        // Shown as far as its motion is on the view's clock (closing: from shown to gone).
+        let delta = ease_out_cubic(self.progress(drawer.since, if drawer.closing { EXIT } else { ENTER }));
+        let shown = if drawer.closing { 1.0 - delta } else { delta };
+        Some(panel.opacity(shown).right(px(-slide * (1.0 - shown))).into_any_element())
     }
 
     fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1306,8 +1406,11 @@ impl Galaius {
                         .child(div().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_size(theme.size.caption).text_color(colour.primary_text).child("Réponse")),
                 )
                 .child(div().text_size(theme.size.body).line_height(theme.size.body_line).text_color(colour.text_strong).child(self.prose(index, &item.text)))
+                // Its frame eases in (once per answer): words seen streaming become the card without a cut.
+                .with_animation(("final", self.state.line_key(index)), Animation::new(ENTER).with_easing(ease_out_cubic), |card, delta| card.opacity(0.5 + 0.5 * delta))
                 .into_any_element(),
-            ItemKind::Said | ItemKind::Stated => div().w_full().text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
+            // At the answer card's size: a live answer becoming the card never re-wraps (visual-critic 02b78485 #4).
+            ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(theme.size.body_line).text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Step => self.step(index, item, cx).into_any_element(),
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Check | ItemKind::Compacted | ItemKind::Other => div().text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element(),
@@ -1342,6 +1445,8 @@ impl Galaius {
             self.unseen = 0;
         }
         let (theme, colour) = (self.theme.clone(), self.theme.colour);
+        // Its content coming in, rising as it fades (on the view's clock: a slow frame never skips it).
+        let entering = ease_out_cubic(self.progress(self.entered_since, ENTER));
         let Some(open) = self.state.selected_conversation().cloned() else {
             let pane = div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak);
             return match (&self.state.phase, self.state.conversations.is_empty()) {
@@ -1412,7 +1517,14 @@ impl Galaius {
                                         title.tooltip(move |_, cx| cx.new(|_| Words(asked.clone(), below)).into())
                                     }),
                             )
-                            .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(format!("{}{place}", state_words(open.state)))),
+                            .child({
+                                // Just sent to an ended run: taken up, until the agent's first line or the list says so.
+                                let resuming = (self.sending && open.state.ended()) || self.sent_at.as_ref().is_some_and(|(run, at, held)| {
+                                    *run == open.run_id && at.elapsed() < RESUME_WAIT && open.state.ended() && self.state.lines.iter().skip(*held).all(|line| line.kind == ItemKind::Sent)
+                                });
+                                let (tint, word) = if resuming { (colour.success, "Message envoyé · l’agent reprend…") } else { (colour.text_weak, state_words(open.state)) };
+                                div().text_size(theme.size.caption).text_color(tint).child(format!("{word}{place}"))
+                            }),
                     )
                     .when(!ended, |header| header.child(
                         div()
@@ -1446,7 +1558,7 @@ impl Galaius {
                         // 7595fe80: keyed by the conversation, it had played out before lines read later arrived).
                         div()
                             .size_full()
-                            .with_animation(("enter", self.entered), Animation::new(ENTER).with_easing(ease_out_cubic), |pane, delta| pane.opacity(delta).top(px(TRAVEL * (1.0 - delta))))
+                            .opacity(entering).top(px(TRAVEL * (1.0 - entering)))
                             .child(
                                 list(
                                     self.lines.clone(),
@@ -1736,6 +1848,7 @@ impl Galaius {
                         if tick % 4 == 0 {
                             self.motions += 1;
                             self.entered = self.motions;
+                    self.entered_since = self.clock;
                         }
                         self.toggle_drawer(first, end, cx);
                     }
@@ -1743,6 +1856,7 @@ impl Galaius {
                     (None, _) => {
                         self.motions += 1;
                         self.entered = self.motions;
+                    self.entered_since = self.clock;
                     }
                 }
             }
@@ -1799,6 +1913,17 @@ impl Render for Galaius {
         if !std::mem::replace(&mut self.filled, true) {
             eprintln!("galaius-window: content drawn {since} ms after the program started ({} conversations kept from the last start)", self.state.conversations.len());
         }
+        let now = Instant::now();
+        if let Some(last) = self.clock_at.replace(now) {
+            self.clock += (now - last).min(FRAME_STEP);
+        }
+        if self.drawer.as_ref().is_some_and(|drawer| drawer.closing && self.progress(drawer.since, EXIT) >= 1.0) {
+            self.drawer = None;
+        }
+        let drawer_moving = self.drawer.as_ref().is_some_and(|drawer| self.progress(drawer.since, if drawer.closing { EXIT } else { ENTER }) < 1.0);
+        if drawer_moving || self.progress(self.entered_since, ENTER) < 1.0 {
+            window.request_animation_frame();
+        }
         self.bench_frame(window, cx);
         self.pane_width = window.viewport_size().width - self.sidebar_width;
         let theme = self.theme.clone();
@@ -1840,12 +1965,13 @@ impl Render for Galaius {
             .on_action(cx.listener(|view, _: &PreviousConversation, _, cx| view.walk(-1, cx)))
             .on_action(cx.listener(|view, _: &Search, window, cx| view.search.update(cx, |search, cx| search.focus(window, cx))))
             .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
-                // A step's floated input closes first; then, with no search to clear, the drawer.
+                // A step's floated input closes first; then the drawer; then the search.
                 if !view.open_steps.is_empty() {
                     view.open_steps.clear();
                     return cx.notify();
                 }
-                if view.query.is_empty() && view.drawer.as_ref().is_some_and(|drawer| !drawer.closing) {
+                // The drawer next (its ✕ says « Fermer (Échap) »: visual-critic 02b78485), then the search.
+                if view.drawer.as_ref().is_some_and(|drawer| !drawer.closing) {
                     return view.close_drawer(cx);
                 }
                 view.list_changed(cx);
