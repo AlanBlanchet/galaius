@@ -25,6 +25,7 @@ on:
       - "rust/Cargo.toml"
       - "rust/Cargo.lock"
       - "scripts/release.py"
+      - "scripts/desktop.py"
       - ".github/workflows/native.yml"
   workflow_dispatch:
 
