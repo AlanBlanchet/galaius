@@ -199,8 +199,15 @@ pub struct Galaius {
     /// When the content began coming in, on the motion clock.
     entered_since: Duration,
     /// His last message: to which run, when, and how many lines the stream held then (the header says the agent is taking it
-    /// up until the agent's first line or the list's state: visual-critic 02b78485, « Arrêtée » for 25 s after a send).
-    sent_at: Option<(String, Instant, usize)>,
+    /// up until the list read after the agent's first line answers: visual-critic 02b78485, « Arrêtée » for 25 s after a send;
+    /// `None` once that read is out).
+    sent_at: Option<(String, Instant, Option<usize>)>,
+    /// His message on its way: to which run, its words, how many lines the stream held when he pressed. Shown at once under
+    /// the stream until the server's copy of it is read (visual-critic 7c0953a5: his words vanished for 6.4 s).
+    pending: Option<(String, String, usize)>,
+    /// The stream gliding to its end after a live block came below (where its offset was at the last frame): the block
+    /// eases into view instead of the column jumping its height in one frame (visual-critic 7c0953a5: 106-168 px).
+    glide: Option<(Pixels, u8)>,
     /// The motion clock: wall time, moving at most `FRAME_STEP` a frame; and when it last moved.
     clock: Duration,
     clock_at: Option<Instant>,
@@ -325,6 +332,8 @@ impl Galaius {
             entered: 0,
             entered_since: Duration::ZERO,
             sent_at: None,
+            pending: None,
+            glide: None,
             clock: Duration::ZERO,
             clock_at: None,
             closed_step: None,
@@ -403,7 +412,8 @@ impl Galaius {
                 }
                 let selected = matches!(event, Event::Selected(_));
                 let fresh = selected || matches!(event, Event::Stream(Update::Opened { .. }));
-                let first_list = matches!(event, Event::Listed(Ok(_))) && self.listed_after.is_none();
+                let listed = matches!(event, Event::Listed(Ok(_)));
+                let first_list = listed && self.listed_after.is_none();
                 let (before, prepended) = (self.state.lines.len(), self.state.prepended);
                 let tail = self.state.lines.last().map(|line| (line.kind, line.text.len()));
                 // An older page goes above what he reads: the line at the top of his view, and how far into its row.
@@ -418,12 +428,25 @@ impl Galaius {
                 }
                 let after = self.state.lines.len();
                 let above = self.state.prepended.saturating_sub(prepended);
+                // His message read back from the server: the stream holds it now.
+                let copied = self.pending.as_ref().is_some_and(|(run, _, held)| {
+                    self.state.selected.as_deref() != Some(run.as_str()) || self.state.lines.iter().skip(*held).any(|line| line.kind == ItemKind::Sent)
+                });
+                if copied {
+                    self.pending = None;
+                }
                 // The agent's first line after his message: the list read now, so the header's state follows the stream.
+                // Held (`None`) until that list read answers: the header never says the run ended in between.
+                if self.sent_at.as_ref().is_some_and(|(_, _, held)| held.is_none()) && listed {
+                    self.sent_at = None;
+                }
                 let answered = self.sent_at.as_ref().is_some_and(|(run, _, held)| {
-                    self.state.selected.as_deref() == Some(run.as_str()) && self.state.lines.iter().skip(*held).any(|line| line.kind != ItemKind::Sent)
+                    self.state.selected.as_deref() == Some(run.as_str()) && held.is_some_and(|held| self.state.lines.iter().skip(held).any(|line| line.kind != ItemKind::Sent))
                 });
                 if answered {
-                    self.sent_at = None;
+                    if let Some((_, _, held)) = self.sent_at.as_mut() {
+                        *held = None;
+                    }
                     self.run(Effect::List { follow: None });
                 }
                 if selected {
@@ -455,6 +478,10 @@ impl Galaius {
                         self.open_steps = self.open_steps.drain().map(|index| index + above).collect();
                     } else if after > before && !self.lines.is_following_tail() {
                         self.unseen += after - before;
+                    } else if after > before && self.glide.is_none() {
+                        // Following the end: the new block goes in below where he reads, then the view glides to it.
+                        self.lines.pause_following_tail();
+                        self.glide = Some((-self.lines.scroll_px_offset_for_scrollbar().y, 0));
                     }
                     self.rows_changed(false);
                     if let Some((key, offset)) = reading.filter(|_| above > 0) {
@@ -578,6 +605,11 @@ impl Galaius {
         let key = self.refused.take().filter(|(words, _, _)| *words == text).map_or_else(|| signin::random(18), |(_, key, _)| key);
         let sent_to = run.clone();
         self.sending = true;
+        // His words leave the box at the press and stand under the stream until its copy comes (back in the box if refused).
+        self.pending = Some((run.clone(), text.clone(), self.state.lines.len()));
+        self.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
+        self.lines.scroll_to_end();
+        self.lines.set_follow_mode(FollowMode::Tail);
         cx.notify();
         let sent = {
             let (text, key) = (text.clone(), key.clone());
@@ -589,15 +621,15 @@ impl Galaius {
                 view.sending = false;
                 match result {
                     Ok(()) => {
-                        view.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
-                        view.sent_at = Some((sent_to.clone(), Instant::now(), view.state.lines.len()));
+                        view.sent_at = Some((sent_to.clone(), Instant::now(), Some(view.state.lines.len())));
                         // The list read again now: its state says the run took it up.
                         view.run(Effect::List { follow: None });
-                        // His words are read: the stream's end comes back into view.
-                        view.lines.scroll_to_end();
-                        view.lines.set_follow_mode(FollowMode::Tail);
                     }
-                    Err(error) => view.refused = Some((text, key, format!("Message non envoyé : {}", error_words(&error, false)))),
+                    Err(error) => {
+                        view.pending = None;
+                        view.composer.update(cx, |composer, cx| composer.set_value(text.clone(), window, cx));
+                        view.refused = Some((text, key, format!("Message non envoyé : {}", error_words(&error, false))));
+                    }
                 }
                 cx.notify();
             });
@@ -1011,7 +1043,7 @@ impl Galaius {
     /// Words that read as a document: markdown drawn (headings, lists, code, links), each line where it was written,
     /// selectable.
     fn prose(&self, index: usize, text: &str) -> TextView {
-        TextView::markdown(("line", self.state.line_key(index)), faithful(text)).selectable(true)
+        TextView::markdown(("line", self.state.line_key(index)), faithful(&reader_text(text))).selectable(true)
     }
 
     /// A small rounded word over a pane: what is on its way.
@@ -1053,6 +1085,28 @@ impl Galaius {
         };
         self.room = room;
         room
+    }
+
+    /// One frame of the glide to the stream's end: a quarter of the way left (3 px at least), then following the end again;
+    /// his own scroll up ends it where he put it.
+    fn glide_on(&mut self, window: &mut Window) {
+        let Some((was, frames)) = self.glide else { return };
+        let at = -self.lines.scroll_px_offset_for_scrollbar().y;
+        if at < was - px(1.0) {
+            self.glide = None;
+            return;
+        }
+        let left = self.lines.max_offset_for_scrollbar().y - at;
+        // The new block is measured at the layout after it came: never ended before that.
+        if left <= px(0.5) && frames >= 2 {
+            self.glide = None;
+            self.lines.set_follow_mode(FollowMode::Tail);
+            return;
+        }
+        let step = (left * 0.25).max(px(3.0)).min(left.max(px(0.0)));
+        self.lines.scroll_by(step);
+        self.glide = Some((at + step, frames.saturating_add(1)));
+        window.request_animation_frame();
     }
 
     /// How far a motion begun at `since` (the view's clock) is through `length`, 0 to 1.
@@ -1323,7 +1377,7 @@ impl Galaius {
                         div()
                             .id("drawer-close")
                             .flex_none()
-                            .size(px(32.0))
+                            .size(px(44.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1413,7 +1467,8 @@ impl Galaius {
             ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(theme.size.body_line).text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Step => self.step(index, item, cx).into_any_element(),
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
-            ItemKind::Check | ItemKind::Compacted | ItemKind::Other => div().text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element(),
+            ItemKind::Check => div().text_size(theme.size.caption).text_color(colour.text_weak).child(check_words(&item.text)).into_any_element(),
+            ItemKind::Compacted | ItemKind::Other => div().text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element(),
         };
         // Right-click: its words to the clipboard (a step: its whole input).
         let copied = if item.kind == ItemKind::Step { step_whole(item) } else { item.text.clone() };
@@ -1520,7 +1575,7 @@ impl Galaius {
                             .child({
                                 // Just sent to an ended run: taken up, until the agent's first line or the list says so.
                                 let resuming = (self.sending && open.state.ended()) || self.sent_at.as_ref().is_some_and(|(run, at, held)| {
-                                    *run == open.run_id && at.elapsed() < RESUME_WAIT && open.state.ended() && self.state.lines.iter().skip(*held).all(|line| line.kind == ItemKind::Sent)
+                                    *run == open.run_id && at.elapsed() < RESUME_WAIT && open.state.ended() && held.is_none_or(|held| self.state.lines.iter().skip(held).all(|line| line.kind == ItemKind::Sent))
                                 });
                                 let (tint, word) = if resuming { (colour.success, "Message envoyé · l’agent reprend…") } else { (colour.text_weak, state_words(open.state)) };
                                 div().text_size(theme.size.caption).text_color(tint).child(format!("{word}{place}"))
@@ -1638,6 +1693,7 @@ impl Galaius {
                         )
                     })
                 )
+                .children(self.pending_bubble())
                 .child(self.composer_bar(cx))
                 // The group's steps, beside the stream (over it only in a pane too narrow for both).
                 .children(drawer),
@@ -1646,6 +1702,22 @@ impl Galaius {
     }
 
     /// The box he writes to the open conversation in, under its stream: open once its stream answered (its channel known).
+    /// His message on its way, as his messages are drawn, under the stream: « Envoi… » until the server has it.
+    fn pending_bubble(&self) -> Option<impl IntoElement> {
+        let (_, words, _) = self.pending.as_ref().filter(|(run, _, _)| self.state.selected.as_deref() == Some(run.as_str()))?;
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let (left, right) = self.column();
+        Some(
+            div().flex_none().w_full().pl(left).pr(right).pt(theme.size.s8).flex().flex_col().items_end().gap(theme.size.s4)
+                .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(if self.sending { "Envoi…" } else { "Envoyé" }))
+                .child(
+                    div().max_w(px(640.0)).px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_container).bg(colour.primary_ground)
+                        .border_1().border_color(colour.primary_border).text_color(colour.text_strong).child(words.clone()),
+                )
+                .with_animation("pending", Animation::new(FADE).with_easing(ease_out_quint()), |bubble, delta| bubble.opacity(delta)),
+        )
+    }
+
     fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let ready = self.state.channel.is_some();
@@ -1692,7 +1764,7 @@ impl Galaius {
             .rounded(theme.size.radius_control)
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .when(strong, |button| button.bg(colour.primary).text_color(colour.on_primary))
+            .when(strong, |button| button.bg(colour.primary).text_color(colour.on_primary).hover(|style| style.opacity(0.88)))
             .when(!strong, |button| button.border_1().border_color(colour.border).text_color(colour.text_strong).hover(|style| style.bg(colour.hover)))
             .child(words)
     }
@@ -1920,6 +1992,7 @@ impl Render for Galaius {
         if self.drawer.as_ref().is_some_and(|drawer| drawer.closing && self.progress(drawer.since, EXIT) >= 1.0) {
             self.drawer = None;
         }
+        self.glide_on(window);
         let drawer_moving = self.drawer.as_ref().is_some_and(|drawer| self.progress(drawer.since, if drawer.closing { EXIT } else { ENTER }) < 1.0);
         if drawer_moving || self.progress(self.entered_since, ENTER) < 1.0 {
             window.request_animation_frame();
@@ -2098,6 +2171,42 @@ fn status_line(line: &str) -> bool {
     line.trim().split_once(" limit: ").is_some_and(|(window, said)| word(window) && word(said.split(';').next().unwrap_or("").trim()))
 }
 
+/// Tags its harness wraps around what it adds to a message, dropped whole with what they hold (the platform's page never
+/// shows them either).
+const HARNESS_TAGS: [&str; 2] = ["reasoning_effort", "system-reminder"];
+
+/// A line's words as he reads them, as the platform's page reads them (`readerText`): its provenance line, the
+/// `[Agent content]` marks and the harness's own tags left out.
+fn reader_text(text: &str) -> String {
+    let mut words: String = text
+        .lines()
+        .filter(|line| !(line.trim_start().starts_with('[') && line.contains(" agent provenance]")))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .replace("[Agent content]", "")
+        .replace("[/Agent content]", "");
+    for tag in HARNESS_TAGS {
+        let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+        while let Some(start) = words.find(&open) {
+            let Some(end) = words[start..].find(&close).map(|end| start + end + close.len()) else { break };
+            words.replace_range(start..end, "");
+        }
+    }
+    words.trim().to_owned()
+}
+
+/// An end-of-turn check (a Stop hook block) as one quiet line: what it is, and what it found (after its rule's closing
+/// `]: `), never its rule's thousands of lines (the platform's page: « Contrôle automatique de fin de tour »).
+fn check_words(text: &str) -> String {
+    let body = reader_text(text);
+    let body = body.strip_prefix("Stop hook feedback:").unwrap_or(&body).trim();
+    let verdict = body.rfind("]: ").map(|cut| body[cut + 3..].trim()).filter(|verdict| !verdict.is_empty());
+    match verdict {
+        Some(verdict) => format!("Contrôle automatique de fin de tour · {}", verdict.chars().take(160).collect::<String>()),
+        None => "Contrôle automatique de fin de tour".into(),
+    }
+}
+
 /// Markdown whose every written line break stays one (as the platform's page draws it): a line followed by another of the
 /// same paragraph ends in a hard break; fenced code is left as written.
 fn faithful(text: &str) -> String {
@@ -2171,7 +2280,7 @@ pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, faithful, holds_order, plain, preview, status_line, step_whole, step_words, tool_words, unread_words, whole_ask, WALK_HOLD};
+    use super::{ago, check_words, faithful, holds_order, reader_text, plain, preview, status_line, step_whole, step_words, tool_words, unread_words, whole_ask, WALK_HOLD};
     use chrono::{TimeZone, Utc};
     use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
@@ -2217,6 +2326,17 @@ mod tests {
         assert_eq!(faithful("```\nls\npwd\n```\nfin"), "```\nls\npwd\n```\nfin");
         assert_eq!(faithful("déjà  \nfin"), "déjà  \nfin");
         assert_eq!((faithful(""), faithful("seul")), (String::new(), "seul".into()));
+    }
+
+    #[test]
+    fn the_harness_words_never_reach_the_reader() {
+        // visual-critic 7c0953a5: `<reasoning_effort>5</reasoning_effort>` and the hook's English block in the stream.
+        assert_eq!(reader_text("<reasoning_effort>5</reasoning_effort>\nRéponds seulement: OK"), "Réponds seulement: OK");
+        assert_eq!(reader_text("[Claude agent provenance] {\"run\": \"x\"}\n[Agent content]Bonjour[/Agent content]"), "Bonjour");
+        assert_eq!(reader_text("avant <system-reminder>rappel\nsur deux lignes</system-reminder> après"), "avant  après");
+        assert_eq!(reader_text("un <balise> écrite par lui"), "un <balise> écrite par lui", "only the harness's own tags go");
+        assert_eq!(check_words("Stop hook feedback:\n[python3 ~/.claude/hooks/x.py]: Report lacks a status line."), "Contrôle automatique de fin de tour · Report lacks a status line.");
+        assert_eq!(check_words("Stop hook feedback:\n[rule only"), "Contrôle automatique de fin de tour");
     }
 
     #[test]

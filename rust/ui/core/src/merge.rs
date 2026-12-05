@@ -78,6 +78,13 @@ fn collapse(lines: &mut Vec<TranscriptItem>, from: usize) {
             at = at.max(from + 2) - 1;
             continue;
         }
+        // A said line the answer after it opens with is a draft of that answer, cut where a read ended (visual-critic
+        // 7c0953a5: « Aucun ` » stayed above the whole answer).
+        if before.kind == ItemKind::Said && line.kind == ItemKind::Final && line.text.len() > before.text.len() && line.text.starts_with(&before.text) {
+            lines.remove(at - 1);
+            at = at.max(from + 2) - 1;
+            continue;
+        }
         if before.kind == ItemKind::Said && line.kind == ItemKind::Final && before.text == line.text {
             lines[at - 1].kind = ItemKind::Final;
             lines.remove(at);

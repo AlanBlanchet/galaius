@@ -105,3 +105,15 @@ fn an_older_page_put_above_folds_its_drafts_and_its_seam() {
     let mut empty = Vec::new();
     assert_eq!(prepend(&mut empty, vec![item(1.0, ItemKind::Said, "Un")]), 1);
 }
+
+#[test]
+fn a_cut_draft_of_the_answer_is_left_out_when_the_answer_comes() {
+    // visual-critic 7c0953a5: « Aucun ` » streamed, then the whole answer as its card, the fragment staying above it.
+    let mut held = vec![item(1.0, ItemKind::Sent, "Liste le dossier"), item(2.0, ItemKind::Said, "Aucun `")];
+    append(&mut held, vec![item(3.0, ItemKind::Final, "Aucun `ls` à faire : le dossier est vide.")]);
+    assert_eq!(texts(&held), vec![(ItemKind::Sent, "Liste le dossier"), (ItemKind::Final, "Aucun `ls` à faire : le dossier est vide.")]);
+    // A whole earlier sentence the answer does not merely continue stays.
+    let mut held = vec![item(2.0, ItemKind::Said, "Je regarde.")];
+    append(&mut held, vec![item(3.0, ItemKind::Final, "Le dossier est vide.")]);
+    assert_eq!(held.len(), 2);
+}
