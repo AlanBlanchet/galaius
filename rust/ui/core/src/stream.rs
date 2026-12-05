@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::api::{Channel, TranscriptItem};
+use crate::api::{Channel, StreamPage, TranscriptItem};
 use crate::client::{Client, Error};
 
 /// What a follower tells its view, each naming the run it is about (a view that moved on drops the stale ones).
@@ -24,10 +24,12 @@ pub fn backoff(failures: u32) -> Duration {
 }
 
 /// Follows `run` until `deliver` answers false or the session ends. Blocking: run it on its own thread.
-pub fn follow(client: &Client, workspace: &str, run: &str, machine: Option<&str>, mut deliver: impl FnMut(Update) -> bool) {
+pub fn follow(client: &Client, workspace: &str, run: &str, machine: Option<&str>, first: Option<StreamPage>, mut deliver: impl FnMut(Update) -> bool) {
     let mut failures = 0u32;
+    // The first page read ahead of the press (`ahead`), else read now.
+    let mut first = first;
     let (channel, mut cursor, mut seen) = loop {
-        match client.stream_page(workspace, run, machine) {
+        match first.take().map_or_else(|| client.stream_page(workspace, run, machine), Ok) {
             Ok(page) => {
                 let channel = Channel::from(page.machine_id);
                 let (cursor, seen, older) = (page.events.cursor.unwrap_or(0), page.events.seen.clone(), page.events.older());
