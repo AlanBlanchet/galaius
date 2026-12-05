@@ -8,6 +8,7 @@ mod brand;
 mod meter;
 mod room;
 mod shown;
+mod step;
 mod theme;
 mod view;
 
