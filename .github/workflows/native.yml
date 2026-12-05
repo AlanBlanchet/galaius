@@ -5,17 +5,26 @@ name: native
 # workflow's artifacts (`scripts/release.py build --native-dir`), and the release signer verifies each one before
 # signing, carrying it into every release whose source of that program is still the attested commit's.
 #
-# `window` (the GPU window, `rust/ui/window`, Linux x86_64) runs on each push touching its source. It cannot go red:
-# every step that could fail continues, and a wheel that did not build is only missing from the artifacts (computers
-# then build the window themselves, as before); its summary says which step failed. From the same program it makes the
+# `window` (the GPU window, `rust/ui/window`) and `front` (the native front, `rust/front`), both Linux x86_64, run on each
+# push touching either's source. They cannot go red: every step that could fail continues, and a wheel that did not build
+# is only missing from the artifacts (computers then build the program themselves, as before); each summary says which
+# step failed. From the same program it makes the
 # desktop app's .deb, attested apart (`desktop-linux-x86_64`). `desktop-windows` makes the desktop app's Windows
 # installer the same way (`desktop-windows-x86_64`), never red either. `wheel` (the native front, three systems) is still
 # started by hand only (Actions → native → Run workflow).
+#
+# A job here holds `id-token: write`: whatever runs in it can get bytes attested as this workflow's, which computers take
+# as the native front or the window. So none restores a cache (any job of any workflow on main can write one) and every
+# action is pinned by commit: a cold window build takes ≈15 min, the front's a minute or two.
 on:
   push:
     branches: [main]
     paths:
       - "rust/ui/**"
+      - "rust/front/**"
+      - "rust/Cargo.toml"
+      - "rust/Cargo.lock"
+      - "scripts/release.py"
       - ".github/workflows/native.yml"
   workflow_dispatch:
 
@@ -38,12 +47,12 @@ jobs:
       id-token: write       # the attestation is signed with this run's identity: no key of ours
       attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
-          enable-cache: true
+          enable-cache: false
 
       - name: The compiler the program names
         shell: bash
@@ -58,7 +67,7 @@ jobs:
 
       - name: Attest it
         id: attest
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: dist/*.whl
 
@@ -68,7 +77,7 @@ jobs:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: cp "$BUNDLE" "$(ls dist/*.whl).sigstore.jsonl"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-${{ matrix.os }}
           path: dist/*
@@ -82,10 +91,8 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    env:
-      CACHE: ${{ github.workspace }}/../window-cache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: The system libraries the window links (X11 keyboard) and builds against
         id: system
@@ -98,7 +105,9 @@ jobs:
       - name: Install uv
         id: uv
         continue-on-error: true
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: false
 
       - name: The compiler its workspace names (rust/ui/rust-toolchain.toml)
         id: compiler
@@ -106,38 +115,17 @@ jobs:
         working-directory: rust/ui
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
 
-      # The crates and the compiler's output of the last build (≈3.5 GB): a cold build takes ≈15 min, a change to the
-      # window's own code a few. Saved even when the build stopped, so the next run goes on from there.
-      - name: Restore the build cache
-        id: restore
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.CACHE }}
-          key: window-${{ hashFiles('rust/ui/Cargo.lock', 'rust/ui/rust-toolchain.toml') }}-${{ github.run_id }}
-          restore-keys: |
-            window-${{ hashFiles('rust/ui/Cargo.lock', 'rust/ui/rust-toolchain.toml') }}-
-            window-
-
       - name: Build the wheel
         id: build
         continue-on-error: true
         timeout-minutes: 75
-        run: uv run --frozen python scripts/release.py native --source . --crate rust/ui/window --released-at "$(git show -s --format=%cI HEAD)" --out dist --cache "$CACHE"
-
-      - name: Save the build cache
-        if: always() && steps.restore.outcome != 'skipped'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CACHE }}
-          key: window-${{ hashFiles('rust/ui/Cargo.lock', 'rust/ui/rust-toolchain.toml') }}-${{ github.run_id }}
+        run: uv run --frozen python scripts/release.py native --source . --crate rust/ui/window --released-at "$(git show -s --format=%cI HEAD)" --out dist
 
       - name: Attest it
         id: attest
         if: steps.build.outcome == 'success'
         continue-on-error: true
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: dist/galaius_window-*.whl
 
@@ -153,7 +141,7 @@ jobs:
         id: upload
         if: steps.bundle.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-window-linux-x86_64
           path: dist/galaius_window-*
@@ -172,7 +160,7 @@ jobs:
         id: deb_attest
         if: steps.deb.outcome == 'success'
         continue-on-error: true
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: desktop/galaius-desktop_*.deb
 
@@ -188,7 +176,7 @@ jobs:
         id: deb_upload
         if: steps.deb_bundle.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-linux-x86_64
           path: desktop/galaius-desktop_*
@@ -215,26 +203,15 @@ jobs:
       run:
         shell: bash
     env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/../desktop-cache
+      CARGO_TARGET_DIR: ${{ github.workspace }}/../desktop-target
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: The compiler its workspace names (rust/ui/rust-toolchain.toml)
         id: compiler
         continue-on-error: true
         working-directory: rust/ui
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
-
-      - name: Restore the build cache
-        id: restore
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.CARGO_TARGET_DIR }}
-          key: desktop-windows-${{ hashFiles('rust/ui/Cargo.lock', 'rust/ui/rust-toolchain.toml') }}-${{ github.run_id }}
-          restore-keys: |
-            desktop-windows-${{ hashFiles('rust/ui/Cargo.lock', 'rust/ui/rust-toolchain.toml') }}-
-            desktop-windows-
 
       # GPUI compiles its shaders with the Windows SDK's fxc and the icon with its resource compiler: both on the runner.
       - name: Build the program
@@ -243,14 +220,6 @@ jobs:
         timeout-minutes: 75
         working-directory: rust/ui
         run: cargo build --release --locked -p galaius-window
-
-      - name: Save the build cache
-        if: always() && steps.restore.outcome != 'skipped'
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CARGO_TARGET_DIR }}
-          key: desktop-windows-${{ hashFiles('rust/ui/Cargo.lock', 'rust/ui/rust-toolchain.toml') }}-${{ github.run_id }}
 
       - name: The installer (NSIS)
         id: setup
@@ -264,7 +233,7 @@ jobs:
         id: attest
         if: steps.setup.outcome == 'success'
         continue-on-error: true
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: desktop/galaius-desktop-setup-*.exe
 
@@ -280,7 +249,7 @@ jobs:
         id: upload
         if: steps.bundle.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-windows-x86_64
           path: desktop/galaius-desktop-setup-*
@@ -293,4 +262,73 @@ jobs:
           OUTCOMES: "compiler=${{ steps.compiler.outcome }} build=${{ steps.build.outcome }} setup=${{ steps.setup.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }}"
         run: |
           if [ "${{ steps.upload.outcome }}" = success ]; then said="Windows installer built, attested and uploaded"; else said="NO Windows installer from this run"; fi
+          printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  front:
+    name: front (linux x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install uv
+        id: uv
+        continue-on-error: true
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: false
+
+      - name: The compiler the program names
+        id: compiler
+        continue-on-error: true
+        run: |
+          version=$(uv run --no-project python -c 'import tomllib; print(tomllib.load(open("rust/front/Cargo.toml", "rb"))["package"]["metadata"]["release"]["rustc"])')
+          rustup toolchain install "$version" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$version" >> "$GITHUB_ENV"
+
+      # The wheel's tag names the C library its program needs (manylinux_2_<n>): a computer with an older one passes it
+      # over and builds the program itself or keeps the Python path.
+      - name: Build the wheel
+        id: build
+        continue-on-error: true
+        timeout-minutes: 30
+        run: uv run --frozen python scripts/release.py native --source . --released-at "$(git show -s --format=%cI HEAD)" --out dist
+
+      - name: Attest it
+        id: attest
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/galaius_front-*.whl
+
+      - name: Its attestation beside it
+        id: bundle
+        if: steps.attest.outcome == 'success'
+        continue-on-error: true
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$(ls dist/galaius_front-*.whl).sigstore.jsonl"
+
+      - name: Upload
+        id: upload
+        if: steps.bundle.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-front-linux-x86_64
+          path: dist/galaius_front-*
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: What this run left
+        if: always()
+        env:
+          OUTCOMES: "uv=${{ steps.uv.outcome }} compiler=${{ steps.compiler.outcome }} build=${{ steps.build.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }}"
+        run: |
+          if [ "${{ steps.upload.outcome }}" = success ]; then said="front wheel built, attested and uploaded"; else said="NO front wheel from this run"; fi
           printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"
