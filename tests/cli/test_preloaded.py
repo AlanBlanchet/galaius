@@ -42,6 +42,7 @@ PROBE = textwrap.dedent("""
         umask = os.umask(0); os.umask(umask)
         group = next(line for line in Path("/proc/self/cgroup").read_text().splitlines() if line.startswith("0::"))
         Path(os.environ["PROBE_SAYS"]).write_text(json.dumps({"argv": sys.argv, "cwd": os.getcwd(), "asked": os.environ.get("PROBE_ASKED"),
+            "places": os.environ.get("GALAIUS_AGENT_RUNS_MAX"), "share": os.environ.get("GALAIUS_AGENT_MEMORY_MAX_PERCENT"),
             "umask": umask, "pid": os.getpid(), "group": group}))
         print("out:", sys.argv[-1], flush=sys.argv[-1] == "sleep"); print("err:", sys.argv[-1], file=sys.stderr)
         if sys.argv[-1] == "sleep":
@@ -76,6 +77,19 @@ def served(tmp_path):
     assert not socket_path.exists(), "a stopped preloaded process leaves no socket behind"
     shutil.rmtree(runtime, ignore_errors=True)
 
+
+def test_a_preloaded_fork_applies_config_env_under_its_callers_own_values(served):
+    """A caller started without the GALAIUS_* lines of config.env (an editor-started agent) gets them as its own start
+    would; a value the caller carries wins."""
+    environment, tmp_path, _server = served
+    config = Path(environment["HOME"]) / ".galaius" / "config.env"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("GALAIUS_AGENT_RUNS_MAX=10\nGALAIUS_AGENT_MEMORY_MAX_PERCENT=40\n")
+    caller = {name: value for name, value in environment.items() if not name.startswith("GALAIUS_AGENT_")}
+    subprocess.run([sys.executable, "-c", PROGRAM, "agents", "spawn", "a task", "done"], env={**caller, "GALAIUS_AGENT_MEMORY_MAX_PERCENT": "30"},
+                   capture_output=True, text=True, timeout=30)
+    says = json.loads((tmp_path / "says.json").read_text())
+    assert (says["places"], says["share"]) == ("10", "30")
 
 def test_a_preloaded_fork_runs_the_command_as_its_caller(served):
     environment, tmp_path, server = served
