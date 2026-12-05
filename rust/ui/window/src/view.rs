@@ -152,6 +152,8 @@ pub struct Galaius {
     rows: UniformListScrollHandle,
     opened: Instant,
     listed_after: Option<Duration>,
+    /// When the open conversation was chosen, until its lines are read: its log line says how long the read took.
+    chosen_at: Option<Instant>,
     bench: Option<Bench>,
     sign_in_page: Option<String>,
     /// The steps whose whole input is shown (indexes in `state.lines`).
@@ -273,6 +275,7 @@ impl Galaius {
             rows: UniformListScrollHandle::new(),
             opened: Instant::now(),
             listed_after: None,
+            chosen_at: None,
             bench,
             sign_in_page: None,
             open_steps: HashSet::new(),
@@ -372,6 +375,13 @@ impl Galaius {
                 }
                 let after = self.state.lines.len();
                 let above = self.state.prepended.saturating_sub(prepended);
+                if selected {
+                    self.chosen_at = Some(Instant::now());
+                } else if fresh {
+                    if let Some(chosen) = self.chosen_at.take() {
+                        eprintln!("galaius-window: conversation opened, {after} lines read {} ms after it was chosen ({before} kept lines shown at once)", chosen.elapsed().as_millis());
+                    }
+                }
                 // Its content comes in: opened with kept lines, or its first lines read (never twice for one opening, the
                 // kept lines being replaced by the read ones in place).
                 if selected || (before == 0 && after > 0) {
