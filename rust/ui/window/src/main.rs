@@ -1,5 +1,8 @@
 //! `galaius-window [SERVER]`: galaius drawn on the GPU (GPUI). SERVER defaults to the one this computer signed in to
-//! (`galaius login`). `GALAIUS_THEME=light` draws the light theme; `GALAIUS_WINDOW_BENCH=<file>` measures frame times.
+//! (`galaius login`), else the build's (`Server::built_in`): the installed desktop app opens from its menu entry with no
+//! word. `GALAIUS_THEME=light` draws the light theme; `GALAIUS_WINDOW_BENCH=<file>` measures frame times.
+// Opened from the Start menu, the program shows its window alone: no console beside it (its log then goes nowhere).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod brand;
 mod meter;
@@ -39,10 +42,7 @@ fn main() -> std::process::ExitCode {
     if log::set_logger(&Said).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
-    let Some(server) = std::env::args().nth(1).map(Server::from).or_else(Server::remembered) else {
-        eprintln!("galaius-window: which Galaius server? Sign this computer in first (galaius login), or pass its address.");
-        return std::process::ExitCode::from(2);
-    };
+    let server = std::env::args().nth(1).map(Server::from).or_else(Server::remembered).unwrap_or_else(Server::built_in);
     let mode = if std::env::var("GALAIUS_THEME").as_deref() == Ok("light") { Mode::Light } else { Mode::Dark };
     let theme = match theme::Theme::read(&Tokens::built_in(), mode) {
         Ok(theme) => theme,

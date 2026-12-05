@@ -75,6 +75,11 @@ impl Server {
         self.origin().split("://").nth(1).unwrap_or("server").replace([':', '/'], "_")
     }
 
+    /// The server a computer opens when it was never signed in to one: the build's `GALAIUS_ADDRESS`, else the public one.
+    pub fn built_in() -> Self {
+        Self::from(option_env!("GALAIUS_ADDRESS").unwrap_or("https://galaius.ai"))
+    }
+
     /// The server this computer signed in to (`galaius login`, its installer), else None.
     pub fn remembered() -> Option<Self> {
         let written = fs::read_to_string(config_dir()?.join("login-server")).ok()?;

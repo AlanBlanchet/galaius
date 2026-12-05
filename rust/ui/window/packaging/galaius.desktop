@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Galaius
+GenericName=AI agents
+GenericName[fr]=Agents IA
+Comment=Your Galaius conversations, drawn on the GPU
+Comment[fr]=Vos conversations Galaius, dessinées par la carte graphique
+Exec=galaius-desktop
+Icon=galaius
+Terminal=false
+Categories=Network;Development;
+Keywords=galaius;agents;chat;
+StartupNotify=true
+StartupWMClass=galaius
