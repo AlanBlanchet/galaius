@@ -17,3 +17,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # The window icon: the mark drawn once at start (the versions GPUI itself builds, so nothing new compiles).
 resvg = { version = "0.49", default-features = false }
 image = { version = "0.25", default-features = false }
+
+[build-dependencies]
+# Windows: the icon resource (the SDK's resource compiler).
+embed-resource = "3"

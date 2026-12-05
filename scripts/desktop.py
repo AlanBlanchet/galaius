@@ -1,0 +1,161 @@
+"""The desktop app's installers, made from the GPU window's program (`rust/ui/window`) once it is built.
+
+    desktop.py deb --program <wheel or program> --released-at <iso> --out <folder>
+    desktop.py windows --program <galaius-window.exe> --released-at <iso> --out <folder> [--makensis <makensis>]
+
+`deb` writes `galaius-desktop_<version>_amd64.deb` (Debian, Ubuntu): the program as /usr/bin/galaius-desktop, its menu
+entry and its icon; it needs at least the C library the program names. `--program` takes the window's wheel
+(`release.py native --crate rust/ui/window`: the same attested bytes) or the program itself. `windows` writes
+`galaius-desktop-setup-<version>.exe`: installed for the person alone (no administrator), a Start menu entry, removed from
+Settings like any program. The version is the window crate's plus the commit's UTC time, so every later commit's
+installer upgrades the one before; every file carries the commit's time, so one commit always makes the same bytes.
+"""
+
+import argparse
+import hashlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import tarfile
+import tomllib
+import zipfile
+from datetime import UTC, datetime
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parent.parent
+WINDOW = SOURCE / "rust" / "ui" / "window"
+PACKAGING = WINDOW / "packaging"
+#: The program as installed, and the package that installs it.
+COMMAND = "galaius-desktop"
+#: What the program loads besides the C library: the X11 keyboard libraries it links, the Vulkan loader the renderer opens
+#: at start, xdg-open for the sign-in page.
+DEPENDS = ("libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1", "xdg-utils")
+#: The Vulkan drivers of the GPUs whose own driver brings none (Intel, AMD): suggested, not required.
+RECOMMENDS = ("mesa-vulkan-drivers",)
+GLIBC = re.compile(rb"GLIBC_(\d+)\.(\d+)(?:\.(\d+))?\x00")
+
+
+def version(released_at: datetime) -> str:
+    """The window crate's version, then `+` and the commit's UTC time (Debian orders `+` suffixes, Windows shows it)."""
+    crate = tomllib.loads((WINDOW / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    return f"{crate}+{released_at.astimezone(UTC):%Y%m%d%H%M%S}"
+
+
+def publisher() -> str:
+    """Who publishes it: the project's first author (`pyproject.toml`), as `Name <email>`."""
+    author = tomllib.loads((SOURCE / "pyproject.toml").read_text(encoding="utf-8"))["project"]["authors"][0]
+    return f"{author['name']} <{author['email']}>"
+
+
+def program_bytes(program: Path) -> bytes:
+    """The program itself: read from the wheel's scripts when given the wheel."""
+    if program.suffix != ".whl":
+        return program.read_bytes()
+    with zipfile.ZipFile(program) as wheel:
+        (name,) = [name for name in wheel.namelist() if re.fullmatch(r"[^/]+\.data/scripts/galaius-window", name)]
+        return wheel.read(name)
+
+
+def glibc_needed(program: bytes) -> str:
+    """The newest C library version the program's symbols name (`2.39`); a program naming none needs any."""
+    found = [tuple(int(part or 0) for part in match.groups()) for match in GLIBC.finditer(program)]
+    newest = max(found, default=(2, 17, 0))
+    return ".".join(str(part) for part in (newest if newest[2] else newest[:2]))
+
+
+def deb(program: Path, released_at: datetime, out: Path) -> Path:
+    data = program_bytes(program)
+    stamp = int(released_at.timestamp())
+    files = {
+        f"usr/bin/{COMMAND}": (data, 0o755),
+        "usr/share/applications/galaius.desktop": ((PACKAGING / "galaius.desktop").read_bytes(), 0o644),
+        "usr/share/icons/hicolor/scalable/apps/galaius.svg": ((WINDOW / "brand" / "icon.svg").read_bytes(), 0o644),
+    }
+    control = "".join(f"{key}: {value}\n" for key, value in (
+        ("Package", COMMAND),
+        ("Version", version(released_at)),
+        ("Architecture", "amd64"),
+        ("Maintainer", publisher()),
+        ("Installed-Size", str(sum(-(-len(body) // 1024) for body, _ in files.values()))),
+        ("Depends", ", ".join((f"libc6 (>= {glibc_needed(data)})", *DEPENDS))),
+        ("Recommends", ", ".join(RECOMMENDS)),
+        ("Section", "net"),
+        ("Priority", "optional"),
+        ("Homepage", "https://galaius.ai"),
+        ("Description", "Galaius desktop app\n Galaius drawn on the GPU: your conversations and their live streams."),
+    ))
+    md5sums = "".join(f"{hashlib.md5(body).hexdigest()}  {path}\n" for path, (body, _) in sorted(files.items()))
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"{COMMAND}_{version(released_at)}_amd64.deb"
+    path.write_bytes(ar((
+        ("debian-binary", b"2.0\n"),
+        ("control.tar.xz", tar({"control": (control.encode(), 0o644), "md5sums": (md5sums.encode(), 0o644)}, stamp)),
+        ("data.tar.xz", tar(files, stamp)),
+    ), stamp))
+    return path
+
+
+def tar(files: dict[str, tuple[bytes, int]], stamp: int) -> bytes:
+    """`files` (path -> bytes, mode) as an xz tar owned by root, every folder listed before what it holds, every time `stamp`."""
+    folders = sorted({str(parent) for path in files for parent in Path(path).parents if str(parent) != "."})
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:xz", format=tarfile.GNU_FORMAT) as archive:
+        for name in [".", *folders]:
+            entry = tarfile.TarInfo("./" if name == "." else f"./{name}/")
+            entry.type, entry.mode, entry.mtime, entry.uname, entry.gname = tarfile.DIRTYPE, 0o755, stamp, "root", "root"
+            archive.addfile(entry)
+        for name, (body, mode) in sorted(files.items()):
+            entry = tarfile.TarInfo(f"./{name}")
+            entry.size, entry.mode, entry.mtime, entry.uname, entry.gname = len(body), mode, stamp, "root", "root"
+            archive.addfile(entry, io.BytesIO(body))
+    return buffer.getvalue()
+
+
+def ar(members: tuple[tuple[str, bytes], ...], stamp: int) -> bytes:
+    """The `ar` archive a .deb is (common format: names of 16 bytes at most, each member padded to an even size)."""
+    parts = [b"!<arch>\n"]
+    for name, body in members:
+        parts.append(f"{name + '/':<16}{stamp:<12}{0:<6}{0:<6}{0o100644:<8o}{len(body):<10}`\n".encode())
+        parts.append(body + (b"\n" if len(body) % 2 else b""))
+    return b"".join(parts)
+
+
+def windows(program: Path, released_at: datetime, out: Path, makensis: str) -> Path:
+    """The installer, made by NSIS from `setup.nsi` (NSIS stamps no time of its own into it)."""
+    named = version(released_at)
+    out.mkdir(parents=True, exist_ok=True)
+    path = (out / f"{COMMAND}-setup-{named}.exe").resolve()
+    numbers = (re.findall(r"\d+", named.split("+")[0]) + ["0"] * 4)[:4]
+    defines = {"OUT": path, "PROGRAM": program.resolve(), "ICON": WINDOW / "brand" / "icon.ico", "VERSION": named,
+               "FILE_VERSION": ".".join(numbers), "PUBLISHER": publisher().split(" <")[0]}
+    subprocess.run([makensis, "-V2", "-INPUTCHARSET", "UTF8", *(f"-D{key}={value}" for key, value in defines.items()), str(PACKAGING / "setup.nsi")],
+                   check=True, env=os.environ | {"SOURCE_DATE_EPOCH": str(int(released_at.timestamp()))})
+    return path
+
+
+def found_makensis(given: str | None) -> str:
+    """`--makensis`, else makensis on PATH, else where its Windows installer puts it."""
+    for candidate in (given, shutil.which("makensis"), r"C:\Program Files (x86)\NSIS\makensis.exe", r"C:\Program Files\NSIS\makensis.exe"):
+        if candidate and (shutil.which(candidate) or Path(candidate).is_file()):
+            return candidate
+    raise SystemExit("makensis not found: install NSIS, or pass --makensis")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("format", choices=("deb", "windows"))
+    parser.add_argument("--program", type=Path, required=True)
+    parser.add_argument("--released-at", type=datetime.fromisoformat, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--makensis")
+    args = parser.parse_args()
+    if args.format == "deb":
+        print(deb(args.program, args.released_at, args.out))
+    else:
+        print(windows(args.program, args.released_at, args.out, found_makensis(args.makensis)))
+
+
+if __name__ == "__main__":
+    main()
