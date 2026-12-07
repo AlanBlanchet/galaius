@@ -17,11 +17,12 @@ class SuspendClock:
 
     @staticmethod
     def _windows() -> float:
-        """Interrupt time with and without the time suspended (100 ns units, Windows 10 and later)."""
+        """Interrupt time with and without the time suspended (100 ns units, Windows 10 and later). `QueryInterruptTime` lives in
+        kernelbase where kernel32 does not export it (a windows-latest runner, 2026-12-07)."""
         biased, unbiased = ctypes.c_ulonglong(), ctypes.c_ulonglong()
-        kernel = ctypes.windll.kernel32
-        kernel.QueryInterruptTime(ctypes.byref(biased))
-        if not kernel.QueryUnbiasedInterruptTime(ctypes.byref(unbiased)):
+        query = next(found for library in ("kernel32", "kernelbase") if (found := getattr(ctypes.WinDLL(library), "QueryInterruptTime", None)) is not None)
+        query(ctypes.byref(biased))
+        if not ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(unbiased)):
             raise OSError("QueryUnbiasedInterruptTime failed")
         return (biased.value - unbiased.value) / 1e7
 
@@ -37,7 +38,7 @@ class SuspendClock:
         for read in candidates:
             try:
                 read()
-            except (OSError, AttributeError):       # a clock this kernel refuses, a function this Windows lacks
+            except (OSError, AttributeError, StopIteration):    # a clock this kernel refuses, a function this Windows lacks
                 continue
             return read
         return lambda: 0.0

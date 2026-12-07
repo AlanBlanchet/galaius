@@ -133,7 +133,8 @@ def test_clocks_that_refuse_a_read_mean_no_suspend_never_a_crash(monkeypatch: py
     """A kernel refusing the clock pair (threat-modeler F2, 2026-12-07) reads 0 from the first read on: the link holds."""
     def refused(clock: int) -> float:
         raise OSError(22, "Invalid argument")
-    monkeypatch.setattr(time, "clock_gettime", refused)
+    monkeypatch.setattr(time, "clock_gettime", refused, raising=False)
+    monkeypatch.setattr(SuspendClock, "_windows", staticmethod(lambda: refused(0)))
     monkeypatch.setattr(SuspendClock, "_read", None)
     assert SuspendClock.seconds() == 0.0 and SuspendClock.seconds() == 0.0
 
