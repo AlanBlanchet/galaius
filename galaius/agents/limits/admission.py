@@ -146,8 +146,12 @@ class Hold(BaseModel):
         return "ce PC" if self.subscription is None else f"abonnement {str(self.subscription)[:8]}"
 
     def _named(self, accounts: bool) -> str:
-        """`login_name`, then the e-mail its CLI last named for it when `accounts` (the line is his own: `_his`)."""
+        """`login_name`, then the e-mail its CLI last named for it when `accounts` (the line is his own: `_his`); a held login's
+        status names none: its subscription's own record then (the e-mail its sign-in named)."""
         account = login_accounts.account_of(quota.known_login(self.provider or "", self.subscription)) if accounts else ""
+        if accounts and not account and self.subscription is not None and Subscription.signed_in(self.subscription) \
+                and (state := _state(Subscription.of(self.subscription))) is not None:
+            account = login_accounts.email_of(state.identity.account)
         return f"{self.login_name} : {account}" if account else self.login_name
 
     @staticmethod
@@ -180,18 +184,18 @@ class Hold(BaseModel):
         if limits or other:
             other += [f"connexion {hold.provider} perdue ({hold._named(his)})" for hold in dict.fromkeys(holds) if hold.reason == "login_lost"]
         if not limits:
-            return holds[0].line(promise=promise) if not other else f"en pause : {', '.join(other)}" + (", reprise sans clic" if promise else "") + (Hold._gone(holds) if his else "")
+            return holds[0].line(promise=promise, login=named if his and (named := holds[0]._named(his)) != holds[0].login_name else "") if not other else f"en pause : {', '.join(other)}" + (", reprise sans clic" if promise else "") + (Hold._gone(holds) if his else "")
         first, *rest = limits
         named = [f"jusqu'à {first._reopens()} ({first._named(his)})", *(f"{hold.provider} jusqu'à {hold._reopens()} ({hold._named(his)})" for hold in rest), *other]
         return f"en pause : limite d'usage {first.provider} {', '.join(named)}" + (", reprise sans clic" if promise else "") + (Hold._gone(holds) if his else "")
 
-    def line(self, *, promise: bool = True) -> str:
+    def line(self, *, promise: bool = True, login: str = "") -> str:
         """The waiting run's line (`agents list`, `agents send`): « en pause : limite d'usage claude jusqu'à 17:21, reprise
         sans clic »; `promise` False where nothing waits to start it (a start refused, `Paused` outside the line)."""
         if self.reason == "usage_limit":
             return f"en pause : limite d'usage {self.provider} jusqu'à {self._reopens()}" + (", reprise sans clic" if promise else "")
         if self.reason == "login_lost":
-            return f"en pause : connexion {self.provider} perdue" + (", reprise sans clic une fois reconnectée sur ce PC (dans les 24 h : au-delà, « Continuer »)" if promise else "")
+            return f"en pause : connexion {self.provider} perdue" + (f" ({login})" if login else "") + (", reprise sans clic une fois reconnectée sur ce PC (dans les 24 h : au-delà, « Continuer »)" if promise else "")
         memory = self.cause
         assert isinstance(memory, MemoryReading)
         if memory.pc_stall_percent is not None and memory.pc_stall_release_percent is not None:

@@ -328,3 +328,26 @@ def test_an_account_a_folder_holds_or_seen_long_ago_is_never_one_to_connect_agai
     login_accounts.note("claude", own, "bbbb000000000002", "now@example.org")
     assert login_accounts.gone("claude") == []
     assert login_accounts.LoginAccounts.read().account_of("aaaa0000") == "back@example.org"
+
+
+def test_a_held_login_is_named_by_its_records_e_mail_and_a_lost_login_alone_by_its_own(tmp_path) -> None:
+    """A held login's status names no account: its subscription's record does (tester 1670678d). A line waiting on a lost login
+    alone names it too."""
+    from uuid import uuid4
+
+    from galaius_core import LoginIdentity
+
+    from galaius.agents.limits import login_accounts
+    from galaius.agents.limits.subscriptions import Subscription
+
+    own, held = tmp_path / ".claude", Subscription.create(uuid4(), "claude")
+    own.mkdir()
+    login_accounts.note("claude", own, "bbbb000000000002", "first@example.org · Org")
+    login_accounts.note("claude", held.folder, "cccc000000000003", "")
+    held.identify(LoginIdentity(account="held@example.org", login="cccc000000000003"))
+    quota.note_login("claude", "bbbb000000000002")
+    quota.note_login("claude", "cccc000000000003", subscription=held.id)
+    said = Hold.said((_held(), _held(held.id, hours=31)), promise=False)
+    assert f"(abonnement {str(held.id)[:8]} : held@example.org)" in said and "reconnecter" not in said, said
+    lost = Hold(cause=quota.Pause(reason="login_lost", at=time.time()), provider="claude")
+    assert Hold.said((lost,), promise=False) == "en pause : connexion claude perdue (ce PC : first@example.org)"
