@@ -62,6 +62,8 @@ LOOP_LAG_SECONDS = 5.0
 STALL_DUMP_SECONDS = 10.0
 #: Bytes the stall file may reach before it starts over (one stall's stacks are a few tens of KB).
 STALL_FILE_BYTES = 5_000_000
+#: Stall files of earlier link processes kept (one per process).
+STALL_FILES_KEPT = 5
 
 
 def stall_file():
@@ -70,6 +72,9 @@ def stall_file():
     path = reg.agents_dir().parent / "loop-stalls" / f"machine-{os.getpid()}.txt"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
+        # The files of earlier links (one per process): the newest STALL_FILES_KEPT stay.
+        for old in sorted(path.parent.glob("machine-*.txt"), key=lambda each: each.stat().st_mtime)[:-STALL_FILES_KEPT]:
+            old.unlink(missing_ok=True)
         stalls = open(path, "w" if path.exists() and path.stat().st_size > STALL_FILE_BYTES else "a", encoding="utf-8")
         stalls.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()}: each block below is every thread's stack, written once the loop "
                      f"answered nothing for {STALL_DUMP_SECONDS:.0f} s\n")
@@ -263,6 +268,9 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                 if late >= LOOP_LAG_SECONDS:
                     load = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
                     where = f"; every thread's stack in {stalls.name}" if stalls is not None and late >= STALL_DUMP_SECONDS else ""
+                    if stalls is not None and stalls.tell() > STALL_FILE_BYTES:   # a long-lived link stays under the cap: it starts over
+                        stalls.seek(0)
+                        stalls.truncate()
                     logger.warning("this PC's loop answered nothing for %.0f s (load average %s): the link's pings wait on it%s", late,
                                    f"{load:.0f}" if load is not None else "unknown", where)
         finally:
