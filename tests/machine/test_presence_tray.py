@@ -120,13 +120,14 @@ def test_only_a_suspend_is_a_sleep_never_a_loop_held_up(monkeypatch: pytest.Monk
 
 
 def test_the_suspend_clock_holds_still_while_this_process_is_busy_or_waits() -> None:
-    """The real clocks of this OS: a busy second and a waited one add no suspend."""
+    """The real clocks of this OS: a busy second and a waited one add no suspend (1 s of slack: a loaded PC may run another
+    process between the two reads of a pair; a sleep counts from 10 s)."""
     before = SuspendClock.seconds()
     end = time.monotonic() + 0.5
     while time.monotonic() < end:
         pass
     time.sleep(0.5)
-    assert abs(SuspendClock.seconds() - before) < 0.05
+    assert abs(SuspendClock.seconds() - before) < 1.0
 
 
 def test_clocks_that_refuse_a_read_mean_no_suspend_never_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -139,12 +140,16 @@ def test_clocks_that_refuse_a_read_mean_no_suspend_never_a_crash(monkeypatch: py
     assert SuspendClock.seconds() == 0.0 and SuspendClock.seconds() == 0.0
 
 
-@pytest.mark.parametrize("ending", ["paused", "woke"])
-def test_beats_are_answered_and_a_pause_or_a_sleep_leaves_the_link(tmp_path: Path, ending: str) -> None:
-    """Over a real websocket: each beat's ping answered marks the server heard; the pause file, or a beat that took a
-    sleep long, ends the connection with the reason the reconnect loop acts on."""
+@pytest.mark.parametrize(("ending", "left_with"), [("paused", Paused), ("suspended while a beat is sent", Woke), ("loop held up, never suspended", None)])
+def test_beats_are_answered_and_only_a_pause_or_a_suspend_leaves_the_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ending: str,
+                                                                          left_with: type[Exception] | None) -> None:
+    """Over a real websocket: each beat's ping answered marks the server heard; the pause file, or a suspend (even one landing
+    while a beat goes out), ends the connection with the reason the reconnect loop acts on; a loop held up past the sleep
+    threshold on a PC that never suspended keeps beating (2026-12-07: 13 such drops in one boot)."""
+    suspended = {"seconds": 5.0}
+    monkeypatch.setattr(SuspendClock, "seconds", classmethod(lambda cls: suspended["seconds"]))
     runner = MachineRunner(tmp_path / "machine.json")
-    runner.heartbeat_seconds = 0.05
+    runner.heartbeat_seconds, runner.woke_after_seconds = 0.05, 1.0
     runner._beat = lambda config: {}
     config = MachineConfig(server_url="http://127.0.0.1:1", workspace_id="00000000-0000-0000-0000-000000000001", machine_id="00000000-0000-0000-0000-000000000002",
                            token="t" * 40, permission_ceiling="read_only", working_directory=tmp_path)
@@ -156,15 +161,30 @@ def test_beats_are_answered_and_a_pause_or_a_sleep_leaves_the_link(tmp_path: Pat
         async with serve(echo, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             async with websockets.connect(f"ws://127.0.0.1:{port}") as socket:
+                send = socket.send
+
+                async def sending(message: str) -> None:
+                    if ending == "suspended while a beat is sent":
+                        suspended["seconds"] += 60.0
+                    await send(message)
                 beating = asyncio.create_task(runner._heartbeat(socket, config))
-                await asyncio.sleep(0.3)
-                assert runner.presence.heard is not None and time.monotonic() - runner.presence.heard < 0.2
+                deadline = time.monotonic() + 5   # waits on what it checks: a loaded PC delays beats, never this answer
+                while (runner.presence.heard is None or time.monotonic() - runner.presence.heard > 0.5) and time.monotonic() < deadline:
+                    await asyncio.sleep(0.02)
+                assert runner.presence.heard is not None and time.monotonic() - runner.presence.heard <= 0.5
                 if ending == "paused":
                     runner.presence.files.pause(True)
+                elif ending == "suspended while a beat is sent":
+                    socket.send = sending
                 else:
-                    runner.woke_after_seconds = -1.0
-                with pytest.raises(Paused if ending == "paused" else Woke):
-                    await asyncio.wait_for(beating, 2)
+                    time.sleep(1.5)               # the loop itself held up past `woke_after_seconds`
+                if left_with is None:
+                    await asyncio.sleep(0.5)
+                    assert not beating.done(), beating
+                    beating.cancel()
+                else:
+                    with pytest.raises(left_with):
+                        await asyncio.wait_for(beating, 5)
 
     asyncio.run(scenario())
 
