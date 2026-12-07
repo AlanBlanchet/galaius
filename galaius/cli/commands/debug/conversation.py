@@ -125,10 +125,11 @@ def recent(*, conversation: Annotated[str | None, Parameter(help="A conversation
     now = time.time()
     working = sum(row.status in ("running", "starting", "waiting") for row in rows)
     print(f"{covers} · {len(rows)} runs · {working} at work")
+    width = max((len(login_accounts.label(row.login)) for row in rows), default=8)   # a login shown with its e-mail widens the column for every row
     for depth, row in ([(0, row) for row in rows] if flat else _depths(rows)):
         spend = f"~${row.cost_usd:.2f}" if row.cost_usd is not None else "-"
         model_name = f"{row.provider}/{row.model}".strip("/")[:30]
-        print(f"{_when(row.started_at):>11} {row.status:<11} {row.run_id[:8]}  {'  ' * depth + row.role:<26} {model_name:<30} {login_accounts.label(row.login):<8} "
+        print(f"{_when(row.started_at):>11} {row.status:<11} {row.run_id[:8]}  {'  ' * depth + row.role:<26} {model_name:<30} {login_accounts.label(row.login):<{width}} "
               f"{_span(row.seconds(now)):>5} {spend:>9}  {_says(row, 90)}")
     if any(row.status == GONE for row in rows):
         print(f"\n{GONE}: the record says at work, its process is gone (the registry settles it later).")
