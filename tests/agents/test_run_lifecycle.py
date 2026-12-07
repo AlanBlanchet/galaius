@@ -301,6 +301,87 @@ def test_a_run_its_network_cut_resumes_only_once_its_providers_name_resolves(mon
     assert (reg.get_run("eng").resumed_cuts == 0) is (not resolves), "no step of its backoff spent while the name does not resolve"
 
 
+def _items_now(run_id, **update):
+    """Every pending or running queue item of `run_id` updated with `update`."""
+    with reg.record_lock(run_id):
+        for item in agent_queue.items_locked(run_id):
+            if item.state in {"pending", "running"}:
+                agent_queue._replace_item_locked(run_id, item.id, **update)
+
+
+def _first_hand_back(monkeypatch):
+    """`lead` ended at 1000, its critic at 1010, the critic's hand-back queued at 1020 (tester 8818ab40's cases follow)."""
+    queue, clock = _Queue(monkeypatch), [1_000.0]
+    monkeypatch.setattr(handback, "time", SimpleNamespace(time=lambda: clock[0]))
+    _ended_run("lead", 1_000.0, agent="main")
+    _ended_run("critic-1", 1_010.0, said="FAIL: first.", agent="visual-critic", parent_run_id="lead")
+    clock[0] = 1_020.0
+    assert [d.state for d in handback.hand_back("critic-1")] == ["queued"]
+    return queue, clock
+
+
+def test_second_report_ends_while_first_handback_pending_then_delivered(monkeypatch):
+    queue, clock = _first_hand_back(monkeypatch)
+    _ended_run("critic-2", 1_030.0, said="PASS: second.", agent="visual-critic", parent_run_id="lead")
+    clock[0] = 1_040.0
+    assert handback.hand_back("critic-2") == [], "asker has a pending item: held"
+    _items_now("lead", state="replied", started_at=1_050.0, finished_at=1_100.0)   # lead read it, its turn ended
+    reg._merge_record_locked("lead", {"finished_at": 1_100.0})
+    clock[0] = 1_110.0
+    out = handback.hand_back("critic-2")
+    assert [d.run_id for d in out] == ["lead"], queue.sent
+    assert "PASS: second." in queue.sent[-1][1] and "FAIL: first." not in queue.sent[-1][1], queue.sent[-1][1]
+    assert handback.hand_back("critic-2") == [] and handback.hand_back("critic-1") == [] and len(queue.sent) == 2
+
+
+def test_second_report_ends_while_first_pending_then_first_expires(monkeypatch):
+    queue, clock = _first_hand_back(monkeypatch)
+    _ended_run("critic-2", 1_030.0, said="PASS: second.", agent="visual-critic", parent_run_id="lead")
+    queue.expire()
+    clock[0] = 1_040.0
+    out = handback.hand_back("critic-2")
+    assert [d.run_id for d in out] == ["lead"]
+    assert "PASS: second." in queue.sent[-1][1] and "FAIL: first." in queue.sent[-1][1]
+    assert handback.hand_back("critic-2") == [] and handback.hand_back("critic-1") == [] and len(queue.sent) == 2
+
+
+def test_expired_handback_asker_resumed_by_a_person_since(monkeypatch):
+    queue, clock = _first_hand_back(monkeypatch)
+    queue.expire()
+    clock[0] = 1_010.0 + 3 * 3600
+    assert handback.hand_back("critic-1") == []
+    reg._merge_record_locked("lead", {"finished_at": clock[0] + 60})   # a person's message woke it; its turn ended
+    clock[0] += 120
+    out = handback.hand_back("critic-1")
+    assert [d.run_id for d in out] == ["lead"] and "FAIL: first." in queue.sent[-1][1]
+    assert handback.hand_back("critic-1") == [] and len(queue.sent) == 2, "once"
+    _items_now("lead", state="replied", started_at=clock[0], finished_at=clock[0] + 30)
+    reg._merge_record_locked("lead", {"finished_at": clock[0] + 30})
+    clock[0] += 60
+    assert handback.hand_back("critic-1") == [] and len(queue.sent) == 2, "read: never again"
+
+
+def test_handback_stopped_mid_turn_is_not_handed_again(monkeypatch):
+    """The asker's turn read the hand-back, a person stopped it (`registry.stop` -> cancel_pending_locked cancels the running item)."""
+    queue, clock = _first_hand_back(monkeypatch)
+    _items_now("lead", state="running", started_at=1_030.0)
+    with reg.record_lock("lead"):
+        agent_queue.cancel_pending_locked("lead")
+    reg._merge_record_locked("lead", {"status": "done", "finished_at": 1_200.0})   # resumed by the person later, ended
+    clock[0] = 1_210.0
+    out = handback.hand_back("critic-1")
+    assert out == [] and len(queue.sent) == 1, ("the report it read mid-turn handed again", queue.sent[-1][1][:80])
+
+
+def test_handback_withdrawn_unread_stays_owed(monkeypatch):
+    queue, clock = _first_hand_back(monkeypatch)
+    with reg.record_lock("lead"):
+        agent_queue.cancel_pending_locked("lead")   # stopped before it started: never read
+    reg._merge_record_locked("lead", {"finished_at": 1_200.0})
+    clock[0] = 1_210.0
+    assert [d.run_id for d in handback.hand_back("critic-1")] == ["lead"] and len(queue.sent) == 2
+
+
 @pytest.mark.parametrize(("cause", "at", "held"), [
     ("usage_limit", 0.0, True), ("network_lost", 0.0, True), ("overloaded", 0.0, True),   # each times its own resume
     ("login_lost", None, True),                                                              # waits for a sign-in

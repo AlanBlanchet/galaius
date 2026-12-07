@@ -632,9 +632,10 @@ def _reported(run_id: str, *, to: str, since: float) -> bool:
 
 
 def _undelivered(run_id: str) -> frozenset[str]:
-    """The message ids of run `run_id`'s queue items that ended undelivered (`failed`, `cancelled`), read without its lock."""
+    """The message ids of run `run_id`'s queue items that ended (`failed`, `cancelled`) before any turn took them (`started_at`), read
+    without its lock: one a turn took was read, a person's stop of that turn cancelling it after (tester 8818ab40)."""
     from galaius.agents import agent_queue   # noqa: PLC0415 — circular: the queue reads relations (`ask_lines` reads it the same way)
-    return frozenset(item.message_id for item in agent_queue.items_seen(run_id) if item.state in {"failed", "cancelled"})
+    return frozenset(item.message_id for item in agent_queue.items_seen(run_id) if item.state in {"failed", "cancelled"} and item.started_at is None)
 
 
 def _last_ask(run: reg.AgentRun, asker: str) -> str:
