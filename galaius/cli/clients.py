@@ -187,6 +187,21 @@ class ClientTarget(BaseModel):
     def _has_server(self, path: Path, name: str) -> bool:
         return False
 
+    def user_servers(self) -> dict[str, dict]:
+        """The servers its user-level config lists, by name (read-only; a project's config is never read): {} when it
+        has none, or its file is missing or unreadable."""
+        return {}
+
+    @staticmethod
+    def _table(path: Path | None, read, key: str) -> dict[str, dict]:
+        """`path` parsed by `read`, its top-level `key` table's entries that are tables; {} for anything else."""
+        try:
+            document = read(path.expanduser().read_text(encoding="utf-8")) if path is not None else {}
+        except (OSError, ValueError):  # missing, JSONC with comments, malformed TOML
+            return {}
+        servers = document.get(key) if isinstance(document, dict) else None
+        return {str(name): entry for name, entry in servers.items() if isinstance(entry, dict)} if isinstance(servers, dict) else {}
+
 
 class JsonClient(ClientTarget):
     """Clients configured by a JSON object of named servers.
@@ -235,6 +250,9 @@ class JsonClient(ClientTarget):
             return False
         return name in (document.get(self.top_key) or {})
 
+    def user_servers(self) -> dict[str, dict]:
+        return self._table(self.user_path, json.loads, self.top_key)
+
     def forget(self, name, scope, project):
         path = self.path_for(scope, project)
         if path is None or not path.exists():
@@ -254,6 +272,9 @@ class TomlClient(ClientTarget):
     """Codex — user registration through its CLI, project registration through trusted TOML."""
 
     cli: str = "codex"
+
+    def user_servers(self) -> dict[str, dict]:
+        return self._table(self.user_path, tomllib.loads, "mcp_servers")
 
     def install(self, server, scope, project, dry_run):
         server.require_available()
@@ -395,6 +416,11 @@ class CliClient(ClientTarget):
     """Claude Code — registration delegated to ``claude mcp add`` (handles scope + state)."""
 
     cli: str = "claude"
+    #: Where its user-scope servers are: the top-level `mcpServers` of this file (its per-project tables are never read).
+    servers_file: Path | None = None
+
+    def user_servers(self) -> dict[str, dict]:
+        return self._table(self.servers_file, json.loads, "mcpServers")
 
     def install(self, server, scope, project, dry_run):
         cmd = [self.cli, "mcp", "add", "--scope", scope.value]
@@ -481,7 +507,7 @@ def _claude_desktop_path() -> Path:
 # Registry — instantiating each target registers it via model_post_init.
 CliClient(
     id="claude", label="Claude Code", doc_url="https://code.claude.com/docs/en/mcp",
-    note="Persisted by `claude mcp add`; supports user and project scopes.",
+    note="Persisted by `claude mcp add`; supports user and project scopes.", servers_file=Path("~/.claude.json"),
 )
 JsonClient(
     id="cursor", label="Cursor", doc_url="https://cursor.com/docs/context/mcp",
