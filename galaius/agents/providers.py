@@ -709,7 +709,7 @@ class AgentProvider(ABC):
             socket.getaddrinfo(self.fenced.egress[0], 443, type=socket.SOCK_STREAM)
         except socket.gaierror:
             return False
-        except OSError:
+        except (OSError, ValueError):   # no lookup's answer (a name the resolver cannot encode): its turn decides
             return True
         return True
 

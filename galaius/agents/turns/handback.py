@@ -250,11 +250,12 @@ def _resume(asker_id: str) -> messaging.Delivery | None:
     if time.time() - max(asker.finished_at, ended[-1].finished_at or 0.0) > Config().agent_message_expiry_hours * 3600:
         return None
     reports = [Report.answering(run, asker_id) for run in ended]
-    # One message per ended turn and newest report: every reader of the same ending queues it once, and a report that ends after
-    # that turn's hand-back expired is a message of its own (11-27: 8b35f2f3's verdict met 04e207c3's expired one and was refused).
+    # One message per ended turn and newest report's ending: every reader of the same ending queues it once, and a report that ends
+    # after that turn's hand-back expired is a message of its own, the same child ending again too (11-27: 8b35f2f3's verdict met
+    # 04e207c3's expired one and was refused).
     return messaging.deliver_message(
         asker.run_id, "\n\n".join(report.section() for report in reports), sender=reports[-1].run_id,
-        message_id=f"handback-{asker.finished_at:.6f}-{reports[-1].run_id}", only_if_idle=True,
+        message_id=f"handback-{asker.finished_at:.6f}-{reports[-1].run_id}-{ended[-1].finished_at:.6f}", only_if_idle=True,
         turn=agent_queue.MessageTurn(reports=tuple(report.run_id for report in reports)),
     )
 
