@@ -3,7 +3,7 @@
 For a debugging agent (or the person) who would otherwise write a script over the run records. One query engine
 (`galaius.agents.run_ledger`) behind every verb; the filters are options, never a command per question. A run asking
 reads ITS conversation by default (`--all` for every conversation on this computer); `--json` for another program.
-Reads local files only: no server, no run derived, no secret printed (a login shows as its 8-character digest)."""
+Reads local files only: no server, no run derived, no secret printed (a login shows as its 8-character digest, then the e-mail its CLI named when known)."""
 
 import json
 import sys
@@ -19,6 +19,7 @@ from galaius.agents.pc_state import Live
 from galaius.agents import run_ledger
 from galaius.agents.run_ledger import GONE, RunLedger, RunQuery, RunRow, Said, Stats, own_conversation, parse_since, stats
 from galaius.agents import messaging
+from galaius.agents.limits import login_accounts
 from galaius.agents.history.run_efficiency import Efficiency, EfficiencyLimits, assess, findings, look
 from galaius.agents.run_slowness import Slowness, slowness
 
@@ -127,7 +128,7 @@ def recent(*, conversation: Annotated[str | None, Parameter(help="A conversation
     for depth, row in ([(0, row) for row in rows] if flat else _depths(rows)):
         spend = f"~${row.cost_usd:.2f}" if row.cost_usd is not None else "-"
         model_name = f"{row.provider}/{row.model}".strip("/")[:30]
-        print(f"{_when(row.started_at):>11} {row.status:<11} {row.run_id[:8]}  {'  ' * depth + row.role:<26} {model_name:<30} {(row.login or '-')[:8]:<8} "
+        print(f"{_when(row.started_at):>11} {row.status:<11} {row.run_id[:8]}  {'  ' * depth + row.role:<26} {model_name:<30} {login_accounts.label(row.login):<8} "
               f"{_span(row.seconds(now)):>5} {spend:>9}  {_says(row, 90)}")
     if any(row.status == GONE for row in rows):
         print(f"\n{GONE}: the record says at work, its process is gone (the registry settles it later).")
@@ -150,7 +151,7 @@ def last(run_id: list[str], *, chars: Annotated[int, Parameter(help="Clip the re
             print(ending.model_dump_json())
             continue
         run = ending.run
-        print(f"===== {run.run_id[:8]} {run.role} · {run.status} · {run.provider}/{run.model} · login {(run.login or '-')[:8]} · "
+        print(f"===== {run.run_id[:8]} {run.role} · {run.status} · {run.provider}/{run.model} · login {login_accounts.label(run.login)} · "
               f"started {_when(run.started_at)} · ran {_span(run.seconds(time.time()))}")
         for label, value in (("cut", run.cut), ("exit code", "" if run.exit_code in (None, 0) else str(run.exit_code)), ("relaunched from", run.relaunched_from),
                              ("successor run", run.successor), ("resumed after cuts", str(run.resumed_cuts) if run.resumed_cuts else ""),

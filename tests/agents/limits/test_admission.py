@@ -280,3 +280,51 @@ def test_a_stall_the_agents_make_themselves_holds_no_turn(tmp_path, group_stall,
     memory = SoftMemory(soft_percent=85, release_percent=80, cgroup=tmp_path / "slice", stall_percent=5, stall_release_percent=1,
                         pressure=tmp_path / "pressure")
     assert (memory.hold() is not None) is held
+
+
+# ───────────────────────── the accounts a waiting line names ─────────────────────────
+
+def _held(subscription=None, *, hours: int = 30) -> Hold:
+    return Hold(cause=quota.Pause(reason="usage_limit", at=time.time(), until=time.time() + hours * 3600), provider="claude", subscription=subscription)
+
+
+@pytest.mark.parametrize("member", [False, True])
+def test_a_line_waiting_on_every_login_names_their_accounts_and_the_one_this_pc_no_longer_holds(tmp_path, member: bool) -> None:
+    """The member (2026-12-03 to 12-07): `~/.claude` signed into the account his subscription already was, his other account
+    seen here the day before left the PC, and the line said only « limite d'usage claude jusqu'à 07/12 23:01 ». A member's run
+    on a lent PC holds its lent subscription alone: its line names no account of the owner."""
+    from uuid import uuid4
+
+    from galaius.agents.limits import login_accounts
+    from galaius.agents.limits.subscriptions import Subscription
+
+    own, held = tmp_path / ".claude", Subscription.create(uuid4(), "claude")
+    own.mkdir()
+    day_ago = time.time() - 86400
+    login_accounts.note("claude", own, "aaaa000000000001", "other@example.org · Org", now=day_ago)
+    login_accounts.note("claude", own, "bbbb000000000002", "first@example.org · Org", now=time.time())
+    login_accounts.note("claude", held.folder, "cccc000000000003", "")
+    quota.note_login("claude", "bbbb000000000002")
+    quota.note_login("claude", "cccc000000000003", subscription=held.id)
+    holds = (_held(held.id),) if member else (_held(), _held(held.id, hours=31))
+    said = Hold.said(holds, promise=False)
+    if member:
+        assert "@" not in said, said
+    else:
+        assert "(ce PC : first@example.org)" in said and f"(abonnement {str(held.id)[:8]})" in said, said
+        assert said.endswith(f"; other@example.org n'est plus connecté sur ce PC (vu le {datetime.fromtimestamp(day_ago):%d/%m}) : "
+                             "le reconnecter dans Facturation › Abonnements"), said
+
+
+def test_an_account_a_folder_holds_or_seen_long_ago_is_never_one_to_connect_again(tmp_path) -> None:
+    from galaius.agents.limits import login_accounts
+
+    own, other = tmp_path / ".claude", tmp_path / "other"
+    own.mkdir(), other.mkdir()
+    login_accounts.note("claude", own, "aaaa000000000001", "back@example.org")
+    login_accounts.note("claude", own, "bbbb000000000002", "now@example.org")
+    login_accounts.note("claude", other, "aaaa000000000001", "back@example.org")   # the same account, now in another folder
+    login_accounts.note("claude", own, "dddd000000000004", "old@example.org", now=time.time() - login_accounts.FORGOTTEN_AFTER_SECONDS - 60)
+    login_accounts.note("claude", own, "bbbb000000000002", "now@example.org")
+    assert login_accounts.gone("claude") == []
+    assert login_accounts.LoginAccounts.read().account_of("aaaa0000") == "back@example.org"

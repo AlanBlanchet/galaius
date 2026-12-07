@@ -44,7 +44,7 @@ from galaius import installed_version
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.transport.events import HARNESS_INPUT, AgentEvent, CompactionTrigger, RunCut, UsageLedger, instant, stream_lines
 from galaius.usage_dialects import UsageDialect
-from galaius.agents.limits import held
+from galaius.agents.limits import held, login_accounts
 from galaius.agents.limits.quota import OVERLOADED as _OVERLOADED, POOLS, REFUSAL, ModelPool
 from galaius.agents.catalog.profiles import overlay_for
 from galaius.agents.catalog.vocabulary import CLAUDE_VOCABULARY, CODEX_VOCABULARY, VIBE_VOCABULARY, ApprovalIntent, HarnessVocabulary, TouchScope, ThinkingLevel
@@ -764,7 +764,9 @@ class AgentProvider(ABC):
             said, identity = (answered[0] or said, answered[1]) if answered[1] else (said, identity)
         if (form := self.held) is not None and form.variable is not None and (token := env.get(form.variable)):  # a held login's status names no account: its token tells it apart
             identity += "\0" + hashlib.sha256(token.encode()).hexdigest()
-        return LoginStatus(signed_in=True, account=said[:200], login=hashlib.sha256(identity.encode()).hexdigest()[:16])
+        login = hashlib.sha256(identity.encode()).hexdigest()[:16]
+        login_accounts.note(self.name, self.auth_home(env), login, said)
+        return LoginStatus(signed_in=True, account=said[:200], login=login)
 
     def login_identity(self, stdout: str, stderr: str) -> str:
         """The part of the status answer that names the login's account (`login_status`): its stdout, never a

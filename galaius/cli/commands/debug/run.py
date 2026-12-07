@@ -11,6 +11,7 @@ from typing import Annotated
 
 from cyclopts import Parameter
 
+from galaius.agents.limits import login_accounts
 from galaius.agents.run_describe import Branch, RunDescription, describe
 from galaius.agents.run_ledger import RunLedger
 from galaius.diagnostics import health
@@ -55,7 +56,7 @@ def run(run_id: Annotated[str | None, Parameter(help="The run's id or its first 
 
 def _print(report: RunDescription, chars: int) -> None:
     now, row = time.time(), report.run
-    print(f"{row.run_id} {row.role} · {row.status} · {row.provider}/{row.model} · login {(row.login or '-')[:8]} · started {_when(row.started_at)} · ran {health.span(row.seconds(now))}")
+    print(f"{row.run_id} {row.role} · {row.status} · {row.provider}/{row.model} · login {login_accounts.label(row.login)} · started {_when(row.started_at)} · ran {health.span(row.seconds(now))}")
     if row.task:
         print(f"task: {row.task}")
     where = f"cwd {report.cwd}" if report.cwd else ""

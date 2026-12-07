@@ -20,10 +20,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from galaius.agents.limits import quota
+from galaius.agents.limits import login_accounts, quota
 from galaius.agents import registry as reg
 from galaius.agents.limits.ceiling import RUN_SCOPE_PREFIX, slice_cgroup
-from galaius.agents.limits.subscriptions import Subscription
+from galaius.agents.limits.subscriptions import Subscription, SubscriptionState
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
@@ -142,24 +142,48 @@ class Hold(BaseModel):
 
     @property
     def login_name(self) -> str:
-        """The login it holds, as the line names it: this PC's own, or a subscription by its short id (never an account name)."""
+        """The login it holds, as the line names it: this PC's own, or a subscription by its short id."""
         return "ce PC" if self.subscription is None else f"abonnement {str(self.subscription)[:8]}"
+
+    def _named(self, accounts: bool) -> str:
+        """`login_name`, then the e-mail its CLI last named for it when `accounts` (the line is his own: `_his`)."""
+        account = login_accounts.account_of(quota.known_login(self.provider or "", self.subscription)) if accounts else ""
+        return f"{self.login_name} : {account}" if account else self.login_name
+
+    @staticmethod
+    def _his(holds: Sequence[Hold]) -> bool:
+        """Whether the line goes to this PC's owner: it holds the PC's own login among others walked. A member's run on a lent PC
+        runs on its lent subscription alone, so its line never names an account of the owner."""
+        return any(hold.subscription is None and hold.provider for hold in holds)
+
+    @staticmethod
+    def _gone(holds: Sequence[Hold]) -> str:
+        """The account to connect again, in one clause, when every login of a program is held: the one this PC last held that
+        none of its folders holds now (`login_accounts.gone`), never one a subscription signed in here names; "" none."""
+        here = {state.identity.account.lower() for subscription in Subscription.all() if (state := _state(subscription)) is not None and state.identity.account}
+        for provider in dict.fromkeys(hold.provider for hold in holds if hold.provider):
+            for seen in login_accounts.gone(provider):
+                if seen.account.lower() not in here:
+                    return (f" ; {seen.account} n'est plus connecté sur ce PC (vu le {datetime.fromtimestamp(seen.seen):%d/%m}) : "
+                            "le reconnecter dans Facturation › Abonnements")
+        return ""
 
     @staticmethod
     def said(holds: Sequence[Hold], *, promise: bool = True) -> str:
         """The line of a turn waiting on `holds` (never empty): the usage limits, each login named with its reopening, the first
         to reopen ahead (« en pause : limite d'usage claude jusqu'à 17:21 (ce PC), claude jusqu'à demain 09:00 (abonnement
         be6a6546), reprise sans clic »); with no usage limit among them, the first one's own line."""
+        his = Hold._his(holds)
         limits = sorted((hold for hold in dict.fromkeys(holds) if hold.reason == "usage_limit" and hold.switch != "unread"),
                         key=lambda hold: hold.until or math.inf)
-        other = [f"usage {hold.provider} non lu ({hold.login_name})" for hold in dict.fromkeys(holds) if hold.switch == "unread"]
+        other = [f"usage {hold.provider} non lu ({hold._named(his)})" for hold in dict.fromkeys(holds) if hold.switch == "unread"]
         if limits or other:
-            other += [f"connexion {hold.provider} perdue ({hold.login_name})" for hold in dict.fromkeys(holds) if hold.reason == "login_lost"]
+            other += [f"connexion {hold.provider} perdue ({hold._named(his)})" for hold in dict.fromkeys(holds) if hold.reason == "login_lost"]
         if not limits:
-            return holds[0].line(promise=promise) if not other else f"en pause : {', '.join(other)}" + (", reprise sans clic" if promise else "")
+            return holds[0].line(promise=promise) if not other else f"en pause : {', '.join(other)}" + (", reprise sans clic" if promise else "") + (Hold._gone(holds) if his else "")
         first, *rest = limits
-        named = [f"jusqu'à {first._reopens()} ({first.login_name})", *(f"{hold.provider} jusqu'à {hold._reopens()} ({hold.login_name})" for hold in rest), *other]
-        return f"en pause : limite d'usage {first.provider} {', '.join(named)}" + (", reprise sans clic" if promise else "")
+        named = [f"jusqu'à {first._reopens()} ({first._named(his)})", *(f"{hold.provider} jusqu'à {hold._reopens()} ({hold._named(his)})" for hold in rest), *other]
+        return f"en pause : limite d'usage {first.provider} {', '.join(named)}" + (", reprise sans clic" if promise else "") + (Hold._gone(holds) if his else "")
 
     def line(self, *, promise: bool = True) -> str:
         """The waiting run's line (`agents list`, `agents send`): « en pause : limite d'usage claude jusqu'à 17:21, reprise
@@ -370,3 +394,11 @@ def turn_hold(provider: str, subscription: UUID | None, memory: SoftMemory | Non
     """Why a turn of this login does not start now: its login held, else the memory hold (`memory` None: no soft limit);
     None: it may start."""
     return Hold.of_login(provider, subscription, now=now) or (memory.hold(now=now) if memory is not None else None)
+
+
+def _state(subscription: Subscription) -> SubscriptionState | None:
+    """Its folder's record; None when it cannot be read now."""
+    try:
+        return subscription.state()
+    except (OSError, ValueError):
+        return None
