@@ -442,9 +442,10 @@ def test_a_channel_that_keeps_failing_tells_its_page_why_once(tmp_path: Path, mo
 
     monkeypatch.setattr(websockets, "connect", connect)
     def post(url, timeout, **options):
-        if url.endswith("/v1/machine/error-events"):   # the PC's error counter flushes from the connection's upkeep when its tick falls inside this run: a loaded computer made it a third post
-            return httpx.Response(204)
-        sent.append(httpx.Request("POST", url, **options))
+        # Only what this channel's failure posts: on a loaded computer the runner's other upkeep (the error counter's flush, a
+        # watcher's own report) falls inside this run and made a third post (2026-11, 2026-12-07 at load 115).
+        if "channel_unreachable" in json.dumps(options.get("json") or {}):
+            sent.append(httpx.Request("POST", url, **options))
         return httpx.Response(204)
 
     monkeypatch.setattr(httpx, "post", post)
@@ -462,14 +463,14 @@ def test_a_channel_that_keeps_failing_tells_its_page_why_once(tmp_path: Path, mo
     assert asked.url.path == "/v1/machine/error-report" and question["kind"] == "channel_unreachable"
     assert "CERTIFICATE_VERIFY_FAILED" in question["message"] and token not in question["message"] and set(question) == {"id", "kind", "message"}
     reports = problems.drafts()
-    (draft,) = reports.drafts()
+    (draft,) = [draft for draft in reports.drafts() if draft.question.kind == "channel_unreachable"]
     assert draft.asked and reports.prepare(config, "channel_unreachable", draft.question.message, ()).id == draft.id and len(sent) == 2, "the same problem is asked once"
 
     # Its owner said yes on the PC's page: the next look uploads that draft, once, then forgets it.
     uploaded: list[httpx.Request] = []
     monkeypatch.setattr(httpx, "get", lambda url, timeout, **options: httpx.Response(200, json={"id": str(draft.id)}))
     monkeypatch.setattr(httpx, "put", lambda url, timeout, **options: uploaded.append(httpx.Request("PUT", url, **options)) or httpx.Response(201))
-    assert reports.deliver(config) == 1 and reports.drafts() == []
+    assert reports.deliver(config) == 1 and draft.id not in {kept.id for kept in reports.drafts()}
     assert uploaded[0].url.path == f"/v1/machine/error-report/{draft.id}" and token not in uploaded[0].content.decode()
     assert reports.deliver(config) == 0, "nothing left to send"
 
