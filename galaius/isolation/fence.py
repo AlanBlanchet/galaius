@@ -27,8 +27,8 @@ before it is moved out (an instruction file in a subfolder: until the turn ends)
 
 import ctypes
 import errno
-import fnmatch
 import functools
+import ipaddress
 import json
 import os
 import platform
@@ -250,6 +250,17 @@ class Fence(BaseModel):
     keys: tuple[str, ...] = ()
     #: Whether `TOOLS_SOCKET` is served (`FenceSpec.lends`).
     lends: bool = False
+    #: Whether the media relay is served beside the egress proxy (`MEDIA_SOCKET`): an agent's fence, never a server's.
+    media: bool = True
+    #: The whole environment inside, `HOME` and the proxy variables aside (`ServerFence`); None: the starter's, its secrets
+    #: but `keys` dropped, with `inside_environment` added.
+    environment: dict[str, str] | None = None
+    #: Whether `SERVER_SYSCALLS` are refused inside (bubblewrap's `--seccomp`).
+    seccomp: bool = False
+    #: Whether egress reaches public addresses only (`EgressProxy.public`).
+    public: bool = False
+    #: The system folders and files shown read-only (None: `SYSTEM` whole, an agent's).
+    system: tuple[str, ...] | None = None
     MODULE: ClassVar[str] = "galaius.isolation.fence"
 
     def command(self, argv: list[str]) -> list[str]:
@@ -258,7 +269,9 @@ class Fence(BaseModel):
         bwrap = shutil.which("bwrap") or "bwrap"
         view = ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--unshare-net", "--unshare-cgroup-try", "--die-with-parent", "--new-session",
                 "--disable-userns"]
-        for folder in SYSTEM:
+        # A given environment: bubblewrap's own is cleared first (it was started with a fixed one, `Outer.run`), then set whole.
+        view += ["--clearenv"] if self.environment is not None else []
+        for folder in SYSTEM if self.system is None else self.system:
             view += ["--ro-bind-try", folder, folder]
         for folder in MERGED:
             view += ["--symlink", os.readlink(folder), folder] if os.path.islink(folder) else ["--ro-bind-try", folder, folder]
@@ -275,14 +288,17 @@ class Fence(BaseModel):
         for link, target in self.links:
             view += ["--symlink", str(target), str(link)]
         view += ["--setenv", "HOME", str(self.home)]
-        for name, value in inside_environment().items():
+        for name, value in (inside_environment() if self.environment is None else self.environment).items():
             view += ["--setenv", name, value]
         for name in UNSET:
             view += ["--unsetenv", name]
         view += ["--chdir", str(self.cwd)]
+        if self.seccomp:
+            view += ["--seccomp", SECCOMP_FD]
         inner = [sys.executable, "-I", "-c", INNER, f"{EGRESS_MOUNT}/egress.sock", *argv]
         guard = SteeringGuard(reviews=self.reviews, guards=self.guards)
-        return Outer(hosts=self.egress, guard=guard, keys=self.keys, media=True, lends=self.lends).command([bwrap, *view, "--", *inner])
+        return Outer(hosts=self.egress, guard=guard, keys=self.keys, media=self.media, lends=self.lends, environment=self.environment,
+                     seccomp=self.seccomp, public=self.public).command([bwrap, *view, "--", *inner])
 
 
 class Scan(BaseModel):
@@ -539,6 +555,66 @@ class FenceSpec(BaseModel):
         return binds
 
 
+class ServerFence(BaseModel):
+    """The fence an MCP server package runs in on this PC (a member's server, started for the agent holding it): the
+    system folders, its own install folders and the programs it starts read-only, an empty home it starts in, nothing
+    else of the PC. Its environment is `PASSED` (where set), a `PATH` of its programs' and the system's folders, and the
+    variables it is `given` (its own settings), nothing else (`HOME`, bubblewrap's `PWD` and `INNER`'s proxy aside); HTTPS only to the hosts it names (`egress`), each named
+    exactly and reached at public addresses only; `SERVER_SYSCALLS` refused; no media relay, no lent tools, no UNIX
+    socket of the PC but the egress proxy's. Linux only, as `Fence` is (`available`)."""
+
+    model_config = ConfigDict(frozen=True)
+    #: The program it starts (node, a venv's python, a binary): its interpreter and install folder are shown with it.
+    program: Path
+    #: The folders its code is in (an npm prefix, a venv): read-only.
+    installed: tuple[Path, ...] = ()
+    egress: tuple[str, ...] = ()
+    given: dict[str, str] = Field(default_factory=dict)
+    #: The variables of the starter's environment it keeps (a locale, a time zone): none that names a person, a session or a key.
+    PASSED: ClassVar[tuple[str, ...]] = ("LANG", "LC_ALL", "LC_CTYPE", "TZ")
+    #: The home folder it starts in: an empty one, gone when it ends.
+    HOME: ClassVar[Path] = Path("/home/mcp")
+    #: The system it sees: `/usr` and, of `/etc`, what a runtime loads (the dynamic loader, certificates, the time zone,
+    #: name-service and MIME tables); never the PC's own settings (fstab, hostname, machine-id), `/opt`, `/snap` or `/sys`.
+    SHOWN: ClassVar[tuple[str, ...]] = ("/usr", *(f"/etc/{name}" for name in (
+        "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "ssl", "ca-certificates", "ca-certificates.conf", "pki", "alternatives", "localtime",
+        "nsswitch.conf", "host.conf", "gai.conf", "protocols", "services", "mime.types")))
+    SYSTEM_PATH: ClassVar[tuple[str, ...]] = ("/usr/local/bin", "/usr/bin", "/bin")
+
+    def environment(self) -> dict[str, str]:
+        """Its whole environment, `HOME` and the proxy variables `INNER` sets aside."""
+        folders = dict.fromkeys((str(self.program.parent), *self.SYSTEM_PATH))
+        return {**{name: os.environ[name] for name in self.PASSED if name in os.environ}, "PATH": ":".join(folders), **self.given}
+
+    def build(self) -> Fence:
+        """The fence, every folder it shows derived from what the runner resolved: `program` (followed to its real file) and
+        its installation, `installed`, galaius's own interpreter. Never from a file a package wrote: no `#!` line is followed
+        and no venv's `pyvenv.cfg` is read (a wheel overwrites it). ValueError when `program` is a script: a script is
+        started after an interpreter the runner resolved, in argv."""
+        resolved = self.program.resolve()
+        with resolved.open("rb") as start:
+            if start.read(2) == b"#!":
+                raise ValueError(f"{self.program} is a script: start it after an interpreter (its argv), never by its #! line")
+        reached, roots = [self.program, resolved], [_install_root(resolved), _prefix(resolved), *self.installed]
+        paths, folders = _runs_from(Path(sys.executable))  # `INNER`'s own interpreter: galaius's installation, never a package's
+        reached += paths
+        roots += folders
+        home, binds = Path.home().resolve(), []
+        for root in dict.fromkeys(root.resolve() for root in roots):
+            if root.is_dir() and not any(root.is_relative_to(folder) for folder in self.SHOWN) and not home.is_relative_to(root) \
+                    and not any(root.is_relative_to(bind.target) for bind in binds):
+                binds = [bind for bind in binds if not bind.target.is_relative_to(root)] + [FenceBind(source=root, target=root, writable=False)]
+        shown = (*(Path(folder) for folder in (*self.SHOWN, *MERGED)), *(bind.target for bind in binds))
+        links = tuple({link: target for path in reached for link, target in _links(path)
+                       if not any(link.is_relative_to(folder) or folder.is_relative_to(link) for folder in shown)}.items())
+        return Fence(home=self.HOME, cwd=self.HOME, binds=tuple(binds), links=links, egress=self.egress, media=False,
+                     environment=self.environment(), seccomp=True, public=True, system=self.SHOWN)
+
+    def command(self, argv: list[str]) -> list[str]:
+        """`argv` (starting with `program`) run inside this fence."""
+        return self.build().command(argv)
+
+
 def _private(folder: Path) -> Path:
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     return folder
@@ -653,9 +729,11 @@ def fenced(argv: list[str], fence: FenceSpec | None, cli: FencedProgram, program
 
 class EgressProxy(BaseModel):
     """The one way out of a fence: an HTTP CONNECT proxy on a UNIX socket, opening a tunnel only to
-    port 443 of a named host (never an address, never plain HTTP)."""
+    port 443 of a host named exactly (never a pattern, never an address, never plain HTTP); when `public`,
+    only to a name whose every address is a public one, the tunnel opened to the address checked."""
 
     hosts: tuple[str, ...]
+    public: bool = False
 
     def target(self, request_line: str) -> tuple[str, int] | None:
         method, _, rest = request_line.partition(" ")
@@ -663,7 +741,29 @@ class EgressProxy(BaseModel):
         host, _, port = authority.rpartition(":")
         if method != "CONNECT" or port != "443" or not host or host.replace(".", "").isdigit() or ":" in host:
             return None
-        return (host, 443) if any(fnmatch.fnmatch(host.lower(), pattern) for pattern in self.hosts) else None
+        return (host, 443) if host.lower() in {name.lower() for name in self.hosts} else None
+
+    def addresses(self, host: str) -> tuple[str, ...]:
+        """Where a tunnel to `host` may be opened, in the resolver's order; none when `public` and any of its addresses is
+        not public or lies in one of this PC's own networks (a name a stranger chose can point at this PC's network:
+        192.168.x, 127.0.0.1, a VPN's 100.64.x, this PC's own global IPv6 address or a neighbour's in its prefix)."""
+        found = tuple(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)))
+        if not self.public:
+            return found
+        own = own_networks()
+        reachable = all((address := ipaddress.ip_address(part.split("%")[0])).is_global and not any(address in network for network in own) for part in found)
+        return found if reachable else ()
+
+    @staticmethod
+    def _open(addresses: tuple[str, ...]) -> socket.socket:
+        """A connection to port 443 of the first of `addresses` that answers (each checked by `addresses`, never resolved again)."""
+        failure: OSError = OSError("no address")
+        for address in addresses:
+            try:
+                return socket.create_connection((address, 443), timeout=20)
+            except OSError as error:
+                failure = error
+        raise failure
 
     def serve(self, path: str) -> None:
         server = socket.socket(socket.AF_UNIX)
@@ -683,12 +783,17 @@ class EgressProxy(BaseModel):
                 head += chunk
             line = head.split(b"\r\n", 1)[0].decode("latin-1")
             target = self.target(line)
-            if target is None:
-                print(f"galaius fence: refused {line[:200]}", file=sys.stderr)
+            try:
+                addresses = () if target is None else self.addresses(target[0])
+            except OSError:
+                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                return
+            if not addresses:
+                print(f"galaius fence: refused {line[:200]!r}", file=sys.stderr)
                 client.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
                 return
             try:
-                upstream = socket.create_connection(target, timeout=20)
+                upstream = self._open(addresses)
             except OSError:
                 client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
                 return
@@ -702,6 +807,27 @@ class EgressProxy(BaseModel):
                 forward.start()
                 _pipe(upstream, client)
                 forward.join(timeout=5)
+
+
+def own_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    """The networks this PC is on (Linux: each IPv6 address with its prefix, each IPv4 route to a network but the default
+    one); () elsewhere or unreadable."""
+    found: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    try:
+        for line in Path("/proc/net/if_inet6").read_text().splitlines():
+            raw, _, prefix, *_ = line.split()
+            found.append(ipaddress.ip_network(f"{ipaddress.ip_address(bytes.fromhex(raw))}/{int(prefix, 16)}", strict=False))
+    except (OSError, ValueError):
+        pass
+    try:
+        for line in Path("/proc/net/route").read_text().splitlines()[1:]:
+            fields = line.split()
+            destination, mask = (ipaddress.IPv4Address(bytes.fromhex(value)[::-1]) for value in (fields[1], fields[7]))
+            if int(mask):
+                found.append(ipaddress.ip_network(f"{destination}/{mask}", strict=False))
+    except (OSError, ValueError, IndexError):
+        pass
+    return tuple(found)
 
 
 def _pipe(source: socket.socket, sink: socket.socket) -> None:
@@ -812,6 +938,10 @@ class Outer(BaseModel):
     media: bool = False
     #: Whether galaius's MCP server is served on `TOOLS_SOCKET` (`serve_tools`).
     lends: bool = False
+    #: `Fence.environment`, `Fence.seccomp`, `Fence.public`.
+    environment: dict[str, str] | None = None
+    seccomp: bool = False
+    public: bool = False
 
     def command(self, argv: list[str]) -> list[str]:
         """`argv` (bwrap's) started by this module outside."""
@@ -829,11 +959,20 @@ class Outer(BaseModel):
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, env={**os.environ, "LITELLM_MODE": "PRODUCTION"},
                                      cwd="/", **Children.options(False)) if self.media else None
             try:
-                threading.Thread(target=EgressProxy(hosts=self.hosts).serve, args=(os.path.join(folder, "egress.sock"),), daemon=True).start()
-                env = {name: value for name, value in os.environ.items() if name in self.keys or not name.upper().endswith(SECRET_SUFFIXES)}
+                threading.Thread(target=EgressProxy(hosts=self.hosts, public=self.public).serve, args=(os.path.join(folder, "egress.sock"),), daemon=True).start()
+                # A given environment never reaches bubblewrap's own start (its loader would obey an LD_PRELOAD in it, outside the
+                # fence): bubblewrap gets `BWRAP_ENVIRONMENT` and sets the given one inside (`Fence.command`, --clearenv then --setenv).
+                env = dict(BWRAP_ENVIRONMENT) if self.environment is not None else \
+                    {name: value for name, value in os.environ.items() if name in self.keys or not name.upper().endswith(SECRET_SUFFIXES)}
                 if self.lends:
                     threading.Thread(target=self.serve_tools, args=(os.path.join(folder, os.path.basename(TOOLS_SOCKET)), env), daemon=True).start()
-                child = subprocess.Popen([part.replace("{egress}", folder) for part in argv], env=env)
+                filters = _seccomp_file(_filter(SERVER_SYSCALLS[platform.machine()], closed=True)) if self.seccomp else None
+                argv = [part.replace("{egress}", folder) for part in argv]
+                if filters is not None:
+                    argv = [str(filters) if part == SECCOMP_FD else part for part in argv]
+                child = subprocess.Popen(argv, env=env, pass_fds=() if filters is None else (filters,))
+                if filters is not None:
+                    os.close(filters)
                 for number in platform_signals("SIGTERM", "SIGINT", "SIGHUP"):
                     signal.signal(number, lambda received, _frame: child.send_signal(received))
                 while True:
@@ -930,13 +1069,17 @@ _SET_SECCOMP, _SECCOMP_FILTER = 22, 2
 
 
 class SyscallTable(BaseModel):
-    """One seccomp audit arch: the syscalls refused outright, those whose AF_UNIX socket() is
-    refused, and where x32 numbers begin (x86_64 only)."""
+    """One seccomp audit arch: the syscalls refused outright (`whole`: every one of them), those whose AF_UNIX
+    socket() is refused, and where x32 numbers begin (x86_64 only)."""
     model_config = ConfigDict(frozen=True)
     arch: int
-    refused: frozenset[int]
-    sockets: frozenset[int]
+    refused: frozenset[int] = frozenset()
+    sockets: frozenset[int] = frozenset()
     x32: int | None = None
+    whole: bool = False
+    #: socket()'s number when only `families` may be made (every other family refused).
+    socket: int | None = None
+    families: frozenset[int] = frozenset()
 
 
 #: Per processor (`platform.machine()`), from the kernel's syscall tables (arch/x86/entry/syscalls,
@@ -951,6 +1094,29 @@ _SYSCALLS: dict[str, tuple[SyscallTable, ...]] = {
     "aarch64": (SyscallTable(arch=0xC00000B7, refused=frozenset({425}), sockets=frozenset({198})),
                 SyscallTable(arch=0x40000028, refused=frozenset({102, 425}), sockets=frozenset({281}))),
 }
+#: What an MCP server package run in a `ServerFence` never calls (threat review 2026-11-19): io_uring 425-427 (sockets and
+#: files past seccomp), bpf, perf_event_open, ptrace and process_vm_readv/writev, the key store (add_key, request_key,
+#: keyctl), userfaultfd, mounts and namespaces (mount, umount2, pivot_root, chroot, unshare, setns, the new mount API
+#: open_tree..fspick, mount_setattr), kernel modules and kexec, open_by_handle_at, swap, reboot, acct, quotactl; on
+#: x86_64 iopl / ioperm too; socket() of a family not in `SOCKET_FAMILIES`. The 32-bit table of each processor is refused whole (x86_64 also refuses x32 numbers), and an
+#: audit arch in no table too. Numbers from arch/x86/entry/syscalls/syscall_64.tbl and include/uapi/asm-generic/unistd.h.
+#: The socket families a server makes: UNIX (the egress proxy's), IPv4, IPv6. Netlink, AF_ALG, AF_VSOCK (which no network
+#: namespace cuts) and the rest are refused.
+SOCKET_FAMILIES = frozenset({1, 2, 10})
+SERVER_SYSCALLS: dict[str, tuple[SyscallTable, ...]] = {
+    "x86_64": (SyscallTable(arch=0xC000003E, x32=0x40000000, refused=frozenset({
+                   101, 310, 311, 321, 298, 250, 248, 249, 323, 165, 166, 155, 161, 272, 308, 246, 320, 175, 313, 176, 304,
+                   425, 426, 427, 428, 429, 430, 431, 432, 433, 442, 167, 168, 169, 163, 179, 172, 173}), socket=41, families=SOCKET_FAMILIES),
+               SyscallTable(arch=0x40000003, whole=True)),
+    "aarch64": (SyscallTable(arch=0xC00000B7, refused=frozenset({
+                    117, 270, 271, 280, 241, 219, 217, 218, 282, 40, 39, 41, 51, 97, 268, 104, 294, 105, 273, 106, 265,
+                    425, 426, 427, 428, 429, 430, 431, 432, 433, 442, 224, 225, 142, 89, 60}), socket=198, families=SOCKET_FAMILIES),
+                SyscallTable(arch=0x40000028, whole=True)),
+}
+#: The whole environment bubblewrap starts with under a given environment (`Fence.environment`): nothing the loader obeys.
+BWRAP_ENVIRONMENT = {"PATH": "/usr/bin:/bin"}
+#: The argument bubblewrap's `--seccomp` gets in `Fence.command`: `Outer.run` puts there the descriptor it loads the filter from.
+SECCOMP_FD = "{seccomp}"
 #: Inside a confinement: the MCP client end Codex starts, carrying its stdio to the server the
 #: confinement's parent runs outside (`python -I -c RELAY <port>`).
 RELAY = r"""
@@ -978,28 +1144,51 @@ def confinement_refusal() -> str | None:
     return None
 
 
-def seccomp_self() -> None:
-    """This process and all it starts make no UNIX socket and no io_uring (`_SYSCALLS`)."""
+def _filter(tables: tuple[SyscallTable, ...], *, closed: bool) -> bytes:
+    """The seccomp program (classic BPF, `struct sock_filter` after another) refusing with EACCES what `tables` name;
+    an audit arch in none of them refused whole when `closed`, else allowed."""
     code: list[tuple[int, str | int, str | int, int]] = []  # (opcode, jump if true, if false, k): a str jump names a label
     labels: dict[str, int] = {}
-    tables = _SYSCALLS[platform.machine()]
     for index, table in enumerate(tables):
         labels[f"arch{index}"] = len(code)
-        code += [(0x20, 0, 0, 4), (0x15, 0, f"arch{index + 1}", table.arch), (0x20, 0, 0, 0)]  # A = arch; else next; A = nr
+        code += [(0x20, 0, 0, 4), (0x15, 0, f"arch{index + 1}", table.arch)]  # A = arch; else next
+        if table.whole:
+            code.append((0x06, 0, 0, _SECCOMP_DENY))
+            continue
+        code.append((0x20, 0, 0, 0))  # A = nr
         if table.x32 is not None:
             code.append((0x35, "deny", 0, table.x32))
         code += [(0x15, "deny", 0, number) for number in sorted(table.refused)]
         for number in sorted(table.sockets):
             code += [(0x15, 0, "allow", number), (0x20, 0, 0, 16), (0x15, "deny", "allow", 1)]  # args[0] low word == AF_UNIX
+        if table.socket is not None:  # socket(): args[0] low word one of `families`, else refused
+            code += [(0x15, 0, "allow", table.socket), (0x20, 0, 0, 16), *((0x15, "allow", 0, family) for family in sorted(table.families)),
+                     (0x06, 0, 0, _SECCOMP_DENY)]
         code.append((0x06, 0, 0, _SECCOMP_ALLOW))
-    labels[f"arch{len(tables)}"] = labels["allow"] = len(code)
+    labels[f"arch{len(tables)}"] = len(code)
+    code.append((0x06, 0, 0, _SECCOMP_DENY if closed else _SECCOMP_ALLOW))
+    labels["allow"] = len(code)
     code.append((0x06, 0, 0, _SECCOMP_ALLOW))
     labels["deny"] = len(code)
     code.append((0x06, 0, 0, _SECCOMP_DENY))
 
     def jump(target: str | int, at: int) -> int:
         return labels[target] - at - 1 if isinstance(target, str) else target
-    program = b"".join(struct.pack("HBBI", op, jump(true, at), jump(false, at), k) for at, (op, true, false, k) in enumerate(code))
+    return b"".join(struct.pack("HBBI", op, jump(true, at), jump(false, at), k) for at, (op, true, false, k) in enumerate(code))
+
+
+def _seccomp_file(program: bytes) -> int:
+    """A descriptor reading `program` to its end, for bubblewrap's `--seccomp` (it loads the filter on the sandboxed
+    process itself, after building the view): a pipe, its writing end closed (a filter is far below a pipe's buffer)."""
+    reading, writing = os.pipe()
+    with os.fdopen(writing, "wb") as end:
+        end.write(program)
+    return reading
+
+
+def seccomp_self() -> None:
+    """This process and all it starts make no UNIX socket and no io_uring (`_SYSCALLS`)."""
+    program = _filter(_SYSCALLS[platform.machine()], closed=False)
     filters = ctypes.create_string_buffer(program, len(program))
     fprog = struct.pack("HxxxxxxP", len(program) // 8, ctypes.addressof(filters))
     libc = ctypes.CDLL(None, use_errno=True)

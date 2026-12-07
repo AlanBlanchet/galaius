@@ -24,6 +24,8 @@ from galaius.machine.presence import PresenceWatch
 import logging
 
 from galaius.machine.connection import inventory, problems
+from galaius.mcp import found
+from galaius_core.tools.mcp import McpDeclaredServer
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import EnrollmentChanged, Paused, Woke
 from galaius.machine.connection.runs import Runs
@@ -207,18 +209,34 @@ class Upkeep(Runs):
             self._accelerated = time.monotonic(), inventory.accelerators()
         return [dict(item) for item in self._accelerated[1]]
 
+    #: How long a heartbeat reuses the MCP servers it found (`galaius.mcp.found`: configs read, local addresses asked).
+    members_seconds = 60.0
+    _members: tuple[float, list[dict[str, object]]] | None = None
+
+    def _found_servers(self) -> list[dict[str, object]] | None:
+        """The MCP servers found on this PC, by name (`McpDeclaredServer`), at most `members_seconds` old; a failed look keeps
+        the last list (None when there is none yet: the beat then leaves them out and the server keeps what it holds)."""
+        if self._members is None or time.monotonic() - self._members[0] >= self.members_seconds:
+            try:
+                self._members = time.monotonic(), [McpDeclaredServer(name=server.name).model_dump(mode="json") for server in found.found()]
+            except (OSError, ValueError) as error:  # an unreadable /proc or config, a name the contract refuses: the beat goes on
+                logger.warning("looking for this PC's MCP servers failed: %s", error)
+                if self._members is not None:
+                    self._members = time.monotonic(), self._members[1]
+        return None if self._members is None else [dict(server) for server in self._members[1]]
+
     def _beat(self, connected: MachineConfig) -> dict[str, object]:
         """What every heartbeat says (the hello leaves before it): this PC's runtimes, resources, its file roots and
         agent settings as its machine file says NOW (a change made here reaches the server with the
         next beat), whether work of its own is going on (`busy`), the build it runs (`build`: none
         from a source checkout), so its server knows which release each PC is on, and the console windows
-        its service hid lately (`console_windows`, `galaius.host.console_watch`)."""
+        its service hid lately (`console_windows`, `galaius.host.console_watch`) and the MCP servers found here (`mcp_servers`, by name)."""
         current = self._current_config(connected)
         build = BuildIdentity.installed()
         return {"build": build.model_dump(mode="json") if build is not None else None,
                 "console_windows": [shown.model_dump(mode="json") for shown in ConsoleWatch.recent()[-5:]], "runtimes": inventory.runtimes(current), "accelerators": self._accelerators(), "functions": inventory.functions(), "resources": inventory.resources(current.working_directory),
                 "file_roots": current.reported_file_roots(), "agent_settings": current.agent_state(self._settings_detail, self._settings_refused).model_dump(mode="json"),
-                "busy": self.busy()}
+                "busy": self.busy(), **({"mcp_servers": members} if (members := self._found_servers()) is not None else {})}
 
     async def _deliver_reports(self, config: MachineConfig) -> None:
         """Every `deliver_seconds`, the report its owner accepted on the PC's page goes up (`deliver`)."""
