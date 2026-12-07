@@ -1,6 +1,7 @@
 """The machine's link to the server: connect, serve, receive."""
 
 import asyncio
+import faulthandler
 import getpass
 import hmac
 import json
@@ -57,6 +58,26 @@ from galaius.machine.connection.watches import Watches
 logger = logging.getLogger(__package__)
 #: Seconds this PC's loop may answer nothing before it is said (`Runner._watch_loop_lag`): under the 20 s after which the server drops the link.
 LOOP_LAG_SECONDS = 5.0
+#: Seconds the loop may answer nothing before every thread's stack is written (`Runner._watch_loop_lag`): under the server's ping window.
+STALL_DUMP_SECONDS = 10.0
+#: Bytes the stall file may reach before it starts over (one stall's stacks are a few tens of KB).
+STALL_FILE_BYTES = 5_000_000
+
+
+def stall_file():
+    """The file a stalled loop's stacks go to (`MachineRunner._watch_loop_lag`), opened for appending with a dated header per opening, started
+    over past `STALL_FILE_BYTES`; None when it cannot be opened (a stall is then only said, as before)."""
+    path = reg.agents_dir().parent / "loop-stalls" / f"machine-{os.getpid()}.txt"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stalls = open(path, "w" if path.exists() and path.stat().st_size > STALL_FILE_BYTES else "a", encoding="utf-8")
+        stalls.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()}: each block below is every thread's stack, written once the loop "
+                     f"answered nothing for {STALL_DUMP_SECONDS:.0f} s\n")
+        stalls.flush()
+        return stalls
+    except OSError as error:
+        logger.warning("loop stalls will not be traced (%s): %s", path, error)
+        return None
 
 
 class MachineRunner(Answers, Commands, Upkeep, Watches):
@@ -228,13 +249,26 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         """Says when this loop answered nothing for `LOOP_LAG_SECONDS`: the server drops a link whose pings go unanswered for 20 s (code 1011,
         « keepalive ping timeout »), and its log was silent 7 min before one on 2026-11-23 10:36 UTC: a blocked loop (a synchronous call, a
         loaded PC) and a stalled uplink read alike from the server's side, and only this line tells them apart."""
-        while True:
-            before = time.monotonic()
-            await asyncio.sleep(1.0)
-            late = time.monotonic() - before - 1.0
-            if late >= LOOP_LAG_SECONDS:
-                load = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
-                logger.warning("this PC's loop answered nothing for %.0f s (load average %s): the link's pings wait on it", late, f"{load:.0f}" if load is not None else "unknown")
+        # What stalled it is written while it stalls: faulthandler's own C thread, re-armed at every beat of this loop, writes every thread's stack
+        # once the loop misses STALL_DUMP_SECONDS, and needs neither this loop nor the GIL (2026-12-07: 112 stalls of 5-163 s, 26 links dropped,
+        # and no profiler could attach to say which call held them).
+        stalls = stall_file()
+        try:
+            while True:
+                if stalls is not None:
+                    faulthandler.dump_traceback_later(STALL_DUMP_SECONDS, repeat=False, file=stalls)
+                before = time.monotonic()
+                await asyncio.sleep(1.0)
+                late = time.monotonic() - before - 1.0
+                if late >= LOOP_LAG_SECONDS:
+                    load = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
+                    where = f"; every thread's stack in {stalls.name}" if stalls is not None and late >= STALL_DUMP_SECONDS else ""
+                    logger.warning("this PC's loop answered nothing for %.0f s (load average %s): the link's pings wait on it%s", late,
+                                   f"{load:.0f}" if load is not None else "unknown", where)
+        finally:
+            if stalls is not None:
+                faulthandler.cancel_dump_traceback_later()
+                stalls.close()
 
     async def _connect(self, config: MachineConfig) -> None:
         delay_index, restarting_since = 0, None
