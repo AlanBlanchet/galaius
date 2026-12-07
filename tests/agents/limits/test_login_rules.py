@@ -459,6 +459,32 @@ def test_a_resumed_run_reads_the_logins_it_never_read_once(monkeypatch: pytest.M
     assert served.count("/v1/machines/subscription-usage") == 1
 
 
+@pytest.mark.parametrize("signed_in_again", [True, False])
+async def test_a_login_signed_in_again_since_its_reading_is_read_again_before_it_is_refused(starts, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                                                            signed_in_again: bool) -> None:
+    """The member (2026-12-03 to 12-07): his editor signed `~/.claude` into his other account; this PC's own login still read 96 %
+    (the first account's week), so a run whose subscription was at its limit waited for that week's reset instead of running there."""
+    pinned = login("a")
+    _shut(pinned)
+    hour_ago = datetime.now(UTC) - timedelta(hours=1)
+    quota.usage_heard("claude", (UsageWindow(window="weekly", used_percent=96, resets_at=hour_ago + timedelta(days=2), observed_at=hour_ago),),
+                      asked=hour_ago.timestamp())
+    if signed_in_again:
+        home = PROVIDERS["claude"].auth_home({})   # `~/.claude` for his CLI, the home for this stand-in
+        home.mkdir(parents=True, exist_ok=True)
+        (home / ".credentials.json").write_text('{"stand-in": "his other account"}', encoding="utf-8")
+    asked = _vendor_says(monkeypatch, 1)
+    parent = register_run("parent", pid=None, agent="tester", subscription=_pin(pinned))
+    for _ in range(2):   # a second start asks nothing again: the reading now postdates the sign-in
+        if signed_in_again:
+            run, folder = await starts(parent_run_id=parent.run_id)
+            assert run.subscription_id is None and folder == ""
+        else:
+            with pytest.raises(Paused):
+                await starts(parent_run_id=parent.run_id)
+    assert asked == ([""] if signed_in_again else [])
+
+
 # ───────────────────────── a login removed, signed out, or read late ─────────────────────────
 
 @pytest.mark.parametrize("origin", ["pc", "web", None])

@@ -3,7 +3,8 @@ PCs reported, `GET /v1/machines/subscription-usage`), else its own program asked
 refusing such a login, read its usage once »). A reading is kept where every reader of this PC finds it
 (`Subscription.readings`); a login neither tells of is asked again after `ASK_AGAIN_SECONDS`. It is read where the walk
 would otherwise refuse it, never ahead of a login that can take the turn: a start none of whose read logins can, a waiting
-start, a resumed turn's dispatcher, a refusal mid-turn and a cut run's resume. A reading that fails changes nothing."""
+start, a resumed turn's dispatcher, a refusal mid-turn and a cut run's resume. A reading that fails changes nothing. A reading
+taken before its login's token files were last rewritten is no reading of the account signed in there now (`_signed_at`)."""
 
 import asyncio
 import json
@@ -11,6 +12,7 @@ import logging
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from typing import Self
 from uuid import UUID
 
@@ -21,10 +23,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from galaius.account.caller import Caller
 from galaius.agents import registry as reg
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
-from galaius.agents.limits import quota, walk
-from galaius.agents.limits.subscriptions import Subscription
+from galaius.agents.limits import held, quota, walk
+from galaius.agents.limits.subscriptions import Subscription, SubscriptionRefused
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import PROVIDERS, held_environment
+from galaius.host.file_stamp import FileStamp
 
 log = logging.getLogger(__name__)
 
@@ -65,29 +68,53 @@ class ServerUsage(BaseModel):
         return self.logins.get(provider, ()) if subscription is None else self.subscriptions.get(subscription, ())
 
 
-def _claim(logins: Sequence[Login], source: str) -> list[Login]:
-    """Those of `logins` no process of this PC asked of `source` within `ASK_AGAIN_SECONDS`, claimed by this one: the runner's
-    server-only pass never takes a start's own read of the program."""
+def _environment(login: Login, environment: Mapping[str, str]) -> dict[str, str]:
+    """What `login`'s program runs with on this PC: this PC's own login, or its subscription's folder over it."""
+    own = Subscription.unpinned(environment)
+    return own if login[1] is None else {**own, **Subscription.of(login[1]).overlay()}
+
+
+def _signed_at(login: Login, environment: Mapping[str, str]) -> float | None:
+    """When the files `login` keeps its tokens in were last rewritten (`Subscription.CREDENTIALS`, its held login's): a sign-in,
+    a sign-out, a token renewed; never read. None: none there. His editor signs `~/.claude` into another account (2026-12-03,
+    2026-12-07): the reading taken before is the other account's, and held the new one at its 96 % until that account's reset."""
+    if (program := PROVIDERS.get(login[0])) is None:
+        return None
+    with suppress(SubscriptionRefused, ValueError, OSError):
+        home = program.auth_home(_environment(login, environment))
+        stamps = [stamp.mtime_ns for name in (*Subscription.CREDENTIALS, held.HELD) if (stamp := FileStamp.at(home / name)) is not None]
+        return max(stamps) / 1e9 if stamps else None
+    return None
+
+
+def _claim(logins: Sequence[Login], source: str, environment: Mapping[str, str]) -> list[Login]:
+    """Those of `logins` no process of this PC asked of `source` within `ASK_AGAIN_SECONDS` since their last sign-in, claimed by
+    this one: the runner's server-only pass never takes a start's own read of the program."""
     now = time.time()
     with reg.shared_state("usage-asks") as (raw, write, _keep):
         try:
             asked = {key: at for key, at in json.loads(raw or b"{}").items() if now - at < ASK_AGAIN_SECONDS}
         except (ValueError, TypeError, AttributeError):
             asked = {}
-        keys = {login: f"{source}#{login[0]}#{login[1] or ''}" for login in logins}
+        keys = {login: f"{source}#{login[0]}#{login[1] or ''}#{_signed_at(login, environment) or ''}" for login in logins}
         due = [login for login in logins if keys[login] not in asked]
         if due:
             write(json.dumps(asked | {keys[login]: now for login in due}).encode())
     return due
 
 
-def _unread(logins: Sequence[Login], rule: SwitchPolicy) -> list[Login]:
+def _unread(logins: Sequence[Login], rule: SwitchPolicy, environment: Mapping[str, str]) -> list[Login]:
     """Those of `logins` with nothing to judge them by: never read, or at a share by a reading naming no reset (nothing but
-    another reading ends it) older than `ASK_AGAIN_SECONDS`."""
+    another reading ends it) older than `ASK_AGAIN_SECONDS`, or by one taken before its login was last signed in (`_signed_at`)."""
     def stale(login: Login) -> bool:
         usage = Subscription.readings(*login)
-        past = rule.reached(usage)
-        return not rule.read(usage) or past is not None and past.resets_at is None and time.time() - past.observed_at.timestamp() > ASK_AGAIN_SECONDS
+        if not rule.read(usage):
+            return True
+        if (past := rule.reached(usage)) is None:
+            return False
+        if past.resets_at is None and time.time() - past.observed_at.timestamp() > ASK_AGAIN_SECONDS:
+            return True
+        return (signed := _signed_at(login, environment)) is not None and signed > past.observed_at.timestamp()
 
     return [login for login in dict.fromkeys(logins) if stale(login)]
 
@@ -99,10 +126,8 @@ async def _vendor(login: Login, environment: Mapping[str, str]) -> None:
     if (program := PROVIDERS.get(provider)) is None:
         return
     try:
-        own = Subscription.unpinned(environment)
-        named = own if subscription is None else {**own, **Subscription.of(subscription).overlay()}
         asked = time.time()
-        usage = await program.current_usage(held_environment(named), timeout=VENDOR_SECONDS)
+        usage = await program.current_usage(held_environment(_environment(login, environment)), timeout=VENDOR_SECONDS)
         if usage:
             if subscription is not None:
                 Subscription.of(subscription).observe(usage)
@@ -115,7 +140,7 @@ async def read_unread(logins: Sequence[Login], environment: Mapping[str, str], r
     """Each of `logins` never read here is read once: the server's reading, else (`vendor`) its program's, the programs asked
     side by side (`VENDOR_SECONDS` at most in all). Never raises: one that cannot be read stays unread, and says so in the log."""
     try:
-        if not (due := _claim(_unread(logins, rule), "program" if vendor else "server")):
+        if not (due := _claim(_unread(logins, rule, environment), "program" if vendor else "server", environment)):
             return
         server = await asyncio.to_thread(ServerUsage.asked)
         for provider, subscription in due:
@@ -126,7 +151,7 @@ async def read_unread(logins: Sequence[Login], environment: Mapping[str, str], r
                 elif Subscription.signed_in(subscription):   # one whose folder no longer reads keeps nothing, the others still do
                     Subscription.of(subscription).observe(windows)
         if vendor:
-            await asyncio.gather(*(_vendor(login, environment) for login in _unread(due, rule)))
+            await asyncio.gather(*(_vendor(login, environment) for login in _unread(due, rule, environment)))
     except Exception as error:   # noqa: BLE001 — a reading that fails never fails the start or the turn it was read for
         log.warning("the usage of %d logins was not read: %s", len(logins), error)
 
@@ -157,7 +182,7 @@ def unread_for_resume(run: "reg.AgentRun") -> bool:
     to learn before what this PC remembers of its own login is dropped (`AgentRun.prepare_continue`)."""
     try:
         open_ones = [login for login in _walked_from(run, programs=False) if quota.shut(login[0], run.model, subscription=login[1]) is None]
-        return bool(_unread(open_ones, SwitchPolicy.current(online=False)))
+        return bool(_unread(open_ones, SwitchPolicy.current(online=False), dict(Caller.environ())))
     except Exception as error:   # noqa: BLE001 — see `read_unread`
         log.warning("run %s: which logins it could move to were never read is unknown: %s", run.run_id[:8], error)
         return False
