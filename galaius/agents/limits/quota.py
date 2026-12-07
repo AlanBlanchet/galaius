@@ -992,6 +992,14 @@ def _logins_path() -> Path:
     return UserPaths.agents() / "quota-logins.json"
 
 
+def known_login(provider: str, subscription: UUID | None = None) -> str:
+    """The login digest a launch last found `provider`'s login (`subscription`'s, else this PC's own) signed in as (`note_login`); "" none."""
+    with suppress(Exception):
+        found = json.loads(_logins_path().read_text(encoding="utf-8")).get(_login(provider, subscription))
+        return found if isinstance(found, str) else ""
+    return ""
+
+
 def note_login(provider: str, login: str, *, subscription: UUID | None = None, now: float | None = None) -> bool:
     """Record which ACCOUNT this PC is authenticated as for one provider login (`LoginStatus.login`: a digest
     of what its own status command says, never a token), and return whether that changed.
