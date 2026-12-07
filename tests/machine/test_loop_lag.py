@@ -3,6 +3,7 @@
 
 import asyncio
 import contextlib
+import os
 import logging
 import time
 
@@ -54,3 +55,17 @@ async def test_a_loop_that_stalls_past_the_dump_time_has_every_threads_stack_wri
     assert "a_call_that_holds_the_loop" in written and "Thread" in written          # the blocking call, named from inside the stall
     said = [record.getMessage() for record in caplog.records if "answered nothing" in record.getMessage()]
     assert said and "every thread's stack in" in said[-1]
+
+
+def test_stall_files_of_earlier_links_are_pruned_to_the_newest_few(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """Tester 4fc3b89b: the cap applied only at opening and old files were never deleted."""
+    monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(tmp_path / "agents"))
+    folder = tmp_path / "loop-stalls"
+    folder.mkdir()
+    for n in range(8):
+        (folder / f"machine-{n}.txt").write_text("old")
+        os.utime(folder / f"machine-{n}.txt", (1000 + n, 1000 + n))
+    stalls = runner.stall_file()
+    stalls.close()
+    left = sorted(path.name for path in folder.glob("machine-*.txt"))
+    assert len(left) == runner.STALL_FILES_KEPT + 1 and "machine-7.txt" in left and "machine-0.txt" not in left
