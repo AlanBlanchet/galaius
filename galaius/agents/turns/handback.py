@@ -140,12 +140,10 @@ def hand_back(run_id: str) -> list[messaging.Delivery]:
     child = reg.get_run(run_id)
     if child is None:
         return []
-    deliveries = [delivery for asker in _above(child) if (delivery := _resume(asker)) is not None]
     # Its own turn ended too: the reports its agents left while it worked, a hand-back refused then (it was at work), are
     # carried now. 2026-10-22: a reviewer's verdict for its maker ended mid-turn and never reached it.
-    if (own := _resume(child.run_id)) is not None:
-        deliveries.append(own)
-    return deliveries
+    # A hand-back an earlier look queued (or that ended undelivered) is that look's: said once, never again at each later look.
+    return [delivery for asker in (*_above(child), child.run_id) if (delivery := _resume(asker)) is not None and not delivery.repeated]
 
 
 def _above(run: reg.AgentRun) -> list[str]:
@@ -245,10 +243,18 @@ def _resume(asker_id: str) -> messaging.Delivery | None:
     ended = [run for run in agents if run.finished_at is not None and run.finished_at >= since]
     if not ended:
         return None
-    reports = [Report.answering(run, asker_id) for run in sorted(ended, key=lambda run: run.finished_at or 0.0)]
+    ended.sort(key=lambda run: run.finished_at or 0.0)
+    # Nothing new for longer than a queued message waits (`Config.agent_message_expiry_hours`): an ended run is not woken for an
+    # old message (`agent_queue.EXPIRED_ERROR`). 2026-12-01..07: 04e207c3's hand-back of 11-27 had expired, and each later look
+    # asked it again, 29 refusals (136 for 33 runs).
+    if time.time() - max(asker.finished_at, ended[-1].finished_at or 0.0) > Config().agent_message_expiry_hours * 3600:
+        return None
+    reports = [Report.answering(run, asker_id) for run in ended]
+    # One message per ended turn and newest report: every reader of the same ending queues it once, and a report that ends after
+    # that turn's hand-back expired is a message of its own (11-27: 8b35f2f3's verdict met 04e207c3's expired one and was refused).
     return messaging.deliver_message(
         asker.run_id, "\n\n".join(report.section() for report in reports), sender=reports[-1].run_id,
-        message_id=f"handback-{asker.finished_at:.6f}", only_if_idle=True,
+        message_id=f"handback-{asker.finished_at:.6f}-{reports[-1].run_id}", only_if_idle=True,
         turn=agent_queue.MessageTurn(reports=tuple(report.run_id for report in reports)),
     )
 
@@ -364,7 +370,9 @@ class EndWatch(BaseModel):
             self.line_failed = True
         try:   # a message pending in a queue whose dispatcher a power-off took is handed to one again (`agent_queue.revive_orphans`)
             if now - self.queues_swept >= QUEUES_SWEPT_SECONDS:
-                agent_queue.revive_orphans()
+                expired: set[str] = set()
+                agent_queue.revive_orphans(expired=expired)
+                self.held |= expired   # read again at the next look: its askers no longer wait on the message that expired
                 self.queues_swept = now   # after it went through: one that raised is tried again at every look, as said below
             self.queues_failed = False
         except Exception:

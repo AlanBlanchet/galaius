@@ -38,8 +38,10 @@ def _ended(run_id: str, at: float, *, status: str = "done", **rest) -> None:
 
 @pytest.fixture(autouse=True)
 def _carried_since_ever(monkeypatch):
-    """These tests' runs end at fixed times: every report counts (`handback_since`)."""
+    """These tests' runs end at fixed times: every report counts (`handback_since`), none is too old to wake its asker
+    (`Config.agent_message_expiry_hours`)."""
     monkeypatch.setattr(relations, "handback_since", lambda **_: 0.0)
+    monkeypatch.setenv("GALAIUS_AGENT_MESSAGE_EXPIRY_HOURS", "1e9")
 
 
 @pytest.fixture(autouse=True)

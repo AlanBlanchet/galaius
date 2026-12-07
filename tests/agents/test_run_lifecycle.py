@@ -4,13 +4,18 @@ channel never depends on the broken path. One row per way it happened (2026-11-2
 1. a resume / send / hand-back raising a code error (`'Model' object has no attribute 'context_length'`) kept four critic
    reports from their makers for a day, ~200 tracebacks an hour per run;
 2. a reboot lost six queued spawns, no run record left;
-3. a poll starting a subprocess at every tick (`claude auth status` for 25 logins every few seconds)."""
+3. a poll starting a subprocess at every tick (`claude auth status` for 25 logins every few seconds);
+4. a run's work lost between its end and its asker (2026-12-01..07): a hand-back that expired refused every later report of the same
+   ended turn, 136 refusals logged (04e207c3 ×29, a visual verdict never carried); a tester cut with its process (03173abd) was never
+   resumed and its maker heard its verdict 36 h later, by hand; a DNS loss ended 46 runs on the network backoff while the name never
+   resolved."""
 
 import ast
 import json
 import os
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -21,6 +26,7 @@ from galaius.agents.catalog import relations
 from galaius.agents.limits import fallback
 from galaius.agents.spawn_line import REVIVALS_MAX, Spawn, SpawnLine
 from galaius.agents.turns import handback
+from galaius.config.settings import Config
 from tests.agents.limits.test_resume_swap import _stopped_run
 from tests.support import register_run
 
@@ -159,6 +165,128 @@ def test_a_hand_back_that_raises_every_time_is_tried_with_growing_pauses_and_rep
     assert sum("given up" in record.getMessage() for record in caplog.records) == 1
     delays = [handback.HandBackFailure.after(handback.HandBackFailure(tries=n, next_at=0.0), 0.0).next_at for n in range(1, 12)]
     assert delays == sorted(delays) and delays[-1] == handback.HAND_BACK_LAST_PAUSE
+
+
+# --- 4. a run's work lost between its end and its asker ------------------------------------------------------------------------------
+
+class _Queue:
+    """`deliver_message` as the hand-back meets it: one item per message id, told again as `repeated` (`Delivery.repeat`), the
+    expired ones as errors; each delivery recorded in the transcript as `queue_message` records it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.items: dict[str, str] = {}
+        self.sent: list[tuple[str, str]] = []
+        monkeypatch.setattr(handback.messaging, "deliver_message", self.deliver)
+        monkeypatch.setattr(relations, "handback_since", lambda **_: 0.0)
+
+    def deliver(self, run_id, message, *, sender, message_id, only_if_idle, turn):
+        if (state := self.items.get(message_id)) is not None:
+            return messaging.Delivery(state="error" if state == "failed" else "queued", text="again", run_id=run_id, repeated=True)
+        self.items[message_id] = "pending"
+        self.sent.append((run_id, message))
+        reg.record_message_event(from_run=sender, to_run=run_id, text=message, **turn.event_fields())
+        return messaging.Delivery(state="queued", text="Queued.", run_id=run_id, queue_id="q")
+
+    def expire(self) -> None:
+        self.items = dict.fromkeys(self.items, "failed")
+
+
+def _ended_run(run_id: str, at: float, *, status: str = "done", said: str | None = None, **rest) -> None:
+    register_run(run_id, pid=None, provider_session_id=f"vendor-{run_id}", **rest)
+    reg._merge_record_locked(run_id, {"status": status, "finished_at": at})
+    if said is not None:
+        _reported(run_id, said)
+
+
+def test_a_report_ending_after_its_askers_hand_back_expired_still_reaches_it_and_no_look_asks_again(monkeypatch):
+    """04e207c3 (11-27): its hand-back expired undelivered; the visual verdict that ended 6 h later was refused under the same id,
+    and every later look asked again (29 refusals logged over a week)."""
+    queue, clock = _Queue(monkeypatch), [1_000.0]
+    monkeypatch.setattr(handback, "time", SimpleNamespace(time=lambda: clock[0]))
+    _ended_run("lead", 1_000.0, agent="main")
+    _ended_run("critic-1", 1_010.0, said="FAIL: a stray scrollbar.", agent="visual-critic", parent_run_id="lead")
+    clock[0] = 1_020.0
+    assert [delivery.state for delivery in handback.hand_back("critic-1")] == ["queued"]
+    queue.expire()   # its dispatcher went away: not delivered within its hours
+
+    clock[0] = 1_010.0 + 3 * 3600
+    assert handback.hand_back("critic-1") == [], "an old ending wakes nothing and asks nothing again"
+    _ended_run("critic-2", clock[0], said="PASS: no stray scrollbar.", agent="visual-critic", parent_run_id="lead")
+    clock[0] += 5
+    delivered = handback.hand_back("critic-2")
+    assert [(delivery.run_id, delivery.state) for delivery in delivered] == [("lead", "queued")]
+    assert "PASS: no stray scrollbar." in queue.sent[-1][1]
+    assert handback.hand_back("critic-2") == [] and len(queue.sent) == 2, "a look after it queues nothing twice"
+
+
+def test_a_child_cut_with_its_process_that_no_runner_resumes_stops_holding_its_asker(monkeypatch):
+    """03173abd (12-05): a tester cut with its process was never resumed; its maker waited on « it resumes by itself » for 36 h."""
+    queue = _Queue(monkeypatch)
+    monkeypatch.setattr(SpawnLine, "revive", lambda self: [])
+    monkeypatch.setattr(SpawnLine, "report_lost", lambda self: [])
+    reg.cut_resume_since(now=0.0)   # a runner here resumes cuts
+    now = time.time()
+    _ended_run("maker", now - 3600, agent="backend-engineer")
+    _ended_run("tester", now - 60, status="interrupted", said="DONE. Verdict: FAIL, one test red.", agent="tester", parent_run_id="maker")
+    assert reg.cut_cause(reg.get_run("tester")) == "process_gone"
+    watch = handback.EndWatch(live=frozenset({"tester"}))
+    assert watch.tick() == [] and queue.sent == [], "due at once: the runner resumes it"
+
+    reg._merge_record_locked("tester", {"finished_at": now - reg.RESUME_OVERDUE - 60})   # no runner took it meanwhile
+    assert [delivery.run_id for delivery in watch.tick()] == ["maker"]
+    assert "Verdict: FAIL, one test red." in queue.sent[0][1]
+
+
+def test_a_message_to_a_gone_run_that_expires_lets_its_asker_hear_that_runs_report(monkeypatch):
+    """03173abd (12-05): the maker asked its tester a question after the tester's process went; the message waited for a dispatcher
+    that was gone, expired 2 h later, and nothing told the maker (an agent sender is not messaged of an expiry)."""
+    queue = _Queue(monkeypatch)
+    monkeypatch.setattr(SpawnLine, "revive", lambda self: [])
+    monkeypatch.setattr(SpawnLine, "report_lost", lambda self: [])
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda run_id, **rest: 1)
+    now, bound = time.time(), Config().agent_message_expiry_hours * 3600
+    _ended_run("maker", now - bound - 120, agent="backend-engineer")
+    _ended_run("tester", now - bound - 300, said="DONE. Verdict: FAIL.", agent="tester", parent_run_id="maker")
+    message_id = reg.record_message_event(from_run="maker", to_run="tester", text="is the second fix in?")
+    assert agent_queue.enqueue("tester", message_id=message_id, sender="maker")
+    with reg.record_lock("tester"):
+        agent_queue._replace_item_locked("tester", agent_queue.items("tester")[0].id, enqueued_at=now - bound - 60)
+    watch = handback.EndWatch()
+    assert watch.tick() == [] and agent_queue.items("tester")[0].state == "failed"
+    reg._merge_record_locked("maker", {"finished_at": now - 30})   # the maker's last turn: what it hears is not old
+
+    assert [delivery.run_id for delivery in watch.tick()] == ["maker"]
+    assert "Verdict: FAIL." in queue.sent[0][1]
+
+
+@pytest.mark.parametrize(("resolves", "resumed"), [(False, []), (True, ["eng"])])
+def test_a_run_its_network_cut_resumes_only_once_its_providers_name_resolves(monkeypatch, resolves, resumed):
+    """12-01 / 12-05: « Can't reach the API server (ENOTFOUND) » for 1.5 h; each run's backoff was spent in 4 min on turns that failed
+    at once. While the name does not resolve the run waits, its backoff unspent."""
+    import asyncio
+
+    from galaius.agents.providers import PROVIDERS
+    from galaius.machine.agents import MachineAgents
+
+    reg.cut_resume_since(now=0.0)
+    _ended_run("eng", time.time() - 600, status="failed", agent="backend-engineer")
+    reg.raw_events_path("eng").write_text(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": "s",
+                                                      "result": "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"}) + "\n")
+    reg.get_run("eng") and reg.settle_gone()
+    run = reg._derive(reg.get_run("eng"))
+    assert reg.cut_cause(run) == "network_lost"
+    monkeypatch.setattr(type(PROVIDERS["claude"]), "api_resolves", lambda self: resolves)
+    agents = MachineAgents.model_construct(programs=None)   # its resume pass alone: no program to ask a sign-in of
+    taken: list[str] = []
+
+    async def resume(self, run, sender, after, *, agents=()):
+        taken.append(run.run_id)
+        return True
+    monkeypatch.setattr(MachineAgents, "_resume", resume)
+    monkeypatch.setattr(MachineAgents, "_cut_with", lambda self, run_id, resumed: [])
+    asyncio.run(agents.resume_paused())
+    assert taken == resumed
+    assert (reg.get_run("eng").resumed_cuts == 0) is (not resolves), "no step of its backoff spent while the name does not resolve"
 
 
 @pytest.fixture

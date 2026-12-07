@@ -1350,7 +1350,13 @@ class MachineAgents(BaseModel):
             if signed_in.get(login):
                 await asyncio.to_thread(quota.login_back, login[0], subscription=login[1])
         relaunching: list[reg.AgentRun] = []
+        resolves: dict[str, bool] = {}   # per provider, asked once a pass
         for run, cut in await asyncio.to_thread(reg.schedule_resumes):
+            if cut.cause == "network_lost" and run.provider in PROVIDERS:
+                if run.provider not in resolves:
+                    resolves[run.provider] = await asyncio.to_thread(PROVIDERS[run.provider].api_resolves)
+                if not resolves[run.provider]:
+                    continue   # its network is still down: it waits, its backoff unspent, and resumes once the name resolves
             if cut.resumes == "relaunch":
                 if (taken := await asyncio.to_thread(reg.claim_resume, run.run_id)) is not None:
                     relaunching.append(taken)

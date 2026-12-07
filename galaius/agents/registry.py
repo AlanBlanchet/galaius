@@ -3656,10 +3656,22 @@ def claim_resume(run_id: str, *, signed_in: bool = False, now: float | None = No
                                              "resumed_cuts": stored.resumed_cuts + 1 if stored.resumed_cut == cause else 1})
 
 
+#: How long a cut due at once (a process gone or killed: `cut_resume` at its end) may stay unclaimed before the runs it answers
+#: stop waiting on it (`self_resuming`): the runner claims one within a pass or two. 2026-12-04 / 12-05: b810a47f and 03173abd,
+#: cut with their process, were never resumed, and their asker waited for them until a person redid the work 36 h later.
+RESUME_OVERDUE = 600.0
+
+
 def self_resuming(run: AgentRun, *, now: float | None = None) -> bool:
     """`run` was cut and comes back by itself (`cut_resume`), or its brief starts again elsewhere (`relaunch_pending`): its
-    work has not ended, its launcher is not woken with its cut (`handback`)."""
-    return cut_resume(run, now=now) is not None or relaunch_pending(run, now=now)
+    work has not ended, its launcher is not woken with its cut (`handback`). A cut due at once that no runner claimed within
+    `RESUME_OVERDUE` holds nobody any more: its askers hear its cut, and a resume that still comes later reports as any turn.
+    A cut that times its own resume (`SELF_TIMED_CUTS`: a usage limit's reset, a network back) or waits for a sign-in keeps
+    its wait."""
+    moment = time.time() if now is None else now
+    cut = cut_resume(run, now=moment)
+    overdue = cut is not None and cut.cause not in SELF_TIMED_CUTS and cut.at is not None and moment - cut.at > RESUME_OVERDUE
+    return (cut is not None and not overdue) or relaunch_pending(run, now=moment)
 
 
 def recently_cut(*, now: float | None = None) -> list[AgentRun]:

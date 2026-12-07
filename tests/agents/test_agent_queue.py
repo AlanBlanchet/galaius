@@ -1115,7 +1115,7 @@ def test_the_sweep_for_orphaned_queues_runs_at_the_first_look_then_every_few_min
     from galaius.agents.turns import handback
 
     swept: list[int] = []
-    monkeypatch.setattr(agent_queue, "revive_orphans", lambda: swept.append(1) or [])
+    monkeypatch.setattr(agent_queue, "revive_orphans", lambda **_: swept.append(1) or [])
     watch = handback.EndWatch()
     watch.tick(), watch.tick()
     assert len(swept) == 1
