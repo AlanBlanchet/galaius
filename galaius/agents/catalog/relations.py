@@ -621,9 +621,20 @@ def _ask_marks(run: reg.AgentRun) -> dict[str, tuple[float | None, str | None]]:
 
 
 def _reported(run_id: str, *, to: str, since: float) -> bool:
-    """A hand-back to run `to`, or to a run that took over from it (`chain`), carried `run_id`'s report at or after `since`."""
-    return any(event.to_run == target and run_id in event.reports and (event.at or 0.0) >= since
-               for target in chain(to) for event in _messages(target))
+    """A hand-back to run `to`, or to a run that took over from it (`chain`), carried `run_id`'s report at or after `since`. One
+    that ended undelivered (`_undelivered`: expired, cancelled) carried nothing: 2026-11-27, 04e207c3's hand-back expired unread and
+    the critics it held counted as reported."""
+    for target in chain(to):
+        carried = {event.event_id for event in _messages(target) if event.to_run == target and run_id in event.reports and (event.at or 0.0) >= since}
+        if carried and not carried <= _undelivered(target):
+            return True
+    return False
+
+
+def _undelivered(run_id: str) -> frozenset[str]:
+    """The message ids of run `run_id`'s queue items that ended undelivered (`failed`, `cancelled`), read without its lock."""
+    from galaius.agents import agent_queue   # noqa: PLC0415 — circular: the queue reads relations (`ask_lines` reads it the same way)
+    return frozenset(item.message_id for item in agent_queue.items_seen(run_id) if item.state in {"failed", "cancelled"})
 
 
 def _last_ask(run: reg.AgentRun, asker: str) -> str:

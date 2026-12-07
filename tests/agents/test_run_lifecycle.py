@@ -13,6 +13,7 @@ channel never depends on the broken path. One row per way it happened (2026-11-2
 import ast
 import json
 import os
+import socket
 import sys
 import time
 from collections.abc import Callable
@@ -170,25 +171,29 @@ def test_a_hand_back_that_raises_every_time_is_tried_with_growing_pauses_and_rep
 # --- 4. a run's work lost between its end and its asker ------------------------------------------------------------------------------
 
 class _Queue:
-    """`deliver_message` as the hand-back meets it: one item per message id, told again as `repeated` (`Delivery.repeat`), the
-    expired ones as errors; each delivery recorded in the transcript as `queue_message` records it."""
+    """`deliver_message` as the hand-back meets it: its queue item and transcript entry under one message id (`queue_message`),
+    told again as `repeated` (`Delivery.repeat`), an expired one as an error; no dispatcher starts."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.items: dict[str, str] = {}
         self.sent: list[tuple[str, str]] = []
         monkeypatch.setattr(handback.messaging, "deliver_message", self.deliver)
         monkeypatch.setattr(relations, "handback_since", lambda **_: 0.0)
 
     def deliver(self, run_id, message, *, sender, message_id, only_if_idle, turn):
-        if (state := self.items.get(message_id)) is not None:
-            return messaging.Delivery(state="error" if state == "failed" else "queued", text="again", run_id=run_id, repeated=True)
-        self.items[message_id] = "pending"
+        if (item := next((item for item in agent_queue.items(run_id) if item.message_id == message_id), None)) is not None:
+            return messaging.Delivery(state="error" if item.state == "failed" else "queued", text="again", run_id=run_id, repeated=True)
+        assert agent_queue.enqueue(run_id, message_id=message_id, sender=sender, turn=turn)
+        reg.record_message_event(from_run=sender, to_run=run_id, text=message, event_id=message_id, **turn.event_fields())
         self.sent.append((run_id, message))
-        reg.record_message_event(from_run=sender, to_run=run_id, text=message, **turn.event_fields())
         return messaging.Delivery(state="queued", text="Queued.", run_id=run_id, queue_id="q")
 
     def expire(self) -> None:
-        self.items = dict.fromkeys(self.items, "failed")
+        """Every pending item fails as `agent_queue._expire_old_locked` fails it: not delivered within its hours."""
+        for run_id in {run_id for run_id, _ in self.sent}:
+            with reg.record_lock(run_id):
+                for item in agent_queue.items_locked(run_id):
+                    if item.state == "pending":
+                        agent_queue._replace_item_locked(run_id, item.id, state="failed", finished_at=time.time(), error="expired")
 
 
 def _ended_run(run_id: str, at: float, *, status: str = "done", said: str | None = None, **rest) -> None:
@@ -217,6 +222,13 @@ def test_a_report_ending_after_its_askers_hand_back_expired_still_reaches_it_and
     assert [(delivery.run_id, delivery.state) for delivery in delivered] == [("lead", "queued")]
     assert "PASS: no stray scrollbar." in queue.sent[-1][1]
     assert handback.hand_back("critic-2") == [] and len(queue.sent) == 2, "a look after it queues nothing twice"
+
+    queue.expire()   # that one expired unread too; the same critic ends again on a new round (tester f1536cdb)
+    clock[0] += 3 * 3600
+    reg._merge_record_locked("critic-2", {"finished_at": clock[0]})
+    _reported("critic-2", "PASS: round 2.")
+    clock[0] += 5
+    assert [delivery.run_id for delivery in handback.hand_back("critic-2")] == ["lead"] and "PASS: round 2." in queue.sent[-1][1]
 
 
 def test_a_child_cut_with_its_process_that_no_runner_resumes_stops_holding_its_asker(monkeypatch):
@@ -287,6 +299,38 @@ def test_a_run_its_network_cut_resumes_only_once_its_providers_name_resolves(mon
     asyncio.run(agents.resume_paused())
     assert taken == resumed
     assert (reg.get_run("eng").resumed_cuts == 0) is (not resolves), "no step of its backoff spent while the name does not resolve"
+
+
+@pytest.mark.parametrize(("cause", "at", "held"), [
+    ("usage_limit", 0.0, True), ("network_lost", 0.0, True), ("overloaded", 0.0, True),   # each times its own resume
+    ("login_lost", None, True),                                                              # waits for a sign-in
+    ("process_gone", 0.0, False), ("killed", 0.0, False),                                    # due at once, unclaimed past RESUME_OVERDUE
+    ("process_gone", 1_000.0 - reg.RESUME_OVERDUE + 1, True),                                # still within it
+])
+def test_only_a_cut_due_at_once_and_left_unclaimed_stops_holding_its_askers(monkeypatch, cause, at, held):
+    monkeypatch.setattr(reg, "cut_resume", lambda run, now=None: reg.CutOwed(cause, "sign_in" if at is None else "itself", at))
+    monkeypatch.setattr(reg, "relaunch_pending", lambda run, now=None: False)
+    assert reg.self_resuming(SimpleNamespace(), now=1_000.0) is held
+
+
+@pytest.mark.parametrize(("egress", "raised", "resolves"), [
+    (None, None, True), ((), None, True),                         # no host named: its turn decides
+    (("api.example",), socket.gaierror(-2, "Name or service not known"), False),
+    (("api.example",), OSError("no route"), True), (("api.example",), UnicodeError("label too long"), True),
+    (("api.example",), None, True),
+])
+def test_a_providers_api_resolves_only_when_its_name_lookup_answers(monkeypatch, egress, raised, resolves):
+    from galaius.agents.providers import PROVIDERS
+
+    provider = PROVIDERS["claude"]
+    monkeypatch.setattr(type(provider), "fenced", None if egress is None else SimpleNamespace(egress=egress))
+
+    def lookup(*args, **kwargs):
+        if raised is not None:
+            raise raised
+        return []
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    assert provider.api_resolves() is resolves
 
 
 @pytest.fixture
