@@ -129,6 +129,15 @@ def test_the_suspend_clock_holds_still_while_this_process_is_busy_or_waits() -> 
     assert abs(SuspendClock.seconds() - before) < 0.05
 
 
+def test_clocks_that_refuse_a_read_mean_no_suspend_never_a_crash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A kernel refusing the clock pair (threat-modeler F2, 2026-12-07) reads 0 from the first read on: the link holds."""
+    def refused(clock: int) -> float:
+        raise OSError(22, "Invalid argument")
+    monkeypatch.setattr(time, "clock_gettime", refused)
+    monkeypatch.setattr(SuspendClock, "_read", None)
+    assert SuspendClock.seconds() == 0.0 and SuspendClock.seconds() == 0.0
+
+
 @pytest.mark.parametrize("ending", ["paused", "woke"])
 def test_beats_are_answered_and_a_pause_or_a_sleep_leaves_the_link(tmp_path: Path, ending: str) -> None:
     """Over a real websocket: each beat's ping answered marks the server heard; the pause file, or a beat that took a

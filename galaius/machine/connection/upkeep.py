@@ -111,13 +111,14 @@ class Upkeep(Runs):
         """A beat every `heartbeat_seconds`, the first one at once (the hello carries none of the probes), each followed by a ping whose
         answer is what the tray icon calls connected (`PresenceWatch.hear`); leaves the connection when the computer slept (`Woke`) or the
         owner paused it (`Paused`). A beat that cannot be made is that failure's to show (`_beat_said`): the link stays up."""
-        first = True
+        # From one look to the next, the beat's own send and ping included: a suspend landing while a beat is made is seen too.
+        first, suspended_from = True, SuspendClock.seconds()
         while True:
             if not first:
-                suspended_from = SuspendClock.seconds()
                 await asyncio.sleep(self.heartbeat_seconds)
                 if self.slept(suspended_from):
                     raise Woke(f"this computer slept about {SuspendClock.seconds() - suspended_from:.0f} s")
+                suspended_from = SuspendClock.seconds()
                 if self.presence.files.paused:
                     raise Paused
             first = False
