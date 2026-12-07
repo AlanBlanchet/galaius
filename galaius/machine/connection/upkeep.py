@@ -18,6 +18,7 @@ from galaius.agents.run import load_policy
 from galaius.agents import registry as reg
 from galaius.diagnostics import error_events
 from galaius.host.console_watch import ConsoleWatch
+from galaius.host.suspend import SuspendClock
 from galaius.upgrade.release import BuildIdentity
 from galaius.machine.peer.seal import INSTANCE
 from galaius.machine.presence import PresenceWatch
@@ -37,8 +38,8 @@ class Upkeep(Runs):
     """Periodic work of a connected machine."""
 
     heartbeat_seconds = 3
-    #: A wait that lasted this much longer than asked, by the wall clock or the system's (Windows counts a sleep, Linux
-    #: and macOS do not), means the computer slept: connect again at once rather than wait ~35 s for a ping to fail.
+    #: Seconds this computer spent suspended during one wait (`SuspendClock`) that mean it slept: connect again at once
+    #: rather than wait ~35 s for a ping to fail.
     woke_after_seconds = 10.0
     #: How often the prompt check looks again whether it is due (`prompt_sync_seconds`), and a subscription signed in since is installed.
     prompt_tick_seconds = 5
@@ -113,10 +114,10 @@ class Upkeep(Runs):
         first = True
         while True:
             if not first:
-                monotonic_from, wall_from = time.monotonic(), time.time()
+                suspended_from = SuspendClock.seconds()
                 await asyncio.sleep(self.heartbeat_seconds)
-                if self.slept(monotonic_from, wall_from, self.heartbeat_seconds):
-                    raise Woke(f"this computer slept about {time.time() - wall_from:.0f} s")
+                if self.slept(suspended_from):
+                    raise Woke(f"this computer slept about {SuspendClock.seconds() - suspended_from:.0f} s")
                 if self.presence.files.paused:
                     raise Paused
             first = False
@@ -249,7 +250,8 @@ class Upkeep(Runs):
                 logger.exception("delivering an error report failed")
             await asyncio.sleep(self.deliver_seconds)
 
-    def slept(self, monotonic_from: float, wall_from: float, asked: float) -> bool:
-        """Whether a wait of `asked` seconds begun at (`monotonic_from`, `wall_from`) took long enough that this
-        computer slept meanwhile (`woke_after_seconds`)."""
-        return max(time.monotonic() - monotonic_from, time.time() - wall_from) - asked > self.woke_after_seconds
+    def slept(self, suspended_from: float) -> bool:
+        """Whether this computer was suspended over `woke_after_seconds` since `SuspendClock` read `suspended_from`. Never a wait that
+        merely ran long: a loop held up 10 s or more on a loaded PC was read as a sleep and dropped a live link (2026-12-07: 10 times
+        in 2 h, the PC never asleep)."""
+        return SuspendClock.seconds() - suspended_from > self.woke_after_seconds

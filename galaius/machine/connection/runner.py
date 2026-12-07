@@ -18,6 +18,7 @@ from galaius_core import PcFeature, PcFeatures, AGENT_IMAGES_WIRE, PROJECTS_ROOT
 from galaius_core.wire import fitted
 from galaius.agents.limits.subscription_watch import SubscriptionWatch
 from galaius.host.processes import share_malloc_arenas, shell_path
+from galaius.host.suspend import SuspendClock
 from galaius.account.address import ServerAddress
 from galaius.machine.agents import AgentSpawns, LogRing
 from galaius.machine.presence import PresenceFiles, PresenceWatch
@@ -324,9 +325,9 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         """`seconds`, cut short when the computer slept meanwhile: after a sleep the wait is over."""
         started = time.monotonic()
         while (left := seconds - (time.monotonic() - started)) > 0:
-            step, monotonic_from, wall_from = min(left, 1.0), time.monotonic(), time.time()
+            step, suspended_from = min(left, 1.0), SuspendClock.seconds()
             await asyncio.sleep(step)
-            if self.slept(monotonic_from, wall_from, step):
+            if self.slept(suspended_from):
                 return
 
     async def _serve(self, socket, config: MachineConfig) -> bool:

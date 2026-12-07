@@ -13,6 +13,7 @@ import pytest
 import websockets
 from websockets.asyncio.server import serve
 
+from galaius.host.suspend import SuspendClock
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import Paused, Woke
 from galaius.machine.connection.runner import MachineRunner
@@ -103,14 +104,29 @@ def test_a_restarting_server_is_tried_every_few_seconds_then_backed_off(failures
     assert low <= min(delays) and max(delays) <= high
 
 
-@pytest.mark.parametrize(("monotonic", "wall", "slept"), [(3.0, 3.0, False), (12.9, 3.0, False), (3.0, 14.0, True), (300.0, 3.0, True), (3.0, -3600.0, False)])
-def test_a_wait_that_lasted_a_sleep_is_seen_by_either_clock(monkeypatch: pytest.MonkeyPatch, monotonic: float, wall: float, slept: bool) -> None:
-    """Linux and macOS stop the monotonic clock while asleep, Windows does not: either one running long means a sleep;
-    a wall clock set back an hour is no sleep."""
+@pytest.mark.parametrize(("stalled", "suspended", "slept"), [(3.0, 0.0, False), (186.0, 0.0, False), (9.0, 9.0, False), (72.0, 72.0, True), (300.0, 290.0, True)])
+def test_only_a_suspend_is_a_sleep_never_a_loop_held_up(monkeypatch: pytest.MonkeyPatch, stalled: float, suspended: float, slept: bool) -> None:
+    """A wait held up `stalled` s with the computer `suspended` s of it: only a suspend over 10 s leaves the link. A loop held up
+    186 s on a loaded PC that never slept left a live link (2026-12-07, 10 times in 2 h, his « it says this pc is offline »);
+    a wall clock moved by an hour moves no suspend clock."""
     runner = MachineRunner.__new__(MachineRunner)
-    monkeypatch.setattr(time, "monotonic", lambda: 100.0 + monotonic)
-    monkeypatch.setattr(time, "time", lambda: 5000.0 + wall)
-    assert runner.slept(100.0, 5000.0, 3.0) is slept
+    clocks = {"monotonic": 100.0, "suspend": 7.0, "wall": 5000.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clocks["monotonic"])
+    monkeypatch.setattr(time, "time", lambda: clocks["wall"])
+    monkeypatch.setattr(SuspendClock, "seconds", classmethod(lambda cls: clocks["suspend"]))
+    suspended_from = SuspendClock.seconds()
+    clocks.update(monotonic=100.0 + stalled - suspended, wall=5000.0 + stalled - 3600.0, suspend=7.0 + suspended)
+    assert runner.slept(suspended_from) is slept
+
+
+def test_the_suspend_clock_holds_still_while_this_process_is_busy_or_waits() -> None:
+    """The real clocks of this OS: a busy second and a waited one add no suspend."""
+    before = SuspendClock.seconds()
+    end = time.monotonic() + 0.5
+    while time.monotonic() < end:
+        pass
+    time.sleep(0.5)
+    assert abs(SuspendClock.seconds() - before) < 0.05
 
 
 @pytest.mark.parametrize("ending", ["paused", "woke"])
