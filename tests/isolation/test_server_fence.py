@@ -225,6 +225,7 @@ def test_a_package_script_never_chooses_what_the_fence_shows(tmp_path: Path) -> 
             ServerFence(program=package / "bin" / "cli.js", installed=installed).build()
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the fence runs on Linux")
 def test_a_venv_s_own_settings_never_choose_what_the_fence_shows(tmp_path: Path) -> None:
     """A wheel overwrites its venv's `pyvenv.cfg` on install: its `home =` names a folder of his home. The fence shows the
     interpreter the venv's python really is, never the folder that file names."""

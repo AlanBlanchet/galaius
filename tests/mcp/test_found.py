@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from galaius.cli.clients import ClientTarget
 from galaius.machine.connection.upkeep import Upkeep
 from galaius.mcp import found
 
@@ -30,11 +31,16 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (home / ".cursor").mkdir()
     (home / ".cursor" / "mcp.json").write_text("{ // a comment: not plain JSON\n}")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # where `~` is on Windows
     return home
 
 
+#: The apps the `home` fixture writes a config for (another test may register a client of its own).
+APPS = ("claude", "codex", "cursor")
+
+
 def test_e_user_level_configs_are_found_galaius_itself_aside(home: Path) -> None:
-    names = {server.name: server for server in found.configured()}
+    names = {server.name: server for server in found.configured([ClientTarget.by_id(app) for app in APPS])}
     assert set(names) == {"codex.node_repl", "claude.memory"}
     assert names["codex.node_repl"].entry["command"] == "node" and names["codex.node_repl"].source == "codex"
 
