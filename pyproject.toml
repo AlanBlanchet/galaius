@@ -1,6 +1,6 @@
 [project]
 name = "galaius"
-version = "0.53.0"
+version = "0.54.0"
 description = "MCP server for browser + desktop automation with vision analysis"
 readme = "README.md"
 authors = [{ name = "Alan Blanchet", email = "alan@alan-blanchet.fr" }]
