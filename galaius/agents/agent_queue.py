@@ -968,7 +968,7 @@ EXPIRED_ERROR = "expired: not delivered within {hours:g} h, its run's dispatcher
 TOO_OLD_TO_RESUME = "its turn was cut after it began, and it is too old for its run to resume by itself: « Continuer » continues it"
 
 
-def _expire_old_locked(run_id: str, now: float, bound: float) -> None:
+def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
     """Every message of `run_id` still pending after `bound` seconds (its queueing) is `failed` with `EXPIRED_ERROR`, while the
     caller owns the run lock: his own reads it as not delivered (`failed_items`) and a caller still waiting on it reads the
     failure (`messaging`). A person's is also logged and put in the run's transcript, where the CLI and the editor read it
@@ -978,7 +978,7 @@ def _expire_old_locked(run_id: str, now: float, bound: float) -> None:
     cut resume, inside `reg.CUT_RESUME_WINDOW`, which continues it (`dispatch` classifies what its turn did first, so what it
     acted on is not done twice). Past that window the run does not come back by itself: the attempt's events say whether the
     turn began (`replied`, said so) or not (`failed`, expired)."""
-    hours = bound / 3600
+    hours, expired = bound / 3600, False
     for item in _items(_state(run_id)):
         age = now - (item.started_at or item.enqueued_at)
         if item.state == "pending" and age > bound:
@@ -993,18 +993,22 @@ def _expire_old_locked(run_id: str, now: float, bound: float) -> None:
         else:
             continue
         _replace_item_locked(run_id, item.id, state="failed", finished_at=now, waiting=None, waiting_since=None, attempt_token=None, error=error)
+        expired = True
         if item.sender == reg.PERSON_SENDER:
             log.warning("agent queue: message %s to run %s not delivered, expired after %.1f h (%s)", item.message_id, run_id, age / 3600, item.state)
             reg.note_error_locked(run_id, f"Your message was not delivered: it waited {age / 3600:.1f} h with no running dispatcher. Send it again if it still holds.", now=now)
+    return expired
 
 
-def revive_orphans() -> list[str]:
+def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
     """Hand to a dispatcher again every run whose queue holds a message pending or in flight and whose dispatcher is gone: a
     power-off or a crash took it, and until the next message to that run nothing delivered what waited (2026-11-23: a tester's report
     to 3ef08f32 pending 7 h while the run read `done`, the owner's own message too). Only a message younger than
     `Config.agent_message_expiry_hours`: an older one expires (`_expire_old_locked`), since an ended run never starts by itself
     (2026-11-24: the first sweep woke 11 runs for messages pending since 10-26). The run reads `starting` meanwhile
-    (`begin_resume_locked`) like any run coming back for a message. The run ids revived; a queue that cannot be read is left alone."""
+    (`begin_resume_locked`) like any run coming back for a message. The run ids revived; a queue that cannot be read is left alone.
+    `expired` gathers the runs a message to which expired here: its sender, an agent, is not messaged, so the hand-back watch reads
+    each again (`handback.EndWatch`): 2026-12-05, a maker's question to its tester expired and the tester's verdict reached it 36 h later."""
     bound = Config().agent_message_expiry_hours * 3600
     revived: list[str] = []
     for queue_file in sorted(reg.agents_dir().glob(f"*{reg.QUEUE_SUFFIX}")):
@@ -1020,7 +1024,8 @@ def revive_orphans() -> list[str]:
                     continue
                 if run.held_at is not None:   # a person's stop holds it (its process may still end): what waits goes once he releases it (`dispatch`)
                     continue
-                _expire_old_locked(run_id, time.time(), bound)
+                if _expire_old_locked(run_id, time.time(), bound) and expired is not None:
+                    expired.add(run_id)
                 if not any(item.state in ACTIVE for item in _items(_state(run_id))):
                     continue
                 reg.begin_resume_locked(run_id)

@@ -19,6 +19,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -696,6 +697,21 @@ class AgentProvider(ABC):
     #: The words a failed turn says each cut in when its program gives no status (`cut_of`), checked in order: a usage
     #: refusal first — one is answered by the vendor's own server, so it reached it.
     cut_words: ClassVar[Mapping[RunCut, re.Pattern[str]]] = {RunCut.usage_limit: REFUSAL, RunCut.network_lost: NETWORK_LOST, RunCut.overloaded: OVERLOADED}
+
+    def api_resolves(self) -> bool:
+        """This computer resolves the name of its provider's API now (`fenced.egress`, its first host): a run its network cut
+        (`RunCut.network_lost`) is resumed only then (`MachineAgents.resume_paused`). 2026-12-01 and 12-05: this PC lost its name
+        resolution for 1.5 h and 45 min; 46 runs spent their whole network backoff (`registry.NETWORK_RESUME_BACKOFF`, ~4 min) on
+        turns that failed at once and were left to a person. A failure that is no name lookup's, or no host named: True, its turn decides."""
+        if self.fenced is None or not self.fenced.egress:
+            return True
+        try:
+            socket.getaddrinfo(self.fenced.egress[0], 443, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            return False
+        except OSError:
+            return True
+        return True
 
     @classmethod
     def cut_of(cls, text: str, status: object = None) -> RunCut | None:
