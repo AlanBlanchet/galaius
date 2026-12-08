@@ -217,6 +217,11 @@ def _write_source(parent: PinnedDirectory, name: str, digest: str, content: str)
             pass
 
 
+#: Transport errors raised before a request is sent: the server saw nothing, so a write definitely did not happen. Every
+#: other transport error (a read / write timeout, a dropped answer) may follow a server commit.
+_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+
+
 def _editor_error(message: str, code: str = "invalid") -> None:
     print(json.dumps({"ok": False, "code": code, "error": message}, separators=(",", ":")))
     raise SystemExit(2)
@@ -300,7 +305,11 @@ def write(path: str, digest: str) -> None:
             _editor_error("server prompt changed; preserve the editor buffer and reload", "conflict")
         except CatalogConnectionError as error:
             _editor_error(f"{error}; preserve the editor buffer. No local write was made.")
-        except (OSError, UnicodeError, ValueError, httpx.HTTPError):
+        except _NEVER_SENT:
+            _editor_error("Server save failed: the server could not be reached; preserve the editor buffer. Check the connection, or save in the signed-in server prompt editor. No local write was made.")
+        except (OSError, httpx.TransportError):  # the request may have reached the server: its commit is unknown, not failed
+            _editor_error("Cannot confirm server save; preserve the editor buffer. Read the server prompt before retrying. No local write was made.")
+        except (UnicodeError, ValueError, httpx.HTTPError):
             _editor_error("Server save failed; preserve the editor buffer. Check access and connection, or save in the signed-in server prompt editor. No local write was made.")
         print(json.dumps({"ok": True, "path": path, "digest": saved.digest}, separators=(",", ":")))
         return
