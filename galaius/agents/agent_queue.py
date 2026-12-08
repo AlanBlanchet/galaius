@@ -1020,9 +1020,14 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
             with reg.record_lock(run_id):
                 state = _state(run_id)
                 run = reg.get_run(run_id)
-                if run is None or _dispatcher_matches(state) or not any(item.state in ACTIVE for item in _items(state)):
-                    continue
-                if run.held_at is not None:   # a person's stop holds it (its process may still end): what waits goes once he releases it (`dispatch`)
+                if run is None or run.held_at is not None or not any(item.state in ACTIVE for item in _items(state)):
+                    continue   # a person's stop holds it (its process may still end): what waits goes once he releases it (`dispatch`)
+                if _dispatcher_matches(state):
+                    # Alive, yet it never brought the run's gone process back within the bound: its message expires all the same, or
+                    # the run reads « coming back » (`resuming`) for as long as that dispatcher lives, never settled, resumed nor
+                    # reported (2026-12-05: 03173abd's maker's message, a dispatcher alive 18 h that never started its turn).
+                    if not run.process_running() and _expire_old_locked(run_id, time.time(), bound) and expired is not None:
+                        expired.add(run_id)
                     continue
                 if _expire_old_locked(run_id, time.time(), bound) and expired is not None:
                     expired.add(run_id)

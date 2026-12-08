@@ -271,6 +271,30 @@ def test_a_message_to_a_gone_run_that_expires_lets_its_asker_hear_that_runs_repo
     assert "Verdict: FAIL." in queue.sent[0][1]
 
 
+@pytest.mark.parametrize(("working", "held"), [(False, False), (True, False), (False, True)], ids=["gone", "at-work", "held"])
+def test_a_message_a_live_dispatcher_never_starts_for_a_gone_run_expires_and_frees_the_run(monkeypatch, working, held):
+    """03173abd (12-05): its maker's message came 3 min after its process went; that message's dispatcher lived 18 h and never
+    started the turn, so the run read « coming back » (`resuming`): never settled, resumed nor reported until the PC restarted, then
+    past its resume window. A run still at work keeps what waits for its next tool call."""
+    monkeypatch.setattr(agent_queue, "_dispatcher_matches", lambda state: True)
+    monkeypatch.setattr(reg.AgentRun, "process_running", lambda self: working)
+    now, bound = time.time(), Config().agent_message_expiry_hours * 3600
+    register_run("tester", pid=None, provider_session_id="vendor-tester", agent="tester")
+    if held:   # a person's stop: what waits goes once he releases it
+        reg._merge_record_locked("tester", {"held_at": now})
+    message_id = reg.record_message_event(from_run="maker", to_run="tester", text="is the second fix in?")
+    assert agent_queue.enqueue("tester", message_id=message_id, sender="maker")
+    assert held or reg._status_for(reg.get_run("tester")) == ("running" if working else "starting")
+    assert agent_queue.revive_orphans(expired=(expired := set())) == [] and expired == set(), "within its hours it waits"
+
+    with reg.record_lock("tester"):
+        agent_queue._replace_item_locked("tester", agent_queue.items("tester")[0].id, enqueued_at=now - bound - 60)
+    assert agent_queue.revive_orphans(expired=expired) == []
+    freed = not working and not held
+    assert (expired, agent_queue.items("tester")[0].state) == (({"tester"}, "failed") if freed else (set(), "pending"))
+    assert held or reg._status_for(reg.get_run("tester")) == ("interrupted" if freed else "running")
+
+
 @pytest.mark.parametrize(("resolves", "resumed"), [(False, []), (True, ["eng"])])
 def test_a_run_its_network_cut_resumes_only_once_its_providers_name_resolves(monkeypatch, resolves, resumed):
     """12-01 / 12-05: « Can't reach the API server (ENOTFOUND) » for 1.5 h; each run's backoff was spent in 4 min on turns that failed
