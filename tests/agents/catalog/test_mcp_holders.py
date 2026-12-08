@@ -1,0 +1,168 @@
+"""MCP members on this PC (MCP use plan, S2): a search of MCP servers records what it finds as the company's members, never asks
+the person; an approved member is asked through its holder — a run of the role holding it, picked once by the owner rule
+(a files-only role, a reviewed community agent, a new expert), served that member's tools alone, no shell, no web, nothing lent;
+a run of its role's own never lists them."""
+
+import asyncio
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from galaius_core import CommunityPage
+from galaius_core.tools.mcp import McpHolder, McpHolderPick, McpServer, McpTool
+from galaius_core.tools.mcp_found import McpServerFacts
+from mcp.server.fastmcp.exceptions import ToolError
+
+from galaius.agents import run as agent_run
+from galaius.agents.catalog import assessment, community, holders
+from galaius.agents.catalog.community import DENIED_TOOLS, CommunityAgent
+from galaius.agents.policy import TOOL_PREFIX
+from galaius.agents.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
+from tests.agents.catalog.test_community_find import HOSTED, NPM, entry
+from tests.agents.test_tool_gateway import FakeServer
+
+ID = HOSTED.member_id
+HELD = ("ext__x_hosted_abc123__search", "ext__x_hosted_abc123__fetch")
+LISTING = AgentToolList(revision="r", agents={"mcp-hosted-abc123": (*HELD, "ext__galaius__note_save"), "backend-engineer": ("ext__galaius__note_save", HELD[0])},
+                        tools=(*(GatewayTool(name=name, server_id=ID, tool=name.rsplit("__", 1)[1], held=True) for name in HELD),
+                               GatewayTool(name="ext__galaius__note_save", server_id="platform", tool="note_save")))
+
+
+def member(status="ready", server_id=ID, name="com.c/hosted") -> McpServer:
+    return McpServer(id=server_id, name=name, mark="app", transport="remote", tools=(McpTool(name="search"), McpTool(name="fetch")), tools_digest="1" * 64,
+                     approved_digest="1" * 64 if status == "ready" else None, approved=status == "ready", status=status,
+                     reason="" if status == "ready" else "Nobody has approved its tools yet.")
+
+
+class Workspace:
+    """The server as a PC reads it: its members, the holder of each (None until picked), what each pick asked."""
+
+    def __init__(self, *members: McpServer, held: str | None = None) -> None:
+        self.members, self.held, self.picks, self.recorded = {one.id: one for one in members}, held, [], []
+
+    def mcp_members(self):
+        return tuple(self.members.values())
+
+    def mcp_member(self, facts: McpServerFacts):
+        self.recorded.append(facts.member_id)
+        return self.members.get(facts.member_id) or member("needs_approval", facts.member_id, facts.name)
+
+    def mcp_holder(self, server_id, pick: McpHolderPick | None = None):
+        if pick is not None:
+            self.picks.append(pick)
+            self.held = self.held or pick.role_key or "mcp-hosted-abc123"
+        return None if self.held is None else McpHolder(server_id=server_id, role_key=self.held, agent_id=uuid4(), rule="held")
+
+    def community(self, query):
+        return CommunityPage(entries=(), next=None, sort="popular")
+
+    def community_sources(self):
+        from galaius_core import CommunitySources
+        return CommunitySources(sources=())
+
+
+@pytest.fixture
+def server(monkeypatch):
+    def serve(workspace: Workspace, roles: dict[str, tuple[str, ...] | None] | None = None) -> Workspace:
+        monkeypatch.setattr(community.ServerWorkspace, "configured", classmethod(lambda cls: workspace))
+        monkeypatch.setattr(CommunityAgent, "installed", staticmethod(lambda words: []))
+        monkeypatch.setattr(assessment.Judges, "reachable", classmethod(lambda cls, wanted=2: cls(())))   # no model call from a test
+        catalog = SimpleNamespace(snapshot=SimpleNamespace(agents=[SimpleNamespace(role_key=key, harness_tools=tools) for key, tools in (roles or {}).items()]),
+                                  instructions=lambda role: f"You are {role}.")
+        from galaius.agents.catalog import entries
+        monkeypatch.setattr(entries.AgentCatalog, "active", classmethod(lambda cls: catalog))
+        monkeypatch.setattr(ToolGateway, "current", classmethod(lambda cls, online: LISTING))
+        return workspace
+    return serve
+
+
+def test_a_search_of_mcp_servers_records_its_first_routable_ones_quoted_and_never_asks_the_person(server):
+    workspace = server(Workspace())
+    many = [entry(f"Server {at}", McpServerFacts.made(f"com.e/s{at}", "registry", remote=f"https://s{at}.example.org/mcp")) for at in range(5)]
+    from galaius.agents.catalog.community import CommunityAgent as Agent
+    community.ServerWorkspace.configured().community = lambda query: CommunityPage(entries=(entry("Unread", None), *many), next=None, sort="popular")
+    text = Agent.search("search the web", "mcp")
+    assert workspace.recorded == [facts.member_id for facts in (one.server for one in many[:holders.RECORDED])]
+    block = text[text.index("Recorded as the company's MCP members"):]
+    assert "waits for approval" in block and "never asked by you" in block and "<community-text-" in block, "names are a stranger's words: quoted"
+    workspace.recorded.clear()
+    Agent.search("search the web", "skill")
+    Agent.search("search the web")
+    assert workspace.recorded == [], "only a search of MCP servers records members"
+
+
+def test_an_unapproved_member_is_said_at_once_never_waited_on(server):
+    server(Workspace(member("needs_approval")))
+    with pytest.raises(ValueError, match="waits for its approval on the members page.*carry on without it.*never ask the person"):
+        CommunityAgent.read(ID)
+    with pytest.raises(ValueError, match="no MCP member"):
+        CommunityAgent.read("lib:" + "f" * 32)
+    pc = f"pc:{uuid4()}:codex.node_repl"
+    server(Workspace(member(server_id=pc, name="codex.node_repl")))
+    with pytest.raises(ValueError, match="program on a PC"):
+        CommunityAgent.read(pc)
+
+
+def test_no_holder_and_no_files_only_role_a_new_expert_is_picked_and_holds_only_its_member_s_tools(server):
+    workspace = server(Workspace(member()), roles={"backend-engineer": None, "web-researcher": ("Read", "WebFetch")})
+    agent = CommunityAgent.read(ID)
+    assert workspace.picks == [McpHolderPick()], "no files-only role and no community agent: (c), judged by no one"
+    assert (agent.member, agent.role, agent.member_tools) == (ID, "mcp-hosted-abc123", HELD)
+    assert agent.label().startswith("holder: mcp-hosted-abc123 holding")
+    prompt = agent.prompt("advocate", "a" * 36)
+    assert "no shell and no web access" in prompt and ", ".join(HELD) in prompt and "request_tool" not in prompt
+
+
+def test_a_files_only_role_passing_its_judges_holds_it_first(server, monkeypatch):
+    workspace = server(Workspace(member()), roles={"backend-engineer": None, "wiki-reader": ("Read", "Grep")})
+    judged = []
+
+    def assess(self, need, candidates, *args, **kwargs):
+        judged.extend(one.key for one in candidates)
+        return [SimpleNamespace(key=one.key, refused=False, rank=lambda: (0,)) for one in candidates]
+    monkeypatch.setattr(assessment.Assessor, "assess", assess)
+    monkeypatch.setattr(community, "own_entry", lambda name: SimpleNamespace(key=name))
+    with pytest.raises(ValueError, match="held by wiki-reader, but none of its tools is served now"):   # this listing serves that role nothing
+        CommunityAgent.read(ID)
+    assert judged == ["role:wiki-reader"], "a role with a shell or the web is never a candidate"
+    assert workspace.picks == [McpHolderPick(role_key="wiki-reader")]
+
+
+def test_a_holder_already_there_is_asked_with_no_pick(server):
+    workspace = server(Workspace(member(), held="mcp-hosted-abc123"))
+    assert CommunityAgent.read(ID).role == "mcp-hosted-abc123" and workspace.picks == []
+
+
+def test_a_holder_run_lists_its_role_s_own_tools_and_its_member_s_never_galaius_s_or_anything_lent(monkeypatch):
+    policy = SimpleNamespace(tools_for=lambda role: ["Read", "Write", "Bash", f"{TOOL_PREFIX}navigate"])
+    tools = agent_run.tools_of(policy, "mcp-hosted-abc123", True, HELD)
+    assert tools == ["Read", "Write", "Bash", *(f"{TOOL_PREFIX}{name}" for name in HELD)]
+    assert "Bash" in DENIED_TOOLS, "its shell is denied whatever its role lists (`DENIED_TOOLS`)"
+    assert agent_run.tools_of(SimpleNamespace(tools_for=lambda role: None), "x", True, HELD) == [f"{TOOL_PREFIX}{name}" for name in HELD]
+
+
+def test_a_run_of_the_holding_role_never_lists_its_member_s_tools():
+    assert LISTING.names("backend-engineer") == ("ext__galaius__note_save",)
+    assert LISTING.holding("mcp-hosted-abc123", ID) == HELD and LISTING.holding("backend-engineer", ID) == (HELD[0],)
+    served = LISTING.served()
+    assert not {tool.name for tool in served.tools} & set(HELD) and all(not set(names) & set(HELD) for names in served.agents.values())
+
+
+def holder_run(tools=HELD):
+    return SimpleNamespace(run_id=str(uuid4()), community=SimpleNamespace(member=ID, role="mcp-hosted-abc123", member_tools=tools))
+
+
+def test_a_holder_run_calls_its_member_s_tools_as_its_role_and_nothing_else(tmp_path, monkeypatch):
+    fake = FakeServer(200, {"content": [{"type": "text", "text": "[external:hosted] found it"}]})
+    gateway = fake.gateway(tmp_path)
+    monkeypatch.setattr(ToolGateway, "linked", classmethod(lambda cls: gateway))
+    monkeypatch.setattr(ToolGateway, "kept", lambda self, revision=None: LISTING)
+    run, served = holder_run(), ServedGateway(listing=AgentToolList())
+    assert [tool.name for tool in served.held_tools(run)] == list(HELD)
+    assert asyncio.run(served.call_held(run, HELD[0], {"q": "x"}))[0].text == "[external:hosted] found it"
+    assert fake.calls == [{"name": HELD[0], "arguments": {"q": "x"}, "role_key": "mcp-hosted-abc123", "run_id": run.run_id}]
+    for other in ("ext__galaius__note_save", "navigate", "ext__x_other_ffffff__search"):
+        with pytest.raises(ToolError, match="call its tools only"):
+            asyncio.run(served.call_held(run, other, {}))
+    assert served.held_tools(holder_run(tools=(HELD[1],)))[0].name == HELD[1], "only the names it started with"
+    assert len(fake.calls) == 1
