@@ -81,3 +81,22 @@ def test_a_test_signals_only_what_it_started(call, target, outcome):
             getattr(guard, call)(pid, 15)
     assert [entry for entry in sent if entry[2] != 0] == ([(call, pid, 15)] if outcome == "sent" else [])
     assert bool(guard.refused) is (outcome == "refused")
+
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a sleeper sees its parent go by its own parent pid changing")
+def test_the_sleeper_ends_with_the_test_process_that_started_it():
+    """`alive_pid`'s sleeper outlived test runs that were killed (`atexit` never ran): five were left for days (2026-12-08)."""
+    import subprocess
+    import time
+
+    ended = subprocess.run([sys.executable, "-c", "import os; from tests.support.signals import alive_pid; print(alive_pid(), flush=True); os._exit(0)"],
+                           capture_output=True, text=True, check=True, cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    sleeper, deadline = int(ended.stdout), time.monotonic() + 10
+    while True:
+        try:
+            os.kill(sleeper, 0)
+        except ProcessLookupError:
+            return
+        assert time.monotonic() < deadline, f"sleeper {sleeper} still runs after the test process that started it ended"
+        time.sleep(0.1)

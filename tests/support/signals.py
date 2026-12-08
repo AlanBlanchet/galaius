@@ -23,13 +23,17 @@ DEPTH = 32
 LINEAGE = sys.platform.startswith("linux")
 
 _sleeper: subprocess.Popen | None = None
+#: The sleeper's program: a day at most, and (POSIX) no longer than the test process that started it, which `atexit` alone
+#: never covered: a test run killed (a timeout, its agent run ended) left sleepers running for days (2026-12-08, five).
+#: Its parent's pid comes as its argument: read by the sleeper itself, a parent gone already would be the reaper's.
+SLEEPER = "import os, sys, time\nfor _ in range(86400):\n    if os.name == 'posix' and os.getppid() != int(sys.argv[1]): break\n    time.sleep(1)"
 
 
 def alive_pid() -> int:
     """A running process this test process started, in a group of its own: a stop ending it ends nothing else."""
     global _sleeper
     if _sleeper is None or _sleeper.poll() is not None:
-        _sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(86400)"], start_new_session=True,
+        _sleeper = subprocess.Popen([sys.executable, "-c", SLEEPER, str(os.getpid())], start_new_session=True,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         atexit.register(_sleeper.kill)   # never outlives the test run
     return _sleeper.pid
