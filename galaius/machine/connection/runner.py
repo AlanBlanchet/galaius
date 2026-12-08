@@ -133,6 +133,15 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             logger.info("projects folder: %s", line)
         # Before anything reads which cut runs come back by themselves (`EndWatch`, `_resume_paused`): from when they do.
         await asyncio.to_thread(reg.cut_resume_since)
+        # Its own unit as this galaius writes it (beside the person's apps, its own memory cap): read at the service's next start.
+        from galaius.machine.service import MACHINE_SERVICE   # circular: service imports this runner
+        refresh = getattr(MACHINE_SERVICE, "refresh", None)
+        if refresh is not None:
+            try:
+                if await asyncio.to_thread(refresh):
+                    logger.info("this PC's link service unit rewritten (app.slice, its own memory cap): it applies at the service's next start")
+            except Exception as error:   # never a reason not to connect
+                logger.warning("this PC's link service unit could not be rewritten: %s", error)
         # The hook that lets the web stop his editor sessions, in place before he opens the next one: Claude Code reads
         # its hooks when a session starts (`SessionStops`). Settings that are not JSON are left as they are.
         if (hooked := await asyncio.to_thread(SessionStops().install)) not in SETTINGS_OK:
