@@ -20,6 +20,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from galaius.account.caller import Caller
 from galaius.agents.limits import login_accounts, quota
 from galaius.agents import registry as reg
 from galaius.agents.limits.ceiling import RUN_SCOPE_PREFIX, slice_cgroup
@@ -148,11 +149,26 @@ class Hold(BaseModel):
     def _named(self, accounts: bool) -> str:
         """`login_name`, then the e-mail its CLI last named for it when `accounts` (the line is his own: `_his`); a held login's
         status names none: its subscription's own record then (the e-mail its sign-in named)."""
-        account = login_accounts.account_of(quota.known_login(self.provider or "", self.subscription)) if accounts else ""
-        if accounts and not account and self.subscription is not None and Subscription.signed_in(self.subscription) \
+        if not accounts:
+            return self.login_name
+        # The folder's own record first (every status check of it writes it): a launch's record of its login lags a new sign-in in
+        # that folder, and named the account it had just left (cold-pc venue 2026-12-08: « (ce PC : a@b) ; a@b n'est plus connecté »).
+        account = login_accounts.account_in(self._home()) if self._home() is not None else None
+        if account is None:
+            account = login_accounts.account_of(quota.known_login(self.provider or "", self.subscription))
+        if not account and self.subscription is not None and Subscription.signed_in(self.subscription) \
                 and (state := _state(Subscription.of(self.subscription))) is not None:
             account = login_accounts.email_of(state.identity.account)
         return f"{self.login_name} : {account}" if account else self.login_name
+
+    def _home(self) -> Path | None:
+        """The folder its login lives in: its subscription's, else this PC's own login's for its program; None unknown."""
+        if self.subscription is not None:
+            return Subscription.of(self.subscription).folder if Subscription.signed_in(self.subscription) else None
+        from galaius.agents.providers import PROVIDERS   # noqa: PLC0415 — the registry admission imports loads the programs first
+
+        program = PROVIDERS.get(self.provider or "")
+        return None if program is None else program.auth_home(Subscription.unpinned(dict(Caller.environ())))
 
     @staticmethod
     def _his(holds: Sequence[Hold]) -> bool:

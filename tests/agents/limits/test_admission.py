@@ -351,3 +351,19 @@ def test_a_held_login_is_named_by_its_records_e_mail_and_a_lost_login_alone_by_i
     assert f"(abonnement {str(held.id)[:8]} : held@example.org)" in said and "reconnecter" not in said, said
     lost = Hold(cause=quota.Pause(reason="login_lost", at=time.time()), provider="claude")
     assert Hold.said((lost,), promise=False) == "en pause : connexion claude perdue (ce PC : first@example.org)"
+
+
+def test_a_folder_signed_into_another_account_is_named_by_the_account_it_holds_now(tmp_path, monkeypatch) -> None:
+    """Cold-pc venue 2026-12-08: the launch record still held the login the folder had left, and the line read
+    « (ce PC : cold@…) ; cold@… n'est plus connecté sur ce PC »."""
+    from galaius.agents.limits import login_accounts
+    from galaius.agents.providers import PROVIDERS
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    own = PROVIDERS["claude"].auth_home({"HOME": str(tmp_path)})
+    own.mkdir(parents=True, exist_ok=True)
+    login_accounts.note("claude", own, "aaaa000000000001", "cold@example.com", now=time.time() - 3600)
+    quota.note_login("claude", "aaaa000000000001")
+    login_accounts.note("claude", own, "bbbb000000000002", "other@example.com")
+    said = Hold.said((_held(),), promise=False)
+    assert "(ce PC : other@example.com)" in said and "; cold@example.com n'est plus connecté sur ce PC" in said, said

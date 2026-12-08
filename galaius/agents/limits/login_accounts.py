@@ -100,6 +100,14 @@ def note(provider: str, home: Path, login: str, said: str, *, now: float | None 
         record.write()
 
 
+def account_in(home: Path) -> str | None:
+    """The e-mail of the login folder `home` holds as last seen ("" a login naming none); None: never seen here."""
+    record = LoginAccounts.read()
+    if (login := record.homes.get(str(home))) is None:
+        return None
+    return seen.account if (seen := record.accounts.get(login)) is not None else ""
+
+
 def account_of(login: str | None) -> str:
     """The e-mail of login digest `login` as last seen here; "" unknown."""
     return LoginAccounts.read().account_of(login or "")
