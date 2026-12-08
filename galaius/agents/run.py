@@ -803,12 +803,17 @@ class RoleToolMissing(RuntimeError):
     parent says it works (2026-11-07: a scraper started with no browser on a held login)."""
 
 
-def tools_of(policy: Policy, role: str, community: bool) -> list[str] | None:
+def tools_of(policy: Policy, role: str, community: bool, holding: tuple[str, ...] = ()) -> list[str] | None:
     """The tools a run of `role` may use (`Policy.tools_for`): a community agent's are its caller role's minus galaius's,
     which no MCP server hands it (`ClaudeTurnSettings.isolated`) — never a refusal to start (`require_galaius`, 2026-11-11:
     every community spawn from a role naming galaius's tools was refused). ModelUnavailable when that leaves it none: a
-    community agent with no tool could not even read what it was handed."""
+    community agent with no tool could not even read what it was handed. A member's holder (`holding`: its member's
+    gateway tools, `CommunityAgent.member_tools`) gets its role's own tools and those, nothing lent: every one listed exactly,
+    whatever its role's list (None: every tool) says."""
     tools = policy.tools_for(role)
+    if holding:
+        own = [tool for tool in tools or () if not tool.startswith(TOOL_PREFIX)]
+        return [*own, *(f"{TOOL_PREFIX}{name}" for name in holding)]
     if not community or tools is None:
         return tools
     if not (own := [tool for tool in tools if not tool.startswith(TOOL_PREFIX)]):
@@ -1734,9 +1739,10 @@ async def run_agent(
         # Less than its caller: its role, revision and permission mode, its denials and ours, no MCP server but its lent tools
         # (`isolated`, `mesh_config`: request_tool, `galaius.agents.lending`), in
         # the community fence (`CommunityAgent.fence`), working in its own folder.
-        agent, agent_ref, delegate, mesh, name = parent_run.agent, parent_run.agent_ref, None, True, community.label()
+        # A member's holder (`CommunityAgent.holding`) plays the role holding it, the one the gateway serves its tools to.
+        agent, agent_ref, delegate, mesh, name = community.role or parent_run.agent, None if community.role else parent_run.agent_ref, None, True, community.label()
         permission_mode, denied_tools = parent_run.permission_mode, tuple(dict.fromkeys((*parent_run.denied_tools, *denied_tools, *community_agents.DENIED_TOOLS)))
-        tools_of(load_policy(), agent, community=True)   # refused before its folder and the files handed to it are made
+        tools_of(load_policy(), agent, community=True, holding=community.member_tools)   # refused before its folder and the files handed to it are made
         community, fence = community.fence(cwd, pinned, provider)
         cwd = str(community.work)
     validated_images = validate_image_paths(image_paths)
@@ -1832,7 +1838,7 @@ async def run_agent(
     model: str | None = None
     effort = policy.effort_for(agent, chosen=reasoning)
     auth_cache: dict[tuple[str, str], tuple[bool | None, str]] = {}
-    allowed_tools = tools_of(policy, agent, community is not None)
+    allowed_tools = tools_of(policy, agent, community is not None, community.member_tools if community is not None else ())
     # A model that refused for quota a moment ago refuses again: passing it over BEFORE the spawn
     # is what stops every launch paying the same dead-child tax. It goes to the END of the walk, never
     # out of it: tried once every other candidate refused or could not start — a stale note must never
@@ -2116,7 +2122,7 @@ async def run_agent(
         if candidate_routed.get("OPENAI_BASE_URL"):
             command_kwargs["base_url"] = candidate_routed["OPENAI_BASE_URL"]
         if community is not None:
-            command_kwargs["agent_prompt"] = community.prompt(agent, parent or "")
+            command_kwargs["agent_prompt"] = community.prompt(parent_run.agent if parent_run is not None and parent_run.agent else agent, parent or "")
         elif policy.catalog is not None:
             command_kwargs["agent_prompt"] = _role_prompt(policy.catalog, agent, candidate_provider, env)
         if denied_tools:

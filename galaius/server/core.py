@@ -583,6 +583,8 @@ class _SessionScopedMCP(FastMCP):
         except lending.Refused:
             return []
         if borrower is not None:
+            if borrower.community.member is not None:   # a member's holder: that member's tools, nothing of galaius's own
+                return await asyncio.to_thread(self.gateway.held_tools, borrower)
             return [_lent_view(tool) for tool in await super().list_tools() if tool.name == lending.REQUEST_TOOL or tool.name in lending.LENT_TOOLS]
         # A read-only run's server (`config.scratch`, inside its fence) serves its `fenced` tools alone: its own sandbox
         # display driven and seen, outputs in its scratch folder (`resolve_output_path`).
@@ -596,6 +598,8 @@ class _SessionScopedMCP(FastMCP):
             borrower = await asyncio.to_thread(_borrower)
         except lending.Refused as refused:
             raise ToolError(str(refused)) from None
+        if borrower is not None and borrower.community.member is not None:
+            return await self.gateway.call_held(borrower, name, dict(arguments or {}))
         if borrower is not None:
             try:
                 arguments = lending.gate(borrower, name, dict(arguments or {}))

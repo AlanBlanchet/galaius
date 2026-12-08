@@ -11,7 +11,8 @@ from uuid import UUID, uuid4
 import httpx
 from galaius_core import tier_of, CommunityPage, CommunityPrompt, CommunityQuery, CommunitySources, AgentGraph, AgentGraphUpdate, ImageAnswer, ImageRequest, MediaAnswer, MediaRequest, AgentRevision, AgentRevisionRef, AgentStartSpec, AgentTouchScope, ArtifactRef, CompanyProfile, ConfiguredModelRef, MachineRunEvents, MachineSummary, ReasoningLevel, ReleaseInfo, TriggerInvocation, WorkflowEvent, WorkflowRevision, WorkflowRevisionRef, WorkflowRun
 from galaius_core.identity.accounts import Bootstrap
-from galaius_core.tools.mcp_found import McpLinkRead
+from galaius_core.tools.mcp import McpHolder, McpHolderPick, McpServer
+from galaius_core.tools.mcp_found import McpLinkRead, McpServerFacts
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from galaius.agents.catalog.entries import CatalogSnapshot
@@ -131,6 +132,47 @@ class ServerWorkspace(ServerPrompts):
     def mcp_link(self, url: str, *, transport=None) -> McpLinkRead:
         """The MCP servers the files of a public GitHub repository describe (`McpLinkRead`), read by the server as data."""
         return self._community(f"/community/mcp-link?{urlencode({'url': url})}", McpLinkRead, "mcp link", transport)
+
+    def mcp_members(self, *, transport=None) -> tuple[McpServer, ...]:
+        """The MCP members this connection's person sees (the company's found ones, his PCs' servers, people's adds)."""
+        return TypeAdapter(tuple[McpServer, ...]).validate_json(self._member_call("GET", "", transport=transport).content)
+
+    def mcp_member(self, facts: McpServerFacts, *, transport=None) -> McpServer:
+        """`facts` recorded as the company's member, unapproved (the same package or address found again: the same member).
+        CatalogConnectionError with the server's words when refused (his PC records only for a person who manages tools)."""
+        return McpServer.model_validate_json(self._member_call("POST", "", facts, transport=transport).content)
+
+    def mcp_holder(self, server_id: str, pick: McpHolderPick | None = None, *, transport=None) -> McpHolder | None:
+        """The role holding member `server_id`: read (`pick` None; None when no role holds it yet), or picked once by the owner
+        rule (`pick`: the role that holds it already wins)."""
+        path = f"/{quote(server_id, safe=':')}/holder"
+        if pick is None:
+            response = self._member_call("GET", path, transport=transport, absent="no_holder")
+            return None if response is None else McpHolder.model_validate_json(response.content)
+        return McpHolder.model_validate_json(self._member_call("POST", path, pick, transport=transport).content)
+
+    def _member_call(self, method: Literal["GET", "POST"], path: str, body: BaseModel | None = None, *, transport=None, absent: str | None = None):
+        """One call on `…/mcp-members{path}`, as this PC's person (its own token, or a signed-in session with its CSRF token);
+        None for a 404 whose code is `absent`; CatalogConnectionError with the server's words for any other refusal."""
+        with self.session(transport=transport) as client:
+            headers = {"Content-Type": "application/json"} if body is not None else {}
+            if method != "GET" and self.connection.auth_mode == "preview":
+                headers["x-csrf-token"] = Bootstrap.model_validate_json(self.connection.request(client, "GET", "/v1/bootstrap")).csrf_token
+            try:
+                response = client.request(method, f"{self.workspace_endpoint}/mcp-members{path}", content=body.model_dump_json() if body is not None else None,
+                                          headers=headers, timeout=60)
+            except httpx.HTTPError as error:
+                raise CatalogOffline(f"the server's MCP members could not be reached ({type(error).__name__})") from error
+        if response.is_success:
+            return response
+        try:
+            said = response.json()
+        except ValueError:
+            said = {}
+        said = said if isinstance(said, dict) else {}
+        if absent is not None and response.status_code == 404 and said.get("code") == absent:
+            return None
+        raise CatalogConnectionError(f"{said.get('detail') or said.get('code') or 'refused'} (HTTP {response.status_code})")
 
     def community_entry(self, entry: UUID, *, transport=None) -> CommunityPrompt:
         return self._community(f"/community/prompts/{entry}", CommunityPrompt, "community entry", transport)

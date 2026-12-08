@@ -53,6 +53,9 @@ class GatewayTool(BaseModel):
     input_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
     #: Seconds the server gives one call (a download + transcription takes minutes); None: the default.
     timeout: float | None = Field(default=None, gt=0, le=3600)
+    #: A stranger's MCP member's tool: served on this PC to a run holding that member alone (`ServedGateway.held`), never in
+    #: a run of its role's own list.
+    held: bool = False
 
 
 class AgentToolList(BaseModel):
@@ -65,8 +68,14 @@ class AgentToolList(BaseModel):
     tools: tuple[GatewayTool, ...] = ()
 
     def names(self, role: str) -> tuple[str, ...]:
-        """`role`'s gateway tools, as galaius's MCP server serves them (`ext__…`)."""
-        return self.agents.get(role, ())
+        """`role`'s gateway tools a run of it lists, as galaius's MCP server serves them (`ext__…`): a member's held ones left out."""
+        held = {tool.name for tool in self.tools if tool.held}
+        return tuple(name for name in self.agents.get(role, ()) if name not in held)
+
+    def holding(self, role: str, member: str) -> tuple[str, ...]:
+        """The tools of member `member` the gateway serves `role` (`ServedGateway.held`): its holder run's only galaius tools."""
+        named = set(self.agents.get(role, ()))
+        return tuple(tool.name for tool in self.tools if tool.server_id == member and tool.name in named)
 
     def granted(self, role: str, tools: list[str] | tuple[str, ...] | None, prefix: str) -> list[str] | None:
         """`role`'s harness tools with its gateway tools added under `prefix` (galaius's own MCP
@@ -82,7 +91,8 @@ class AgentToolList(BaseModel):
 
     def served(self) -> GatewayServed:
         """Its tools as galaius's MCP server lists them, per role (`ServedGateway.tools`, `McpAnnouncement.record_gateway`)."""
-        return GatewayServed(agents=self.agents, tools=tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in self.tools))
+        return GatewayServed(agents={role: self.names(role) for role in self.agents},
+                             tools=tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in self.tools if not tool.held))
 
 
 class GatewayCallFailed(Exception):
@@ -221,6 +231,32 @@ class ServedGateway(BaseModel):
         listed = self.listing.tool(name)
         try:
             text = await anyio.to_thread.run_sync(lambda: gateway.call(name, arguments, role=role, run_id=run_id, budget=listed.timeout if listed else None))
+        except GatewayCallFailed as error:
+            raise ToolError(str(error)) from error
+        return [types.TextContent(type="text", text=text)]
+
+    @staticmethod
+    def held(run) -> list[GatewayTool]:
+        """The tools a member's holder run (`CommunityAgent.holding`) is served: its member's, under the names it started with,
+        as this PC's listing on disk gives them to its role now (read at each call: the holder was picked after this server
+        started). A name its role no longer has is gone."""
+        gateway = ToolGateway.linked()
+        listing = (gateway.kept() if gateway is not None else None) or AgentToolList()
+        held = run.community
+        names = set(held.member_tools) & set(listing.holding(held.role or "", held.member or ""))
+        return [tool for tool in listing.tools if tool.name in names]
+
+    def held_tools(self, run) -> list[types.Tool]:
+        return [types.Tool(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in self.held(run)]
+
+    async def call_held(self, run, name: str, arguments: dict[str, Any]) -> list[types.TextContent]:
+        """One call of a member's holder run: only its member's tools, as its holding role, named its own run; ToolError for any other."""
+        tool = next((each for each in await anyio.to_thread.run_sync(self.held, run) if each.name == name), None)
+        gateway = ToolGateway.linked()
+        if tool is None or gateway is None:
+            raise ToolError(f"{name}: you hold {run.community.member} and call its tools only ({', '.join(run.community.member_tools)}), while its role serves them")
+        try:
+            text = await anyio.to_thread.run_sync(lambda: gateway.call(name, arguments, role=run.community.role, run_id=run.run_id, budget=tool.timeout))
         except GatewayCallFailed as error:
             raise ToolError(str(error)) from error
         return [types.TextContent(type="text", text=text)]

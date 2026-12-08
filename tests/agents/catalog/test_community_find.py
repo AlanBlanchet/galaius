@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import pytest
 from galaius_core import CommunityAuthor, CommunityPage, CommunityPrompt, CommunityRank, CommunitySources
+from galaius_core.tools.mcp import McpServer
 from galaius_core.tools.mcp_found import McpLinkRead, McpLinkServer, McpMatched, McpNeed, McpPackage, McpServerFacts
 
 from galaius.agents.catalog import assessment, community
@@ -37,6 +38,10 @@ class Workspace:
         self.asked.append(url)
         return self.link
 
+    def mcp_member(self, facts):   # recorded, unapproved: what a PC's search writes (`holders.recorded`)
+        return McpServer(id=facts.member_id, name=facts.name[:120], mark="app", transport="remote", tools_digest="0" * 64, approved=False,
+                         status="needs_approval", reason="Its tools have not been read yet.")
+
 
 @pytest.fixture
 def served(monkeypatch):
@@ -61,8 +66,9 @@ def test_each_server_shows_its_start_reach_needs_and_blocks_inside_the_quote_and
     assert "B_API_KEY (secret env)" in quoted and "not attachable: needs a key" in quoted
     assert "hosted at tools.c.example.org; can reach tools.c.example.org" in quoted
     assert "no registry record read" in quoted
-    assert "412 servers match these words, from 37 publishers" in text and "found and shown, not started" in text
+    assert "412 servers match these words, from 37 publishers" in text and "never attached to your own run" in text
     assert text.count("server:") == quoted.count("server:") == 4   # every fact line is inside the quote
+    assert "lib:" in text and "waits for approval" in text
 
 
 def test_a_strangers_words_cannot_pose_as_a_fact_line_outside_the_quote(served):
