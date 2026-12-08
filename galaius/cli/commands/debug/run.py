@@ -14,6 +14,7 @@ from cyclopts import Parameter
 from galaius.agents.limits import login_accounts
 from galaius.agents.run_describe import Branch, RunDescription, describe
 from galaius.agents.run_ledger import RunLedger
+from galaius.agents.spawn_line import SpawnLine
 from galaius.diagnostics import health
 
 
@@ -27,6 +28,13 @@ def _live_build() -> str | None:
     return str(build) if build else None
 
 
+def not_started(ref: str) -> str | None:
+    """`ref`'s spawn when it waits in this computer's line, or failed there (`SpawnLine.describe`): it has no run record yet, and
+    « no run » would read as lost (2026-12-07: three spawns queued for 17 h were taken for vanished). None when none matches."""
+    said = SpawnLine.here().describe(ref)
+    return None if said is None else f"{ref}: no run yet, its spawn is in this computer's line: {said}"
+
+
 def _tree(branch: Branch, now: float) -> str:
     return f"  {'  ' * branch.depth}{branch.run_id[:8]} {branch.role:<18} {branch.status:<11} {branch.model[:30]:<30} {_when(branch.started_at):>11}  {branch.said}"
 
@@ -37,7 +45,7 @@ def run(run_id: Annotated[str | None, Parameter(help="The run's id or its first 
         json_out: Annotated[bool, Parameter(name="--json", negative=(), help="One JSON object.")] = False) -> None:
     """How a run ended and why, from its record: status and process, the model it got and why (candidates, what was passed over, a limit that
     refused it), the reason it was cut or stopped, its parent and children, the messages its queue holds with their errors, its last report,
-    and whether a commit that report names is live in the app's build. Exits 2 for an id no run has."""
+    and whether a commit that report names is live in the app's build. A spawn still in line says so. Exits 2 for an id neither has."""
     ref = run_id or os.environ.get("GALAIUS_RUN_ID")
     if not ref:
         print("ERROR: name a run (the id `galaius conversation recent` prints), or run this from inside one.", file=sys.stderr)
@@ -46,6 +54,9 @@ def run(run_id: Annotated[str | None, Parameter(help="The run's id or its first 
     try:
         report = describe(ref, ledger, report_chars=None if chars == 0 else chars, live_build=_live_build if slice_check else None)
     except LookupError as error:
+        if (waiting := not_started(ref)) is not None:
+            print(waiting)
+            return
         print(f"ERROR: {error}", file=sys.stderr)
         raise SystemExit(2) from None
     if json_out:
