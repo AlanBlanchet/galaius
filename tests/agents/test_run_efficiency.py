@@ -170,7 +170,8 @@ def test_a_run_that_waited_over_fifteen_minutes_for_a_place_is_a_finding_and_one
         assert any("waited 20m for an agent place" in line for line in said) is found
 
 
-def test_a_spawn_still_waiting_for_a_place_over_fifteen_minutes_is_a_doctor_finding(tmp_path: Path) -> None:
+def test_a_spawn_still_waiting_for_a_place_over_fifteen_minutes_is_a_doctor_finding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("galaius.agents.limits.ceiling.slice_cgroup", lambda: None)   # never the memory slice of the PC running the test
     (tmp_path / "#spawn-line.state").write_text(json.dumps([{"run_id": "bbbbbbbb-0", "state": "waiting", "asked_at": NOW - 5 * 3600}, {"run_id": "cccccccc-0", "state": "waiting", "asked_at": NOW - 60}]))
     assert health.agents(NOW, tmp_path, limit=6).findings == ["2 spawns waiting for an agent place, the oldest for 5.0h (6 places)"]
 
