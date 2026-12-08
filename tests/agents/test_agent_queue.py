@@ -266,6 +266,9 @@ def test_a_resume_that_could_not_start_twice_starts_on_its_third_try_and_the_run
     assert _listed("r1") == "done"
 
 
+#: How long a child that imports galaius cold may take before the test calls it hung.
+CHILD_SECONDS = 60
+
 def test_separate_process_enqueue_calls_are_serialized(monkeypatch, tmp_path):
     setup_queue(monkeypatch)
     script = (
@@ -281,7 +284,8 @@ def test_separate_process_enqueue_calls_are_serialized(monkeypatch, tmp_path):
         )
         for message_id in ("message-a", "message-b")
     ]
-    assert [child.wait(timeout=10) for child in children] == [0, 0]
+    # A bound on a hang, not on speed: each child imports galaius cold (6.6 s at load 22 on a 12-core PC, 2026-12-08).
+    assert [child.wait(timeout=CHILD_SECONDS) for child in children] == [0, 0]
     assert {item.message_id for item in agent_queue.items("r1")} == {"message-a", "message-b"}
 
 
@@ -380,7 +384,7 @@ os._exit(19)
     child = subprocess.Popen([
         sys.executable, "-c", script,
     ], env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
-    assert child.wait(timeout=10) == 17
+    assert child.wait(timeout=CHILD_SECONDS) == 17
 
     assert agent_queue.items("r1")[0].state == "pending"
     agent_queue.dispatch("r1")
