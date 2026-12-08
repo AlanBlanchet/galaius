@@ -737,12 +737,19 @@ class BrowserManager:
         # `python -m playwright`, NOT bare `playwright` CLI: the CLI isn't on PATH in an
         # installed tool env (uv tool / pipx), which crashed every launch with a cryptic
         # "[Errno 2] No such file or directory: 'playwright'".
-        subprocess.run(
-            [console_python(), "-m", "playwright", "install", self._config.browser_type],
-            check=True,
-            capture_output=True,
-            timeout=600,  # a download that stalls fails the launch instead of holding it forever
-        )
+        try:
+            subprocess.run(
+                [console_python(), "-m", "playwright", "install", self._config.browser_type],
+                check=True,
+                capture_output=True,
+                timeout=600,  # a download that stalls fails the launch instead of holding it forever
+            )
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as failed:
+            # What the installer last printed, never dropped: 2026-12-08 a PC's install timed out twice at 600 s while the
+            # same call took 16 s on a fresh Windows runner, and nothing said where it stood.
+            said = b"\n".join(part for part in (failed.stdout, failed.stderr) if part).decode(errors="replace").strip()[-600:]
+            how = f"timed out after {failed.timeout:g} s" if isinstance(failed, subprocess.TimeoutExpired) else f"exited {failed.returncode}"
+            raise RuntimeError(f"installing the {self._config.browser_type} browser {how}; the installer last said: {said or 'nothing'}") from failed
 
     async def _ensure_browser(self):
         # Persistent sessions have no standalone Browser — the context is launched from the profile

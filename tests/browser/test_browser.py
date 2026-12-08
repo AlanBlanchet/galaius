@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -396,3 +397,21 @@ async def test_session_browser_starts_when_the_sandbox_guess_is_wrong(monkeypatc
             assert "running it unsandboxed" in caplog.text
     finally:
         await manager.close()
+
+
+@pytest.mark.parametrize("failure", [
+    subprocess.TimeoutExpired(["playwright"], 600, output=b"Downloading Chromium 131 |  41% of 172 MiB", stderr=b""),
+    subprocess.CalledProcessError(1, ["playwright"], output=b"", stderr=b"EACCES: permission denied, mkdir 'C:\\\\ms-playwright'"),
+], ids=["stalled", "refused"])
+def test_a_browser_install_that_fails_says_what_the_installer_last_printed(monkeypatch, failure):
+    """2026-12-08: a PC's install timed out twice at 600 s and nothing said where the download stood."""
+    from galaius.browser import manager as browser
+    from galaius.config.settings import Config
+
+    def run(*argv, **rest):
+        raise failure
+    monkeypatch.setattr(browser.subprocess, "run", run)
+    with pytest.raises(RuntimeError) as said:
+        browser.BrowserManager(Config(browser_memory_max=None))._install_browser()
+    text = str(said.value)
+    assert ("41% of 172 MiB" in text and "timed out after 600 s" in text) if isinstance(failure, subprocess.TimeoutExpired) else ("EACCES" in text and "exited 1" in text)

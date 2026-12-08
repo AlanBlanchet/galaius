@@ -21,6 +21,7 @@ from galaius_core import (
 from galaius.agents import messaging
 from galaius.agents import registry as reg
 from galaius.agents.spawn_line import Spawn, SpawnLine
+from galaius.agents.turns import handback
 from galaius.config.settings import Config
 from galaius.machine.peer import overflow, words
 from galaius.machine.peer.client import PeerError, PeerUnavailable
@@ -320,3 +321,32 @@ def test_a_revived_follower_hands_the_same_answer_under_the_same_id(full, tmp_pa
     overflow._keep(placed)   # killed before its finally: entry left, a new follower reads from the start
     overflow.follow(placed.key, client=Client(windows=windows), clock=clock, sleep=lambda s: None)
     assert len({m for _, _, m in handed}) == 1, [m for _, _, m in handed]
+
+
+# Round-3 edges from the tester (7b4bece7): the machine service's own look revives; two looks never start two followers.
+def test_the_machine_service_tick_revives_a_dead_follower(full, tmp_path, monkeypatch):
+    line, folder = full
+    placed = _placed(line, folder, tmp_path)
+    overflow._keep(placed.model_copy(update={"holder": 2**22 + 7, "holder_started": 1.0}))   # its follower gone (reboot)
+    started = []
+    monkeypatch.setattr(reg, "start_participant", lambda *argv, **rest: started.append(argv) or (_ for _ in ()).throw(OSError("probe")))
+    _handed(monkeypatch)
+    handback.EndWatch().tick()
+    assert any("galaius.machine.peer.overflow" in argv for argv in started), started
+
+
+def test_a_second_look_while_the_first_starts_its_follower_starts_none(full, tmp_path, monkeypatch):
+    line, folder = full
+    placed = _placed(line, folder, tmp_path)
+    overflow._keep(placed.model_copy(update={"holder": 2**22 + 7, "holder_started": 1.0}))
+    started = []
+
+    def start(*argv, **rest):
+        started.append(argv)
+        if len(started) == 1:
+            overflow.revive()   # another look (the asker's close) lands while this one starts the follower
+        raise OSError("probe")
+    monkeypatch.setattr(reg, "start_participant", start)
+    _handed(monkeypatch)
+    overflow.revive()
+    assert len(started) == 1, f"{len(started)} followers started for one run"
