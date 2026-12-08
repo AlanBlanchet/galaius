@@ -2,10 +2,12 @@
 
 The line waits for a place here (`spawn_line`). A run whose role works from its brief alone (`Config.agent_runs_elsewhere_roles`:
 it needs neither this PC's unpushed work nor its test venue) and that has a run to answer starts at once on the other PC with
-the most free places (`peer.words.place`), in that PC's folder of the same project. Its brief carries the files under
-`~/.galaius/out` it names (that PC cannot read this one's) and where this PC's checkout stands; its follower (`follow`, a
-process of its own, ending with the run) hands each answer it gives to the run that asked, as a child's report reaches it here
-(`handback`). Every other spawn waits here as before."""
+the most free places, in that PC's folder of the same project. Its brief carries the files under `~/.galaius/out` it names
+(that PC cannot read this one's) and where this PC's checkout stands. Its start carries a key of its own (`Placed.key`): a start
+still on its way when the spawn returns is asked again under it by the follower, never started here too. The follower (`follow`,
+a process of its own, ending with the run) hands each answer to the run that asked, as a child's report reaches it here
+(`handback`). The other PC's lines say no run status: an answer is a `final`, or a lone `stated` / `error` line the run then
+stays quiet after (`FOLLOW_QUIET_SECONDS`). Every other spawn waits here as before."""
 
 from __future__ import annotations
 
@@ -15,10 +17,12 @@ import re
 import subprocess
 import sys
 import time
+import uuid
+from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID
 
-from galaius_core import AGENT_TOUCH_SCOPES, PcFleet, PcState
+from galaius_core import AGENT_TOUCH_SCOPES, PcFleet, PcState, PeerStarted
 from pydantic import BaseModel, ValidationError
 
 from galaius.agents import messaging
@@ -28,40 +32,50 @@ from galaius.config.settings import Config
 from galaius.host.paths import UserPaths
 from galaius.host.processes import process_exited, process_started
 from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
-from galaius.machine.peer.words import place, standing_folders
+from galaius.machine.peer.words import ON_ITS_WAY, project_standing, standing_folders
 
 log = logging.getLogger(__name__)
 
-#: The shared registry state listing the runs placed elsewhere whose follower still works (`Placed`).
+#: The shared registry state listing the runs placed elsewhere whose answer is awaited (`Placed`).
 STATE = "placed-elsewhere"
 #: Bytes of named files a brief carries: with the task, inside a peer start's text (`PEER_TEXT_MAX`, 32 KiB).
 CARRIED_MAX = 24 * 1024
-#: Seconds a start elsewhere is waited for (the project being put there, a slow answer) before the spawn waits here again.
+#: Seconds the spawn waits for its start elsewhere (the project being put there, a slow answer) before its follower takes over.
 PLACE_PATIENCE = 60.0
-#: Seconds each look at the run's lines waits for new ones (the server's long poll): ~180 asks an hour, under its reads cap.
+#: Seconds the follower asks a start still on its way again, under its key (the server's pending start lives 600 s).
+PENDING_SECONDS = 600.0
+#: The most seconds between two asks of a start on its way.
+ASK_AGAIN = 15.0
+#: Seconds each look at the run's lines waits for new ones (the server's long poll); an empty answer sooner is waited out.
 FOLLOW_WAIT_SECONDS = 20.0
 #: Seconds the follower pauses after its PC or the link did not answer.
 FOLLOW_RETRY_SECONDS = 30.0
-#: Once the run has answered, the follower ends when it writes nothing more for this long (a turn ended there; a later
-#: answer of the same run, after a message sent to it, is followed only within that time).
+#: The run's turn is over when, after an answer (or a lone `stated` / `error` line), it writes nothing more for this long.
 FOLLOW_QUIET_SECONDS = 900.0
 #: The follower never outlives this: past it, the run that asked is told where to read the rest.
 FOLLOW_MAX_SECONDS = 24 * 3600.0
 #: Each answer's share of the message handing it back (`handback.REPORT_MAX`).
 ANSWER_MAX = 12_000
-#: A path a brief names: absolute or under the home folder, up to the first blank or quote.
+#: A path a brief names: absolute or under the home folder, up to the first blank or quote; a closing punctuation is not its own.
 _PATH = re.compile(r"(?<![\w.])(~?/[^\s«»\"'`<>|,;()]+)")
+_CLOSING = ".:;,!?"
 
 
 class Placed(BaseModel):
     """A run placed on another PC for a run of this one, followed until it has answered."""
 
-    run_id: str
+    #: Its start's idempotency key, and its id here (its run id there is not known while its start is on its way).
+    key: str
+    run_id: str = ""
     machine_id: UUID
     machine_name: str
+    project: UUID
     parent_run_id: str
     role: str
     task: str
+    #: The brief, kept while its start is on its way (asked again under `key`), "" once started.
+    text: str = ""
+    permission: str | None = None
     asked_at: float
     holder: int | None = None
     holder_started: float | None = None
@@ -69,9 +83,14 @@ class Placed(BaseModel):
     def label(self) -> str:
         return f"{self.role}, on {self.machine_name}"
 
+    def lines(self) -> str:
+        return f"galaius agents events {self.run_id} --machine {self.machine_id}"
+
     def sentence(self) -> str:
-        return (f"This PC's line is full: started on {self.machine_name} instead (its report comes back to you; its lines: "
-                f"galaius agents events {self.run_id} --machine {self.machine_id}).")
+        if not self.run_id:
+            return (f"This PC's line is full: its start on {self.machine_name} is on its way (never started here too); "
+                    "its report comes back to you.")
+        return f"This PC's line is full: started on {self.machine_name} instead (its report comes back to you; its lines: {self.lines()})."
 
     def alive(self) -> bool:
         return self.holder is not None and not process_exited(self.holder) and process_started(self.holder) == self.holder_started
@@ -102,7 +121,7 @@ def carried(task: str, home: Path, budget: int = CARRIED_MAX) -> str:
     """The files under `home`/.galaius/out that `task` names, as text to append to it (another PC cannot read them here).
     ValueError when they hold more than `budget` bytes or one is not text."""
     out, parts, used = (home / ".galaius" / "out").resolve(), [], 0
-    for named in dict.fromkeys(_PATH.findall(task)):
+    for named in dict.fromkeys(found.rstrip(_CLOSING) for found in _PATH.findall(task)):
         path = Path(named.replace("~", str(home), 1) if named.startswith("~") else named).resolve()
         if not path.is_file() or not path.is_relative_to(out):
             continue
@@ -129,23 +148,43 @@ def brief(spawn: Spawn, origin: str, home: Path) -> str:
     where this PC's checkout stands, then the task and the files it names. ValueError: the files do not fit."""
     files = carried(spawn.task, home)
     folders = standing_folders(spawn.cwd)
-    project = folders[0] if folders else None
-    beneath = Path(spawn.cwd).resolve().relative_to(project.resolve()).as_posix() if project and Path(spawn.cwd).resolve().is_relative_to(project.resolve()) else ""
+    project = folders[0].resolve() if folders else None
+    here = Path(spawn.cwd).resolve()
+    beneath = here.relative_to(project).as_posix() if project is not None and here.is_relative_to(project) else ""
     stands = _checkout(spawn.cwd)
     header = [f"[Placed here by {origin}, whose agent line was full. You work in your copy of the same project, which may differ from {origin}'s."]
     if project is not None:
-        header.append(f"{project.as_posix()} on {origin} is your project folder here" + (f"; the asker works in its {beneath}" if beneath and beneath != "." else "") + ".")
+        header.append(f"{project.as_posix()} on {origin} is your project folder here" + (f"; the asker works in its {beneath}" if beneath not in ("", ".") else "") + ".")
     if stands:
         header.append(f"{origin}'s checkout is {stands}: if yours differs, say so on your report's first line.")
     header.append("The files the task names travel below it; write your report as your final answer: it is handed back.]")
     return "\n".join([" ".join(header), "", spawn.task, *(["", files] if files else [])])
 
 
+def _start(client: PeerClient, placed: Placed, patience: float, *, unavailable_too: bool = False, clock: Callable[[], float] = time.monotonic,
+           sleep: Callable[[float], None] = time.sleep) -> PeerStarted:
+    """`placed`'s start, under its key (the same start however often asked), asked again while it is on its way (`ON_ITS_WAY`;
+    with `unavailable_too`, while the link does not answer) for `patience` seconds. PeerError / PeerUnavailable past it."""
+    until = clock() + patience
+    while True:
+        try:
+            return client.start(placed.machine_id, placed.project, placed.role, placed.text, path="", key=placed.key, permission=placed.permission)
+        except PeerError as refused:
+            if refused.refusal.code not in ON_ITS_WAY or clock() >= until:
+                raise
+            sleep(min(refused.refusal.retry_after_s or ASK_AGAIN, ASK_AGAIN))
+        except PeerUnavailable:
+            if not unavailable_too or clock() >= until:
+                raise
+            sleep(ASK_AGAIN)
+
+
 def take(line: SpawnLine, admission: Admission, spawn: Spawn, *, client: PeerClient | None = None, config: Config | None = None,
          home: Path | None = None) -> tuple[Placed | Admission, str | None]:
     """`spawn`, just put in line here (`admission`), started on another PC with a free place instead: (placed, None); or
     (its admission here, why it stays), why None when its role works from this PC (said nowhere: it is the normal wait).
-    Taken out of the line before its start elsewhere (never started twice); a start refused there puts it back in line."""
+    Taken out of the line before its start elsewhere: a start refused there puts it back in line; one still on its way (or
+    whose answer the link lost) is left to its follower, never started here too."""
     config, home = config or Config(), home or Path.home()
     role = spawn._role_name()
     if why_not(spawn, role, tuple(config.agent_runs_elsewhere_roles)) is not None:
@@ -157,27 +196,42 @@ def take(line: SpawnLine, admission: Admission, spawn: Spawn, *, client: PeerCli
         target = free_pc(fleet)
         if target is None:
             return admission, "no other PC of yours has a free place: " + ("; ".join(f"{pc.name}: {pc.why_not or f'{pc.places_free or 0} free'}"
-                                                                              for pc in fleet.pcs if not pc.this) or "none linked")
+                                                                                   for pc in fleet.pcs if not pc.this) or "none linked")
+        project = project_standing(client.projects(), standing_folders(spawn.cwd))
         text = brief(spawn, next((pc.name for pc in fleet.pcs if pc.this), "this PC"), home)
     except (PeerError, PeerUnavailable, ValueError, OSError) as error:
         return admission, f"not placed on another PC: {error}"
     if line.cancel(admission.run_id) is None:   # started here meanwhile, or stopped
         return admission, None
+    placed = Placed(key=uuid.uuid4().hex, machine_id=target.id, machine_name=target.name, project=project, parent_run_id=spawn.parent_run_id,
+                    role=role, task=spawn.task.partition("\n")[0][:200], text=text, permission=spawn.permission_mode, asked_at=time.time())
     try:
-        said = place(client, str(target.id), None, text, role=role, path=None, permission=spawn.permission_mode, provider=None, model=None,
-                     here=spawn.cwd, patience=PLACE_PATIENCE)
-    except (PeerError, PeerUnavailable, ValueError) as error:
-        return line.enter(spawn), f"not started on {target.name} ({error}); back in line here"
-    placed = Placed(run_id=said.split()[0], machine_id=target.id, machine_name=target.name, parent_run_id=spawn.parent_run_id, role=role,
-                    task=spawn.task.partition("\n")[0][:200], asked_at=time.time())
+        started = _start(client, placed, PLACE_PATIENCE)
+        placed = placed.model_copy(update={"run_id": str(started.run_id), "text": ""})
+    except PeerError as refused:
+        if refused.refusal.code not in ON_ITS_WAY:
+            return line.enter(spawn), f"not started on {target.name} ({refused}); back in line here"
+    except PeerUnavailable:
+        pass   # the start may have gone through: its follower asks it again under its key
     _keep(placed)
-    try:
-        with reg.open_stderr(f"elsewhere-{placed.run_id}", append=True) as stderr:
-            follower = reg.start_participant("galaius.machine.peer.overflow", placed.run_id, cwd=spawn.cwd, contain=True, stderr=stderr)
-        _keep(placed.model_copy(update={"holder": follower.pid, "holder_started": process_started(follower.pid)}))
-    except OSError as error:
-        log.warning("the follower of %s did not start: %s", placed.run_id, error)
+    _follower(placed)
     return placed, None
+
+
+def _follower(placed: Placed) -> Placed | None:
+    """`placed`'s follower started and kept on its entry; when it cannot start, the run that asked is told where to read the
+    run, and the entry dropped. The entry as kept, None when dropped."""
+    try:
+        with reg.open_stderr(f"elsewhere-{placed.key}", append=True) as stderr:
+            follower = reg.start_participant("galaius.machine.peer.overflow", placed.key, cwd=".", contain=True, stderr=stderr)
+    except OSError as error:
+        _forget(placed.key)
+        where = placed.lines() if placed.run_id else f"its start under key {placed.key} on {placed.machine_name}"
+        _told(placed, f"Its answer cannot be brought back here (its follower did not start: {error}); read it with {where}.", "follower")
+        return None
+    kept = placed.model_copy(update={"holder": follower.pid, "holder_started": process_started(follower.pid)})
+    _keep(kept)
+    return kept
 
 
 def _seen(raw: bytes | None) -> list[Placed]:
@@ -188,73 +242,120 @@ def _seen(raw: bytes | None) -> list[Placed]:
 
 
 def _keep(placed: Placed) -> None:
-    with reg.shared_state(STATE) as (raw, replace, _keep_aside):
-        entries = [entry for entry in _seen(raw) if entry.run_id != placed.run_id] + [placed]
+    with reg.shared_state(STATE) as (raw, replace, _aside):
+        entries = [entry for entry in _seen(raw) if entry.key != placed.key] + [placed]
         replace(json.dumps([entry.model_dump(mode="json") for entry in entries]).encode())
 
 
-def _forget(run_id: str) -> None:
-    with reg.shared_state(STATE) as (raw, replace, _keep_aside):
-        replace(json.dumps([entry.model_dump(mode="json") for entry in _seen(raw) if entry.run_id != run_id]).encode())
+def _forget(key: str) -> None:
+    with reg.shared_state(STATE) as (raw, replace, _aside):
+        replace(json.dumps([entry.model_dump(mode="json") for entry in _seen(raw) if entry.key != key]).encode())
+
+
+def _entry(key: str) -> Placed | None:
+    return next((entry for entry in _seen(reg.shared_state_seen(STATE)) if entry.key == key), None)
 
 
 def placed_for(parent_run_id: str) -> list[Placed]:
-    """The runs placed elsewhere for run `parent_run_id` whose answer is still awaited (their follower at work)."""
-    return [entry for entry in _seen(reg.shared_state_seen(STATE)) if entry.parent_run_id == parent_run_id and entry.alive()]
+    """The runs placed elsewhere for run `parent_run_id` whose answer is still awaited. One whose follower is gone (the PC
+    restarted, a kill) gets a new one (it reads the run from its start again; an answer handed back is never handed twice);
+    one that cannot is told to the run that asked and dropped."""
+    entries = [entry for entry in _seen(reg.shared_state_seen(STATE)) if entry.parent_run_id == parent_run_id]
+    return [kept for entry in entries if (kept := entry if entry.alive() else _follower(entry)) is not None]
+
+
+def _told(placed: Placed, text: str, suffix: object) -> messaging.Delivery:
+    """`text` about `placed` handed to the run that asked it, once (its message id names the run and `suffix`)."""
+    body = text if len(text) <= ANSWER_MAX else text[:ANSWER_MAX] + f"\n[… clipped; whole: {placed.lines()}]"
+    return messaging.deliver_message(
+        placed.parent_run_id, f"[report of {placed.role} run {(placed.run_id or placed.key)[:8]}, placed on {placed.machine_name}: « {placed.task[:120]} »]\n\n{body}",
+        sender=reg.ELSEWHERE_SENDER, message_id=f"elsewhere-{placed.run_id or placed.key}-{suffix}")
 
 
 def hand_back(placed: Placed, text: str, index: int) -> messaging.Delivery:
-    """Answer number `index` of `placed` handed to the run that asked it, once (its message id names it)."""
-    body = text if len(text) <= ANSWER_MAX else text[:ANSWER_MAX] + f"\n[… clipped; whole: galaius agents events {placed.run_id} --machine {placed.machine_id}]"
-    return messaging.deliver_message(
-        placed.parent_run_id, f"[report of {placed.role} run {placed.run_id[:8]}, placed on {placed.machine_name}: « {placed.task[:120]} »]\n\n{body}",
-        sender=reg.ELSEWHERE_SENDER, message_id=f"elsewhere-{placed.run_id}-{index}")
+    """Answer number `index` of `placed` handed to the run that asked it, once."""
+    delivery = _told(placed, text, index)
+    if delivery.state == "error":
+        log.warning("answer %d of %s not handed back: %s", index, placed.run_id[:8], delivery.text)
+    return delivery
 
 
-def follow(run_id: str, *, client: PeerClient | None = None, clock=time.monotonic, sleep=time.sleep) -> int:
-    """Follow run `run_id` placed elsewhere: each answer it gives (`final`) handed back; ends once it went quiet after one,
-    or past `FOLLOW_MAX_SECONDS`. How many answers were handed back."""
-    placed = next((entry for entry in _seen(reg.shared_state_seen(STATE)) if entry.run_id == run_id), None)
-    if placed is None:
+def _resolved(placed: Placed, client: PeerClient, clock: Callable[[], float], sleep: Callable[[float], None]) -> Placed | None:
+    """`placed` with its run id: its start asked again under its key while on its way; None (the asker told) when refused."""
+    if placed.run_id:
+        return placed
+    try:
+        started = _start(client, placed, PENDING_SECONDS, unavailable_too=True, clock=clock, sleep=sleep)
+    except (PeerError, PeerUnavailable) as error:
+        _told(placed, f"Not started on {placed.machine_name}: {error}. Ask again.", "start")
+        return None
+    resolved = placed.model_copy(update={"run_id": str(started.run_id), "text": ""})
+    _keep(resolved)
+    return resolved
+
+
+def follow(key: str, *, client: PeerClient | None = None, clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> int:
+    """Follow the run placed elsewhere under `key`: its start resolved when still on its way, each answer it gives (`final`)
+    handed back; ends once it went quiet after one (a lone `stated` or `error` line then handed back as its answer), or past
+    `FOLLOW_MAX_SECONDS`. How many answers were handed back."""
+    found = _entry(key)
+    if found is None:
         return 0
     client = client or PeerClient()
-    cursor, answers, started = 0, 0, clock()
-    heard = started
     try:
+        placed = _resolved(found, client, clock, sleep)
+        if placed is None:
+            return 0
+        cursor, answers, started = 0, 0, clock()
+        heard, last = started, None   # the last line read since the last answer: a lone stated / error line
         while True:
             now = clock()
-            if answers and now - heard > FOLLOW_QUIET_SECONDS:
+            if now - heard > FOLLOW_QUIET_SECONDS and (answers or last is not None):
+                if last is not None:
+                    answers += 1
+                    hand_back(placed, last.text if last.kind == "stated" else f"It ended there on an error: {last.text}", answers)
                 return answers
             if now - started > FOLLOW_MAX_SECONDS:
-                hand_back(placed, f"No answer in {FOLLOW_MAX_SECONDS / 3600:g} h; its lines stay readable there.", answers + 1)
+                hand_back(placed, f"No answer in {FOLLOW_MAX_SECONDS / 3600:g} h; its lines stay readable: {placed.lines()}.", answers + 1)
                 return answers
             try:
-                window = client.events(placed.machine_id, UUID(run_id), cursor=cursor, wait_s=FOLLOW_WAIT_SECONDS).events
+                window = client.events(placed.machine_id, UUID(placed.run_id), cursor=cursor, wait_s=FOLLOW_WAIT_SECONDS).events
             except (PeerError, PeerUnavailable) as error:
-                log.warning("run %s on %s not read: %s", run_id[:8], placed.machine_name, error)
+                log.warning("run %s on %s not read: %s", placed.run_id[:8], placed.machine_name, error)
                 sleep(FOLLOW_RETRY_SECONDS)
                 continue
+            took = clock() - now
             cursor = window.cursor if window.cursor is not None else cursor
             if window.items:
                 heard = clock()
+            elif took < FOLLOW_WAIT_SECONDS / 2:
+                sleep(FOLLOW_WAIT_SECONDS - took)   # an empty answer at once (an older server): one look per wait, never a busy loop
             for item in window.items:
                 if item.kind == "final" and item.text.strip():
                     answers += 1
-                    delivery = hand_back(placed, item.text, answers)
-                    if delivery.state == "error":
-                        log.warning("answer %d of %s not handed back: %s", answers, run_id[:8], delivery.text)
-            if not window.items:
-                sleep(1.0)   # the long poll came back empty at once (an older server): never a busy loop
+                    hand_back(placed, item.text, answers)
+                    last = None
+                elif item.kind in ("stated", "error") and item.text.strip():
+                    last = item
+                elif item.kind in ("step", "said", "sent"):
+                    last = None
     finally:
-        _forget(run_id)
+        _forget(key)
 
 
 def main() -> None:
     if len(sys.argv) != 2:
-        raise SystemExit("usage: python -m galaius.machine.peer.overflow RUN_ID")
+        raise SystemExit("usage: python -m galaius.machine.peer.overflow KEY")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     UserPaths.agents()   # the registry folder exists before the state is read
-    raise SystemExit(0 if follow(sys.argv[1]) >= 0 else 1)
+    key = sys.argv[1]
+    placed = _entry(key)
+    try:
+        follow(key)
+    except Exception as error:   # a bug of its own: the run that asked is told where to read the run, never left waiting
+        if placed is not None:
+            _told(placed, f"Its follower stopped ({type(error).__name__}: {error}); read it with {placed.lines()}.", "crash")
+        raise
 
 
 if __name__ == "__main__":
