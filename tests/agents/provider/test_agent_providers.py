@@ -1387,6 +1387,17 @@ def test_a_turn_waits_for_its_mcp_servers(provider, given, wait, expected):
     assert child.get("CLAUDE_CODE_MCP_STARTUP_WAIT_MS") == expected
 
 
+@pytest.mark.parametrize(("provider", "given", "connect", "expected"), [
+    ("claude", {}, 180.0, "180000"),               # a server starting slowly in a thrashing slice is kept past the CLI's 30 s
+    ("claude", {"MCP_TIMEOUT": "5000"}, 180.0, "5000"),   # a caller's own choice stands
+    ("claude", {}, 0.0, None),                     # 0: the CLI's own limit
+    ("codex", {}, 180.0, None),                    # a CLI with no such variable gets none
+])
+def test_a_slow_mcp_server_start_is_kept(provider, given, connect, expected):
+    child = PROVIDERS[provider].child_environment({"PATH": "/usr/bin", **given}, mcp_wait_seconds=0, mcp_connect_seconds=connect)
+    assert child.get("MCP_TIMEOUT") == expected
+
+
 @pytest.mark.parametrize(("listed", "expected_loader"), [
     (["Read", "Bash"], False),
     (["Read", "mcp__galaius__conversation_search", "mcp__galaius__conversation_read", "mcp__galaius__report_write"], False),   # 3 small ones: 0.8k, never worth a call
