@@ -1134,11 +1134,12 @@ class SpawnLine(BaseModel):
     @staticmethod
     def _prune(places: list[Place]) -> list[Place]:
         """A place whose holder is gone: `starting` — dropped once its run is on record, else failed (its start was
-        cut off); `waiting` — failed, quoting what its waiter wrote. A failed one is forgotten after `FAILED_KEPT_SECONDS`."""
+        cut off); `waiting` — failed, quoting what its waiter wrote. A failed one is forgotten after `FAILED_KEPT_SECONDS`, once its asker, when it
+        has one, was told (`report_lost`): a spawn never ends with neither a run record nor a notice."""
         now, kept = time.time(), []
         for place in places:
             if place.state == "failed":
-                if now - place.asked_at < FAILED_KEPT_SECONDS:
+                if now - place.asked_at < FAILED_KEPT_SECONDS or (place.lost and not place.told and SpawnLine._asker_of(place) is not None):
                     kept.append(place)
                 elif reg.get_run(place.run_id) is None:
                     reg.stderr_path(place.run_id).unlink(missing_ok=True)
@@ -1432,10 +1433,13 @@ class SpawnLine(BaseModel):
             places[:] = [place for place in places if place.run_id != run_id or place.spawn is not None]
 
     def _settle(self, run_id: str, said: str) -> None:
+        """`run_id`'s place failed, `said` why; lost (its asker told, `report_lost`) when it is a spawn whose run is not on record
+        (2026-12-07: a queued spawn refused as it started stayed failed in the line, its asker never told)."""
+        lost = reg.get_run(run_id) is None
         with self._places() as places:
             for index, place in enumerate(places):
                 if place.run_id == run_id:
-                    places[index] = place.model_copy(update={"state": "failed", "said": said[:500]})
+                    places[index] = place.model_copy(update={"state": "failed", "said": said[:500], "lost": lost and place.spawn is not None})
 
     def _exempt(self, run: reg.AgentRun) -> bool:
         """The owner's own runs (`_owners`), what is not a galaius process here, a light run (`takes_place`) and a run of an unqueued role: never held."""
@@ -1636,7 +1640,7 @@ class SpawnLine(BaseModel):
                 return "wait"
             # Its relation asked again as it starts: a run of a role keeping one may have started meanwhile.
             if (refused := place.spawn.relation_refusal([other for other in places if other.run_id != run_id], gone)) is not None:
-                places[index] = place.model_copy(update={"state": "failed", "said": refused[:500]})
+                places[index] = place.model_copy(update={"state": "failed", "said": refused[:500], "lost": True})
                 return "gone"
             places[index] = place = place.model_copy(update={"state": "starting"})
             return place

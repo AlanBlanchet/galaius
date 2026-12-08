@@ -108,6 +108,23 @@ def test_an_id_no_run_has_or_a_prefix_two_runs_share_is_refused(folder: Path) ->
         describe("11111111", RunLedger(folder))
 
 
+def test_a_spawn_still_in_line_is_said_waiting_never_no_run(folder: Path, capsys) -> None:
+    """2026-12-07: three spawns queued 17 h, `galaius run` and `conversation last` answered « no run », read as vanished."""
+    from galaius.agents import registry as reg
+    from galaius.agents.spawn_line import LINE_STATE, Place, Spawn
+    from galaius.cli.commands.debug import conversation
+
+    queued = "44444444-0000-4000-8000-000000000000"
+    place = Place(run_id=queued, asked_at=time.time(), state="waiting", holder=0, holder_started=None, parent_run_id=ROOT,
+                  spawn=Spawn(task="sweep", cwd=str(folder), agent="ux-critic", parent_run_id=ROOT), said="en pause : mémoire")
+    with reg.shared_state(LINE_STATE) as (_, replace, _keep):
+        replace(json.dumps([place.model_dump(mode="json")]).encode())
+    cli.run(queued[:8], slice_check=False)
+    conversation.last([queued[:8]])
+    out = capsys.readouterr()
+    assert out.out.splitlines() == ["44444444: no run yet, its spawn is in this computer's line: en pause : mémoire"] * 2 and out.err == ""
+
+
 def test_the_command_errors_with_exit_2_for_an_unknown_id_and_reads_its_own_run_with_no_id(folder: Path, monkeypatch, capsys) -> None:
     with pytest.raises(SystemExit) as stopped:
         cli.run("deadbeef", slice_check=False)

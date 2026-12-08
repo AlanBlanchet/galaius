@@ -22,6 +22,7 @@ from galaius.agents import messaging
 from galaius.agents.limits import login_accounts
 from galaius.agents.history.run_efficiency import Efficiency, EfficiencyLimits, assess, findings, look
 from galaius.agents.run_slowness import Slowness, slowness
+from galaius.cli.commands.debug.run import not_started
 
 conversation_app = App(name="conversation", help="Read what ran in a conversation: recent runs, how one ended, counts and spend, limits.")
 
@@ -145,6 +146,9 @@ def last(run_id: list[str], *, chars: Annotated[int, Parameter(help="Clip the re
         try:
             ending = ledger.last_words(ref, text_chars=None if chars == 0 else chars)
         except LookupError as error:
+            if (waiting := not_started(ref)) is not None:
+                print(waiting)
+                continue
             print(f"ERROR: {error}", file=sys.stderr)
             failed = True
             continue

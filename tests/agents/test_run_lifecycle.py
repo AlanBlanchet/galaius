@@ -528,6 +528,54 @@ def test_a_waiter_that_cannot_start_leaves_its_spawn_lost_and_its_asker_told(mon
         assert places[0].run_id == asked.run_id and places[0].state == "failed" and places[0].lost
 
 
+def _told(monkeypatch) -> list[str]:
+    told: list[str] = []
+    monkeypatch.setattr(spawn_line.messaging, "deliver_message", lambda run_id, message, **rest: (
+        told.append(run_id), spawn_line.messaging.Delivery(state="queued", text="q", run_id=run_id))[1])
+    return told
+
+
+def test_a_queued_spawn_its_start_refuses_is_told_to_the_run_that_asked_it(monkeypatch):
+    """2026-12-07, c674cd7c: queued, then refused as it started (its environment named another subscription's folder): failed
+    in the line, its asker never told, read only by a doctor run 2 h later."""
+    from galaius.agents.limits.subscriptions import SubscriptionRefused
+
+    async def refused(self, run_id, runner=None):
+        raise SubscriptionRefused("pinned_elsewhere", "this run's environment names another subscription's folder")
+
+    told = _told(monkeypatch)
+    monkeypatch.setattr(SpawnLine, "_hold", lambda self, run_id, spawn, asker: None)
+    monkeypatch.setattr(Spawn, "start", refused)
+    register_run("lead", pid=None)   # no process at work: no place to share
+    line = _busy_line()
+    asked = line.enter(Spawn(task="review the fix", cwd=".", agent="code-reviewer", parent_run_id="lead", session_id="s1"))
+    reg.save_run(reg.get_run("busy").model_copy(update={"status": "done", "finished_at": time.time()}))
+    reg.finish("busy", exit_code=0, first=0)
+
+    assert line.wait(asked.run_id) is False
+    assert line.describe(asked.run_id) == "not started: this run's environment names another subscription's folder"
+    line.report_lost()
+    assert told == ["lead"]
+
+
+def test_a_failed_spawn_is_not_forgotten_before_its_asker_is_told(monkeypatch):
+    """Expiry: a failed place leaves the line after `FAILED_KEPT_SECONDS`; one whose asker was never told stays until it is."""
+    told = _told(monkeypatch)
+    monkeypatch.setattr(SpawnLine, "_hold", lambda self, run_id, spawn, asker: None)
+    register_run("lead", pid=os.getpid())
+    line = _busy_line()
+    asked = line.enter(Spawn(task="review the fix", cwd=".", agent="code-reviewer", parent_run_id="lead", session_id="s1"))
+    line._settle(asked.run_id, "its waiter could not start: no such folder")
+    with line._places() as places:
+        places[:] = [place.model_copy(update={"asked_at": place.asked_at - spawn_line.FAILED_KEPT_SECONDS - 1}) for place in places]
+
+    assert [place.run_id for place in line._places_seen()] == [asked.run_id], "kept while its asker was not told"
+    line.report_lost()
+    assert told == ["lead"]
+    with line._places() as places:
+        assert places == [], "told, it goes"
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="its waiter is a POSIX process, killed with SIGKILL (the lean waiter is not exercised on Windows)")
 def test_a_queued_spawn_survives_its_waiters_death_with_a_real_waiter_process(tmp_path):
     """The real waiter (`spawn_wait`) killed as a reboot kills it: the spawn is held by a new one."""
