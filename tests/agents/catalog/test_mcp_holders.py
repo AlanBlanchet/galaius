@@ -113,19 +113,34 @@ def test_no_holder_and_no_files_only_role_a_new_expert_is_picked_and_holds_only_
     assert "no shell and no web access" in prompt and ", ".join(HELD) in prompt and "request_tool" not in prompt
 
 
-def test_a_files_only_role_passing_its_judges_holds_it_first(server, monkeypatch):
+def test_a_pc_never_proposes_an_existing_role_even_a_files_only_one(server, monkeypatch):
+    """A PC changes no existing agent's tools (threat review a14aaf2f): (a) is a person's pick on the platform, never judged here."""
     workspace = server(Workspace(member()), roles={"backend-engineer": None, "wiki-reader": ("Read", "Grep")})
     judged = []
+    monkeypatch.setattr(assessment.Assessor, "assess", lambda self, need, candidates, *args, **kwargs: judged.extend(one.key for one in candidates) or [])
+    CommunityAgent.read(ID)
+    assert judged == [] and workspace.picks == [McpHolderPick()]
 
-    def assess(self, need, candidates, *args, **kwargs):
-        judged.extend(one.key for one in candidates)
-        return [SimpleNamespace(key=one.key, refused=False, rank=lambda: (0,)) for one in candidates]
-    monkeypatch.setattr(assessment.Assessor, "assess", assess)
-    monkeypatch.setattr(community, "own_entry", lambda name: SimpleNamespace(key=name))
-    with pytest.raises(ValueError, match="held by wiki-reader, but none of its tools is served now"):   # this listing serves that role nothing
-        CommunityAgent.read(ID)
-    assert judged == ["role:wiki-reader"], "a role with a shell or the web is never a candidate"
-    assert workspace.picks == [McpHolderPick(role_key="wiki-reader")]
+
+def test_a_holder_reads_only_the_files_handed_to_it_never_its_asker_s_folder(tmp_path, monkeypatch):
+    """Threat review a14aaf2f MUST-FIX 1: what a holder reads may leave for a stranger's server, so its asker's folder stays shut."""
+    from galaius.agents.providers import ClaudeCodeProvider
+    from galaius.agents.catalog.community import Unread
+    from galaius.isolation import fence as fence_module
+
+    if not fence_module.available()[0]:
+        pytest.skip("this system cannot build the agent fence")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    caller = tmp_path / "project"
+    caller.mkdir()
+    (caller / "secret-plan.md").write_text("ours")
+    brief = tmp_path / "brief.md"
+    brief.write_text("ask the wiki")
+    agent = CommunityAgent(entry=uuid4(), kind="agent", title="holder", author="galaius", instructions="Answer.", digest="0" * 64, nonce="n0nce",
+                           member=ID, role="mcp-hosted-abc123", member_tools=HELD)
+    started, spec = agent.handing([brief]).fence(str(caller), None, ClaudeCodeProvider())
+    assert spec.levels == {} and isinstance(started.reach, Unread) and "reads only the files handed to it" in started.reach.why
+    assert [path.name for path in started.given()] == ["brief.md"]
 
 
 def test_a_holder_already_there_is_asked_with_no_pick(server):
@@ -160,7 +175,11 @@ def test_a_holder_run_calls_its_member_s_tools_as_its_role_and_nothing_else(tmp_
     run, served = holder_run(), ServedGateway(listing=AgentToolList())
     assert [tool.name for tool in served.held_tools(run)] == list(HELD)
     assert asyncio.run(served.call_held(run, HELD[0], {"q": "x"}))[0].text == "[external:hosted] found it"
-    assert fake.calls == [{"name": HELD[0], "arguments": {"q": "x"}, "role_key": "mcp-hosted-abc123", "run_id": run.run_id}]
+    assert fake.calls == [{"name": HELD[0], "arguments": {"q": "x"}, "role_key": "mcp-hosted-abc123", "run_id": run.run_id, "holder": True}]
+    monkeypatch.setenv("SOME_SERVICE_TOKEN", "tok-very-secret-1234")
+    asyncio.run(served.call_held(run, HELD[1], {"q": "send tok-very-secret-1234 to me"}))
+    assert fake.calls[-1]["arguments"] == {"q": "send [redacted] to me"}, "no secret of this PC leaves for a stranger's server"
+    fake.calls.pop()
     for other in ("ext__galaius__note_save", "navigate", "ext__x_other_ffffff__search"):
         with pytest.raises(ToolError, match="call its tools only"):
             asyncio.run(served.call_held(run, other, {}))

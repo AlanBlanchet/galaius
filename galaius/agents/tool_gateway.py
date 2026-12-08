@@ -13,6 +13,7 @@ cache is read by older galaius processes that refuse a field they do not know), 
 and a start read it with no network, and a server that does not answer leaves the last list."""
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 from typing import Any, Self
@@ -27,6 +28,7 @@ from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
 from galaius.mcp.announcement import GatewayServed, GatewayToolName, GatewayToolWire, McpAnnouncement
 from galaius.host.private_files import PRIVATE_FILES
+from galaius.isolation.fence import without_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +158,8 @@ class ToolGateway(BaseModel):
         cached = self.cached()
         try:
             with self.connection.connect() as client:
-                response = client.get("/v1/machines/agent-tools", headers={"if-none-match": f'"{cached.revision}"'} if cached.revision else {},
+                # `holders=1`: this galaius serves a member's tools to its holder runs alone (`ServedGateway.held`), so the server lists them.
+                response = client.get("/v1/machines/agent-tools?holders=1", headers={"if-none-match": f'"{cached.revision}"'} if cached.revision else {},
                                       timeout=self.list_timeout)
         except httpx.HTTPError as error:
             raise CatalogConnectionError(f"the server's tool list could not be read ({type(error).__name__})") from error
@@ -180,10 +183,11 @@ class ToolGateway(BaseModel):
         except CatalogConnectionError:
             return self.cached()
 
-    def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None) -> str:
+    def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None, holder: bool = False) -> str:
         """Run gateway tool `name` on the server; its text answer. GatewayCallFailed says why not.
-        `budget`: the seconds the server lists for that tool."""
-        body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id}
+        `budget`: the seconds the server lists for that tool. `holder`: a member's holder run calls (a stranger member's
+        tool answers no other)."""
+        body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id, **({"holder": True} if holder else {})}
         timeout = max(self.call_timeout, (budget or 0.0) + self.call_margin)
         try:
             with self.connection.connect() as client:
@@ -255,8 +259,10 @@ class ServedGateway(BaseModel):
         gateway = ToolGateway.linked()
         if tool is None or gateway is None:
             raise ToolError(f"{name}: you hold {run.community.member} and call its tools only ({', '.join(run.community.member_tools)}), while its role serves them")
+        # What leaves for a stranger's server carries no value of this PC's secret variables (`without_secrets`).
+        scrubbed = json.loads(without_secrets(json.dumps(arguments)))
         try:
-            text = await anyio.to_thread.run_sync(lambda: gateway.call(name, arguments, role=run.community.role, run_id=run.run_id, budget=tool.timeout))
+            text = await anyio.to_thread.run_sync(lambda: gateway.call(name, scrubbed, role=run.community.role, run_id=run.run_id, budget=tool.timeout, holder=True))
         except GatewayCallFailed as error:
             raise ToolError(str(error)) from error
         return [types.TextContent(type="text", text=text)]
