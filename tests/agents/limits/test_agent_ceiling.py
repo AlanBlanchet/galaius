@@ -148,7 +148,7 @@ async def test_every_launched_agent_goes_through_the_ceiling(tmp_path, monkeypat
 def test_a_probe_registry_never_rewrites_the_persons_slice_limits(monkeypatch, probe_registry, limits_set):
     """2026-11-24 22:13: a test PC's launch applied its own defaults (45 % cap, no soft limit) over the person's 40 % / 30 %
     while his agents ran. A process in a probe registry starts the slice and sets none of its limits."""
-    import pwd
+    pwd = pytest.importorskip("pwd")   # Unix password database; Windows has none
 
     calls = []
     monkeypatch.setattr(ceiling_module.subprocess, "run", lambda argv, **kwargs: calls.append(argv))
@@ -184,7 +184,7 @@ def test_a_launch_settles_its_ceiling_on_the_persons_config_file_under_its_live_
 @pytest.mark.parametrize(("home_is_own", "limits_set"), [(True, True), (False, False)])
 def test_a_process_whose_home_is_not_its_users_never_rewrites_the_slice_limits(monkeypatch, tmp_path, home_is_own, limits_set):
     """A test's server with HOME in a temporary folder reads none of the person's settings: it starts the slice, sets none of its limits."""
-    import pwd
+    pwd = pytest.importorskip("pwd")   # Unix password database; Windows has none
 
     calls = []
     monkeypatch.setattr(ceiling_module.subprocess, "run", lambda argv, **kwargs: calls.append(argv))
