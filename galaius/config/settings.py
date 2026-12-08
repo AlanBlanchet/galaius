@@ -345,6 +345,11 @@ class Config(BaseSettings):
     #: or runaway page never starves its neighbours; None: uncapped. Only where a systemd user manager runs (Linux).
     #: Override: GALAIUS_BROWSER_MEMORY_MAX (e.g. "2GiB").
     browser_memory_max: Annotated[ByteSize, Field(ge=256 * 2**20)] | None = ByteSize(4 * 2**30)
+    #: How much of one session's browser memory stays out of reclaim while its slice is short of memory, so the page
+    #: keeps answering and systemd-oomd (which kills what reclaim scans most) passes it over; None: unprotected. Measured
+    #: 2026-12-07 over 306 session browsers: peak p50 492 MB, p90 749 MB; 19 of one evening's 53 oomd kills in the agents'
+    #: slice were browsers at about 500 MB. Only where a systemd user manager runs (Linux). Override: GALAIUS_BROWSER_MEMORY_LOW.
+    browser_memory_low: ByteSize | None = ByteSize(512 * 2**20)
     browser_type: Literal["chromium", "firefox", "webkit"] = "chromium"
     viewport_width: Annotated[int, Field(ge=1)] = 1280
     viewport_height: Annotated[int, Field(ge=1)] = 720
@@ -423,6 +428,10 @@ class Config(BaseSettings):
     # server is still connecting, so it stays near the slowest real start: measured 2026-10-20 over 405 connects of
     # galaius's server, p95 1.6 s, max 5.6 s, a cold server 3.1-3.3 s.
     agent_mcp_startup_wait_seconds: Annotated[float, Field(ge=0)] = 10.0
+    # How long an agent run lets an MCP server (galaius's own) take to connect before dropping it for the whole run; 0:
+    # the CLI's own limit (Claude Code: 30 s). Measured 2026-12-07 while the agents' slice thrashed (memory pressure
+    # 80-92 %): galaius's server, 1.2 s warm, connected in up to 78.6 s and one run lost it at 30 s.
+    agent_mcp_connect_seconds: Annotated[float, Field(ge=0)] = 180.0
     # A run whose last word is one command it started (a build, a test suite) is silent only after this many seconds.
     silent_command_seconds: Annotated[float, Field(gt=0)] = 3600.0
     # How many agent runs may work on this computer at once, every conversation's; one more spawn waits

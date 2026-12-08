@@ -345,8 +345,9 @@ async def _chromium_installed() -> bool:
 @pytest.mark.skipif(sys.platform != "linux", reason="reads each Chromium process's command line and cgroup from /proc")
 async def test_session_browser_sandboxed_and_capped():
     """A real session launch on this machine: no Chromium process carries --no-sandbox (Playwright adds it unless
-    asked), and the browser's own cgroup holds the configured memory cap. Skips the half this machine offers no route
-    for; any other launch failure fails."""
+    asked), and the browser's own cgroup holds the configured memory cap and keeps the configured share out of reclaim
+    (2026-12-07: unprotected session browsers were 19 of 53 systemd-oomd kills in a thrashing agents' slice). Skips the
+    half this machine offers no route for; any other launch failure fails."""
     from galaius.browser.manager import BrowserManager, browser_scope, sandbox_route
     from galaius.config.settings import Config
 
@@ -354,8 +355,8 @@ async def test_session_browser_sandboxed_and_capped():
         pytest.skip("no Chromium installed")
     if sandbox_route() == "none":
         pytest.skip("no Chromium sandbox route on this machine")
-    cap = 768 * 2**20
-    manager = BrowserManager(Config(browser_memory_max=cap))
+    cap, low = 768 * 2**20, 320 * 2**20
+    manager = BrowserManager(Config(browser_memory_max=cap, browser_memory_low=low))
     try:
         await manager._ensure_browser()
         page = await manager._browser.new_page()
@@ -367,6 +368,7 @@ async def test_session_browser_sandboxed_and_capped():
             browser_pid = next(pid for pid in _descendants(os.getpid()) if "--remote-debugging-pipe" in _cmdline(pid))
             cgroup = Path(f"/proc/{browser_pid}/cgroup").read_text().strip().rsplit(":", 1)[-1]
             assert Path(f"/sys/fs/cgroup{cgroup}/memory.max").read_text().strip() == str(cap)
+            assert Path(f"/sys/fs/cgroup{cgroup}/memory.low").read_text().strip() == str(low)
     finally:
         await manager.close()
 

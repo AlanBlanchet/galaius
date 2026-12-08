@@ -919,7 +919,9 @@ class AheadLaunch(BaseModel):
         a coroutine tied events to the caller's event loop, and a caller that spawned and returned
         lost every event. At OS level the stream survives the caller, or galaius, dying. `ahead`: it
         reads what it is to do from its stdin, written later (`hand`)."""
-        later, env = stderr is not None, self.provider.child_environment(reg.participant_environment(env), mcp_wait_seconds=Config().agent_mcp_startup_wait_seconds)
+        later, env = stderr is not None, self.provider.child_environment(
+            reg.participant_environment(env), mcp_wait_seconds=(settings := Config()).agent_mcp_startup_wait_seconds,
+            mcp_connect_seconds=settings.agent_mcp_connect_seconds)
         sink = reg.open_raw_events(run_id, append=later)
         stderr = stderr if later else reg.open_stderr(run_id, append=False)
         try:
@@ -1323,7 +1325,9 @@ def _spawn_turn(
 ) -> ContinuationHandle:
     """Start one resumed turn of `run` from `argv` and its reaper, before returning; `stdin`: its turn, written to the
     child's stdin then closed (`carried`)."""
-    env = provider.child_environment(reg.participant_environment(env), mcp_wait_seconds=Config().agent_mcp_startup_wait_seconds)
+    settings = Config()
+    env = provider.child_environment(reg.participant_environment(env), mcp_wait_seconds=settings.agent_mcp_startup_wait_seconds,
+                                     mcp_connect_seconds=settings.agent_mcp_connect_seconds)
     sink = reg.open_raw_events(run.run_id, append=True)
     stderr_file = tempfile.TemporaryFile()
     try:

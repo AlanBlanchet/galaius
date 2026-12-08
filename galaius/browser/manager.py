@@ -78,8 +78,9 @@ def sandbox_aborted(error: Exception) -> bool:
     return any(marker in str(error) for marker in SANDBOX_ABORTS)
 
 
-def browser_scope(executable: str, memory_max: int) -> dict:
-    """Launch kwargs running the browser in a systemd scope of its own capped at `memory_max` bytes (no swap), inside the
+def browser_scope(executable: str, memory_max: int | None, memory_low: int | None = None) -> dict:
+    """Launch kwargs running the browser in a systemd scope of its own capped at `memory_max` bytes (no swap; None:
+    uncapped), its first `memory_low` bytes kept out of reclaim while the slice is short (None: unprotected), inside the
     slice this process runs in: a page that draws gigabytes is killed at the cap, never its neighbours. `{}` without a
     systemd user manager (macOS, Windows, a container) or with a runtime folder mounted noexec, where the browser runs
     uncapped."""
@@ -99,11 +100,12 @@ def browser_scope(executable: str, memory_max: int) -> dict:
     managed = parts[next((i for i, part in enumerate(parts) if part.startswith("user@")), len(parts)):]
     own_slice = next((part for part in reversed(managed) if part.endswith(".slice")), "app.slice")
     return {"executable_path": str(wrapper), "env": {
-        "GALAIUS_SCOPE_EXECUTABLE": executable, "GALAIUS_SCOPE_MEMORY_MAX": str(memory_max),
-        "GALAIUS_SCOPE_SLICE": own_slice}}
+        "GALAIUS_SCOPE_EXECUTABLE": executable, "GALAIUS_SCOPE_MEMORY_MAX": "infinity" if memory_max is None else str(memory_max),
+        "GALAIUS_SCOPE_MEMORY_LOW": str(memory_low or 0), "GALAIUS_SCOPE_SLICE": own_slice}}
 
 
-def chromium_launch_kwargs(launcher: BrowserType, headless: bool, slow_mo: int, memory_max: int | None = None) -> dict:
+def chromium_launch_kwargs(launcher: BrowserType, headless: bool, slow_mo: int, memory_max: int | None = None,
+                           memory_low: int | None = None) -> dict:
     """Launch kwargs for the automation browser. For Chromium, hide default automation signals
     that bot-checks (Cloudflare et al.) fingerprint — drop ``--enable-automation`` and the
     ``AutomationControlled`` blink feature (sets ``navigator.webdriver``) — so a legit QA browse
@@ -113,12 +115,12 @@ def chromium_launch_kwargs(launcher: BrowserType, headless: bool, slow_mo: int, 
 
     Chromium's renderers run sandboxed by `sandbox_route` (Playwright alone starts them with ``--no-sandbox``); route
     "none" leaves them as before, said in the log. A caller that must never run a page unsandboxed checks
-    `sandbox_route` first and does not retry a `sandbox_aborted` launch. `memory_max`: the whole browser held to that many bytes
-    (`browser_scope`)."""
+    `sandbox_route` first and does not retry a `sandbox_aborted` launch. `memory_max`: the whole browser held to that many bytes;
+    `memory_low`: that many of them kept out of reclaim (`browser_scope`)."""
     kw: dict = {"headless": headless, "slow_mo": slow_mo}
     env: dict[str, str] = {}
-    if memory_max is not None:
-        scope = browser_scope(launcher.executable_path, memory_max)
+    if memory_max is not None or memory_low is not None:
+        scope = browser_scope(launcher.executable_path, memory_max, memory_low)
         env |= scope.pop("env", {})
         kw |= scope
     if launcher.name == "chromium":
@@ -765,9 +767,10 @@ class BrowserManager:
         it once more unsandboxed, said in the log, never a reinstall."""
         launcher = getattr(self._playwright, self._config.browser_type)
         start = partial(getattr(launcher, method), *args, **context)
-        memory_max = self._config.browser_memory_max
+        memory_max, memory_low = self._config.browser_memory_max, self._config.browser_memory_low
         kw = chromium_launch_kwargs(launcher, self._config.headless, self._config.slow_mo,
-                                    int(memory_max) if memory_max is not None else None)
+                                    int(memory_max) if memory_max is not None else None,
+                                    int(memory_low) if memory_low is not None else None)
 
         async def unsandboxed_on_abort():
             try:

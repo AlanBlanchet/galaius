@@ -518,16 +518,22 @@ class AgentProvider(ABC):
     #: The variable making this CLI's turn wait (milliseconds) for its MCP servers to connect before it starts; none: it
     #: waits by itself or not at all.
     mcp_wait_variable: ClassVar[str | None] = None
+    #: The variable setting how long (milliseconds) this CLI lets an MCP server take to connect before it drops it for the
+    #: whole run; none: the CLI's own limit.
+    mcp_connect_variable: ClassVar[str | None] = None
 
-    def child_environment(self, environment: Mapping[str, str], *, mcp_wait_seconds: float) -> dict[str, str]:
+    def child_environment(self, environment: Mapping[str, str], *, mcp_wait_seconds: float,
+                          mcp_connect_seconds: float = 0.0) -> dict[str, str]:
         """`environment` as this CLI's agent runs with it: every model API key gone but its own login's
-        (`MODEL_API_KEY`), and its turn waiting up to `mcp_wait_seconds` for its MCP servers, galaius's tools among them
-        (`mcp_wait_variable`; a value the caller set stands). galaius's own commands it runs read their keys from this
+        (`MODEL_API_KEY`), its turn waiting up to `mcp_wait_seconds` for its MCP servers, galaius's tools among them
+        (`mcp_wait_variable`), and a server still starting kept until `mcp_connect_seconds` (`mcp_connect_variable`; 0:
+        the CLI's own limit); a value the caller set stands. galaius's own commands it runs read their keys from this
         computer's settings."""
         own = self.login_keys(environment)
         kept = {name: value for name, value in held_environment(environment).items() if name in own or not MODEL_API_KEY.fullmatch(name)}
-        if self.mcp_wait_variable is not None and mcp_wait_seconds > 0:
-            kept.setdefault(self.mcp_wait_variable, str(round(mcp_wait_seconds * 1000)))
+        for variable, seconds in ((self.mcp_wait_variable, mcp_wait_seconds), (self.mcp_connect_variable, mcp_connect_seconds)):
+            if variable is not None and seconds > 0:
+                kept.setdefault(variable, str(round(seconds * 1000)))
         return kept
 
     def auth_home(self, environment: Mapping[str, str]) -> Path:
@@ -1231,6 +1237,8 @@ class ClaudeCodeProvider(AgentProvider):
     # server still connecting answers (its init reads it `pending`, its tools absent from that turn); set above 0, the
     # turn holds until each server connected or the time passed.
     mcp_wait_variable = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS"
+    # Its documented `MCP_TIMEOUT`, 30 s unset (2.1.336 logs « Starting connection with timeout of 30000ms »).
+    mcp_connect_variable = "MCP_TIMEOUT"
     # 2.1.288 says its status (`api_error_status`); before it, only « Failed to authenticate: OAuth session expired and
     # could not be refreshed », « …: OAuth token revoked » (another account signed in), its docs « Login expired · Please run /login ».
     cut_words = {RunCut.login_lost: re.compile(r"OAuth session expired|OAuth token (?:has expired|revoked)|Login expired|Please run /login|Not logged in", re.IGNORECASE),
@@ -3086,9 +3094,11 @@ class KeyProgramProvider(AgentProvider):
         home, run = self.auth_home(environment), environment.get("GALAIUS_RUN_ID")
         return home / "runs" / run if run else home
 
-    def child_environment(self, environment: Mapping[str, str], *, mcp_wait_seconds: float) -> dict[str, str]:
+    def child_environment(self, environment: Mapping[str, str], *, mcp_wait_seconds: float,
+                          mcp_connect_seconds: float = 0.0) -> dict[str, str]:
         """Its key set from the login folder (`held_environment`), then Vibe pointed at the run's own folder."""
-        return {**super().child_environment(environment, mcp_wait_seconds=mcp_wait_seconds), "VIBE_HOME": str(self.run_home(environment))}
+        return {**super().child_environment(environment, mcp_wait_seconds=mcp_wait_seconds, mcp_connect_seconds=mcp_connect_seconds),
+                "VIBE_HOME": str(self.run_home(environment))}
 
     async def login_status(self, env: dict[str, str], *, timeout: float = 10, expiry: bool = True, named: bool = True) -> LoginStatus:
         """Signed in while its held key is set (`held_environment`): the key's digest is the login; no CLI is asked."""
