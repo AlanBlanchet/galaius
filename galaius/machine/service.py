@@ -155,6 +155,8 @@ class SystemdMachineService(MachineService):
     """Linux: the systemd user unit, restarted by systemd itself (`Restart=on-failure`)."""
 
     name: ClassVar[str] = "galaius-machine.service"
+    #: The link's own memory cap (`unit`).
+    memory_max: ClassVar[str] = "4G"
 
     @property
     def path(self) -> Path:
@@ -174,7 +176,11 @@ class SystemdMachineService(MachineService):
             "[Service]\n"
             f'ExecStart="{program}" machine connect\n'
             # A revoked computer exits 0 and stays stopped; a crash or lost network restarts it.
-            f"Restart=on-failure\nRestartSec={self.restart_seconds:g}\n\n"
+            f"Restart=on-failure\nRestartSec={self.restart_seconds:g}\n"
+            # Beside the person's apps, never in a slice whose limits the agents fill: a slice's memory throttle (MemoryHigh) stalled this
+            # process's loop 15-186 s and the server dropped the link 26 times in 2 h (2026-12-07, « it says this pc is offline »). Its own
+            # hard cap instead (peak 2.3 GB that day); the default CPU weight of each of his apps.
+            f"Slice=app.slice\nMemoryMax={self.memory_max}\n\n"
             "[Install]\nWantedBy=default.target\n"
         )
 
@@ -193,6 +199,22 @@ class SystemdMachineService(MachineService):
         self.path.write_text(unit, encoding="utf-8")
         self._systemctl("daemon-reload")
         self._systemctl("enable", "--now", self.name)
+
+    def refresh(self) -> bool:
+        """An installed unit written by an earlier galaius (or by hand) becomes this one's, with no restart: systemd reads it at the next
+        start of the service (an upgrade, a crash, a reboot). True when it was rewritten. A PC set up before 2026-12-08 kept its link under
+        the agents' slice, whose limits stalled it, until someone reinstalled the service by hand: every PC now moves itself."""
+        if not self.path.exists() or shutil.which("systemctl") is None:
+            return False
+        unit = self.unit()
+        try:
+            if self.path.read_text(encoding="utf-8") == unit:
+                return False
+            self.path.write_text(unit, encoding="utf-8")
+        except OSError:
+            return False
+        self._systemctl("daemon-reload")
+        return True
 
     def remove(self) -> None:
         if shutil.which("systemctl") is not None and self.path.exists():
