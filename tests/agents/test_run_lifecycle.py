@@ -15,6 +15,7 @@ import json
 import os
 import socket
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -885,7 +886,15 @@ def _slow_runner(monkeypatch, started: list[str], seconds: float) -> None:
     monkeypatch.setattr(run_module, "run_agent", slow)
 
 
+def _joined(before: set[threading.Thread]) -> None:
+    """Every thread started since `before` ended (the abandoned start goes on writing its records after `replaced_by`
+    shows): never one still writing once this test's registry is gone (`_no_test_reaches_the_real_run_registry`)."""
+    for thread in set(threading.enumerate()) - before:
+        thread.join(timeout=30)
+
+
 def test_a_fresh_run_that_takes_longer_than_its_bound_leaves_the_original_error_to_the_sender_and_no_lock_held(monkeypatch, tmp_path):
+    before = set(threading.enumerate())
     _stopped_run(monkeypatch, tmp_path)
     _a_resume_raising(monkeypatch)
     started: list[str] = []
@@ -902,9 +911,11 @@ def test_a_fresh_run_that_takes_longer_than_its_bound_leaves_the_original_error_
     while time.time() < deadline and reg.get_run("r1").replaced_by is None:
         time.sleep(0.1)
     assert reg.get_run("r1").replaced_by.run_id == started[0]
+    _joined(before)
 
 
 def test_a_send_retried_after_a_start_that_ended_late_finds_that_run_and_starts_no_second(monkeypatch, tmp_path):
+    before = set(threading.enumerate())
     _stopped_run(monkeypatch, tmp_path)
     _a_resume_raising(monkeypatch)
     started: list[str] = []
@@ -917,6 +928,7 @@ def test_a_send_retried_after_a_start_that_ended_late_finds_that_run_and_starts_
         time.sleep(0.1)
     again = messaging.deliver_message("r1", "q?", sender="operator", message_id="m-1")
     assert len(started) == 1 and again.repeated and again.run_id == started[0]
+    _joined(before)
 
 
 @pytest.mark.parametrize(("waited_minutes", "told"), [(9, []), (11, ["lead"])])
