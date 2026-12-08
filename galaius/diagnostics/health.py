@@ -263,15 +263,27 @@ def units(run: Run, monotonic: float | None = None) -> Check:
 # --- agents here -----------------------------------------------------------------------------------------------------
 
 
+def _places_max() -> int:
+    """The places the spawn line holds to: `config.env`'s, read at each of its looks (`SpawnLine.here`), else the launch value.
+    2026-12-08: this read the launch value alone (6) while the line held to config.env's 10."""
+    from galaius.config.settings import Config
+    from galaius.config.user import UserConfig
+
+    try:
+        said = UserConfig.read_local().get("GALAIUS_AGENT_RUNS_MAX")
+        return Config(**({"agent_runs_max": said} if said else {})).agent_runs_max
+    except (OSError, ValueError):
+        return Config().agent_runs_max
+
+
 def agents(now: float, folder: Path | None = None, limit: int | None = None) -> Check:
     """Agent runs on this PC against the places it allows, spawns that will not start, the agents' memory slice. Read from the files the
     registry writes (the connection's run count, the spawn line as last written): the registry is not imported, its own
     read of every run record costs seconds (`galaius conversation stats --live` has the exact places)."""
     from galaius.agents.limits.ceiling import slice_cgroup
-    from galaius.config.settings import Config
     from galaius.host.paths import UserPaths
 
-    places = limit if limit is not None else Config().agent_runs_max
+    places = limit if limit is not None else _places_max()
     check = Check(area="agents", facts={"places_max": places})
     try:
         entries = json.loads(((folder or UserPaths.agents()) / "#spawn-line.state").read_bytes() or b"[]")

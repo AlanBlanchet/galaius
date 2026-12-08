@@ -440,6 +440,10 @@ class Config(BaseSettings):
     # Roles whose runs never wait for a place (spawned or resumed): they are counted, never held. The deploy owner behind builders
     # waited 50 min twice (2026-11-24) while the slices it ships waited on it; a deployer's own memory is the memory hold's to refuse.
     agent_runs_unqueued_roles: tuple[str, ...] = PLACE_RULES.unqueued_roles
+    # Roles a spawn waiting here starts as on another PC of its owner with a free place (`galaius.machine.peer.overflow`): those
+    # working from their brief alone, needing neither this PC's unpushed work nor its test venue. Empty: every spawn waits here.
+    agent_runs_elsewhere_roles: tuple[str, ...] = ("web-researcher", "research-scientist", "research-engineer", "bs-detector", "devils-advocate",
+                                                   "advocate", "generalizer", "teacher", "threat-modeler")
     # Minutes a run's only activity may be waiting on other runs (`galaius agents wait`) before the run list flags it
     # (« attend 83da9bab depuis 14 min »): waiting on another agent, a run ends its turn and the reply resumes it.
     agent_waiting_flag_minutes: Annotated[float, Field(gt=0)] = 5.0

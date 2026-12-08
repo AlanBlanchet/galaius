@@ -23,6 +23,7 @@ from galaius.isolation.fence import FenceSpec
 from galaius.agents.providers import (
     provider_for,
 )
+from galaius.machine.peer import overflow
 from galaius.agents.run import run_agent
 from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine
 from galaius.cli.commands.agents.app import agents_app
@@ -199,6 +200,15 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
                 print(handover.why)
             line = SpawnLine.here()
             admission = line.enter(spawn)
+            if admission.ahead is not None:   # held here: another PC with a free place may take it (`overflow`)
+                taken, why = overflow.take(line, admission, spawn)
+                if isinstance(taken, overflow.Placed):
+                    print(taken.sentence())
+                    print(taken.run_id)
+                    return
+                if why is not None:
+                    print(why)
+                admission = taken
             if admission.ahead is not None:
                 # Before the id: the run id stays the last stdout line.
                 print(admission.sentence())  # its peers stay until it starts: the next --single spawn forgets them
