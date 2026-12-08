@@ -292,16 +292,21 @@ def test_a_conversation_coming_back_keeps_its_newer_copy_and_saves_the_other(pcs
 
 
 def _removed(folder: Path) -> None:
-    """`folder` gone, git's read-only object files included (Windows refuses to delete those as they are)."""
-    def writable(function, path, _error) -> None:
-        os.chmod(path, stat.S_IWRITE)
+    """`folder` gone, git's read-only object files included (Windows refuses to delete those as they are). A path already gone
+    is what was asked; a folder is made readable too, never write-only (macOS CI run 47976394350: `S_IWRITE` alone on
+    `objects` made rmtree's own scandir of it a PermissionError)."""
+    def writable(function, path, error) -> None:
+        if isinstance(error[1], FileNotFoundError):
+            return
+        os.chmod(path, stat.S_IRWXU)
         function(path)
     if folder.exists():
         shutil.rmtree(folder, onerror=writable)
 
 
 def _git(folder: Path, *arguments: str) -> str:
-    return subprocess.run(["git", "-C", str(folder), "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "protocol.file.allow=always", *arguments],
+    return subprocess.run(["git", "-C", str(folder), "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "protocol.file.allow=always",
+                           "-c", "maintenance.auto=false", "-c", "gc.auto=0", *arguments],
                           check=True, capture_output=True, text=True).stdout
 
 
