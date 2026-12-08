@@ -21,6 +21,7 @@ from galaius_core import PromptKey, PromptSelection
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT7
 
+from galaius.mcp.found import TRANSPORTS
 from galaius.agents import registry as reg
 from galaius.agents.assembly import _TransportRegistry
 from galaius.agents.transport.codex_schema import encode_supported_response
@@ -1055,10 +1056,12 @@ async def test_prompt_selected_api_keeps_instruction_separate_from_user_turn(
                 "workspace_root": str(workspace),
             },
         })
-        prompt_requests = (
-            [json.loads(line) for line in prompt_log.read_text().splitlines()]
-            if prompt_log.exists() else []
-        )
+        # A loopback server of this user is probed for MCP by a running galaius of this PC (`galaius.mcp.found`): its requests
+        # on the MCP transports' paths are that probe's, never the console's (2026-12-08: « /mcp 401 » first in the log).
+        prompt_requests = [
+            request for request in (json.loads(line) for line in prompt_log.read_text().splitlines())
+            if request.get("path") not in TRANSPORTS
+        ] if prompt_log.exists() else []
         cache_stat = cache_path.stat() if cache_path.exists() else None
         diagnostic = {
             "response": started,
