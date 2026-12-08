@@ -3,7 +3,9 @@ instances and hand-offs; an agent asking for one more is refused in one line, th
 (`galaius.agents.turns.critic_rounds`). A week to 2026-10-20: 274 visual-critic runs in 71 subjects reviewed again and again."""
 
 import asyncio
+import json
 import os
+import time
 import uuid
 
 import pytest
@@ -44,6 +46,27 @@ def _next_turn(name: str) -> None:
         agent_queue.claim_next_locked(IDS[name])
 
 
+def _ends(name: str, said: str | None, *, status: str = "done") -> None:
+    """Run `name` ended `status`, its last words `said` (None: it never answered, its process killed)."""
+    if said is not None:
+        reg.raw_events_path(IDS[name]).write_text("".join(json.dumps(line) + "\n" for line in (
+            {"type": "system", "subtype": "init", "session_id": "s"},
+            {"type": "result", "subtype": "success", "is_error": False, "session_id": "s", "stop_reason": "end_turn", "result": said})))
+    reg.finish(IDS[name], exit_code=0 if status == "done" else 1, first=0)
+    reg._merge_record_locked(IDS[name], {"status": status, "finished_at": time.time()})
+
+
+def _rounds(*ended: tuple[str, str | None, str]) -> None:
+    """eng's work asked of one visual-critic run per turn of lead, each ending as given (name, last words, status)."""
+    _run("lead")
+    _run("eng", parent="lead")
+    for index, (name, said, status) in enumerate(ended):
+        _next_turn("lead") if index else None
+        _spawned(name, parent="lead", for_run="eng")
+        _ends(name, said, status=status)
+    _next_turn("lead")
+
+
 def _ask(role: str, *, parent: str | None, for_run: str) -> str | None:
     return Spawn(task="review it again", cwd=".", agent=role, parent_run_id=IDS[parent] if parent else None, for_run=IDS[for_run]).naming_refusal()
 
@@ -67,12 +90,12 @@ def three_rounds(monkeypatch) -> None:
 
 def test_an_agent_asking_a_fourth_critic_round_on_one_makers_work_is_refused_in_one_line(three_rounds):
     refused = _ask("visual-critic", parent="lead", for_run="eng")
-    assert refused == (f"visual-critic already took 3 rounds on {IDS['eng'][:8]}'s work (runs {IDS['rev1'][:8]}, {IDS['rev2'][:8]}; cap 3): "
+    assert refused == (f"visual-critic already took 3 rounds with a verdict on {IDS['eng'][:8]}'s work (runs {IDS['rev1'][:8]}, {IDS['rev2'][:8]}; cap 3): "
                        "no further visual-critic round is started for it by an agent. Fix what its last verdict lists, or ask the "
                        "person for another round.")
     assert _ask("visual-critic", parent="lead", for_run="eng2") is not None   # the hand-off kept the count
     sent = messaging.queue_message(IDS["rev2"], "and once more", sender=IDS["eng2"])
-    assert sent.state == "error" and "visual-critic already took 3 rounds" in sent.text
+    assert sent.state == "error" and "visual-critic already took 3 rounds with a verdict" in sent.text
 
 
 @pytest.mark.parametrize("role, parent", [
@@ -88,7 +111,7 @@ def test_an_agent_clearing_its_run_id_is_still_the_agent_asking(three_rounds, mo
     """`GALAIUS_RUN_ID= galaius agents send …` from an agent's process: its process says which run asks."""
     monkeypatch.setattr(messaging, "asking_run", lambda: IDS["lead"])
     sent = messaging.queue_message(IDS["rev1"], "one more look", sender=reg.PERSON_SENDER, for_run=IDS["eng2"])
-    assert sent.state == "error" and "visual-critic already took 3 rounds" in sent.text
+    assert sent.state == "error" and "visual-critic already took 3 rounds with a verdict" in sent.text
 
 
 def test_a_lead_dispatching_critics_with_no_maker_named_spends_no_ones_rounds(monkeypatch):
@@ -127,5 +150,41 @@ def test_a_task_any_agent_sends_a_critic_already_reviewing_a_makers_work_is_one_
     assert len(CriticRounds.here().spent("visual-critic", IDS["eng"])) == 3
     _next_turn(sender)
     refused = messaging.queue_message(IDS["rev1"], "once more", sender=IDS[sender])
-    assert refused.state == "error" and "visual-critic already took 3 rounds" in refused.text
+    assert refused.state == "error" and "visual-critic already took 3 rounds with a verdict" in refused.text
     assert messaging.queue_message(IDS["rev1"], "once more, please", sender=reg.PERSON_SENDER).state != "error"
+
+
+def test_a_round_whose_run_ended_with_no_verdict_is_not_counted():
+    """2026-12-08: test computers killed during the rounds used the cap up, the work shipped unjudged. A run killed before
+    it answered, and one that answered BLOCKED, judged nothing: one verdict round spent, a next one may start."""
+    _rounds(("p1", None, "interrupted"), ("p2", "BLOCKED: the test computer died, nothing judged.", "done"),
+            ("p3", "FAIL: row 2 overflows.", "done"))
+    rounds = CriticRounds.here()
+    assert [entry.run_id for entry in rounds.spent("visual-critic", IDS["eng"])] == [IDS["p3"]]
+    assert [entry.run_id for entry in rounds.unjudged("visual-critic", IDS["eng"])] == [IDS["p1"], IDS["p2"]]
+    assert _ask("visual-critic", parent="lead", for_run="eng") is None
+
+
+@pytest.mark.parametrize("said", ["PASS: every row holds.", "FAIL: row 2 overflows.", "PARTIAL: 2 of 3 rows checked."])
+def test_a_round_whose_run_ended_with_a_verdict_is_counted(said):
+    _rounds(("p1", said, "done"))
+    assert [entry.run_id for entry in CriticRounds.here().spent("visual-critic", IDS["eng"])] == [IDS["p1"]]
+
+
+def test_three_verdict_rounds_refuse_a_fourth_and_the_refusal_counts_verdicts():
+    _rounds(("p1", None, "interrupted"), ("p2", "FAIL: row 2.", "done"), ("p3", "PARTIAL: row 3 not checked.", "done"),
+            ("rev1", "FAIL: row 3.", "done"))
+    assert _ask("visual-critic", parent="lead", for_run="eng") == (
+        f"visual-critic already took 3 rounds with a verdict on {IDS['eng'][:8]}'s work (runs {IDS['p2'][:8]}, {IDS['p3'][:8]}, "
+        f"{IDS['rev1'][:8]}; cap 3; 1 more ended with no verdict, not counted (runs {IDS['p1'][:8]})): no further visual-critic "
+        "round is started for it by an agent. Fix what its last verdict lists, or ask the person for another round.")
+
+
+def test_a_venue_that_keeps_dying_is_refused_at_its_own_ceiling():
+    """Rounds with no verdict are bounded apart (`CriticCap.unjudged`): a dead venue never starts critics for ever."""
+    _rounds(("p1", None, "interrupted"), ("p2", None, "interrupted"), ("p3", "BLOCKED: venue down.", "done"))
+    refused = _ask("visual-critic", parent="lead", for_run="eng")
+    assert refused is not None and refused.startswith(
+        f"visual-critic took 3 rounds on {IDS['eng'][:8]}'s work that ended with no verdict (runs {IDS['p1'][:8]}, "
+        f"{IDS['p2'][:8]}, {IDS['p3'][:8]}; ceiling 3; 0 of 3 rounds with a verdict)")
+    assert _ask("visual-critic", parent=None, for_run="eng") is None   # the person still may

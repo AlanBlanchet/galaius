@@ -116,6 +116,9 @@ class CriticCap(BaseModel):
     roles: frozenset[str] = frozenset({"visual-critic", "ux-critic", "product-critic", "code-reviewer", "generalizer", "tester",
                                        "audio-critic", "perf-critic", "pii-critic", "threat-modeler"})
     rounds: int = Field(default=3, ge=1)
+    #: Rounds whose run ended with no verdict (killed, timed out, BLOCKED): counted apart, never in `rounds`, and refused
+    #: past this many, so a venue that keeps dying does not start critics for ever.
+    unjudged: int = Field(default=3, ge=1)
     kept_days: float = Field(default=14.0, gt=0)
 
 

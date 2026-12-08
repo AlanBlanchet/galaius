@@ -11,6 +11,11 @@ resets the count. An agent asking for one more past the cap is refused, in one l
 `--for` rounds count all the same. The asker is read from the process asking (`messaging.asking_run`), which an agent
 cannot pass off as the person; the ledger is a file of the same user's, a guard against loops, not against an agent
 set on editing it.
+
+A round counts once its run reached a verdict (PASS, FAIL, PARTIAL) or while it is still on it; one whose run ended with
+no verdict (killed, timed out, BLOCKED) judged nothing and is counted apart (`CriticCap.unjudged`, its own ceiling: a
+venue that keeps dying never starts critics for ever). 2026-12-08: test PCs killed six times in one night used the cap up
+and the work shipped unjudged.
 """
 
 from __future__ import annotations
@@ -23,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
+from galaius.agents.catalog.track import VERDICT
 from galaius.agents import registry as reg
 from galaius.config.settings import Config
 from galaius.config.settings import CriticCap
@@ -61,13 +67,28 @@ class CriticRounds(BaseModel):
         with reg.shared_state("critic-rounds") as (raw, _write, _keep):
             return _rounds(raw)
 
-    def spent(self, role: str, maker: str) -> list[Round]:
-        """The rounds critic `role` took on `maker`'s work, oldest first, one per ask (`Round.ask`): those for any run whose
-        hand-off chain ends where `maker`'s does."""
+    def asked(self, role: str, maker: str) -> list[tuple[Round, bool]]:
+        """Every ask of critic `role` on `maker`'s work (for any run whose hand-off chain ends where `maker`'s does), oldest
+        first, one per ask (`Round.ask`): its round (the first of its runs to reach a verdict, else its first run) and whether
+        it is judged (`judged`) by any of its runs."""
         live, ends = relations.live(maker), {}
-        mine = [entry for entry in self._ledger() if entry.role == role
-                and ends.setdefault(entry.maker, relations.live(entry.maker)) == live]
-        return list({entry.ask(): entry for entry in reversed(mine)}.values())[::-1]
+        asks: dict[tuple[str, str], list[Round]] = {}
+        for entry in self._ledger():
+            if entry.role == role and ends.setdefault(entry.maker, relations.live(entry.maker)) == live:
+                asks.setdefault(entry.ask(), []).append(entry)
+        found = []
+        for taken in asks.values():
+            judged = next((entry for entry in taken if judged_by(entry)), None)
+            found.append((taken[0] if judged is None else judged, judged is not None))
+        return found
+
+    def spent(self, role: str, maker: str) -> list[Round]:
+        """The rounds critic `role` took on `maker`'s work that count against the cap: those judged or still being judged."""
+        return [entry for entry, judged in self.asked(role, maker) if judged]
+
+    def unjudged(self, role: str, maker: str) -> list[Round]:
+        """The rounds critic `role` took on `maker`'s work whose runs all ended with no verdict: counted apart."""
+        return [entry for entry, judged in self.asked(role, maker) if not judged]
 
     def maker_of(self, critic: reg.AgentRun, *, for_run: str | None, sender: str | None) -> str | None:
         """The maker a task message to run `critic` is for: `for_run`, else — when an agent run `sender` writes to a critic
@@ -93,13 +114,22 @@ class CriticRounds(BaseModel):
         turn's round is already counted (another critic of the same panel)."""
         if asker is None or role is None or maker is None or role not in self.cap.roles:
             return None
-        spent = self.spent(role, maker)
-        if len(spent) < self.cap.rounds or (asker, turn) in {entry.ask() for entry in spent}:
+        asked = self.asked(role, maker)
+        if (asker, turn) in {entry.ask() for entry, _judged in asked}:
             return None
-        runs = ", ".join(dict.fromkeys(entry.run_id[:8] for entry in spent))
-        return (f"{role} already took {len(spent)} rounds on {maker[:8]}'s work (runs {runs}; cap {self.cap.rounds}): no "
-                f"further {role} round is started for it by an agent. Fix what its last verdict lists, or ask the person for "
-                "another round.")
+        spent = [entry for entry, judged in asked if judged]
+        dead = [entry for entry, judged in asked if not judged]
+        unjudged = f"; {len(dead)} more ended with no verdict, not counted (runs {_runs(dead)})" if dead else ""
+        if len(spent) >= self.cap.rounds:
+            return (f"{role} already took {len(spent)} rounds with a verdict on {maker[:8]}'s work (runs {_runs(spent)}; cap "
+                    f"{self.cap.rounds}{unjudged}): no further {role} round is started for it by an agent. Fix what its last "
+                    "verdict lists, or ask the person for another round.")
+        if len(dead) >= self.cap.unjudged:
+            return (f"{role} took {len(dead)} rounds on {maker[:8]}'s work that ended with no verdict (runs {_runs(dead)}; "
+                    f"ceiling {self.cap.unjudged}; {len(spent)} of {self.cap.rounds} rounds with a verdict): no further {role} "
+                    "round is started for it by an agent. Fix what ends its runs (its venue, its test computer), or ask the "
+                    "person for another round.")
+        return None
 
     def note(self, role: str | None, maker: str | None, run_id: str, *, asker: str | None, turn: str | None, at: float | None = None) -> None:
         """Write down that run `run_id` of critic `role` took an ask for `maker` (nothing when the role judges nothing or it
@@ -111,6 +141,27 @@ class CriticRounds(BaseModel):
             rounds = [entry for entry in _rounds(raw) if moment - entry.at <= self.cap.kept_days * 86400]
             rounds.append(Round(role=role, maker=maker, run_id=run_id, at=moment, asker=asker, turn=turn))
             write(json.dumps([entry.model_dump() for entry in rounds]).encode())
+
+
+def judged_by(entry: Round) -> bool:
+    """Whether the run that took round `entry` is still on it or answered it with a verdict (`VERDICT`'s first word, BLOCKED
+    none); a run that ended with no verdict — killed, timed out, BLOCKED — judged nothing. One with no record here counts:
+    a lost record never frees a round."""
+    # Read here: `handback` reads `messaging`, which reads this module.
+    from galaius.agents.turns.handback import Report
+
+    run = reg.get_run(entry.run_id)
+    if run is None:
+        return True
+    report = Report.of(run) if entry.asker is None else Report.answering(run, entry.asker)
+    if report.pending:
+        return True
+    word = VERDICT.search(report.text)
+    return word is not None and word.group(1) != "BLOCKED"
+
+
+def _runs(rounds: list[Round]) -> str:
+    return ", ".join(dict.fromkeys(entry.run_id[:8] for entry in rounds))
 
 
 def turn_of(asker: str | None) -> str | None:
