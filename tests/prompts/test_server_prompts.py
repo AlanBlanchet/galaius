@@ -93,6 +93,8 @@ def remote_prompts(tmp_path, monkeypatch):
         if state["race"] or proposed.parent_digest != state["head"].digest:
             return httpx.Response(409)
         state["head"] = proposed.model_copy(update={"revision": uuid4(), "source_commit": "b" * 40, "parent_digest": None})
+        if state["failure"] == "put-timeout":  # committed, then the answer never arrived
+            raise httpx.ReadTimeout("synthetic timeout after commit", request=request)
         return httpx.Response(200, content=state["head"].model_dump_json())
 
     connect = CatalogConnection.connect
@@ -152,6 +154,15 @@ def test_failed_save_never_writes_local_or_reports_success(remote_prompts, capsy
     if failure in {401, 403, "put-forbidden"}:
         assert not state["connection"].session_path().exists()
         assert state["connection"].access_generation().int != 0
+
+
+@pytest.mark.parametrize(("failure", "says"), [("put-timeout", "Cannot confirm server save"), ("offline", "Server save failed"),
+                                               ("put-forbidden", "prompt save refused (HTTP 403)")])
+def test_save_whose_outcome_is_unknown_says_cannot_confirm_not_failed(remote_prompts, capsys, failure, says):
+    remote_prompts["failure"] = failure
+    code, result = invoke(capsys, "write", "fixture/primary.md", remote_prompts["head"].digest, content="maybe saved")
+    assert code == 2 and result["error"].startswith(says)
+    assert ("Read the server prompt before retrying" in result["error"]) == (failure == "put-timeout")
 
 
 @pytest.mark.parametrize("command", ["catalog", "read", "status", "diff", "log"])
