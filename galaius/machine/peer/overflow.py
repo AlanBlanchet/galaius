@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
@@ -257,12 +258,23 @@ def _entry(key: str) -> Placed | None:
     return next((entry for entry in _seen(reg.shared_state_seen(STATE)) if entry.key == key), None)
 
 
+def revive() -> list[Placed]:
+    """Every run placed elsewhere still awaited, a follower started for each whose follower is gone (the PC restarted, a kill):
+    it reads the run from its start again (an answer handed back is never handed twice: its message id); one that cannot
+    start is told to the run that asked and dropped. Claimed under the state's lock, so two looks never start two followers.
+    Called at every look of the machine service (`handback.EndWatch`) and by `placed_for`."""
+    me = os.getpid()
+    with reg.shared_state(STATE) as (raw, replace, _aside):
+        entries = _seen(raw)
+        dead = {entry.key for entry in entries if not entry.alive()}
+        entries = [entry.model_copy(update={"holder": me, "holder_started": process_started(me)}) if entry.key in dead else entry for entry in entries]
+        replace(json.dumps([entry.model_dump(mode="json") for entry in entries]).encode())
+    return [kept for entry in entries if (kept := _follower(entry) if entry.key in dead else entry) is not None]
+
+
 def placed_for(parent_run_id: str) -> list[Placed]:
-    """The runs placed elsewhere for run `parent_run_id` whose answer is still awaited. One whose follower is gone (the PC
-    restarted, a kill) gets a new one (it reads the run from its start again; an answer handed back is never handed twice);
-    one that cannot is told to the run that asked and dropped."""
-    entries = [entry for entry in _seen(reg.shared_state_seen(STATE)) if entry.parent_run_id == parent_run_id]
-    return [kept for entry in entries if (kept := entry if entry.alive() else _follower(entry)) is not None]
+    """The runs placed elsewhere for run `parent_run_id` whose answer is still awaited (`revive`)."""
+    return [entry for entry in revive() if entry.parent_run_id == parent_run_id]
 
 
 def _told(placed: Placed, text: str, suffix: object) -> messaging.Delivery:

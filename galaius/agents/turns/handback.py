@@ -27,6 +27,7 @@ from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent, named, quote
 from galaius.agents.catalog.relations import live, one_read, owed
 from galaius.agents.spawn_line import SpawnLine
+from galaius.machine.peer import overflow
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.host.paths import UserPaths
@@ -362,6 +363,7 @@ class EndWatch(BaseModel):
         try:   # a spawn in line whose holder went away is held again; one that could not be is told to the run that asked it (`SpawnLine`)
             line = SpawnLine.here()
             line.revive()
+            overflow.revive()   # a run placed on another PC whose follower went away is followed again
             deliveries.extend(line.report_lost())
             deliveries.extend(line.report_slow())
             self.line_failed = False

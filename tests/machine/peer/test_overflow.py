@@ -277,3 +277,46 @@ def test_a_start_left_on_its_way_is_asked_again_under_its_key_by_the_follower_th
 
 def test_a_brief_named_by_a_windows_path_is_found():
     assert overflow._PATH.findall(r"brief C:\Users\me\.galaius\out\B.md. and ~/x/y, /a/b:") == [r"C:\Users\me\.galaius\out\B.md.", "~/x/y", "/a/b:"]
+
+
+
+# Round-2 edges from the tester (7b4bece7).
+def test_a_dead_follower_is_revived_by_the_machine_service_look_not_only_by_the_askers_close(full, tmp_path, monkeypatch):
+    line, folder = full
+    _placed(line, folder, tmp_path)
+    started = []
+    monkeypatch.setattr(overflow.Placed, "alive", lambda self: False)   # this PC rebooted while the asker waits, turn ended
+    monkeypatch.setattr(reg, "start_participant", lambda *argv, **rest: started.append(argv) or (_ for _ in ()).throw(OSError("probe")))
+    _handed(monkeypatch)
+    overflow.revive()   # what the machine service runs at every look (handback EndWatch), beside SpawnLine.revive
+    assert any("galaius.machine.peer.overflow" in argv for argv in started), "nothing revives it until the asker closes again"
+
+
+def test_an_older_server_answering_empty_at_once_is_asked_at_most_once_per_wait(full, tmp_path, monkeypatch):
+    line, folder = full
+    placed = _placed(line, folder, tmp_path)
+    _handed(monkeypatch)
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+    client = Client()
+    monkeypatch.setattr(overflow, "FOLLOW_MAX_SECONDS", 3600.0)
+    overflow.follow(placed.key, client=client, clock=lambda: now[0], sleep=sleep)
+    assert client.asked <= 3600 / overflow.FOLLOW_WAIT_SECONDS + 1, client.asked
+
+
+def test_a_revived_follower_hands_the_same_answer_under_the_same_id(full, tmp_path, monkeypatch):
+    line, folder = full
+    placed = _placed(line, folder, tmp_path)
+    handed = _handed(monkeypatch)
+    now = [0.0]
+
+    def clock():
+        now[0] += 400.0
+        return now[0]
+    windows = ((TranscriptItem(at=1, kind="final", text="first"),),)
+    overflow.follow(placed.key, client=Client(windows=windows), clock=clock, sleep=lambda s: None)
+    overflow._keep(placed)   # killed before its finally: entry left, a new follower reads from the start
+    overflow.follow(placed.key, client=Client(windows=windows), clock=clock, sleep=lambda s: None)
+    assert len({m for _, _, m in handed}) == 1, [m for _, _, m in handed]
