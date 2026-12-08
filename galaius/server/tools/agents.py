@@ -20,6 +20,7 @@ from galaius_core import CRITICALITIES, AgentRevisionRef, Criticality, Community
 from pydantic import ValidationError
 
 from galaius.agents import lending, messaging, registry as reg
+from galaius.machine.peer import overflow
 from galaius.agents import agent_queue
 from galaius.agents.turns import handback
 from galaius.agents.catalog import community as community_agents
@@ -271,8 +272,14 @@ async def agent_spawn(
                 return handover.sentence()
             line = SpawnLine.here()
             admission = line.enter(spawn)
+            said = ""
+            if admission.ahead is not None:   # held here: another PC with a free place may take it (`overflow`)
+                taken, why = await asyncio.to_thread(overflow.take, line, admission, spawn)
+                if isinstance(taken, overflow.Placed):
+                    return f"Started [{label}] — run_id={taken.run_id}. {taken.sentence()}"
+                said, admission = (f" {why}." if why else ""), taken
             if admission.ahead is not None:
-                return (f"Queued [{label}] — run_id={admission.run_id}, {admission.sentence()}.{handover.note()}\n"
+                return (f"Queued [{label}]{said} — run_id={admission.run_id}, {admission.sentence()}.{handover.note()}\n"
                         f"It starts by itself once a place frees; agent_events(run_id=\"{admission.run_id}\") says where it stands, "
                         "agent_stop takes it out of the line.")
             predecessor = await asyncio.to_thread(spawn.taking_over)

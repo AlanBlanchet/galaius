@@ -18,6 +18,7 @@ from galaius.agents import registry as reg
 from galaius.agents.catalog import relations
 from galaius.agents.spawn_line import SpawnLine
 from galaius.close_hook import claimed
+from galaius.machine.peer import overflow
 from galaius.agents.turns import handback, unshipped
 
 #: Roles whose name is an everyday word in a close (« the main page », « galaius ships it »), never read as a run named.
@@ -68,7 +69,7 @@ def refusal(run_id: str, text: str, *, now: float | None = None, cwd: str | None
     if not lines or run is None:
         return unshipped.refusal(run_id, text, cwd)
     reporters = handback.reporting(run_id)
-    in_line = SpawnLine.here().waiting_for(run_id)
+    in_line = [*SpawnLine.here().waiting_for(run_id), *overflow.placed_for(run_id)]
     conversation = reg.conversation_of(run_id)
     at_work = [other for other in reg.stored_tree(conversation) if other.run_id != run_id and relations._working(other)]
     covering_ids = {other.run_id for other in (*reporters, *at_work)} | {place.run_id for place in in_line}

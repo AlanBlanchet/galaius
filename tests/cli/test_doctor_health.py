@@ -14,6 +14,13 @@ from galaius.diagnostics import health
 from galaius.diagnostics.health import Check, Health, Unavailable
 from galaius.machine.presence import Presence, PresenceFiles
 
+
+@pytest.fixture(autouse=True)
+def _no_real_memory_slice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never the memory slice of the PC running the test: a full one there is a finding here."""
+    monkeypatch.setattr("galaius.agents.limits.ceiling.slice_cgroup", lambda: None)
+
+
 linux = pytest.mark.skipif(sys.platform != "linux", reason="the journal and user units are systemd's")
 NOW = 1_800_000_000.0
 

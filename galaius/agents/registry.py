@@ -3396,6 +3396,8 @@ FOLDER_RESTORED_SENDER = "folder-restored"
 SILENCE_SENDER = "silence-watch"
 #: Who tells a run that a spawn it asked will not start, its place in line lost with its holder (`spawn_line.SpawnLine.report_lost`).
 SPAWN_LOST_SENDER = "spawn-line"
+#: Who hands back the answer of a run placed on another PC for a run of this one (`galaius.machine.peer.overflow`).
+ELSEWHERE_SENDER = "placed-elsewhere"
 #: The conversation's own machinery as message senders (never a person, never a run), as a reader names each: only the
 #: recipient's transcript holds their lines.
 SYSTEM_SENDERS: dict[str, str] = {
@@ -3405,6 +3407,7 @@ SYSTEM_SENDERS: dict[str, str] = {
     FOLDER_RESTORED_SENDER: "folder put back",
     SILENCE_SENDER: "the silent-run watch",
     SPAWN_LOST_SENDER: "the spawn line",
+    ELSEWHERE_SENDER: "a run placed on another of your PCs",
 }
 
 
