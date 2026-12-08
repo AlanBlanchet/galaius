@@ -553,7 +553,7 @@ class CommunityAgent(CommunityEntryRef):
         place = None if unread is not None else place
         spec = FenceSpec.for_clis((cli,), working_directory=home, levels={place: "read"} if place else {}, start=work, project=work,
                                   homes=subscription.homes() if subscription is not None and subscription.subscription_id else {},
-                                  state=work.parent / ".state" / work.name, lends=True)
+                                  state=work.parent / ".state" / work.name, lends=True, bare=self.member is not None)
         try:
             spec.build()   # what a turn would refuse, refused before anything runs
         except PermissionError as refused:
