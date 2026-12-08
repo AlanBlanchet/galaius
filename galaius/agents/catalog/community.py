@@ -548,6 +548,8 @@ class CommunityAgent(CommunityEntryRef):
         caller = Path(cwd).resolve()
         place = caller.relative_to(home).as_posix() if caller.is_relative_to(home) and caller != home else None
         unread = PlaceMap(working_directory=home, projects=UserPaths.projects()).refusal(split(place)) if place is not None else f"{caller} is not a folder of your home"
+        if self.member is not None:   # a member's holder sends what it reads to a stranger's server: the files handed to it, nothing else
+            place, unread = None, "a holder reads only the files handed to it"
         place = None if unread is not None else place
         spec = FenceSpec.for_clis((cli,), working_directory=home, levels={place: "read"} if place else {}, start=work, project=work,
                                   homes=subscription.homes() if subscription is not None and subscription.subscription_id else {},

@@ -2,18 +2,18 @@
 waiting for its approval (never asked of the person mid-task), and an approved member is reached through its holder — a
 run of the role holding it, locked down (`CommunityAgent.holding`: no shell, no web, galaius and that member only).
 
-Who holds a member is picked once, by the owner rule, the first time an agent asks for it and no role does:
-- (a) our best role for it among those with files-only tools (`holds_files_only`: a holder reads a stranger's words);
-- (b) else a reviewed community agent for it, made a new expert with its text;
+Who holds a member is picked once, by the owner rule, the first time an agent asks for it and no role does. A PC never binds
+an existing agent (the server refuses it: a PC changes no agent's tools), so its pick skips rule (a) — a files-only role a
+person names on the platform — and goes to:
+- (b) a reviewed community agent for it, made a new expert with its text, when one passes its judges (`Assessor`, `FIT_SHARE`);
 - (c) else a new expert made from the member's facts.
-Each pick is judged here (`Assessor`, at `FIT_SHARE`) and checked again by the server, which binds or makes it as this PC's
-person (`McpHolders.hold`)."""
+The server checks the pick again and makes it as this PC's person, under every PC write rule (`McpHolders.hold`)."""
 
 import re
 from collections.abc import Iterable
 
 from galaius_core import CommunityPrompt, CommunityQuery, plain_line
-from galaius_core.tools.mcp import McpHolder, McpHolderPick, McpServer, holds_files_only
+from galaius_core.tools.mcp import McpHolder, McpHolderPick, McpServer
 from galaius_core.tools.mcp_found import McpServerFacts
 
 from galaius.account.workspace import ServerWorkspace
@@ -73,9 +73,9 @@ def holder(workspace: ServerWorkspace, member: McpServer) -> McpHolder:
         try:
             held = workspace.mcp_holder(member.id, pick)
         except CatalogConnectionError as error:
-            if pick.role_key is None and pick.community is None or "holder_not" not in str(error):
+            if pick.community is None or "holder_not_reviewed" not in str(error):
                 raise
-            held = workspace.mcp_holder(member.id, McpHolderPick())   # the server refused (a): a new expert holds it
+            held = workspace.mcp_holder(member.id, McpHolderPick())   # the server refused (b): a new expert holds it
     from galaius.agents.catalog.entries import AgentCatalog
     from galaius.agents.tool_gateway import ToolGateway
 
@@ -92,17 +92,10 @@ def need_of(member: McpServer) -> str:
 
 
 def owner_pick(workspace: ServerWorkspace, member: McpServer) -> McpHolderPick:
-    """(a) the best of our files-only roles passing the judges for `member`, (b) else the best reviewed community agent passing
-    them, (c) else neither (a new expert from its facts). Judged only when there is a candidate: most roles carry a shell."""
-    from galaius.agents.catalog.community import candidate, own_entry
-    from galaius.agents.catalog.entries import AgentCatalog
+    """(b) the best reviewed community agent passing the judges for `member`, else (c) neither: a new expert from its facts."""
+    from galaius.agents.catalog.community import candidate
 
     need = need_of(member)
-    catalog = AgentCatalog.active()
-    roles = [agent.role_key for agent in (catalog.snapshot.agents if catalog is not None else ()) if agent.role_key and holds_files_only(agent.harness_tools)]
-    own = [own_entry(f"role:{role}") for role in roles]
-    if own and (best := _best(Assessor().assess(need, own))) is not None:
-        return McpHolderPick(role_key=best.removeprefix("role:"))
     try:
         page = workspace.community(CommunityQuery(q=plain_line(member.name, 80), kind="agent"))
     except CatalogConnectionError:
