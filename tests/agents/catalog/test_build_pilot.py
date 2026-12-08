@@ -123,9 +123,19 @@ def test_a_page_is_measured_in_chromium_with_nothing_reachable_but_itself():
         return {present: r.height < 44, said: `${Math.round(r.height)} px, ${document.title}`};""", widths=(360,))
     found = rendered.measure(page, [probe])
     assert found[0].present and found[0].said == "360 px: 30 px, blocked"
-    with pytest.raises(TimeoutError):   # the page's WebSocket never reached this PC's port
-        listening.accept()
+    reached = []   # the page's WebSocket never reached this PC's port; a running galaius of this PC probing it for MCP
+    try:           # (`galaius.mcp.found.TRANSPORTS`) is no request of the page's
+        while True:
+            connection, _ = listening.accept()
+            connection.settimeout(1.0)
+            with connection:
+                request = connection.recv(4096)
+            if request.split(b" ")[1:2] not in ([b"/mcp"], [b"/sse"]):
+                reached.append(request[:60])
+    except TimeoutError:
+        pass
     listening.close()
+    assert reached == []
 
 
 def test_an_arm_ended_with_no_report_waits_its_quiet_time_and_an_unread_record_is_still_at_work(monkeypatch):
