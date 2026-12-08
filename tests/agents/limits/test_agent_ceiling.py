@@ -1,6 +1,7 @@
 """Every agent galaius starts shares one capped slice, so a swarm cannot take the desktop down, and
 sits in its own capped scope, so one run's memory cannot end another."""
 
+import os
 import shutil
 import subprocess
 import sys
@@ -147,12 +148,48 @@ async def test_every_launched_agent_goes_through_the_ceiling(tmp_path, monkeypat
 def test_a_probe_registry_never_rewrites_the_persons_slice_limits(monkeypatch, probe_registry, limits_set):
     """2026-11-24 22:13: a test PC's launch applied its own defaults (45 % cap, no soft limit) over the person's 40 % / 30 %
     while his agents ran. A process in a probe registry starts the slice and sets none of its limits."""
+    import pwd
+
     calls = []
     monkeypatch.setattr(ceiling_module.subprocess, "run", lambda argv, **kwargs: calls.append(argv))
+    monkeypatch.setenv("HOME", pwd.getpwuid(os.getuid()).pw_dir)   # the person's own home: only the registry decides
     if probe_registry is None:
         monkeypatch.delenv("GALAIUS_AGENTS_DIR", raising=False)
     else:
         monkeypatch.setenv("GALAIUS_AGENTS_DIR", probe_registry)
+
+    ceiling_module._prepare_slice("/usr/bin/systemctl", CEILING)
+
+    assert any("start" in call for call in calls)
+    assert any("set-property" in call for call in calls) is limits_set
+
+
+def test_a_launch_settles_its_ceiling_on_the_persons_config_file_under_its_live_variables(monkeypatch, tmp_path):
+    """2026-12-08 00:53: the message dispatcher (no GALAIUS_AGENT_* in its environment, config.env never applied) resumed a
+    turn and re-applied the product defaults (45 % memory, 75 % CPU) to the shared slice over the PC's 40 % / 50 %."""
+    from galaius.config.user import UserConfig
+
+    settings = tmp_path / "config.env"
+    settings.write_text("GALAIUS_AGENT_MEMORY_MAX_PERCENT=40\nGALAIUS_AGENT_CPU_PERCENT=50\n")
+    monkeypatch.setattr(UserConfig, "PATH", settings)
+    monkeypatch.setattr(UserConfig, "server", classmethod(lambda cls: None))
+    for name in ("GALAIUS_AGENT_MEMORY_MAX_PERCENT", "GALAIUS_AGENT_CPU_PERCENT"):
+        monkeypatch.delenv(name, raising=False)
+    settled = Ceiling.from_config(ceiling_module.settled_config())
+    assert (settled.memory_max_percent, settled.cpu_percent) == (40, 50)
+    monkeypatch.setenv("GALAIUS_AGENT_MEMORY_MAX_PERCENT", "33")   # a live variable wins, as for a command started here
+    assert ceiling_module.settled_config().agent_memory_max_percent == 33
+
+
+@pytest.mark.parametrize(("home_is_own", "limits_set"), [(True, True), (False, False)])
+def test_a_process_whose_home_is_not_its_users_never_rewrites_the_slice_limits(monkeypatch, tmp_path, home_is_own, limits_set):
+    """A test's server with HOME in a temporary folder reads none of the person's settings: it starts the slice, sets none of its limits."""
+    import pwd
+
+    calls = []
+    monkeypatch.setattr(ceiling_module.subprocess, "run", lambda argv, **kwargs: calls.append(argv))
+    monkeypatch.delenv("GALAIUS_AGENTS_DIR", raising=False)
+    monkeypatch.setenv("HOME", pwd.getpwuid(os.getuid()).pw_dir if home_is_own else str(tmp_path))
 
     ceiling_module._prepare_slice("/usr/bin/systemctl", CEILING)
 

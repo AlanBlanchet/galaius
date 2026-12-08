@@ -122,7 +122,7 @@ def contained(argv: Sequence[str], ceiling: Ceiling | None = None, *, run_id: st
     failure means no reachable user manager, where ``systemd-run`` would fail too: the run goes
     uncapped."""
     if ceiling is None:
-        config = Config()
+        config = settled_config()
         if not config.agent_ceiling:
             return list(argv)
         ceiling = Ceiling.from_config(config)
@@ -141,6 +141,19 @@ def contained(argv: Sequence[str], ceiling: Ceiling | None = None, *, run_id: st
     scope.append(f"--unit={run_scope_name(run_id) if run_id is not None else task_scope_name()}")
     launcher = run_launcher(ceiling) if run_id is not None else []
     return [systemd_run, "--user", "--scope", "--quiet", "--collect", f"--slice={SLICE}", *scope, "--", *launcher, *argv]
+
+
+def settled_config() -> Config:
+    """This process's settings with the person's ``config.env`` under them, as a galaius command started here runs with
+    (`UserConfig.applied`: a live variable wins). A process started with neither (the message dispatcher, which resumes
+    turns) read the product defaults and re-applied them to the shared slice at each launch: 45 % memory and 75 % CPU
+    over a PC's 40 % / 50 % (2026-12-08 00:53, a resumed turn)."""
+    from galaius.config.user import UserConfig  # the config package imports this module's callers
+
+    settled = UserConfig.applied(os.environ, portable=False)
+    fields = {name.removeprefix("GALAIUS_").lower(): value for name, value in settled.items()
+              if name.startswith("GALAIUS_AGENT_") and name not in os.environ}
+    return Config(**{name: value for name, value in fields.items() if name in Config.model_fields})
 
 
 def run_launcher(ceiling: Ceiling) -> list[str]:
@@ -200,14 +213,28 @@ def is_run_scope(unit: str | None, run_id: str) -> bool:
     return bool(unit) and unit.startswith(f"{RUN_SCOPE_PREFIX}{run_id}-") and unit.endswith(".scope")
 
 
+def _own_home() -> bool:
+    """Whether this process's home is its user's own (the password database's): a process given another one (a test's
+    temporary home, a sandbox) reads none of the person's settings, so it never sets the slice's limits. True where it
+    cannot be told."""
+    try:
+        import pwd
+    except ImportError:
+        return True
+    try:
+        return Path.home().resolve() == Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+    except (KeyError, OSError, RuntimeError):
+        return True
+
+
 def _prepare_slice(systemctl: str, ceiling: Ceiling) -> None:
     """Start the slice and apply the ceiling for this boot only; nothing is written to disk. A process working in a probe
     registry (`UserPaths.AGENTS_OVERRIDE`: a test PC, a harness, a load run) starts the slice and leaves its limits alone:
     it carries none of the person's settings, and its defaults (45 % cap, no soft limit) replaced his 40 % / 30 % while his
-    agents were running (2026-11-24 22:13)."""
+    agents were running (2026-11-24 22:13). So does a process whose home is not its user's (`_own_home`)."""
     run = dict(check=True, capture_output=True, timeout=_SYSTEMCTL_TIMEOUT)
     subprocess.run([systemctl, "--user", "start", SLICE], **run)
-    if os.environ.get(UserPaths.AGENTS_OVERRIDE):
+    if os.environ.get(UserPaths.AGENTS_OVERRIDE) or not _own_home():
         return
     assignments = [f"{key}={value}" for key, value in ceiling.properties(os.cpu_count() or 1).items()]
     subprocess.run([systemctl, "--user", "set-property", "--runtime", SLICE, *assignments], **run)
