@@ -48,6 +48,7 @@ from galaius.agents.providers import AgentProvider, ClaudeCodeProvider
 from galaius.models.registry import Model
 from tests.support.models import catalog_of
 from galaius.host.pinned_directory import PinnedDirectory
+from galaius.host.paths import UserPaths
 
 # Playwright's own browser cache, read before any test moves HOME: a unit test's HOME is a fresh
 # folder, and a browser looked up there is downloaded again for every browser test (minutes each,
@@ -123,6 +124,30 @@ def provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
     catalog. With no key at all a role refuses to resolve (`Config.resolve_model`), as on a fresh
     computer and on every CI runner."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+
+#: The person's own run registry, as this process found it before any test moved it.
+_REAL_AGENTS = UserPaths.agents().resolve()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_test_reaches_the_real_run_registry():
+    """No test reads or writes the person's own registry, a thread outliving its test included: 2026-12-08 run 5877c568,
+    a start a test had abandoned, registered itself there once the test's own registry was gone. Refused where it
+    happens, and the session fails naming it."""
+    agents, reached = UserPaths.agents, []
+
+    def guarded() -> Path:
+        path = agents()
+        if path.resolve() == _REAL_AGENTS:
+            reached.append(f"{threading.current_thread().name}: {os.environ.get('PYTEST_CURRENT_TEST', 'between tests')}")
+            raise PermissionError(f"a test reached the real run registry {path}")
+        return path
+
+    UserPaths.agents = staticmethod(guarded)
+    yield
+    UserPaths.agents = staticmethod(agents)
+    assert not reached, f"the real run registry was reached: {reached}"
 
 
 @pytest.fixture(params=PinnedDirectory.backends(), ids=lambda backend: backend.__name__)

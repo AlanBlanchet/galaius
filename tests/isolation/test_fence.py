@@ -71,6 +71,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (home / name).parent.mkdir(parents=True, exist_ok=True)
         (home / name).write_text(content)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(home / ".galaius/out/agents"))  # the registry stays beneath the moved home
     return home
 
 

@@ -850,6 +850,10 @@ def test_a_fresh_run_that_takes_longer_than_its_bound_leaves_the_original_error_
     assert reg.get_run("r1").replaced_by is None
     with reg.shared_state(messaging.RELAUNCHED), reg.record_lock("r1"):   # neither lock is held by the abandoned start
         pass
+    deadline = time.time() + 10   # the abandoned start records itself in THIS test's registry, never in one after it
+    while time.time() < deadline and reg.get_run("r1").replaced_by is None:
+        time.sleep(0.1)
+    assert reg.get_run("r1").replaced_by.run_id == started[0]
 
 
 def test_a_send_retried_after_a_start_that_ended_late_finds_that_run_and_starts_no_second(monkeypatch, tmp_path):
