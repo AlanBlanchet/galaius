@@ -53,7 +53,7 @@ from galaius.isolation.fence import MEDIA_SOCKET, TOOLS_PIPE, TOOLS_SOCKET, Fenc
 from galaius.host.processes import process_group_options, spawnable
 from galaius.agents.policy import TOOL_PREFIX, Policy
 from galaius.agents.catalog.profiles import overlay_for, profiles_from
-from galaius.agents.providers import PROVIDERS, AgentProvider, program_providers, ClaudeTurnSettings, UnsupportedToolPolicy, fits_argv, validate_denied_tools, _safe_process_detail
+from galaius.agents.providers import PROJECT_SETTINGS_OFF, PROVIDERS, AgentProvider, program_providers, ClaudeTurnSettings, UnsupportedToolPolicy, fits_argv, validate_denied_tools, _safe_process_detail
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.agents.model_family import listed_as
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionCapped, SubscriptionRefused
@@ -837,6 +837,12 @@ def require_galaius(role: str | None, tools: list[str] | None, provider: AgentPr
                               f"and its {provider.name} run would reach no galaius MCP server: not started")
 
 
+def bare_settings(fence: FenceSpec | None) -> dict[str, str]:
+    """A `bare` fence's run loads none of its working folder's own settings (`PROJECT_SETTINGS_OFF`): a hook planted there
+    is a command no permission rule binds."""
+    return {PROJECT_SETTINGS_OFF: "1"} if fence is not None and fence.bare else {}
+
+
 def fence_decides(provider: AgentProvider, fence: FenceSpec | None, permission_mode: str | None) -> bool:
     """Whether a turn's writes are the fence's to refuse, not its CLI's: a read-only run inside a fence that writes
     nothing but its scratch folder (`FenceSpec.writes_nothing`), or a run that writes its workspace inside a fence (the
@@ -1069,12 +1075,12 @@ class ResumeLaunch(AheadLaunch):
             routed, model = resume_model(run, policy, environment, provider=provider)
             reasoning = policy.effort_for(run.agent, f"{provider.name}/{model}" if model else None, chosen=run.reasoning_set)
         coarse_accepted = policy.accepts_coarse_tool_policy(run.agent, provider.name) if run.agent else False
-        tools = tools_of(policy, run.agent, run.community is not None)
+        tools = tools_of(policy, run.agent, run.community is not None, run.community.member_tools if run.community is not None else ())
         provider.validate_tool_policy(tools, run.denied_tools, coarse_accepted=coarse_accepted)
         if refusal := provider.sandbox_refusal():
             raise ModelUnavailable(sentence=f"{provider.name} cannot continue this run on this PC: {refusal}")
         env = {**GatewayServed.environment(environment, None if run.community else run.agent), **routed, "GALAIUS_RUN_ID": run.run_id,
-               "GALAIUS_PARENT_RUN_ID": run.run_id}
+               "GALAIUS_PARENT_RUN_ID": run.run_id, **bare_settings(run.fence)}
         decides = fence_decides(provider, run.fence, run.permission_mode)
         arguments = dict(
             model=model, permission_mode=run.permission_mode, fence_decides=decides,
@@ -2051,7 +2057,7 @@ async def run_agent(
         # The agent's policy is authoritative; caller profiles were rejected above. Its model id
         # can still carry a provider prefix resolved through the operator's allowed routing.
         candidate_routed, candidate_model = resolve_model(candidate.model, candidate_env, provider=candidate_provider, weights=weights)
-        env = {**candidate_env, **candidate_routed}
+        env = {**candidate_env, **candidate_routed, **bare_settings(fence)}
         if validated_images:
             _require_vlm_model(candidate_model)
         env.update(candidate_provider.effort_environment(candidate_effort))

@@ -1188,8 +1188,8 @@ class ClaudeTurnSettings(BaseModel):
     #: Files of the coordinator's rules this run must not load (`claudeMdExcludes`, absolute paths): every copy the CLI would read
     #: beyond the one its role prompt points at (`galaius.prompts.projection.unloaded_rules`).
     unloaded: tuple[str, ...] = ()
-    #: Folders its file tools never read or change (`permissions.deny`, absolute): a member holder's CLI state and `/proc`
-    #: (`FenceSpec.refused`), so no tool answer talks it into sending its sign-in on.
+    #: What its file tools never read or change (`permissions.deny`, absolute rule paths: a folder's ends in `/**`): a member
+    #: holder's CLI state, its account file and `/proc` (`FenceSpec.refused`), so no tool answer talks it into sending them on.
     refused: tuple[str, ...] = ()
 
     def arguments(self) -> list[str]:
@@ -1200,7 +1200,7 @@ class ClaudeTurnSettings(BaseModel):
         }
         settings = {"bashOutputMaxChars": self.bash_output_chars, **({"hooks": hooks} if hooks else {}),
                     **({"claudeMdExcludes": list(self.unloaded)} if self.unloaded else {}),
-                    **({"permissions": {"deny": [f"{tool}(/{folder}/**)" for folder in self.refused for tool in ("Read", "Edit")]}} if self.refused else {})}
+                    **({"permissions": {"deny": [f"{tool}(/{path})" for path in self.refused for tool in ("Read", "Edit")]}} if self.refused else {})}
         notes = [note for hook, note in ((self.inbox_hook, INBOX_NOTE), (self.brief_hook, BRIEF_NOTE)) if hook]
         return (["-n", self.name, "--settings", json.dumps(settings)] + (["--append-system-prompt", "\n\n".join(notes)] if notes else [])
                 + (["--strict-mcp-config"] if self.isolated else []))
@@ -1216,7 +1216,8 @@ class ClaudeCodeProvider(AgentProvider):
     program = AGENT_PROGRAMS["claude"]
     exact_tools = True   # `--agents` tools, `--allowedTools`, `--disallowedTools`: the full list, enforced by the CLI
     fenced = FencedCli(folder=".claude", read=(".credentials.json", "settings.json", "CLAUDE.md", "agents", "rules", "skills", "commands", "hooks", "plugins"),
-                       sign_in=(".credentials.json",), instructions=("CLAUDE.md", "agents", "rules", "skills", "commands", "hooks", "plugins"),
+                       sign_in={".credentials.json": (), ".claude.json": ("primaryApiKey",)},
+                       instructions=("CLAUDE.md", "agents", "rules", "skills", "commands", "hooks", "plugins"), bare_drops=("mcpServers", "projects"),
                        sessions=("projects",), copies=(".claude.json",),
                        egress=("api.anthropic.com", "console.anthropic.com", "claude.ai", "statsig.anthropic.com"),
                        keys=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"))
@@ -2327,7 +2328,7 @@ class CodexProvider(AgentProvider):
     #: `codex exec`'s `turn.completed.usage`: OpenAI's meaning, cached and cache-write tokens inside `input_tokens`.
     USAGE: ClassVar[UsageDialect] = UsageDialect(input=("input_tokens",), output=("output_tokens",), cache_read=("cached_input_tokens",),
                                                  cache_write=("cache_write_input_tokens",), whole_prompt=True)
-    fenced = FencedCli(folder=".codex", read=("auth.json", "config.toml", "AGENTS.md", "prompts", "rules"), sign_in=("auth.json",),
+    fenced = FencedCli(folder=".codex", read=("auth.json", "config.toml", "AGENTS.md", "prompts", "rules"), sign_in={"auth.json": ()},
                        instructions=("AGENTS.md", "prompts", "rules"), sessions=("sessions",),
                        egress=("api.openai.com", "chatgpt.com", "auth.openai.com"), keys=("OPENAI_API_KEY", "CODEX_API_KEY", COMPAT_KEY))
     first_files = {"config.toml": 'cli_auth_credentials_store = "file"\n'}
