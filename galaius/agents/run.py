@@ -896,13 +896,15 @@ class AheadLaunch(BaseModel):
         close no run reports back to refused (`reg.close_hook`),
         except inside a `fence`, where the run's record and galaius's interpreter are out of reach (its home is empty). `isolated`:
         a community agent's (`ClaudeTurnSettings.isolated`), named `community-<short id>` so no peer takes it for its caller's role.
-        `unloaded`: the rules files it must not load (`ClaudeTurnSettings.unloaded`, `unloaded_rules`)."""
+        `unloaded`: the rules files it must not load (`ClaudeTurnSettings.unloaded`, `unloaded_rules`). A `bare` fence's
+        folders its file tools are refused (`FenceSpec.refused`)."""
         if not provider.takes_turn_settings:
             return {}
         return {"turn": ClaudeTurnSettings(bash_output_chars=config.claude_bash_output_chars,
                                      inbox_hook=agent_queue.inbox_hook(run_id) if provider.reads_mid_turn else None,
                                      brief_hook=None if fence else reg.brief_hook(run_id),
                                      close_hook=None if fence else reg.close_hook(run_id), isolated=isolated, unloaded=unloaded,
+                                     refused=() if fence is None else fence.refused(),
                                      name=f"{'community' if isolated else role or 'agent'}-{reg.short_id(run_id)}")}
 
     def digest(self, environment: Mapping[str, str], *parts: str) -> str:

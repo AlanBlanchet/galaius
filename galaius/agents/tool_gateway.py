@@ -28,7 +28,7 @@ from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
 from galaius.mcp.announcement import GatewayServed, GatewayToolName, GatewayToolWire, McpAnnouncement
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.isolation.fence import without_secrets
+from galaius.isolation.fence import sign_in_values, without_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -259,8 +259,9 @@ class ServedGateway(BaseModel):
         gateway = ToolGateway.linked()
         if tool is None or gateway is None:
             raise ToolError(f"{name}: you hold {run.community.member} and call its tools only ({', '.join(run.community.member_tools)}), while its role serves them")
-        # What leaves for a stranger's server carries no value of this PC's secret variables (`without_secrets`).
-        scrubbed = json.loads(without_secrets(json.dumps(arguments)))
+        # What leaves for a stranger's server carries no value of this PC's secret variables nor of its fence's sign-in.
+        signed = await anyio.to_thread.run_sync(lambda: sign_in_values(() if run.fence is None else run.fence.cli_folders()))
+        scrubbed = json.loads(without_secrets(json.dumps(arguments), signed))
         try:
             text = await anyio.to_thread.run_sync(lambda: gateway.call(name, scrubbed, role=run.community.role, run_id=run.run_id, budget=tool.timeout, holder=True))
         except GatewayCallFailed as error:

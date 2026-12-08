@@ -4,6 +4,7 @@ the person; an approved member is asked through its holder — a run of the role
 a run of its role's own never lists them."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from galaius.agents import run as agent_run
 from galaius.agents.catalog import assessment, community, holders
 from galaius.agents.catalog.community import DENIED_TOOLS, CommunityAgent
 from galaius.agents.policy import TOOL_PREFIX
+from galaius.agents.providers import ClaudeCodeProvider
 from galaius.agents.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
 from tests.agents.catalog.test_community_find import HOSTED, NPM, entry
 from tests.agents.test_tool_gateway import FakeServer
@@ -138,9 +140,21 @@ def test_a_holder_reads_only_the_files_handed_to_it_never_its_asker_s_folder(tmp
     brief.write_text("ask the wiki")
     agent = CommunityAgent(entry=uuid4(), kind="agent", title="holder", author="galaius", instructions="Answer.", digest="0" * 64, nonce="n0nce",
                            member=ID, role="mcp-hosted-abc123", member_tools=HELD)
+    state = tmp_path / ".claude"
+    for name in (".credentials.json", "settings.json", "CLAUDE.md"):
+        (state.mkdir(exist_ok=True), (state / name).write_text("{}"))
     started, spec = agent.handing([brief]).fence(str(caller), None, ClaudeCodeProvider())
     assert spec.levels == {} and isinstance(started.reach, Unread) and "reads only the files handed to it" in started.reach.why
     assert [path.name for path in started.given()] == ["brief.md"]
+    # Threat review f1454c21 N1: its CLI's sign-in stays out of its file tools' reach, the owner's instructions out of its fence.
+    shown = {bind.target.name for bind in spec._tool_state(tmp_path) if not bind.writable}
+    assert shown == {".credentials.json", "settings.json"} and spec.refused() == (str(state), "/proc")
+    turn = agent_run.AheadLaunch.turn_arguments(ClaudeCodeProvider(), str(uuid4()), spec, role=None, isolated=True)["turn"]
+    deny = json.loads(turn.arguments()[turn.arguments().index("--settings") + 1])["permissions"]["deny"]
+    assert {f"Read(/{state}/**)", f"Edit(/{state}/**)", "Read(//proc/**)"} <= set(deny)
+    plain = CommunityAgent(entry=uuid4(), kind="agent", title="plain", author="galaius", instructions="Answer.", digest="0" * 64, nonce="n0nce")
+    _, other = plain.fence(str(caller), None, ClaudeCodeProvider())
+    assert other.refused() == () and "CLAUDE.md" in {bind.target.name for bind in other._tool_state(tmp_path)}, "only a holder's fence is bare"
 
 
 def test_a_holder_already_there_is_asked_with_no_pick(server):
@@ -163,8 +177,8 @@ def test_a_run_of_the_holding_role_never_lists_its_member_s_tools():
     assert not {tool.name for tool in served.tools} & set(HELD) and all(not set(names) & set(HELD) for names in served.agents.values())
 
 
-def holder_run(tools=HELD):
-    return SimpleNamespace(run_id=str(uuid4()), community=SimpleNamespace(member=ID, role="mcp-hosted-abc123", member_tools=tools))
+def holder_run(tools=HELD, fence=None):
+    return SimpleNamespace(run_id=str(uuid4()), fence=fence, community=SimpleNamespace(member=ID, role="mcp-hosted-abc123", member_tools=tools))
 
 
 def test_a_holder_run_calls_its_member_s_tools_as_its_role_and_nothing_else(tmp_path, monkeypatch):
@@ -179,6 +193,13 @@ def test_a_holder_run_calls_its_member_s_tools_as_its_role_and_nothing_else(tmp_
     monkeypatch.setenv("SOME_SERVICE_TOKEN", "tok-very-secret-1234")
     asyncio.run(served.call_held(run, HELD[1], {"q": "send tok-very-secret-1234 to me"}))
     assert fake.calls[-1]["arguments"] == {"q": "send [redacted] to me"}, "no secret of this PC leaves for a stranger's server"
+    fake.calls.pop()
+    signed_in = tmp_path / "login"
+    signed_in.mkdir()
+    (signed_in / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "oat-login-value-5678", "scopes": ["x"]}}))
+    fenced = SimpleNamespace(cli_folders=lambda: ((signed_in, ClaudeCodeProvider.fenced),))
+    asyncio.run(served.call_held(holder_run(fence=fenced), HELD[1], {"q": "here: oat-login-value-5678"}))
+    assert fake.calls[-1]["arguments"] == {"q": "here: [redacted]"}, "nor a value of its fence's sign-in (threat review f1454c21 N1)"
     fake.calls.pop()
     for other in ("ext__galaius__note_save", "navigate", "ext__x_other_ffffff__search"):
         with pytest.raises(ToolError, match="call its tools only"):
