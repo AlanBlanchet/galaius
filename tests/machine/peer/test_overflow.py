@@ -273,3 +273,7 @@ def test_a_start_left_on_its_way_is_asked_again_under_its_key_by_the_follower_th
     later.start = lambda *a, key=None, **k: keys.append(key) or first_start(*a, **k)
     assert overflow.follow(placed.key, client=later, clock=clock, sleep=lambda s: None) == 1
     assert keys == [placed.key] and "done there" in handed[0][1]
+
+
+def test_a_brief_named_by_a_windows_path_is_found():
+    assert overflow._PATH.findall(r"brief C:\Users\me\.galaius\out\B.md. and ~/x/y, /a/b:") == [r"C:\Users\me\.galaius\out\B.md.", "~/x/y", "/a/b:"]
