@@ -573,17 +573,23 @@ class FenceSpec(BaseModel):
                      for provider in self.providers)
 
     def sign_in_files(self) -> tuple[tuple[Path, tuple[str, ...]], ...]:
-        """Each CLI's sign-in files where the run sees them (`FencedCli.sign_in`), with the keys holding it."""
-        return tuple(((beside if name in cli.copies else folder) / name, keys) for folder, beside, cli in self.cli_places() for name, keys in cli.sign_in.items())
+        """Each CLI's sign-in files (`FencedCli.sign_in`), with the keys holding it: a file it reads, where the run sees it;
+        one it keeps a copy of (`copies`), that copy and the PC's own (either may have moved on since the other was taken)."""
+        found = []
+        for provider, (folder, beside, cli) in zip(self.providers, self.cli_places(), strict=True):
+            for name, keys in cli.sign_in.items():
+                found += [(self.state / provider / name, keys), (beside / name, keys)] if name in cli.copies else [(folder / name, keys)]
+        return tuple(found)
 
     def refused(self) -> tuple[str, ...]:
         """What a `bare` fence's file tools are refused, as permission-rule paths: each CLI's state folder (its sign-in)
-        and the files it keeps beside it (`copies`: Claude's account file), `/proc` (its environment); () for any other."""
+        and the files it keeps beside it (`copies`: Claude's account file, with the copies its CLI stages beside it as it
+        rewrites one, `<name>.tmp.…`, `<name>.backup`), `/proc` (its environment); () for any other."""
         if not self.bare:
             return ()
         places = self.cli_places()
         return (*(f"{folder}/**" for folder, _, _ in places),
-                *(str(beside / name) for folder, beside, cli in places for name in cli.copies if not (beside / name).is_relative_to(folder)), "/proc/**")
+                *(f"{beside / name}*" for folder, beside, cli in places for name in cli.copies if not (beside / name).is_relative_to(folder)), "/proc/**")
 
     def sessions(self, provider: str) -> tuple[Path, ...]:
         """Where a fenced run of `provider` keeps its sessions on the PC: this run's private folders,

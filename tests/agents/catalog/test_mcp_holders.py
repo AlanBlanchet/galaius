@@ -155,14 +155,19 @@ def test_a_holder_reads_only_the_files_handed_to_it_never_its_asker_s_folder(tmp
     shown = {bind.target.name for bind in spec._tool_state(tmp_path) if not bind.writable}
     assert shown == {".credentials.json", "settings.json"}
     # N1b (threat review 5f9a1a36): the account file kept beside the folder is refused too, and its copy keeps none of his servers or projects.
-    assert spec.refused() == (f"{state}/**", str(tmp_path / ".claude.json"), "/proc/**")
+    assert spec.refused() == (f"{state}/**", f"{tmp_path / '.claude.json'}*", "/proc/**")
     turn = agent_run.AheadLaunch.turn_arguments(ClaudeCodeProvider(), str(uuid4()), spec, role=None, isolated=True)["turn"]
     deny = json.loads(turn.arguments()[turn.arguments().index("--settings") + 1])["permissions"]["deny"]
-    assert {f"Read(/{state}/**)", f"Edit(/{state}/**)", f"Read(/{tmp_path}/.claude.json)", "Read(//proc/**)"} <= set(deny)
+    assert {f"Read(/{state}/**)", f"Edit(/{state}/**)", f"Read(/{tmp_path}/.claude.json*)", "Read(//proc/**)"} <= set(deny)
     copied = json.loads((spec.state / spec.providers[0] / ".claude.json").read_text())
     assert "mcpServers" not in copied and "projects" not in copied and copied["primaryApiKey"] == account["primaryApiKey"]
-    # S11: its working folder's own settings (a planted hook) never load.
+    copy = (spec.state / spec.providers[0] / ".claude.json", ("primaryApiKey",))
+    assert copy in spec.sign_in_files() and (tmp_path / ".claude.json", ("primaryApiKey",)) in spec.sign_in_files(), "the run's copy is scrubbed too (S12)"
+    # S11: its working folder's own settings (a planted hook) never load, on its first turn nor on a resumed one (5f9a1a36 → ac5a4841).
     assert agent_run.bare_settings(spec) == {agent_run.PROJECT_SETTINGS_OFF: "1"} and agent_run.bare_settings(None) == {}
+    resumed = ClaudeCodeProvider().resume_command("session", "next", turn=turn)
+    assert resumed[resumed.index("--setting-sources") + 1] == "user"
+    assert "--setting-sources" not in ClaudeCodeProvider().resume_command("session", "next", turn=turn.model_copy(update={"refused": ()}))
     plain = CommunityAgent(entry=uuid4(), kind="agent", title="plain", author="galaius", instructions="Answer.", digest="0" * 64, nonce="n0nce")
     _, other = plain.fence(str(caller), None, ClaudeCodeProvider())
     assert other.refused() == () and "CLAUDE.md" in {bind.target.name for bind in other._tool_state(tmp_path)}, "only a holder's fence is bare"

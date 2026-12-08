@@ -1217,7 +1217,7 @@ class ClaudeCodeProvider(AgentProvider):
     exact_tools = True   # `--agents` tools, `--allowedTools`, `--disallowedTools`: the full list, enforced by the CLI
     fenced = FencedCli(folder=".claude", read=(".credentials.json", "settings.json", "CLAUDE.md", "agents", "rules", "skills", "commands", "hooks", "plugins"),
                        sign_in={".credentials.json": (), ".claude.json": ("primaryApiKey",)},
-                       instructions=("CLAUDE.md", "agents", "rules", "skills", "commands", "hooks", "plugins"), bare_drops=("mcpServers", "projects"),
+                       instructions=("CLAUDE.md", "agents", "rules", "skills", "commands", "hooks", "plugins"), bare_drops=("mcpServers", "projects", "githubRepoPaths"),
                        sessions=("projects",), copies=(".claude.json",),
                        egress=("api.anthropic.com", "console.anthropic.com", "claude.ai", "statsig.anthropic.com"),
                        keys=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"))
@@ -1893,6 +1893,12 @@ class ClaudeCodeProvider(AgentProvider):
         return isinstance(raw, dict) and raw.get("type") != "control_response" and (
             (raw.get("type") == "user" and raw.get("isReplay") is True) or super().took_message(line))
 
+    def _resumed_sources(self, turn: ClaudeTurnSettings | None) -> list[str]:
+        """A resumed turn's setting sources: none of its folder's for a run whose turn refuses its files anything (a member
+        holder's, `ClaudeTurnSettings.refused`: a hook planted in its folder during a turn would run at the next one), else
+        as this process's environment says (`_setting_sources`)."""
+        return self._setting_sources() or (list(self.folder_settings_off or ()) if turn is not None and turn.refused else [])
+
     def _resume_options(
         self, session_id: str, *, model: str | None = None, permission_mode: str | None = None, reasoning: str | None = None,
         agent: str | None = None, agent_prompt: str | None = None, allowed_tools: list[str] | None = None, denied_tools: tuple[str, ...] = (),
@@ -1907,7 +1913,7 @@ class ClaudeCodeProvider(AgentProvider):
             "--output-format", "stream-json",
             "--verbose",
             "--include-partial-messages",
-        ] + (["--model", model] if model else []) + self._permission_flag(permission_mode, fence_decides, allowed_tools) + self._setting_sources() + (turn.arguments() if turn else []) + self.role_arguments(agent, agent_prompt, allowed_tools, denied_tools) + self._mcp_arguments(mcp_config, allowed_tools, strict=fence_decides)
+        ] + (["--model", model] if model else []) + self._permission_flag(permission_mode, fence_decides, allowed_tools) + self._resumed_sources(turn) + (turn.arguments() if turn else []) + self.role_arguments(agent, agent_prompt, allowed_tools, denied_tools) + self._mcp_arguments(mcp_config, allowed_tools, strict=fence_decides)
 
     #: Claude's two usage dialects: ``message.usage`` / ``result.usage`` and ``result.modelUsage[model]``. Each reports
     #: the UNCACHED prompt remainder, cache reads and cache writes as three ADDITIVE parts — a fully cached 102k prompt
