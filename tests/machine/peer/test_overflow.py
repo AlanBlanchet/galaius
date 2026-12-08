@@ -23,7 +23,7 @@ from galaius.agents import registry as reg
 from galaius.agents.spawn_line import Spawn, SpawnLine
 from galaius.config.settings import Config
 from galaius.machine.peer import overflow, words
-from galaius.machine.peer.client import PeerError
+from galaius.machine.peer.client import PeerError, PeerUnavailable
 from tests.support import register_run
 
 HERE = uuid4()
@@ -136,7 +136,7 @@ def test_the_follower_hands_each_answer_to_the_asker_once_then_ends_when_the_run
 
     windows = ((TranscriptItem(at=1, kind="step", text="search"),), (TranscriptItem(at=2, kind="final", text="Found: 3 limits."),))
     client = Client(windows=windows)
-    assert overflow.follow(placed.run_id, client=client, clock=clock, sleep=lambda seconds: None) == 1
+    assert overflow.follow(placed.key, client=client, clock=clock, sleep=lambda seconds: None) == 1
     (asker, text, sender, message_id), = handed
     assert asker == "lead" and sender == reg.ELSEWHERE_SENDER and message_id == f"elsewhere-{placed.run_id}-1"
     assert "Found: 3 limits." in text and "Other PC" in text
@@ -153,3 +153,123 @@ def test_doctor_counts_the_places_config_env_gives_the_line(monkeypatch, tmp_pat
     assert health._places_max() == 10 != Config().agent_runs_max
     (tmp_path / "config.env").write_text("GALAIUS_AGENT_RUNS_MAX=ten\n")
     assert health._places_max() == Config().agent_runs_max
+
+
+# Edges from the tester's round (7b4bece7): each a case the first guard left open.
+
+
+def _handed(monkeypatch):
+    handed = []
+    monkeypatch.setattr(messaging, "deliver_message", lambda run_id, text, *, sender=None, message_id=None, **rest:
+                        handed.append((run_id, text, message_id)) or messaging.Delivery(state="queued", text="", run_id=run_id))
+    return handed
+
+
+def _clock(step=400.0):
+    now = [0.0]
+
+    def clock():
+        now[0] += step
+        return now[0]
+    return clock, now
+
+
+def _placed(line, folder, tmp_path):
+    spawn = _spawn(folder)
+    return overflow.take(line, line.enter(spawn), spawn, client=Client(), home=tmp_path)[0]
+
+
+def test_race_line_frees_between_enter_and_cancel_starts_here_only(full, tmp_path):
+    line, folder = full
+    spawn = _spawn(folder)
+    admission = line.enter(spawn)
+    with line._places() as places:   # the waiter's look took the freed place first
+        places[:] = [p.model_copy(update={"state": "starting"}) if p.run_id == admission.run_id else p for p in places]
+    client = Client()
+    kept, why = overflow.take(line, admission, spawn, client=client, home=tmp_path)
+    assert kept is admission and why is None and client.started == []
+
+
+@pytest.mark.parametrize("error", [PeerError(PeerRefusal(code="in_progress", message="Other PC: project being put there")),
+                                   PeerUnavailable("link timed out after the start was sent")], ids=["on_its_way", "unavailable"])
+def test_start_still_on_its_way_there_is_never_also_put_back_in_line_here(full, tmp_path, monkeypatch, error):
+    line, folder = full
+    monkeypatch.setattr(overflow, "PLACE_PATIENCE", 0.0)
+    client = Client()
+    client.start = lambda *a, **k: (_ for _ in ()).throw(error)
+    spawn = _spawn(folder)
+    again, why = overflow.take(line, line.enter(spawn), spawn, client=client, home=tmp_path)
+    assert isinstance(again, overflow.Placed) or line.describe(again.run_id) is None, f"may run on both PCs: {why}"
+
+
+def test_a_one_line_answer_stated_only_is_handed_back(full, tmp_path, monkeypatch):
+    line, folder = full
+    placed = _placed(line, folder, tmp_path)
+    handed = _handed(monkeypatch)
+    clock, _ = _clock()
+    windows = ((TranscriptItem(at=1, kind="stated", text="[web-researcher] Limit is 3 req/s."),),)
+    overflow.follow(placed.key, client=Client(windows=windows), clock=clock, sleep=lambda s: None)
+    assert handed and "Limit is 3 req/s." in handed[0][1] and "No answer" not in handed[0][1], [h[1][-80:] for h in handed]
+
+
+def test_a_run_ended_there_without_answer_is_told_within_an_hour_not_24h(full, tmp_path, monkeypatch):
+    line, folder = full
+    placed = _placed(line, folder, tmp_path)
+    clock, now = _clock()
+    seen_at = []
+    monkeypatch.setattr(overflow, "hand_back", lambda p, text, i: seen_at.append(now[0]) or messaging.Delivery(state="queued", text="", run_id=p.parent_run_id))
+    windows = ((TranscriptItem(at=1, kind="error", text="run stopped there"),),)   # then every window empty
+    overflow.follow(placed.key, client=Client(windows=windows), clock=clock, sleep=lambda s: None)
+    assert seen_at and seen_at[0] <= 3600, f"asker first told at t={seen_at[:1]} s"
+
+
+def test_long_poll_empty_windows_after_an_answer_end_on_quiet_and_hand_back_once(full, tmp_path, monkeypatch):
+    line, folder = full
+    placed = _placed(line, folder, tmp_path)
+    handed = _handed(monkeypatch)
+    clock, _ = _clock(step=20.0)
+    client = Client(windows=((TranscriptItem(at=1, kind="final", text="done"),),))
+    assert overflow.follow(placed.key, client=client, clock=clock, sleep=lambda s: None) == 1
+    assert [m for _, _, m in handed] == [f"elsewhere-{placed.run_id}-1"] and client.asked <= 60, client.asked   # bounded: never a busy loop
+
+
+def test_follower_that_never_started_leaves_the_asker_covered_or_told(full, tmp_path, monkeypatch):
+    line, folder = full
+    monkeypatch.setattr(reg, "start_participant", lambda *a, **k: (_ for _ in ()).throw(OSError("no fork")))
+    handed = _handed(monkeypatch)
+    placed = _placed(line, folder, tmp_path)
+    assert isinstance(placed, overflow.Placed)
+    assert overflow.placed_for("lead") or handed, "answer silently dropped: no follower, asker neither covered nor told"
+
+
+def test_follower_crash_leaves_the_asker_covered_or_told(full, tmp_path, monkeypatch):
+    line, folder = full
+    handed = _handed(monkeypatch)
+    _placed(line, folder, tmp_path)
+    monkeypatch.setattr(overflow.Placed, "alive", lambda self: False)   # follower killed (OOM / reboot)
+    assert overflow.placed_for("lead") or handed, "follower died: answer silently dropped"
+
+
+@pytest.mark.parametrize("tail", [".", ":", ")", "»"])
+def test_a_named_brief_followed_by_punctuation_is_carried(tmp_path, tail):
+    out = tmp_path / ".galaius" / "out" / "briefs"
+    out.mkdir(parents=True)
+    (out / "B.md").write_text("BODY")
+    assert "BODY" in overflow.carried(f"Read ~/.galaius/out/briefs/B.md{tail} then act", tmp_path)
+
+
+def test_a_start_left_on_its_way_is_asked_again_under_its_key_by_the_follower_then_followed(full, tmp_path, monkeypatch):
+    line, folder = full
+    monkeypatch.setattr(overflow, "PLACE_PATIENCE", 0.0)
+    slow = Client(refusal="in_progress")
+    spawn = _spawn(folder)
+    placed, _ = overflow.take(line, line.enter(spawn), spawn, client=slow, home=tmp_path)
+    assert isinstance(placed, overflow.Placed) and placed.run_id == "" and placed.text
+    handed = _handed(monkeypatch)
+    clock, _ = _clock()
+    keys: list[str] = []
+    later = Client(windows=((TranscriptItem(at=1, kind="final", text="done there"),),))
+    first_start = later.start
+    later.start = lambda *a, key=None, **k: keys.append(key) or first_start(*a, **k)
+    assert overflow.follow(placed.key, client=later, clock=clock, sleep=lambda s: None) == 1
+    assert keys == [placed.key] and "done there" in handed[0][1]

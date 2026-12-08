@@ -204,7 +204,8 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
                 taken, why = overflow.take(line, admission, spawn)
                 if isinstance(taken, overflow.Placed):
                     print(taken.sentence())
-                    print(taken.run_id)
+                    if taken.run_id:   # the run id stays the last stdout line; a start still on its way has none yet
+                        print(taken.run_id)
                     return
                 if why is not None:
                     print(why)

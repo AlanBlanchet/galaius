@@ -276,7 +276,7 @@ async def agent_spawn(
             if admission.ahead is not None:   # held here: another PC with a free place may take it (`overflow`)
                 taken, why = await asyncio.to_thread(overflow.take, line, admission, spawn)
                 if isinstance(taken, overflow.Placed):
-                    return f"Started [{label}] — run_id={taken.run_id}. {taken.sentence()}"
+                    return f"Started [{label}] — run_id={taken.run_id or 'not known yet'}. {taken.sentence()}"
                 said, admission = (f" {why}." if why else ""), taken
             if admission.ahead is not None:
                 return (f"Queued [{label}]{said} — run_id={admission.run_id}, {admission.sentence()}.{handover.note()}\n"
