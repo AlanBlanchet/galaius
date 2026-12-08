@@ -56,8 +56,9 @@ FOLLOW_QUIET_SECONDS = 900.0
 FOLLOW_MAX_SECONDS = 24 * 3600.0
 #: Each answer's share of the message handing it back (`handback.REPORT_MAX`).
 ANSWER_MAX = 12_000
-#: A path a brief names: absolute or under the home folder, up to the first blank or quote; a closing punctuation is not its own.
-_PATH = re.compile(r"(?<![\w.])(~?/[^\s«»\"'`<>|,;()]+)")
+#: A path a brief names: absolute (a drive's on Windows) or under the home folder, up to the first blank or quote; a closing
+#: punctuation is not its own.
+_PATH = re.compile(r"(?<![\w.])((?:~|[A-Za-z]:)?[\\/][^\s«»\"'`<>|,;()]+)")
 _CLOSING = ".:;,!?"
 
 
