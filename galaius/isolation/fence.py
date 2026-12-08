@@ -72,11 +72,13 @@ class FencedCli(BaseModel):
 
     folder: str
     read: tuple[str, ...]
-    #: The entries of `read` holding its sign-in: string values `sign_in_values` reads, so what a run sends a stranger
-    #: carries none of them.
-    sign_in: tuple[str, ...] = ()
+    #: The files holding its sign-in (of `read`, or of `copies`), each with the top-level keys holding it (() = all of it):
+    #: their values never leave in what a run sends a stranger (`sign_in_values`).
+    sign_in: dict[str, tuple[str, ...]] = {}
     #: The entries of `read` that are the owner's own instructions, rules and extensions: never shown to a `bare` fence.
     instructions: tuple[str, ...] = ()
+    #: The top-level keys of its `copies` a `bare` fence's copy leaves out (the person's other servers, his projects).
+    bare_drops: tuple[str, ...] = ()
     sessions: tuple[str, ...]
     copies: tuple[str, ...] = ()
     egress: tuple[str, ...]
@@ -124,6 +126,8 @@ COMPAT_KEY = "GALAIUS_OPENAI_COMPAT_KEY"
 SECRET_SUFFIXES = ("_API_KEY", "_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASS", "_CREDENTIALS")
 #: The shortest secret value `without_secrets` replaces (a shorter one would blank ordinary words).
 SECRET_LENGTH = 8
+#: The shortest value of a sign-in file `sign_in_values` keeps: its tokens and keys, never its short words (a scope, a plan).
+SIGN_IN_LENGTH = 16
 
 
 def without_secrets(text: str, values: Iterable[str] = ()) -> str:
@@ -136,28 +140,28 @@ def without_secrets(text: str, values: Iterable[str] = ()) -> str:
     return text
 
 
-def sign_in_values(folders: Iterable[tuple[Path, "FencedCli"]]) -> set[str]:
-    """Every string value (and key) of the JSON sign-in files (`FencedCli.sign_in`) in each CLI's `folder`: what
-    `without_secrets` also removes from what leaves for a stranger. An unreadable or non-JSON file gives none."""
+def sign_in_values(files: Iterable[tuple[Path, tuple[str, ...]]]) -> set[str]:
+    """The string values of `SIGN_IN_LENGTH` or more of each JSON sign-in file (`FenceSpec.sign_in_files`), under its
+    named top-level keys (all of it for ()): what `without_secrets` also removes from what leaves for a stranger. Values
+    only, never keys (`accessToken` is a word a question may hold). An unreadable or non-JSON file gives none."""
     found: set[str] = set()
 
     def walk(value: object) -> None:
-        if isinstance(value, str):
+        if isinstance(value, str) and len(value) >= SIGN_IN_LENGTH:
             found.add(value)
         elif isinstance(value, dict):
-            for key, item in value.items():
-                walk(key)
+            for item in value.values():
                 walk(item)
         elif isinstance(value, list):
             for item in value:
                 walk(item)
 
-    for folder, cli in folders:
-        for name in cli.sign_in:
-            try:
-                walk(json.loads((folder / name).read_text(encoding="utf-8")))
-            except (OSError, ValueError):
-                continue
+    for path, keys in files:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        walk(document if not keys or not isinstance(document, dict) else [document.get(key) for key in keys])
     return found
 SCAN_DEPTH, SCAN_ENTRIES = 8, 200_000
 #: Variables that point at the desktop or the user's session: gone inside (their sockets are too).
@@ -561,15 +565,25 @@ class FenceSpec(BaseModel):
                     (self.state / provider / name).unlink(missing_ok=True)
         return self.model_copy(update={"homes": homes})
 
-    def cli_folders(self) -> tuple[tuple[Path, FencedCli], ...]:
-        """Each CLI's state folder as the run sees it (its subscription's own, else under home), with the CLI."""
+    def cli_places(self) -> tuple[tuple[Path, Path, FencedCli], ...]:
+        """Each CLI's state folder as the run sees it (its subscription's own, else under home), the folder its `copies`
+        sit in (that folder for a subscription's, else home), and the CLI."""
         home = Path.home().resolve()
-        return tuple((self.homes.get(provider) or home / FencedCli.of(provider).folder, FencedCli.of(provider)) for provider in self.providers)
+        return tuple((self.homes.get(provider) or home / FencedCli.of(provider).folder, self.homes.get(provider) or home, FencedCli.of(provider))
+                     for provider in self.providers)
+
+    def sign_in_files(self) -> tuple[tuple[Path, tuple[str, ...]], ...]:
+        """Each CLI's sign-in files where the run sees them (`FencedCli.sign_in`), with the keys holding it."""
+        return tuple(((beside if name in cli.copies else folder) / name, keys) for folder, beside, cli in self.cli_places() for name, keys in cli.sign_in.items())
 
     def refused(self) -> tuple[str, ...]:
-        """The folders a `bare` fence's file tools are refused (its CLI's state, holding its sign-in; `/proc`, holding
-        its environment): () for any other fence."""
-        return (*(str(folder) for folder, _ in self.cli_folders()), "/proc") if self.bare else ()
+        """What a `bare` fence's file tools are refused, as permission-rule paths: each CLI's state folder (its sign-in)
+        and the files it keeps beside it (`copies`: Claude's account file), `/proc` (its environment); () for any other."""
+        if not self.bare:
+            return ()
+        places = self.cli_places()
+        return (*(f"{folder}/**" for folder, _, _ in places),
+                *(str(beside / name) for folder, beside, cli in places for name in cli.copies if not (beside / name).is_relative_to(folder)), "/proc/**")
 
     def sessions(self, provider: str) -> tuple[Path, ...]:
         """Where a fenced run of `provider` keeps its sessions on the PC: this run's private folders,
@@ -596,9 +610,21 @@ class FenceSpec(BaseModel):
                 if not copy.exists() and (beside / name).is_file():
                     shutil.copy2(beside / name, copy)
                     copy.chmod(0o600)
+                    if self.bare and tool.bare_drops:
+                        _dropped(copy, tool.bare_drops)
                 if copy.exists():
                     binds.append(FenceBind(source=copy, target=beside / name, writable=True))
         return binds
+
+
+def _dropped(path: Path, keys: tuple[str, ...]) -> None:
+    """The JSON object at `path` without its top-level `keys`; a file that is no JSON object is emptied to `{}`."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        document = {}
+    kept = {key: value for key, value in document.items() if key not in keys} if isinstance(document, dict) else {}
+    path.write_text(json.dumps(kept), encoding="utf-8")
 
 
 class ServerFence(BaseModel):

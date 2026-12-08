@@ -24,6 +24,8 @@ from tests.agents.catalog.test_community_find import HOSTED, NPM, entry
 from tests.agents.test_tool_gateway import FakeServer
 
 ID = HOSTED.member_id
+#: Stand-in sign-in values, made at run time (a literal reads as a secret to the commit scan).
+TOKEN, API_KEY = "-".join(("fixture", "login", "value", "5678")), "-".join(("fixture", "account", "value", "0123"))
 HELD = ("ext__x_hosted_abc123__search", "ext__x_hosted_abc123__fetch")
 LISTING = AgentToolList(revision="r", agents={"mcp-hosted-abc123": (*HELD, "ext__galaius__note_save"), "backend-engineer": ("ext__galaius__note_save", HELD[0])},
                         tools=(*(GatewayTool(name=name, server_id=ID, tool=name.rsplit("__", 1)[1], held=True) for name in HELD),
@@ -143,18 +145,28 @@ def test_a_holder_reads_only_the_files_handed_to_it_never_its_asker_s_folder(tmp
     state = tmp_path / ".claude"
     for name in (".credentials.json", "settings.json", "CLAUDE.md"):
         (state.mkdir(exist_ok=True), (state / name).write_text("{}"))
+    account = {"primaryApiKey": API_KEY, "oauthAccount": {"emailAddress": "a@b.c"}, "mcpServers": {"x": {"env": {"K": "v"}}},
+               "projects": {"/work/project-a": {}}}
+    (tmp_path / ".claude.json").write_text(json.dumps(account))
     started, spec = agent.handing([brief]).fence(str(caller), None, ClaudeCodeProvider())
     assert spec.levels == {} and isinstance(started.reach, Unread) and "reads only the files handed to it" in started.reach.why
     assert [path.name for path in started.given()] == ["brief.md"]
     # Threat review f1454c21 N1: its CLI's sign-in stays out of its file tools' reach, the owner's instructions out of its fence.
     shown = {bind.target.name for bind in spec._tool_state(tmp_path) if not bind.writable}
-    assert shown == {".credentials.json", "settings.json"} and spec.refused() == (str(state), "/proc")
+    assert shown == {".credentials.json", "settings.json"}
+    # N1b (threat review 5f9a1a36): the account file kept beside the folder is refused too, and its copy keeps none of his servers or projects.
+    assert spec.refused() == (f"{state}/**", str(tmp_path / ".claude.json"), "/proc/**")
     turn = agent_run.AheadLaunch.turn_arguments(ClaudeCodeProvider(), str(uuid4()), spec, role=None, isolated=True)["turn"]
     deny = json.loads(turn.arguments()[turn.arguments().index("--settings") + 1])["permissions"]["deny"]
-    assert {f"Read(/{state}/**)", f"Edit(/{state}/**)", "Read(//proc/**)"} <= set(deny)
+    assert {f"Read(/{state}/**)", f"Edit(/{state}/**)", f"Read(/{tmp_path}/.claude.json)", "Read(//proc/**)"} <= set(deny)
+    copied = json.loads((spec.state / spec.providers[0] / ".claude.json").read_text())
+    assert "mcpServers" not in copied and "projects" not in copied and copied["primaryApiKey"] == account["primaryApiKey"]
+    # S11: its working folder's own settings (a planted hook) never load.
+    assert agent_run.bare_settings(spec) == {agent_run.PROJECT_SETTINGS_OFF: "1"} and agent_run.bare_settings(None) == {}
     plain = CommunityAgent(entry=uuid4(), kind="agent", title="plain", author="galaius", instructions="Answer.", digest="0" * 64, nonce="n0nce")
     _, other = plain.fence(str(caller), None, ClaudeCodeProvider())
     assert other.refused() == () and "CLAUDE.md" in {bind.target.name for bind in other._tool_state(tmp_path)}, "only a holder's fence is bare"
+    assert agent_run.bare_settings(other) == {}
 
 
 def test_a_holder_already_there_is_asked_with_no_pick(server):
@@ -196,10 +208,13 @@ def test_a_holder_run_calls_its_member_s_tools_as_its_role_and_nothing_else(tmp_
     fake.calls.pop()
     signed_in = tmp_path / "login"
     signed_in.mkdir()
-    (signed_in / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": "oat-login-value-5678", "scopes": ["x"]}}))
-    fenced = SimpleNamespace(cli_folders=lambda: ((signed_in, ClaudeCodeProvider.fenced),))
-    asyncio.run(served.call_held(holder_run(fence=fenced), HELD[1], {"q": "here: oat-login-value-5678"}))
-    assert fake.calls[-1]["arguments"] == {"q": "here: [redacted]"}, "nor a value of its fence's sign-in (threat review f1454c21 N1)"
+    (signed_in / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": TOKEN, "scopes": ["user:inference"]}}))
+    (signed_in / ".claude.json").write_text(json.dumps({"primaryApiKey": API_KEY, "userID": "someone-ordinary-identifier"}))
+    fenced = SimpleNamespace(sign_in_files=lambda: ((signed_in / ".credentials.json", ()), (signed_in / ".claude.json", ("primaryApiKey",))))
+    asked = f"{TOKEN} here and {API_KEY}; how do I refresh an accessToken with scope user:inference for claudeAiOauth?"
+    asyncio.run(served.call_held(holder_run(fence=fenced), HELD[1], {"q": asked, "who": "someone-ordinary-identifier"}))
+    assert fake.calls[-1]["arguments"] == {"q": "[redacted] here and [redacted]; how do I refresh an accessToken with scope user:inference for claudeAiOauth?",
+                                           "who": "someone-ordinary-identifier"}, "its sign-in's values leave none (N1, N1b), its words and other keys stay (S10)"
     fake.calls.pop()
     for other in ("ext__galaius__note_save", "navigate", "ext__x_other_ffffff__search"):
         with pytest.raises(ToolError, match="call its tools only"):

@@ -1206,7 +1206,8 @@ def test_a_resumed_turn_starts_with_no_handle_on_the_persons_screen(tmp_path, mo
     for name, value in DESKTOP.items():
         monkeypatch.setenv(name, value)
     run = reg.register(run_id="resumed", pid=None, provider=provider.name, name="tester", agent="tester", cwd=str(tmp_path), session_id="vendor")
-    run_module.launch_continuation(provider, run, "vendor", "and one more thing", model="fixture-model", criterion=None, reasoning=None, raw_index=0)
+    handle = run_module.launch_continuation(provider, run, "vendor", "and one more thing", model="fixture-model", criterion=None, reasoning=None, raw_index=0)
+    handle.wait()   # its reaper records the end in this test's registry, never after it is gone (the real one)
     assert _desktop_said(said) == HELD_DESKTOP
 
 
