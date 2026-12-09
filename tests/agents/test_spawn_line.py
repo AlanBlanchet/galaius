@@ -850,6 +850,7 @@ SHARE_HELD = _place("h", said="en pause", holds=[{"cause": {"reason": "usage_lim
     ("zzz", [_place("a")], None, "gone", 999.0),
     ("a", [_place("a", state="failed")], None, "gone", 999.0),
     ("a", [_place("a", spawn=None)], None, "gone", 999.0),                                   # a resumed turn's place is the dispatcher's
+    ("d", [_place("a"), _place("d", role="deployer", said="en pause : mémoire")], None, "wake", 999.0),  # the deployer: never held
 ])
 def test_a_lean_waiter_wakes_only_for_the_head_a_published_run_or_a_stale_line(run_id, places, ready, expected, since):
     assert spawn_wait.verdict(json.dumps(places).encode(), ready, run_id, now=1000.0, since=since) == expected
@@ -1084,14 +1085,12 @@ def test_a_child_of_a_running_run_waits_behind_a_spawn_first_in_line(at_work, st
 MEMORY_HELD = Hold(cause=MemoryReading(at=0.0, used_percent=86.0, release_percent=75))
 
 
-@pytest.mark.parametrize("kind", ["light", "unqueued-role"])
-def test_the_memory_pause_holds_a_resumed_turn_as_it_holds_a_spawn(at_work, started, monkeypatch, kind):
-    """A run never held for a place (read-only tools, an unqueued role) is still held by the memory, its spawn and its
-    resumed turn alike; it starts once the memory is back under its limit."""
-    line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60, unqueued_roles=frozenset({"deployer"}))
+def test_the_memory_pause_holds_a_resumed_turn_as_it_holds_a_spawn(at_work, started, monkeypatch):
+    """A light run (read-only tools), never held for a place, is still held by the memory, its spawn and its resumed turn
+    alike; it starts once the memory is back under its limit."""
+    line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60)
     at_work("busy")
-    run = (register_run(run_id="reader", pid=None, served_tools=READING) if kind == "light"
-           else register_run(run_id="reader", pid=None, agent="deployer", served_tools=None))
+    run = register_run(run_id="reader", pid=None, served_tools=READING)
     monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: MEMORY_HELD)
     assert line.enter(_urgent()).ahead is not None                              # the spawn held by the memory
     with line.resuming(run) as admitted:
@@ -1122,3 +1121,25 @@ def test_the_place_that_frees_goes_to_the_spawn_first_in_line_whoever_looks_firs
         line._publish(places)
     assert json.loads(reg.shared_state_path(READY_STATE).read_text())["ids"] == []
     assert line._turn(urgent.run_id).state == "starting"
+
+
+def test_the_deployer_starts_ahead_of_every_place_with_every_place_taken_and_the_memory_past_its_limit(at_work, started, monkeypatch):
+    """2026-12-09: a deployer spawn waited in line like a maker (10 of 10 places taken, the agents' memory at 82-89 %) while 3
+    ready slices said « no drain runs », every maker waiting on its deploy holding its place longer. It frees places by
+    shipping: neither a place nor the memory holds it, a spawn, a place already in line or a resumed turn."""
+    line = SpawnLine(limit=10, waiting_flag_minutes=5, waiting_gap_seconds=60, unqueued_roles=frozenset({"deployer"}))
+    for holder in range(10):
+        at_work(f"maker-{holder}")
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: MEMORY_HELD)
+    urgent = line.enter(_urgent())
+    assert urgent.ahead == 0
+    with line._places() as places:   # a deployer spawn an older galaius put in line, held by the memory as it went in
+        places.append(places[0].model_copy(update={"run_id": "deployer-queued", "role": "deployer", "asked_at": time.time(),
+                                                   "spawn": places[0].spawn.model_copy(update={"agent": "deployer"})}))
+    assert line._turn(urgent.run_id) == "wait"
+    assert line._turn("deployer-queued").state == "starting"
+    assert line.enter(_spawn().model_copy(update={"agent": "deployer"})).ahead is None
+    deployer = register_run(run_id="deployer-run", pid=None, agent="deployer", served_tools=None)
+    assert line.waits("deployer-run") is None
+    with line.resuming(deployer) as admitted:
+        assert admitted

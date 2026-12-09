@@ -9,7 +9,8 @@ That child decides as it always did (`SpawnLine._turn`); a wake that proves wron
 looks, then it hands the place back (`SpawnLine.wait`, exit `YIELDED`) and this process sleeps again. Where the
 runtime holds the native waiter (`rust/front`, `line wait`), that program waits instead of this one.
 
-Who wakes (`verdict`): the first run waiting only for a place (the head: the one full waiter that stays); a run the head
+Who wakes (`verdict`): a run of a role no place nor the memory holds (`UNQUEUED_ROLES`, the deployer); the first run waiting
+only for a place (the head: the one full waiter that stays); a run the head
 published as startable ahead of the line (a child sharing its parent's place, or whose parent set its place aside); a run
 held at launch (`Place.holds`) once the reopening its hold names has passed, or at once when a hold names none; every
 run when no head has published for `STALE_SECONDS` (an older galaius's head never does, a dead head neither), which is the
@@ -31,7 +32,10 @@ from typing import Literal
 #: The line's figures (`galaius.config.place_rules.LineRules`, the native waiter's too), read here from their one file
 #: with the standard library alone.
 with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "place_rules.json"), "rb") as _rules:
-    _LINE = json.load(_rules)["line"]
+    _RULES = json.load(_rules)
+_LINE = _RULES["line"]
+#: The roles neither a place nor the memory holds (`SpawnLine.unqueued_roles`' default): their waiter always wakes.
+UNQUEUED_ROLES: frozenset[str] = frozenset(_RULES["unqueued_roles"])
 #: How often a lean waiter, a full one, or a resume looks whether its turn came (`SpawnLine.wait`, `agent_queue.dispatch`).
 POLL_SECONDS: float = _LINE["poll_seconds"]
 #: A ready file (`SpawnLine._publish`) older than this names nobody: its head is gone.
@@ -77,6 +81,8 @@ def verdict(places_raw: bytes | None, ready_raw: bytes | None, run_id: str, *, n
     mine = next((place for place in places if place.get("run_id") == run_id), None)
     if mine is None or mine.get("state") != "waiting" or not isinstance(mine.get("spawn"), dict):
         return "gone"
+    if mine.get("role") in UNQUEUED_ROLES and not mine.get("holds"):
+        return "wake"
     if mine.get("said"):  # held at launch: any one hold lifting starts it, so it wakes at the earliest reopening named
         holds = [hold if isinstance(hold, dict) else {} for hold in mine.get("holds") or []]
         untils = [(hold.get("cause") or {}).get("until") for hold in holds]

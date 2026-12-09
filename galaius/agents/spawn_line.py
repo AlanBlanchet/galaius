@@ -966,7 +966,9 @@ class SpawnLine(BaseModel):
     waiting_gap_seconds: float = Field(ge=0)
     #: The agents' soft memory limit: past it no turn starts here (`admission.SoftMemory`); None: none.
     memory: SoftMemory | None = None
-    #: Roles that never wait for a place (`Config.agent_runs_unqueued_roles`): only the memory hold can hold them.
+    #: Roles neither a place nor the memory holds (`Config.agent_runs_unqueued_roles`): the deployer frees places by
+    #: shipping what makers wait on, so it starts ahead of every place in line (2026-12-09: a deployer spawn waited in line
+    #: behind 10 taken places and the memory pause while 3 ready slices said « no drain runs »).
     unqueued_roles: frozenset[str] = frozenset()
     #: Built from this computer's settings (`here`): a waiter reads them again at each look (`wait`).
     live: bool = False
@@ -1285,7 +1287,7 @@ class SpawnLine(BaseModel):
             index = places.index(place)
             ahead = sum(other.queued() for other in places[:index])
             load = self.load([other for other in places if other is not place])
-            starts = (self._memory_hold() is None if spawn.light(resolved) or role in self.unqueued_roles
+            starts = (True if role in self.unqueued_roles else self._memory_hold() is None if spawn.light(resolved)
                       else self._admits([other for other in places if other is not place], spawn.parent_run_id, first=ahead == 0))
             if starts:
                 places[index] = place.model_copy(update={"state": "starting"})
@@ -1452,15 +1454,19 @@ class SpawnLine(BaseModel):
         """The owner's own runs (`_owners`) and what is not a galaius process here: never held, the memory neither."""
         return run.kind != "process" or run.foreign or run.run_id in self._owners()
 
+    def _unheld(self, run: reg.AgentRun) -> bool:
+        """Never held, the memory neither: `_uncounted`, and a run of an unqueued role (`unqueued_roles`)."""
+        return self._uncounted(run) or run.agent in self.unqueued_roles
+
     @contextmanager
     def resuming(self, run: reg.AgentRun) -> Iterator[bool]:
         """Whether `run`'s next turn may start now (`agent_queue.dispatch`, which asks again every `POLL_SECONDS` until it
         may). Its place waits in line like a spawn's, held by the dispatcher asking, and starts in the same order (or at
-        once when it shares its parent's place); while the block starts the turn, the place is taken. One never held for a
-        place (a light run, an unqueued role) is held by the agents' memory as their spawns are (`enter`): 2026-12-08, the
-        memory pause held a queued spawn while such resumed turns started."""
+        once when it shares its parent's place); while the block starts the turn, the place is taken. A light run, never held
+        for a place, is held by the agents' memory as its spawns are (`enter`): 2026-12-08, the memory pause held a queued
+        spawn while such resumed turns started. A run of an unqueued role is held by neither (`_unheld`)."""
         exempt = self._exempt(run)
-        if exempt and self._rule_hold(run) is None and (self._uncounted(run) or self._memory_hold() is None):
+        if exempt and self._rule_hold(run) is None and (self._unheld(run) or self._memory_hold() is None):
             yield True
             return
         me = os.getpid()
@@ -1468,7 +1474,7 @@ class SpawnLine(BaseModel):
             # One never held for a place still never spends a login at his share (his own turn asks all the same), nor starts
             # past the memory's soft limit.
             hold = (self._turn_hold(run, places) if not exempt else self._rule_hold(run) if not self._probe(run, places) else None) \
-                or (self._memory_hold() if exempt and not self._uncounted(run) else None)
+                or (self._memory_hold() if exempt and not self._unheld(run) else None)
             place = next((place for place in places if place.run_id == run.run_id), None)
             if place is None or place.state == "failed":
                 if place is not None:
@@ -1541,7 +1547,7 @@ class SpawnLine(BaseModel):
         asked yet, the one it is about to join, at the rank `resuming` gives it (`_rank`, then the person's priorities); None
         when it starts now (or the run is at work: what is sent reaches its turn running)."""
         run = reg.get_run(run_id)
-        if run is None or self._uncounted(run) or run.working():
+        if run is None or self._unheld(run) or run.working():
             return None
         if self._exempt(run):
             return memory.line() if (memory := self._memory_hold()) is not None else None
@@ -1651,7 +1657,7 @@ class SpawnLine(BaseModel):
                     return "wait"
                 places[index] = place = place.model_copy(update={"holds": (), "said": ""})
             head = next(other for other in places if other.queued())
-            if not self._admits(places, place.parent_run_id, first=head.run_id == run_id):
+            if place.role not in self.unqueued_roles and not self._admits(places, place.parent_run_id, first=head.run_id == run_id):
                 if head.run_id == run_id:
                     self._publish(places)
                 return "wait"

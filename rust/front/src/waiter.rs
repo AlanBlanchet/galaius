@@ -151,6 +151,9 @@ impl Waiter {
     /// judges).  First in line and held, it publishes who may start ahead of the line, as the full waiter does.
     fn held_back(&mut self, line: &[Place], now: f64) -> Option<Hold> {
         let mine = line.iter().find(|place| place.run_id() == Some(self.run_id.as_str()))?;
+        if mine.unqueued() {
+            return None; // neither a place nor the memory holds it: the full waiter starts it at once
+        }
         let first = line::head(line).is_some_and(|head| head.run_id() == mine.run_id());
         let who = Subject { parent: mine.parent(), first };
         let limit = self.watch.gates.limit;
