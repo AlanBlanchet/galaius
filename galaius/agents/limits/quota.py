@@ -1031,6 +1031,15 @@ def note_login(provider: str, login: str, *, subscription: UUID | None = None, n
     return changed
 
 
+def noted_login(provider: str, subscription: UUID | None) -> str:
+    """Which account this PC last found one provider login signed in as (`note_login`'s digest); "" when never noted."""
+    with suppress(Exception):
+        raw = json.loads(_logins_path().read_text(encoding="utf-8"))
+        value = raw.get(_login(provider, subscription)) if isinstance(raw, dict) else None
+        return value if isinstance(value, str) else ""
+    return ""
+
+
 class Pause(BaseModel):
     """Why one provider login takes no new turn here (`login_pause`), heard `at`: a usage window that refused a turn
     and named its reopening (`until`), or a lost login (until it answers or is signed in again, `login_back`)."""

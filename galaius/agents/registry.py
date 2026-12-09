@@ -3413,6 +3413,8 @@ SILENCE_SENDER = "silence-watch"
 SPAWN_LOST_SENDER = "spawn-line"
 #: Who hands back the answer of a run placed on another PC for a run of this one (`galaius.machine.peer.overflow`).
 ELSEWHERE_SENDER = "placed-elsewhere"
+#: Who the line saying a turn went on on another login or program is from (`walk.handover_line`): never the person, never a turn.
+HANDOVER_SENDER = "hand-over"
 #: The conversation's own machinery as message senders (never a person, never a run), as a reader names each: only the
 #: recipient's transcript holds their lines.
 SYSTEM_SENDERS: dict[str, str] = {
@@ -3423,6 +3425,7 @@ SYSTEM_SENDERS: dict[str, str] = {
     SILENCE_SENDER: "the silent-run watch",
     SPAWN_LOST_SENDER: "the spawn line",
     ELSEWHERE_SENDER: "a run placed on another of your PCs",
+    HANDOVER_SENDER: "a turn gone on on another of your logins",
 }
 
 

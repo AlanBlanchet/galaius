@@ -54,11 +54,13 @@ class Passed(NamedTuple):
 
 
 class Step(NamedTuple):
-    """Where the next turn goes. `shut` None: `unit` can run. Else nothing can: `unit` reopens first and is asked all the same."""
+    """Where the next turn goes. `shut` None: `unit` can run. Else nothing can: `unit` reopens first and is asked all the same.
+    `off`: the run's own program is switched off (`Policy.provider_active`), so none of its units was walked."""
 
     unit: Unit
     shut: ShutEntry | None
     passed: tuple[Passed, ...]
+    off: bool = False
 
     @property
     def open(self) -> bool:
@@ -130,6 +132,19 @@ def _subscriptions(provider: str, *, besides: UUID | None) -> list[UUID]:
     return found
 
 
+def start_order(candidates: Sequence["reg.LaunchCandidate"], offered: Mapping[str, Sequence[RunSubscription]],
+                picked: UUID | None = None) -> tuple[tuple["reg.LaunchCandidate", ...], dict[str, list[RunSubscription]]]:
+    """The order a start walks: `candidates` (the role's table) and each program's `offered` logins (his order). `picked`, a login he
+    chose for this start: its program's rows first and it first among its program's logins, then his others of that program, then this
+    PC's own login of it (`run._own_login_takes`), only then another program (owner 2026-12-09: same program first). None: as given."""
+    logins = {provider: list(options) for provider, options in offered.items()}
+    program = next((provider for provider, options in logins.items() if any(option.subscription_id == picked for option in options)), None) if picked else None
+    if program is None:
+        return tuple(candidates), logins
+    logins[program].sort(key=lambda option: option.subscription_id != picked)
+    return tuple(sorted(candidates, key=lambda row: row.provider != program)), logins
+
+
 def logins_from(provider: str, first: UUID | None) -> list[UUID | None]:
     """Every login of this PC a turn of `provider`'s CLI may run on, `first` (None: this PC's own) ahead: then his other
     subscription logins, then this PC's own."""
@@ -175,7 +190,9 @@ def _programs(run: "reg.AgentRun", policy: "Policy", *, across: bool) -> list[st
     for name, program in PROVIDERS.items():
         if name != run.provider and program.can_resume and program.available() and policy.provider_active(name) and not keyed(program):
             names.append(name)
-    return names
+    # Its own program switched off (owner 2026-12-09 « there must be no ways to not be able to use the subscriptions »): the
+    # conversation goes on in another program, never refused; with none other, its own is asked all the same.
+    return names[1:] if len(names) > 1 and not policy.provider_active(run.provider) else names
 
 
 def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[str, str], *, across: bool = True,
@@ -199,6 +216,7 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
         return walk((Unit(run.provider, run.model or "", login) for login in (logins_of(run, run.provider) if across else [run.subscription_id])),
                     now=now, gate=gate)
     names = _programs(run, policy, across=across)
+    off = run.provider not in names
     providers = [own if name == run.provider and own is not None else PROVIDERS[name] for name in names]
 
     def ranked(rule: str) -> tuple["reg.LaunchCandidate", ...]:
@@ -224,7 +242,8 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
         # put on a 200k model that could not compact it); when none fits the largest window is asked, and it compacts.
         table = (*fits, *sorted((row for row in table if row not in fits), key=lambda row: -(window(row) or 0)))
     logins = {name: logins_of(run, name) if across else [run.subscription_id] for name in names}
-    return walk(units_of(table, logins), now=now, gate=gate)
+    step = walk(units_of(table, logins), now=now, gate=gate)
+    return step._replace(off=True) if step is not None and off else step
 
 
 def step_of(run: "reg.AgentRun", *, now: float | None = None) -> Step | None:
@@ -258,3 +277,46 @@ def elsewhere(run: "reg.AgentRun") -> Step | None:
     is on, open again, is no step: a refusal that shut nothing leaves it open, and an at-once resume into it would repeat for ever."""
     step = open_for(run)
     return step if step is not None and step.how(run) != "same" else None
+
+
+#: Why a turn left the login it was on for another of his (`left_why`), the way its conversation's line says it.
+LeftWhy = Literal["login_lost", "limit", "overloaded", "program_off"]
+#: Each reason as the conversation's line words it (French, as `run_folder.FolderRestored`: the reader's language).
+LEFT_WORDS: dict[str, str] = {"login_lost": "connexion expirée", "limit": "limite d’usage atteinte", "overloaded": "service surchargé",
+                              "program_off": "programme désactivé"}
+#: How that line opens and joins its two sides; the page reads it whole (`HANDOVER_SENDER`).
+HANDOVER_SHAPE = "{source} refusé : {why} — suite sur {target}"
+
+
+def left_why(run: "reg.AgentRun", step: Step) -> LeftWhy | None:
+    """Why `step` takes `run`'s next turn to another login or program than the one it is on: that login shut (signed out, a usage
+    window or pool, its API overloaded) or its program switched off. None when it stays on its login, or moves for no refusal of it
+    (his switch share on a login still answering reads `limit` too: his stop is a limit)."""
+    if step.how(run) not in ("login", "successor"):
+        return None
+    if step.off:
+        return "program_off"
+    own = next((one.shut for one in step.passed if (one.unit.provider, one.unit.login) == (run.provider, run.subscription_id)), None)
+    if own is None:
+        return None
+    return {"login_lost": "login_lost", "overload": "overloaded"}.get(own.reason, "limit")
+
+
+def login_label(provider: str, login: UUID | None) -> str:
+    """« Claude (alan@example.org) »: the program as every screen names it, and the account its login is signed in as (`Subscription`'s
+    last identity); « ce PC » for this PC's own login, the subscription's short id when its account was never named."""
+    program = getattr(PROVIDERS.get(provider), "program", None)
+    name = program.short if program is not None else provider.capitalize()
+    if login is None:
+        return f"{name} (ce PC)"
+    try:
+        account = Subscription.of(login).state().identity.account
+    except (OSError, ValueError):
+        account = ""
+    return f"{name} ({account or str(login)[:8]})"
+
+
+def handover_line(run: "reg.AgentRun", why: LeftWhy, provider: str, login: UUID | None) -> str:
+    """The one line its conversation shows when its turn goes on elsewhere: « Claude (a@x) refusé : connexion expirée — suite sur
+    Claude (b@x) »."""
+    return HANDOVER_SHAPE.format(source=login_label(run.provider, run.subscription_id), why=LEFT_WORDS[why], target=login_label(provider, login))
