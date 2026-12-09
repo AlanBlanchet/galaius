@@ -41,8 +41,12 @@ class Upkeep(Runs):
     #: How long a heartbeat waits for what it says (`_beat`, on the link's own threads) at most: past that it goes out bare, proving
     #: the link (the server shows this PC online only while beats arrive), and the next one says what this one came back with.
     beat_within = 2.0
+    #: How long what the beats say may stay missing before it is logged: one slow `_beat` (the minute's `nvidia-smi` on a loaded
+    #: computer) is said by the next beat, and a warning each minute filled the log lines a problem report carries (2026-12-09).
+    beat_late_seconds = 30.0
     #: The `_beat` a heartbeat gave up waiting for, taken by the next one.
     _beat_making: "asyncio.Future[dict[str, object]] | None" = None
+    _beat_asked = 0.0
     #: Seconds this computer spent suspended during one wait (`SuspendClock`) that mean it slept: connect again at once
     #: rather than wait ~35 s for a ping to fail.
     woke_after_seconds = 10.0
@@ -135,14 +139,16 @@ class Upkeep(Runs):
         proves the link, the server keeps what this PC said last. The fault is logged and its owner asked about a report once per cause, never once per beat."""
         if self._beat_making is None:
             self._beat_making = asyncio.get_running_loop().run_in_executor(transport.LINK_THREADS, self._beat, config)
+            self._beat_asked = time.monotonic()
+            # Read once it ends even when no later beat takes it (the runner ended): its error is then nobody's, never an asyncio warning.
+            self._beat_making.add_done_callback(lambda made: made.cancelled() or made.exception())
         try:
             beat = await asyncio.wait_for(asyncio.shield(self._beat_making), self.beat_within)
         except TimeoutError:
-            # Read once it ends even when no later beat takes it (the runner ended): its error is then nobody's, never an asyncio warning.
-            self._beat_making.add_done_callback(lambda made: made.cancelled() or made.exception())
-            if (said := f"no heartbeat content within {self.beat_within:.0f} s") != self._beat_fault:
+            said = f"no heartbeat content for {self.beat_late_seconds:.0f} s"
+            if time.monotonic() - self._beat_asked >= self.beat_late_seconds and said != self._beat_fault:
                 self._beat_fault = said
-                logger.warning("%s: it goes out bare, proving the link", said)
+                logger.warning("%s: the beats go out bare, proving the link", said)
             return {}
         except EnrollmentChanged:
             self._beat_making = None
