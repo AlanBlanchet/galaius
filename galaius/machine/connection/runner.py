@@ -398,6 +398,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         fence = asyncio.create_task(self._tell_fence(socket))
         try:
             done, _ = await asyncio.wait((receiver, worker, heartbeat, usage, upgrade), return_when=asyncio.FIRST_COMPLETED)
+            if upgrade in done and not upgrade.cancelled() and isinstance(upgrade.exception(), UpgradeReady):
+                await self.say_leaving(socket, "updating")
             for task in done:
                 task.result()
             return receiver in done and receiver.result()
@@ -420,6 +422,15 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             if self._screen_desk is not None:  # its frames rode this connection: the viewer opens it again
                 await self._screen_desk.close_all(ScreenEnd("link_lost", "the link to the server dropped"))
             await asyncio.shield(worker)
+
+    @staticmethod
+    async def say_leaving(socket, why: str, within: float = 2.0) -> None:
+        """Tells the server why this link is about to close (`{"type": "leaving", "why": …}`): its page then says « parti installer une mise à
+        jour » while it is away, never a bare « hors ligne » (2026-12-09). Best effort, within `within` seconds: leaving never waits on it."""
+        try:
+            await asyncio.wait_for(socket.send(json.dumps({"type": "leaving", "why": why})), within)
+        except (websockets.ConnectionClosed, TimeoutError, OSError):
+            logger.info("could not say why the link closes (%s)", why)
 
     async def _tell_fence(self, socket) -> None:
         """Whether this PC's agent fence can run (`available()`, a trial run that takes up to 20 s), said once as a heartbeat when it is known:
