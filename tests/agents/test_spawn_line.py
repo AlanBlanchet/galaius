@@ -20,6 +20,7 @@ from galaius.account.caller import Caller
 from galaius.agents import registry as reg
 from galaius.agents import spawn_line, spawn_wait
 from galaius.agents.catalog.community import CommunityAgent, gist, quote
+from galaius.agents.limits.admission import Hold, MemoryReading
 from galaius.agents.messaging import Asker
 from galaius.agents.policy import Policy
 from galaius.agents.providers import ClaudeCodeProvider
@@ -944,9 +945,9 @@ def test_the_waiter_is_the_full_one_alone_when_the_active_runtime_holds_no_lean_
     assert SpawnLine._waiter("r") == ("galaius.agents.spawn_line", "r")
 
 
-def test_work_under_way_then_the_newest_ask_go_ahead_of_other_conversations_new_asks(at_work, started, monkeypatch):
-    """2026-12-01: a maker's tester waited 69 min behind other conversations' new makers, his newest ask behind another
-    project's line. A run's child and a resumed turn go first, then a new ask ahead of other conversations' new asks."""
+def test_a_new_ask_passes_other_conversations_new_asks_only_never_work_under_way_nor_is_passed_by_it(at_work, started, monkeypatch):
+    """2026-12-01: his newest ask behind another project's line. A new ask goes ahead of other conversations' new asks;
+    a run's child and a resumed turn go in behind every place already waiting, and no new ask passes them."""
     line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
     at_work("busy")
     old_ask = line.enter(Spawn(task="build it", cwd=".", agent="code-reviewer", session_id="older"))
@@ -956,13 +957,14 @@ def test_work_under_way_then_the_newest_ask_go_ahead_of_other_conversations_new_
     resumed = register_run(run_id="maker", pid=None)
     with line.resuming(resumed) as admitted:
         assert not admitted
+    after = line.enter(Spawn(task="his next ask", cwd=".", agent="code-reviewer", session_id="third"))
     order = [place.run_id for place in line._places_seen() if place.queued()]
-    assert order == [child.run_id, "maker", newest.run_id, old_ask.run_id, old_second.run_id]
-    assert (old_ask.ahead, old_second.ahead, newest.ahead, child.ahead) == (0, 1, 0, 0)
-    # A place waiting past `OVERTAKE_SECONDS` is overtaken by none: the next child goes in behind every one of them.
+    assert order == [newest.run_id, old_ask.run_id, old_second.run_id, child.run_id, "maker", after.run_id]
+    assert (old_ask.ahead, old_second.ahead, newest.ahead, child.ahead, after.ahead) == (0, 1, 0, 3, 5)
+    # A place waiting past `OVERTAKE_SECONDS` is overtaken by none: the next new ask goes in behind every one of them.
     later = time.time() + spawn_line.OVERTAKE_SECONDS + 1
     monkeypatch.setattr(spawn_line.time, "time", lambda: later)
-    late = line.enter(Spawn(task="test again", cwd=".", agent="code-reviewer", parent_run_id="ended-maker", session_id="older"))
+    late = line.enter(Spawn(task="ask again", cwd=".", agent="code-reviewer", session_id="fourth"))
     assert [place.run_id for place in line._places_seen() if place.queued()][-1] == late.run_id
 
 
@@ -993,15 +995,15 @@ def test_a_run_serving_his_most_raised_ask_starts_first_whatever_conversation_qu
                            low.run_id: {"rank": [3, 900.0], "why": "ask a-3 ×3"}}}
     reg.shared_state_path(spawn_line.PRIORITY_STATE).write_text(json.dumps(priorities))
     order = [place.run_id for place in line._places_seen() if place.queued()]
-    assert order == [critic.run_id, his_new.run_id, low.run_id, under.run_id, other.run_id]
+    assert order == [critic.run_id, his_new.run_id, low.run_id, other.run_id, under.run_id]
     assert line.describe(critic.run_id).startswith("en file : 0 avant elle") and line.describe(critic.run_id).endswith("devant les autres : ask a-2 ×10, raised last")
     busy.kill()
     busy.wait()
     assert line._turn(under.run_id) == "wait" and line._turn(his_new.run_id) == "wait"
     assert line._turn(critic.run_id).state == "starting"
-    # A new ask is said where it really stands: behind the prioritized places and the work under way, ahead of the other
-    # conversation's ask. An unreadable priority state names none: the stored order stands.
-    assert line.enter(Spawn(task="t", cwd=".", agent="code-reviewer", session_id="his")).ahead == 3
+    # A new ask is said where it really stands: behind the prioritized places, the work under way and what waits ahead of
+    # it. An unreadable priority state names none: the stored order stands.
+    assert line.enter(Spawn(task="t", cwd=".", agent="code-reviewer", session_id="his")).ahead == 4
     reg.shared_state_path(spawn_line.PRIORITY_STATE).write_text("{not json")
     assert next(place.run_id for place in line._places_seen() if place.queued()) == his_new.run_id
 
@@ -1020,9 +1022,9 @@ def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp
         assert SpawnLine.here().limit == 6
 
 
-def test_a_place_held_while_work_under_way_goes_in_is_ranked_behind_it(at_work, started):
-    """2026-12-01, the agents' memory at 86 %: new asks held at that moment were skipped by the ranking, and back in line at
-    their old place once it lifted, ahead of a run's child that went in meanwhile."""
+def test_a_place_held_while_work_under_way_goes_in_keeps_its_rank_ahead_of_it(at_work, started):
+    """2026-12-01, the agents' memory at 86 %: a place held is ranked like one waiting, so it is back in line at its place
+    once its hold lifts, ahead of a run's child that went in meanwhile."""
     line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
     at_work("busy")
     new_ask = line.enter(Spawn(task="build it", cwd=".", agent="code-reviewer", session_id="older"))
@@ -1031,4 +1033,92 @@ def test_a_place_held_while_work_under_way_goes_in_is_ranked_behind_it(at_work, 
     child = line.enter(Spawn(task="test it", cwd=".", agent="code-reviewer", parent_run_id="ended-maker", session_id="older"))
     with line._places() as places:  # the hold lifts
         places[:] = [place.model_copy(update={"said": ""}) for place in places]
-    assert [place.run_id for place in line._places_seen() if place.queued()] == [child.run_id, new_ask.run_id]
+    assert [place.run_id for place in line._places_seen() if place.queued()] == [new_ask.run_id, child.run_id]
+
+
+# The next free place goes to the spawn queued first. 2026-12-08: an urgent spawn (no parent run) sat first in line for
+# 14 min, « en file : 0 avant elle », while 7 resumed turns and 2 children, each queued after it, started ahead of it.
+
+
+def _urgent() -> Spawn:
+    return Spawn(task="unblock the releases", cwd=".", agent="infra-engineer", session_id="coordinator")
+
+
+def _free(holder: subprocess.Popen) -> None:
+    holder.kill()
+    holder.wait()
+
+
+def _queued(line: SpawnLine) -> list[str]:
+    return [place.run_id for place in line._places_seen() if place.queued()]
+
+
+def test_a_message_to_a_stopped_run_sent_after_a_spawn_queued_waits_behind_it_and_is_told_its_true_place(at_work, started):
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    busy = at_work("busy")
+    urgent = line.enter(_urgent())
+    stopped = register_run(run_id="stopped", pid=None)
+    assert line.waits("stopped").startswith("en file : 1 avant elle")          # what `agents send` prints, before it joins
+    with line.resuming(stopped) as admitted:
+        assert not admitted
+    assert _queued(line) == [urgent.run_id, "stopped"] and line.waits("stopped").startswith("en file : 1 avant elle")
+    _free(busy)
+    with line.resuming(stopped) as admitted:                                    # its dispatcher looks first: not its turn
+        assert not admitted
+    assert line._turn(urgent.run_id).state == "starting"
+
+
+def test_a_child_of_a_running_run_waits_behind_a_spawn_first_in_line(at_work, started):
+    line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    busy = at_work("busy")
+    at_work("lead")
+    at_work("critic", parent_run_id="lead")                                     # shares its lead's place: both places taken
+    urgent = line.enter(_urgent())
+    tester = line.enter(_spawn(parent="lead"))                                  # the lead's second child takes a place of its own
+    assert (urgent.ahead, tester.ahead) == (0, 1)
+    _free(busy)
+    assert line._turn(tester.run_id) == "wait"
+    assert line._turn(urgent.run_id).state == "starting"
+
+
+MEMORY_HELD = Hold(cause=MemoryReading(at=0.0, used_percent=86.0, release_percent=75))
+
+
+@pytest.mark.parametrize("kind", ["light", "unqueued-role"])
+def test_the_memory_pause_holds_a_resumed_turn_as_it_holds_a_spawn(at_work, started, monkeypatch, kind):
+    """A run never held for a place (read-only tools, an unqueued role) is still held by the memory, its spawn and its
+    resumed turn alike; it starts once the memory is back under its limit."""
+    line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60, unqueued_roles=frozenset({"deployer"}))
+    at_work("busy")
+    run = (register_run(run_id="reader", pid=None, served_tools=READING) if kind == "light"
+           else register_run(run_id="reader", pid=None, agent="deployer", served_tools=None))
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: MEMORY_HELD)
+    assert line.enter(_urgent()).ahead is not None                              # the spawn held by the memory
+    with line.resuming(run) as admitted:
+        assert not admitted
+    assert line.waits("reader") == MEMORY_HELD.line()
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: None)
+    with line.resuming(run) as admitted:
+        assert admitted
+
+
+def test_the_place_that_frees_goes_to_the_spawn_first_in_line_whoever_looks_first(at_work, started):
+    """One place frees: the child of an ended run and a resumed turn, both queued after it, look before the head does and
+    neither takes it; the head's publication names neither to start ahead of the line."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    busy = at_work("busy")
+    urgent = line.enter(_urgent())
+    child = line.enter(_spawn(parent="ended-maker"))
+    stopped = register_run(run_id="stopped", pid=None)
+    with line.resuming(stopped) as admitted:
+        assert not admitted
+    assert line.describe(urgent.run_id).startswith("en file : 0 avant elle")
+    assert line.describe(child.run_id).startswith("en file : 1 avant elle")
+    _free(busy)
+    assert line._turn(child.run_id) == "wait"
+    with line.resuming(stopped) as admitted:
+        assert not admitted
+    with line._places() as places:
+        line._publish(places)
+    assert json.loads(reg.shared_state_path(READY_STATE).read_text())["ids"] == []
+    assert line._turn(urgent.run_id).state == "starting"

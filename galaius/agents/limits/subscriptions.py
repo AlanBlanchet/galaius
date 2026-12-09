@@ -573,10 +573,23 @@ class Subscription(BaseModel):
 
     @staticmethod
     def _replace(path: Path, content: bytes) -> None:
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        temporary.write_bytes(content)
-        temporary.chmod(0o600)
-        replace_held_open(temporary, path)
+        """`path` holding `content`, through a temporary file of its own: two threads of one process (the PC's dispatcher
+        resuming two runs at once) each wrote the same hook through one temporary named by the process id, and the second
+        rename found it gone (2026-12-08, « resume refused: [Errno 2] … .delivery-gate.py.<pid>.tmp »). Left as it is when
+        it already holds `content` (a link is always replaced: what a run writes there must stay in this folder)."""
+        try:
+            if not path.is_symlink() and path.read_bytes() == content:
+                return
+        except OSError:
+            pass
+        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            temporary.write_bytes(content)
+            temporary.chmod(0o600)
+            replace_held_open(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
     def _write(self, state: SubscriptionState) -> None:
         """Through a temporary file of its own (two writers never rename each other's half-written one)."""

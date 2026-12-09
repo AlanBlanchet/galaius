@@ -8,13 +8,14 @@ never refused: past the limit its run id is handed back at once and it waits, he
 same way before its resumed turn starts (`agent_queue.dispatch`).
 
 The line's order is the order it is stored in (every waiter, the native one too, starts its head); a place
-goes in by rank (`SpawnLine._rank`): work already under way first — a run's own child, a resumed turn —,
-then a new ask of the conversation asking last, then the other conversations' new asks, each in the order
-asked. A conversation's asks keep their order and nothing in line moves: a new ask passes the other conversations'
-asks queued after its own conversation's last one, never its own earlier ask (A1, B1, A2 queue as B1, A1, A2).
-A new ask naming no conversation passes no other new ask, nor does one pass it. 2026-12-01: a maker's tester and critic, their maker ended and waiting on them, queued behind other
-conversations' new makers (a ux-critic 69 min); his newest ask behind another project's queue. A place
-waiting past `OVERTAKE_SECONDS` is passed by none.
+goes in by rank (`SpawnLine._rank`): behind every place already waiting, so a spawn queued first keeps its turn
+ahead of a message to a stopped run and a run's child queued after it. 2026-12-08: an urgent spawn (no parent run)
+sat first in line for 14 min while 7 resumed turns and 2 children, each queued after it, were ranked ahead and
+started. One exception among new asks (a spawn no run asked): a new ask passes the other conversations' new asks
+queued after its own conversation's last one, never its own earlier ask (A1, B1, A2 queue as B1, A1, A2), nor a
+resumed turn or a child; a new ask naming no conversation passes none, nor does one pass it (2026-12-01: his
+newest ask behind another project's queue). A place waiting past `OVERTAKE_SECONDS` is passed by none. A run's
+child whose parent waits on its agents still takes the place its parent gave back ahead of the line (`aside`).
 
 Above that rank, the person's own priorities (`RunPriorities`, shared state `PRIORITY_STATE`, written by whoever keeps
 them on this computer): the places waiting for a place whose lineage (`Place.lineage`) a priority names start first,
@@ -744,12 +745,13 @@ class Place(Held):
         return self.spawn is None or self.parent_run_id is not None
 
     def overtakes(self, other: Place, now: float) -> bool:
-        """Whether this place goes in ahead of `other`, queued (`SpawnLine._rank`): work under way ahead of a new ask, a
-        new ask ahead of another conversation's; never ahead of one waiting past `OVERTAKE_SECONDS`."""
-        if now - other.asked_at >= OVERTAKE_SECONDS or other.under_way():
+        """Whether this place goes in ahead of `other`, queued (`SpawnLine._rank`): only a new ask ahead of another
+        conversation's new ask; never ahead of one waiting past `OVERTAKE_SECONDS`. Work under way (a resumed turn, a
+        run's child) passes nothing queued before it, nor is it passed."""
+        if now - other.asked_at >= OVERTAKE_SECONDS or other.under_way() or self.under_way():
             return False
         mine, theirs = (self.spawn.session_id if self.spawn else None), (other.spawn.session_id if other.spawn else None)
-        return self.under_way() or (mine is not None and theirs is not None and mine != theirs)
+        return mine is not None and theirs is not None and mine != theirs
 
     @classmethod
     def unreadable(cls, raw: object, error: Exception) -> Place | None:
@@ -1442,23 +1444,31 @@ class SpawnLine(BaseModel):
                     places[index] = place.model_copy(update={"state": "failed", "said": said[:500], "lost": lost and place.spawn is not None})
 
     def _exempt(self, run: reg.AgentRun) -> bool:
-        """The owner's own runs (`_owners`), what is not a galaius process here, a light run (`takes_place`) and a run of an unqueued role: never held."""
-        return (run.kind != "process" or run.foreign or run.run_id in self._owners() or not takes_place(run)
-                or run.agent in self.unqueued_roles)
+        """The owner's own runs and what is not a galaius process here (`_uncounted`), a light run (`takes_place`) and a run
+        of an unqueued role: never held for a place."""
+        return self._uncounted(run) or not takes_place(run) or run.agent in self.unqueued_roles
+
+    def _uncounted(self, run: reg.AgentRun) -> bool:
+        """The owner's own runs (`_owners`) and what is not a galaius process here: never held, the memory neither."""
+        return run.kind != "process" or run.foreign or run.run_id in self._owners()
 
     @contextmanager
     def resuming(self, run: reg.AgentRun) -> Iterator[bool]:
         """Whether `run`'s next turn may start now (`agent_queue.dispatch`, which asks again every `POLL_SECONDS` until it
         may). Its place waits in line like a spawn's, held by the dispatcher asking, and starts in the same order (or at
-        once when it shares its parent's place); while the block starts the turn, the place is taken."""
+        once when it shares its parent's place); while the block starts the turn, the place is taken. One never held for a
+        place (a light run, an unqueued role) is held by the agents' memory as their spawns are (`enter`): 2026-12-08, the
+        memory pause held a queued spawn while such resumed turns started."""
         exempt = self._exempt(run)
-        if exempt and self._rule_hold(run) is None:
+        if exempt and self._rule_hold(run) is None and (self._uncounted(run) or self._memory_hold() is None):
             yield True
             return
         me = os.getpid()
         with self._places() as places:
-            # One never held for a place or the memory still never spends a login at his share (his own turn asks all the same).
-            hold = self._turn_hold(run, places) if not exempt else None if self._probe(run, places) else self._rule_hold(run)
+            # One never held for a place still never spends a login at his share (his own turn asks all the same), nor starts
+            # past the memory's soft limit.
+            hold = (self._turn_hold(run, places) if not exempt else self._rule_hold(run) if not self._probe(run, places) else None) \
+                or (self._memory_hold() if exempt and not self._uncounted(run) else None)
             place = next((place for place in places if place.run_id == run.run_id), None)
             if place is None or place.state == "failed":
                 if place is not None:
@@ -1527,19 +1537,26 @@ class SpawnLine(BaseModel):
                        for other in (*working, *starting))
 
     def waits(self, run_id: str) -> str | None:
-        """Where `run_id`'s next turn stands when it waits for a place (`agents send`): its place's line, or, its dispatcher
-        not having asked yet, the one it is about to join; None when it starts now (or the run is at work: what is sent
-        reaches its turn running)."""
+        """Where `run_id`'s next turn stands when it waits (`agents send`): its place's line, or, its dispatcher not having
+        asked yet, the one it is about to join, at the rank `resuming` gives it (`_rank`, then the person's priorities); None
+        when it starts now (or the run is at work: what is sent reaches its turn running)."""
         run = reg.get_run(run_id)
-        if run is None or self._exempt(run) or run.working():
+        if run is None or self._uncounted(run) or run.working():
             return None
+        if self._exempt(run):
+            return memory.line() if (memory := self._memory_hold()) is not None else None
         with self._places() as places:
             if (place := next((place for place in places if place.run_id == run_id), None)) is not None:
                 return None if place.state == "starting" else self._said(places, place)
-            waiting = sum(place.queued() for place in places)
-            if self._admits(places, run.parent_run_id, first=waiting == 0):
+            joining = Place(run_id=run_id, asked_at=time.time(), state="waiting", holder=0, holder_started=None,
+                            parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by))
+            line = list(places)
+            line.insert(self._rank(line, joining), joining)
+            line = RunPriorities.seen().order(line)
+            ahead = sum(other.queued() for other in line[:line.index(joining)])
+            if self._admits(places, run.parent_run_id, first=ahead == 0):
                 return None
-            return Admission(run_id=run_id, ahead=waiting, load=self.load(places)).sentence()
+            return Admission(run_id=run_id, ahead=ahead, load=self.load(places)).sentence()
 
     @staticmethod
     def _match(places: list[Place], prefix: str) -> Place | None:
