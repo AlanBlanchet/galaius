@@ -1545,6 +1545,76 @@ def test_heartbeats_go_out_while_the_shared_pool_is_full_or_their_content_is_slo
     assert any(said.get("busy") for said in beats), "the late content never went out"
 
 
+def test_heartbeats_keep_their_content_while_reading_the_runs_is_slow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whether a run started for the web works (`busy`) is read beside the beats, never inside one: on a loaded PC that read took
+    longer than `beat_within` and the beats went out bare (2026-12-09). Each beat keeps its content; `busy` follows once the read ends."""
+    from galaius.machine.web_runs import WebRuns
+    release, beats = threading.Event(), []
+    monkeypatch.setattr(WebRuns, "forest", lambda self: (time.sleep(1.0), {"root": [SimpleNamespace(status="running")]})[1])
+    monkeypatch.setattr(MachineRunner, "_beat", lambda self, config: {"busy": self.busy()})
+    monkeypatch.setattr(MachineRunner, "heartbeat_seconds", 0.2)
+    runner = MachineRunner(tmp_path / "machine.json")
+    runner.beat_within = 0.3
+
+    async def heard(socket) -> None:
+        async for message in socket:
+            beats.append(json.loads(message))
+
+    async def main() -> None:
+        async with serve(heard, "127.0.0.1", 0) as server:
+            async with websockets.connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/") as client:
+                _pool_full(release)
+                beating = asyncio.create_task(runner._heartbeat(client, _config(tmp_path, "read_only")))
+                await asyncio.sleep(2.0)
+                beating.cancel()
+                release.set()
+
+    asyncio.run(main())
+    assert len(beats) >= 5 and all("busy" in said for said in beats), beats
+    assert beats[0]["busy"] is False and beats[-1]["busy"] is True, beats
+
+
+def test_queued_steps_never_hold_the_read_of_what_the_server_sends_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Steps run one at a time on the loop's shared pool; with that pool full they wait in their queue. Whatever waits there, the link
+    reads on: the next frames and the server's pings (a held read let pings go unanswered and the server closed the link)."""
+    release, frames = threading.Event(), []
+    config = _config(tmp_path, "read_only")
+
+    async def idle(*_: object) -> None:
+        await asyncio.Event().wait()
+
+    for name in ("_heartbeat", "_report_usage", "_ask_usage", "_leave_when_quiet", "_sync_prompts", "_renew_policy", "_tell_fence"):
+        monkeypatch.setattr(MachineRunner, name, idle)
+    monkeypatch.setattr(MachineRunner, "_execute", lambda self, socket, config, command: asyncio.to_thread(time.sleep, 0))
+    runner = MachineRunner(tmp_path / "machine.json")
+    runner.presence = SimpleNamespace(hear=lambda: frames.append(1))
+    pinged: list[float] = []
+
+    async def send(socket) -> None:
+        for _ in range(80):
+            await socket.send(json.dumps({"type": "command", "command": _command(config.machine_id, "f", "0" * 64, {}).model_dump(mode="json")}))
+        await socket.send(json.dumps({"type": "last"}))
+        started = time.monotonic()
+        await asyncio.wait_for(await socket.ping(), 3)
+        pinged.append(time.monotonic() - started)
+
+    async def main() -> None:
+        async with serve(send, "127.0.0.1", 0) as server:
+            async with websockets.connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/") as client:
+                _pool_full(release)
+                serving = asyncio.create_task(runner._serve(client, config))
+                for _ in range(50):
+                    if pinged and len(frames) == 81:
+                        break
+                    await asyncio.sleep(0.1)
+                release.set()
+                serving.cancel()
+                await asyncio.gather(serving, return_exceptions=True)
+
+    asyncio.run(main())
+    assert len(frames) == 81 and pinged and pinged[0] < 3, (len(frames), pinged)
+
+
 def test_one_slow_heartbeat_content_is_not_logged_a_long_missing_one_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """The minute's `nvidia-smi` makes one beat slow on a loaded computer: the next beat says it, nothing logged (a warning each minute
     filled the lines a problem report carries). Content missing `beat_late_seconds` is logged once."""

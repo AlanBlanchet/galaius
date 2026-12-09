@@ -1551,9 +1551,9 @@ def test_web_runs_are_working_while_a_run_they_launched_still_runs(base: Path, t
     root, launched = str(uuid4()), str(uuid4())
     reg.save_run(reg.AgentRun(run_id=root, provider="claude", name="r", cwd=str(base / "project"), started_at=1.0, exit_code=0))
     reg.save_run(reg.AgentRun(run_id=launched, provider="claude", name="c", cwd=str(base / "project"), parent_run_id=root, started_at=1.0, **child))
-    assert not runs.working()
+    assert not runs.working(runs.forest())
     runs.add(WebRun(run_id=root, root="project"))
-    assert runs.working() is working
+    assert runs.working(runs.forest()) is working
 
 
 @pytest.mark.parametrize(("launched", "questions", "now"), [(5, 0, "working"), (1500, 0, "working"), (0, 150, "working"), (0, 250, "waiting"), (0, 250, "idle"), (250, 0, "busy")])
