@@ -11,6 +11,7 @@ import random
 import time
 import sys
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import UUID
 import websockets
@@ -98,6 +99,12 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
     restart_window_seconds = 180.0
     #: Failed tries in a row (about 10 s with `reconnect_seconds`) before its page is told why.
     report_after_failures = 3
+    #: How long the next try waits on that report at most: it runs on the link's own thread (`_problem_thread`), never the loop's
+    #: shared pool, which a loaded computer's other work fills (2026-12-09 12:43-12:52 UTC, load 40-62: the report waited 9 min
+    #: there for a thread, its POST answering at once when it ran, and the link stayed down with it).
+    problem_within = 30.0
+    #: The one thread that report runs on, shared by every runner of this process.
+    _problem_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="galaius-link-problem")
 
     def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = config_path or self.default_config_path()
@@ -291,7 +298,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                 delay_index, restarting_since = 0, None
             if delay_index == self.report_after_failures:
                 # Still not in after these tries: its page says why (the server forgets it once it is in).
-                await asyncio.to_thread(problems.report, config, "channel_unreachable", self._last_failure, tuple(self._log_ring.lines), self._log_ring.secrets)
+                await self._tell_unreachable(config)
             endpoint = transport.channel_url(config.server_url)
             try:
                 async with transport.channel(
@@ -364,6 +371,17 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             logger.info("reconnecting in %.1f s", delay, extra={"machine_id": config.machine_id})
             await self._wait(delay)
             delay_index += 1
+
+    async def _tell_unreachable(self, config: MachineConfig) -> None:
+        """Its page told why the link is down (`problems.report`), on the link's own thread, waited `problem_within` s at most:
+        past that the report goes on alone and the link tries again."""
+        told = asyncio.get_running_loop().run_in_executor(self._problem_thread, problems.report, config, "channel_unreachable", self._last_failure,
+                                                          tuple(self._log_ring.lines), self._log_ring.secrets)
+        try:
+            await asyncio.wait_for(asyncio.shield(told), self.problem_within)
+        except TimeoutError:
+            logger.warning("its page not told why the link is down within %.0f s: connecting again meanwhile", self.problem_within,
+                           extra={"machine_id": config.machine_id})
 
     def retry_delay(self, failures: int, restarting_since: float | None, now: float | None = None) -> float:
         """How long before the next try, after `failures` failed ones in a row; `restarting_since`: when the server
