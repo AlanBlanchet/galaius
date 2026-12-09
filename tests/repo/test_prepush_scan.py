@@ -41,14 +41,25 @@ def listed(folder: Path, push_range: str) -> list[str]:
     return done.stdout.split()
 
 
+RELEASE = {"pyproject.toml": ('version = "1.0"', 'version = "1.1"'), "uv.lock": ('version = "1.0"', 'version = "1.1"')}
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")
-@pytest.mark.parametrize(("moved_file", "rerun"), [("README.md", False), ("galaius/agents/run.py", True), ("tests/conftest.py", True)])
-def test_a_change_that_passed_reruns_only_the_repository_rules_after_a_rebase_its_files_never_saw(tmp_path: Path, moved_file: str, rerun: bool) -> None:
+@pytest.mark.parametrize(("move", "rerun"), [
+    ({"README.md": ("", "moved")}, False),
+    (RELEASE, False),   # a deploy's version commit
+    ({"galaius/agents/run.py": ("y = 1", "y = 3")}, True),   # the change's own file, far from its lines: the rebase is clean
+    ({"tests/conftest.py": ("", "moved")}, True),
+    ({"uv.lock": ('version = "2.0"', 'version = "2.1"')}, True),   # a dependency
+], ids=["unrelated", "release", "own-file", "conftest", "dependency"])
+def test_a_change_that_passed_reruns_only_the_repository_rules_after_a_rebase_its_files_never_saw(tmp_path: Path, move: dict[str, tuple[str, str]], rerun: bool) -> None:
     (tmp_path / "tests" / "repo").mkdir(parents=True)
     (tmp_path / "tests" / "repo" / "test_folder_size.py").write_text("def test_x(): pass\n")
     (tmp_path / "tests" / "test_mod.py").write_text("import galaius.agents.run\n")
     (tmp_path / "galaius" / "agents").mkdir(parents=True)
     (tmp_path / "galaius" / "agents" / "run.py").write_text("x = 1\n\n\n\n\ny = 1\n")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "p"\nversion = "1.0"\n')
+    (tmp_path / "uv.lock").write_text('[[package]]\nname = "p"\nversion = "1.0"\n\n[[package]]\nname = "dep"\nversion = "2.0"\n')
     git(tmp_path, "init", "-q", "-b", "main")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-qm", "base")
@@ -65,8 +76,9 @@ def test_a_change_that_passed_reruns_only_the_repository_rules_after_a_rebase_it
     (records / key).write_text(git(tmp_path, "rev-parse", "main") + "\n".join(everything) + "\n")
     assert listed(tmp_path, "main..change") == ["tests/repo/test_folder_size.py"], "the same change on the same base"
     git(tmp_path, "checkout", "-q", "main")   # main moves, then the change is rebased on it
-    target = tmp_path / moved_file
-    target.write_text(target.read_text().replace("y = 1", "y = 3") if target.exists() else "moved\n")
+    for name, (old, new) in move.items():
+        target = tmp_path / name
+        target.write_text(target.read_text().replace(old, new, 1) if old else new + "\n")
     git(tmp_path, "add", "-A")
     git(tmp_path, "commit", "-qm", "moved")
     git(tmp_path, "rebase", "-q", "main", "change")
