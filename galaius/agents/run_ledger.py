@@ -472,7 +472,8 @@ class RunLedger:
         run still going, its latest words. Raises `LookupError` for an id no record has."""
         found = self._ids_like(run_id)
         if len(found) != 1:
-            raise LookupError(f"no run {run_id!r} on this computer" if not found else f"{run_id!r} names {len(found)} runs: " + ", ".join(rid[:8] for rid in found))
+            raise LookupError(f"no run {run_id!r} in {self.root}: the run records this galaius reads (one started with its own GALAIUS_AGENTS_DIR keeps "
+                              "its runs in that folder: set it to read them)" if not found else f"{run_id!r} names {len(found)} runs: " + ", ".join(rid[:8] for rid in found))
         full, raw = found[0], self._record(found[0])
         if raw is None:
             raise LookupError(f"the record of {run_id!r} is unreadable")

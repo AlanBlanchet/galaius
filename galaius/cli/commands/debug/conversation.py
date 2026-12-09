@@ -6,6 +6,7 @@ reads ITS conversation by default (`--all` for every conversation on this comput
 Reads local files only: no server, no run derived, no secret printed (a login shows as its 8-character digest, then the e-mail its CLI named when known)."""
 
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -137,12 +138,13 @@ def recent(*, conversation: Annotated[str | None, Parameter(help="A conversation
 
 
 @conversation_app.command
-def last(run_id: list[str], *, chars: Annotated[int, Parameter(help="Clip the report to this many characters; 0 = whole.")] = 4000,
+def last(run_id: list[str] | None = None, *, chars: Annotated[int, Parameter(help="Clip the report to this many characters; 0 = whole.")] = 4000,
          json_out: Annotated[bool, Parameter(name="--json", negative=(), help="One JSON object per run, one per line.")] = False) -> None:
     """How each run ended and what it said last: its last report (the `done` or `error` event, else its latest words when still at
-    work), and the reason when a limit or the system cut it. Takes the short ids the other verbs print."""
+    work), and the reason when a limit or the system cut it. Takes the short ids the other verbs print; none: the newest run of
+    this process's conversation other than the run asking."""
     ledger, failed = RunLedger(), False
-    for ref in run_id:
+    for ref in run_id or [_newest_of_own_conversation(ledger)]:
         try:
             ending = ledger.last_words(ref, text_chars=None if chars == 0 else chars)
         except LookupError as error:
@@ -170,6 +172,18 @@ def last(run_id: list[str], *, chars: Annotated[int, Parameter(help="Clip the re
             print(f"--- no report in its transcript; its record ends: {ending.digest or run.said or '(nothing)'}")
     if failed:
         raise SystemExit(2)
+
+
+def _newest_of_own_conversation(ledger: RunLedger) -> str:
+    """The newest run of this process's conversation (`own_conversation`) other than the run asking; an `ERROR:` line and exit 2
+    when it belongs to none or holds no other run."""
+    scope, me = own_conversation(), os.environ.get("GALAIUS_RUN_ID")
+    rows = [row for row in _rows(ledger, RunQuery(conversation=scope)) if row.run_id != me] if scope else []
+    if not rows:
+        said = f"conversation {scope[:12]} holds no other run" if scope else "this process belongs to no conversation"
+        print(f"ERROR: {said}: name a run (the id `galaius conversation recent` prints).", file=sys.stderr)
+        raise SystemExit(2)
+    return rows[-1].run_id
 
 
 def _table(title: str, groups, rows_shown: int = 8) -> None:
