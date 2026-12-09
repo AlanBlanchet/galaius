@@ -20,7 +20,9 @@ import subprocess
 import hashlib
 import hmac
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from galaius_core import refusal_of, MACHINE_AGENT_REQUESTS, PcFeature, PcFeatures, PROJECTS_ROOT, AgentDeclined, AgentProviderState, MachineAgentAnswer, WebFull, MachineAgentModel, MachineAgentRequest, MachineAgentSettingsUpdate, MachineWorkspaceJob, SubscriptionLimits, WebLoad, MachineRef, ScreenAssertion, ScreenOpenRequest, ScreenReadiness, ScreenStatusRequest
 from galaius.desktop.screen.desk import ScreenDesk
@@ -230,6 +232,53 @@ def test_folders_lists_plain_subfolders_only(base: Path, tmp_path: Path) -> None
     assert _answer(agents, _request("folders")).roots == (PROJECTS_ROOT, "project")
     listing = _answer(agents, _request("folders", root="project"))
     assert [entry.name for entry in listing.entries] == ["src"] and listing.permission == "workspace_write"
+
+
+def test_runs_polls_at_once_share_one_scan_and_leave_the_loop_pool_free(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The web polls this PC's runs every few seconds; on a loaded PC one scan of every run outlasts the poll (2026-12-09, load 40-62:
+    9-13 of the loop's 16 shared threads each scanned for one poll, and the link's heartbeat and reconnect waited behind them).
+    Polls asking at once share one scan, each gets a scan begun after it asked, and the loop's pool keeps threads free."""
+    agents = _agents(base, tmp_path)
+
+    def run() -> str:
+        run_id = str(uuid4())
+        reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", name="r", cwd=str(base / "project"), started_at=1.0, exit_code=0))
+        agents.runs.add(WebRun(run_id=UUID(run_id), root="project"))
+        return run_id
+
+    first = run()
+    scanning, release, scans, at_once, most = threading.Event(), threading.Event(), [], [0], [0]
+    forest = WebRuns.forest
+
+    def slow(runs: WebRuns) -> dict[str, list[reg.AgentRun]]:
+        at_once[0] += 1
+        most[0] = max(most[0], at_once[0])
+        scans.append(time.monotonic())
+        scanning.set()
+        release.wait(10)
+        try:
+            return forest(runs)
+        finally:
+            at_once[0] -= 1
+
+    monkeypatch.setattr(WebRuns, "forest", slow)
+
+    async def polls() -> tuple[list[MachineAgentAnswer], list[MachineAgentAnswer], str]:
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=4))
+        early = [asyncio.create_task(agents.answer(_request("runs"))) for _ in range(12)]
+        await asyncio.to_thread(scanning.wait, 10)
+        second = run()   # written while the first scan runs: every poll asking from now on sees it
+        late = [asyncio.create_task(agents.answer(_request("runs"))) for _ in range(12)]
+        await asyncio.sleep(0.1)
+        # 24 polls in flight, a pool of 4: a thread is still free for the link (its heartbeat, its names to resolve).
+        await asyncio.wait_for(asyncio.to_thread(lambda: None), 2)
+        release.set()
+        return await asyncio.gather(*early), await asyncio.gather(*late), second
+
+    early, late, second = asyncio.run(polls())
+    assert (most[0], len(scans)) == (1, 2)
+    assert all({str(run.run_id) for run in answer.runs} >= {first} for answer in early)
+    assert all({str(run.run_id) for run in answer.runs} == {first, second} for answer in late)
 
 
 def test_only_runs_started_from_the_web_are_reachable(base: Path, tmp_path: Path) -> None:

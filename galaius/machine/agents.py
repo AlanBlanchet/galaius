@@ -415,7 +415,7 @@ class MachineAgents(BaseModel):
             case AgentFoldersRequest():
                 return await asyncio.to_thread(self._folders, request)
             case AgentRunsRequest():
-                return await asyncio.to_thread(self._runs, request)
+                return await asyncio.to_thread(self._runs, request, *await self.runs.snapshot())
             case AgentTailRequest():
                 return await asyncio.to_thread(self._tail, request)
             case AgentMediaRequest():
@@ -627,8 +627,9 @@ class MachineAgents(BaseModel):
                 self.audit(PLACES_LOG, {"op": "project_files", "read": request.op, "root": request.root, "base": request.base,
                                         **request.model_dump(include={"path", "query", "offset"}), "refused": refused, "initiator_account": str(request.initiator_account)})
 
-    def _runs(self, request: AgentRunsRequest) -> MachineAgentAnswer:
-        started, forest = {str(item.run_id): item for item in self.runs.read()}, self.runs.forest()
+    def _runs(self, request: AgentRunsRequest, placed: tuple[WebRun, ...], forest: dict[str, list[reg.AgentRun]]) -> MachineAgentAnswer:
+        """The runs list from `placed` and `forest` (`WebRuns.snapshot`, shared by the polls asking at once)."""
+        started = {str(item.run_id): item for item in placed}
         # A run launched inside a fenced run is inside the same fence.
         fenced = {run.run_id for runs in forest.values() for run in runs if run.fence is not None}
         found, secrets = [], self.secrets
