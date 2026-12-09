@@ -188,3 +188,17 @@ def test_a_venue_that_keeps_dying_is_refused_at_its_own_ceiling():
         f"visual-critic took 3 rounds on {IDS['eng'][:8]}'s work that ended with no verdict (runs {IDS['p1'][:8]}, "
         f"{IDS['p2'][:8]}, {IDS['p3'][:8]}; ceiling 3; 0 of 3 rounds with a verdict)")
     assert _ask("visual-critic", parent=None, for_run="eng") is None   # the person still may
+
+
+def test_critics_a_maker_spawns_with_no_for_are_rounds_on_its_own_work():
+    """2026-12-09: an app-engineer spawned visual-critic and product-critic three times each, only one of them `--for`
+    itself; the ledger read 1 of 3 and the deploy queue refused its at-cap fixes. The spawning run is the maker."""
+    _run("lead")
+    _run("eng", parent="lead")
+    for index, name in enumerate(("p1", "p2", "p3")):
+        _next_turn("eng") if index else None
+        _spawned(name, parent="eng", for_run=None)
+    _next_turn("eng")
+    assert len(CriticRounds.here().spent("visual-critic", IDS["eng"])) == 3
+    assert "visual-critic already took 3 rounds with a verdict" in Spawn(task="review it again", cwd=".", agent="visual-critic",
+                                                                        parent_run_id=IDS["eng"]).naming_refusal()
