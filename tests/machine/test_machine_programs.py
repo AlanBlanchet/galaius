@@ -490,8 +490,15 @@ def test_a_held_login_file_is_the_folders_own_and_moves_only_sealed(tmp_path: Pa
     with caplog.at_level("DEBUG"):
         assert jobs.install("codex", subscription, held=True).step == "signing_in"
         mine = lambda: next(item for item in jobs.states() if item.subscription_id == subscription)
-        signing(jobs, lambda _state: mine().step in ("ready", "failed") or (mine().sign_in is not None and mine().sign_in.code is not None))
-        assert mine().step == "ready" or mine().sign_in.code == "ABCD-EFGH"
+        codes: list[str | None] = []   # one read per look: a sign-in ending between two reads is `ready`, then has no code
+
+        def shown(_state: object) -> bool:
+            now = mine()
+            codes.append(now.sign_in.code if now.sign_in is not None else None)
+            return now.step in ("ready", "failed") or codes[-1] is not None
+
+        signing(jobs, shown)
+        assert "ABCD-EFGH" in codes or mine().step == "ready"
         signing(jobs, lambda _state: mine().step in ("ready", "failed"))
         assert mine().step == "ready"
         held = Subscription.of(subscription)
