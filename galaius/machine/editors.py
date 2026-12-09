@@ -1,13 +1,16 @@
 """The owner's own editor conversations on this PC, one kind per agent CLI (`EditorConversations`): those the web offers him
-to continue, and a COPY of one continued here (the original is never written). `MachineAgents` asks every kind in its
-program's order (`EditorConversations.every`); a CLI with editor conversations is one subclass naming its provider."""
+to continue, and one continued here — Claude's: that very session, never a copy beside it (one conversation, one
+coordinator), and never while another process holds it open. `MachineAgents` asks every kind in its program's order
+(`EditorConversations.every`); a CLI with editor conversations is one subclass naming its provider."""
 
 from __future__ import annotations
 
 import asyncio
+import calendar
 import json
 import logging
 import stat
+import subprocess
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -36,8 +39,7 @@ EDITOR_LIVE_SECONDS = 120
 
 class EditorConversations(ABC):
     """One CLI's own editor conversations on this PC, as `agents` (the PC's current settings) offers them: those `listed`
-    (inside an agent root, never one galaius started), a copy of one `continued` here, and the history a continued copy
-    opens with."""
+    (inside an agent root, never one galaius started), one `continued` here, and the history its run opens with."""
 
     #: The CLI whose conversations these are.
     provider: ClassVar[type[AgentProvider]]
@@ -68,16 +70,22 @@ class EditorConversations(ABC):
 
     @abstractmethod
     async def continued(self, request: AgentContinueRequest) -> MachineAgentAnswer | None:
-        """A copy of `request.session_id` continued here with its text; None: no conversation of this CLI's offered here."""
+        """`request.session_id` continued here with its text; None: no conversation of this CLI's offered here."""
 
-    def history(self, session_id: UUID) -> tuple[str, ...]:
-        """The conversation a copy continues as stream lines its transcript reads (what he typed, what it answered), the
-        copy opening where the editor left off; none when the copy carries its history itself."""
+    def history(self, session_id: UUID, before: float) -> tuple[str, ...]:
+        """The conversation a run continues as stream lines its transcript reads (what he typed, what it answered) until
+        `before` (the run's start: its own turns are its own lines), the run opening where the editor left off; none when
+        the run carries its history itself."""
         return ()
+
+    def refuse_open(self, session_id: UUID, besides: int | None = None) -> None:
+        """Raise `AgentRefused` when a live process other than `besides` (the run's own turn) holds `session_id` open — his
+        editor, a terminal — or when this CLI cannot say: a turn written beside it would split the conversation in two. A
+        CLI whose continued conversation is never his own session (a copy) raises nothing."""
 
 
 class ClaudeEditor(EditorConversations):
-    """Claude Code's transcript files (`MachineAgents.editor_projects`); a copy is Claude's own fork, in the
+    """Claude Code's transcript files (`MachineAgents.editor_projects`); one continued here is resumed itself, in the
     conversation's folder read HERE from its file."""
 
     provider = ClaudeCodeProvider
@@ -88,7 +96,7 @@ class ClaudeEditor(EditorConversations):
     async def continued(self, request: AgentContinueRequest) -> MachineAgentAnswer | None:
         return await asyncio.to_thread(self._continued, request)
 
-    def history(self, session_id: UUID, keep: int = 40) -> tuple[str, ...]:
+    def history(self, session_id: UUID, before: float, keep: int = 40) -> tuple[str, ...]:
         try:
             path = self._file(session_id)
         except PermissionError:
@@ -109,9 +117,11 @@ class ClaudeEditor(EditorConversations):
                 continue
             at = value.get("timestamp")
             try:
-                moment = time.mktime(time.strptime(str(at)[:19], "%Y-%m-%dT%H:%M:%S")) if at else 0.0
+                moment = calendar.timegm(time.strptime(str(at)[:19], "%Y-%m-%dT%H:%M:%S")) if at else 0.0  # UTC (`…Z`)
             except ValueError:
                 moment = 0.0
+            if moment >= before:
+                break
             if kind == "user":
                 said.append(json.dumps({"kind": "prompt", "text": text[:8000], "at": moment}))
             elif kind == "assistant":
@@ -181,7 +191,8 @@ class ClaudeEditor(EditorConversations):
             if stat.S_ISREG(facts.st_mode) and facts.st_mtime >= since:
                 files.append((facts.st_mtime, path))
         found = []
-        launched = reg.session_ids()
+        # A session galaius launched is not his; one it continues in place still is (`WebRun.source`).
+        launched = reg.session_ids() - {str(item.source) for item in self.agents.runs.read() if item.kind == "continued" and item.source}
         for updated, path in sorted(files, reverse=True):
             try:
                 session_id = UUID(path.stem)
@@ -198,24 +209,46 @@ class ClaudeEditor(EditorConversations):
                 break
         return tuple(found)
 
+    def refuse_open(self, session_id: UUID, besides: int | None = None) -> None:
+        try:
+            held = [item for item in ClaudeCodeProvider().live_sessions() if item.get("sessionId") == str(session_id) and item.get("pid") != besides]
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
+            raise AgentRefused("in_editor", "this computer cannot tell whether your editor has this conversation open; "
+                                            "write to it there") from error
+        if held:
+            raise AgentRefused("in_editor", "this conversation is open in your editor on this computer: write to it there, "
+                                            "or close it there and send this again")
+
+    def _continuing(self, session_id: UUID) -> reg.AgentRun | None:
+        """The run of ours that continues his session `session_id` itself, its newest: his next words go to it."""
+        for item in reversed(self.agents.runs.read()):
+            if item.kind == "continued" and item.source == session_id and (run := reg.get_run(str(item.run_id))) is not None \
+                    and run.provider_session_id == str(session_id):
+                return run
+        return None
+
     def _continued(self, request: AgentContinueRequest) -> MachineAgentAnswer | None:
-        """A COPY of the editor conversation continues here with its text (Claude's own fork: the editor's conversation is
-        never written), in the conversation's own folder, and only when it lies inside an agent root."""
+        """His editor conversation continued HERE, itself (Claude's `--resume`, never a fork: one conversation, one
+        coordinator), in the conversation's own folder, only when it lies inside an agent root and no other process holds
+        it open (`refuse_open`, checked by every turn). Asked again, it goes to the run already continuing it."""
         if not (found := self._files(request.session_id)):
             return None
         agents = self.agents
+        if (run := self._continuing(request.session_id)) is not None:
+            return agents.continue_turn(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images))
         agents.runs.refuse_full(request)
         cwd, first, _, _ = self._read(self._file(request.session_id, found))
         root, where = agents.place(cwd)
         if not root:
             raise AgentRefused("folder_closed", "this conversation's folder is not one this computer opens to agents")
+        self.refuse_open(request.session_id)
         folder = agents.folder(root, where)
         run = reg.AgentRun(run_id=str(uuid4()), provider=self.provider.name, name="Editor conversation", task=redact(first, agents.secrets)[:500] or request.text[:500],
-                           cwd=str(folder), project=reg.project_for(str(folder)), permission_mode=agents.permission, session_id=agents.session, continues_session=str(request.session_id), started_at=time.time(),
-                           status="running")
+                           cwd=str(folder), project=reg.project_for(str(folder)), permission_mode=agents.permission, session_id=agents.session,
+                           continues_session=str(request.session_id), provider_session_id=str(request.session_id), started_at=time.time(), status="running")
         reg.save_run(run)
         agents.runs.add(WebRun(run_id=UUID(run.run_id), root=root, path=where, kind="continued", source=request.session_id))
-        agents.continue_turn(run, request.text, request_id=request.id, fork_from=str(request.session_id), media=reg.RunMedia.keep(run.run_id, request.images))
+        agents.continue_turn(run, request.text, request_id=request.id, first=True, media=reg.RunMedia.keep(run.run_id, request.images))
         return MachineAgentAnswer(request_id=request.id, run_id=UUID(run.run_id))
 
 

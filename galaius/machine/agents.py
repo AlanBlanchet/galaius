@@ -839,7 +839,8 @@ class MachineAgents(BaseModel):
         tokens = Subscription.tokens()
         lines = tuple(mask(line.decode("utf-8", "replace"), tokens) for line in data[:whole].split(b"\n") if line)
         if cursor is None and (placed := next((item for item in self.runs.read() if item.run_id == request.run_id and item.source), None)):
-            lines = (*next((said for editor in EditorConversations.every(self) if (said := editor.history(placed.source))), ()), *lines)[-TAIL_LINES:]
+            lines = (*next((said for editor in EditorConversations.every(self) if (said := editor.history(placed.source, before=run.started_at or time.time()))), ()),
+                     *lines)[-TAIL_LINES:]
         return MachineAgentAnswer(request_id=request.id, lines=lines, cursor=start + whole, truncated=skipped, read_messages=self._read_messages(request.run_id),
                                   failed_messages=self._failed_messages(request.run_id))
 
@@ -1700,14 +1701,20 @@ class MachineAgents(BaseModel):
 
     # ---- the owner's own editor conversations ------------------------------------------------
 
-    def continue_turn(self, run: reg.AgentRun, text: str, *, request_id: UUID, fork_from: str | None = None, media: tuple[str, ...] = ()) -> MachineAgentAnswer:
-        """One turn of a continued conversation, the opt-in checked on EVERY turn (turning it off stops the copies too).
-        Its first copies the editor's session `fork_from` at once, one start per request (under the run's lock); every
-        later one is queued durably under the request's id (`EditorTurn`) and started by the run's dispatcher once the
-        turn before it ended, one at a time, in the order sent: a message sent while it answers waits (`turn_end`), as a
-        session's does. The images it shows (`media`, the run's own) are named to it by their files."""
+    def continue_turn(self, run: reg.AgentRun, text: str, *, request_id: UUID, first: bool = False, media: tuple[str, ...] = ()) -> MachineAgentAnswer:
+        """One turn of a continued editor conversation, the opt-in checked on EVERY turn (turning it off stops them too).
+        The `first` starts at once, one start per request (under the run's lock); every later one is queued durably under
+        the request's id (`EditorTurn`) and started by the run's dispatcher once the turn before it ended, one at a time, in
+        the order sent: a message sent while it answers waits (`turn_end`), as a session's does. A run that continues his
+        editor's own session (`continues_in_place`) is refused while another process holds that session open
+        (`EditorConversations.refuse_open`): one conversation, one writer. The images it shows (`media`, the run's own)
+        are named to it by their files."""
         require_continue(self.continue_conversations)
-        if fork_from is None:
+        if continues_in_place(run):
+            for editor in EditorConversations.every(self):
+                if editor.provider.name == run.provider:
+                    editor.refuse_open(UUID(run.provider_session_id or run.run_id), besides=run.pid)
+        if not first:
             delivery = deliver_message(run.run_id, text, sender=reg.PERSON_SENDER, environment=self.environment_in(Path(run.cwd)),
                                        message_id=str(request_id), turn=agent_queue.EditorTurn(media=media, marks=self.folder_marks(Path(run.cwd))))
             delivery.taken("not delivered")
@@ -1719,7 +1726,7 @@ class MachineAgents(BaseModel):
             reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text=text, event_id=str(request_id), media=media)
             said = reg.RunMedia.mentioned(text, (reg.RunMedia.path(run.run_id, name) for name in media))
             try:
-                launch_editor_turn(PROVIDERS[current.provider], current, said, environment=self.environment_in(Path(current.cwd)), fork_from=fork_from)
+                launch_editor_turn(PROVIDERS[current.provider], current, said, environment=self.environment_in(Path(current.cwd)))
             except BaseException:
                 reg.finish(run.run_id, exit_code=1, first=reg.raw_line_count(run.run_id))  # never left "running" by a turn that did not start
                 raise
@@ -1735,6 +1742,11 @@ class MachineAgents(BaseModel):
             text = reg.read_stderr(str(request.run_id), limit=16_000)
             return MachineAgentAnswer(request_id=request.id, lines=tuple(redact(line, self.secrets)[:600] for line in text.splitlines()[-400:] if line.strip()))
         return MachineAgentAnswer(request_id=request.id, lines=tuple(redact(line, self.secrets) for line in self.logs.lines) if self.logs is not None else ())
+
+
+def continues_in_place(run: reg.AgentRun) -> bool:
+    """Whether `run` continues his editor's own session (its provider session is not its own id), never a copy of it."""
+    return run.provider_session_id is not None and run.provider_session_id != run.run_id
 
 
 def require_continue(on: bool) -> None:
