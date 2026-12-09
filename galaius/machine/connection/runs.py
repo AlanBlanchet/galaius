@@ -4,6 +4,7 @@ import asyncio
 import os
 import time
 import traceback
+from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from galaius_core import AgentRevisionRef
@@ -130,6 +131,11 @@ class Runs(Events, MachineFile):
     def web_runs(self) -> WebRuns:
         """The agent runs this computer started for the web (`machine-agent-runs.json` beside the machine file)."""
         return WebRuns.in_folder(self.config_path.parent)
+
+    def folder_marks(self, current: MachineConfig, folder: Path) -> dict[str, str]:
+        """What an agent working in `folder` is told of the web's folders here (`MachineAgents.folder_marks`), from the
+        owner's current settings `current`."""
+        return self._agents(current).folder_marks(folder)
 
     def _agents(self, current: MachineConfig) -> MachineAgents:
         """What answers the web's agent requests, from the owner's current settings `current`."""

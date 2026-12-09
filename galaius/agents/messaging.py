@@ -106,8 +106,9 @@ def check_deliverable(run_id: str, *, sender: str | None = None, policed: bool =
     ``sender`` is the addressing run's own id. An OPERATOR (CLI/panel, no recorded run of their
     own) is never scoped — a human already sees every run it names, the same as `agent_list
     --all-sessions`. An AGENT is scoped to its own conversation the same way `agent_spawn` refuses
-    an unrecorded parent (:func:`galaius.agents.run.run_agent`): a run belonging to a DIFFERENT
-    known session is not this caller's to resume, even though it already holds the id — a leaked
+    an unrecorded parent (:func:`galaius.agents.run.run_agent`): a run of a DIFFERENT known
+    conversation (`reg.same_conversation`: one continued on another surface stays one) is not this
+    caller's to resume, even though it already holds the id — a leaked
     or guessed id from another project/session must not become a live channel into it. Unknown
     ownership on either side (no session recorded yet) is never treated as a mismatch.
     """
@@ -123,7 +124,7 @@ def check_deliverable(run_id: str, *, sender: str | None = None, policed: bool =
                       "galaius started — galaius can watch it, but must not type into it.")
     if sender is not None and run.session_id is not None:
         origin = reg.get_run(sender)
-        if origin is not None and origin.session_id is not None and origin.session_id != run.session_id:
+        if origin is not None and not reg.same_conversation(origin, run):
             return None, (f"ERROR: {run.name!r} belongs to a different session; this run cannot "
                           "message across session boundaries.")
     try:
@@ -321,6 +322,7 @@ def _queue_message(
         run_id = relations.live(named)  # a run handed off: its successor reads it
         if run_id == speaker != named:
             return Delivery(state="error", text=f"ERROR: {named[:8]} handed its work to you: you are the run it would reach.", run_id=named)
+    turn = agent_queue.EditorTurn.taking(turn, reg.get_run(reg.resolve_run_id(run_id) or run_id))
     run, error = check_deliverable(run_id, sender=None if across_conversations else speaker, policed=turn.policed)
     if error:
         return Delivery(state="error", text=error, run_id=run_id)

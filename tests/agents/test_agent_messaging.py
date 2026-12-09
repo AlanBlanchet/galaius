@@ -109,6 +109,88 @@ def test_unknown_session_ownership_on_either_side_is_never_treated_as_a_mismatch
     assert error is None and run.run_id == "r1"
 
 
+# ── One conversation on several surfaces: editor → web → editor, a hand-off ─────────────────
+# 2026-12-09: an editor conversation he continued from the web ran as a copy recorded under the PC's web session; the
+# agents it had spawned in the editor (recorded under the editor's session) were "a different session" to it, and their
+# reports could not reach it. One conversation keeps its agents wherever he continues it; another one stays refused.
+
+
+class _Resumable:
+    can_resume = True
+
+
+def _copy_of(editor_session: str, run_id: str = "copy", **rest) -> reg.AgentRun:
+    """A conversation continued from the web: recorded under the PC's web session, continuing `editor_session`."""
+    register_run(run_id, name="Editor conversation", provider="claude", task="t", pid=1, session_id="web-pc",
+                 provider_session_id=run_id, **rest)
+    reg.mark_continues(run_id, editor_session)
+    return reg.get_run(run_id)
+
+
+def test_a_conversation_continued_from_the_web_messages_its_editor_agents_and_hears_them(monkeypatch):
+    monkeypatch.setattr(messaging, "provider_for", lambda name: _Resumable())
+    _copy_of("editor-a")
+    register_run("child", name="app-engineer", provider="claude", task="t", pid=1, agent="tester", provider_session_id="child", session_id="editor-a")
+    run, error = messaging.check_deliverable("child", sender="copy")
+    assert error is None and run.run_id == "child"
+    run, error = messaging.check_deliverable("copy", sender="child", policed=False)   # its report back
+    assert error is None and run.run_id == "copy"
+
+
+def test_a_continued_conversation_still_cannot_reach_another_conversation(monkeypatch):
+    monkeypatch.setattr(messaging, "provider_for", lambda name: _Resumable())
+    _copy_of("editor-a")
+    register_run("elsewhere", name="tester", provider="claude", task="t", pid=1, agent="tester", provider_session_id="elsewhere", session_id="editor-b")
+    register_run("child", name="app-engineer", provider="claude", task="t", pid=1, agent="tester", provider_session_id="child", session_id="editor-a")
+    register_run("web-other", name="tester", provider="claude", task="t", pid=1, agent="tester", provider_session_id="web-other", session_id="web-pc")
+    register_run("web-elsewhere", name="tester", provider="claude", task="t", pid=1, agent="tester", provider_session_id="web-elsewhere", session_id="web-other-pc")
+    for recipient, sender in (("elsewhere", "copy"), ("web-elsewhere", "copy"), ("child", "web-other"), ("web-other", "child"), ("copy", "elsewhere")):
+        run, error = messaging.check_deliverable(recipient, sender=sender, policed=False)
+        assert run is None and "different session" in error, (recipient, sender)
+
+
+def test_a_web_conversation_resumed_in_the_editor_keeps_the_agents_spawned_there(monkeypatch):
+    """The editor that resumes web run `w` records its spawns under `w`'s vendor session."""
+    monkeypatch.setattr(messaging, "provider_for", lambda name: _Resumable())
+    register_run("w", name="main", provider="claude", task="t", pid=1, agent="tester", provider_session_id="w-vendor", session_id="web-pc")
+    register_run("spawned", name="tester", provider="claude", task="t", pid=1, agent="tester", provider_session_id="spawned", session_id="w-vendor")
+    register_run("stranger", name="tester", provider="claude", task="t", pid=1, agent="tester", provider_session_id="stranger", session_id="x-vendor")
+    assert messaging.check_deliverable("spawned", sender="w")[1] is None
+    assert messaging.check_deliverable("w", sender="spawned")[1] is None
+    assert "different session" in messaging.check_deliverable("stranger", sender="w")[1]
+
+
+def test_a_run_taking_over_a_continued_conversation_keeps_its_editor_agents(monkeypatch):
+    from galaius.agents.catalog import relations
+    monkeypatch.setattr(messaging, "provider_for", lambda name: _Resumable())
+    _copy_of("editor-a")
+    register_run("successor", name="main", provider="claude", task="t", pid=1, agent="tester", provider_session_id="successor", session_id="web-pc")
+    register_run("child", name="app-engineer", provider="claude", task="t", pid=1, agent="tester", provider_session_id="child", session_id="editor-a")
+    assert relations.succeed("copy", "successor", cross_project=True)
+    assert reg.get_run("successor").continues_session == "editor-a"
+    assert messaging.check_deliverable("child", sender="successor")[1] is None
+
+
+def test_an_agents_report_to_a_continued_conversation_is_one_of_its_turns(monkeypatch):
+    """The copy has no role, so a policed turn was refused (« no named agent role »): an agent's message or report opens
+    one of its own turns, as his do, opened by who wrote it; a run with a role keeps its policed turn."""
+    monkeypatch.setattr(messaging, "provider_for", lambda name: _Resumable())
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    monkeypatch.setattr(reg, "_alive", lambda pid: False)
+    copy = _copy_of("editor-a")
+    register_run("child", name="app-engineer", provider="claude", task="t", pid=1, agent="tester", provider_session_id="child", session_id="editor-a")
+    report = agent_queue.MessageTurn(reports=("child",))
+    taken = agent_queue.EditorTurn.taking(report, copy)
+    assert isinstance(taken, agent_queue.EditorTurn) and not taken.policed and taken.reports == ("child",)
+    assert agent_queue.EditorTurn.taking(report, reg.get_run("child")) is report
+    delivery = messaging.queue_message("copy", "## app-engineer child — done\nshipped", sender="child", turn=report)
+    assert delivery.state == "queued", delivery.text
+    item = agent_queue.items_seen("copy")[-1]
+    assert isinstance(item.turn, agent_queue.EditorTurn)
+    prompt = item.turn.prompt(reg.get_run("copy"), item.message_id)
+    assert prompt.endswith("shipped") and not prompt.startswith("## app-engineer")
+
+
 # ── Run ids: what the tool PRINTS must be what it ACCEPTS ───────────────────────────────────
 # `galaius agents list` shows 8-character ids, and every command that takes one demanded the full
 # uuid — so copying an id straight off the tool's own output failed with "no agent run". The panel

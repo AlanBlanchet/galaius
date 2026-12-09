@@ -305,19 +305,35 @@ class EditorTurn(MessageTurn):
     mid_turn = False
     policed = False
 
+    @classmethod
+    def taking(cls, turn: QueuedTurn, run: reg.AgentRun | None) -> QueuedTurn:
+        """`turn` as `run` takes it: a message or a report an agent sends a conversation continued from the editor (a
+        process run with no role, `AgentRun.continues_session`: no policy to resume it under) is one of its turns too,
+        resumed as it was begun; any other, as it is. 2026-12-09: the agents a conversation had spawned in the editor
+        could not report to it once he continued it from the web."""
+        if run is None or run.agent is not None or run.continues_session is None or run.kind != "process" or type(turn) is not MessageTurn:
+            return turn
+        return cls(**{name: getattr(turn, name) for name in MessageTurn.model_fields if name != "kind"})
+
     def prompt(self, run: reg.AgentRun, message_id: str, *, native_images: bool = False, mid_turn: bool = False) -> str | None:
+        """His words as he wrote them; an agent's opened by who wrote it (`relations.heading`)."""
         message = reg.message_for(run.run_id, message_id)
         if message is None:
             return None
-        return self._inline(run, message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run)))
+        text = self._inline(run, message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run)))
+        return "\n\n".join(part for part in (heading(message, run, mid_turn=False), text) if part)
 
     def launch(self, run: reg.AgentRun, prompt: str, *, raw_index: int) -> ContinuationHandle:
         # Circular layers: machine and run import this module.
         from galaius.agents.run import launch_editor_turn
         from galaius.machine.agents import require_continue
         from galaius.machine.connection.runner import MachineRunner
-        require_continue(MachineRunner().load().continue_conversations)
-        return launch_editor_turn(provider_for(run.provider), run, prompt, environment={**Caller.environ(), **self.marks}, raw_index=raw_index, record_locked=True)
+        runner = MachineRunner()
+        current = runner.load()
+        require_continue(current.continue_conversations)
+        # A turn an agent's message opens carries no marks of its own (`taking`): its folder's, read now.
+        marks = self.marks or runner.folder_marks(current, Path(run.cwd))
+        return launch_editor_turn(provider_for(run.provider), run, prompt, environment={**Caller.environ(), **marks}, raw_index=raw_index, record_locked=True)
 
 
 QueuedTurnValue = Annotated[MessageTurn | EditorTurn | CompactionTurn, Field(discriminator="kind")]

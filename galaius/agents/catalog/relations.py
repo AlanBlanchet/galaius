@@ -264,6 +264,8 @@ def succeed(predecessor_id: str, successor_id: str, *, cross_project: bool = Fal
         if predecessor is None or predecessor.successor is not None:
             return False
         reg._merge_record_locked(predecessor_id, {"successor": successor_id})
+    if predecessor.continues_session is not None:   # the conversation it continued stays the successor's
+        reg.mark_continues(successor_id, predecessor.continues_session)
     return True
 
 

@@ -427,6 +427,10 @@ class AgentRun(OlderTokens, ContextGauge):
     root_run_id: str | None = None
     #: Owning caller conversation, independent of run genealogy and the child's vendor session.
     session_id: str | None = Field(default=None, min_length=1, max_length=160, pattern=r"^[A-Za-z0-9._:@+-]+$")
+    #: The conversation its transcript continues when that one was recorded under another session: an editor
+    #: conversation the person continues from the web (`EditorConversations._continued`), carried to a run that takes
+    #: over from it (`relations.succeed`). The runs of that conversation are this run's own (`conversation_ids`).
+    continues_session: str | None = Field(default=None, min_length=1, max_length=160, pattern=r"^[A-Za-z0-9._:@+-]+$")
     spawned_by_event_id: str | None = None
     provider_session_id: str | None = None
     provider_turn_id: str | None = None
@@ -1405,6 +1409,30 @@ def _terminate(pid: int) -> bool:
 
 
 
+def conversation_ids(run: AgentRun) -> frozenset[str]:
+    """The sessions `run`'s conversation answers to, wherever the person continues it: the one it is recorded under, the
+    conversation its transcript continues (`AgentRun.continues_session`: an editor conversation continued from the web),
+    and its own vendor session (the id an editor that resumes it records its spawns under)."""
+    return frozenset(value for value in (run.session_id, run.continues_session, run.provider_session_id) if value)
+
+
+def mark_continues(run_id: str, session_id: str) -> None:
+    """Record that run `run_id` continues conversation `session_id` (`AgentRun.continues_session`); one it already
+    continues is kept."""
+    with record_lock(run_id):
+        if (run := get_run(run_id)) is not None and run.continues_session is None:
+            _merge_record_locked(run_id, {"continues_session": _safe_run_id(session_id)})
+
+
+def same_conversation(one: AgentRun, other: AgentRun) -> bool:
+    """`one` and `other` are runs of one conversation of the person: either's session is among the other's
+    `conversation_ids`. Unknown on either side (no session recorded) is never a mismatch. 2026-12-09: an editor
+    conversation he continued from the web could neither message the agents it had spawned in the editor nor hear their reports."""
+    if one.session_id is None or other.session_id is None:
+        return True
+    return one.session_id in conversation_ids(other) or other.session_id in conversation_ids(one)
+
+
 def resolve_session_id(session_id: str | None = None, *, parent_run_id: str | None = None, cli_harness: bool = False):
     """Resolve only explicit caller context or a recorded parent's owner, never cwd or PID.
 
@@ -1418,9 +1446,9 @@ def resolve_session_id(session_id: str | None = None, *, parent_run_id: str | No
     if supplied is not None:
         supplied = _safe_run_id(supplied)
     if parent is not None and parent.session_id is not None:
-        if supplied is not None and supplied != parent.session_id:
+        if supplied is not None and supplied not in conversation_ids(parent):
             raise ValueError("Session identity conflicts with the recorded parent conversation")
-        return parent.session_id
+        return supplied or parent.session_id
     if supplied is None:
         inherited = environment.get("GALAIUS_SESSION_ID")
         supplied = _safe_run_id(inherited) if inherited is not None else None

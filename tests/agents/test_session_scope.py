@@ -77,6 +77,16 @@ def test_parent_owner_wins_and_conflicting_supplied_owner_is_rejected(monkeypatc
     assert not (reg.agents_dir() / "wrong.json").exists()
 
 
+def test_a_continued_conversation_spawns_into_the_conversation_it_continues_and_no_other(monkeypatch):
+    recorded("copy", "web-pc")
+    reg.mark_continues("copy", "editor-a")
+    monkeypatch.setenv("GALAIUS_PARENT_RUN_ID", "copy")
+    assert reg.resolve_session_id() == "web-pc"
+    assert recorded("there", "editor-a").session_id == "editor-a"
+    with pytest.raises(ValueError, match="conflicts"):
+        recorded("foreign", "editor-b")
+
+
 @pytest.mark.parametrize("parent_id", ["old-parent", "missing-parent"])
 def test_child_harness_thread_cannot_invent_unknown_parent_owner(monkeypatch, parent_id):
     recorded("old-parent")
