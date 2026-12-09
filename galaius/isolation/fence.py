@@ -50,6 +50,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from galaius_core import PROJECTS_ROOT, PlaceLevel
 
+from galaius import mcp_relay
 from galaius.host.atomic_file import replace_held_open
 from galaius.host.paths import UserPaths
 from galaius.host import person_desktop
@@ -179,7 +180,8 @@ MEDIA_SOCKET = f"{EGRESS_MOUNT}/media.sock"
 TOOLS_SOCKET = f"{EGRESS_MOUNT}/tools.sock"
 #: Set by `Outer.serve_tools` on the MCP server it starts for its run, to that run's id: the connection is that community
 #: run's whatever process scope it lives in (one with no scope of its own reads as its launcher's: `galaius.agents.lending`).
-LENT_RUN = "GALAIUS_LENT_RUN"
+#: Defined beside the relay, which reads it too (`mcp_relay.Relay`: such a connection is never answered ahead).
+LENT_RUN = mcp_relay.LENT_RUN
 #: Connections `Outer.serve_tools` serves at once: its CLI holds one.
 TOOLS_CONNECTIONS = 2
 #: The MCP server a lending fence's CLI starts inside (`python -I -c TOOLS_PIPE TOOLS_SOCKET`): its standard input and
