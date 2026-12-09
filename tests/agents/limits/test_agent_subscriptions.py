@@ -416,6 +416,41 @@ def test_a_subscription_takes_the_owners_hooks_permissions_and_instructions_and_
     assert (tree(home / ".claude"), tree(home / ".codex")) == before
 
 
+def test_two_writers_of_one_hook_at_once_both_land_and_an_unchanged_one_is_left_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-08: two resumes in one process wrote the same hook through one temporary named by the process id; the
+    second rename found it gone and the resume was refused (« [Errno 2] … .delivery-gate.py.<pid>.tmp »)."""
+    from galaius.agents.limits import subscriptions
+
+    subscription = Subscription.create(uuid4(), "claude")
+    hook = subscription.folder / "hooks" / "delivery-gate.py"
+    hook.parent.mkdir(parents=True)
+    both_written = threading.Barrier(2, timeout=5)
+    renamed = subscriptions.replace_held_open
+
+    def rename_once_both_wrote(source: Path, target: Path) -> None:
+        both_written.wait()   # each writer's temporary is on disk before either renames
+        renamed(source, target)
+
+    monkeypatch.setattr(subscriptions, "replace_held_open", rename_once_both_wrote)
+    failed: list[BaseException] = []
+
+    def write(content: bytes) -> None:
+        try:
+            Subscription._replace(hook, content)
+        except BaseException as error:  # noqa: BLE001 - the failure is the finding
+            failed.append(error)
+
+    writers = [threading.Thread(target=write, args=(content,)) for content in (b"print('a')\n", b"print('b')\n")]
+    for writer in writers:
+        writer.start()
+    for writer in writers:
+        writer.join()
+    assert failed == [] and hook.read_bytes() in (b"print('a')\n", b"print('b')\n")
+    assert [path.name for path in hook.parent.iterdir()] == ["delivery-gate.py"]   # no temporary left behind
+    monkeypatch.setattr(subscriptions, "replace_held_open", lambda source, target: pytest.fail("an unchanged hook is rewritten"))
+    Subscription._replace(hook, hook.read_bytes())
+
+
 def test_a_subscription_takes_the_owners_memory_notes_and_synced_skills_never_over_a_newer_one_never_a_session() -> None:
     """2026-11-23: the web conversation's folder held no memory note and no synced skill (13 of its 60 skills) while the editor's
     default login held them: every app turn started without. Notes and skills only; a transcript beside them never moves
