@@ -48,11 +48,6 @@ def session_of(run: reg.AgentRun) -> UUID:
         raise AgentRefused("not_here", "this conversation's CLI session cannot move to another computer") from None
 
 
-def session_home(program: AgentProvider, run: reg.AgentRun) -> Path:
-    """The login folder holding `run`'s CLI session: its fence's own state folder, else its login's."""
-    return run.fence.state / program.name if run.fence is not None else reg.login_folder(program, run.subscription)
-
-
 def whole(program: AgentProvider, run_id: str, names: set[str]) -> bool:
     """Whether a conversation of `program` whose archive holds `names` continues: its CLI session is in it, or its stream
     writes that session again on the PC taking it (`AgentProvider.rebuilds_sessions`)."""
@@ -73,7 +68,7 @@ class RunPackFiles(BaseModel):
             yield f"{RUN}/{run_id}{suffix}", registry / f"{run_id}{suffix}"
         for path in sorted(registry.glob(f"{run_id}.media.*")):
             yield f"{RUN}/{path.name}", path
-        home, session = session_home(self.program, self.run), str(session_of(self.run))
+        home, session = reg.session_home(self.program, self.run), str(session_of(self.run))
         folder = self.program.session_folder(home, Path(self.run.cwd))
         for path in self.program.session_files(home, Path(self.run.cwd), session):
             if path.name not in Subscription.CREDENTIALS and self.program.carries(parts := path.relative_to(folder).parts, session):

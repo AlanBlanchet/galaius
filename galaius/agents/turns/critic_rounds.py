@@ -12,6 +12,11 @@ resets the count. An agent asking for one more past the cap is refused, in one l
 cannot pass off as the person; the ledger is a file of the same user's, a guard against loops, not against an agent
 set on editing it.
 
+A panel stays open only while none of its critics has answered: an ask in the same turn after an answer is the next round
+(2026-12-09: an app-engineer asked ux and visual critics six times in one long turn, the ledger read 2 of 3 and never
+refused). The maker's work is also its branch (`artifact_of`): a fresh maker on the same branch, handed nothing, inherits
+the rounds spent on it.
+
 A round counts once its run reached a verdict (PASS, FAIL, PARTIAL) or while it is still on it; one whose run ended with
 no verdict (killed, timed out, BLOCKED) judged nothing and is counted apart (`CriticCap.unjudged`, its own ceiling: a
 venue that keeps dying never starts critics for ever). 2026-12-08: test PCs killed six times in one night used the cap up
@@ -22,6 +27,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 from typing import Self
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -30,13 +36,19 @@ from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
 from galaius.agents.catalog.track import VERDICT
 from galaius.agents import registry as reg
+from galaius.agents.providers import PROVIDERS
 from galaius.config.settings import Config
 from galaius.config.settings import CriticCap
 
 
+#: How much of a maker's saved conversation is read for the branch it works on (`artifact_of`): its end.
+TRANSCRIPT_TAIL = 2 << 20
+
+
 class Round(BaseModel):
     """One ask of critic `role` for maker `maker`, taken by run `run_id` at `at`; asked by run `asker` in its turn
-    `turn` (None: the person)."""
+    `turn` (None: the person), as part of round `panel` (the asks given while it was open: `CriticRounds.open_panel`), on
+    the maker's branch `artifact` (`artifact_of`; None: no branch known)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -46,10 +58,15 @@ class Round(BaseModel):
     at: float
     asker: str | None = None
     turn: str | None = None
+    panel: str | None = None
+    artifact: str | None = None
 
-    def ask(self) -> tuple[str, str]:
-        """What makes it one round: the asker's turn (a panel asked at once is one), else itself (the person's ask)."""
-        return (self.asker, self.turn) if self.asker is not None and self.turn is not None else ("", f"{self.run_id}@{self.at}")
+    def ask(self) -> str:
+        """What makes it one round: its panel; written by a runtime that kept none, the asker's turn; else itself (the
+        person's ask)."""
+        if self.panel is not None:
+            return self.panel
+        return f"{self.asker}/{self.turn}" if self.asker is not None and self.turn is not None else f"{self.run_id}@{self.at}"
 
 
 class CriticRounds(BaseModel):
@@ -67,17 +84,22 @@ class CriticRounds(BaseModel):
         with reg.shared_state("critic-rounds") as (raw, _write, _keep):
             return _rounds(raw)
 
-    def asked(self, role: str, maker: str) -> list[tuple[Round, bool]]:
-        """Every ask of critic `role` on `maker`'s work (for any run whose hand-off chain ends where `maker`'s does), oldest
-        first, one per ask (`Round.ask`): its round (the first of its runs to reach a verdict, else its first run) and whether
-        it is judged (`judged`) by any of its runs."""
-        live, ends = relations.live(maker), {}
-        asks: dict[tuple[str, str], list[Round]] = {}
+    def _asks(self, role: str, maker: str) -> dict[str, list[Round]]:
+        """Every ask of critic `role` on `maker`'s work, oldest first, its runs' entries by round (`Round.ask`): for any run
+        whose hand-off chain ends where `maker`'s does, or on the branch `maker` works on (`artifact_of`)."""
+        live, ends, artifact = relations.live(maker), {}, artifact_of(maker)
+        asks: dict[str, list[Round]] = {}
         for entry in self._ledger():
-            if entry.role == role and ends.setdefault(entry.maker, relations.live(entry.maker)) == live:
+            if entry.role == role and ((artifact is not None and entry.artifact == artifact)
+                                       or ends.setdefault(entry.maker, relations.live(entry.maker)) == live):
                 asks.setdefault(entry.ask(), []).append(entry)
+        return asks
+
+    def asked(self, role: str, maker: str, asks: dict[str, list[Round]] | None = None) -> list[tuple[Round, bool]]:
+        """Every ask of critic `role` on `maker`'s work (`asks`, else `_asks`), one per round: its round (the first of its runs
+        to reach a verdict, else its first run) and whether it is judged (`judged`) by any of its runs."""
         found = []
-        for taken in asks.values():
+        for taken in (self._asks(role, maker) if asks is None else asks).values():
             judged = next((entry for entry in taken if judged_by(entry)), None)
             found.append((taken[0] if judged is None else judged, judged is not None))
         return found
@@ -108,15 +130,25 @@ class CriticRounds(BaseModel):
         live = relations.live(sender)
         return sender if any(relations.live(maker) == live for maker in taken) else taken[-1]
 
+    def open_panel(self, role: str | None, maker: str | None, *, asker: str | None, turn: str | None) -> str | None:
+        """The round an ask of critic `role` on `maker`'s work by run `asker` in its turn `turn` joins (`Round.panel`): that
+        turn's newest round of the role while none of its critics has answered it yet (a blind panel asked at once); None
+        when the ask opens a round of its own (the person's, the first of a turn, one after an answer). Read before the ask
+        is given: once given, the critic it goes to is at work on it."""
+        if asker is None or turn is None or role is None or maker is None or role not in self.cap.roles:
+            return None
+        return _open(self._asks(role, maker), asker, turn)
+
     def refusal(self, role: str | None, maker: str | None, *, asker: str | None, turn: str | None) -> str | None:
         """Why agent run `asker` may not ask critic `role` for one more round on `maker`'s work in its turn `turn`; None when
-        it may, when the role judges nothing, when it is for no maker, when the person asks (`asker` None), or when this
-        turn's round is already counted (another critic of the same panel)."""
+        it may, when the role judges nothing, when it is for no maker, when the person asks (`asker` None), or when the ask
+        joins a round still open (`open_panel`: another critic of the same panel)."""
         if asker is None or role is None or maker is None or role not in self.cap.roles:
             return None
-        asked = self.asked(role, maker)
-        if (asker, turn) in {entry.ask() for entry, _judged in asked}:
+        asks = self._asks(role, maker)
+        if turn is not None and _open(asks, asker, turn) is not None:
             return None
+        asked = self.asked(role, maker, asks)
         spent = [entry for entry, judged in asked if judged]
         dead = [entry for entry, judged in asked if not judged]
         unjudged = f"; {len(dead)} more ended with no verdict, not counted (runs {_runs(dead)})" if dead else ""
@@ -131,15 +163,19 @@ class CriticRounds(BaseModel):
                     "person for another round.")
         return None
 
-    def note(self, role: str | None, maker: str | None, run_id: str, *, asker: str | None, turn: str | None, at: float | None = None) -> None:
-        """Write down that run `run_id` of critic `role` took an ask for `maker` (nothing when the role judges nothing or it
-        is for no maker)."""
+    def note(self, role: str | None, maker: str | None, run_id: str, *, asker: str | None, turn: str | None,
+             panel: str | None = None, at: float | None = None) -> None:
+        """Write down that run `run_id` of critic `role` took an ask for `maker`, in round `panel` (`open_panel`, read before
+        the ask was given; None: a round of its own), on the branch `maker` works on (nothing when the role judges nothing
+        or it is for no maker)."""
         if role is None or maker is None or role not in self.cap.roles:
             return
         moment = time.time() if at is None else at
+        artifact = artifact_of(maker)
         with reg.shared_state("critic-rounds") as (raw, write, _keep):
             rounds = [entry for entry in _rounds(raw) if moment - entry.at <= self.cap.kept_days * 86400]
-            rounds.append(Round(role=role, maker=maker, run_id=run_id, at=moment, asker=asker, turn=turn))
+            rounds.append(Round(role=role, maker=maker, run_id=run_id, at=moment, asker=asker, turn=turn,
+                                panel=panel or f"{run_id}@{moment}", artifact=artifact))
             write(json.dumps([entry.model_dump() for entry in rounds]).encode())
 
 
@@ -158,6 +194,72 @@ def judged_by(entry: Round) -> bool:
         return True
     word = VERDICT.search(report.text)
     return word is not None and word.group(1) != "BLOCKED"
+
+
+def _open(asks: dict[str, list[Round]], asker: str, turn: str) -> str | None:
+    """`CriticRounds.open_panel` over `asks` (`CriticRounds._asks`)."""
+    mine = [(key, taken) for key, taken in asks.items() if (taken[0].asker, taken[0].turn) == (asker, turn)]
+    if not mine:
+        return None
+    key, taken = max(mine, key=lambda item: item[1][-1].at)
+    return key if all(_at_work(entry) for entry in taken) else None
+
+
+def _at_work(entry: Round) -> bool:
+    """Whether the run that took ask `entry` is still on it: no answer to it yet."""
+    from galaius.agents.turns.handback import Report
+
+    run = reg.get_run(entry.run_id)
+    return run is not None and (Report.of(run) if entry.asker is None else Report.answering(run, entry.asker)).pending
+
+
+def artifact_of(maker: str) -> str | None:
+    """The branch run `maker` works on, as `<its repository's git folder>#<branch>`: the newest linked git worktree its
+    CLI's saved conversation says it worked in (`AgentProvider.transcript_place`); None when it names none — only main
+    checkouts, a detached worktree, a CLI saving no folder, no record. Two makers on one branch work on one artifact."""
+    run = reg.get_run(maker)
+    program = None if run is None else PROVIDERS.get(run.provider)
+    if run is None or program is None:
+        return None
+    try:
+        files = program.session_files(reg.session_home(program, run), Path(run.cwd or "."), run.provider_session_id or run.run_id)
+        with files[0].open("rb") as handle:
+            handle.seek(max(0, files[0].stat().st_size - TRANSCRIPT_TAIL))
+            lines = handle.read().decode(errors="replace").splitlines()
+    except (OSError, ValueError, NotImplementedError, IndexError):
+        return None
+    seen: set[str] = set()
+    for line in reversed(lines):
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            continue
+        folder = program.transcript_place(raw)[0] if isinstance(raw, dict) else ""
+        if folder and folder not in seen:
+            seen.add(folder)
+            if (branch := _worktree_branch(Path(folder))) is not None:
+                return branch
+    return None
+
+
+def _worktree_branch(folder: Path) -> str | None:
+    """`<repository's git folder>#<branch>` of the linked git worktree holding `folder` (its `.git` a file naming a git
+    folder that has a `commondir`); None in a main checkout or a submodule's, on a detached HEAD, or outside any."""
+    for place in (folder, *folder.parents):
+        dot = place / ".git"
+        if dot.is_dir():
+            return None
+        if not dot.is_file():
+            continue
+        try:
+            named = dot.read_text().strip().removeprefix("gitdir:").strip()
+            git = (place / named).resolve()
+            common = (git / (git / "commondir").read_text().strip()).resolve()
+            head = (git / "HEAD").read_text().strip()
+        except OSError:
+            return None
+        return f"{common}#{head.removeprefix('ref: refs/heads/')}" if head.startswith("ref: refs/heads/") else None
+    return None
 
 
 def _runs(rounds: list[Round]) -> str:

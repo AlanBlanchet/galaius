@@ -385,6 +385,7 @@ def _queue_message(
         asked_in = turn_of(asker)
         if (capped := rounds.refusal(run.agent, maker, asker=asker, turn=asked_in)) is not None:
             return Delivery(state="error", text=f"ERROR: {capped}", run_id=run.run_id)
+        panel = rounds.open_panel(run.agent, maker, asker=asker, turn=asked_in)   # read before it is queued: the critic is at work on it then
         try:
             # The queue intent is durable before either transcript append. A crash after this
             # point leaves a recoverable pending item instead of an invisible message.
@@ -406,7 +407,7 @@ def _queue_message(
             reg._merge_record_locked(run.run_id, {"held_at": None})
         if for_run is not None:
             reg.note_asker_locked(run.run_id, for_run)
-        rounds.note(run.agent, maker, run.run_id, asker=asker, turn=asked_in)
+        rounds.note(run.agent, maker, run.run_id, asker=asker, turn=asked_in, panel=panel)
         if kind is Relation.OTHER and speaker in relations.works_for(reg.get_run(run.run_id) or run):
             kind = Relation.ASKER  # its message asks (`enqueue_locked`): the run now works for it
         recorded_id = None if entry is None else reg.record_message_event_locked(

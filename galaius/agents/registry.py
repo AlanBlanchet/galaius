@@ -1930,6 +1930,11 @@ def login_folder(program: AgentProvider, pinned: RunSubscription | None) -> Path
     return Subscription.of(pinned.subscription_id).folder if pinned is not None and pinned.subscription_id is not None else Subscription.default_home(program, os.environ)
 
 
+def session_home(program: AgentProvider, run: AgentRun) -> Path:
+    """The login folder holding `run`'s CLI session: its fence's own state folder, else its login's."""
+    return run.fence.state / program.name if run.fence is not None else login_folder(program, run.subscription)
+
+
 def resumable(program: AgentProvider, run: AgentRun, session: str, environment: Mapping[str, str]) -> dict[str, str]:
     """`environment` for the next turn of `run` resuming `session` on `program`'s CLI: on the login `run` is pinned to
     (`RunSubscription.bound`), else on this PC's own whoever's process asked (`Subscription.unpinned`: a pinned run
