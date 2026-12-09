@@ -57,7 +57,7 @@ from galaius.agents.messaging import deliver_message, queue_message, retract
 from galaius.agents.providers import PROJECT_SETTINGS_OFF, PROVIDERS, UNTRUSTED_FOLDERS, program_providers, provider_for
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
 from galaius.agents.run import launch_editor_turn, load_policy, rank_candidates, run_agent
-from galaius.agents.try_login import try_login
+from galaius.agents.limits.try_login import try_login
 from galaius.agents.policy import Policy
 from galaius.agents.limits.warm import WarmStart
 from galaius.config.user import UserConfig
