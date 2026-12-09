@@ -23,6 +23,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 import websockets
+from websockets.asyncio.server import serve
 from pydantic import SecretStr
 from galaius_core import ConnectionResourceRef, FunctionImplementation, MachineCommand, MachineDataRequest, MachineFileQuery, MachineRef, ModelImplementation, PortSpec, ScriptFile, ScriptImplementation, UserModelOrigin, WorkflowInterface, WorkflowKey, WorkflowNode, WorkflowRevision, WorkflowRevisionRef
 
@@ -198,6 +199,11 @@ def test_model_input_path_rejects_files_outside_machine_workspace(tmp_path: Path
     assert MachineRunner._model_input_path("photo.jpg", workspace) == photo
     with pytest.raises(ValueError, match="under the machine working directory"):
         MachineRunner._model_input_path("escape.jpg", workspace)
+
+
+def _no_socket(*_args: object) -> None:
+    """A faked `websockets.connect` opens nothing: no TCP socket is opened for it (`transport.opened`)."""
+    return None
 
 
 def _config(tmp_path: Path, permission_ceiling: str) -> MachineConfig:
@@ -393,6 +399,7 @@ def test_a_server_mid_deploy_is_retried_and_a_refused_token_stops(tmp_path: Path
         raise PermissionError("stop here")
 
     monkeypatch.setattr(websockets, "connect", connect)
+    monkeypatch.setattr(transport, "opened", _no_socket)
     runner = MachineRunner(tmp_path / "machine.json")
     runner.reconnect_seconds, runner.restart_window_seconds = (0,), 0
     if retried:
@@ -419,6 +426,7 @@ def test_one_refusal_of_the_token_is_not_a_revoked_pc(tmp_path: Path, monkeypatc
         raise PermissionError("accepted: stop here")
 
     monkeypatch.setattr(websockets, "connect", connect)
+    monkeypatch.setattr(transport, "opened", _no_socket)
     runner = MachineRunner(tmp_path / "machine.json")
     runner.reconnect_seconds, runner.restart_window_seconds = (0,), 0
     with pytest.raises(PermissionError):
@@ -442,6 +450,7 @@ def test_a_channel_that_keeps_failing_tells_its_page_why_once(tmp_path: Path, mo
         raise OSError(f"[SSL: CERTIFICATE_VERIFY_FAILED] while sending {token}")
 
     monkeypatch.setattr(websockets, "connect", connect)
+    monkeypatch.setattr(transport, "opened", _no_socket)
     def post(url, timeout, **options):
         # Only what this channel's failure posts: on a loaded computer the runner's other upkeep (the error counter's flush, a
         # watcher's own report) falls inside this run and made a third post (2026-11, 2026-12-07 at load 115).
@@ -1460,6 +1469,7 @@ def test_a_report_of_why_the_link_is_down_never_holds_the_next_try(tmp_path: Pat
         return False
 
     monkeypatch.setattr(websockets, "connect", connect)
+    monkeypatch.setattr(transport, "opened", _no_socket)
     monkeypatch.setattr(problems, "report", report)
     runner = MachineRunner(tmp_path / "machine.json")
     runner.reconnect_seconds, runner.problem_within = (0,), 0.2
@@ -1469,5 +1479,67 @@ def test_a_report_of_why_the_link_is_down_never_holds_the_next_try(tmp_path: Pat
             asyncio.run(runner.connect(_config(tmp_path, "read_only")))
     finally:
         stuck.set()
-    assert len(tries) == 7 and time.monotonic() - started < 8, "the tries went on past the report"
-    assert threads and threads[0].startswith("galaius-link-problem"), threads
+    assert len(tries) == 7 and time.monotonic() - started < 8, "the tries waited on the report"
+    assert threads and threads[0].startswith("galaius-link"), threads
+
+
+def _pool_full(release: threading.Event) -> None:
+    """The running loop's shared pool, every thread held until `release` (a loaded computer's other work)."""
+    loop = asyncio.get_running_loop()
+    loop.set_default_executor(ThreadPoolExecutor(max_workers=2))
+    for _ in range(6):
+        loop.run_in_executor(None, release.wait, 30)
+
+
+def test_a_try_gets_in_by_name_while_the_shared_pool_is_full() -> None:
+    """The server is reached by name: the loop resolves names on its shared pool, so a full pool failed every try (2026-12-09).
+    The link opens its socket on its own threads (`transport.opened`)."""
+    release = threading.Event()
+
+    async def main() -> float:
+        async with serve(lambda socket: socket.wait_closed(), "127.0.0.1", 0) as server:
+            endpoint = f"ws://localhost:{server.sockets[0].getsockname()[1]}/"
+            _pool_full(release)
+            started = time.monotonic()
+            try:
+                sock = await transport.off_loop(3, transport.opened, endpoint, 3)
+                async with transport.channel(endpoint, "token", open_timeout=3, sock=sock):
+                    return time.monotonic() - started
+            finally:
+                release.set()
+
+    assert asyncio.run(main()) < 3
+
+
+def test_heartbeats_go_out_while_the_shared_pool_is_full_or_their_content_is_slow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server shows a PC online only while its heartbeats arrive: none waits on the loop's shared pool, nor past `beat_within` on
+    what it says; the next beat says what the slow one came back with."""
+    release, slow, beats = threading.Event(), threading.Event(), []
+
+    def beat(self, config) -> dict[str, object]:
+        slow.wait(10)
+        return {"busy": True}
+
+    monkeypatch.setattr(MachineRunner, "_beat", beat)
+    monkeypatch.setattr(MachineRunner, "heartbeat_seconds", 0.2)
+    runner = MachineRunner(tmp_path / "machine.json")
+    runner.beat_within = 0.2
+
+    async def heard(socket) -> None:
+        async for message in socket:
+            beats.append(json.loads(message))
+
+    async def main() -> None:
+        async with serve(heard, "127.0.0.1", 0) as server:
+            async with websockets.connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/") as client:
+                _pool_full(release)
+                beating = asyncio.create_task(runner._heartbeat(client, _config(tmp_path, "read_only")))
+                await asyncio.sleep(1.0)
+                slow.set()
+                await asyncio.sleep(0.5)
+                beating.cancel()
+                release.set()
+
+    asyncio.run(main())
+    assert len(beats) >= 4 and "busy" not in beats[0], beats
+    assert any(said.get("busy") for said in beats), "the late content never went out"

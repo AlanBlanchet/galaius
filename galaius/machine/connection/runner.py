@@ -11,7 +11,6 @@ import random
 import time
 import sys
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import UUID
 import websockets
@@ -99,12 +98,11 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
     restart_window_seconds = 180.0
     #: Failed tries in a row (about 10 s with `reconnect_seconds`) before its page is told why.
     report_after_failures = 3
-    #: How long the next try waits on that report at most: it runs on the link's own thread (`_problem_thread`), never the loop's
-    #: shared pool, which a loaded computer's other work fills (2026-12-09 12:43-12:52 UTC, load 40-62: the report waited 9 min
-    #: there for a thread, its POST answering at once when it ran, and the link stayed down with it).
+    #: How long the next try waits on that report at most (`transport.off_loop`; 2026-12-09 it waited 9 min for a thread of the loop's
+    #: shared pool, its POST answering at once when it ran, and the link stayed down with it).
     problem_within = 30.0
-    #: The one thread that report runs on, shared by every runner of this process.
-    _problem_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="galaius-link-problem")
+    #: How long a try waits for its socket (name resolved, TCP open; `transport.opened`), then as long again for the handshake.
+    open_within = 10.0
 
     def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = config_path or self.default_config_path()
@@ -301,10 +299,12 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                 await self._tell_unreachable(config)
             endpoint = transport.channel_url(config.server_url)
             try:
+                sock = await transport.off_loop(self.open_within, transport.opened, endpoint, self.open_within, late=lambda late: late and late.close())
                 async with transport.channel(
                     endpoint,
                     config.token.get_secret_value(),
-                    open_timeout=10,
+                    sock=sock,
+                    open_timeout=self.open_within,
                     close_timeout=3,
                     ping_interval=15,
                     # A message to an agent may show images (`PcFeature.AGENT_IMAGES`): the largest request carrying them.
@@ -375,10 +375,9 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
     async def _tell_unreachable(self, config: MachineConfig) -> None:
         """Its page told why the link is down (`problems.report`), on the link's own thread, waited `problem_within` s at most:
         past that the report goes on alone and the link tries again."""
-        told = asyncio.get_running_loop().run_in_executor(self._problem_thread, problems.report, config, "channel_unreachable", self._last_failure,
-                                                          tuple(self._log_ring.lines), self._log_ring.secrets)
         try:
-            await asyncio.wait_for(asyncio.shield(told), self.problem_within)
+            await transport.off_loop(self.problem_within, problems.report, config, "channel_unreachable", self._last_failure,
+                                     tuple(self._log_ring.lines), self._log_ring.secrets)
         except TimeoutError:
             logger.warning("its page not told why the link is down within %.0f s: connecting again meanwhile", self.problem_within,
                            extra={"machine_id": config.machine_id})
