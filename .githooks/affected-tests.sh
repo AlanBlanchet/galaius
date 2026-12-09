@@ -31,7 +31,35 @@ while IFS= read -r file; do
   [ -f "$file" ] && files+=("$file")
 done < <(printf '%s\n' "$picked" | grep -v '^$' | sort -u)
 [ "${#files[@]}" -gt 0 ] || exit 0
-[ -z "${PREPUSH_LIST_ONLY:-}" ] || { printf '%s\n' "${files[@]}"; exit 0; }   # what a push would run, for tests/repo/test_prepush_scan.py
+all_files=("${files[@]}")
+
+# A change that passed here once is not retested after a rebase (2026-12-09: a 45 min run lost the race to a moving main eight
+# times, each rebase starting it over). A pass is recorded under the change's own `git patch-id` (the same after a clean rebase):
+# the base it ran on, then its test files. A push of that change on a newer base reruns only the repository's rules (they judge
+# the whole tree) and any test file new to it, unless the base's move touched one of the change's files, one of those tests, a
+# conftest.py, pyproject.toml or uv.lock: then everything runs. A single A..B range only; GitHub still runs every test after.
+records="$(git rev-parse --path-format=absolute --git-common-dir)/prepush-passed" key=""
+if [ "$#" = 1 ] && case "$1" in *...*|-*) false ;; *..*) true ;; *) false ;; esac; then
+  base="${1%%..*}" tip="${1##*..}"
+  key="$(git diff --binary "$base" "$tip" | git patch-id --stable | cut -d' ' -f1)"
+fi
+if [ -n "$key" ] && [ -f "$records/$key" ]; then
+  passed_on="$(head -1 "$records/$key")"
+  if git cat-file -e "$passed_on^{commit}" 2>/dev/null; then
+    moved="$(git diff --name-only "$passed_on" "$base" | grep -v '^$' || true)"
+    own="$( { git diff --name-only "$base" "$tip"; tail -n +2 "$records/$key"; } | grep -v '^$' || true)"
+    if ! printf '%s\n' "$moved" | grep -qE '(^|/)(conftest\.py|pyproject\.toml|uv\.lock)$' \
+       && [ -z "$(printf '%s\n' "$moved" | grep -Fx -f <(printf '%s\n' "$own") || true)" ]; then
+      files=()
+      for file in "${all_files[@]}"; do
+        if printf '%s\n' "$repo_rules" | grep -qFx "$file" || ! tail -n +2 "$records/$key" | grep -qFx "$file"; then files+=("$file"); fi
+      done
+      echo "pre-push: this change passed $(( ${#all_files[@]} - ${#files[@]} )) of its test file(s) here on ${passed_on:0:8}; the base moved without touching them: not rerun" >&2
+    fi
+  fi
+fi
+[ -z "${PREPUSH_LIST_ONLY:-}" ] || { [ "${#files[@]}" = 0 ] || printf '%s\n' "${files[@]}"; exit 0; }   # what a push would run, for tests/repo/test_prepush_scan.py
+[ "${#files[@]}" -gt 0 ] || exit 0
 echo "pre-push: ${#files[@]} test file(s) touched by this push, run here first (Linux, batches of ${BATCH}):" >&2
 
 # The batches start when this computer is quiet: its tests have per-test time bounds (90 s, a cold console child, an ffmpeg clip) a
@@ -68,10 +96,18 @@ uv run --frozen -q uv build --wheel --quiet --out-dir out/tests/prepush-wheel >/
   || echo "pre-push: could not build the wheel (offline?); a wheel test may fail" >&2
 rm -rf out/tests/prepush-wheel
 failed=0
-quiet  # once for the whole push: a wait per batch would add up to nine times its bound
+# Once for the whole push (a wait per batch would add up to nine times its bound), and only for tests with time bounds: the
+# repository's rules alone (a re-push after a rebase) start at once.
+[ -z "$(printf '%s\n' "${files[@]}" | grep -vFx -f <(printf '%s\n' "$repo_rules") || true)" ] || quiet
 for ((start = 0; start < ${#files[@]}; start += BATCH)); do
   pytest_batch "${files[@]:start:BATCH}" >&2 || failed=1
 done
-[ "$failed" = 0 ] && exit 0
+if [ "$failed" = 0 ]; then
+  if [ -n "$key" ] && mkdir -p "$records"; then
+    find "$records" -type f -mtime +14 -delete 2>/dev/null
+    { git rev-parse "$base"; printf '%s\n' "${all_files[@]}"; } > "$records/$key.$$" && mv "$records/$key.$$" "$records/$key"
+  fi
+  exit 0
+fi
 echo "pre-push: a test this push touches fails here; it would fail GitHub's checks too. Fix it, then push." >&2
 exit 1
