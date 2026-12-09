@@ -2025,7 +2025,8 @@ def test_a_turn_sent_from_the_web_runs_at_its_pcs_level_now_its_starts_narrower_
     resumed at its launch's `plan` after he switched the PC to « Modifier les fichiers » from the web. Each turn sent
     now runs at the PC's level as it is then, widened or narrowed, its own folder fence opened to match (its state, and
     so its session, kept); a start that asked narrower (`WebRun.permission`) keeps its ask; a fence the PC's places
-    decide is left as it is; an editor's continued copy follows the PC as well."""
+    decide gets its levels back widened, capped at read narrowed (`FenceSpec.touched`: the fence decides, never Claude's plan),
+    a read-only one recorded uncapped capped at its next turn; an editor's continued copy follows the PC as well."""
     from galaius.agents.run import fence_decides
     from galaius.isolation.fence import FenceSpec
 
@@ -2033,7 +2034,8 @@ def test_a_turn_sent_from_the_web_runs_at_its_pcs_level_now_its_starts_narrower_
     project = base / "project"
     own = FenceSpec(working_directory=base, levels={"project": "read"}, start=project, state=tmp_path / "own.fence", scratch=tmp_path / "own.scratch")
     places = FenceSpec(working_directory=base, levels_file=tmp_path / "machine.json", start=project, state=tmp_path / "places.fence")
-    runs = {"own": (own, None, "agent"), "asked": (None, "read_only", "agent"), "places": (places, None, "agent"), "copy": (None, None, "continued")}
+    runs = {"own": (own, None, "agent"), "asked": (None, "read_only", "agent"), "places": (places, None, "agent"), "copy": (None, None, "continued"),
+            "stale": (places, "read_only", "agent")}
     ids = {name: str(uuid4()) for name in runs}
     web = WebRuns(path=tmp_path / "web-runs.json")
     for name, (fence, asked, kind) in runs.items():
@@ -2051,12 +2053,15 @@ def test_a_turn_sent_from_the_web_runs_at_its_pcs_level_now_its_starts_narrower_
         return {name: reg.get_run(ids[name]) for name in runs}
 
     widened = sent("workspace_write")
-    assert {name: run.permission_mode for name, run in widened.items()} == {"own": "workspace_write", "asked": "read_only", "places": "workspace_write", "copy": "workspace_write"}
+    assert {name: run.permission_mode for name, run in widened.items()} == {"own": "workspace_write", "asked": "read_only", "places": "workspace_write", "copy": "workspace_write",
+                                                                            "stale": "read_only"}
     assert widened["own"].fence.levels == {"project": "write"} and widened["own"].fence.state == own.state
     assert widened["places"].fence == places
+    assert widened["stale"].fence == places.model_copy(update={"reads_only": True}) and fence_decides(claude, widened["stale"].fence, "read_only")
     flag = claude._permission_flag(widened["copy"].permission_mode, fence_decides(claude, None, widened["copy"].permission_mode))
     assert "plan" not in flag and fence_decides(claude, widened["own"].fence, "workspace_write")
 
     narrowed = sent("read_only")
     assert {name: run.permission_mode for name, run in narrowed.items()} == dict.fromkeys(runs, "read_only")
     assert narrowed["own"].fence.levels == {"project": "read"} and narrowed["own"].fence.writes_nothing()
+    assert narrowed["places"].fence == places.model_copy(update={"reads_only": True}) and fence_decides(claude, narrowed["places"].fence, "read_only")

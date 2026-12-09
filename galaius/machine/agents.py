@@ -755,7 +755,8 @@ class MachineAgents(BaseModel):
                 reader.keep(targets, backup)
             reader.place(targets, replace=entry is not None)
             built = reg.register(run_id=run_id, pid=None, provider=program.name, name=carried.name, task=carried.task, cwd=str(folder), model=carried.model,
-                                 agent=carried.role, permission_mode=self.scope(None), reasoning=carried.reasoning, provider_session_id=str(carried.session), fence=fence)
+                                 agent=carried.role, permission_mode=self.scope(None), reasoning=carried.reasoning, provider_session_id=str(carried.session),
+                                 fence=fence.touched(self.scope(None) == "read_only") if fence is not None else None)
             moved = reg.carried_in(built, sent)
         finally:
             reader.discard()

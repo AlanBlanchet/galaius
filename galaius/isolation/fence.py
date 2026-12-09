@@ -417,11 +417,16 @@ class FenceSpec(BaseModel):
     #: its CLI's sign-in and settings only, none of the owner's instructions (`FencedCli.instructions`), and its file tools
     #: refused its CLI's state folder and `/proc` (`refused`).
     bare: bool = False
+    #: Whether its run is read-only (`touched`): every place opened at `read` at most and its project folder read, whatever
+    #: their levels say — the PC switch's « Les agents ne modifient aucun fichier, même dans les dossiers « Modifier » ».
+    reads_only: bool = False
 
     def places(self) -> PlaceMap:
         levels = self.levels
         if self.levels_file is not None:
             levels = json.loads(self.levels_file.read_text(encoding="utf-8")).get("places", {})
+        if self.reads_only:
+            levels = {path: "read" if LEVEL_RANK[level] > LEVEL_RANK["read"] else level for path, level in levels.items()}
         return PlaceMap(working_directory=self.working_directory, levels=levels, internal=self.internal, projects=UserPaths.projects())
 
     def build(self, programs: Iterable[Path] = (), shown: Iterable[Path] = ()) -> Fence:
@@ -443,7 +448,7 @@ class FenceSpec(BaseModel):
             if not stat.S_ISDIR(facts.st_mode) or PinnedDirectory.link_like(facts) or self.project.resolve() != self.project or self.project not in (self.start.resolve(), *self.start.resolve().parents):
                 raise AgentRefused("fence_closed", f"{self.start} is not inside the plain project folder {self.project}")
             anchor = base if self.project.is_relative_to(base) else home
-            opened.append((self.project.relative_to(anchor).as_posix(), (self.project, "write")))
+            opened.append((self.project.relative_to(anchor).as_posix(), (self.project, "read" if self.reads_only else "write")))
         elif start_parts and LEVEL_RANK[places.reach(start_parts)] < LEVEL_RANK["read"]:
             raise AgentRefused("fence_closed", f"no level opens {'/'.join(start_parts)} to agents; its owner sets one on this PC with `galaius machine places`")
         binds, emptied, blanked, guards = [], [], [], []
@@ -532,10 +537,17 @@ class FenceSpec(BaseModel):
         folder = self.start.relative_to(self.working_directory).as_posix()
         return self.model_copy(update={"levels": {folder: level}}) if set(self.levels) == {folder} else None
 
+    def touched(self, read_only: bool) -> Self:
+        """This fence for a run whose turns are read-only or not (`read_only`, its permission mode's touch): its own folder
+        fence opened to match (`folder_opened`), any other one capped at read (`reads_only`) or given its levels back. Its
+        state folder stays, so its session does."""
+        return self.folder_opened("read" if read_only else "write") or self.model_copy(update={"reads_only": read_only})
+
     def writes_nothing(self) -> bool:
         """Whether no folder of the PC is writable inside but `scratch` and the CLI's private state: every place
-        opened at `read`, no project folder, no staging copy. Read from the levels as they are now."""
-        return self.project is None and not self.staging and all(level == "read" for _, level in self.places().in_force("read").values())
+        opened at `read`, no project folder, no staging copy — or a run capped at read (`reads_only`). Read from the levels as
+        they are now."""
+        return self.reads_only or self.project is None and not self.staging and all(level == "read" for _, level in self.places().in_force("read").values())
 
     def only(self, provider: str) -> Self:
         """This fence for one turn of `provider`'s CLI: its own keys, login and tool state (`FencedCli`, `homes`) and
