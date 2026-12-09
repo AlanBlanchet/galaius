@@ -5,6 +5,7 @@ import json
 import platform
 import time
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 import httpx
 from galaius import USER_AGENT, __version__
@@ -32,6 +33,9 @@ from galaius.machine.connection.faults import EnrollmentChanged, Paused, Woke
 from galaius.machine.connection.runs import Runs
 
 logger = logging.getLogger(__package__)
+
+#: Where the beats' slow looks run (`Upkeep._look_beside_beats`), one at a time: never on the link's threads, which a beat or a try waits for.
+LOOK_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="galaius-beat-looks")
 
 
 class Upkeep(Runs):
@@ -131,7 +135,7 @@ class Upkeep(Runs):
                 if self.presence.files.paused:
                     raise Paused
             first = False
-            self._look_runs_working()
+            self._look_beside_beats()
             await socket.send(json.dumps({"type": "heartbeat", "peer": {"instance": str(INSTANCE)}, **await self._beat_said(config)}))
             (await socket.ping()).add_done_callback(self._ponged)
 
@@ -229,18 +233,40 @@ class Upkeep(Runs):
     accelerators_seconds = 60.0
     _accelerated: tuple[float, list[dict[str, object]]] | None = None
 
-    def _accelerators(self) -> list[dict[str, object]]:
-        if self._accelerated is None or time.monotonic() - self._accelerated[0] >= self.accelerators_seconds:
-            self._accelerated = time.monotonic(), inventory.accelerators()
-        return [dict(item) for item in self._accelerated[1]]
+    def _accelerators(self) -> list[dict[str, object]] | None:
+        """The GPUs the last look found (`_renew_looks`); None before the first: the beat then leaves them out and the server keeps
+        what it holds."""
+        return None if self._accelerated is None else [dict(item) for item in self._accelerated[1]]
 
     #: How long a heartbeat reuses the MCP servers it found (`galaius.mcp.found`: configs read, local addresses asked).
     members_seconds = 60.0
     _members: tuple[float, list[dict[str, object]]] | None = None
 
     def _found_servers(self) -> list[dict[str, object]] | None:
-        """The MCP servers found on this PC, by name (`McpDeclaredServer`), at most `members_seconds` old; a failed look keeps
-        the last list (None when there is none yet: the beat then leaves them out and the server keeps what it holds)."""
+        """The MCP servers the last look found on this PC, by name (`McpDeclaredServer`; `_renew_looks`); None before the first: the
+        beat then leaves them out and the server keeps what it holds."""
+        return None if self._members is None else [dict(server) for server in self._members[1]]
+
+    #: The looks `_renew_looks` makes while it runs.
+    _looking: "asyncio.Future[None] | None" = None
+
+    def _look_beside_beats(self) -> None:
+        """Renews what the beats say from slow looks (the GPUs, the MCP servers found here, whether a web run works: `busy`) beside
+        the beats, never inside one: inside `_beat` on a loaded PC they held beats past `beat_within`, sent bare (2026-12-09: the MCP
+        look alone took 2.05 s at load 9, once a minute). A beat says the last of each."""
+        self._look_runs_working()
+        if self._looking is None or self._looking.done():
+            self._looking = asyncio.get_running_loop().run_in_executor(LOOK_THREAD, self._renew_looks)
+
+    def _renew_looks(self) -> None:
+        """The GPUs every `accelerators_seconds`, the MCP servers every `members_seconds`; a failed look keeps the last answer until its
+        next turn, logged, and the beats go on."""
+        if self._accelerated is None or time.monotonic() - self._accelerated[0] >= self.accelerators_seconds:
+            try:
+                self._accelerated = time.monotonic(), inventory.accelerators()
+            except Exception as error:  # noqa: BLE001 — a GPU look that broke never stops the beats saying the rest
+                logger.warning("looking for this PC's GPUs failed: %s", error)
+                self._accelerated = time.monotonic(), self._accelerated[1] if self._accelerated is not None else []
         if self._members is None or time.monotonic() - self._members[0] >= self.members_seconds:
             try:
                 self._members = time.monotonic(), [McpDeclaredServer(name=server.name).model_dump(mode="json") for server in found.found()]
@@ -248,7 +274,6 @@ class Upkeep(Runs):
                 logger.warning("looking for this PC's MCP servers failed: %s", error)
                 if self._members is not None:
                     self._members = time.monotonic(), self._members[1]
-        return None if self._members is None else [dict(server) for server in self._members[1]]
 
     def _beat(self, connected: MachineConfig) -> dict[str, object]:
         """What every heartbeat says (the hello leaves before it): this PC's runtimes, resources, its file roots and
@@ -259,7 +284,7 @@ class Upkeep(Runs):
         current = self._current_config(connected)
         build = BuildIdentity.installed()
         return {"build": build.model_dump(mode="json") if build is not None else None,
-                "console_windows": [shown.model_dump(mode="json") for shown in ConsoleWatch.recent()[-5:]], "runtimes": inventory.runtimes(current), "accelerators": self._accelerators(), "functions": inventory.functions(), "resources": inventory.resources(current.working_directory),
+                "console_windows": [shown.model_dump(mode="json") for shown in ConsoleWatch.recent()[-5:]], "runtimes": inventory.runtimes(current), **({"accelerators": gpus} if (gpus := self._accelerators()) is not None else {}), "functions": inventory.functions(), "resources": inventory.resources(current.working_directory),
                 "file_roots": current.reported_file_roots(), "agent_settings": current.agent_state(self._settings_detail, self._settings_refused).model_dump(mode="json"),
                 "busy": self.busy(), **({"mcp_servers": members} if (members := self._found_servers()) is not None else {})}
 
