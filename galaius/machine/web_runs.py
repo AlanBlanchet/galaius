@@ -1,13 +1,14 @@
 """The runs this computer started for the web (`WebRuns`): the only ones, with what they launched, a web request may read,
 message or stop."""
 
+import asyncio
 import json
 import logging
 import math
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Generic, TypeVar
 from uuid import UUID
 
 from galaius_core import AgentRefused, AgentRunKind, AgentTouchScope, FolderState, AgentStartRequest, StopActor, WebFull, WebLimited, WebLoad, listed_role
@@ -18,6 +19,7 @@ from galaius.host.atomic_file import replace_held_open
 from galaius.host.file_lock import exclusive
 
 logger = logging.getLogger(__name__)
+T = TypeVar("T")
 
 #: A run's statuses while it works (`waiting` for its owner is not working).
 WORKING = frozenset({"starting", "running"})
@@ -43,6 +45,37 @@ def listed(forest: Mapping[str, Sequence[reg.AgentRun]], most: int) -> list[reg.
               *(run.run_id for run in runs if run.status in HELD), *(run.run_id for run in runs))
     kept = set(list(dict.fromkeys(ranked))[:most])
     return [run for run in runs if run.run_id in kept]
+
+
+class SharedRead(Generic[T]):
+    """One blocking `read` shared by the loop's callers: at most one runs, on a worker thread, and at most one waits behind it,
+    which every caller arriving meanwhile joins. Each caller gets a read begun after it asked, and any number asking at once hold
+    two threads at most (2026-12-09 12:33-12:41 UTC, load 40-62: 9-13 of the loop's 16 shared threads each ran its own scan of
+    every run for the web's runs poll, and the link's heartbeat and reconnect waited behind them)."""
+
+    def __init__(self, read: Callable[[], T]) -> None:
+        self._read = read
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._running: "asyncio.Future[T] | None" = None
+        self._next: "asyncio.Future[T] | None" = None
+
+    async def __call__(self) -> T:
+        if (loop := asyncio.get_running_loop()) is not self._loop:  # futures of a closed loop never end: a new loop starts clean
+            self._loop, self._running, self._next = loop, None, None
+        if self._next is None:
+            self._next = loop.create_task(self._after(self._running))
+        # One caller cancelled (its request dropped) never cancels the read the others wait on.
+        return await asyncio.shield(self._next)
+
+    async def _after(self, running: "asyncio.Future[T] | None") -> T:
+        if running is not None:
+            await asyncio.wait((running,))
+        self._running, self._next = self._next, None
+        return await asyncio.to_thread(self._read)
+
+
+#: The runs poll's read per runs file (`WebRuns.snapshot`): a `WebRuns` is made anew at every use, its file is what it reads.
+_SNAPSHOTS: dict[Path, "SharedRead[tuple[tuple[WebRun, ...], dict[str, list[reg.AgentRun]]]]"] = {}
 
 
 class WebRun(BaseModel):
@@ -143,6 +176,12 @@ class WebRuns(BaseModel):
     def forest(self) -> dict[str, list[reg.AgentRun]]:
         """Each of these runs with every run it launched (`reg.forest`), as the launcher's registry has them now."""
         return reg.forest(frozenset(str(item.run_id) for item in self.here()))
+
+    async def snapshot(self) -> tuple[tuple[WebRun, ...], dict[str, list[reg.AgentRun]]]:
+        """`read()` and `forest()` together, one read shared by every caller asking meanwhile (`SharedRead`): the web polls them
+        every few seconds, and on a loaded PC one scan outlasts the poll."""
+        shared = _SNAPSHOTS.setdefault(self.path, SharedRead(lambda: (self.read(), self.forest())))
+        return await shared()
 
     def run(self, run_id: str) -> reg.AgentRun | None:
         """One of these runs or a run it launched, as `runs` lists it (`reg.tree_run`); None: neither."""
