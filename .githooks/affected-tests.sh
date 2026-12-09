@@ -37,7 +37,7 @@ all_files=("${files[@]}")
 # times, each rebase starting it over). A pass is recorded under the change's own `git patch-id` (the same after a clean rebase):
 # the base it ran on, then its test files. A push of that change on a newer base reruns only the repository's rules (they judge
 # the whole tree) and any test file new to it, unless the base's move touched one of the change's files, one of those tests, a
-# conftest.py, pyproject.toml or uv.lock: then everything runs. A single A..B range only; GitHub still runs every test after.
+# conftest.py or a dependency (pyproject.toml, uv.lock): then everything runs. A single A..B range only; GitHub still runs every test after.
 records="$(git rev-parse --path-format=absolute --git-common-dir)/prepush-passed" key=""
 if [ "$#" = 1 ] && case "$1" in *...*|-*) false ;; *..*) true ;; *) false ;; esac; then
   base="${1%%..*}" tip="${1##*..}"
@@ -48,7 +48,13 @@ if [ -n "$key" ] && [ -f "$records/$key" ]; then
   if git cat-file -e "$passed_on^{commit}" 2>/dev/null; then
     moved="$(git diff --name-only "$passed_on" "$base" | grep -v '^$' || true)"
     own="$( { git diff --name-only "$base" "$tip"; tail -n +2 "$records/$key"; } | grep -v '^$' || true)"
-    if ! printf '%s\n' "$moved" | grep -qE '(^|/)(conftest\.py|pyproject\.toml|uv\.lock)$' \
+    # A release moves main on every deploy by its own version alone (pyproject.toml, uv.lock): no test's dependency changed.
+    was="$(git show "$passed_on:pyproject.toml" 2>/dev/null | grep -m1 '^version = ')" now="$(git show "$base:pyproject.toml" 2>/dev/null | grep -m1 '^version = ')"
+    dependencies=""
+    for file in pyproject.toml uv.lock; do
+      [ "$(git show "$passed_on:$file" 2>/dev/null | awk -v was="$was" -v now="$now" '$0 == was { $0 = now } 1')" = "$(git show "$base:$file" 2>/dev/null)" ] || dependencies="$file"
+    done
+    if [ -z "$dependencies" ] && ! printf '%s\n' "$moved" | grep -qE '(^|/)conftest\.py$' \
        && [ -z "$(printf '%s\n' "$moved" | grep -Fx -f <(printf '%s\n' "$own") || true)" ]; then
       files=()
       for file in "${all_files[@]}"; do
