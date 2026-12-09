@@ -424,6 +424,14 @@ async def test_a_fenced_launch_starts_inside_the_fence_and_its_run_keeps_the_spe
     await asyncio.wait_for(run.wait(), timeout=30)
     assert started[0][:5] == [sys.executable, "-I", "-m", "galaius.isolation.fence", "outer"]
     assert reg.get_run(run.run_id).fence == spec
+    # A read-only start runs in that fence capped at read: the fence refuses its writes, not its CLI's read-only mode.
+    class Reading(StreamProvider):
+        vocabulary = PROVIDERS["claude"].vocabulary
+
+    install_provider(monkeypatch, Reading())
+    reading = await run_module.run_agent(Reading(), "t", agent="tester", name="r", cwd=str(tmp_path / "work"), fence=spec, permission_mode="read_only")
+    await asyncio.wait_for(reading.wait(), timeout=30)
+    assert not spec.writes_nothing() and reg.get_run(reading.run_id).fence.writes_nothing()
 
 
 @bubblewrap
@@ -691,6 +699,36 @@ def test_a_read_only_run_drives_apps_and_writes_only_in_its_scratch(home: Path, 
         tried = _inside(spec, f"PLACES = {places!r}\n{READ_ONLY_PROBE}")
         assert tried == {"start": "Read-only file system", "scratch": "ok", "egress": "Read-only file system"}
         assert (scratch / "hi").read_text() == "hi" and not (home / "docs/hi").exists()
+
+
+def test_a_read_only_run_in_its_pcs_places_or_a_project_has_every_write_refused_by_the_kernel_not_its_cli(home: Path, tmp_path: Path) -> None:
+    """2026-12-09: on a PC set to « Lecture seule partout » a web run in a places fence opening its folder for write ran as
+    Claude's plan (no agent to start, no question to put). Read-only, the fence caps every place and the project folder at
+    read (`FenceSpec.touched`), so the fence decides: its CLI's own read-only mode stands down, the kernel refuses each
+    write; widened again, the levels are its PC's."""
+    from galaius.agents.run import fence_decides
+
+    provider, project = PROVIDERS["claude"], home / ".galaius" / "projects" / "aino"
+    (project / "src").mkdir(parents=True)
+    places, in_project = _spec(home, tmp_path), _spec(home, tmp_path, start=".galaius/projects/aino", levels={}, project=project)
+    for spec, start in ((places, home / "work"), (in_project, project)):
+        reading = spec.touched(True)
+        assert reading.state == spec.state and reading.writes_nothing() and fence_decides(provider, reading, "read_only")
+        assert not fence_decides(provider, spec, "read_only")   # its levels as they are: the CLI's own mode would decide
+        binds = reading.build().binds
+        assert not any(bind.writable and (bind.target == start or bind.target in {home / "sandbox", home / "review"}) for bind in binds)
+        assert any(bind.target == start and not bind.writable for bind in binds)
+        assert reading.touched(False) == spec   # its PC widened: its levels back, its session kept
+    assert {path: level for path, (_, level) in places.touched(True).places().in_force("read").items()} == dict.fromkeys(("docs", "work", "sandbox", "review"), "read")
+    own = FenceSpec.reading((provider,), home / "docs", scratch=tmp_path / "scratch", state=tmp_path / "own-state")
+    assert own.touched(False).levels == {"docs": "write"} and not own.touched(False).reads_only   # its own folder fence opens
+
+    if available()[0]:
+        probe = f"PLACES = {{'work': {str(home / 'work')!r}, 'sandbox': {str(home / 'sandbox')!r}}}\n{READ_ONLY_PROBE}"
+        assert _inside(places.touched(True), probe) == {"work": "Read-only file system", "sandbox": "Read-only file system"}
+        assert _inside(places.touched(True).touched(False), probe) == {"work": "ok", "sandbox": "ok"}
+        project_probe = f"PLACES = {{'project': {str(project / 'src')!r}}}\n{READ_ONLY_PROBE}"
+        assert _inside(in_project.touched(True), project_probe) == {"project": "Read-only file system"}
 
 
 @bubblewrap

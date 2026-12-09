@@ -1547,16 +1547,17 @@ def reasoning_set(run_id: str, level: ReasoningLevel | None) -> AgentRun | None:
 
 
 def rescope(run_id: str, mode: str) -> AgentRun | None:
-    """`run_id`'s next turns run at touch intent `mode` (its PC's level now, `MachineAgents.rescoped`): its own folder fence
-    (`FenceSpec.folder_opened`) opened to match, read for `read_only`, written otherwise; a fence its PC's places or a project
-    folder decide is kept as it is. The record as it now stands, None when there is none."""
+    """`run_id`'s next turns run at touch intent `mode` (its PC's level now, `MachineAgents.rescoped`), its fence matched
+    (`FenceSpec.touched`): read for `read_only`, its own folder written or its PC's places and project folder at their
+    levels otherwise. The record as it now stands, None when there is none."""
     with record_lock(run_id):
         stored = _read_record(run_id)
-        if stored is None or stored.permission_mode == mode:
+        if stored is None:
+            return None
+        # A read-only conversation fenced before its fence was capped at read is capped at its next turn as well.
+        fence = stored.fence.touched(mode == "read_only") if stored.fence is not None else None
+        if stored.permission_mode == mode and fence == stored.fence:
             return stored
-        fence = stored.fence
-        if fence is not None:
-            fence = fence.folder_opened("read" if mode == "read_only" else "write") or fence
         return _merge_record_locked(run_id, {"permission_mode": mode, "fence": fence.model_dump(mode="json") if fence is not None else None})
 
 

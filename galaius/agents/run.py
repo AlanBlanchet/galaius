@@ -2106,9 +2106,14 @@ async def run_agent(
         else:
             vendor_session = run_id
         candidate_fence = fence
-        if candidate_fence is None and community is None and candidate_provider.touch_of(candidate_permission_mode) is TouchScope.READ_ONLY:
+        reads = candidate_provider.touch_of(candidate_permission_mode) is TouchScope.READ_ONLY
+        if candidate_fence is None and community is None and reads:
             # A read-only run reads its folder alone and writes in its scratch alone, the kernel refusing the rest.
             candidate_fence = reading()
+        elif candidate_fence is not None and community is None and reads:
+            # Its PC's places or project fence at read (`FenceSpec.touched`): the kernel refuses its writes, not its CLI's
+            # read-only mode, which leaves it no agent to start and no question to put (Claude's plan, 2026-12-09).
+            candidate_fence = candidate_fence.touched(True)
         if candidate_fence is not None:
             # Its fence binds the login this candidate runs on, never another: the pin's whenever it has one, every offered one
             # closed beside this PC's own; the private copies a CLI rewrites follow it (`FenceSpec.rehomed`).
@@ -2122,8 +2127,9 @@ async def run_agent(
             allowed_tools=allowed_tools, reasoning=candidate_effort, coarse_accepted=candidate_coarse_accepted,
         )
         if command_kwargs["fence_decides"] and candidate_provider.touch_of(candidate_permission_mode) is TouchScope.READ_ONLY:
-            brief += (f"Read-only run: {cwd} and everything you see are read-only (the system refuses a write); write files only "
-                      f"in {candidate_fence.scratch}, where your galaius tools save theirs (a relative `path` lands there).\n\n")
+            brief += (f"Read-only run: {cwd} and everything you see are read-only (the system refuses a write); " +
+                      (f"write files only in {candidate_fence.scratch}, where your galaius tools save theirs (a relative `path` lands there).\n\n"
+                       if candidate_fence.scratch is not None else "write no file.\n\n"))
         elif command_kwargs["fence_decides"]:   # threat review 2026-11-17 F2: a fenced write run is told what it may write
             brief += (f"Fenced run: you write in {cwd} alone (the system refuses a write elsewhere); the git hooks and config "
                       f"already there are read-only.\n\n")
