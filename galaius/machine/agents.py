@@ -117,6 +117,7 @@ _RESUMED_AFTER: dict[reg.CutCause, tuple[str, str]] = {
     "overloaded": (reg.CUT_RESUME_SENDER, "its provider's API was overloaded"),
     "process_gone": (reg.CUT_RESUME_SENDER, "its process went away"),
     "killed": (reg.CUT_RESUME_SENDER, "its process was killed"),
+    "model_refused": (reg.CUT_RESUME_SENDER, "its vendor refused its model to this login"),
 }
 
 

@@ -91,11 +91,11 @@ RunKind = Literal["process", "conversation", "provider_child"]
 RunOrigin = Literal["pc", "web", "workflow"]
 #: What cut a run from outside its work (`cut_cause`): its program's word (`RunCut`), its process gone with no word of
 #: its own, or a signal nobody it answers to sent.
-CutCause = Literal["login_lost", "usage_limit", "network_lost", "overloaded", "process_gone", "killed"]
+CutCause = Literal["login_lost", "usage_limit", "network_lost", "overloaded", "process_gone", "killed", "model_refused"]
 #: A cut the build before it cannot read, written as the nearest cut that build reads, its own word kept beside in `<field>_exact`
 #: (`AgentRun.written`, read back by `AgentRun._older`): a rolled-back runtime still lists, stops and resumes a run cut by an
 #: overloaded API instead of dropping its record as unreadable. Goes with `OlderTokens` once no PC runs the older build.
-OLDER_READER_CUT: dict[str, str] = {"overloaded": "network_lost"}
+OLDER_READER_CUT: dict[str, str] = {"overloaded": "network_lost", "model_refused": "process_gone"}
 #: Where a record holds a cut: the field, and the nested record it sits in (None: the run's own).
 CUT_FIELDS: tuple[tuple[str | None, str], ...] = (None, "resumed_cut"), ("stream_digest", "cut")
 #: The suffix of the field beside a cut written as an older word.
@@ -3382,7 +3382,7 @@ CUT_RESUME_WINDOW = 24 * 3600.0
 #: The cuts that resume the moment they are seen, with nothing external to wait for (a limit's reset, a sign-in): the ones the
 #: window above bounds, with the cuts that wait only minutes (an overloaded API, a lost network: a runner looking days late
 #: would find them already due).
-WINDOWED_CUTS: frozenset[CutCause] = frozenset({"process_gone", "killed", "overloaded", "network_lost"})
+WINDOWED_CUTS: frozenset[CutCause] = frozenset({"process_gone", "killed", "overloaded", "network_lost", "model_refused"})
 #: How many times in a row a run cut by the same cause (its usage limit apart: each reset is a new window) is resumed by
 #: itself before it is left to a person (`cut_resume`): a cut that comes back later than `RESUME_GRACE` each time (an
 #: OOM at the same peak, a time limit) never loops paid turns.
@@ -3518,12 +3518,21 @@ def cut_cause(run: AgentRun) -> CutCause | None:
         return None
     if run.stream_digest is not None and run.stream_digest.ending == "error" and run.stream_digest.cut is not None:
         return run.stream_digest.cut.value
+    # The vendor would not serve its model to this login (`quota.UNSUPPORTED`), heard past the launch's probe window: no fault of
+    # the run, the next row of its table answers (2026-12-09: Codex took 32 s to say « The 'gpt-6.2-sol' model is not supported when
+    # using Codex with a ChatGPT account. », the probe had let go at 4 s, and his conversation ended there).
+    if run.stream_digest is not None and run.stream_digest.ending == "error" \
+            and quota.classify(run.stream_digest.ending_text) == "model_capability_unsupported":
+        return "model_refused"
     return "killed" if signalled else None
 
 
 #: How long after its first turn's limit refusal a run's brief is relaunched on another model (`relaunch_owed`): its
 #: launcher is still there to use it. Later, it waits for its reset like any usage limit.
 RELAUNCH_WINDOW = TAKEOVER_WINDOW
+#: The cuts that, refusing a first turn before it did anything, relaunch its brief on the next ranked model (`relaunch_owed`):
+#: its plan's limit, its model refused to its login.
+RELAUNCHED_CUTS: frozenset[CutCause] = frozenset({"usage_limit", "model_refused"})
 
 
 def relaunch_owed(run: AgentRun, *, now: float | None = None) -> bool:
@@ -3531,7 +3540,7 @@ def relaunch_owed(run: AgentRun, *, now: float | None = None) -> bool:
     (`cut_cause`) before it did anything (no line of its model, `model_spoke_in`; never resumed), at most
     `RELAUNCH_WINDOW` ago, and it was never relaunched. One that worked is the pause's: it resumes at the reset."""
     moment = time.time() if now is None else now
-    return (cut_cause(run) == "usage_limit" and run.relaunched_at is None and run.resumed_at is None
+    return (cut_cause(run) in RELAUNCHED_CUTS and run.relaunched_at is None and run.resumed_at is None
             and run.finished_at is not None and moment - run.finished_at <= RELAUNCH_WINDOW and not model_spoke_in(run.run_id))
 
 

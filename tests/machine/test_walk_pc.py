@@ -4,15 +4,22 @@ window comes back with NO hand, on the table's next unit, the turn a real subpro
 `resume_paused` on a timer is not run here (its own tests); everything it calls is."""
 
 import asyncio
+import json
+import os
+import time
 from pathlib import Path
 
 import pytest
 
 from galaius.agents import agent_queue, registry as reg
 from galaius.agents.limits import quota
+from galaius.agents import run as run_module
+from galaius.agents.limits import walk
+from galaius.agents.providers import CodexProvider
 from galaius.agents.run import run_agent
-from tests.agents.limits.test_walk_living import _out, standin   # noqa: F401 — the fixture
+from tests.agents.limits.test_walk_living import _Standin, _out, standin   # noqa: F401 — the fixture
 from tests.machine.test_machine_agents import _agents, base   # noqa: F401 — the fixture
+from tests.support.agents import install_provider, read_usage, use_policy
 
 
 async def _cut_midwork(standin_fixture, monkeypatch: pytest.MonkeyPatch, cause: str) -> tuple[str, Path]:
@@ -128,3 +135,102 @@ async def test_member_6_a_lent_run_steps_down_models_of_its_one_program_on_the_s
     state = await asyncio.to_thread(_continue, first.run_id, "operator")
     assert (state.status, state.provider, state.model, state.successor) == ("done", "claude", "model-b", None), f"asked {asked()}"
     assert "model-c" not in asked() and state.subscription is not None and state.subscription.lent
+
+
+# A subscription is handed only a model it serves, and a model its vendor refuses steps down with no hand (owner 2026-12-09 « there
+# must be no ways to not be able to use the subscriptions »; 2026-11-25 « if top models aren't available, we select the ones under it
+# until we find one »). RED on 2d85b41e: the walk handed a login a model its own program's list did not name (Codex on ChatGPT, the
+# switch from Claude to Codex), a first turn refused for its model after the probe window ended the conversation there (Codex, a
+# Claude plan), and Mistral's « Invalid model » read as no refusal at all.
+class _Listing(_Standin):
+    """A program that lists the models its login is served, as Codex does (`CodexProvider.served_models`, its own cache)."""
+
+    name = "other"
+    auth_home_env = ("STANDIN_HOME",)
+    MODELS_CACHE = "models_cache.json"
+
+    def served_models(self, environment):
+        return CodexProvider.served_models(self, environment)
+
+
+def _signed_in_with_chatgpt(home: Path, *served: str) -> None:
+    """Its login folder as Codex leaves it signed in with ChatGPT: `auth.json`, and the cache of the models that account is served."""
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt"}), encoding="utf-8")
+    rows = [{"slug": slug, "visibility": "list"} for slug in served] + [{"slug": "hidden-model", "visibility": "hide"}]
+    (home / "models_cache.json").write_text(json.dumps({"models": rows}), encoding="utf-8")
+
+
+def _table(monkeypatch: pytest.MonkeyPatch, rows: tuple[tuple[str, str], ...], *providers) -> None:
+    for provider in providers:
+        install_provider(monkeypatch, provider)
+    monkeypatch.setattr(walk, "PROVIDERS", {**walk.PROVIDERS, **{provider.name: provider for provider in providers}})
+    from galaius.agents import messaging
+    use_policy(monkeypatch, messaging, run_module, agents={"tester": "queue-model"}, reasoning={"tester": "medium"},
+               providers={name: True for name in walk.PROVIDERS})
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+        reg.LaunchCandidate(provider=provider, model=model, rank=index) for index, (provider, model) in enumerate(rows)
+        if provider in {one.name for one in providers}))
+
+
+async def test_codex_on_a_chatgpt_account_starts_on_a_model_its_own_list_names(standin, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan, asked, tmp_path = standin
+    listing = _Listing()
+    _signed_in_with_chatgpt(tmp_path / "codex-home", "model-b")
+    monkeypatch.setenv("STANDIN_HOME", str(tmp_path / "codex-home"))
+    _table(monkeypatch, (("other", "model-a"), ("other", "model-b")), listing)
+    plan()
+    handle = await run_agent(listing, "go", agent="tester", cwd=str(tmp_path), quota_window=0.5)
+    await handle.wait()
+    run = reg.get_run(handle.run_id)
+    assert (run.provider, run.model, run.status) == ("other", "model-b", "done"), f"asked {asked()}"
+    assert asked() == ["model-b"], f"a model its login's list does not name was asked: {asked()}"
+    assert any(entry.reason == "model_capability_unsupported" and "model-b" in (entry.message or "") for entry in run.skipped), run.skipped
+
+
+async def test_claude_at_its_limit_switches_to_codex_on_a_model_codex_serves(standin, monkeypatch: pytest.MonkeyPatch) -> None:
+    """« Claude indisponible …, lancé avec Codex »: the switch lands on the Codex model his ChatGPT account is served, never its top row."""
+    plan, asked, tmp_path = standin
+    listing = _Listing()
+    _signed_in_with_chatgpt(tmp_path / "codex-home", "model-y")
+    monkeypatch.setenv("STANDIN_HOME", str(tmp_path / "codex-home"))
+    _table(monkeypatch, (("claude", "model-a"), ("other", "model-x"), ("other", "model-y")), listing)
+    read_usage(None, provider="other")   # its usage read (10 % of its week), as his PC's usage pass leaves it
+    plan(model_a={str(turn): "pool" for turn in range(1, 9)})
+    handle = await run_agent(None, "go", agent="tester", cwd=str(tmp_path), quota_window=0.5)
+    await handle.wait()
+    run = reg.get_run(handle.run_id)
+    assert (run.provider, run.model, run.status) == ("other", "model-y", "done"), f"asked {asked()}"
+    assert "model-x" not in asked(), f"asked {asked()}"
+
+
+async def _successor_done(run_id: str, timeout: float = 20.0) -> reg.AgentRun | None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        successor = reg.get_run(run_id).successor
+        if successor is not None and (run := reg.get_run(successor)) is not None and run.status not in ("running", "starting"):
+            return run
+        await asyncio.sleep(0.2)
+    return None
+
+
+@pytest.mark.parametrize("cause", ["codex_model", "plan_model", "invalid_model"],
+                         ids=["codex-chatgpt", "claude-plan-lacks-it", "mistral-free-or-student"])
+async def test_a_first_turn_whose_model_its_vendor_refuses_late_ends_on_the_next_model_with_no_hand(
+        standin, base: Path, monkeypatch: pytest.MonkeyPatch, cause: str) -> None:
+    plan, asked, tmp_path = standin
+    reg.cut_resume_since(now=0.0)
+    plan(model_a={str(turn): cause for turn in range(1, 9)})
+    monkeypatch.setenv("STANDIN_DELAY", "3")   # well past the launch's probe window (0.5 s) on a loaded PC too, as Codex's 32 s on 2026-12-09
+    handle = await run_agent(None, "go", agent="tester", cwd=str(tmp_path), quota_window=0.5)
+    await handle.wait()
+    monkeypatch.delenv("STANDIN_DELAY")
+    refused = reg.get_run(handle.run_id)
+    assert (refused.model, refused.status) == ("model-a", "failed"), f"asked {asked()}"
+    assert reg.cut_cause(refused) == "model_refused"
+    agents = _agents(base, tmp_path)
+    monkeypatch.setattr(type(agents), "launcher_environment_in", lambda self, folder: dict(os.environ))   # the stand-in's plan reaches the relaunch
+    assert await agents.resume_paused() == [handle.run_id], "the PC did not take the refused turn on by itself"
+    successor = await _successor_done(handle.run_id)
+    assert successor is not None and (successor.model, successor.status) == ("model-b", "done"), f"asked {asked()}, successor {successor}"
+    assert asked() == ["model-a", "model-b"], f"asked {asked()}"
