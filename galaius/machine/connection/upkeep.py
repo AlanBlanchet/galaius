@@ -34,9 +34,6 @@ from galaius.machine.connection.runs import Runs
 
 logger = logging.getLogger(__package__)
 
-#: Where the beats' slow looks run (`Upkeep._look_beside_beats`), one at a time: never on the link's threads, which a beat or a try waits for.
-LOOK_THREAD = ThreadPoolExecutor(max_workers=1, thread_name_prefix="galaius-beat-looks")
-
 
 class Upkeep(Runs):
     """Periodic work of a connected machine."""
@@ -232,6 +229,8 @@ class Upkeep(Runs):
     #: (17 starts a minute from a 700 MB process, 2026-11-28).
     accelerators_seconds = 60.0
     _accelerated: tuple[float, list[dict[str, object]]] | None = None
+    #: When the GPUs were last looked at, found or not.
+    _accelerated_at: float | None = None
 
     def _accelerators(self) -> list[dict[str, object]] | None:
         """The GPUs the last look found (`_renew_looks`); None before the first: the beat then leaves them out and the server keeps
@@ -241,14 +240,18 @@ class Upkeep(Runs):
     #: How long a heartbeat reuses the MCP servers it found (`galaius.mcp.found`: configs read, local addresses asked).
     members_seconds = 60.0
     _members: tuple[float, list[dict[str, object]]] | None = None
+    #: When the MCP servers were last looked for, found or not.
+    _members_at: float | None = None
 
     def _found_servers(self) -> list[dict[str, object]] | None:
         """The MCP servers the last look found on this PC, by name (`McpDeclaredServer`; `_renew_looks`); None before the first: the
         beat then leaves them out and the server keeps what it holds."""
         return None if self._members is None else [dict(server) for server in self._members[1]]
 
-    #: The looks `_renew_looks` makes while it runs.
+    #: The looks `_renew_looks` makes while it runs, on this runner's own thread (`_look_thread`): one at a time, never on the link's
+    #: threads, which a beat or a try waits for.
     _looking: "asyncio.Future[None] | None" = None
+    _look_thread: ThreadPoolExecutor | None = None
 
     def _look_beside_beats(self) -> None:
         """Renews what the beats say from slow looks (the GPUs, the MCP servers found here, whether a web run works: `busy`) beside
@@ -256,24 +259,27 @@ class Upkeep(Runs):
         look alone took 2.05 s at load 9, once a minute). A beat says the last of each."""
         self._look_runs_working()
         if self._looking is None or self._looking.done():
-            self._looking = asyncio.get_running_loop().run_in_executor(LOOK_THREAD, self._renew_looks)
+            if self._look_thread is None:
+                self._look_thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="galaius-beat-looks")
+            self._looking = asyncio.get_running_loop().run_in_executor(self._look_thread, self._renew_looks)
 
     def _renew_looks(self) -> None:
-        """The GPUs every `accelerators_seconds`, the MCP servers every `members_seconds`; a failed look keeps the last answer until its
-        next turn, logged, and the beats go on."""
-        if self._accelerated is None or time.monotonic() - self._accelerated[0] >= self.accelerators_seconds:
+        """The GPUs every `accelerators_seconds`, the MCP servers every `members_seconds`. A look that fails, whatever broke it (an
+        unreadable /proc or config, a name the contract refuses, a tool gone), is logged and made again at its next turn; until then the
+        beats say its last answer, or leave it out when there is none (the server keeps what it holds: never an empty list over it)."""
+        now = time.monotonic()
+        if self._accelerated_at is None or now - self._accelerated_at >= self.accelerators_seconds:
+            self._accelerated_at = now
             try:
-                self._accelerated = time.monotonic(), inventory.accelerators()
-            except Exception as error:  # noqa: BLE001 — a GPU look that broke never stops the beats saying the rest
+                self._accelerated = now, inventory.accelerators()
+            except Exception as error:  # noqa: BLE001 — a broken look never stops the beats
                 logger.warning("looking for this PC's GPUs failed: %s", error)
-                self._accelerated = time.monotonic(), self._accelerated[1] if self._accelerated is not None else []
-        if self._members is None or time.monotonic() - self._members[0] >= self.members_seconds:
+        if self._members_at is None or now - self._members_at >= self.members_seconds:
+            self._members_at = now
             try:
-                self._members = time.monotonic(), [McpDeclaredServer(name=server.name).model_dump(mode="json") for server in found.found()]
-            except (OSError, ValueError) as error:  # an unreadable /proc or config, a name the contract refuses: the beat goes on
+                self._members = now, [McpDeclaredServer(name=server.name).model_dump(mode="json") for server in found.found()]
+            except Exception as error:  # noqa: BLE001 — a broken look never stops the beats
                 logger.warning("looking for this PC's MCP servers failed: %s", error)
-                if self._members is not None:
-                    self._members = time.monotonic(), self._members[1]
 
     def _beat(self, connected: MachineConfig) -> dict[str, object]:
         """What every heartbeat says (the hello leaves before it): this PC's runtimes, resources, its file roots and

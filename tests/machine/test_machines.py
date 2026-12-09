@@ -1589,6 +1589,36 @@ def test_heartbeats_keep_their_content_while_their_slow_looks_run(tmp_path: Path
     assert (beats[-1]["busy"], len(beats[-1]["gpus"]), beats[-1]["mcp"]) == (True, 1, [{"name": "files", "tools": []}]), beats[-1]
 
 
+def test_a_failed_look_never_empties_what_the_beats_said_and_waits_for_its_next_turn(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A GPU or MCP look that breaks, whatever broke it: the beats leave out what was never found (an empty list would wipe what the
+    server holds), keep the last answer otherwise, and the look is made again at its next turn, never at every beat."""
+    looks, broken = [], [True]
+
+    def look(answer):
+        def made():
+            looks.append(1)
+            if broken[0]:
+                raise RuntimeError("tool gone")
+            return answer
+        return made
+
+    monkeypatch.setattr(inventory, "accelerators", look([{"kind": "cuda", "name": "G", "memory_mb": 1}]))
+    monkeypatch.setattr(found, "found", look([SimpleNamespace(name="files")]))
+    runner = MachineRunner.__new__(MachineRunner)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(5):
+            runner._renew_looks()
+    assert (runner._accelerators(), runner._found_servers(), len(looks)) == (None, None, 2)
+    assert len([record for record in caplog.records if "failed: tool gone" in record.getMessage()]) == 2
+    monkeypatch.setattr(MachineRunner, "accelerators_seconds", 0.0)
+    monkeypatch.setattr(MachineRunner, "members_seconds", 0.0)
+    broken[0] = False
+    runner._renew_looks()
+    broken[0] = True
+    runner._renew_looks()
+    assert runner._accelerators() == [{"kind": "cuda", "name": "G", "memory_mb": 1}] and runner._found_servers() == [{"name": "files", "tools": []}]
+
+
 def test_queued_steps_never_hold_the_read_of_what_the_server_sends_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Steps run one at a time on the loop's shared pool; with that pool full they wait in their queue. Whatever waits there, the link
     reads on: the next frames and the server's pings (a held read let pings go unanswered and the server closed the link)."""
