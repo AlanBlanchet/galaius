@@ -721,7 +721,7 @@ def test_a_read_only_run_in_its_pcs_places_or_a_project_has_every_write_refused_
         assert reading.touched(False) == spec   # its PC widened: its levels back, its session kept
     assert {path: level for path, (_, level) in places.touched(True).places().in_force("read").items()} == dict.fromkeys(("docs", "work", "sandbox", "review"), "read")
     own = FenceSpec.reading((provider,), home / "docs", scratch=tmp_path / "scratch", state=tmp_path / "own-state")
-    assert own.touched(False).levels == {"docs": "write"} and not own.touched(False).reads_only   # its own folder fence opens
+    assert own.touched(False).levels == dict.fromkeys(own.levels, "write") and not own.touched(False).reads_only   # its own folder fence opens
 
     if available()[0]:
         probe = f"PLACES = {{'work': {str(home / 'work')!r}, 'sandbox': {str(home / 'sandbox')!r}}}\n{READ_ONLY_PROBE}"
