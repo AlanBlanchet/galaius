@@ -42,7 +42,7 @@ from galaius_core import (
     FolderState,
     MODEL_ID_MAX,
     PROJECTS_ROOT, AGENT_TOUCH_SCOPES, AgentCompactRequest, ContextGauge, MACHINE_AGENT_MEDIA, MACHINE_AGENT_READ, MACHINE_AGENT_TAIL, AgentAnswerRequest, AgentMedia, AgentMediaRequest, AgentFile, AttachedFile, FileStory, HandedFile, OWNER_MAKER, media_kind, image_type, AgentContinueRequest, AgentFoldersRequest, AgentInteraction, AgentLogsRequest, AgentOptionsRequest,
-    AgentAllowanceRequest, AgentMoveRequest, AgentExportRequest, AgentImportRequest, AgentReleaseRequest, AgentProgramInstallRequest, AgentProgramsRequest, AgentToolInstallRequest, AgentToolsRequest, AgentProviderState, AgentSignInCodeRequest, AgentSignOutRequest, AgentHeldTakeRequest, AgentHeldPutRequest, AgentRetractRequest, RetractOutcome, SubscriptionAllowance, Lent, AgentRunKind, AgentRunsRequest, AgentSettingsRequest, ToolRoleModels, AgentSendRequest, AgentSessionsRequest, AgentStartRequest, AgentStopRequest, AgentTailRequest, AgentTouchScope,
+    AgentAllowanceRequest, AgentMoveRequest, AgentExportRequest, AgentImportRequest, AgentReleaseRequest, AgentProgramInstallRequest, AgentProgramsRequest, AgentToolInstallRequest, AgentToolsRequest, AgentProviderState, AgentSignInCodeRequest, AgentSignOutRequest, AgentHeldTakeRequest, AgentHeldPutRequest, AgentTryRequest, AgentRetractRequest, RetractOutcome, SubscriptionAllowance, Lent, AgentRunKind, AgentRunsRequest, AgentSettingsRequest, ToolRoleModels, AgentSendRequest, AgentSessionsRequest, AgentStartRequest, AgentStopRequest, AgentTailRequest, AgentTouchScope,
     WorkspaceFailure, WorkspaceUpload, FailedMessage, MachineAgentAnswer, MachineAgentModel, MachineAgentRequest, MachineAgentRun, PassedOverCandidate, ReadsAt, media_key, media_paths, MachineFileEntry, WorkspaceCreateRequest, WorkspacePack, WorkspacePackRequest, WorkspacePrepareRequest, WorkspaceRefresh, WorkspacesRequest, ProjectFilesBase, ProjectFilePart,
 )
 from galaius.agents import agent_queue
@@ -57,6 +57,7 @@ from galaius.agents.messaging import deliver_message, queue_message, retract
 from galaius.agents.providers import PROJECT_SETTINGS_OFF, PROVIDERS, UNTRUSTED_FOLDERS, program_providers, provider_for
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
 from galaius.agents.run import launch_editor_turn, load_policy, rank_candidates, run_agent
+from galaius.agents.try_login import try_login
 from galaius.agents.policy import Policy
 from galaius.agents.limits.warm import WarmStart
 from galaius.config.user import UserConfig
@@ -399,7 +400,7 @@ class MachineAgents(BaseModel):
         # Programs are not agents: installed and signed in whatever the agent settings say.
         if not isinstance(request, AgentRunsRequest | AgentTailRequest | AgentMediaRequest | AgentStopRequest | AgentRetractRequest | AgentLogsRequest | WorkspacesRequest
                           | AgentProgramsRequest | AgentProgramInstallRequest | AgentSignOutRequest | AgentSignInCodeRequest | AgentHeldTakeRequest | AgentHeldPutRequest
-                          | AgentToolsRequest | AgentToolInstallRequest):
+                          | AgentToolsRequest | AgentToolInstallRequest | AgentTryRequest):
             if not self.run_agents:
                 raise AgentRefused("agents_off", "agents are off on this computer; its owner turns them on on its page on the web, or there with `galaius machine agents on`")
             if not self.roots:
@@ -486,6 +487,9 @@ class MachineAgents(BaseModel):
                     raise PermissionError("this held login is not sealed for this computer and this request") from error
                 state = await asyncio.to_thread(self._programs().held_put, request.provider, request.subscription_id, credential)
                 return MachineAgentAnswer(request_id=request.id, providers=(state,), detail=f"{request.provider}: held login put")
+            case AgentTryRequest():
+                tried = await try_login(request.provider, request.subscription_id, dict(self.environment), request.seconds)
+                return MachineAgentAnswer(request_id=request.id, tried=tried, detail=f"{request.provider}: {tried.outcome}")
             case AgentToolsRequest():
                 return MachineAgentAnswer(request_id=request.id, tools=await asyncio.to_thread(MachineTools.states))
             case AgentToolInstallRequest():
