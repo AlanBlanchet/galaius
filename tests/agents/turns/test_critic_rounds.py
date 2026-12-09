@@ -5,14 +5,17 @@ instances and hand-offs; an agent asking for one more is refused in one line, th
 import asyncio
 import json
 import os
+import subprocess
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
+from galaius.agents.providers import PROVIDERS
 from galaius.agents.turns.critic_rounds import CriticRounds
 from galaius.agents import registry as reg
 from galaius.agents.spawn_line import Spawn
@@ -202,3 +205,60 @@ def test_critics_a_maker_spawns_with_no_for_are_rounds_on_its_own_work():
     assert len(CriticRounds.here().spent("visual-critic", IDS["eng"])) == 3
     assert "visual-critic already took 3 rounds with a verdict" in Spawn(task="review it again", cwd=".", agent="visual-critic",
                                                                         parent_run_id=IDS["eng"]).naming_refusal()
+
+
+def _on_branch(name: str, folder) -> None:
+    """Run `name`'s CLI saved conversation says it last worked in `folder` (Claude Code's `cwd` per record)."""
+    run = reg.get_run(IDS[name])
+    program = PROVIDERS[run.provider]
+    path = program.session_files(reg.login_folder(program, None), Path(run.cwd), run.provider_session_id or run.run_id)[0]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps({"type": "user", "cwd": str(place)}) + "\n" for place in (folder, Path(run.cwd))))
+
+
+def _worktree(tmp_path, branch: str):
+    """A linked git worktree of a fresh repository, on `branch`."""
+    repository = tmp_path / "repository"
+    git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main")
+    subprocess.run((*git, "init", "-q", str(repository)), check=True)
+    subprocess.run((*git, "-C", str(repository), "commit", "-q", "--allow-empty", "-m", "start"), check=True)
+    subprocess.run((*git, "-C", str(repository), "worktree", "add", "-q", "-b", branch, str(tmp_path / branch)), check=True)
+    return tmp_path / branch
+
+
+@pytest.mark.parametrize("member", ["one-long-turn", "a-turn-per-report", "a-fresh-maker-on-the-same-branch"])
+def test_a_fourth_round_after_three_verdicts_is_refused_however_the_maker_asks(member, tmp_path):
+    """2026-12-09: an app-engineer asked ux and visual critics six times on one slice; rounds 2-6 were asked in one long
+    turn and the ledger counted them as one panel. An ask after a verdict is a new round in any turn, and a fresh maker on
+    the same branch, handed nothing, inherits the rounds spent on it."""
+    _run("lead")
+    _run("eng", parent="lead")
+    if member == "a-fresh-maker-on-the-same-branch":
+        slice_folder = _worktree(tmp_path, "slice")
+        _on_branch("eng", slice_folder / "frontend")
+    for index, name in enumerate(("p1", "p2", "p3")):
+        _spawned(name, parent="eng", for_run=None)
+        _ends(name, f"FAIL: round {index + 1}, row 2 overflows.")
+        _next_turn("eng") if member == "a-turn-per-report" else None   # its report resumes the maker
+    asker = "eng"
+    if member == "a-fresh-maker-on-the-same-branch":
+        _run("eng2", parent="lead")   # no hand-off: the coordinator started another maker on the branch
+        _on_branch("eng2", slice_folder)
+        asker = "eng2"
+    assert len(CriticRounds.here().spent("visual-critic", IDS[asker])) == 3
+    refused = Spawn(task="review it again", cwd=".", agent="visual-critic", parent_run_id=IDS[asker]).naming_refusal()
+    assert refused is not None and "visual-critic already took 3 rounds with a verdict" in refused
+
+
+def test_a_maker_on_another_branch_starts_its_own_count(tmp_path):
+    _run("lead")
+    _run("eng", parent="lead")
+    _run("eng2", parent="lead")
+    _on_branch("eng", _worktree(tmp_path, "slice"))
+    subprocess.run(("git", "-C", str(tmp_path / "repository"), "worktree", "add", "-q", "-b", "other", str(tmp_path / "other")), check=True)
+    _on_branch("eng2", tmp_path / "other")
+    for index, name in enumerate(("p1", "p2", "p3")):
+        _spawned(name, parent="eng", for_run=None)
+        _ends(name, f"FAIL: round {index + 1}.")
+    assert CriticRounds.here().spent("visual-critic", IDS["eng2"]) == []
+    assert Spawn(task="review it", cwd=".", agent="visual-critic", parent_run_id=IDS["eng2"]).naming_refusal() is None

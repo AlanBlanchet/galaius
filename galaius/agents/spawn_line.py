@@ -269,10 +269,12 @@ class Spawn(BaseModel):
         if self.relaunches is not None:
             arguments["passed_over"] = self.relaunches.passed_over
         asker = self._asker()   # a critic's round, when it is one (`CriticRounds`): who asks, read while its process is still there
-        role, turn = self._role_name(), turn_of(asker)
+        role, turn, maker = self._role_name(), turn_of(asker), self._maker()
+        rounds = CriticRounds.here()
+        panel = rounds.open_panel(role, maker, asker=asker, turn=turn)   # read before it starts: it is at work once started
         with reg.session_context(self.session_id, parent_run_id=self.parent_run_id):
             handle = await (runner or run_agent)(provider_for(self.provider) if self.provider is not None else None, self.task, run_id=run_id, **arguments)
-        CriticRounds.here().note(role, self._maker(), run_id, asker=asker, turn=turn)
+        rounds.note(role, maker, run_id, asker=asker, turn=turn, panel=panel)
         if predecessor is not None:
             relations.succeed(predecessor.run_id, run_id, cross_project=self.cross_project)
         if self.relaunches is not None:
