@@ -828,19 +828,64 @@ def _editor(tmp_path: Path, base: Path, cwd: Path, age: float = 3600) -> tuple[P
     return path, session_id
 
 
-def test_editor_conversations_are_listed_only_inside_agent_roots_and_continue_as_a_copy(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=True)
+def _no_live_claude(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    """No Claude process holds any session open (`ClaudeCodeProvider.live_sessions`); a test adds one to the list."""
+    live: list[dict] = []
+    monkeypatch.setattr(ClaudeCodeProvider, "live_sessions", lambda self: live)
+    return live
+
+
+def test_editor_conversations_are_listed_only_inside_agent_roots_and_continue_in_place(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """12-09: a web message to his editor conversation forked a copy, and the copy and his editor then coordinated one
+    backlog. It continues that very session now: one run, still listed as his, the same run for his next words."""
     agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
     _, inside = _editor(tmp_path, base, base / "project" / "src")
     _editor(tmp_path, base, base / "other")
     listed = _answer(agents, _request("sessions")).sessions
     assert [(item.session_id, item.root, item.path, item.title, item.last, item.live) for item in listed] == [(inside, "project", "src", "Fix the header", "Header fixed.", False)]
     turns = []
-    monkeypatch.setattr("galaius.machine.agents.launch_editor_turn", lambda provider, run, text, *, environment, fork_from=None: turns.append((run.cwd, text, fork_from, run.permission_mode)))
+    monkeypatch.setattr("galaius.machine.agents.launch_editor_turn", lambda provider, run, text, *, environment: turns.append((run.cwd, text, run.provider_session_id, run.permission_mode)))
     started = _answer(agents, _request("continue", session_id=str(inside), text="- and the footer"))
     assert turns == [(str(base.resolve() / "project" / "src"), "- and the footer", str(inside), "workspace_write")]
     assert agents.runs.read()[-1].kind == "continued" and agents.runs.read()[-1].run_id == started.run_id
     assert reg.get_run(str(started.run_id)).continues_session == str(inside)   # its editor agents stay its own
+    assert [item.session_id for item in _answer(agents, _request("sessions")).sessions] == [inside]
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    again = _answer(agents, _request("continue", session_id=str(inside), text="- and the menu"))
+    assert again.run_id == started.run_id and len(agents.runs.read()) == 1
+    assert [event.text for event in reg.read_messages(str(started.run_id))] == ["- and the footer", "- and the menu"]
 
+
+def test_an_editor_conversation_open_in_another_process_is_never_written_from_the_web(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                                       _no_live_claude: list[dict]) -> None:
+    """Open in his editor (a live Claude process holds it), a second writer would split it: refused, nothing started,
+    for its first message and for a later one; its own run's turn holding it is no other process; a CLI that cannot
+    say whether it is open refuses too."""
+    agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
+    _, editor = _editor(tmp_path, base, base / "project")
+    turns = []
+    monkeypatch.setattr("galaius.machine.agents.launch_editor_turn", lambda provider, run, text, *, environment: turns.append(text))
+    _no_live_claude.append({"pid": 4242, "sessionId": str(editor), "kind": "interactive"})
+    with pytest.raises(AgentRefused, match="open in your editor") as refused:
+        _answer(agents, _request("continue", session_id=str(editor), text="go"))
+    assert refused.value.refusal.reason == "in_editor" and turns == [] and agents.runs.read() == ()
+    _no_live_claude.clear()
+    started = _answer(agents, _request("continue", session_id=str(editor), text="go"))
+    run = reg.get_run(str(started.run_id))
+    assert run is not None and turns == ["go"]
+    _no_live_claude.append({"pid": 4343, "sessionId": str(editor)})
+    with pytest.raises(AgentRefused, match="open in your editor"):
+        agents.continue_turn(run, "more", request_id=uuid4())
+    _no_live_claude[:] = [{"pid": 4343, "sessionId": str(editor)}]
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    agents.continue_turn(run.model_copy(update={"pid": 4343}), "more", request_id=uuid4())  # its own turn's process
+
+    def unknown(self):
+        raise subprocess.CalledProcessError(1, "claude")
+    monkeypatch.setattr(ClaudeCodeProvider, "live_sessions", unknown)
+    with pytest.raises(AgentRefused, match="cannot tell"):
+        agents.continue_turn(run, "more", request_id=uuid4())
 
 
 def test_a_message_sent_while_a_continued_conversation_answers_waits_in_its_queue_for_the_next_turn(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -851,7 +896,7 @@ def test_a_message_sent_while_a_continued_conversation_answers_waits_in_its_queu
     _, inside = _editor(tmp_path, base, base / "project" / "src")
     turns: list[str] = []
 
-    def launched(provider, run, text, *, environment, fork_from=None):  # as `launch_editor_turn`: its turn runs once it returns
+    def launched(provider, run, text, *, environment):  # as `launch_editor_turn`: its turn runs once it returns
         turns.append(text)
         reg.begin_turn(run.run_id, pid=os.getpid())
 
@@ -997,13 +1042,24 @@ def test_questions_of_a_turn_that_ended_are_no_longer_waiting(monkeypatch: pytes
     assert [item.id for item in MachineAgents.pending("r")] == ["i3"]
 
 
-def test_a_continued_copy_opens_with_the_editor_history(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_continued_conversation_opens_with_the_editor_history_before_its_run(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its own turns are in the same transcript once it continued in place: the history ahead of its lines stops at its
+    start (the transcript's UTC times read as UTC), so none is shown twice."""
     agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
-    _, editor = _editor(tmp_path, base, base / "project")
+    path, editor = _editor(tmp_path, base, base / "project")
     monkeypatch.setattr("galaius.machine.agents.launch_editor_turn", lambda *args, **kwargs: None)
-    copy = _answer(agents, _request("continue", session_id=str(editor), text="go"))
-    lines = [json.loads(line) for line in _answer(agents, _request("tail", run_id=str(copy.run_id))).lines]
-    assert [(line["kind"], line["text"]) for line in lines][:2] == [("prompt", "Fix the header"), ("text", "Header fixed.")]
+    run = _answer(agents, _request("continue", session_id=str(editor), text="go"))
+    begun = reg.get_run(str(run.run_id)).started_at
+
+    def stamp(at: float) -> str:
+        return datetime.fromtimestamp(at, UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    with path.open("a") as out:
+        out.write(json.dumps({"type": "user", "timestamp": stamp(begun - 60), "message": {"role": "user", "content": "Also the logo"}}) + "\n")
+        out.write(json.dumps({"type": "user", "timestamp": stamp(begun + 2), "message": {"role": "user", "content": "go"}}) + "\n")
+    lines = [json.loads(line) for line in _answer(agents, _request("tail", run_id=str(run.run_id))).lines]
+    assert [(line["kind"], line["text"]) for line in lines] == [("prompt", "Fix the header"), ("text", "Header fixed."), ("prompt", "Also the logo")]
+    assert abs(lines[-1]["at"] - (begun - 60)) < 2
 
 
 def test_codex_conversations_of_the_owner_continue_as_a_session_copy(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1075,10 +1075,9 @@ class AgentProvider(ABC):
         agent: str | None = None, agent_prompt: str | None = None,
         mcp_config: str | None = None, allowed_tools: list[str] | None = None,
         denied_tools: tuple[str, ...] = (), coarse_accepted: bool = False,
-        base_url: str | None = None, fork_to: str | None = None, fence_decides: bool = False,
+        base_url: str | None = None, fence_decides: bool = False,
     ) -> list[str]:
-        """The argv that delivers ``message`` into an existing session — or, with ``fork_to``, into
-        a COPY of it under that new id (the original is never written)."""
+        """The argv that delivers ``message`` into an existing session."""
         raise NotImplementedError(f"{type(self).__name__} cannot resume a session")
 
     #: The conversations this CLI saves itself, as a glob under its login folder (`auth_home`):
@@ -1877,12 +1876,12 @@ class ClaudeCodeProvider(AgentProvider):
         agent: str | None = None,
         agent_prompt: str | None = None, allowed_tools: list[str] | None = None,
         denied_tools: tuple[str, ...] = (), mcp_config: str | None = None,
-        coarse_accepted: bool = False, base_url: str | None = None, fork_to: str | None = None,
+        coarse_accepted: bool = False, base_url: str | None = None,
         turn: ClaudeTurnSettings | None = None, fence_decides: bool = False,
     ) -> list[str]:
-        """Continue an existing session using its provider session id (`fork_to`: as a copy)."""
+        """Continue an existing session using its provider session id."""
         return [*self._resume_options(session_id, model=model, permission_mode=permission_mode, agent=agent, agent_prompt=agent_prompt, allowed_tools=allowed_tools,
-                                      denied_tools=denied_tools, mcp_config=mcp_config, fork_to=fork_to, turn=turn, fence_decides=fence_decides), "--", message]
+                                      denied_tools=denied_tools, mcp_config=mcp_config, turn=turn, fence_decides=fence_decides), "--", message]
 
     def resume_ahead_command(self, session_id: str, **arguments) -> list[str]:
         """`resume_command`'s options, the message read as stream-json input: the CLI loads the
@@ -1910,14 +1909,13 @@ class ClaudeCodeProvider(AgentProvider):
     def _resume_options(
         self, session_id: str, *, model: str | None = None, permission_mode: str | None = None, reasoning: str | None = None,
         agent: str | None = None, agent_prompt: str | None = None, allowed_tools: list[str] | None = None, denied_tools: tuple[str, ...] = (),
-        mcp_config: str | None = None, coarse_accepted: bool = False, base_url: str | None = None, fork_to: str | None = None,
+        mcp_config: str | None = None, coarse_accepted: bool = False, base_url: str | None = None,
         turn: ClaudeTurnSettings | None = None, fence_decides: bool = False,
     ) -> list[str]:
         # base_url unused — see command()'s docstring note; reasoning travels as CLAUDE_CODE_EFFORT_LEVEL.
         return [
             self.binary, "-p",
             "--resume", session_id,
-            *(["--fork-session", "--session-id", fork_to] if fork_to else []),
             "--output-format", "stream-json",
             "--verbose",
             "--include-partial-messages",
@@ -2172,14 +2170,17 @@ class ClaudeCodeProvider(AgentProvider):
         if not self.available():
             return []
         try:
-            out = subprocess.run(
-                [self.executable(), "agents", "--json", "--all"],
-                capture_output=True, text=True, timeout=20, check=True,
-            ).stdout
-            found = json.loads(out)
-        except (OSError, subprocess.SubprocessError, ValueError):
+            return self.live_sessions()
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError):
             return []
-        return found if isinstance(found, list) else []
+
+    def live_sessions(self) -> list[dict]:
+        """Every Claude session a live process of this user holds now (`claude agents --json --all`: its `sessionId`, its
+        `pid`); raises when the CLI cannot say, so a caller that must not write a session held elsewhere can refuse."""
+        found = json.loads(subprocess.run([self.executable(), "agents", "--json", "--all"], capture_output=True, text=True, timeout=20, check=True).stdout)
+        if not isinstance(found, list):
+            raise TypeError("claude agents --json listed no sessions")
+        return [item for item in found if isinstance(item, dict)]
 
 
 class _CodexMeshServer(BaseModel):
@@ -2832,7 +2833,7 @@ class CodexProvider(AgentProvider):
         agent: str | None = None,
         mcp_config: str | None = None, allowed_tools: list[str] | None = None,
         agent_prompt: str | None = None, denied_tools: tuple[str, ...] = (),
-        coarse_accepted: bool = False, base_url: str | None = None, fork_to: str | None = None, fence_decides: bool = False,
+        coarse_accepted: bool = False, base_url: str | None = None, fence_decides: bool = False,
     ) -> list[str]:
         """Resume a stopped session with fresh model and reasoning policy (`fence_decides`: as `command`'s).
 
@@ -2849,8 +2850,6 @@ class CodexProvider(AgentProvider):
         resumed run echoed turn 1's reply byte-for-byte until this injection was dropped; a bare
         follow-up on the same session answered correctly). A resume sends exactly the new message.
         """
-        if fork_to is not None:
-            raise ValueError("codex continues its own session; it cannot resume into a copy")
         self.validate_tool_policy(allowed_tools, denied_tools, coarse_accepted=coarse_accepted)
         if agent:
             self.validate_agent_name(agent)
@@ -3200,10 +3199,8 @@ class KeyProgramProvider(AgentProvider):
                                                                    refused=self.refused_tools(allowed_tools, denied_tools, permission_mode), reasoning=reasoning))
         return self._turn(["--workdir", cwd], f"{agent_prompt}\n\n{task}" if agent_prompt else task)
 
-    def resume_command(self, session_id: str, message: str, *, fork_to: str | None = None, **_options) -> list[str]:
+    def resume_command(self, session_id: str, message: str, **_options) -> list[str]:
         """`message` into session `session_id`, under the config its first turn wrote."""
-        if fork_to is not None:
-            raise ValueError("a key program continues its own session; it cannot resume into a copy")
         return self._turn(["--resume", session_id], message)
 
     def parse(self, line: str, ledger: UsageLedger | None = None) -> AgentEvent | None:
