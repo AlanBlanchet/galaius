@@ -8,7 +8,7 @@ import pytest
 from galaius.agents import run as launcher
 from galaius.agents.limits import quota
 from galaius.agents.providers import PROVIDERS
-from galaius.agents.try_login import classified, try_login
+from galaius.agents.limits.try_login import classified, try_login
 
 WEEK = "You've hit your weekly limit · resets Dec 14, 9am (UTC)"
 
@@ -36,7 +36,7 @@ def test_the_launch_walks_pre_start_check_decides_before_anything_runs(monkeypat
     async def refused(*_args, **_kwargs):
         return launcher._skip(code, f"{code} here")
     monkeypatch.setattr(launcher, "_unavailable", refused)
-    monkeypatch.setattr("galaius.agents.try_login.cheapest_models", lambda *_: pytest.fail("a refused try runs nothing"))
+    monkeypatch.setattr("galaius.agents.limits.try_login.cheapest_models", lambda *_: pytest.fail("a refused try runs nothing"))
     tried = asyncio.run(try_login("claude", None, {"HOME": "/nonexistent", "PATH": ""}, 60))
     assert (tried.outcome, tried.detail) == (outcome, f"{code} here")
 
