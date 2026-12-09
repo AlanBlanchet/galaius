@@ -1152,7 +1152,7 @@ async def test_explicit_api_cancel_stops_inflight_completion(
                 "workspace_root": str(workspace),
             },
         })
-        for _ in range(100):
+        for _ in range(1500):   # the console's first request: 2 s was passed on a loaded PC (a litellm import in the console)
             if api_log.exists():
                 break
             await asyncio.sleep(0.02)

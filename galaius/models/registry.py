@@ -838,7 +838,9 @@ class Model(RegistryMixin, BaseModel):
             # across resellers. The id registered must stay the catalog's own spelling, because it
             # is what a harness is launched with — codex rejects `gpt-5-6-luna` outright.
             known = {bare_model_name(model_id) for model_id in rows}
-            for info in load_catalog().models:
+            # No board, nothing to merge: never fetched then, as an offline fetch falls back to litellm's map (~2.5 s at
+            # every boot, the MCP server's included).
+            for info in load_catalog().models if scores else ():
                 key = bare_model_name(info.id)
                 if key not in scores or key in known:
                     continue
