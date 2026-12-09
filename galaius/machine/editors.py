@@ -211,7 +211,8 @@ class ClaudeEditor(EditorConversations):
             raise AgentRefused("folder_closed", "this conversation's folder is not one this computer opens to agents")
         folder = agents.folder(root, where)
         run = reg.AgentRun(run_id=str(uuid4()), provider=self.provider.name, name="Editor conversation", task=redact(first, agents.secrets)[:500] or request.text[:500],
-                           cwd=str(folder), project=reg.project_for(str(folder)), permission_mode=agents.permission, session_id=agents.session, started_at=time.time(), status="running")
+                           cwd=str(folder), project=reg.project_for(str(folder)), permission_mode=agents.permission, session_id=agents.session, continues_session=str(request.session_id), started_at=time.time(),
+                           status="running")
         reg.save_run(run)
         agents.runs.add(WebRun(run_id=UUID(run.run_id), root=root, path=where, kind="continued", source=request.session_id))
         agents.continue_turn(run, request.text, request_id=request.id, fork_from=str(request.session_id), media=reg.RunMedia.keep(run.run_id, request.images))
@@ -267,5 +268,6 @@ class CodexEditor(EditorConversations):
                 run = await (await agents.sessions.host()).fork(str(request.session_id), request.text, folder, route_id=route, model=None, media=images)
         except ConversationRefused as error:
             raise RuntimeError(str(error)) from error
+        await asyncio.to_thread(reg.mark_continues, run.run_id, str(request.session_id))
         await asyncio.to_thread(agents.runs.add, WebRun(run_id=UUID(run.run_id), root=found.root, path=found.path, kind="session"))
         return MachineAgentAnswer(request_id=request.id, run_id=UUID(run.run_id))

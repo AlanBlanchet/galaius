@@ -92,6 +92,35 @@ def test_messages_to_a_continued_editor_conversation_wait_in_its_queue_and_open_
     assert all("--continue on" in item.error for item in items) != on
 
 
+def test_an_agents_report_to_a_continued_editor_conversation_opens_its_turn_with_its_folders_marks(monkeypatch):
+    """2026-12-09: an agent spawned in the editor conversation he then continued from the web could not report to the copy
+    (it names no role: a policed turn was refused). Its report opens one of the copy's turns, said by whom; its folder's
+    marks read at that turn, never left out because the report came without them."""
+    provider = setup_queue(monkeypatch)
+    run = reg.get_run("r1")
+    assert run is not None
+    reg.save_run(run.model_copy(update={"agent": None, "session_id": "web-pc", "continues_session": "editor-a"}))
+    reg.register(run_id="child", pid=None, provider=provider.name, name="app-engineer", task="t", agent="tester",
+                 provider_session_id="child", session_id="editor-a")
+    monkeypatch.setattr(MachineRunner, "load", lambda self: SimpleNamespace(continue_conversations=True))
+    monkeypatch.setattr(MachineRunner, "folder_marks", lambda self, current, folder: {PROJECT_SETTINGS_OFF: "1"})
+    launch, environments = agent_run.launch_editor_turn, []
+
+    def launched(*args, environment, **options):
+        environments.append(environment)
+        return launch(*args, environment=environment, **options)
+
+    monkeypatch.setattr(agent_run, "launch_editor_turn", launched)
+    delivery = messaging.deliver_message("r1", "shipped", sender="child", turn=agent_queue.MessageTurn(reports=("child",)))
+    assert delivery.state != "error", delivery.text
+
+    agent_queue.dispatch("r1")
+
+    assert [item.state for item in agent_queue.items("r1")] == ["replied"]
+    assert provider.messages[-1].endswith("shipped") and provider.messages[-1] != "shipped"
+    assert [environment.get(PROJECT_SETTINGS_OFF) for environment in environments] == ["1"]
+
+
 def test_a_message_showing_an_image_keeps_it_records_it_and_hands_it_over(monkeypatch):
     provider = setup_queue(monkeypatch)
     png = AgentMedia.of(b"\x89PNG\r\n\x1a\n" + b"\0" * 16)

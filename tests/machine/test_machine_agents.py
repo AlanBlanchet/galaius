@@ -839,6 +839,7 @@ def test_editor_conversations_are_listed_only_inside_agent_roots_and_continue_as
     started = _answer(agents, _request("continue", session_id=str(inside), text="- and the footer"))
     assert turns == [(str(base.resolve() / "project" / "src"), "- and the footer", str(inside), "workspace_write")]
     assert agents.runs.read()[-1].kind == "continued" and agents.runs.read()[-1].run_id == started.run_id
+    assert reg.get_run(str(started.run_id)).continues_session == str(inside)   # its editor agents stay its own
 
 
 
