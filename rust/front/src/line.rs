@@ -53,6 +53,11 @@ impl Place {
         truthy(self.0.get("said"))
     }
 
+    /// Of a role neither a place nor the memory holds (`SpawnLine.unqueued_roles`' default: the deployer).
+    pub fn unqueued(&self) -> bool {
+        self.text("role").is_some_and(|role| RULES.unqueued_roles.iter().any(|unqueued| unqueued == role))
+    }
+
     /// Waiting for a place only (`Place.queued`).
     pub fn queued(&self) -> bool {
         self.waiting() && !self.held()
@@ -155,6 +160,9 @@ pub fn verdict(line: Option<&[Place]>, ready: &Ready, run_id: &str, now: f64, si
     let waiting_spawn = |place: &&Place| place.waiting() && place.0.get("spawn").is_some_and(Value::is_object);
     let Some(mine) = line.iter().find(|place| place.run_id() == Some(run_id)).filter(waiting_spawn) else { return Verdict::Gone };
     let wake = |wakes: bool| if wakes { Verdict::Wake } else { Verdict::Sleep };
+    if mine.unqueued() && mine.0.get("holds").and_then(Value::as_array).is_none_or(Vec::is_empty) {
+        return Verdict::Wake;
+    }
     if mine.held() {
         return wake(mine.recheck(now).is_some_and(|every| now - since > every));
     }
@@ -209,6 +217,7 @@ mod tests {
             ("zzz", vec![a()], none(), Gone, 999.0),
             ("a", vec![place("a", json!({"state": "failed"}))], none(), Gone, 999.0),
             ("a", vec![place("a", json!({"spawn": null}))], none(), Gone, 999.0),
+            ("d", vec![a(), place("d", json!({"role": "deployer", "said": "en pause : mémoire"}))], none(), Wake, 999.0),
         ];
         for (index, (run_id, places, ready, expected, since)) in cases.into_iter().enumerate() {
             let raw = serde_json::to_vec(&places).unwrap();
