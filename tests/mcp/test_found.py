@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from galaius.cli.clients import ClientTarget
+from galaius.machine.connection import inventory
 from galaius.machine.connection.upkeep import Upkeep
 from galaius.mcp import found
 
@@ -82,8 +83,12 @@ def test_f_a_program_serving_mcp_on_a_loopback_address_is_found_by_its_program()
 
 def test_the_heartbeat_names_them_and_keeps_its_last_list_when_a_look_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     beat = Upkeep.__new__(Upkeep)
+    monkeypatch.setattr(inventory, "accelerators", lambda: [])
     monkeypatch.setattr(found, "found", lambda: [found.Found(name="codex.node_repl", source="codex", entry={"command": "node"})])
+    assert beat._found_servers() is None   # never looked yet: the beat leaves them out
+    beat._renew_looks()
     assert beat._found_servers() == [{"name": "codex.node_repl", "tools": []}]
     monkeypatch.setattr(found, "found", lambda: (_ for _ in ()).throw(OSError("unreadable")))
-    beat._members = (0.0, beat._members[1])
+    beat._members_at = None
+    beat._renew_looks()
     assert beat._found_servers() == [{"name": "codex.node_repl", "tools": []}]
