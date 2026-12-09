@@ -78,7 +78,9 @@ UNSUPPORTED = re.compile(
     r"|not supported when using .{0,60}account"
     r"|does not have access to (?:the )?model"
     r"|model_not_found"
-    r"|you do not have access to .{0,80}\bmodel\b",
+    r"|you do not have access to .{0,80}\bmodel\b"
+    # Mistral's chat API (2026-11-14, a Free / Student key asked `mistral-large-3`): « Invalid model: <id> », type `invalid_model`.
+    r"|\binvalid[ _]model\b",
     re.IGNORECASE,
 )
 REFUSAL = re.compile(

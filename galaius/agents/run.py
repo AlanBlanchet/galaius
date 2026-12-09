@@ -2025,6 +2025,14 @@ async def run_agent(
                 candidate, f"remembered; asked again after "
                            f"{datetime.fromtimestamp(asked_again, UTC).isoformat(timespec='seconds')}")), until=asked_again))
             continue
+        # A model its login is not served, as its own program lists them (`served_models`): the next row, never a turn the vendor
+        # refuses. Asked once when nothing else started (`remembered`): a list read stale vetoes nothing.
+        if reason is None and not asking_again and not routed and resolved_model \
+                and (served := candidate_provider.served_models(candidate_env)) is not None and resolved_model.rsplit("/", 1)[-1] not in served:
+            remembered.append(index)
+            skipped.append(_skip_record(candidate, _skip("model_capability_unsupported", _unsupported_message(
+                candidate, f"its program lists {', '.join(sorted(served))} for this login"))))
+            continue
         if reason is None and validated_images:
             try:
                 _require_vlm_model(resolved_model)

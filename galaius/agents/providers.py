@@ -542,6 +542,13 @@ class AgentProvider(ABC):
         named = next((environment[name] for name in self.auth_home_env if environment.get(name)), None)
         return Path(named) if named else Path(environment.get("HOME") or Path.home()) / self.home_folder
 
+    def served_models(self, environment: Mapping[str, str]) -> frozenset[str] | None:
+        """The model ids the login in `environment` is served, as its own program last recorded them; None when its program
+        records none (the vendor's refusal of a turn is then the only word, `quota.UNSUPPORTED`). A launch passes over a model
+        outside it (`run_agent`): 2026-12-09, Codex on a ChatGPT account refused the table's top `gpt-6.2-sol`, « not supported
+        when using Codex with a ChatGPT account », a model its own list never named."""
+        return None
+
     def usage(self, line: dict) -> tuple[UsageWindow, ...]:
         """The usage windows one stream line reports (`AgentEvent.windows`); none for a CLI that reports none."""
         return ()
@@ -2374,6 +2381,24 @@ class CodexProvider(AgentProvider):
         except (OSError, ValueError, AttributeError):
             mode = None
         return frozenset() if mode == "chatgpt" else super().login_keys(environment)
+
+    #: Where Codex keeps the models its signed-in account is served (`<CODEX_HOME>/models_cache.json`, codex-cli 0.155.1: fetched
+    #: from its vendor at each start, `models[].slug`, `visibility` « list » for the ones it offers its user).
+    MODELS_CACHE: ClassVar[str] = "models_cache.json"
+
+    def served_models(self, environment: Mapping[str, str]) -> frozenset[str] | None:
+        """Signed in with ChatGPT: the models its own cache lists for that account (`MODELS_CACHE`, « list » rows); signed in
+        with an API key, or no cache readable: None (an API key is served every API model; an unread list vetoes nothing)."""
+        home = self.auth_home(environment)
+        try:
+            if json.loads((home / "auth.json").read_text()).get("auth_mode") != "chatgpt":
+                return None
+            rows = json.loads((home / self.MODELS_CACHE).read_text(encoding="utf-8")).get("models")
+        except (OSError, ValueError, AttributeError):
+            return None
+        served = frozenset(row["slug"] for row in rows or () if isinstance(row, dict) and isinstance(row.get("slug"), str)
+                           and row.get("visibility") == "list") if isinstance(rows, list) else frozenset()
+        return served or None
 
     def transcript_id(self, path: Path) -> str:
         """`rollout-<started>-<thread id>.jsonl`: the thread id is its last 36 characters."""
