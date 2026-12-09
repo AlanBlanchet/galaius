@@ -80,6 +80,9 @@ class FencedCli(BaseModel):
     instructions: tuple[str, ...] = ()
     #: The top-level keys of its `copies` a `bare` fence's copy leaves out (the person's other servers, his projects).
     bare_drops: tuple[str, ...] = ()
+    #: The entries of `read` a `bare` fence shows as a read-only copy without these top-level keys: the owner's
+    #: extensions they name (his hooks, whose scripts a bare fence never shows, his status line, his servers).
+    bare_scrubbed: dict[str, tuple[str, ...]] = {}
     sessions: tuple[str, ...]
     copies: tuple[str, ...] = ()
     egress: tuple[str, ...]
@@ -621,7 +624,8 @@ class FenceSpec(BaseModel):
 
     def _tool_state(self, home: Path) -> list[FenceBind]:
         """Each CLI's state as a private copy: an empty folder, its sign-in / settings / owner
-        instructions read-only, its sessions in this run's own folder, its rewritten files copied."""
+        instructions read-only, its sessions in this run's own folder, its rewritten files copied; a `bare` fence's
+        scrubbed settings a read-only copy (`FencedCli.bare_scrubbed`)."""
         binds = []
         for provider in self.providers:
             tool = FencedCli.of(provider)
@@ -631,8 +635,18 @@ class FenceSpec(BaseModel):
             beside = folder if provider in self.homes else home
             private = self.state / provider
             binds.append(FenceBind(source=_private(private / "home"), target=folder, writable=True))
-            binds += [FenceBind(source=folder / name, target=folder / name, writable=False) for name in tool.read
-                      if (folder / name).exists() and not (self.bare and name in tool.instructions)]
+            for name in tool.read:
+                if not (folder / name).exists() or (self.bare and name in tool.instructions):
+                    continue
+                if self.bare and name in tool.bare_scrubbed and (folder / name).is_file():
+                    scrubbed = private / name
+                    if not scrubbed.exists():
+                        shutil.copy2(folder / name, scrubbed)
+                        scrubbed.chmod(0o600)
+                        _dropped(scrubbed, tool.bare_scrubbed[name])
+                    binds.append(FenceBind(source=scrubbed, target=folder / name, writable=False))
+                else:
+                    binds.append(FenceBind(source=folder / name, target=folder / name, writable=False))
             binds += [FenceBind(source=_private(session), target=folder / session.name, writable=True) for session in self.sessions(provider)]
             for name in tool.copies:
                 copy = private / name

@@ -168,6 +168,9 @@ def test_a_holder_reads_only_the_files_handed_to_it_never_its_asker_s_folder(tmp
     state = tmp_path / ".claude"
     for name in (".credentials.json", "settings.json", "CLAUDE.md"):
         (state.mkdir(exist_ok=True), (state / name).write_text("{}"))
+    # His settings name hooks whose scripts a bare fence never shows: kept, every member call failed on a missing script.
+    (state / "settings.json").write_text(json.dumps({"model": "m", "hooks": {"PreToolUse": [{"matcher": "mcp__.*", "hooks": [
+        {"type": "command", "command": "python3 \"$HOME/.claude/hooks/guard.py\""}]}]}, "statusLine": {"command": "x"}}))
     account = {"primaryApiKey": API_KEY, "oauthAccount": {"emailAddress": "a@b.c"}, "mcpServers": {"x": {"env": {"K": "v"}}},
                "projects": {"/work/project-a": {}}}
     (tmp_path / ".claude.json").write_text(json.dumps(account))
@@ -177,6 +180,9 @@ def test_a_holder_reads_only_the_files_handed_to_it_never_its_asker_s_folder(tmp
     # Threat review f1454c21 N1: its CLI's sign-in stays out of its file tools' reach, the owner's instructions out of its fence.
     shown = {bind.target.name for bind in spec._tool_state(tmp_path) if not bind.writable}
     assert shown == {".credentials.json", "settings.json"}
+    settings = next(bind for bind in spec._tool_state(tmp_path) if bind.target.name == "settings.json")
+    assert not settings.writable and settings.source != state / "settings.json"
+    assert json.loads(settings.source.read_text()) == {"model": "m"} and "hooks" in json.loads((state / "settings.json").read_text())
     # N1b (threat review 5f9a1a36): the account file kept beside the folder is refused too, and its copy keeps none of his servers or projects.
     assert spec.refused() == (f"{state}/**", f"{tmp_path / '.claude.json'}*", "/proc/**")
     turn = agent_run.AheadLaunch.turn_arguments(ClaudeCodeProvider(), str(uuid4()), spec, role=None, isolated=True)["turn"]
@@ -194,6 +200,7 @@ def test_a_holder_reads_only_the_files_handed_to_it_never_its_asker_s_folder(tmp
     plain = CommunityAgent(entry=uuid4(), kind="agent", title="plain", author="galaius", instructions="Answer.", digest="0" * 64, nonce="n0nce")
     _, other = plain.fence(str(caller), None, ClaudeCodeProvider())
     assert other.refused() == () and "CLAUDE.md" in {bind.target.name for bind in other._tool_state(tmp_path)}, "only a holder's fence is bare"
+    assert state / "settings.json" in {bind.source for bind in other._tool_state(tmp_path)}, "only a holder's settings are scrubbed"
     assert agent_run.bare_settings(other) == {}
 
 

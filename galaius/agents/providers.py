@@ -1225,6 +1225,7 @@ class ClaudeCodeProvider(AgentProvider):
     fenced = FencedCli(folder=".claude", read=(".credentials.json", "settings.json", "CLAUDE.md", "agents", "rules", "skills", "commands", "hooks", "plugins"),
                        sign_in={".credentials.json": (), ".claude.json": ("primaryApiKey",)},
                        instructions=("CLAUDE.md", "agents", "rules", "skills", "commands", "hooks", "plugins"), bare_drops=("mcpServers", "projects", "githubRepoPaths"),
+                       bare_scrubbed={"settings.json": ("hooks", "statusLine", "mcpServers", "enabledPlugins")},
                        sessions=("projects",), copies=(".claude.json",),
                        egress=("api.anthropic.com", "console.anthropic.com", "claude.ai", "statsig.anthropic.com"),
                        keys=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"))
