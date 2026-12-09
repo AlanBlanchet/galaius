@@ -272,7 +272,7 @@ class Spawn(BaseModel):
         role, turn = self._role_name(), turn_of(asker)
         with reg.session_context(self.session_id, parent_run_id=self.parent_run_id):
             handle = await (runner or run_agent)(provider_for(self.provider) if self.provider is not None else None, self.task, run_id=run_id, **arguments)
-        CriticRounds.here().note(role, self.for_run, run_id, asker=asker, turn=turn)
+        CriticRounds.here().note(role, self._maker(), run_id, asker=asker, turn=turn)
         if predecessor is not None:
             relations.succeed(predecessor.run_id, run_id, cross_project=self.cross_project)
         if self.relaunches is not None:
@@ -306,7 +306,7 @@ class Spawn(BaseModel):
             return nested
         # A critic's round on a maker's work past the cap (`CriticRounds`): asked by an agent, refused.
         asker = self._asker()
-        if (capped := CriticRounds.here().refusal(self._role_name(), self.for_run, asker=asker, turn=turn_of(asker))) is not None:
+        if (capped := CriticRounds.here().refusal(self._role_name(), self._maker(), asker=asker, turn=turn_of(asker))) is not None:
             return capped
         here = {run.run_id for run in reg.stored_tree(reg.conversation_of(caller.run_id))}
         if self.continues is not None and self.continues != caller.run_id:
@@ -332,6 +332,17 @@ class Spawn(BaseModel):
         return (f"{role} heads a conversation of its own, never one inside yours: to try it as the person would, spawn it with "
                 f"{UserPaths.AGENTS_OVERRIDE} set to a probe folder, which keeps it out of the person's runs; to hand your own work "
                 "on, name the run it continues")
+
+    def _maker(self) -> str | None:
+        """Whose work a critic it starts judges (`CriticRounds`): `for_run`, else the agent run spawning it — a maker's own
+        critic children are rounds on its work (2026-12-09: an app-engineer's six critic children, one `--for` itself, read
+        1 of 3 and the deploy queue refused its at-cap fixes); a coordinator naming no maker judges no one's."""
+        if self.for_run is not None or self.parent_run_id is None:
+            return self.for_run
+        parent = reg.get_run(self.parent_run_id)
+        if parent is None or parent.agent in Config().agent_turn_reviews.coordinators:
+            return None
+        return parent.run_id
 
     def _asker(self) -> str | None:
         """The run asking this spawn: the one this process descends from (`messaging.asking_run`, which no flag changes),
