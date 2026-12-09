@@ -390,14 +390,28 @@ def _noted_until(provider: str, model: str, logins: Sequence[UUID | None]) -> fl
 
 
 def _own_login_takes(provider: AgentProvider, model: str, options: Sequence[RunSubscription]) -> bool:
-    """Whether a start offered only logins of `provider` that take no turn (every one held at its usage limit or signed out,
-    `quota.login_pause`) runs on this PC's own login instead: a CLI login that answers (no hold, no refusal of `model` there).
-    A login at a cap he set, one not signed in on this PC or of another program is no pause: none is walked round. Owner
-    2026-11-20 « The harness should never dissalow if i have any form of usage »: a start never waits or fails while a login of
-    his has usage."""
+    """Whether a start offered only logins of `provider` that take no turn (`_takes_no_turn`) runs on this PC's own login instead: a
+    CLI login that answers (no hold, no refusal of `model` there), same program before any other (owner 2026-12-09: a Claude
+    subscription at his stop sent the start to Codex while this PC's own Claude login answered). Owner 2026-11-20 « The harness should
+    never dissalow if i have any form of usage »: a start never waits or fails while a login of his has usage."""
     return (bool(options) and not _keyed(provider) and bool(provider.auth_home_env)
-            and all(quota.login_pause(provider.name, subscription=option.subscription_id) is not None for option in options)
+            and all(_takes_no_turn(provider.name, option) for option in options)
             and quota.shut(provider.name, model) is None)
+
+
+def _takes_no_turn(provider: str, option: RunSubscription) -> bool:
+    """Whether offered login `option` of `provider` takes no turn now: held at its usage limit or signed out (`quota.login_pause`), or
+    at a cap he set — that last one only while this PC's own login is known to be
+    another account than it (`quota.noted_login`; decisions 2026-11-01: « else that PC's own login of another account of his »): his
+    stop on an account is never walked round through the same account, nor through one never identified."""
+    if quota.login_pause(provider, subscription=option.subscription_id) is not None:
+        return True
+    try:
+        option.check()
+    except SubscriptionCapped:
+        own, there = quota.noted_login(provider, None), quota.noted_login(provider, option.subscription_id)
+        return bool(own) and bool(there) and own != there
+    return False   # one not signed in here keeps its own refusal: which account it is, nobody knows
 
 
 def _context_of(model: str, candidates: Sequence[reg.LaunchCandidate]) -> int | None:
@@ -1857,7 +1871,7 @@ async def run_agent(
     # closed); a provider offered none runs on this PC's default login. Never two in one run.
     offered = {} if choices is None or pinned is not None else \
         {provider: [RunSubscription.of(choice) for choice in choices.of(provider)] for provider in dict.fromkeys(choice.provider for choice in choices.subscriptions)}
-    offered = {**keys, **offered}
+    candidates, offered = walk.start_order(candidates, {**keys, **offered})
     caps: list[SubscriptionCap] = []
     pinned_id = pinned.subscription_id if pinned is not None else None
     lends: RunSubscription | None = None  # set once a candidate runs on a key beside its login (`_held_keys`)

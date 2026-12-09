@@ -24,6 +24,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext, suppress
 from pathlib import Path
+from uuid import UUID
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
 
 from galaius_core import AGENT_IMAGES_MAX, MEDIA_KEY, OWNER_MAKER, AgentRevisionRef, HandedFile, Refused
@@ -38,8 +39,8 @@ from galaius.agents import registry as reg
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.account.caller import RUN_VARIABLES, Caller
-from galaius.agents.transport.events import AgentEvent, MessageFields
-from galaius.agents.providers import AgentProvider, _safe_process_detail, provider_for
+from galaius.agents.transport.events import AgentEvent, MessageFields, RunCut
+from galaius.agents.providers import PROVIDERS, AgentProvider, _safe_process_detail, provider_for
 from galaius.agents.catalog.relations import card, heading
 from galaius.inbox_hook import HEADING, OPERATOR
 from galaius.host.processes import process_started, share_malloc_arenas
@@ -1212,6 +1213,23 @@ def _again_locked(run_id: str, item: QueueItem, why: str) -> bool:
     return True
 
 
+def _login_cut(run: "reg.AgentRun", said: str) -> bool:
+    """Whether `said`, the last word of a turn of `run`, is its program saying its login was refused (`AgentProvider.cut_of`)."""
+    program = PROVIDERS.get(run.provider)
+    return program is not None and bool(said.strip()) and program.cut_of(said) is RunCut.login_lost
+
+
+def _say_handover_locked(run: "reg.AgentRun", why: "walk.LeftWhy | None", provider: str, login: UUID | None) -> None:
+    """The one line `run`'s conversation shows when its turn goes on on another login or program (`walk.handover_line`), while the
+    caller owns its lock: never a silent move, never a « no answer » under his message."""
+    if why is None:
+        return
+    try:
+        reg.record_message_event_locked(from_run=reg.HANDOVER_SENDER, to_run=run.run_id, text=walk.handover_line(run, why, provider, login))
+    except (OSError, ValueError) as error:
+        log.warning("agent queue %s: its hand-over line was not written: %s", path(run.run_id), error)
+
+
 def _fall_back_locked(run_id: str, item: QueueItem, run: "reg.AgentRun | None", refusal: str) -> bool:
     """A provider LIMIT refused the turn `item` before it answered or acted: the same turn is sent again at once, and its
     model is chosen anew with that refusal remembered (`quota.remember`: benched until the vendor's stated reset), so it runs
@@ -1220,7 +1238,13 @@ def _fall_back_locked(run_id: str, item: QueueItem, run: "reg.AgentRun | None", 
     The caller owns the run lock."""
     if item.fallbacks >= LIMIT_FALLBACKS:
         return False
-    if run is not None and (kind := quota.classify(refusal)) is not None:
+    if run is not None and quota.classify(refusal) is None and _login_cut(run, refusal):
+        # Its login refused (expired, revoked): paused here as `registry.finish` pauses it, the same turn asked of his next login or
+        # program at once (owner 2026-12-09 « there must be no ways to not be able to use the subscriptions »).
+        quota.pause_login(run.provider, "login_lost", subscription=run.subscription_id, said=refusal)
+        if walk.cannot_step(run):
+            return False
+    elif run is not None and (kind := quota.classify(refusal)) is not None:
         quota.remember(kind, run.provider, run.model, said=refusal, subscription=run.subscription_id, login=run.login)
         if walk.cannot_step(run):
             return False   # every unit of its table is shut, or the refusal shut none: never asked of the same one again, it ends saying what the vendor said
@@ -1275,6 +1299,8 @@ def settle(run_id: str, item: QueueItem, code: int) -> None:
         # (The provider's own refusal, a synthetic text or a `done` carrying it, is no answer.)
         answered = any((item.turn.accepts(event) and not (event.text and quota.classify(event.text) is not None)) or event.kind == "tool"
                        for event in events)
+        if not limited and said is not None and said.kind == "error" and (cut := reg.get_run(run_id)) is not None and _login_cut(cut, said.text):
+            limited = True   # a refused login is a refusal of that login like a limit: the same turn goes on elsewhere (`_fall_back_locked`)
         if limited and not (stopped or answered) and (refused := reg.get_run(run_id)) is not None:
             usage_asks.read_for_resume(refused, refused=True)   # outside the lock: the walk below judges every login read
         with reg.record_lock(run_id):
@@ -1333,6 +1359,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
         while True:
             recover: tuple[QueueItem, reg.AgentRun] | None = None
             handoff: tuple[QueueItem, reg.AgentRun, str] | None = None   # made after the lock (`fallback.hand_on`: the spawn takes it)
+            handed_to: tuple["walk.LeftWhy | None", str, UUID | None] = (None, "", None)   # why and where it goes, said once the successor took it
             faulted: tuple[QueueItem, reg.AgentRun, str, Exception] | None = None   # likewise (`fallback.relaunch_fresh`)
             pause, only_a_place = _POLL_SECONDS, False
             if (stopped := reg.get_run(run_id)) is not None and not stopped.working():
@@ -1373,8 +1400,12 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                     # His message is this PC's from now: the run reads at work through its wait for a place or for the
                     # service and every try, until its turn starts or its last try fails.
                     step = walk.open_for(run)   # where the table's first unit that can run is: its login, before the turn is begun
+                    left = walk.left_why(run, step) if step is not None else None
                     if step is not None and step.unit.provider == run.provider:
+                        before = run
                         run = reg.carry_to(run, step.unit.login)
+                        if run.subscription_id != before.subscription_id:
+                            _say_handover_locked(before, left, step.unit.provider, step.unit.login)
                     run = reg.begin_resume_locked(run_id) or run
                     # A turn the table moves to another program starts none here: its successor takes a place of its own, and what holds this
                     # run's login (the window that shut it) holds nothing of it (an automatic resume waited on that hold for ever).
@@ -1399,6 +1430,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                             elif moving:
                                 # The table's first unit that can run is another program's: it takes the conversation on (`fallback`).
                                 handoff, item = (item, run, prompt), None
+                                handed_to = (left, step.unit.provider, step.unit.login)
                             else:
                                 try:
                                     run = item.turn.begin_locked(run)
@@ -1447,6 +1479,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                 successor = fallback.hand_on(stopped, waiting_message)
                 with reg.record_lock(run_id):
                     if successor is not None:
+                        _say_handover_locked(stopped, *handed_to)
                         _replace_item_locked(run_id, handed.id, state="replied", finished_at=time.time(), error=f"continued by run {successor[:8]} on another provider")
                     else:
                         _HANDOFF_REFUSED.add(run_id)   # its turn is asked of its own provider after all: the vendor is the one that knows

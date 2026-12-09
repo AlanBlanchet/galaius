@@ -183,6 +183,10 @@ async def test_each_candidate_runs_on_its_own_providers_subscription_and_the_run
         await asyncio.wait_for(handle.wait(), timeout=30)
         assert reg.get_run(handle.run_id).fence.homes == homes
     claude.observe((UsageWindow(window="weekly", used_percent=85, observed_at=datetime.now(UTC)),))
+    # This PC's own login the same account as the capped one: his stop is never walked round through it (another account of his takes
+    # the start: `test_sub_handover`).
+    quota.note_login("claude", quota.noted_login("claude", claude.id) or "1" * 16)
+    quota.note_login("claude", quota.noted_login("claude", None), subscription=claude.id)
     with pytest.raises(SubscriptionCapped) as capped:  # its only provider is capped: never its default login instead
         await launch((choice(codex), choice(claude, weekly_percent=80)))
     assert (capped.value.refusal.reason, capped.value.refusal.cap.cap_percent) == ("capped", 80)
