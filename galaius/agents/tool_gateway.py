@@ -43,9 +43,10 @@ CONVERSATION_TOOLS: tuple[str, ...] = ("conversation_search", "conversation_read
 REPORT_TOOLS: tuple[str, ...] = ("report_write",)
 #: galaius's own tools finding and starting what the community library holds (agents, skills, MCP members): every role with a
 #: tool list gets them, as decisions.md has galaius's tools allowed by default (2026-12-09: no role but the unrestricted ones
-#: could search it, so agents never used a skill or a server). `agent_spawn` granted so starts community entries only
-#: (`Policy.spawns_freely`): a role whose own list does not name it gains no other spawn.
-COMMUNITY_TOOLS: tuple[str, ...] = ("community_search", "agent_spawn")
+#: could search it, so agents never used a skill or a server). `agent_spawn` granted so starts community agents and skills only
+#: (`Policy.spawns_freely`): a role whose own list does not name it gains no other spawn, and no MCP member's holder.
+SPAWN_TOOL = "agent_spawn"
+COMMUNITY_TOOLS: tuple[str, ...] = ("community_search", SPAWN_TOOL)
 #: The harness tools that read this PC's files: a role or run with none of them reads no conversation.
 FILE_READERS = frozenset({"Read", "Bash"})
 

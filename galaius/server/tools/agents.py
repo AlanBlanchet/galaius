@@ -204,12 +204,14 @@ async def agent_spawn(
         (`lib:…`, recorded by a community_search of kind "mcp") starts its holder instead: a run of the role holding that
         server (picked once if none does), no shell, no web, that server's tools its only galaius tools; refused at once,
         never waited on, while the member awaits its approval. Excludes agent, agent_ref, delegate, continues and helper.
-        A role whose own tool list does not name agent_spawn starts community entries only: community is required.
+        A role whose own tool list does not name agent_spawn starts community agents and skills only (no holder): community
+        is required. A community entry starts on this PC only (no machine).
     read: with community, absolute paths of files to hand it (a brief, a report, a page's screenshot or text): copied
         read-only into its own folder as it starts, where it reads them. Never a folder, a credential store, a hidden
         folder outside galaius's outputs, nor galaius's run records.
     """
-    if community is None and (refused := await asyncio.to_thread(_community_only, messaging.asking_run())) is not None:
+    free, refused = await asyncio.to_thread(_spawn_reach, messaging.asking_run(), community, machine)
+    if refused is not None:
         return f"ERROR: {refused}"
     if machine is not None:
         return await asyncio.to_thread(_peer_spawn, machine, project, task, agent, provider, model, permission_mode, cwd)
@@ -223,6 +225,9 @@ async def agent_spawn(
         started_from = (await asyncio.to_thread(CommunityAgent.read, community, task)).handing(read or ()) if community is not None else None
     except (ValueError, OSError, RuntimeError) as e:
         return f"ERROR: community entry {community!r} cannot start: {e}"
+    if started_from is not None and started_from.member is not None and not free:
+        return (f"ERROR: community entry {community!r} is an MCP server's holder: your role starts community agents and skills only; "
+                "name the server and the step needing it in your report for the agent that started you")
     # No provider named: the launcher ranks the role's criterion across every installed,
     # switched-on CLI and starts the first candidate this machine can run. The checks below
     # then hold for the set, not one binary.
@@ -323,14 +328,23 @@ async def agent_spawn(
             f"Watch it with agent_list, or agent_events(run_id=\"{handle.run_id}\").{caveat}")
 
 
-def _community_only(asking: str | None) -> str | None:
-    """Why run `asking` may start no agent but a community entry: its role holds `agent_spawn` only as granted to every
-    role (`COMMUNITY_TOOLS`), its own list does not name it. None when it may start any."""
-    run = reg.get_run(asking) if asking is not None else None
-    if run is None or (run.community is None and load_policy().spawns_freely(run.agent)):
-        return None
-    return (f"your role ({run.agent}) starts community entries only: pass community=<id> from community_search; "
-            "for another role, name it in your report for the agent that started you")
+def _spawn_reach(asking: str | None, community: str | None, machine: str | None) -> tuple[bool, str | None]:
+    """Whether run `asking` may start any agent (else community agents and skills alone: its role holds `agent_spawn` only as
+    granted to every role, `COMMUNITY_TOOLS`), and why this start is refused, None when it is not. A community entry starts on
+    this PC only (the peer path carries no entry); an asking run with no record starts nothing (never read as unrestricted)."""
+    if community is not None and machine is not None:
+        return False, "a community entry starts on this PC only: name no machine with it"
+    if asking is None:
+        return True, None
+    run = reg.get_run(asking)
+    if run is None:
+        return False, f"the asking run {asking[:8]} has no record on this PC: it starts no agent"
+    if run.community is None and load_policy().spawns_freely(run.agent, run.agent_ref):
+        return True, None
+    if community is None:
+        return False, (f"your role ({run.agent}) starts community agents and skills only: pass community=<id> from community_search; "
+                       "for another role, name it in your report for the agent that started you")
+    return False, None
 
 
 @mcp.tool(category="agents")

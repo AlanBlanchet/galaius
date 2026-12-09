@@ -34,7 +34,7 @@ from galaius_core import AgentRelation, AgentRevisionRef, ReasoningLevel, tier_o
 
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.catalog.connection import CatalogConnectionError
-from galaius.agents.tool_gateway import AgentToolList, ToolGateway
+from galaius.agents.tool_gateway import SPAWN_TOOL, AgentToolList, ToolGateway
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.config.place_rules import PLACE_RULES
@@ -380,10 +380,14 @@ class Policy:
             return self.gateway.granted(agent, self.catalog.role(agent).harness_tools, TOOL_PREFIX)
         return self._own_tools(agent)
 
-    def _own_tools(self, agent: str) -> list[str] | None:
-        """The tools `agent`'s own list names, nothing granted to every role added (`AgentToolList.granted`)."""
+    def _own_tools(self, agent: str, pinned: AgentRevisionRef | None = None) -> list[str] | None:
+        """The tools `agent`'s own list names, nothing granted to every role added (`AgentToolList.granted`): its `pinned`
+        revision's when the catalog still holds it, else its head's."""
         if self.catalog is not None:
-            listed = self.catalog.role(agent).harness_tools
+            try:
+                listed = self.catalog.revision(pinned).harness_tools if pinned is not None else self.catalog.role(agent).harness_tools
+            except CatalogConnectionError:
+                listed = self.catalog.role(agent).harness_tools
             return None if listed is None else list(listed)
         members = self.agent_tools.get(agent)
         if not members:
@@ -393,17 +397,17 @@ class Policy:
             out.extend(self._expand_member(member, ()))
         return _dedupe(out)
 
-    def spawns_freely(self, agent: str | None) -> bool:
-        """Whether a run of `agent` may start any agent with `agent_spawn`: a plain run, an unrestricted role, or one whose own
-        list names it. Every other role holds `agent_spawn` for community entries alone (`COMMUNITY_TOOLS`); a role the
-        catalog no longer holds starts none but those."""
+    def spawns_freely(self, agent: str | None, pinned: AgentRevisionRef | None = None) -> bool:
+        """Whether a run of `agent` (at its `pinned` revision) may start any agent with `agent_spawn`: a plain run, an
+        unrestricted role, or one whose own list names it. Every other role holds `agent_spawn` for community agents and
+        skills alone (`COMMUNITY_TOOLS`); a role the catalog no longer holds starts none but those."""
         if agent is None:
             return True
         try:
-            own = self._own_tools(agent)
+            own = self._own_tools(agent, pinned)
         except CatalogConnectionError:
             return False
-        return own is None or f"{TOOL_PREFIX}agent_spawn" in own
+        return own is None or f"{TOOL_PREFIX}{SPAWN_TOOL}" in own
 
     def provider_active(self, provider: str) -> bool:
         """Whether galaius drives agents through this vendor.
