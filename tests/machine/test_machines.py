@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import threading
 import time
 import traceback
 import logging
@@ -1438,3 +1439,35 @@ def test_a_heartbeat_lists_the_gpus_once_a_minute_not_at_every_beat(monkeypatch:
     monkeypatch.setattr(MachineRunner, "accelerators_seconds", 0.0)
     runner._accelerators()
     assert len(asked) == 2
+
+
+def test_a_report_of_why_the_link_is_down_never_holds_the_next_try(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-09 12:43-12:52 UTC (load 40-62): the third failure's report waited 9 min for a thread of the loop's shared pool and the
+    link with it. It runs on the link's own thread, and a report still running after `problem_within` lets the tries go on."""
+    tries: list[int] = []
+    threads: list[str] = []
+    stuck = threading.Event()
+
+    def connect(*_args, **_kwargs):
+        tries.append(1)
+        if len(tries) > 6:
+            raise PermissionError("stop here")
+        raise OSError("timed out during opening handshake")
+
+    def report(*_args, **_kwargs) -> bool:
+        threads.append(threading.current_thread().name)
+        stuck.wait(10)   # a report that does not come back
+        return False
+
+    monkeypatch.setattr(websockets, "connect", connect)
+    monkeypatch.setattr(problems, "report", report)
+    runner = MachineRunner(tmp_path / "machine.json")
+    runner.reconnect_seconds, runner.problem_within = (0,), 0.2
+    started = time.monotonic()
+    try:
+        with pytest.raises(PermissionError):
+            asyncio.run(runner.connect(_config(tmp_path, "read_only")))
+    finally:
+        stuck.set()
+    assert len(tries) == 7 and time.monotonic() - started < 8, "the tries went on past the report"
+    assert threads and threads[0].startswith("galaius-link-problem"), threads
