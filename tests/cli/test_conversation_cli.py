@@ -204,6 +204,27 @@ def test_a_bad_option_is_one_error_line_and_exit_2(folder: Path, monkeypatch, ca
     assert err.startswith("ERROR: ") and said in err and len(err.splitlines()) == 1
 
 
+def test_last_with_no_id_reads_the_newest_other_run_of_the_asking_runs_conversation(folder: Path, monkeypatch, capsys) -> None:
+    """2026-12-09: `galaius conversation last` with no argument refused (« --run-id requires an argument »)."""
+    monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(folder))
+    for name in ("GALAIUS_PARENT_RUN_ID", "GALAIUS_SESSION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GALAIUS_RUN_ID", GRAND)
+    cli.conversation_app(["last"], result_action="return_value")
+    assert capsys.readouterr().out.startswith(f"===== {CHILD[:8]} builder")
+    monkeypatch.delenv("GALAIUS_RUN_ID")
+    with pytest.raises(SystemExit) as stopped:
+        cli.last()
+    assert stopped.value.code == 2 and "belongs to no conversation" in capsys.readouterr().err
+
+
+def test_a_run_not_in_the_records_read_names_the_folder_read_and_how_to_read_another(folder: Path, monkeypatch) -> None:
+    """2026-12-09: `galaius run` said « no run on this computer » of a run a second galaius on this computer kept in its own folder."""
+    with pytest.raises(LookupError) as missing:
+        RunLedger(folder).last_words("deadbeef")
+    assert str(folder) in str(missing.value) and "GALAIUS_AGENTS_DIR" in str(missing.value)
+
+
 def test_stats_prints_the_axes_and_json_carries_the_same_numbers(folder: Path, monkeypatch, capsys) -> None:
     monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(folder))
     cli.stats_command(conversation=ROOT)
