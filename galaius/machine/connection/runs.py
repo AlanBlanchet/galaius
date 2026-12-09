@@ -185,8 +185,8 @@ class Runs(Events, MachineFile):
     async def _read_runs_working(self) -> None:
         try:
             working, unreadable = WebRuns.working((await self.web_runs.snapshot())[1]), None
-        except (OSError, ValueError) as error:
-            working, unreadable = False, str(error)
+        except Exception as error:  # noqa: BLE001 — whatever broke the read, the beats go on saying not busy, and it is read again in `busy_runs_seconds`
+            working, unreadable = False, f"{type(error).__name__}: {error}"
         self._runs_working = time.monotonic(), working
         if unreadable != self._runs_unreadable:  # said once per change, never on every beat
             if unreadable is not None:

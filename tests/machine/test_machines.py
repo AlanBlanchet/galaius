@@ -39,6 +39,8 @@ from galaius.host.private_files import PRIVATE_FILES
 from tests.support.private_files import loosen
 from galaius.account.tls import server_tls
 from galaius.machine.connection import inventory, problems, signing, transport
+from galaius.machine.web_runs import WebRuns
+from galaius.mcp import found
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.files import CommandFiles, MachineFiles
 from galaius.machine.connection.logs import CommandLogs
@@ -1441,12 +1443,16 @@ def test_a_heartbeat_lists_the_gpus_once_a_minute_not_at_every_beat(monkeypatch:
 
     asked: list[int] = []
     monkeypatch.setattr(inventory, "accelerators", lambda: asked.append(1) or [{"kind": "cuda", "name": "G", "memory_mb": 1}])
+    monkeypatch.setattr(found, "found", lambda: [])
     runner = MachineRunner.__new__(MachineRunner)
+    assert runner._accelerators() is None   # never looked yet: the beat leaves them out, the server keeps what it holds
+    runner._renew_looks()
     first = runner._accelerators()
     first[0]["name"] = "changed by a caller"
+    runner._renew_looks()
     assert runner._accelerators() == [{"kind": "cuda", "name": "G", "memory_mb": 1}] and len(asked) == 1
     monkeypatch.setattr(MachineRunner, "accelerators_seconds", 0.0)
-    runner._accelerators()
+    runner._renew_looks()
     assert len(asked) == 2
 
 
@@ -1545,13 +1551,15 @@ def test_heartbeats_go_out_while_the_shared_pool_is_full_or_their_content_is_slo
     assert any(said.get("busy") for said in beats), "the late content never went out"
 
 
-def test_heartbeats_keep_their_content_while_reading_the_runs_is_slow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Whether a run started for the web works (`busy`) is read beside the beats, never inside one: on a loaded PC that read took
-    longer than `beat_within` and the beats went out bare (2026-12-09). Each beat keeps its content; `busy` follows once the read ends."""
-    from galaius.machine.web_runs import WebRuns
+def test_heartbeats_keep_their_content_while_their_slow_looks_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What the beats say from slow looks (whether a web run works: `busy`, the MCP servers found here, the GPUs) is looked at beside
+    the beats, never inside one: on a loaded PC those looks took longer than `beat_within` and the beats went out bare (2026-12-09).
+    Each beat keeps its content, with the shared pool full; each look's answer follows once it ends."""
     release, beats = threading.Event(), []
     monkeypatch.setattr(WebRuns, "forest", lambda self: (time.sleep(1.0), {"root": [SimpleNamespace(status="running")]})[1])
-    monkeypatch.setattr(MachineRunner, "_beat", lambda self, config: {"busy": self.busy()})
+    monkeypatch.setattr(found, "found", lambda: (time.sleep(1.0), [SimpleNamespace(name="files")])[1])
+    monkeypatch.setattr(inventory, "accelerators", lambda: (time.sleep(0.5), [{"kind": "cuda", "name": "G", "memory_mb": 1}])[1])
+    monkeypatch.setattr(MachineRunner, "_beat", lambda self, config: {"busy": self.busy(), "gpus": self._accelerators(), "mcp": self._found_servers()})
     monkeypatch.setattr(MachineRunner, "heartbeat_seconds", 0.2)
     runner = MachineRunner(tmp_path / "machine.json")
     runner.beat_within = 0.3
@@ -1565,13 +1573,20 @@ def test_heartbeats_keep_their_content_while_reading_the_runs_is_slow(tmp_path: 
             async with websockets.connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/") as client:
                 _pool_full(release)
                 beating = asyncio.create_task(runner._heartbeat(client, _config(tmp_path, "read_only")))
-                await asyncio.sleep(2.0)
-                beating.cancel()
-                release.set()
+                try:
+                    await asyncio.sleep(1.0)
+                    for _ in range(60):   # the looks share one thread, which an earlier link's own looks may still hold
+                        if beats and all(beats[-1].get(key) for key in ("busy", "gpus", "mcp")):
+                            break
+                        await asyncio.sleep(0.1)
+                finally:
+                    beating.cancel()
+                    release.set()
 
     asyncio.run(main())
     assert len(beats) >= 5 and all("busy" in said for said in beats), beats
-    assert beats[0]["busy"] is False and beats[-1]["busy"] is True, beats
+    assert (beats[0]["busy"], beats[0]["gpus"], beats[0]["mcp"]) == (False, None, None), beats[0]
+    assert (beats[-1]["busy"], len(beats[-1]["gpus"]), beats[-1]["mcp"]) == (True, 1, [{"name": "files", "tools": []}]), beats[-1]
 
 
 def test_queued_steps_never_hold_the_read_of_what_the_server_sends_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
