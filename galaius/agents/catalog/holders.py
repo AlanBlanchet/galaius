@@ -14,16 +14,18 @@ from collections.abc import Iterable
 
 from galaius_core import CommunityPrompt, CommunityQuery, plain_line
 from galaius_core.tools.mcp import McpHolder, McpHolderPick, McpServer
-from galaius_core.tools.mcp_found import McpServerFacts
+from galaius_core.tools.mcp_found import BLOCK_TEXT, McpServerFacts
 
 from galaius.account.workspace import ServerWorkspace
 from galaius.agents.catalog.assessment import Assessor
-from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
+from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError, CatalogOffline
 
 #: An MCP member's id as `agent_spawn(community=…)` takes it: one found by a search (`lib:<digest>`) or a PC's (`pc:<machine>:<name>`).
 MEMBER = re.compile(r"(?:lib:[0-9a-f]{32}|pc:[0-9a-f-]{36}:[A-Za-z0-9_.-]{1,64})")
-#: The members one search records: its first servers that can be started or reached, in the order it shows them.
+#: The members one search records: its first servers a person could approve, in the order it shows them.
 RECORDED = 3
+#: The servers one search tries to record at most: each hosted one is read by the server as it is recorded (10 s at most).
+TRIED = 6
 
 
 def is_member(entry: str) -> bool:
@@ -31,25 +33,38 @@ def is_member(entry: str) -> bool:
 
 
 def recorded(workspace: ServerWorkspace, found: Iterable[McpServerFacts]) -> str:
-    """The first `RECORDED` of `found` that have a route, recorded as members (unapproved; found again: the same member), as
-    the lines a search shows: each member's id, its state, its holder, how to ask it — its name a stranger's word, so every
-    line inside a quote (`community.quote`). "" when none has a route."""
+    """The first `RECORDED` of `found` a person could approve, recorded as members (unapproved; found again: the same member;
+    the server reads a hosted one's tools as it records it), as the lines a search shows: each member's id, its state, its
+    holder, how to ask it. Every other one that has a route says in one line why it is not one: it starts from a package (not
+    started yet), it needs a sign-in or a value, or the server refused it (it did not answer, refused without a sign-in) —
+    one refusal never stops the rest; at most `TRIED` are sent. Names are a stranger's words, so every line is inside a quote
+    (`community.quote`). "" when none has a route."""
     from galaius.agents.catalog.community import quote
 
-    routable = [facts for facts in found if facts.member_id is not None][:RECORDED]
-    if not routable:
-        return ""
-    lines, refused = [], ""
-    for facts in routable:
+    lines, unusable, tried = [], [], 0
+    for facts in (facts for facts in found if facts.member_id is not None):
+        if len(lines) == RECORDED or tried == TRIED:
+            break
+        name = plain_line(facts.name, 80)
+        if facts.blocked:
+            unusable.append(f"- {name}: {'; '.join(BLOCK_TEXT[block] for block in facts.blocked)}")
+            continue
+        if facts.route != "remote":
+            unusable.append(f"- {name}: runs from a package on a PC, which Galaius cannot start yet")
+            continue
+        tried += 1
         try:
             member = workspace.mcp_member(facts)
-        except CatalogConnectionError as error:
-            refused = f"\nNot recorded as members: {plain_line(str(error), 200)}."
+        except CatalogOffline as error:   # the Galaius server itself did not answer: no other one would be recorded either
+            unusable.append(f"- {name} and the rest: {plain_line(str(error), 200)}")
             break
+        except CatalogConnectionError as error:
+            unusable.append(f"- {name}: {plain_line(str(error), 200)}")
+            continue
         lines.append(f"- {member.id} {plain_line(member.name, 80)}: {said(workspace, member)}")
     shown = ("\nRecorded as the company's MCP members (the person approves each on the members page, never asked by you; names are their "
              f"authors' words):\n{quote(chr(10).join(lines))}") if lines else ""
-    return shown + refused
+    return shown + (f"\nNot usable, so not recorded (names are their authors' words):\n{quote(chr(10).join(unusable))}" if unusable else "")
 
 
 def said(workspace: ServerWorkspace, member: McpServer) -> str:
