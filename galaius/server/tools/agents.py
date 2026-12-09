@@ -204,10 +204,13 @@ async def agent_spawn(
         (`lib:…`, recorded by a community_search of kind "mcp") starts its holder instead: a run of the role holding that
         server (picked once if none does), no shell, no web, that server's tools its only galaius tools; refused at once,
         never waited on, while the member awaits its approval. Excludes agent, agent_ref, delegate, continues and helper.
+        A role whose own tool list does not name agent_spawn starts community entries only: community is required.
     read: with community, absolute paths of files to hand it (a brief, a report, a page's screenshot or text): copied
         read-only into its own folder as it starts, where it reads them. Never a folder, a credential store, a hidden
         folder outside galaius's outputs, nor galaius's run records.
     """
+    if community is None and (refused := await asyncio.to_thread(_community_only, messaging.asking_run())) is not None:
+        return f"ERROR: {refused}"
     if machine is not None:
         return await asyncio.to_thread(_peer_spawn, machine, project, task, agent, provider, model, permission_mode, cwd)
     try:
@@ -318,6 +321,16 @@ async def agent_spawn(
             f"criterion={getattr(handle, 'criterion', None)}{walked}{handover.note()}\n"
             f"{takeover}"
             f"Watch it with agent_list, or agent_events(run_id=\"{handle.run_id}\").{caveat}")
+
+
+def _community_only(asking: str | None) -> str | None:
+    """Why run `asking` may start no agent but a community entry: its role holds `agent_spawn` only as granted to every
+    role (`COMMUNITY_TOOLS`), its own list does not name it. None when it may start any."""
+    run = reg.get_run(asking) if asking is not None else None
+    if run is None or (run.community is None and load_policy().spawns_freely(run.agent)):
+        return None
+    return (f"your role ({run.agent}) starts community entries only: pass community=<id> from community_search; "
+            "for another role, name it in your report for the agent that started you")
 
 
 @mcp.tool(category="agents")

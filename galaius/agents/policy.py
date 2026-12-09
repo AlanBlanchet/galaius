@@ -378,6 +378,13 @@ class Policy:
         """The tools this agent may use: None when the policy does not restrict it, [] when it may use none."""
         if self.catalog is not None:
             return self.gateway.granted(agent, self.catalog.role(agent).harness_tools, TOOL_PREFIX)
+        return self._own_tools(agent)
+
+    def _own_tools(self, agent: str) -> list[str] | None:
+        """The tools `agent`'s own list names, nothing granted to every role added (`AgentToolList.granted`)."""
+        if self.catalog is not None:
+            listed = self.catalog.role(agent).harness_tools
+            return None if listed is None else list(listed)
         members = self.agent_tools.get(agent)
         if not members:
             return None if members is None else []
@@ -385,6 +392,18 @@ class Policy:
         for member in members:
             out.extend(self._expand_member(member, ()))
         return _dedupe(out)
+
+    def spawns_freely(self, agent: str | None) -> bool:
+        """Whether a run of `agent` may start any agent with `agent_spawn`: a plain run, an unrestricted role, or one whose own
+        list names it. Every other role holds `agent_spawn` for community entries alone (`COMMUNITY_TOOLS`); a role the
+        catalog no longer holds starts none but those."""
+        if agent is None:
+            return True
+        try:
+            own = self._own_tools(agent)
+        except CatalogConnectionError:
+            return False
+        return own is None or f"{TOOL_PREFIX}agent_spawn" in own
 
     def provider_active(self, provider: str) -> bool:
         """Whether galaius drives agents through this vendor.

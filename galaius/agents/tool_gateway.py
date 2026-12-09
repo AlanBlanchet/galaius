@@ -41,6 +41,11 @@ CONVERSATION_TOOLS: tuple[str, ...] = ("conversation_search", "conversation_read
 #: so a role whose list names no write tool and no shell (three `generalizer` audits ended « no write tool and no shell ») still
 #: leaves its report; what it may write is its own ledger file and nothing else.
 REPORT_TOOLS: tuple[str, ...] = ("report_write",)
+#: galaius's own tools finding and starting what the community library holds (agents, skills, MCP members): every role with a
+#: tool list gets them, as decisions.md has galaius's tools allowed by default (2026-12-09: no role but the unrestricted ones
+#: could search it, so agents never used a skill or a server). `agent_spawn` granted so starts community entries only
+#: (`Policy.spawns_freely`): a role whose own list does not name it gains no other spawn.
+COMMUNITY_TOOLS: tuple[str, ...] = ("community_search", "agent_spawn")
 #: The harness tools that read this PC's files: a role or run with none of them reads no conversation.
 FILE_READERS = frozenset({"Read", "Bash"})
 
@@ -81,11 +86,12 @@ class AgentToolList(BaseModel):
 
     def granted(self, role: str, tools: list[str] | tuple[str, ...] | None, prefix: str) -> list[str] | None:
         """`role`'s harness tools with its gateway tools added under `prefix` (galaius's own MCP
-        name), and the conversation tools when it reads files. A role with no list (None) is unrestricted and
-        already reaches every one: it stays so; one with an empty list has no tool at all, gateway ones included."""
+        name), the report and community tools, and the conversation tools when it reads files. A role with no list (None)
+        is unrestricted and already reaches every one: it stays so; one with an empty list has no tool at all, gateway ones
+        included."""
         if not tools:
             return None if tools is None else []
-        added = (*(CONVERSATION_TOOLS if FILE_READERS & set(tools) else ()), *REPORT_TOOLS, *self.names(role))
+        added = (*(CONVERSATION_TOOLS if FILE_READERS & set(tools) else ()), *REPORT_TOOLS, *COMMUNITY_TOOLS, *self.names(role))
         return [*tools, *(f"{prefix}{name}" for name in added if f"{prefix}{name}" not in tools)]
 
     def tool(self, name: str) -> GatewayTool | None:
