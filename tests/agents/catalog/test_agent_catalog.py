@@ -29,7 +29,7 @@ from galaius.agents.catalog.connection import (
     CatalogOffline,
 )
 from galaius.agents.policy import Policy, PolicyError
-from galaius.agents.tool_gateway import CONVERSATION_TOOLS, REPORT_TOOLS, AgentToolList, ToolGateway
+from galaius.agents.tool_gateway import COMMUNITY_TOOLS, CONVERSATION_TOOLS, REPORT_TOOLS, AgentToolList, ToolGateway
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import AgentProvider, ClaudeCodeProvider, CodexProvider, UnsupportedToolPolicy
 from unittest.mock import AsyncMock
@@ -43,7 +43,7 @@ from galaius.cli.commands.agents import spawn as cli_spawn
 
 #: The conversation tools a role reading files is given (`ToolGateway.granted`).
 CONVERSATIONS = [f"mcp__galaius__{name}" for name in CONVERSATION_TOOLS]
-REPORT = [f"mcp__galaius__{name}" for name in REPORT_TOOLS]
+EVERY_ROLE = [f"mcp__galaius__{name}" for name in (*REPORT_TOOLS, *COMMUNITY_TOOLS)]  # granted to every role with a tool list
 
 
 @pytest.fixture(autouse=True)
@@ -151,7 +151,7 @@ def test_server_revisions_replace_prompt_policy_skills_and_team(catalog_home):
     policy = Policy.from_catalog(after)
     assert policy.criterion_for("fixture-worker") == "price.in >= 2"
     assert policy.reasoning_for("fixture-worker") == "low"
-    assert policy.tools_for("fixture-worker") == ["Write", *REPORT]  # reads no file: no conversation tool; every listed role can write its report
+    assert policy.tools_for("fixture-worker") == ["Write", *EVERY_ROLE]  # reads no file: no conversation tool; every listed role can write its report
     assert policy.weights_for("fixture-worker") == "gui.screenspot=1"
     text = after.definition("fixture-worker", "bounded task")
     assert text.index("primary instruction") < text.index("first instruction") < text.index("second instruction")
@@ -373,7 +373,7 @@ def test_a_role_with_an_empty_tool_list_starts_with_no_tool_and_no_mcp_server(ca
     options = argv[:argv.index("--")]
     definition = claude_definitions(options)["fixture-worker"]
     none = tools == ()
-    assert (allowed is None, definition.get("tools"), "--mcp-config" in options) == (tools is None, None if tools is None else allowed if none else [*allowed, "WebFetch", "WebSearch"], not none)
+    assert (allowed is None, definition.get("tools"), "--mcp-config" in options) == (tools is None, None if tools is None else allowed if none else [*allowed, "WebFetch", "WebSearch", "ToolSearch"], not none)  # 5 galaius tools: loaded on demand
     assert (options[options.index("--tools"):options.index("--tools") + 3] == ["--tools", "", "--strict-mcp-config"]) if none else "--tools" not in options
     if none:
         with pytest.raises(UnsupportedToolPolicy, match="no tools"):
@@ -412,7 +412,7 @@ async def test_common_launcher_uses_one_catalog_for_prompt_and_policy(catalog_ho
     assert "primary instruction revision 1" in prompt(captured[0])
     assert "primary instruction revision 2" in prompt(captured[1])
     assert captured[1][1]["reasoning"] == "low"
-    assert captured[1][1]["allowed_tools"] == (None if provider_type is CodexProvider else ["Write", *REPORT])
+    assert captured[1][1]["allowed_tools"] == (None if provider_type is CodexProvider else ["Write", *EVERY_ROLE])
     if provider_type is ClaudeCodeProvider:
         assert captured[1][1]["agent"] == "fixture-worker"
         assert "--agents" in captured[1][2] and captured[1][2][captured[1][2].index("--allowedTools") + 1] == "WebFetch,WebSearch,mcp__galaius"  # the grant, never the toolset
@@ -1092,7 +1092,7 @@ async def test_local_delegation_and_resume_run_exact_parent_pin(advanced_catalog
     assert saved.model == "fixture-model-1" and saved.reasoning == "high"
     assert "primary instruction revision 1" in captured[0][1]["agent_prompt"]
     assert "primary instruction revision 2" not in captured[0][1]["agent_prompt"]
-    assert captured[0][1]["allowed_tools"] == ["Read", *CONVERSATIONS, *REPORT]
+    assert captured[0][1]["allowed_tools"] == ["Read", *CONVERSATIONS, *EVERY_ROLE]
     assert str(worker_ref.revision) in saved.definition_path
     assert "primary instruction revision 1" in Path(saved.definition_path).read_text()
     transcript = ClaudeCodeProvider.project_folder(ClaudeCodeProvider().auth_home(os.environ), Path(saved.cwd)) / "fixture-session.jsonl"  # what its resume reads
