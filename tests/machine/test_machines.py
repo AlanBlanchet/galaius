@@ -1543,3 +1543,29 @@ def test_heartbeats_go_out_while_the_shared_pool_is_full_or_their_content_is_slo
     asyncio.run(main())
     assert len(beats) >= 4 and "busy" not in beats[0], beats
     assert any(said.get("busy") for said in beats), "the late content never went out"
+
+
+def test_one_slow_heartbeat_content_is_not_logged_a_long_missing_one_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The minute's `nvidia-smi` makes one beat slow on a loaded computer: the next beat says it, nothing logged (a warning each minute
+    filled the lines a problem report carries). Content missing `beat_late_seconds` is logged once."""
+    release = threading.Event()
+    monkeypatch.setattr(MachineRunner, "_beat", lambda self, config: release.wait(10) and {"busy": True})
+    runner = MachineRunner(tmp_path / "machine.json")
+    runner.beat_within, runner.beat_late_seconds = 0.05, 0.5
+    config = _config(tmp_path, "read_only")
+
+    async def main() -> list[dict[str, object]]:
+        said = [await runner._beat_said(config) for _ in range(3)]
+        quiet = [record for record in caplog.records if "heartbeat content" in record.getMessage()]
+        await asyncio.sleep(0.5)
+        said += [await runner._beat_said(config) for _ in range(3)]
+        release.set()
+        await asyncio.sleep(0.1)
+        said.append(await runner._beat_said(config))
+        assert not quiet, quiet
+        return said
+
+    with caplog.at_level(logging.WARNING):
+        said = asyncio.run(main())
+    assert said[:-1] == [{}] * 6 and said[-1] == {"busy": True}, said
+    assert len([record for record in caplog.records if "heartbeat content" in record.getMessage()]) == 1
