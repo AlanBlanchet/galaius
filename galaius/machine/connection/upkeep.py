@@ -24,7 +24,7 @@ from galaius.machine.peer.seal import INSTANCE
 from galaius.machine.presence import PresenceWatch
 import logging
 
-from galaius.machine.connection import inventory, problems
+from galaius.machine.connection import inventory, problems, transport
 from galaius.mcp import found
 from galaius_core.tools.mcp import McpDeclaredServer
 from galaius.machine.connection.config import MachineConfig
@@ -38,6 +38,11 @@ class Upkeep(Runs):
     """Periodic work of a connected machine."""
 
     heartbeat_seconds = 3
+    #: How long a heartbeat waits for what it says (`_beat`, on the link's own threads) at most: past that it goes out bare, proving
+    #: the link (the server shows this PC online only while beats arrive), and the next one says what this one came back with.
+    beat_within = 2.0
+    #: The `_beat` a heartbeat gave up waiting for, taken by the next one.
+    _beat_making: "asyncio.Future[dict[str, object]] | None" = None
     #: Seconds this computer spent suspended during one wait (`SuspendClock`) that mean it slept: connect again at once
     #: rather than wait ~35 s for a ping to fail.
     woke_after_seconds = 10.0
@@ -126,20 +131,31 @@ class Upkeep(Runs):
             (await socket.ping()).add_done_callback(self._ponged)
 
     async def _beat_said(self, config: MachineConfig) -> dict[str, object]:
-        """What a beat says (`_beat`), or nothing when it raised: the heartbeat then only proves the link, the server keeps what this PC
-        said last. The fault is logged and its owner asked about a report once per cause, never once per beat."""
+        """What a beat says (`_beat`), or nothing when it raised or is still being made past `beat_within`: the heartbeat then only
+        proves the link, the server keeps what this PC said last. The fault is logged and its owner asked about a report once per cause, never once per beat."""
+        if self._beat_making is None:
+            self._beat_making = asyncio.get_running_loop().run_in_executor(transport.LINK_THREADS, self._beat, config)
         try:
-            beat = await asyncio.to_thread(self._beat, config)
+            beat = await asyncio.wait_for(asyncio.shield(self._beat_making), self.beat_within)
+        except TimeoutError:
+            # Read once it ends even when no later beat takes it (the runner ended): its error is then nobody's, never an asyncio warning.
+            self._beat_making.add_done_callback(lambda made: made.cancelled() or made.exception())
+            if (said := f"no heartbeat content within {self.beat_within:.0f} s") != self._beat_fault:
+                self._beat_fault = said
+                logger.warning("%s: it goes out bare, proving the link", said)
+            return {}
         except EnrollmentChanged:
+            self._beat_making = None
             raise                           # the machine file names another enrollment: `_connect` reconnects as it
         except Exception as error:
+            self._beat_making = None
             said = f"{type(error).__name__}: {error}"
             if said != self._beat_fault:
                 self._beat_fault = said
                 logger.error("heartbeat could not be made; the link stays up", exc_info=error)
                 self._report_fault(config, "heartbeat", said, error)
             return {}
-        self._beat_fault = ""
+        self._beat_making, self._beat_fault = None, ""
         return beat
 
     def _ponged(self, answer: asyncio.Future) -> None:
