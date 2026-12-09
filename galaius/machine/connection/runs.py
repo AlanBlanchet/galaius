@@ -46,8 +46,10 @@ class Runs(Events, MachineFile):
     _sessions: MachineSessions | None
     #: Why the web runs could not be read at the last beat (`busy`), None when they could.
     _runs_unreadable: str | None
-    #: (monotonic time, whether a run started for the web worked then): `busy`, renewed every `busy_runs_seconds`.
+    #: (monotonic time, whether a run started for the web worked then): `busy`, renewed every `busy_runs_seconds` (`_look_runs_working`).
     _runs_working: tuple[float, bool] | None
+    #: That renewal while it reads.
+    _runs_looking: "asyncio.Task[None] | None"
     #: Where a workspace's jobs are kept, and the agent child started ahead of the next web start (`WarmStart`) and of
     #: the next turn of the runs whose turn ended last (`FollowUps`).
     _workspace_jobs: WorkspaceJobs
@@ -169,10 +171,20 @@ class Runs(Events, MachineFile):
         a machine the server stops when idle (a cloud machine) is not stopped under it."""
         if self._executing or (self._sessions is not None and self._sessions.busy) or MachineWorkspaces.busy():
             return True
-        if (seen := self._runs_working) is not None and time.monotonic() - seen[0] < self.busy_runs_seconds:
-            return seen[1]
+        return self._runs_working is not None and self._runs_working[1]
+
+    def _look_runs_working(self) -> None:
+        """Renews `busy`'s runs part once `busy_runs_seconds` passed, beside the beat and never inside it: from the web runs poll's own
+        shared read (`WebRuns.snapshot`). Scanned inside `_beat` on a loaded PC, it held beats past `beat_within`, sent bare
+        (2026-12-09, load 30). Until the first read ends, a beat says not busy; the server stops an idle machine only after 15 minutes."""
+        if self._runs_looking is not None and not self._runs_looking.done():
+            return
+        if self._runs_working is None or time.monotonic() - self._runs_working[0] >= self.busy_runs_seconds:
+            self._runs_looking = asyncio.get_running_loop().create_task(self._read_runs_working())
+
+    async def _read_runs_working(self) -> None:
         try:
-            working, unreadable = self.web_runs.working(), None
+            working, unreadable = WebRuns.working((await self.web_runs.snapshot())[1]), None
         except (OSError, ValueError) as error:
             working, unreadable = False, str(error)
         self._runs_working = time.monotonic(), working
@@ -180,7 +192,6 @@ class Runs(Events, MachineFile):
             if unreadable is not None:
                 logger.warning("web runs unreadable; reported not busy: %s", unreadable)
             self._runs_unreadable = unreadable
-        return working
 
     def _report_fault(self, config: MachineConfig, what: str, said: str, error: BaseException) -> None:
         """An agent action this computer failed by its own fault: an error report kept here, its owner asked on the PC's

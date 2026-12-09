@@ -131,6 +131,7 @@ class Upkeep(Runs):
                 if self.presence.files.paused:
                     raise Paused
             first = False
+            self._look_runs_working()
             await socket.send(json.dumps({"type": "heartbeat", "peer": {"instance": str(INSTANCE)}, **await self._beat_said(config)}))
             (await socket.ping()).add_done_callback(self._ponged)
 

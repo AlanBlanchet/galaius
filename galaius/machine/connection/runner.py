@@ -128,6 +128,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         logging.getLogger("galaius").addHandler(self._log_ring)
         self._runs_unreadable = None
         self._runs_working = None
+        self._runs_looking = None
         #: Tokens this runner held before a swap (`take_token_swap`): still masked in every kept line.
         self._spent_tokens: tuple[str, ...] = ()
         self._settings_detail, self._settings_refused = "", 0
@@ -402,7 +403,9 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         # Only the receiver consumes the websocket; only the worker executes commands.
         # Ending a connection drops queued work but joins the active command before reconnecting:
         # cancelling to_thread would leave its subprocess running beside the next command.
-        commands: asyncio.Queue[MachineCommand | None] = asyncio.Queue(maxsize=32)
+        # Unbounded: a step waiting here never holds the read of what comes next (pings, agent requests). The server bounds them itself,
+        # each command it sends waiting for its result.
+        commands: asyncio.Queue[MachineCommand | None] = asyncio.Queue()
         self.peer_link.attach(socket)
         receiver = asyncio.create_task(self._receive(socket, config, commands))
         worker = asyncio.create_task(self._command_worker(socket, config, commands))
@@ -496,8 +499,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             self.presence.hear()
             response = json.loads(payload)
             if response.get("type") == "command":
-                # A full queue holds this read, as the one-at-a-time loop did: never an exit.
-                await commands.put(MachineCommand.model_validate(response["command"]))
+                commands.put_nowait(MachineCommand.model_validate(response["command"]))
             elif response.get("type") in {"file_query", "data_request"}:
                 answer = (self._answer_file_query(socket, config, response["query"]) if response["type"] == "file_query"
                           else self._answer_data_request(socket, config, response["request"]))

@@ -7,6 +7,7 @@ import logging
 import math
 import os
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import ClassVar, Generic, TypeVar
 from uuid import UUID
@@ -48,13 +49,14 @@ def listed(forest: Mapping[str, Sequence[reg.AgentRun]], most: int) -> list[reg.
 
 
 class SharedRead(Generic[T]):
-    """One blocking `read` shared by the loop's callers: at most one runs, on a worker thread, and at most one waits behind it,
-    which every caller arriving meanwhile joins. Each caller gets a read begun after it asked, and any number asking at once hold
-    two threads at most (2026-12-09 12:33-12:41 UTC, load 40-62: 9-13 of the loop's 16 shared threads each ran its own scan of
-    every run for the web's runs poll, and the link's heartbeat and reconnect waited behind them)."""
+    """One blocking `read` shared by the loop's callers: at most one runs, on its own thread, and at most one waits behind it,
+    which every caller arriving meanwhile joins. Each caller gets a read begun after it asked; none takes a thread of the loop's
+    shared pool, nor waits for one (2026-12-09 12:33-12:41 UTC, load 40-62: 9-13 of the loop's 16 shared threads each ran its own
+    scan of every run for the web's runs poll, and the link's heartbeat and reconnect waited behind them)."""
 
     def __init__(self, read: Callable[[], T]) -> None:
         self._read = read
+        self._thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="galaius-runs-read")
         self._loop: asyncio.AbstractEventLoop | None = None
         self._running: "asyncio.Future[T] | None" = None
         self._next: "asyncio.Future[T] | None" = None
@@ -71,7 +73,7 @@ class SharedRead(Generic[T]):
         if running is not None:
             await asyncio.wait((running,))
         self._running, self._next = self._next, None
-        return await asyncio.to_thread(self._read)
+        return await asyncio.get_running_loop().run_in_executor(self._thread, self._read)
 
 
 #: The runs poll's read per runs file (`WebRuns.snapshot`): a `WebRuns` is made anew at every use, its file is what it reads.
@@ -213,9 +215,11 @@ class WebRuns(BaseModel):
         if listed_role(request.role if isinstance(request, AgentStartRequest) else None) and (load := self.load(request, self.forest())).full:
             raise AgentRefused(WebFull(web=load), f"{load.working} conversations started from the web are already working on this computer (at most {load.limit}); stop one first")
 
-    def working(self) -> bool:
-        """One of these runs, or a run it launched, is starting or running now (waiting for its owner is not working)."""
-        return any(run.status in WORKING for run in self.runs())
+    @staticmethod
+    def working(forest: Mapping[str, Sequence[reg.AgentRun]]) -> bool:
+        """One of the runs of `forest` (`forest()`, `snapshot()`), or a run it launched, is starting or running now (waiting for its
+        owner is not working)."""
+        return any(run.status in WORKING for runs in forest.values() for run in runs)
 
     def stop_live(self) -> tuple[int, int]:
         """Stops every one still working (agents switched off here): (how many stopped, how many
