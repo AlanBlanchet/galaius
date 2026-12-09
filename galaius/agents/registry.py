@@ -1546,6 +1546,20 @@ def reasoning_set(run_id: str, level: ReasoningLevel | None) -> AgentRun | None:
         return _merge_record_locked(run_id, {"reasoning_set": level}) if get_run(run_id) is not None else None
 
 
+def rescope(run_id: str, mode: str) -> AgentRun | None:
+    """`run_id`'s next turns run at touch intent `mode` (its PC's level now, `MachineAgents.rescoped`): its own folder fence
+    (`FenceSpec.folder_opened`) opened to match, read for `read_only`, written otherwise; a fence its PC's places or a project
+    folder decide is kept as it is. The record as it now stands, None when there is none."""
+    with record_lock(run_id):
+        stored = _read_record(run_id)
+        if stored is None or stored.permission_mode == mode:
+            return stored
+        fence = stored.fence
+        if fence is not None:
+            fence = fence.folder_opened("read" if mode == "read_only" else "write") or fence
+        return _merge_record_locked(run_id, {"permission_mode": mode, "fence": fence.model_dump(mode="json") if fence is not None else None})
+
+
 def take_over_refused(run: AgentRun, *, parent: str | None = None, at: float | None = None,
                       window: float = TAKEOVER_WINDOW) -> str | None:
     """Record `run` as the replacement of its role's newest earlier launch under `parent` (its own parent run when None),
