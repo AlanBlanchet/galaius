@@ -44,7 +44,7 @@ import threading
 import tomllib
 from collections.abc import Iterable
 from pathlib import Path
-from typing import ClassVar, Protocol, Self
+from typing import ClassVar, Literal, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -520,6 +520,15 @@ class FenceSpec(BaseModel):
                             start=start, scratch=scratch, state=state)
         spec.build()
         return spec
+
+    def folder_opened(self, level: Literal["read", "write"]) -> Self | None:
+        """This fence with its folder opened at `level`, when it is a run's own folder fence (`reading`): `start` alone
+        opened, at a fixed level. None for a fence the PC's places or a project folder decide. Its state folder stays, so
+        its session does: a read-only run widened keeps its conversation, its folder now written."""
+        if self.levels_file is not None or self.project is not None or self.staging or not self.start.is_relative_to(self.working_directory):
+            return None
+        folder = self.start.relative_to(self.working_directory).as_posix()
+        return self.model_copy(update={"levels": {folder: level}}) if set(self.levels) == {folder} else None
 
     def writes_nothing(self) -> bool:
         """Whether no folder of the PC is writable inside but `scratch` and the CLI's private state: every place

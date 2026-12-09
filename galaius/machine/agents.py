@@ -548,6 +548,15 @@ class MachineAgents(BaseModel):
         keys and routes decide which models can run)."""
         return UserConfig.applied(self.environment_in(folder), portable=False)
 
+    def rescoped(self, run: reg.AgentRun) -> reg.AgentRun:
+        """`run`, its turn sent from the web, at this PC's level NOW, the narrower one its start asked kept
+        (`WebRun.permission`), narrowed or widened alike (`registry.rescope`): his switch turned from the web frees a
+        conversation already open, not only the next one (2026-12-09)."""
+        entry = self.runs.entry(UUID(run.run_id))
+        if entry is not None and entry.kind == "session":
+            return run   # a session runs in its host, at the permission it was opened with
+        return reg.rescope(run.run_id, self.scope(entry.permission if entry is not None else None)) or run
+
     def _kind(self, run_id: UUID) -> AgentRunKind:
         return next((item.kind for item in self.runs.read() if item.run_id == run_id), "agent")
 
@@ -1028,7 +1037,7 @@ class MachineAgents(BaseModel):
             if review is not None:
                 self.reviews.attach(review, started)
             self.runs.add(WebRun(run_id=started, root=request.root, path=request.path, fenced=fence is not None, request_id=request.id,
-                                 placed_by=request.placed_by.machine_id if request.placed_by is not None else None))
+                                 placed_by=request.placed_by.machine_id if request.placed_by is not None else None, permission=request.permission))
             if (placed := request.placed_by) is not None:
                 PeerAudit.started(started, request.role, request.permission, placed.machine_id, placed.machine_name, placed.run_id, placed.by_verified, fence is not None, request.project)
 
@@ -1210,6 +1219,7 @@ class MachineAgents(BaseModel):
 
     async def _send(self, request: AgentSendRequest) -> MachineAgentAnswer:
         run = await asyncio.to_thread(self._pinned_run, request)
+        run = await asyncio.to_thread(self.rescoped, run)   # before its turn is queued: the turn it starts reads it
         if request.files and self._kind(request.run_id) != "agent":
             raise AgentRefused("in_editor", "a file attached to a message reaches an agent started here, not an editor's conversation")
         if request.reasoning is not None and self._kind(request.run_id) != "agent":

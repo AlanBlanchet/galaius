@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import ClassVar
 from uuid import UUID
 
-from galaius_core import AgentRefused, AgentRunKind, FolderState, AgentStartRequest, StopActor, WebFull, WebLimited, WebLoad, listed_role
+from galaius_core import AgentRefused, AgentRunKind, AgentTouchScope, FolderState, AgentStartRequest, StopActor, WebFull, WebLimited, WebLoad, listed_role
 from pydantic import BaseModel, ConfigDict
 
 from galaius.agents import registry as reg
@@ -72,6 +72,9 @@ class WebRun(BaseModel):
     carried_at: float | None = None
     #: Placed here by another of its owner's PCs (`AgentStartSpec.placed_by`, the server's word): the PC that asked. Such a run gets no peer tools.
     placed_by: UUID | None = None
+    #: The permission its start asked (`AgentStartSpec.permission`), capped by the PC's level at each turn sent from the web
+    #: (`MachineAgents.rescoped`); None: the PC's level, whatever it is then.
+    permission: AgentTouchScope | None = None
 
 
 class WebRuns(BaseModel):

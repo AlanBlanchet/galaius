@@ -2018,3 +2018,45 @@ def test_a_refusal_names_only_an_act_that_exists():
                if _NAMES_A_CONTROL.search(words) and not re.search(r"`galaius [^`]+`|not built (?:into|in) the web app", words)
                and not any(built in words for built in BUILT_WEB_CONTROLS)]
     assert not unbuilt
+
+
+def test_a_turn_sent_from_the_web_runs_at_its_pcs_level_now_its_starts_narrower_ask_kept(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Owner 2026-12-09 « i can use galaius and interact from there only »: a conversation begun on a read-only PC was
+    resumed at its launch's `plan` after he switched the PC to « Modifier les fichiers » from the web. Each turn sent
+    now runs at the PC's level as it is then, widened or narrowed, its own folder fence opened to match (its state, and
+    so its session, kept); a start that asked narrower (`WebRun.permission`) keeps its ask; a fence the PC's places
+    decide is left as it is; an editor's continued copy follows the PC as well."""
+    from galaius.agents.run import fence_decides
+    from galaius.isolation.fence import FenceSpec
+
+    claude = PROVIDERS["claude"]
+    project = base / "project"
+    own = FenceSpec(working_directory=base, levels={"project": "read"}, start=project, state=tmp_path / "own.fence", scratch=tmp_path / "own.scratch")
+    places = FenceSpec(working_directory=base, levels_file=tmp_path / "machine.json", start=project, state=tmp_path / "places.fence")
+    runs = {"own": (own, None, "agent"), "asked": (None, "read_only", "agent"), "places": (places, None, "agent"), "copy": (None, None, "continued")}
+    ids = {name: str(uuid4()) for name in runs}
+    web = WebRuns(path=tmp_path / "web-runs.json")
+    for name, (fence, asked, kind) in runs.items():
+        reg.save_run(reg.AgentRun(run_id=ids[name], provider="claude", agent="main" if kind == "agent" else None, name=name, cwd=str(project),
+                                  started_at=1.0, exit_code=0, permission_mode="read_only", fence=fence))
+        web.add(WebRun(run_id=ids[name], root="project", kind=kind, permission=asked))
+    monkeypatch.setattr(messaging, "policy_for_continuation", lambda run, provider, environment: (None, "criterion", "model", "high"))
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    monkeypatch.setattr(MachineAgents, "continue_turn", lambda self, run, text, **kwargs: MachineAgentAnswer(request_id=kwargs["request_id"], run_id=UUID(run.run_id)))
+
+    def sent(level: str) -> dict[str, reg.AgentRun]:
+        agents = _agents(base, tmp_path, agent_permission=level, continue_conversations=True).model_copy(update={"runs": web})
+        for name in runs:
+            _answer(agents, _request("send", run_id=ids[name], text="- lance un agent"))
+        return {name: reg.get_run(ids[name]) for name in runs}
+
+    widened = sent("workspace_write")
+    assert {name: run.permission_mode for name, run in widened.items()} == {"own": "workspace_write", "asked": "read_only", "places": "workspace_write", "copy": "workspace_write"}
+    assert widened["own"].fence.levels == {"project": "write"} and widened["own"].fence.state == own.state
+    assert widened["places"].fence == places
+    flag = claude._permission_flag(widened["copy"].permission_mode, fence_decides(claude, None, widened["copy"].permission_mode))
+    assert "plan" not in flag and fence_decides(claude, widened["own"].fence, "workspace_write")
+
+    narrowed = sent("read_only")
+    assert {name: run.permission_mode for name, run in narrowed.items()} == dict.fromkeys(runs, "read_only")
+    assert narrowed["own"].fence.levels == {"project": "read"} and narrowed["own"].fence.writes_nothing()
