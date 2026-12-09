@@ -95,6 +95,29 @@ def test_a_search_of_mcp_servers_records_its_first_routable_ones_quoted_and_neve
     assert workspace.recorded == [], "only a search of MCP servers records members"
 
 
+def test_one_refused_server_never_stops_the_rest_and_only_approvable_ones_wait_for_approval(server):
+    """Tester de7c754b rows 1 and 1b: a refusal (a 422, a 502 for a server that did not answer) never ends the loop; a
+    package (not started yet) and a refused one each say why in one line, never « waits for approval »."""
+    from galaius.agents.catalog.connection import CatalogConnectionError
+
+    hosted = [McpServerFacts.made(f"com.e/s{at}", "registry", remote=f"https://s{at}.example.org/mcp") for at in range(4)]
+    workspace = server(Workspace())
+    recorded = workspace.mcp_member
+
+    def mcp_member(facts):
+        if facts.member_id == hosted[0].member_id:
+            workspace.recorded.append(facts.member_id)
+            raise CatalogConnectionError("the MCP server refused the sign-in (HTTP 502)")
+        return recorded(facts)
+
+    workspace.mcp_member = mcp_member
+    text = holders.recorded(workspace, (NPM, *hosted))
+    assert workspace.recorded == [facts.member_id for facts in hosted], "the package is never sent; past the refusal, 3 are recorded"
+    waiting, unusable = text.split("Not usable, so not recorded")
+    assert waiting.count("waits for approval") == holders.RECORDED and "com.e/s0" not in waiting
+    assert "refused the sign-in" in unusable and "package on a PC, which Galaius cannot start yet" in unusable and "waits for approval" not in unusable
+
+
 def test_an_unapproved_member_is_said_at_once_never_waited_on(server):
     server(Workspace(member("needs_approval")))
     with pytest.raises(ValueError, match="waits for its approval on the members page.*carry on without it.*never ask the person"):
