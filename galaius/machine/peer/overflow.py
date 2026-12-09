@@ -80,7 +80,9 @@ class Placed(BaseModel):
     permission: str | None = None
     asked_at: float
     holder: int | None = None
-    holder_started: float | None = None
+    #: `process_started` of the holder: an int compared for equality, never a float (a Windows FILETIME, ~1.3e17, loses its
+    #: last digits as one and never equals itself again: every look then saw a live follower dead and started another).
+    holder_started: int | None = None
 
     def label(self) -> str:
         return f"{self.role}, on {self.machine_name}"

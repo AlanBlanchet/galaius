@@ -170,7 +170,7 @@ def test_contenders_never_remove_the_active_editor_lock(tmp_path: Path, monkeypa
 
     def paused_fsync(descriptor: int) -> None:
         entered.set()
-        assert release.wait(10)
+        assert release.wait(90)   # outlasts both contenders (`_prompt_cli`: up to 30 s each, ~5-10 s of CLI start on a busy runner)
         original_fsync(descriptor)
 
     monkeypatch.setattr(prompt_commands.os, "fsync", paused_fsync)

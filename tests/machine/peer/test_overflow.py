@@ -335,10 +335,15 @@ def test_the_machine_service_tick_revives_a_dead_follower(full, tmp_path, monkey
     assert any("galaius.machine.peer.overflow" in argv for argv in started), started
 
 
-def test_a_second_look_while_the_first_starts_its_follower_starts_none(full, tmp_path, monkeypatch):
+@pytest.mark.parametrize("scale", [0, 134_096_012_345_678_000], ids=["native", "windows_filetime"])
+def test_a_second_look_while_the_first_starts_its_follower_starts_none(full, tmp_path, monkeypatch, scale):
+    """`windows_filetime`: a start as Windows says it (100 ns since 1601, odd past float's 2**53), kept exact."""
+    real = overflow.process_started
+    if scale:
+        monkeypatch.setattr(overflow, "process_started", lambda pid: None if (started := real(pid)) is None else scale + 2 * started + 1)
     line, folder = full
     placed = _placed(line, folder, tmp_path)
-    overflow._keep(placed.model_copy(update={"holder": 2**22 + 7, "holder_started": 1.0}))
+    overflow._keep(placed.model_copy(update={"holder": 2**22 + 7, "holder_started": 1}))
     started = []
 
     def start(*argv, **rest):
