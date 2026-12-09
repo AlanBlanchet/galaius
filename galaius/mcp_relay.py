@@ -57,6 +57,9 @@ def locked(path: str):
 
 #: The relay's first line on a connection: who calls (environment, cwd, pid).
 HELLO = "galaius/hello"
+#: Set on the relay a community run's fence reaches (`galaius.isolation.fence.Outer.serve_tools`), to that run's id: its
+#: server serves that run's own tools alone (a member's holder: its member's), never the list announced ahead.
+LENT_RUN = "GALAIUS_LENT_RUN"
 #: The server's word that this connection moves to the endpoint in its params.
 SWITCH = "galaius/switch"
 #: Prefix of the ids the relay gives its own requests (a replayed handshake, a confirmation).
@@ -240,6 +243,10 @@ class McpRelay:
         self.server_requests: set[str] = set()
         self.held: list[Line] = []
         self.ahead = Ahead.read(endpoint.ahead)
+        if os.environ.get(LENT_RUN):
+            # The announced list is every run's; a lent run's is narrower (a holder's: its member's tools, absent from the
+            # announcement), and a CLI keeps the first list it reads (live 2026-12-09: a holder told « No such tool »).
+            self.ahead = None
         self.confirming: str | None = None
         self.served = False
         self.notice: str | None = None

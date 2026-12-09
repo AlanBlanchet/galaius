@@ -362,3 +362,17 @@ def test_a_runtime_whose_shared_server_cannot_import_is_never_activated(tmp_path
         RuntimeStore.probe(Runtime(path=runtime))
     # poisoned: its shared server does not import; else every import passed and only the stray source is refused
     assert ("does not import" in str(refused.value) and "galaius.server.shared" in str(refused.value)) == poisoned
+
+
+@pytest.mark.parametrize(("lent", "answered_ahead"), [(None, True), ("5504d8e1-b3fa-4e91-997a-8c8079542e6a", False)])
+def test_a_lent_run_s_relay_never_answers_its_tools_ahead(tmp_path, monkeypatch, lent, answered_ahead):
+    """Live 2026-12-09: a member's holder was answered the announced list (every run's, without its member's tools) and its
+    CLI kept it: « No such tool ». A lent connection waits for its own server's list; its announcement is still consumed."""
+    announced = tmp_path / "ahead.json"
+    announced.write_text(json.dumps({"tools": []}))
+    if lent is None:
+        monkeypatch.delenv(relay_module.LENT_RUN, raising=False)
+    else:
+        monkeypatch.setenv(relay_module.LENT_RUN, lent)
+    relay = relay_module.McpRelay(relay_module.Endpoint(socket=str(tmp_path / "s.sock"), start=["false"], log=str(tmp_path / "log"), ahead=str(announced)))
+    assert (relay.ahead is not None) == answered_ahead and not announced.exists()
