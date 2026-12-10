@@ -10,7 +10,8 @@ name: native
 # is only missing from the artifacts (computers then build the program themselves, as before); each summary says which
 # step failed. From the same program it makes the
 # desktop app's .deb, attested apart (`desktop-linux-x86_64`). `desktop-windows` makes the desktop app's Windows
-# installer the same way (`desktop-windows-x86_64`), never red either. `wheel` (the native front, three systems) is still
+# installer the same way (`desktop-windows-x86_64`), never red either, every Windows program file in it Authenticode-signed
+# when the repository names a signing backend (its step says which). `wheel` (the native front, three systems) is still
 # started by hand only (Actions → native → Run workflow).
 #
 # A job here holds `id-token: write`: whatever runs in it can get bytes attested as this workflow's, which computers take
@@ -222,13 +223,69 @@ jobs:
         working-directory: rust/ui
         run: cargo build --release --locked -p galaius-window
 
-      - name: The installer (NSIS)
-        id: setup
-        if: steps.build.outcome == 'success'
+      # Every Windows program file in the installer is signed as it is built (scripts/authenticode.py, its keys documented
+      # there): the program and the NSIS plugins before NSIS packs them, the uninstaller as NSIS writes it, then the
+      # installer, which is what gets attested. The backend is the repository's: variables GALAIUS_SIGN_STORETYPE
+      # (TRUSTEDSIGNING, ESIGNER, SIGNPATH), GALAIUS_SIGN_KEYSTORE, GALAIUS_SIGN_ALIAS; secrets GALAIUS_SIGN_STOREPASS,
+      # GALAIUS_SIGN_KEYPASS (eSigner's TOTP secret). Artifact Signing instead takes no secret: variables AZURE_CLIENT_ID,
+      # AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID name the Entra app this workflow signs in as (federated with this repository's
+      # main branch), and its access token is the store password. No STORETYPE: the installer is built unsigned, as before.
+      # A backend set but failing stops the installer: none is attested or uploaded unsigned.
+      - name: Signing in to Artifact Signing (Entra, federated with this workflow)
+        id: azure
+        if: steps.build.outcome == 'success' && vars.GALAIUS_SIGN_STORETYPE == 'TRUSTEDSIGNING' && vars.AZURE_CLIENT_ID != ''
         continue-on-error: true
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: The signer (jsign, pinned)
+        id: signer
+        if: steps.build.outcome == 'success' && vars.GALAIUS_SIGN_STORETYPE != ''
+        continue-on-error: true
+        env:
+          JSIGN_VERSION: "7.6"
+          JSIGN_SHA256: 6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5
         run: |
+          jar="$RUNNER_TEMP/jsign.jar"
+          curl -fsSL "https://github.com/ebourg/jsign/releases/download/$JSIGN_VERSION/jsign-$JSIGN_VERSION.jar" -o "$jar"
+          echo "$JSIGN_SHA256  $jar" | sha256sum -c - >/dev/null
+          echo "GALAIUS_JSIGN_JAR=$jar" >> "$GITHUB_ENV"
+
+      - name: The installer (NSIS), every program file in it signed
+        id: setup
+        if: steps.build.outcome == 'success' && (vars.GALAIUS_SIGN_STORETYPE == '' || steps.signer.outcome == 'success')
+        continue-on-error: true
+        env:
+          GALAIUS_SIGN_STORETYPE: ${{ vars.GALAIUS_SIGN_STORETYPE }}
+          GALAIUS_SIGN_KEYSTORE: ${{ vars.GALAIUS_SIGN_KEYSTORE }}
+          GALAIUS_SIGN_ALIAS: ${{ vars.GALAIUS_SIGN_ALIAS }}
+          GALAIUS_SIGN_KEYPASS: ${{ secrets.GALAIUS_SIGN_KEYPASS }}
+          SECRET_STOREPASS: ${{ secrets.GALAIUS_SIGN_STOREPASS }}
+        run: |
+          # Artifact Signing's token is read here, for this step alone (never in GITHUB_ENV, which later actions see).
+          if [ "${{ steps.azure.outcome }}" = success ]; then
+            GALAIUS_SIGN_STOREPASS=$(az account get-access-token --resource https://codesigning.azure.net --query accessToken -o tsv)
+            echo "::add-mask::$GALAIUS_SIGN_STOREPASS"
+          else
+            GALAIUS_SIGN_STOREPASS="$SECRET_STOREPASS"
+          fi
+          export GALAIUS_SIGN_STOREPASS
           command -v makensis >/dev/null || [ -f "/c/Program Files (x86)/NSIS/makensis.exe" ] || choco install nsis -y --no-progress >/dev/null
           python scripts/desktop.py windows --program "$CARGO_TARGET_DIR/release/galaius-window.exe" --released-at "$(git show -s --format=%cI HEAD)" --out desktop
+
+      - name: Which program files it leaves unsigned
+        id: unsigned
+        if: steps.setup.outcome == 'success'
+        continue-on-error: true
+        run: |
+          if python scripts/authenticode.py check desktop/galaius-desktop-setup-*.exe > unsigned.txt; then
+            echo "Every Windows program file in the installer is signed (its uninstaller by the build's own check)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            { echo "Unsigned in the installer:"; sed 's/^/- /' unsigned.txt; } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Attest it
         id: attest
@@ -260,7 +317,7 @@ jobs:
       - name: What this run left
         if: always()
         env:
-          OUTCOMES: "compiler=${{ steps.compiler.outcome }} build=${{ steps.build.outcome }} setup=${{ steps.setup.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }}"
+          OUTCOMES: "compiler=${{ steps.compiler.outcome }} build=${{ steps.build.outcome }} signer=${{ steps.signer.outcome }} setup=${{ steps.setup.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }}"
         run: |
           if [ "${{ steps.upload.outcome }}" = success ]; then said="Windows installer built, attested and uploaded"; else said="NO Windows installer from this run"; fi
           printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"

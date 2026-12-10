@@ -7,7 +7,8 @@
 entry and its icon; it needs at least the C library the program names. `--program` takes the window's wheel
 (`release.py native --crate rust/ui/window`: the same attested bytes) or the program itself. `windows` writes
 `galaius-desktop-setup-<version>.exe`: installed for the person alone (no administrator), a Start menu entry, removed from
-Settings like any program. The version is the window crate's plus the commit's UTC time, so every later commit's
+Settings like any program, every Windows program file in it signed with the backend `authenticode.py` reads from the
+environment (none set: unsigned). The version is the window crate's plus the commit's UTC time, so every later commit's
 installer upgrades the one before; every file carries the commit's time, so one commit always makes the same bytes.
 """
 
@@ -18,13 +19,18 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 SOURCE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SOURCE / "scripts"))
+import authenticode
+
 WINDOW = SOURCE / "rust" / "ui" / "window"
 PACKAGING = WINDOW / "packaging"
 #: The program as installed, and the package that installs it.
@@ -122,17 +128,44 @@ def ar(members: tuple[tuple[str, bytes], ...], stamp: int) -> bytes:
     return b"".join(parts)
 
 
-def windows(program: Path, released_at: datetime, out: Path, makensis: str) -> Path:
-    """The installer, made by NSIS from `setup.nsi` (NSIS stamps no time of its own into it)."""
+def windows(program: Path, released_at: datetime, out: Path, makensis: str, signer: authenticode.Signer) -> Path:
+    """The installer, made by NSIS from `setup.nsi` (NSIS stamps no time of its own into it). With a signing backend every
+    Windows program file in it is signed where it is built: the program and the NSIS plugins before NSIS packs them, the
+    uninstaller as NSIS writes it (`!uninstfinalize`), then the installer; `authenticode.py check` finds none unsigned."""
     named = version(released_at)
     out.mkdir(parents=True, exist_ok=True)
     path = (out / f"{COMMAND}-setup-{named}.exe").resolve()
     numbers = (re.findall(r"\d+", named.split("+")[0]) + ["0"] * 4)[:4]
-    defines = {"OUT": path, "PROGRAM": program.resolve(), "ICON": WINDOW / "brand" / "icon.ico", "VERSION": named,
-               "FILE_VERSION": ".".join(numbers), "PUBLISHER": publisher().split(" <")[0]}
-    subprocess.run([makensis, "-V2", "-INPUTCHARSET", "UTF8", *(f"-D{key}={value}" for key, value in defines.items()), str(PACKAGING / "setup.nsi")],
-                   check=True, env=os.environ | {"SOURCE_DATE_EPOCH": str(int(released_at.timestamp()))})
+    with tempfile.TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        shutil.copyfile(program, work / f"{COMMAND}.exe")
+        makensis, environment = signed_nsis(makensis, work / "nsis", signer)
+        signer.sign([work / f"{COMMAND}.exe"])
+        defines = {"OUT": path, "PROGRAM": work / f"{COMMAND}.exe", "ICON": WINDOW / "brand" / "icon.ico", "VERSION": named,
+                   "FILE_VERSION": ".".join(numbers), "PUBLISHER": publisher().split(" <")[0]}
+        if signer.config:
+            defines["SIGN"] = " ".join(f'"{part}"' for part in signer.command())
+        subprocess.run([makensis, "-V2", "-INPUTCHARSET", "UTF8", *(f"-D{key}={value}" for key, value in defines.items()), str(PACKAGING / "setup.nsi")],
+                       check=True, env=environment | {"SOURCE_DATE_EPOCH": str(int(released_at.timestamp()))})
+    signer.sign([path])
     return path
+
+
+def signed_nsis(makensis: str, into: Path, signer: authenticode.Signer) -> tuple[str, dict[str, str]]:
+    """NSIS as `makensis` finds it, copied into `into` with its Unicode x86 plugins signed (an installer unpacks the
+    plugins it calls and loads them): the makensis to run and its environment. Without a backend, NSIS as it is."""
+    if not signer.config:
+        return makensis, dict(os.environ)
+    found = shutil.which(makensis) or makensis
+    home = next((Path(candidate) for candidate in (os.environ.get("NSISDIR"), Path(found).resolve().parent, "/usr/share/nsis", "/usr/local/share/nsis")
+                 if candidate and (Path(candidate) / "Plugins" / "x86-unicode").is_dir()), None)
+    if home is None:
+        raise SystemExit(f"NSIS's Plugins folder not found beside {found} nor in NSISDIR")
+    shutil.copytree(home, into)
+    signer.sign(authenticode.programs(into / "Plugins" / "x86-unicode"))
+    inside = into / Path(found).name
+    # Windows' makensis takes NSIS from its own folder; elsewhere it reads NSISDIR.
+    return (str(inside), dict(os.environ)) if inside.is_file() else (found, os.environ | {"NSISDIR": str(into)})
 
 
 def found_makensis(given: str | None) -> str:
@@ -154,7 +187,11 @@ def main() -> None:
     if args.format == "deb":
         print(deb(args.program, args.released_at, args.out))
     else:
-        print(windows(args.program, args.released_at, args.out, found_makensis(args.makensis)))
+        try:
+            signer = authenticode.Signer.from_environment()
+        except authenticode.Refused as refusal:
+            raise SystemExit(f"signing: {refusal}") from None
+        print(windows(args.program, args.released_at, args.out, found_makensis(args.makensis), signer))
 
 
 if __name__ == "__main__":

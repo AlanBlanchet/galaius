@@ -1,10 +1,15 @@
 ; The desktop app's Windows installer (scripts/desktop.py windows): the window's program, its Start menu entry and its
 ; uninstaller, for the person alone (no administrator: %LOCALAPPDATA%\Programs). Defines: OUT, PROGRAM, ICON, VERSION,
-; FILE_VERSION (four numbers), PUBLISHER.
+; FILE_VERSION (four numbers), PUBLISHER; SIGN, when given, the command that Authenticode-signs the file it is handed
+; (scripts/authenticode.py sign): the uninstaller is signed as NSIS writes it, before it is packed (NSIS 3.08+).
 Unicode true
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
 ManifestDPIAware true
+
+!ifdef SIGN
+  !uninstfinalize `${SIGN} "%1"` = 0   ; any other exit stops the build: no uninstaller packed unsigned
+!endif
 
 !include "MUI2.nsh"
 !define APP "Galaius"
