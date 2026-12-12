@@ -2389,14 +2389,27 @@ class CodexProvider(AgentProvider):
     MODELS_CACHE: ClassVar[str] = "models_cache.json"
 
     def served_models(self, environment: Mapping[str, str]) -> frozenset[str] | None:
-        """Signed in with ChatGPT: the models its own cache lists for that account (`MODELS_CACHE`, « list » rows); signed in
-        with an API key, or no cache readable: None (an API key is served every API model; an unread list vetoes nothing)."""
+        """Signed in with ChatGPT: models its cache lists for that account (`MODELS_CACHE`, « list » rows).
+
+        Subscription logins keep an isolated `CODEX_HOME`. When its cache has not been populated yet, the default home may
+        supply one only if both auth files identify the same account; another account's catalogue never constrains this login.
+        API-key auth, missing identity, or no same-account cache: None (no catalogue evidence)."""
         home = self.auth_home(environment)
         try:
-            if json.loads((home / "auth.json").read_text()).get("auth_mode") != "chatgpt":
+            auth = json.loads((home / "auth.json").read_text(encoding="utf-8"))
+            if auth.get("auth_mode") != "chatgpt":
                 return None
-            rows = json.loads((home / self.MODELS_CACHE).read_text(encoding="utf-8")).get("models")
-        except (OSError, ValueError, AttributeError):
+            cache = home / self.MODELS_CACHE
+            if not cache.is_file():
+                account_id = (auth.get("tokens") or {}).get("account_id") or auth.get("account_id")
+                default_home = Path(environment.get("HOME") or Path.home()) / self.home_folder
+                default_auth = json.loads((default_home / "auth.json").read_text(encoding="utf-8"))
+                default_account_id = (default_auth.get("tokens") or {}).get("account_id") or default_auth.get("account_id")
+                if not account_id or account_id != default_account_id:
+                    return None
+                cache = default_home / self.MODELS_CACHE
+            rows = json.loads(cache.read_text(encoding="utf-8")).get("models")
+        except (OSError, ValueError, AttributeError, TypeError):
             return None
         served = frozenset(row["slug"] for row in rows or () if isinstance(row, dict) and isinstance(row.get("slug"), str)
                            and row.get("visibility") == "list") if isinstance(rows, list) else frozenset()
