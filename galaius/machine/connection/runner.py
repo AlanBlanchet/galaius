@@ -171,7 +171,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         if refresh is not None:
             try:
                 if await asyncio.to_thread(refresh):
-                    logger.info("this PC's link service unit rewritten (app.slice, its own memory cap): it applies at the service's next start")
+                    logger.info("this PC's link service rewritten as this release sets it up (Linux: app.slice, its own memory cap, at its next start; Windows: started again every 5 min while signed in)")
             except Exception as error:   # never a reason not to connect
                 logger.warning("this PC's link service unit could not be rewritten: %s", error)
         # The hook that lets the web stop his editor sessions, in place before he opens the next one: Claude Code reads
