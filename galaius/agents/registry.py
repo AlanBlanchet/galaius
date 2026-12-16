@@ -2149,9 +2149,13 @@ def ask_owner(run_id: str, question: OwnerQuestion) -> AgentRun:
         if run.parent_run_id is not None:
             raise QuestionRefused(f"only the coordinator asks the owner: send this question to {run.root_run_id or run.parent_run_id} (agent_send) "
                                   "and keep working on everything that does not depend on it")
-        if len(run.asking) >= OPEN_MAX:
+        held = list(run.asking)
+        if question.news:  # news never blocks a question: past OPEN_MAX news items, the oldest leaves
+            news = [item for item in held if item.news]
+            held = [item for item in held if not item.news or item in news[len(news) - OPEN_MAX + 1:]]
+        elif sum(not item.news for item in held) >= OPEN_MAX:
             raise QuestionRefused(f"{OPEN_MAX} questions already wait for the owner: decide this one yourself, or wait for an answer")
-        posted = _merge_record_locked(run_id, {"asking": [*(held.model_dump(mode="json") for held in run.asking), question.model_dump(mode="json")]})
+        posted = _merge_record_locked(run_id, {"asking": [*(item.model_dump(mode="json") for item in held), question.model_dump(mode="json")]})
     if posted is None:
         raise QuestionRefused(f"run {run_id!r}'s record could not be written")
     return posted
