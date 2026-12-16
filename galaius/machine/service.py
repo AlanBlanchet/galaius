@@ -18,6 +18,7 @@ Each says its own last words (`last_words`): what `galaius login` shows, and sen
 computer's page, when the service does not bring the computer online."""
 
 import asyncio
+import ctypes
 import getpass
 import logging
 import os
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import time
 import traceback
+from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 from xml.sax.saxutils import escape
@@ -257,6 +259,10 @@ class WindowsMachineService(MachineService):
     ui_limits: ClassVar[tuple[str, ...]] = ("HANDLES", "READCLIPBOARD", "WRITECLIPBOARD", "GLOBALATOMS", "DESKTOP", "DISPLAYSETTINGS", "SYSTEMPARAMETERS", "EXITWINDOWS")
     #: Task Scheduler's TASK_STATE values this reads (running, ready to start, switched off).
     states: ClassVar[dict[int, str]] = {1: "disabled", 3: "ready", 4: "running"}
+    #: The task starts again this often while its user is signed in (`IgnoreNew` leaves a running one alone): a link that
+    #: ended after logon (a crash its supervisor gave up on, a killed process) comes back with its icon, instead of staying
+    #: offline until the next logon (owner 2026-10-23 « should be online because I turned it on, but it's not »).
+    again: ClassVar[str] = "PT5M"
 
     @property
     def task(self) -> str:
@@ -283,7 +289,9 @@ class WindowsMachineService(MachineService):
             '<?xml version="1.0" encoding="UTF-16"?>\n'
             '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
             "  <RegistrationInfo><Description>Galaius: this computer as a machine of your account</Description></RegistrationInfo>\n"
-            f"  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>\n"
+            f"  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>"
+            f"<TimeTrigger><Repetition><Interval>{self.again}</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>"
+            f"<StartBoundary>{datetime.now().replace(microsecond=0).isoformat()}</StartBoundary><Enabled>true</Enabled></TimeTrigger></Triggers>\n"
             f'  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n'
             "  <Settings>\n"
             "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
@@ -319,6 +327,30 @@ class WindowsMachineService(MachineService):
             raise ServiceUnavailable(f"Windows refused to register the logon task ({error.excepinfo[2] if error.excepinfo else error})") from None
         self.start()
 
+    def refresh(self) -> bool:
+        """A task registered by an earlier galaius (no `again` trigger) becomes this one's; the running link is left running.
+        True when it was registered again."""
+        task = self._task()
+        if task is None or f"<Interval>{self.again}</Interval>" in task.Xml:
+            return False
+        self._folder().RegisterTask(self.task, self.definition(), 6, None, None, 3)
+        return True
+
+    @staticmethod
+    def stopped_path() -> Path:
+        """Written by a stop asked on purpose (`stop`, the tray's), removed by `start`: the `again` trigger leaves the link
+        stopped until then, or until this computer restarts."""
+        return MachineService.log_path().with_name("machine-service.stopped")
+
+    def stopped_on_purpose(self) -> bool:
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetTickCount64.restype = ctypes.c_ulonglong
+        booted = time.time() - kernel.GetTickCount64() / 1000
+        try:
+            return self.stopped_path().stat().st_mtime > booted
+        except OSError:
+            return False
+
     def remove(self) -> None:
         if self._task() is None:
             return
@@ -329,12 +361,16 @@ class WindowsMachineService(MachineService):
         task = self._task()
         if task is None:
             raise ServiceUnavailable("this computer is not connected: run  galaius login")
+        self.stopped_path().unlink(missing_ok=True)
         if self.running():
             return
         task.Run(None)
 
     def stop(self) -> None:
         task = self._task()
+        path = self.stopped_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("stopped on purpose: galaius machine service start, or a restart of this computer, connects it again\n", encoding="utf-8")
         if task is not None and self.running():
             task.Stop(0)
 
@@ -362,6 +398,8 @@ class WindowsMachineService(MachineService):
             sys.stdout = sys.stderr = open(path, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 - lives as long as the process
         try:
             TrayLauncher.ensure()  # before the job: a program in it may not reach the taskbar (`ui_limits`: HANDLES)
+            if self.stopped_on_purpose():
+                return
             self.held_children()
             super().run()
         except UpgradeReady:
