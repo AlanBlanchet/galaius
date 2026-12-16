@@ -796,6 +796,61 @@
      }
     },
     {
+     "name": "tell_owner",
+     "description": "Tell the owner ONE important thing without asking him anything: a finding he should know, a concern, an idea, a strategy\nworth his time. It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he\nwants, from any of them, and his words reach you later as a message from him. Only the important: never progress, never what\nyour final answer says anyway. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with\nagent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.\n\nsubject: what it is about, a few words he knows (« coût des critiques visuels »).\nnews: one line, the news itself.\nwhy: one line, why it matters to him.\nlink: an https address to open, if any.",
+     "inputSchema": {
+      "properties": {
+       "subject": {
+        "title": "Subject",
+        "type": "string"
+       },
+       "news": {
+        "title": "News",
+        "type": "string"
+       },
+       "why": {
+        "title": "Why",
+        "type": "string"
+       },
+       "link": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Link"
+       }
+      },
+      "required": [
+       "subject",
+       "news",
+       "why"
+      ],
+      "title": "tell_ownerArguments",
+      "type": "object"
+     },
+     "outputSchema": {
+      "properties": {
+       "result": {
+        "title": "Result",
+        "type": "string"
+       }
+      },
+      "required": [
+       "result"
+      ],
+      "title": "tell_ownerOutput",
+      "type": "object"
+     },
+     "_meta": {
+      "category": "agents"
+     }
+    },
+    {
      "name": "report_write",
      "description": "Write this run's report: its ledger file `~/.galaius/out/ledgers/<run id, 8 chars>.md`, replaced whole by `text`.\n\nThe one file this tool writes, whatever the role's other tools: a role with no write tool and no shell still leaves its\nreport here. Call it with the whole report each time (the file is replaced, never appended); a code or notes file is a\nwrite tool's, not this one's.\n\ntext: the report, Markdown, at most 200,000 characters.",
      "inputSchema": {

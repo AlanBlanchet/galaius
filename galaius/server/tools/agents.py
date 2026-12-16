@@ -16,7 +16,7 @@ from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
 from galaius.machine.peer.words import pick, place
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
-from galaius_core import CRITICALITIES, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption
+from galaius_core import CRITICALITIES, NEWS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption
 from pydantic import ValidationError
 
 from galaius.agents import lending, messaging, registry as reg
@@ -615,6 +615,44 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
     reason: one line, why this cannot be decided without him.
     """
     return await asyncio.to_thread(_ask, subject, question, options, recommended, criticality, reason)
+
+
+@mcp.tool(category="agents")
+@instrumented
+async def tell_owner(subject: str, news: str, why: str, link: str | None = None) -> str:
+    """Tell the owner ONE important thing without asking him anything: a finding he should know, a concern, an idea, a strategy
+    worth his time. It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he
+    wants, from any of them, and his words reach you later as a message from him. Only the important: never progress, never what
+    your final answer says anyway. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with
+    agent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.
+
+    subject: what it is about, a few words he knows (« coût des critiques visuels »).
+    news: one line, the news itself.
+    why: one line, why it matters to him.
+    link: an https address to open, if any.
+    """
+    return await asyncio.to_thread(_tell, subject, news, why, link)
+
+
+def _tell(subject: str, news: str, why: str, link: str | None) -> str:
+    """`tell_owner`'s posting: a news item (`OwnerQuestion`, kind `news`) on the asking run's record, beside its questions."""
+    if Caller.current().unowned():
+        return f"ERROR: {messaging.UNOWNED}"
+    if (run_id := messaging.asking_run()) is None:
+        return "ERROR: this is the owner's own conversation: he reads you here, tell him in your answer."
+    try:
+        posted = OwnerQuestion(subject=subject, question=news, criticality=NEWS, reason=why, link=link)
+        problems = posted.unclear()
+    except ValidationError as error:
+        problems = tuple(f"{'.'.join(map(str, problem['loc'])) or 'news'}: {problem['msg']}" for problem in error.errors())
+    if problems:
+        return f"ERROR: not told: {'; '.join(problems)}."
+    try:
+        reg.ask_owner(run_id, posted)
+    except reg.QuestionRefused as refused:
+        return f"ERROR: not told: {refused}."
+    return (f"Told the owner: news {posted.short}, a card in his conversation and a notification on his devices. Keep working; a reply "
+            f"from him arrives later as a message opening « [question {posted.short}] ».")
 
 
 #: Characters one report may hold.
