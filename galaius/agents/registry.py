@@ -3448,6 +3448,8 @@ FOLDER_RESTORED_SENDER = "folder-restored"
 SILENCE_SENDER = "silence-watch"
 #: Who tells a run that a spawn it asked will not start, its place in line lost with its holder (`spawn_line.SpawnLine.report_lost`).
 SPAWN_LOST_SENDER = "spawn-line"
+#: Who tells a run that a message it sent expired unread (`handback.tell_undelivered`).
+UNDELIVERED_SENDER = "message-expiry"
 #: Who hands back the answer of a run placed on another PC for a run of this one (`galaius.machine.peer.overflow`).
 ELSEWHERE_SENDER = "placed-elsewhere"
 #: Who the line saying a turn went on on another login or program is from (`walk.handover_line`): never the person, never a turn.
@@ -3461,6 +3463,7 @@ SYSTEM_SENDERS: dict[str, str] = {
     FOLDER_RESTORED_SENDER: "folder put back",
     SILENCE_SENDER: "the silent-run watch",
     SPAWN_LOST_SENDER: "the spawn line",
+    UNDELIVERED_SENDER: "the message queue",
     ELSEWHERE_SENDER: "a run placed on another of your PCs",
     HANDOVER_SENDER: "a turn gone on on another of your logins",
 }

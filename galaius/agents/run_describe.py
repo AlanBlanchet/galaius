@@ -10,6 +10,7 @@ import re
 import subprocess
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
@@ -105,6 +106,16 @@ class Slice(BaseModel):
     why: str
 
 
+class Rounds(BaseModel):
+    """The rounds one critic role took on the run's work, as the runtime counts them against its cap
+    (`critic_rounds.CriticRounds.spent`): what a deploy gate reading the cap reads."""
+
+    role: str
+    taken: int
+    cap: int
+    runs: list[str]
+
+
 class RunDescription(BaseModel):
     run: RunRow
     kind: str = ""
@@ -119,6 +130,11 @@ class RunDescription(BaseModel):
     why_model: Considered
     ended: Ended
     ancestors: list[Branch] = []
+    #: The runs it works for besides those above it (its record's `asked_by`): the run a spawn `--for` named, a run whose
+    #: message asked it.
+    works_for: list[Branch] = []
+    #: Per critic role that took rounds on its work, how many of the cap and by which runs.
+    critic_rounds: list[Rounds] = []
     tree: list[Branch] = []
     queue: Queue = Queue()
     report: Ending
@@ -186,6 +202,38 @@ def _branch(row: RunRow, depth: int) -> Branch:
     return Branch(run_id=row.run_id, role=row.role, status=row.status, model=f"{row.provider}/{row.model}".strip("/"), depth=depth, started_at=row.started_at, said=_line(row.cut and f"cut: {row.cut}" or row.said, 100))
 
 
+def works_for(raw: dict, above: set[str], by_id: dict[str, RunRow], ledger: RunLedger) -> list[Branch]:
+    """The runs `raw`'s record names as asking it (`asked_by`) that are not among `above`, each as its record tells it; one
+    with no record here keeps its id."""
+    found = []
+    for asker in dict.fromkeys(_text(each) for each in (raw.get("asked_by") if isinstance(raw.get("asked_by"), list) else [])):
+        if not asker or asker in above:
+            continue
+        row = by_id.get(asker)
+        if row is None:
+            try:
+                row = ledger.last_words(asker, text_chars=0).run
+            except LookupError:
+                found.append(Branch(run_id=asker, role="(no record here)", status="unknown", model="", depth=0, started_at=0.0))
+                continue
+        found.append(_branch(row, 0))
+    return found
+
+
+def critic_rounds(run_id: str, root: Path) -> list[Rounds]:
+    """`Rounds` per critic role that took any on run `run_id`'s work; none when `root` is not this computer's registry
+    (the count is the runtime's own, read where it writes it)."""
+    # Read here: the rounds ledger reads the registry, which a description of a copied folder never needs.
+    from galaius.agents import registry as reg
+    from galaius.agents.turns.critic_rounds import CriticRounds
+
+    if root.resolve() != reg.agents_dir().resolve():
+        return []
+    ledger = CriticRounds.here()
+    return [Rounds(role=role, taken=len(taken), cap=ledger.cap.rounds, runs=list(dict.fromkeys(entry.run_id for entry in taken)))
+            for role in sorted(ledger.cap.roles) if (taken := ledger.spent(role, run_id))]
+
+
 def describe(ref: str, ledger: RunLedger | None = None, *, report_chars: int | None = 1500, live_build: Callable[[], str | None] | None = None) -> RunDescription:
     """The run `ref` (its full id or a prefix) as its record tells it. `LookupError` when no run, or several, are named. `live_build` gives
     the app's build id, asked only when its report names a commit its folder holds (None: not asked, so no slice is judged)."""
@@ -222,6 +270,7 @@ def describe(ref: str, ledger: RunLedger | None = None, *, report_chars: int | N
         process_alive=alive(raw, strict=False) if pid and row.status in AT_WORK | {"gone"} else None, unit=_text(raw.get("unit")),
         context_tokens=_count(raw.get("context_tokens")), context_window=_count(raw.get("context_window")),
         why_model=considered(raw, row), ended=ended(raw, row), ancestors=[_branch(each, depth) for depth, each in enumerate(reversed(chain))], tree=tree,
+        works_for=works_for(raw, {each.run_id for each in chain}, by_id, ledger), critic_rounds=critic_rounds(row.run_id, ledger.root),
         queue=queue_of(row.run_id, ledger.root), report=ending, slices=slices_of(ending.text, cwd, live_build) if live_build else [],
     )
 
