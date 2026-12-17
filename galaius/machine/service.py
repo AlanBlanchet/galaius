@@ -598,13 +598,40 @@ class StoreMachineService(DetachedMachineService, WindowsMachineService):
         path.write_text("stopped on purpose: galaius machine service start, or a restart of this computer, connects it again\n", encoding="utf-8")
         DetachedMachineService.stop(self)
 
+    @classmethod
+    def lock_path(cls) -> Path:
+        return cls.pid_path().with_name("machine-service.lock")
+
+    def running(self) -> bool:
+        """The connection holds `lock_path` whoever started it (the startup task records no pid here), or `start` has just
+        started it and it has not taken the lock yet."""
+        try:
+            descriptor = os.open(self.lock_path(), os.O_RDWR)
+        except OSError:
+            return self._pid() is not None
+        try:
+            if not FILE_LOCK.try_acquire(descriptor):
+                return True
+            FILE_LOCK.release(descriptor)
+        finally:
+            os.close(descriptor)
+        return self._pid() is not None
+
+    def installed(self) -> bool:
+        """Set up once this computer is signed in: the startup task comes with the package."""
+        return MachineRunner.default_config_path().exists()
+
     def run(self) -> None:
         """Started by the startup task or by `start`, one at a time: the connection that runs holds `machine-service.lock`
         (whatever process tree started it: a supervisor and its worker are one); a second one says so in the log and ends."""
-        lock = self.pid_path().with_name("machine-service.lock")
+        lock = self.lock_path()
         lock.parent.mkdir(parents=True, exist_ok=True)
         descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)  # held open, so locked, as long as this process lives
-        if not FILE_LOCK.try_acquire(descriptor):
+        taken = FILE_LOCK.try_acquire(descriptor)
+        if not taken:
+            time.sleep(1)  # `running` takes and lets go of it at once
+            taken = FILE_LOCK.try_acquire(descriptor)
+        if not taken:
             with self.log_path().open("a", encoding="utf-8") as log:
                 log.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} another connection of this computer already runs (pid {self._pid()}): this one ends\n")
             return
