@@ -59,3 +59,25 @@ async def test_beats_keep_time_while_the_loop_is_held_and_every_pool_is_full(tmp
         released.set()
         await asyncio.gather(*held)
         shared.shutdown()
+
+
+def test_a_beat_that_raises_anything_never_ends_the_beats(tmp_path, server, monkeypatch):
+    """A Windows lab PC beat no more from the second its loop came back from a 60 s hold, its link alive (2026-12-17): its beat thread
+    must outlive whatever one post raises."""
+    import httpx
+    port, heard = server
+    config = MachineConfig(server_url=f"http://127.0.0.1:{port}", workspace_id="00000000-0000-0000-0000-000000000001",
+                           machine_id="00000000-0000-0000-0000-000000000002", token="t" * 40, permission_ceiling="read_only", working_directory=tmp_path)
+    monkeypatch.setattr(Beats, "every", 0.2)
+    post, raised = httpx.Client.post, []
+
+    def flaky(self, *args, **kwargs):
+        if len(raised) < 2:
+            raised.append(1)
+            raise (RuntimeError if raised == [1] else ValueError)("not an HTTP error")
+        return post(self, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "post", flaky)
+    with Beats(config):
+        time.sleep(3.0)
+    assert len(raised) == 2 and len(heard) >= 5, (raised, heard)
