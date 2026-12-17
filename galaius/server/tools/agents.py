@@ -641,7 +641,7 @@ def _telling_run() -> str | None:
     « Most messages I have not seen from the agents … It never gets up to me »: every editor coordinator was refused here."""
     if (run_id := messaging.asking_run()) is not None or Caller.serves_none():
         return run_id
-    session = reg.resolve_session_id()
+    session = reg.resolve_session_id(cli_harness=True)  # his editor's own thread id (`Caller.THREAD`), sent by its relay
     roots = [run for run in reg.list_runs(session_id=session) if run.parent_run_id is None] if session is not None else []
     return roots[-1].run_id if roots else None
 

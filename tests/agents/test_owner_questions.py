@@ -3,11 +3,14 @@ and closes on the one message of his that carries its answer id (owner 2026-11-0
 15:24 « a sub-agent shoudl'nt be allowed to ask question to the user, only the coordinator »)."""
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 from galaius_core import OPEN_MAX, OwnerQuestion, QuestionAnswer
 
 import galaius.server.tools.agents as tools_agents
+from galaius.account.caller import Caller
 from galaius.agents import agent_queue, messaging
 from galaius.agents import registry as reg
 from tests.support import ScriptedProvider, install_provider, register_run, use_policy
@@ -118,13 +121,15 @@ async def test_his_editor_coordinators_news_rides_on_its_sessions_newest_root(mo
     # Owner 2026-12-09 « It never gets up to me »: an editor coordinator has no record, and every news of it was refused.
     session = "0b9d2c4e-7a51-4f3e-9c2a-5e8f1d6a3b70"
     _asking(monkeypatch, None)
-    monkeypatch.setattr(reg, "resolve_session_id", lambda *args, **kwargs: session)
-    assert "no agent run to carry it" in await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.")
+    editor = Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=Path("/"), pid=os.getpid())  # as his editor's relay says it
+    with editor.bound():
+        assert "no agent run to carry it" in await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.")
     register_run("root-old", session_id=session)
     register_run("root-new", session_id=session)
     register_run("child", session_id=session, parent_run_id="root-new")
 
-    said = await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.")
+    with editor.bound():
+        said = await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.")
 
     assert said.startswith("Told the owner")
     assert [item.question for item in reg.get_run("root-new").asking] == ["Il double."] and not reg.get_run("root-old").asking
