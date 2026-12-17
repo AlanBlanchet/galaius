@@ -74,3 +74,21 @@ def test_a_gateway_call_answers_the_server_s_words_or_a_plain_error(tmp_path, mo
         assert asyncio.run(call)[0].text == said
     assert fake.calls[0] == {"name": "ext__Context7__query-docs", "arguments": {"query": "react hooks"}, "role_key": "researcher", "run_id": "run-without-record"}
     fake.server.shutdown()
+
+
+def test_two_links_on_one_pc_each_keep_their_own_tools(tmp_path, monkeypatch) -> None:
+    """2026-12-17: a second link on the PC (a test PC, its own config folder) wrote the one shared tool file: every run started
+    after it lost the PC's own account tools. Each link's tools sit beside its link, by `UserPaths.config()`'s rule."""
+    from galaius.host.paths import UserPaths
+    from galaius.mcp.announcement import McpAnnouncement
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    written = {}
+    for folder, tool in (("own", "ext__google_drive__list"), ("test-pc", "ext__microsoft__search")):
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / folder))
+        assert McpAnnouncement.gateway_path() == UserPaths.config() / "mcp-gateway-tools.json"
+        McpAnnouncement.record_gateway(AgentToolList(agents={"main": (tool,)}, tools=(GatewayTool(name=tool, server_id=str(uuid4()), tool="t"),)).served())
+        written[folder] = McpAnnouncement.gateway_path()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "own"))
+    assert written["own"] != written["test-pc"]
+    assert GatewayServed.model_validate_json(written["own"].read_text()).agents == {"main": ("ext__google_drive__list",)}
