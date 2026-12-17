@@ -268,30 +268,29 @@ def end_process_tree(pid: int) -> bool:
         return False
 
 
-def end_process_stopped(pid: int) -> bool:
-    """Windows: `pid` ended with exit code 0, then each process it had started. A process above it that waits for it (a
-    supervisor, the hand-off to the active runtime, a package's launcher) reads 0 as a stop on purpose and ends too, where
-    a forced end (`taskkill /F`, code 1) reads as a crash and starts another (2026-12-17: four processes left). False
-    when `pid` could not be ended."""
-    below = {child: process_started(child) for child in process_descendants(pid)}
+def processes_below(pid: int) -> dict[int, int | None]:
+    """Windows: every process below `pid` as pid -> `process_started`, never this process or one above it (a stop asked from the tray
+    icon, itself started by the connection, ends neither the icon nor itself)."""
+    own = {os.getpid(), *(ancestor for ancestor, _started in process_ancestry(os.getpid()))}
+    return {child: process_started(child) for child in process_descendants(pid) if child not in own}
+
+
+def end_processes_stopped(processes: Mapping[int, int | None]) -> None:
+    """Windows: each of `processes` (pid -> `process_started`, taken while it lived) still the same process, ended in that order with exit
+    code 0. A process above the first that waits for it (a supervisor, the hand-off to the active runtime, a package's launcher) reads 0
+    as a stop on purpose and ends too, where a forced end (`taskkill /F`, code 1) reads as a crash and starts another (2026-12-17: four
+    processes left after a stop)."""
     kernel32 = ctypes.windll.kernel32
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
     kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
     kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    ended = False
-    for target in (pid, *below):
-        if target != pid and process_started(target) != below[target]:
-            continue  # gone with its job, or its pid reused since
-        handle = kernel32.OpenProcess(0x0001, False, target)  # PROCESS_TERMINATE
-        if not handle:
-            continue
-        try:
-            done = bool(kernel32.TerminateProcess(handle, 0))
-        finally:
+    for pid, started in processes.items():
+        if started is None or process_started(pid) != started:
+            continue  # gone (with its job, by itself), or its pid reused since
+        if handle := kernel32.OpenProcess(0x0001, False, pid):  # PROCESS_TERMINATE
+            kernel32.TerminateProcess(handle, 0)
             kernel32.CloseHandle(handle)
-        ended = ended or (done and target == pid)
-    return ended
 
 
 async def _read_tail(stream: asyncio.StreamReader | None, limit: int) -> bytes:

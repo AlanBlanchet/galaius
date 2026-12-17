@@ -8,6 +8,8 @@ import json
 import logging
 import os
 import random
+import signal
+import threading
 import time
 import sys
 import traceback
@@ -109,6 +111,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         #: What the last failed channel try met, and the last crash its page was told of (each said once).
         self._last_failure = ""
         self._reported_crash = ""
+        #: Set by `ask_stop`; `_started`: when this link began, a stop asked before it never counts.
+        self._stop, self._started = asyncio.Event(), time.time()
         #: The last beat that raised (said once per cause, `_beat_said`).
         self._beat_fault = ""
         self._sequences = {}
@@ -152,7 +156,35 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         self.programs = AgentPrograms(environment=inventory.system_environment(), log_path=self.config_path.with_name("agent-programs.log"),
                                       active=lambda name: load_policy().provider_active(name), usage=self._subscriptions.login_usage)
 
+    #: A stop asked (`ask_stop`) ends this process after this long, whatever it is still doing: it says it leaves first.
+    stop_seconds: float = 5.0
+
+    def ask_stop(self) -> None:
+        """A stop asked on purpose (SIGTERM: systemd's stop, the detached service's; Windows: `stop_asked` from its service): the link says
+        `leaving: stopping`, so its server shows it offline at once, then this process ends within `stop_seconds`."""
+        if self._stop.is_set():
+            return
+        self._stop.set()
+        threading.Timer(self.stop_seconds, os._exit, (0,)).start()
+
+    async def _until_stop(self) -> None:
+        """Returns once a stop is asked: by `ask_stop`, or by this computer's service (`MachineService.stop_asked`, its stopped file)."""
+        from galaius.machine.service import MACHINE_SERVICE   # circular: service imports this runner
+        while not self._stop.is_set():
+            if await asyncio.to_thread(MACHINE_SERVICE.stop_asked, self._started):
+                self.ask_stop()
+                return
+            try:
+                await asyncio.wait_for(self._stop.wait(), 1.0)
+            except TimeoutError:
+                pass
+
     async def connect(self, config: MachineConfig) -> None:
+        self._stop, self._started = asyncio.Event(), time.time()
+        try:
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, self.ask_stop)
+        except (NotImplementedError, RuntimeError, ValueError, AttributeError):  # Windows, or not the main thread
+            pass
         # Never through an address only this computer has: a tunnel down after a reboot kept this
         # PC offline for six minutes while its server answered all along (2026-10-23).
         config = await asyncio.to_thread(self.public_enrollment, config)
@@ -324,6 +356,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                     if await self._serve(socket, config):
                         self.presence.link = "refused"
                         return
+                    if self._stop.is_set():
+                        return
             except EnrollmentChanged:
                 config = self.load()
                 logger.warning("machine file changed its enrollment; reconnecting with it", extra={"machine_id": config.machine_id})
@@ -416,10 +450,13 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         prompts = asyncio.create_task(self._sync_prompts())
         policy = asyncio.create_task(self._renew_policy())
         fence = asyncio.create_task(self._tell_fence(socket))
+        stopping = asyncio.create_task(self._until_stop())
         try:
-            done, _ = await asyncio.wait((receiver, worker, heartbeat, usage, upgrade), return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait((receiver, worker, heartbeat, usage, upgrade, stopping), return_when=asyncio.FIRST_COMPLETED)
             if upgrade in done and not upgrade.cancelled() and isinstance(upgrade.exception(), UpgradeReady):
                 await self.say_leaving(socket, "updating")
+            if stopping in done:
+                await self.say_leaving(socket, "stopping")
             for task in done:
                 task.result()
             return receiver in done and receiver.result()
@@ -433,12 +470,13 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             prompts.cancel()
             policy.cancel()
             fence.cancel()
+            stopping.cancel()
             while not commands.empty():
                 commands.get_nowait()
             commands.put_nowait(None)
             for query in self._queries:
                 query.cancel()
-            await asyncio.gather(receiver, heartbeat, usage, asked, upgrade, prompts, policy, fence, *self._queries, return_exceptions=True)
+            await asyncio.gather(receiver, heartbeat, usage, asked, upgrade, prompts, policy, fence, stopping, *self._queries, return_exceptions=True)
             if self._screen_desk is not None:  # its frames rode this connection: the viewer opens it again
                 await self._screen_desk.close_all(ScreenEnd("link_lost", "the link to the server dropped"))
             await asyncio.shield(worker)
