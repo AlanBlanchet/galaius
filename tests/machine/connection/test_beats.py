@@ -79,5 +79,7 @@ def test_a_beat_that_raises_anything_never_ends_the_beats(tmp_path, server, monk
 
     monkeypatch.setattr(httpx.Client, "post", flaky)
     with Beats(config):
-        time.sleep(3.0)
+        deadline = time.monotonic() + 20
+        while len(heard) < 5 and time.monotonic() < deadline:     # a slow runner makes its clients slowly
+            time.sleep(0.1)
     assert len(raised) == 2 and len(heard) >= 5, (raised, heard)
