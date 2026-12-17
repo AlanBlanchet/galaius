@@ -268,6 +268,32 @@ def end_process_tree(pid: int) -> bool:
         return False
 
 
+def end_process_stopped(pid: int) -> bool:
+    """Windows: `pid` ended with exit code 0, then each process it had started. A process above it that waits for it (a
+    supervisor, the hand-off to the active runtime, a package's launcher) reads 0 as a stop on purpose and ends too, where
+    a forced end (`taskkill /F`, code 1) reads as a crash and starts another (2026-12-17: four processes left). False
+    when `pid` could not be ended."""
+    below = {child: process_started(child) for child in process_descendants(pid)}
+    kernel32 = ctypes.windll.kernel32
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    ended = False
+    for target in (pid, *below):
+        if target != pid and process_started(target) != below[target]:
+            continue  # gone with its job, or its pid reused since
+        handle = kernel32.OpenProcess(0x0001, False, target)  # PROCESS_TERMINATE
+        if not handle:
+            continue
+        try:
+            done = bool(kernel32.TerminateProcess(handle, 0))
+        finally:
+            kernel32.CloseHandle(handle)
+        ended = ended or (done and target == pid)
+    return ended
+
+
 async def _read_tail(stream: asyncio.StreamReader | None, limit: int) -> bytes:
     """Drain a pipe without allowing unbounded vendor/tool output into memory."""
     if stream is None:

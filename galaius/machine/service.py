@@ -39,7 +39,7 @@ from galaius.diagnostics.error_reports import MachineErrorReports
 from galaius.host.atomic_file import replace_held_open
 from galaius.machine.connection.logs import JsonLines
 from galaius.machine.connection.runner import MachineRunner
-from galaius.host.processes import end_process_tree, process_exited, process_group_options, process_started
+from galaius.host.processes import end_process_stopped, end_process_tree, process_exited, process_group_options, process_started
 from galaius.host.private_files import WindowsPrivateFiles
 from galaius.upgrade.quiet import UpgradeReady
 from galaius.machine.tray.launch import TrayLauncher
@@ -559,9 +559,10 @@ class DetachedMachineService(MachineService):
 
     def stop(self) -> None:
         """Ends it with every program its connection started (its own session's process group), as
-        systemd and the Windows job do, then forgets it once gone: a restart never runs two."""
+        systemd and the Windows job do, then forgets it once gone: a restart never runs two. Windows
+        (the Store package): ended as stopped on purpose, so what started it ends too, whoever that was."""
         if (pid := self._pid()) is not None:
-            end_process_tree(pid)
+            end_process_stopped(pid) if sys.platform == "win32" else end_process_tree(pid)
             deadline = time.monotonic() + self.stop_seconds
             while self._pid() is not None and time.monotonic() < deadline:
                 time.sleep(0.1)

@@ -71,3 +71,23 @@ def test_store_status_reads_the_held_lock(tmp_path, monkeypatch):
         assert store.running() is False
     finally:
         os.close(holder)
+
+
+def test_store_stop_ends_the_connection_as_stopped(tmp_path, monkeypatch):
+    """The stop ends the recorded connection with code 0, never forced (code 1): its supervisor and the startup task's
+    launcher read 0 as a stop and end too, where a crash would start another connection."""
+    from galaius.machine import service
+    from galaius.upgrade.supervisor import Passthrough
+
+    monkeypatch.setattr(service.MachineService, "log_path", staticmethod(lambda: tmp_path / "machine-service.log"))
+    monkeypatch.setattr(service.sys, "platform", "win32")
+    ended: list[tuple[str, int]] = []
+    monkeypatch.setattr(service, "end_process_stopped", lambda pid: ended.append(("stopped", pid)))
+    monkeypatch.setattr(service, "end_process_tree", lambda pid: ended.append(("forced", pid)))
+    store = service.StoreMachineService()
+    alive = iter([4242, None])
+    monkeypatch.setattr(service.StoreMachineService, "_pid", lambda self: next(alive, None))
+    store.stop()
+    assert ended == [("stopped", 4242)]
+    assert store.stopped_path().exists()  # the startup task's next start returns at once
+    assert 0 in Passthrough.stopped
