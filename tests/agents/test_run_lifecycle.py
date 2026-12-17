@@ -272,6 +272,67 @@ def test_a_message_to_a_gone_run_that_expires_lets_its_asker_hear_that_runs_repo
     assert "Verdict: FAIL." in queue.sent[0][1]
 
 
+def test_the_run_that_sent_a_message_that_expired_unread_is_told_once_which_to_whom_and_why(monkeypatch):
+    """2026-12-10: a coordinator's round-2 message to an ended maker and a critic's verdict for it both expired; nobody was told."""
+    told: list[tuple[str, str, str, str]] = []
+
+    def deliver(run_id, message, *, sender, message_id, turn, **_):
+        if any(message_id == seen[3] for seen in told):
+            return messaging.Delivery(state="queued", text="again", run_id=run_id, repeated=True)
+        told.append((run_id, message, sender, message_id))
+        return messaging.Delivery(state="queued", text="Queued.", run_id=run_id, queue_id="q")
+
+    monkeypatch.setattr(handback.messaging, "deliver_message", deliver)
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda run_id, **rest: 1)
+    now, bound = time.time(), Config().agent_message_expiry_hours * 3600
+    _ended_run("lead", now - bound - 400, agent="main")
+    _ended_run("maker", now - bound - 300, agent="app-engineer", parent_run_id="lead")
+    _ended_run("critic", now - bound - 200, said="FAIL: one row.", agent="ux-critic", parent_run_id="lead", asked_by=("maker",))
+    asked = reg.record_message_event(from_run="lead", to_run="maker", text="Round 2: fix the two rows the critic lists.")
+    report = f"{handback.HAND_BACK_ID}1.0-critic-2.0"
+    reg.record_message_event(from_run="critic", to_run="maker", text="FAIL: one row.", event_id=report)
+    for message_id, sender in ((asked, "lead"), (report, "critic")):
+        assert agent_queue.enqueue("maker", message_id=message_id, sender=sender)
+    with reg.record_lock("maker"):
+        for item in agent_queue.items("maker"):
+            agent_queue._replace_item_locked("maker", item.id, enqueued_at=now - bound - 60)
+    assert agent_queue.revive_orphans() == [] and {item.state for item in agent_queue.items("maker")} == {"failed"}
+
+    assert [delivery.run_id for delivery in handback.tell_undelivered()] == ["lead"], "one message for both, to the coordinator: never the run they were for"
+    (run_id, said, sender, _), lines = told[0], told[0][1].splitlines()
+    assert (run_id, sender, len(lines)) == ("lead", reg.UNDELIVERED_SENDER, 2)
+    assert "your message to app-engineer (run maker)" in lines[0] and "« Round 2: fix the two rows the critic lists. »" in lines[0] and "Send it again" in lines[0]
+    assert "ux-critic (run critic)'s report to app-engineer (run maker)" in lines[1] and "`galaius run critic`" in lines[1]
+    assert all("Not delivered, dropped after 2.0 h" in line and "expired: not delivered within 2 h" in line for line in lines)
+    assert handback.tell_undelivered() == [] and len(told) == 1, "told once: nothing is left written"
+
+
+def test_a_message_that_expired_stays_written_until_its_sender_could_be_told_and_a_report_to_the_coordinator_wakes_no_one(monkeypatch):
+    refused = [True]
+    monkeypatch.setattr(handback.messaging, "deliver_message", lambda run_id, message, **_: messaging.Delivery(
+        state="error" if refused[0] else "queued", text="ERROR: its queue is full." if refused[0] else "Queued.", run_id=run_id))
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda run_id, **rest: 1)
+    now, bound = time.time(), Config().agent_message_expiry_hours * 3600
+    _ended_run("lead", now - bound - 400, agent="main")
+    _ended_run("maker", now - bound - 300, agent="app-engineer", parent_run_id="lead")
+    asked = reg.record_message_event(from_run="maker", to_run="lead", text="which of the two?")
+    report = f"{handback.HAND_BACK_ID}1.0-maker-2.0"
+    reg.record_message_event(from_run="maker", to_run="lead", text="DONE.", event_id=report)
+    for message_id in (asked, report):
+        assert agent_queue.enqueue("lead", message_id=message_id, sender="maker")
+    with reg.record_lock("lead"):
+        for item in agent_queue.items("lead"):
+            agent_queue._replace_item_locked("lead", item.id, enqueued_at=now - bound - 60)
+    agent_queue.revive_orphans()
+
+    assert [delivery.state for delivery in handback.tell_undelivered()] == ["error"]
+    kept = agent_queue.undelivered(reg.shared_state_seen(agent_queue.UNDELIVERED))
+    assert [entry.message_id for entry in kept] == [asked], "the question waits for the next sweep; the report to the top of its tree has no run to tell"
+    refused[0] = False
+    assert [delivery.run_id for delivery in handback.tell_undelivered()] == ["maker"]
+    assert agent_queue.undelivered(reg.shared_state_seen(agent_queue.UNDELIVERED)) == []
+
+
 @pytest.mark.parametrize(("working", "held"), [(False, False), (True, False), (False, True)], ids=["gone", "at-work", "held"])
 def test_a_message_a_live_dispatcher_never_starts_for_a_gone_run_expires_and_frees_the_run(monkeypatch, working, held):
     """03173abd (12-05): its maker's message came 3 min after its process went; that message's dispatcher lived 18 h and never

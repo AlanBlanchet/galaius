@@ -985,11 +985,58 @@ EXPIRED_ERROR = "expired: not delivered within {hours:g} h, its run's dispatcher
 TOO_OLD_TO_RESUME = "its turn was cut after it began, and it is too old for its run to resume by itself: « Continuer » continues it"
 
 
+#: Where an agent's message that expired unread waits for the look that tells the run that sent it (`handback.tell_undelivered`).
+UNDELIVERED = "undelivered-messages"
+#: How long one waits there for a run to tell before it is dropped, and how many are kept.
+UNDELIVERED_KEPT_SECONDS = 86400.0
+UNDELIVERED_KEPT = 200
+
+
+class Undelivered(BaseModel):
+    """One message of run `sender` to run `run_id` that expired unread (`_expire_old_locked`), queued at `enqueued_at` and
+    dropped at `expired_at` for `error`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    run_id: str
+    message_id: str
+    sender: str
+    enqueued_at: float
+    expired_at: float
+    error: str = ""
+
+
+def undelivered(raw: bytes | None) -> list[Undelivered]:
+    """`UNDELIVERED` as written; an unreadable file, or entry, reads as none."""
+    try:
+        entries = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    found = []
+    for entry in entries if isinstance(entries, list) else []:
+        try:
+            found.append(Undelivered.model_validate(entry))
+        except ValueError:
+            continue
+    return found
+
+
+def _note_undelivered(run_id: str, item: QueueItem, now: float, error: str) -> None:
+    """Write down that `item`, a run's message to `run_id`, expired unread: the next look tells who sent it. Called under
+    `run_id`'s lock, as `CriticRounds.note` writes its own state under one."""
+    with reg.shared_state(UNDELIVERED) as (raw, write, _keep):
+        kept = [entry for entry in undelivered(raw) if now - entry.expired_at <= UNDELIVERED_KEPT_SECONDS and entry.message_id != item.message_id]
+        kept.append(Undelivered(run_id=run_id, message_id=item.message_id, sender=item.sender, enqueued_at=item.enqueued_at, expired_at=now, error=error))
+        write(json.dumps([entry.model_dump() for entry in kept[-UNDELIVERED_KEPT:]]).encode())
+
+
 def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
     """Every message of `run_id` still pending after `bound` seconds (its queueing) is `failed` with `EXPIRED_ERROR`, while the
     caller owns the run lock: his own reads it as not delivered (`failed_items`) and a caller still waiting on it reads the
     failure (`messaging`). A person's is also logged and put in the run's transcript, where the CLI and the editor read it
-    (`reg.note_error_locked`); an agent sender is not messaged: that would wake its own ended run.
+    (`reg.note_error_locked`); a run's is written down (`_note_undelivered`) and told to it at the same look
+    (`handback.tell_undelivered`): 2026-12-10, a critic's verdict and a coordinator's message to an ended maker both expired
+    and nobody was told.
 
     A message already in flight (`running`) is not this bound's: its run was cut with its process and comes back with the
     cut resume, inside `reg.CUT_RESUME_WINDOW`, which continues it (`dispatch` classifies what its turn did first, so what it
@@ -1011,9 +1058,11 @@ def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
             continue
         _replace_item_locked(run_id, item.id, state="failed", finished_at=now, waiting=None, waiting_since=None, attempt_token=None, error=error)
         expired = True
+        log.warning("agent queue: message %s from %s to run %s not delivered, expired after %.1f h (%s)", item.message_id, item.sender, run_id, age / 3600, item.state)
         if item.sender == reg.PERSON_SENDER:
-            log.warning("agent queue: message %s to run %s not delivered, expired after %.1f h (%s)", item.message_id, run_id, age / 3600, item.state)
             reg.note_error_locked(run_id, f"Your message was not delivered: it waited {age / 3600:.1f} h with no running dispatcher. Send it again if it still holds.", now=now)
+        elif reg.get_run(item.sender) is not None:
+            _note_undelivered(run_id, item, now, error)
     return expired
 
 
@@ -1024,8 +1073,9 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
     `Config.agent_message_expiry_hours`: an older one expires (`_expire_old_locked`), since an ended run never starts by itself
     (2026-11-24: the first sweep woke 11 runs for messages pending since 10-26). The run reads `starting` meanwhile
     (`begin_resume_locked`) like any run coming back for a message. The run ids revived; a queue that cannot be read is left alone.
-    `expired` gathers the runs a message to which expired here: its sender, an agent, is not messaged, so the hand-back watch reads
-    each again (`handback.EndWatch`): 2026-12-05, a maker's question to its tester expired and the tester's verdict reached it 36 h later."""
+    `expired` gathers the runs a message to which expired here: the hand-back watch reads each again (`handback.EndWatch`) and
+    tells who sent it (`handback.tell_undelivered`): 2026-12-05, a maker's question to its tester expired and the tester's verdict
+    reached it 36 h later."""
     bound = Config().agent_message_expiry_hours * 3600
     revived: list[str] = []
     for queue_file in sorted(reg.agents_dir().glob(f"*{reg.QUEUE_SUFFIX}")):

@@ -44,7 +44,7 @@ def run(run_id: Annotated[str | None, Parameter(help="The run's id or its first 
         slice_check: Annotated[bool, Parameter(name="--slice", negative=("--no-slice",), help="Judge the commits its report names against the build the app serves (one request).")] = True,
         json_out: Annotated[bool, Parameter(name="--json", negative=(), help="One JSON object.")] = False) -> None:
     """How a run ended and why, from its record: status and process, the model it got and why (candidates, what was passed over, a limit that
-    refused it), the reason it was cut or stopped, its parent and children, the messages its queue holds with their errors, its last report,
+    refused it), the reason it was cut or stopped, its parent and children, the runs it works for (a spawn `--for`), the critic rounds taken on its work, the messages its queue holds with their errors, its last report,
     and whether a commit that report names is live in the app's build. A spawn still in line says so. Exits 2 for an id neither has."""
     ref = run_id or os.environ.get("GALAIUS_RUN_ID")
     if not ref:
@@ -91,6 +91,10 @@ def _print(report: RunDescription, chars: int) -> None:
             print(f"{label}: {value}")
     if report.ancestors:
         print("parents: " + " > ".join(f"{each.run_id[:8]} {each.role} ({each.status})" for each in report.ancestors))
+    if report.works_for:
+        print("works for: " + ", ".join(f"{each.run_id[:8]} {each.role} ({each.status})" for each in report.works_for))
+    if report.critic_rounds:
+        print("critic rounds on its work: " + " · ".join(f"{each.role} {each.taken} of {each.cap} ({', '.join(run[:8] for run in each.runs)})" for each in report.critic_rounds))
     if report.tree:
         print(f"children ({len(report.tree)}):")
         for branch in report.tree:

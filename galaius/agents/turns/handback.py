@@ -24,7 +24,7 @@ from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
 from galaius.agents.transport.events import AgentEvent
 from galaius.agents import registry as reg
-from galaius.agents.catalog.community import CommunityAgent, named, quote
+from galaius.agents.catalog.community import CommunityAgent, gist, named, quote
 from galaius.agents.catalog.relations import live, one_read, owed
 from galaius.agents.spawn_line import SpawnLine
 from galaius.machine.peer import overflow
@@ -256,9 +256,76 @@ def _resume(asker_id: str) -> messaging.Delivery | None:
     # 04e207c3's expired one and was refused).
     return messaging.deliver_message(
         asker.run_id, "\n\n".join(report.section() for report in reports), sender=reports[-1].run_id,
-        message_id=f"handback-{asker.finished_at:.6f}-{reports[-1].run_id}-{ended[-1].finished_at:.6f}", only_if_idle=True,
+        message_id=f"{HAND_BACK_ID}{asker.finished_at:.6f}-{reports[-1].run_id}-{ended[-1].finished_at:.6f}", only_if_idle=True,
         turn=agent_queue.MessageTurn(reports=tuple(report.run_id for report in reports)),
     )
+
+
+#: What the message id of every hand-back opens on (`_resume`): how a queue item is read as one (`tell_undelivered`).
+HAND_BACK_ID = "handback-"
+#: The longest quote of a message that expired unread, in the line telling who sent it (`tell_undelivered`).
+UNDELIVERED_QUOTE = 160
+
+
+def _told_of(entry: agent_queue.Undelivered) -> str | None:
+    """The run told that `entry` expired unread, as a lost spawn's asker is (`SpawnLine._asker_of`): the run that sent it
+    while at work, else the top of its tree (its coordinator), else itself, woken for it. Never the run it was for (an ended
+    run is not woken for an old message), and never the sender of a hand-back when it is not at work: its report stays in
+    its record and whoever else it answers got its own copy. None: no run to tell."""
+    chain = reg.ancestors(entry.sender)
+    runs = [run for run_id in dict.fromkeys((entry.sender, chain[-1])) if run_id != entry.run_id and (run := reg.get_run(run_id)) is not None]
+    working = next((run.run_id for run in runs if run.working()), None)
+    if working is not None or not runs:
+        return working
+    last = runs[-1].run_id
+    return None if entry.message_id.startswith(HAND_BACK_ID) and last == entry.sender else last
+
+
+def _undelivered_line(entry: agent_queue.Undelivered, told: str) -> str:
+    """One line saying which message, to which run, and why it was dropped."""
+    to, sender = reg.get_run(entry.run_id), reg.get_run(entry.sender)
+    recipient = f"{named(to.agent, to.community, to.name) if to is not None else 'a run'} (run {entry.run_id[:8]})"
+    whose = "your" if told == entry.sender else f"{named(sender.agent, sender.community, sender.name) if sender is not None else 'a run'} (run {entry.sender[:8]})'s"
+    sent = f"sent {datetime.fromtimestamp(entry.enqueued_at):%m-%d %H:%M}"
+    if entry.message_id.startswith(HAND_BACK_ID):
+        what = f"{whose} report to {recipient}, {sent}"
+        after = f"The report itself stays readable: `galaius run {entry.sender[:8]}`."
+    else:
+        said = reg.message_for(entry.run_id, entry.message_id)
+        what = f"{whose} message to {recipient}, {sent}: « {gist(said.text if said is not None else '', UNDELIVERED_QUOTE)} »"
+        after = "Send it again if it still holds."
+    return (f"Not delivered, dropped after {(entry.expired_at - entry.enqueued_at) / 3600:.1f} h: {what}. That run had ended and nothing "
+            f"started a turn of it to read it ({entry.error.split(';')[0] or 'expired'}). {after}")
+
+
+def tell_undelivered() -> list[messaging.Delivery]:
+    """Tell, for each message of a run that expired unread (`agent_queue.UNDELIVERED`), the run `_told_of` names: one message
+    per run told, one line per message (`_undelivered_line`). Called at the look that expired them (`EndWatch.tick`); one that
+    could not be delivered stays written and is tried again at the next sweep, one with no run to tell is dropped (its expiry
+    is in the log). One message id per first message told makes a look replayed tell nothing twice."""
+    entries = agent_queue.undelivered(reg.shared_state_seen(agent_queue.UNDELIVERED))
+    by_told: dict[str | None, list[agent_queue.Undelivered]] = {}
+    for entry in entries:
+        by_told.setdefault(_told_of(entry), []).append(entry)
+    deliveries: list[messaging.Delivery] = []
+    settled = {entry.message_id for entry in by_told.pop(None, [])}
+    for told, theirs in by_told.items():
+        try:
+            delivery = messaging.deliver_message(
+                told, "\n".join(_undelivered_line(entry, told) for entry in theirs), sender=reg.UNDELIVERED_SENDER,
+                message_id=f"undelivered-{theirs[0].message_id}"[:160], turn=agent_queue.MessageTurn(fyi=True))
+        except Exception:  # one run that cannot be told never stops the others; tried again at the next sweep
+            log.exception("telling run %s of its message that expired unread failed", told[:8])
+            continue
+        deliveries.append(delivery)
+        if delivery.state != "error":
+            settled |= {entry.message_id for entry in theirs}
+        else:
+            log.warning("run %s not told of its message that expired unread: %s", told[:8], delivery.text)
+    if settled:
+        with reg.shared_state(agent_queue.UNDELIVERED) as (raw, write, _keep):
+            write(json.dumps([entry.model_dump() for entry in agent_queue.undelivered(raw) if entry.message_id not in settled]).encode())
+    return deliveries
 
 
 #: Where the hand-back watcher keeps when it last looked (`EndWatch`), across its restarts.
@@ -376,6 +443,7 @@ class EndWatch(BaseModel):
                 expired: set[str] = set()
                 agent_queue.revive_orphans(expired=expired)
                 self.held |= expired   # read again at the next look: its askers no longer wait on the message that expired
+                deliveries.extend(tell_undelivered())   # who sent each is told it was dropped, at the look that dropped it
                 self.queues_swept = now   # after it went through: one that raised is tried again at every look, as said below
             self.queues_failed = False
         except Exception:

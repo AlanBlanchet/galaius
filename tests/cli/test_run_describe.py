@@ -190,3 +190,19 @@ def test_the_apps_build_is_asked_only_when_the_report_names_a_commit(repo: dict[
 
 def test_a_commit_shape_needs_a_digit_and_a_letter() -> None:
     assert run_describe._COMMIT.findall("1234567 abcdefa 9f3b2c1 deadbeef") == ["9f3b2c1"]
+
+
+def test_the_run_a_spawn_was_for_and_the_critic_rounds_on_a_makers_work_are_shown(folder: Path, capsys) -> None:
+    """2026-12-10: a critic spawned `--for` a maker read « parents: main » only, and its round was taken for unrecorded."""
+    from galaius.agents.turns.critic_rounds import CriticRounds
+
+    put(folder, GRAND, parent_run_id=ROOT, agent="product-critic", asked_by=[CHILD, ROOT, "99999999-0000-4000-8000-000000000000"])
+    event(folder, GRAND, "done", "REJECTED: two rows fail.")
+    CriticRounds.here().note("product-critic", CHILD, GRAND, asker=ROOT, turn="first")
+    critic = describe(GRAND, RunLedger(folder))
+    assert [(each.run_id, each.role) for each in critic.works_for] == [(CHILD, "builder"), ("99999999-0000-4000-8000-000000000000", "(no record here)")], "its parent is above it already"
+    maker = describe(CHILD, RunLedger(folder))
+    assert [(each.role, each.taken, each.runs) for each in maker.critic_rounds] == [("product-critic", 1, [GRAND])] and maker.critic_rounds[0].cap >= 1
+    cli._print(critic, 0), cli._print(maker, 0)
+    shown = capsys.readouterr().out
+    assert f"works for: {CHILD[:8]} builder (done)" in shown and f"critic rounds on its work: product-critic 1 of {maker.critic_rounds[0].cap} ({GRAND[:8]})" in shown
