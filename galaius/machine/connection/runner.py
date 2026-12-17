@@ -48,6 +48,7 @@ from galaius.machine.places.place_reviews import PlaceReviews
 
 from galaius.machine.connection import inventory, logs, problems, signing, transport
 from galaius.machine.connection.answers import Answers
+from galaius.machine.connection.beats import Beats
 from galaius.machine.connection.commands import Commands
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import EnrollmentChanged, Paused, TokenSwapped, Woke, said_of
@@ -354,10 +355,11 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                         RuntimeStore.default().request_check()
                     # Said at once, from what is already in memory: the server counts this PC from its hello, and every probe below (a bwrap trial run,
                     # nvidia-smi, the CLIs' versions) can take tens of seconds under load. Their answers follow as heartbeats on the live link.
-                    await socket.send(json.dumps({"type": "hello", "features": self.features(), "peer": self.peer_seal.hello()}))
-                    if await self._serve(socket, config):
-                        self.presence.link = "refused"
-                        return
+                    with Beats(config) as beats:
+                        await socket.send(json.dumps({"type": "hello", "features": self.features(), "peer": self.peer_seal.hello(), "beat": beats.said()}))
+                        if await self._serve(socket, config):
+                            self.presence.link = "refused"
+                            return
                     if self._stop.is_set():
                         return
             except EnrollmentChanged:

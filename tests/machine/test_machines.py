@@ -41,6 +41,7 @@ from galaius.account.tls import server_tls
 from galaius.machine.connection import inventory, problems, signing, transport
 from galaius.machine.web_runs import WebRuns
 from galaius.mcp import found
+from galaius.machine.connection.beats import Beats
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.files import CommandFiles, MachineFiles
 from galaius.machine.connection.logs import CommandLogs
@@ -1345,7 +1346,8 @@ async def test_a_pc_whose_link_opened_says_hello_at_once_though_a_probe_it_repor
 
     async def server(socket):
         try:
-            said.set_result(json.loads(await asyncio.wait_for(socket.recv(), 3))["type"])
+            hello = json.loads(await asyncio.wait_for(socket.recv(), 3))
+            said.set_result((hello["type"], hello.get("beat")))
         except BaseException as error:
             said.set_exception(error)
         finally:
@@ -1355,7 +1357,7 @@ async def test_a_pc_whose_link_opened_says_hello_at_once_though_a_probe_it_repor
         monkeypatch.setattr(transport, "channel_url", lambda _: f"ws://127.0.0.1:{endpoint.sockets[0].getsockname()[1]}")
         connection = asyncio.create_task(runner.connect(config))
         try:
-            assert await asyncio.wait_for(asyncio.shield(said), 8) == "hello"
+            assert await asyncio.wait_for(asyncio.shield(said), 8) == ("hello", {"every": Beats.every})   # it names its own-thread beats
         finally:
             release.set()
             connection.cancel()
