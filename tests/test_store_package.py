@@ -48,3 +48,26 @@ def test_store_tools_off(store, tmp_path, monkeypatch):
         MachineTools.program("video_editing")
     with pytest.raises(RuntimeError, match="Local models: Not in Galaius from the Microsoft Store"):
         ensure_vision_env(tmp_path)
+
+
+def test_store_status_reads_the_held_lock(tmp_path, monkeypatch):
+    """The startup task starts the connection without `start`: the status reads the lock it holds, and signed in = set up."""
+    import os
+
+    from galaius.host.file_lock import FILE_LOCK
+    from galaius.machine import service
+
+    monkeypatch.setattr(service.MachineService, "log_path", staticmethod(lambda: tmp_path / "machine-service.log"))
+    monkeypatch.setattr(service.MachineRunner, "default_config_path", staticmethod(lambda: tmp_path / "machine.json"))
+    store = service.StoreMachineService()
+    assert (store.running(), store.installed()) == (False, False)
+    (tmp_path / "machine.json").write_text("{}", encoding="utf-8")
+    holder = os.open(store.lock_path(), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        assert FILE_LOCK.try_acquire(holder)
+        assert (store.running(), store.installed()) == (True, True)
+        assert not (tmp_path / "machine-service.pid").exists()  # nothing recorded: the lock alone says it runs
+        FILE_LOCK.release(holder)
+        assert store.running() is False
+    finally:
+        os.close(holder)
