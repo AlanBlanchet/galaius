@@ -38,16 +38,25 @@ class Beats:
         self._ended.set()      # never joined: a post in flight ends alone, within its timeout
 
     def _run(self) -> None:
-        failed = ""
+        """Beats until the link ends, whatever a post raises: a thread that died left a Windows lab PC beating no more while its link
+        lived (2026-12-17, right after its loop was held 60 s), and the next stall of its loop would have read it offline."""
+        failed, due = "", time.monotonic()
         headers = {"User-Agent": USER_AGENT, "Authorization": f"Bearer {self._token}"}
-        with httpx.Client(verify=server_tls(), timeout=max(1.0, self.every - 1), headers=headers) as http:
-            due = time.monotonic()
-            while not self._ended.wait(max(0.0, (due := due + self.every) - time.monotonic())):
-                try:
-                    answer = http.post(self.url)
-                    said = "" if answer.status_code in (204, 404) else f"HTTP {answer.status_code}"   # 404: its hello not read yet, or an older server
-                except httpx.HTTPError as error:
-                    said = f"{type(error).__name__}: {error}"
-                if said and said != failed:
-                    logger.info("a beat did not reach the server (%s); the next one tries again", said)
+        while not self._ended.is_set():
+            try:
+                with httpx.Client(verify=server_tls(), timeout=max(1.0, self.every - 1), headers=headers) as http:
+                    while not self._ended.wait(max(0.0, (due := max(due + self.every, time.monotonic() - self.every)) - time.monotonic())):
+                        try:
+                            answer = http.post(self.url)
+                            said = "" if answer.status_code in (204, 404) else f"HTTP {answer.status_code}"   # 404: its hello not read yet, or an older server
+                        except httpx.HTTPError as error:
+                            said = f"{type(error).__name__}: {error}"
+                        if said and said != failed:
+                            logger.info("a beat did not reach the server (%s); the next one tries again", said)
+                        failed = said
+            except Exception as error:      # noqa: BLE001 -- anything else: said once, a new client, the beats go on
+                said = f"{type(error).__name__}: {error}"
+                if said != failed:
+                    logger.warning("a beat failed (%s); the beats go on", said, exc_info=error)
                 failed = said
+                self._ended.wait(1.0)
