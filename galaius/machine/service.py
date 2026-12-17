@@ -43,6 +43,7 @@ from galaius.host.processes import end_process_tree, process_exited, process_gro
 from galaius.host.private_files import WindowsPrivateFiles
 from galaius.upgrade.quiet import UpgradeReady
 from galaius.machine.tray.launch import TrayLauncher
+from galaius.host.paths import from_store
 from galaius.host.windowless import windowless_process
 
 if sys.platform == "win32":
@@ -578,7 +579,40 @@ class DetachedMachineService(MachineService):
         return True  # its own session: signing out leaves it running, a restart stops it
 
 
+class StoreMachineService(DetachedMachineService, WindowsMachineService):
+    """Windows, Galaius from the Microsoft Store: Windows starts no program of the package by its path from outside it (a
+    Task Scheduler task got 0x80070005), so the package's own startup task starts the connection at sign-in (its manifest's
+    `galaius-service.exe`) and galaius starts it at once from inside the package, a process of its own as
+    `DetachedMachineService` keeps one; `run` and the stop on purpose are Windows'."""
+
+    command: ClassVar[tuple[str, ...]] = ("-m", "galaius", "machine", "service", "run")
+
+    def start(self) -> None:
+        self.stopped_path().unlink(missing_ok=True)
+        DetachedMachineService.start(self)
+
+    def stop(self) -> None:
+        path = self.stopped_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("stopped on purpose: galaius machine service start, or a restart of this computer, connects it again\n", encoding="utf-8")
+        DetachedMachineService.stop(self)
+
+    def run(self) -> None:
+        """Started by the startup task or by `start`: one at a time, its id recorded for `running` and `stop`."""
+        if (pid := self._pid()) is not None and pid != os.getpid():
+            return
+        self.pid_path().parent.mkdir(parents=True, exist_ok=True)
+        self.pid_path().write_text(f"{os.getpid()} {process_started(os.getpid())}", encoding="utf-8")
+        WindowsMachineService.run(self)
+
+    def refresh(self) -> bool:
+        return False
+
+    def last_words(self, lines: int = 3) -> str:
+        return MachineService.last_words(self, lines)
+
+
 MACHINE_SERVICE: MachineService = (
-    WindowsMachineService() if sys.platform == "win32"
+    (StoreMachineService() if from_store() else WindowsMachineService()) if sys.platform == "win32"
     else (SystemdMachineService() if DetachedMachineService.systemd_runs() else DetachedMachineService()) if sys.platform.startswith("linux")
     else LaunchdMachineService() if sys.platform == "darwin" else TerminalMachineService())
