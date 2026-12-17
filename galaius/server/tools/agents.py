@@ -634,12 +634,25 @@ async def tell_owner(subject: str, news: str, why: str, link: str | None = None)
     return await asyncio.to_thread(_tell, subject, news, why, link)
 
 
+def _telling_run() -> str | None:
+    """The run a news item is posted on: the asking run, else (his editor session's coordinator, which has no record of its own)
+    that session's newest root run, so it reaches his bell, phone and chats like any run's news, its card in that conversation;
+    his reply reaches that run quoting the news (`OwnerQuestion.answer_text`). None when neither exists. Owner 2026-12-09:
+    « Most messages I have not seen from the agents … It never gets up to me »: every editor coordinator was refused here."""
+    if (run_id := messaging.asking_run()) is not None or Caller.serves_none():
+        return run_id
+    session = reg.resolve_session_id()
+    roots = [run for run in reg.list_runs(session_id=session) if run.parent_run_id is None] if session is not None else []
+    return roots[-1].run_id if roots else None
+
+
 def _tell(subject: str, news: str, why: str, link: str | None) -> str:
     """`tell_owner`'s posting: a news item (`OwnerQuestion`, kind `news`) on the asking run's record, beside its questions."""
     if Caller.current().unowned():
         return f"ERROR: {messaging.UNOWNED}"
-    if (run_id := messaging.asking_run()) is None:
-        return "ERROR: this is the owner's own conversation: he reads you here, tell him in your answer."
+    if (run_id := _telling_run()) is None:
+        return ("ERROR: not told: this conversation has no agent run to carry it yet (its news rides on its newest launched agent): "
+                "launch one first, or say it in your answer.")
     try:
         posted = OwnerQuestion(subject=subject, question=news, criticality=NEWS, reason=why, link=link)
         problems = posted.unclear()

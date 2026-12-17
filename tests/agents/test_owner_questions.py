@@ -114,6 +114,23 @@ async def test_the_owners_own_conversation_asks_him_in_its_answer(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_his_editor_coordinators_news_rides_on_its_sessions_newest_root(monkeypatch):
+    # Owner 2026-12-09 « It never gets up to me »: an editor coordinator has no record, and every news of it was refused.
+    session = "0b9d2c4e-7a51-4f3e-9c2a-5e8f1d6a3b70"
+    _asking(monkeypatch, None)
+    monkeypatch.setattr(reg, "resolve_session_id", lambda *args, **kwargs: session)
+    assert "no agent run to carry it" in await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.")
+    register_run("root-old", session_id=session)
+    register_run("root-new", session_id=session)
+    register_run("child", session_id=session, parent_run_id="root-new")
+
+    said = await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.")
+
+    assert said.startswith("Told the owner")
+    assert [item.question for item in reg.get_run("root-new").asking] == ["Il double."] and not reg.get_run("root-old").asking
+
+
+@pytest.mark.asyncio
 async def test_past_the_open_cap_it_decides_itself(monkeypatch):
     register_run("main-1", name="main")
     _asking(monkeypatch, "main-1")
