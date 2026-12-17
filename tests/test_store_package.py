@@ -1,6 +1,7 @@
 """Galaius from the Microsoft Store (its program under `WindowsApps\\<package>`): the browser is the Edge Windows ships, and the
 capabilities that build their own uv Python say they are off instead of installing (Smart App Control would block them)."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -74,20 +75,44 @@ def test_store_status_reads_the_held_lock(tmp_path, monkeypatch):
 
 
 def test_store_stop_ends_the_connection_as_stopped(tmp_path, monkeypatch):
-    """The stop ends the recorded connection with code 0, never forced (code 1): its supervisor and the startup task's
-    launcher read 0 as a stop and end too, where a crash would start another connection."""
+    """The stop writes the stopped file (the connection reads it, says it leaves, ends by itself), waits for that, then ends what is
+    left of the recorded tree with code 0, never forced (code 1): its supervisor and the startup task's launcher read 0 as a stop."""
     from galaius.machine import service
     from galaius.upgrade.supervisor import Passthrough
 
     monkeypatch.setattr(service.MachineService, "log_path", staticmethod(lambda: tmp_path / "machine-service.log"))
-    monkeypatch.setattr(service.sys, "platform", "win32")
-    ended: list[tuple[str, int]] = []
-    monkeypatch.setattr(service, "end_process_stopped", lambda pid: ended.append(("stopped", pid)))
-    monkeypatch.setattr(service, "end_process_tree", lambda pid: ended.append(("forced", pid)))
+    monkeypatch.setattr(service.MachineService, "leave_seconds", 0.3)
+    ended: list[dict] = []
+    monkeypatch.setattr(service, "end_processes_stopped", lambda tree: ended.append(dict(tree)))
+    monkeypatch.setattr(service, "end_process_tree", lambda pid: pytest.fail("forced end"))
+    monkeypatch.setattr(service, "process_started", lambda pid: 100 + pid)
+    monkeypatch.setattr(service, "processes_below", lambda pid: {7: 107, 8: 108})
+    monkeypatch.setattr(service.StoreMachineService, "_pid", lambda self: 4242)
+    monkeypatch.setattr(service.StoreMachineService, "running", lambda self: True)  # it never ends by itself here
     store = service.StoreMachineService()
-    alive = iter([4242, None])
-    monkeypatch.setattr(service.StoreMachineService, "_pid", lambda self: next(alive, None))
     store.stop()
-    assert ended == [("stopped", 4242)]
+    assert ended == [{4242: 4342, 7: 107, 8: 108}] and list(ended[0]) == [4242, 7, 8]
     assert store.stopped_path().exists()  # the startup task's next start returns at once
+    assert store.stop_asked(store.stopped_path().stat().st_mtime) and not store.stop_asked(store.stopped_path().stat().st_mtime + 1)
     assert 0 in Passthrough.stopped
+
+
+def test_a_stop_asked_ends_the_link_saying_why(tmp_path, monkeypatch):
+    """The connection's own watch: a stop its service asked (Windows: the stopped file) ends `_until_stop` and arms the bounded exit."""
+    from galaius.machine import service
+    from galaius.machine.connection import runner as runner_module
+
+    armed: list[float] = []
+    monkeypatch.setattr(runner_module.threading, "Timer", lambda seconds, *_: type("T", (), {"start": lambda self: armed.append(seconds)})())
+    asked = iter([False, True])
+    monkeypatch.setattr(type(service.MACHINE_SERVICE), "stop_asked", lambda self, since: next(asked))
+    link = runner_module.MachineRunner(tmp_path / "machine.json")
+
+    async def watch() -> None:
+        link._stop = asyncio.Event()
+        await link._until_stop()
+
+    asyncio.run(asyncio.wait_for(watch(), 5))
+    assert link._stop.is_set() and armed == [link.stop_seconds]
+    link.ask_stop()
+    assert armed == [link.stop_seconds]  # asked once

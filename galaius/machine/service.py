@@ -39,7 +39,7 @@ from galaius.diagnostics.error_reports import MachineErrorReports
 from galaius.host.atomic_file import replace_held_open
 from galaius.machine.connection.logs import JsonLines
 from galaius.machine.connection.runner import MachineRunner
-from galaius.host.processes import end_process_stopped, end_process_tree, process_exited, process_group_options, process_started
+from galaius.host.processes import end_process_tree, end_processes_stopped, process_exited, process_group_options, process_started, processes_below
 from galaius.host.private_files import WindowsPrivateFiles
 from galaius.upgrade.quiet import UpgradeReady
 from galaius.machine.tray.launch import TrayLauncher
@@ -69,6 +69,8 @@ class MachineService(BaseModel):
     model_config = ConfigDict(frozen=True)
     #: A crash restarts the connection after this long.
     restart_seconds: ClassVar[float] = 10
+    #: A stop waits this long for the connection to say it leaves and end by itself (`MachineRunner.ask_stop`), then ends it.
+    leave_seconds: ClassVar[float] = 8
 
     @property
     def logs(self) -> str:
@@ -106,6 +108,19 @@ class MachineService(BaseModel):
     def after_logout(self) -> bool:
         """Whether it keeps running once this person signs out of the desktop."""
         return False
+
+    def stop_asked(self, since: float) -> bool:
+        """Whether a stop was asked of the connection that started at `since` (epoch seconds) and that no signal reaches (Windows)."""
+        return False
+
+    def _wait_ended(self) -> bool:
+        """True once it no longer runs, waiting up to `leave_seconds`."""
+        deadline = time.monotonic() + self.leave_seconds
+        while self.running():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
+        return True
 
     def last_words(self, lines: int = 3) -> str:
         """The end of what it last wrote (its log), to say why it is not running or not connected
@@ -344,6 +359,12 @@ class WindowsMachineService(MachineService):
         stopped until then, or until this computer restarts."""
         return MachineService.log_path().with_name("machine-service.stopped")
 
+    def stop_asked(self, since: float) -> bool:
+        try:
+            return self.stopped_path().stat().st_mtime >= since
+        except OSError:
+            return False
+
     def stopped_on_purpose(self) -> bool:
         kernel = ctypes.WinDLL("kernel32")
         kernel.GetTickCount64.restype = ctypes.c_ulonglong
@@ -373,7 +394,7 @@ class WindowsMachineService(MachineService):
         path = self.stopped_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("stopped on purpose: galaius machine service start, or a restart of this computer, connects it again\n", encoding="utf-8")
-        if task is not None and self.running():
+        if task is not None and not self._wait_ended():  # the connection reads that file, says it leaves and ends by itself
             task.Stop(0)
 
     def running(self) -> bool:
@@ -559,10 +580,9 @@ class DetachedMachineService(MachineService):
 
     def stop(self) -> None:
         """Ends it with every program its connection started (its own session's process group), as
-        systemd and the Windows job do, then forgets it once gone: a restart never runs two. Windows
-        (the Store package): ended as stopped on purpose, so what started it ends too, whoever that was."""
+        systemd and the Windows job do, then forgets it once gone: a restart never runs two."""
         if (pid := self._pid()) is not None:
-            end_process_stopped(pid) if sys.platform == "win32" else end_process_tree(pid)
+            end_process_tree(pid)
             deadline = time.monotonic() + self.stop_seconds
             while self._pid() is not None and time.monotonic() < deadline:
                 time.sleep(0.1)
@@ -594,10 +614,18 @@ class StoreMachineService(DetachedMachineService, WindowsMachineService):
         DetachedMachineService.start(self)
 
     def stop(self) -> None:
+        """The connection reads the stopped file, says it leaves and ends with code 0 (its supervisor and the startup task's launcher
+        then end too); one still running after `leave_seconds` is ended so, then every process it had started (taken before: once it
+        ends they have no parent to find them by), whoever started it."""
+        pid = self._pid()
+        tree = {pid: process_started(pid), **processes_below(pid)} if pid is not None else {}
         path = self.stopped_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("stopped on purpose: galaius machine service start, or a restart of this computer, connects it again\n", encoding="utf-8")
-        DetachedMachineService.stop(self)
+        if tree:
+            self._wait_ended()
+            end_processes_stopped(tree)
+        self.pid_path().unlink(missing_ok=True)
 
     @classmethod
     def lock_path(cls) -> Path:
