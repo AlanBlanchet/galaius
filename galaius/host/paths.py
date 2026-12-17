@@ -3,7 +3,8 @@ owner of the XDG / Windows / macOS folder rules every other module asks."""
 
 import os
 import sys
-from pathlib import Path
+from itertools import pairwise
+from pathlib import Path, PureWindowsPath
 from typing import ClassVar
 
 from galaius_core import PROJECTS_DIR
@@ -63,3 +64,16 @@ class UserPaths:
     def launcher() -> Path | None:
         """Where new launches start (`~/.local/bin/galaius`); None on Windows (uv's own entry)."""
         return None if sys.platform == "win32" else Path(os.environ.get("XDG_BIN_HOME") or Path.home() / ".local" / "bin") / "galaius"
+
+
+#: What a feature Galaius from the Microsoft Store leaves off says, where its owner looks for it.
+STORE_OFF = "Not in Galaius from the Microsoft Store: Windows (Smart App Control) blocks the programs it would download."
+
+
+def from_store() -> bool:
+    """This program runs from its Microsoft Store package (Windows keeps one in `WindowsApps\\<package>`): Windows trusts
+    the package's own files only, so a program it downloads and runs later is blocked (Smart App Control)."""
+    if sys.platform != "win32":
+        return False
+    parts = [part.lower() for part in PureWindowsPath(sys.executable).parts]
+    return any(part == "windowsapps" and "galaius" in package for part, package in pairwise(parts))

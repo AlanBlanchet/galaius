@@ -16,6 +16,7 @@ from typing import ClassVar
 from galaius_core import MACHINE_TOOLS, MachineToolName, MachineToolState
 
 from galaius.host.file_lock import FILE_LOCK
+from galaius.host.paths import STORE_OFF, from_store
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,8 @@ class MachineTools:
     @classmethod
     def state(cls, name: MachineToolName) -> MachineToolState:
         spec, folder = MACHINE_TOOLS[name], cls.folder(name)
+        if from_store():  # its own uv Python and wheels would sit outside the package, unsigned: Windows blocks them
+            return MachineToolState(name=name, phase="failed", detail=STORE_OFF)
         missing = tuple(program for program in spec.programs if shutil.which(program) is None)
         if cls._installing(name):
             return MachineToolState(name=name, phase="installing", missing=missing)
@@ -59,7 +62,7 @@ class MachineTools:
     @classmethod
     def install(cls, name: MachineToolName) -> tuple[MachineToolState, ...]:
         """Start `name`'s install unless it is under way or ready; every capability's state."""
-        if cls.state(name).phase not in ("installing", "ready"):
+        if cls.state(name).phase not in ("installing", "ready") and not from_store():
             started = threading.Event()
             threading.Thread(target=cls._job, args=(name, started), name=f"tool-{name}", daemon=True).start()
             started.wait(10)
@@ -69,6 +72,8 @@ class MachineTools:
     def program(cls, name: MachineToolName) -> Path:
         """The command `name`'s agent tools run; ToolNotReady, in one line naming where to install it, before it is."""
         state, spec = cls.state(name), MACHINE_TOOLS[name]
+        if from_store():
+            raise ToolNotReady(f"{spec.label}: {STORE_OFF} Nothing was done.")
         if state.missing:
             raise ToolNotReady(f"{spec.label} needs {', '.join(state.missing)} on this PC's PATH: install it there (its package manager), then ask again")
         if not state.ready:

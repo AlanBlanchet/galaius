@@ -22,6 +22,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
+from galaius.host.paths import STORE_OFF, from_store
 from galaius.host.processes import spawnable
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,8 @@ _TORCH_INDEX = {True: "https://download.pytorch.org/whl/cu124", False: "https://
 
 def ensure_vision_env(cache_root: Path, timeout: float = 1800, report: Report = lambda phase, detail: None) -> Path:
     """Return the vision venv's python, creating and provisioning it first if needed."""
+    if from_store():  # its own uv Python, torch and models' wheels would sit outside the package, unsigned
+        raise RuntimeError(f"Local models: {STORE_OFF}")
     env_dir = cache_root / "env"
     marker = env_dir / ".vision-marker"
     if marker.is_file():

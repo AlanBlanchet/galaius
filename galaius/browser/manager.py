@@ -21,6 +21,7 @@ from galaius.config.settings import LOG_MAXLEN, Config
 from galaius.browser.site import LOOPBACK_PROXIED, SiteProxy, origin
 from galaius.browser.state import InteractiveElement
 from galaius.host.atomic_file import replace_held_open
+from galaius.host.paths import from_store
 from galaius.host.windowless import console_python
 
 
@@ -126,6 +127,8 @@ def chromium_launch_kwargs(launcher: BrowserType, headless: bool, slow_mo: int, 
     if launcher.name == "chromium":
         kw["args"] = ["--disable-blink-features=AutomationControlled"]
         kw["ignore_default_args"] = ["--enable-automation"]
+        if from_store():
+            kw["channel"] = "msedge"  # the Edge Windows ships, signed by Microsoft: no browser downloaded beside the package
         route = sandbox_route()
         kw["chromium_sandbox"] = route != "none"
         if route == "suid":
@@ -734,6 +737,9 @@ class BrowserManager:
         return kw
 
     def _install_browser(self):
+        if from_store():
+            raise RuntimeError("Microsoft Edge did not start: Galaius from the Microsoft Store uses the Edge that comes with Windows "
+                               "(it downloads no browser); repair Edge in Windows Settings → Apps, then ask again")
         # `python -m playwright`, NOT bare `playwright` CLI: the CLI isn't on PATH in an
         # installed tool env (uv tool / pipx), which crashed every launch with a cryptic
         # "[Errno 2] No such file or directory: 'playwright'".
