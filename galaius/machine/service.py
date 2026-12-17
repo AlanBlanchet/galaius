@@ -598,8 +598,12 @@ class StoreMachineService(DetachedMachineService, WindowsMachineService):
         DetachedMachineService.stop(self)
 
     def run(self) -> None:
-        """Started by the startup task or by `start`: one at a time, its id recorded for `running` and `stop`."""
-        if (pid := self._pid()) is not None and pid != os.getpid():
+        """Started by the startup task or by `start`: one at a time, its id recorded for `running` and `stop`. The recorded
+        one may be this worker's own supervisor (`start` records the process it spawns): that is this one."""
+        if (pid := self._pid()) is not None and pid in (os.getpid(), os.getppid()):
+            WindowsMachineService.run(self)
+            return
+        if pid is not None:
             return
         self.pid_path().parent.mkdir(parents=True, exist_ok=True)
         self.pid_path().write_text(f"{os.getpid()} {process_started(os.getpid())}", encoding="utf-8")
