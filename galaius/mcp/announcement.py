@@ -5,6 +5,7 @@ upgrade relay answers a client's handshake and first listings from its worker's 
 while that worker still starts (`galaius.upgrade.supervisor.McpProtocol`), so an agent CLI that
 waits only a moment for its MCP servers finds every galaius tool in its first tool list."""
 
+import os
 from collections.abc import Mapping
 from importlib.metadata import distributions
 from pathlib import Path
@@ -124,10 +125,11 @@ class McpAnnouncement(BaseModel):
     def gateway_path() -> Path:
         """The external tools galaius's MCP server on this PC serves beside its own (`ext__…`), as the
         PC's linked company last gave them, in their wire shape: the relay adds them to its first tool
-        list, since an agent CLI fixes its tools before a later `tools/list_changed` could add them. In
-        `UserConfig.PATH`'s folder, named here so the relay never imports the config package (it
-        answers within its first second)."""
-        return Path.home() / ".galaius" / "mcp-gateway-tools.json"
+        list, since an agent CLI fixes its tools before a later `tools/list_changed` could add them.
+        Beside the link they come from (`machine.json`, `UserPaths.config()`'s rule written here: that module
+        imports galaius_core, 0.8 s, and the relay answers within its first second): a second link on the PC
+        (another config folder) writing one shared file gave every run started after it that link's tools."""
+        return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "galaius" / "mcp-gateway-tools.json"
 
     @classmethod
     def record_gateway(cls, served: GatewayServed) -> None:

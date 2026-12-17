@@ -266,7 +266,7 @@ print(json.dumps({
     "subscription": attempt(read(".galaius/subscriptions/one/auth.json")),
     "run_record": attempt(read(".galaius/out/agents/run-1.json")),
     "machine_json": attempt(read(".config/galaius/machine.json")),
-    "tool_files": attempt(read(".galaius/mcp-gateway-tools.json")),
+    "tool_files": attempt(read(".config/galaius/mcp-gateway-tools.json")),
     "projects": sorted(os.listdir(os.path.join(home, ".galaius/projects"))),
     "galaius": sorted(os.listdir(os.path.join(home, ".galaius"))),
 }))
@@ -281,7 +281,7 @@ def test_in_the_view_one_project_of_the_hidden_galaius_folder_is_written_and_not
     view, a sibling project too; the project is writable, its git hooks and config read-only."""
     files = {".galaius/projects/kite/src/a.py": "x", ".galaius/projects/kite/.git/hooks/pre-commit.sample": "#!/bin/sh\n", ".galaius/projects/kite/.git/config": "[core]\n",
              ".galaius/projects/other/secret.txt": "not yours", ".galaius/subscriptions/one/auth.json": "{}", ".config/galaius/machine.json": "{}",
-             ".galaius/mcp-gateway-tools.json": "{}"}
+             ".config/galaius/mcp-gateway-tools.json": "{}"}
     for name, content in files.items():
         (home / name).parent.mkdir(parents=True, exist_ok=True)
         (home / name).write_text(content)
