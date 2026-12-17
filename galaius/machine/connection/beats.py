@@ -59,4 +59,4 @@ class Beats:
                 if said != failed:
                     logger.warning("a beat failed (%s); the beats go on", said, exc_info=error)
                 failed = said
-                self._ended.wait(1.0)
+                self._ended.wait(min(1.0, self.every))
