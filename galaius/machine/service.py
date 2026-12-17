@@ -43,6 +43,7 @@ from galaius.host.processes import end_process_tree, process_exited, process_gro
 from galaius.host.private_files import WindowsPrivateFiles
 from galaius.upgrade.quiet import UpgradeReady
 from galaius.machine.tray.launch import TrayLauncher
+from galaius.host.file_lock import FILE_LOCK
 from galaius.host.paths import from_store
 from galaius.host.windowless import windowless_process
 
@@ -598,15 +599,17 @@ class StoreMachineService(DetachedMachineService, WindowsMachineService):
         DetachedMachineService.stop(self)
 
     def run(self) -> None:
-        """Started by the startup task or by `start`: one at a time, its id recorded for `running` and `stop`. The recorded
-        one may be this worker's own supervisor (`start` records the process it spawns): that is this one."""
-        if (pid := self._pid()) is not None and pid in (os.getpid(), os.getppid()):
-            WindowsMachineService.run(self)
+        """Started by the startup task or by `start`, one at a time: the connection that runs holds `machine-service.lock`
+        (whatever process tree started it: a supervisor and its worker are one); a second one says so in the log and ends."""
+        lock = self.pid_path().with_name("machine-service.lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)  # held open, so locked, as long as this process lives
+        if not FILE_LOCK.try_acquire(descriptor):
+            with self.log_path().open("a", encoding="utf-8") as log:
+                log.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} another connection of this computer already runs (pid {self._pid()}): this one ends\n")
             return
-        if pid is not None:
-            return
-        self.pid_path().parent.mkdir(parents=True, exist_ok=True)
-        self.pid_path().write_text(f"{os.getpid()} {process_started(os.getpid())}", encoding="utf-8")
+        if self._pid() is None:
+            self.pid_path().write_text(f"{os.getpid()} {process_started(os.getpid())}", encoding="utf-8")
         WindowsMachineService.run(self)
 
     def refresh(self) -> bool:
