@@ -168,16 +168,18 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         threading.Timer(self.stop_seconds, os._exit, (0,)).start()
 
     async def _until_stop(self) -> None:
-        """Returns once a stop is asked: by `ask_stop`, or by this computer's service (`MachineService.stop_asked`, its stopped file)."""
+        """Returns once a stop is asked: by `ask_stop`, or by this computer's service (`MachineService.stop_asked`, its stopped file). Read
+        on the loop itself, never on its shared pool: work there can fill it for minutes (2026-12-17: a stop that never got read)."""
         from galaius.machine.service import MACHINE_SERVICE   # circular: service imports this runner
         while not self._stop.is_set():
-            if await asyncio.to_thread(MACHINE_SERVICE.stop_asked, self._started):
+            if MACHINE_SERVICE.stop_asked(self._started):
                 self.ask_stop()
-                return
+                break
             try:
-                await asyncio.wait_for(self._stop.wait(), 1.0)
+                await asyncio.wait_for(self._stop.wait(), 0.5)
             except TimeoutError:
                 pass
+        logger.info("stop asked: telling the server this PC is stopping")
 
     async def connect(self, config: MachineConfig) -> None:
         self._stop, self._started = asyncio.Event(), time.time()
@@ -457,6 +459,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                 await self.say_leaving(socket, "updating")
             if stopping in done:
                 await self.say_leaving(socket, "stopping")
+                logger.info("told the server this PC is stopping")
             for task in done:
                 task.result()
             return receiver in done and receiver.result()

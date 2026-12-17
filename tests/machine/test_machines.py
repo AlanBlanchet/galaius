@@ -1660,6 +1660,47 @@ def test_queued_steps_never_hold_the_read_of_what_the_server_sends_next(tmp_path
     assert len(frames) == 81 and pinged and pinged[0] < 3, (len(frames), pinged)
 
 
+def test_a_stop_asked_says_stopping_on_the_link_while_the_shared_pool_is_full(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop its service asks (Windows: the stopped file) is read on the loop, with the shared pool full: the link says
+    `leaving: stopping` (its server shows the PC offline at once) and ends; the bounded exit is armed."""
+    from galaius.machine import service
+
+    release, heard = threading.Event(), []
+    config = _config(tmp_path, "read_only")
+
+    async def idle(*_: object) -> None:
+        await asyncio.Event().wait()
+
+    for name in ("_heartbeat", "_report_usage", "_ask_usage", "_leave_when_quiet", "_sync_prompts", "_renew_policy", "_tell_fence"):
+        monkeypatch.setattr(MachineRunner, name, idle)
+    asked = threading.Event()
+    monkeypatch.setattr(type(service.MACHINE_SERVICE), "stop_asked", lambda self, since: asked.is_set())
+    armed: list[float] = []
+    monkeypatch.setattr(threading, "Timer", lambda seconds, *_: SimpleNamespace(start=lambda: armed.append(seconds)))
+    runner = MachineRunner(tmp_path / "machine.json")
+    runner.presence = SimpleNamespace(hear=lambda: None)
+
+    async def listen(socket) -> None:
+        async for message in socket:
+            heard.append(json.loads(message))
+
+    async def main() -> None:
+        async with serve(listen, "127.0.0.1", 0) as server:
+            async with websockets.connect(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/") as client:
+                _pool_full(release)
+                serving = asyncio.create_task(runner._serve(client, config))
+                await asyncio.sleep(0.3)
+                asked.set()
+                try:
+                    await asyncio.wait_for(serving, 5)
+                finally:
+                    release.set()
+            await asyncio.sleep(0.2)
+
+    asyncio.run(main())
+    assert {"type": "leaving", "why": "stopping"} in heard and armed == [runner.stop_seconds], (heard, armed)
+
+
 def test_one_slow_heartbeat_content_is_not_logged_a_long_missing_one_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """The minute's `nvidia-smi` makes one beat slow on a loaded computer: the next beat says it, nothing logged (a warning each minute
     filled the lines a problem report carries). Content missing `beat_late_seconds` is logged once."""
