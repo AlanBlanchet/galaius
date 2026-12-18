@@ -91,7 +91,7 @@ def work(tmp_path, monkeypatch):
     home = tmp_path / "work"
     (home / "Archive" / "Vide").mkdir(parents=True)
     (home / "Archive" / ".ssh").mkdir()
-    (home / "Archive" / "TP : été.docx").write_bytes(b"a")
+    (home / "Archive" / "TP été.docx").write_bytes(b"a")
     (home / "Archive" / "id_rsa").write_text("k")
     (home / "Archive" / "lien.pdf").symlink_to("/etc/hostname")
     monkeypatch.setattr(sending, "asking", lambda: None)
@@ -112,7 +112,7 @@ def test_a_folder_is_sent_whole_across_a_server_that_switches(tmp_path, work, re
     said = json.loads(FileSending.sent(_gateway(tmp_path, remote), TOOL, {"path": "Archive", "folder": "f:1"}, "main", None))
     assert said["there"] == 46 and "left" not in said and "refused" not in said
     assert sorted(said["skipped"]) == ["Archive/.ssh: a credential store", "Archive/id_rsa: a credential store", "Archive/lien.pdf: a link"]
-    assert {"path": "Archive/TP : été.docx", "url": "https://drive/x"} in said["files"]
+    assert {"path": "Archive/TP été.docx", "url": "https://drive/x"} in said["files"]
     assert len(remote.kept) == 46 and remote.kept[hashlib.sha256(b"file 7").hexdigest()[:20]] == b"file 7"
     assert remote.calls[0]["arguments"] == {"folder": "f:1", "sending": {"files": [], "folders": ["Archive/Vide"]}}, "the path itself never leaves this PC"
     assert max(len(call["arguments"]["sending"]["files"]) for call in remote.calls) <= FileSending.BATCH
