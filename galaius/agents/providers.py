@@ -890,6 +890,10 @@ class AgentProvider(ABC):
             text = text[frontmatter.end():].strip()
         return text
 
+    #: The shortest tool list this CLI runs a role with: none, unless it cannot switch all of its own off. What a call needing
+    #: no tool asks for (`try_login`), so it starts on every program.
+    fewest_tools: ClassVar[tuple[str, ...]] = ()
+
     def validate_tool_policy(self, allowed_tools: list[str] | None, denied_tools: tuple[str, ...], *,
                              coarse_accepted: bool = False) -> None:
         """Refuse a role restriction (`allowed_tools` a list, empty included: no tool at all) this CLI cannot express, UNLESS the caller already recorded
@@ -2507,6 +2511,8 @@ class CodexProvider(AgentProvider):
     #: `~/.codex/config.toml`. Galaius already decided where the agent runs (the folder the
     #: computer allows, under the sandbox above); a user never edits codex's trust list for it.
     exec_flags = ("--skip-git-repo-check",)
+    #: Codex refuses an empty list (`validate_tool_policy`); with reading alone it has no shell, no write and no network.
+    fewest_tools = ("Read",)
     #: A fixed, galaius-owned provider id for a routed OpenAI-wire endpoint — never derived from
     #: model text, never the built-in "openai"/"chatgpt" ids (those are tied to the user's own
     #: ChatGPT session or real OpenAI key; reusing them here would risk that credential reaching a
