@@ -15,6 +15,7 @@ and a start read it with no network, and a server that does not answer leaves th
 import asyncio
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Self
 
@@ -61,6 +62,8 @@ class GatewayTool(BaseModel):
     input_schema: dict[str, Any] = Field(default_factory=lambda: {"type": "object", "properties": {}})
     #: Seconds the server gives one call (a download + transcription takes minutes); None: the default.
     timeout: float | None = Field(default=None, gt=0, le=3600)
+    #: The input naming a file or folder of this PC, sent by galaius itself in its place (`galaius.media.sending`).
+    sends: str | None = None
     #: A stranger's MCP member's tool: served on this PC to a run holding that member alone (`ServedGateway.held`), never in
     #: a run of its role's own list.
     held: bool = False
@@ -105,7 +108,12 @@ class AgentToolList(BaseModel):
 
 
 class GatewayCallFailed(Exception):
-    """A call the server refused or could not run: its words, for the agent to read."""
+    """A call the server refused or could not run: its words, for the agent to read. `passing`: it was not answered (too many
+    calls, the server switching or out of reach), so the same call may pass later."""
+
+    def __init__(self, words: str, *, passing: bool = False) -> None:
+        super().__init__(words)
+        self.passing = passing
 
 
 class ToolGateway(BaseModel):
@@ -200,9 +208,9 @@ class ToolGateway(BaseModel):
             with self.connection.connect() as client:
                 response = client.post("/v1/machines/agent-tools/call", json=body, timeout=timeout)
         except httpx.TimeoutException as error:
-            raise GatewayCallFailed(f"the Galaius server did not answer within {timeout:.0f} s") from error
+            raise GatewayCallFailed(f"the Galaius server did not answer within {timeout:.0f} s", passing=True) from error
         except (httpx.HTTPError, CatalogConnectionError) as error:
-            raise GatewayCallFailed(f"the Galaius server cannot be reached from this PC right now ({error})") from error
+            raise GatewayCallFailed(f"the Galaius server cannot be reached from this PC right now ({error})", passing=True) from error
         try:
             answer = response.json()
         except ValueError:
@@ -211,8 +219,12 @@ class ToolGateway(BaseModel):
             answer = {}
         if response.status_code != 200:
             words = answer.get("error") if isinstance(answer, dict) else None
-            raise GatewayCallFailed(str(words or f"the Galaius server refused the call (HTTP {response.status_code})"))
+            raise GatewayCallFailed(str(words or f"the Galaius server refused the call (HTTP {response.status_code})"), passing=response.status_code == 429 or response.status_code >= 500)
         return "\n".join(str(part.get("text", "")) for part in answer.get("content", ()) if isinstance(part, dict))
+
+#: Runs a call of a tool that sends files (`GatewayTool.sends`): (gateway, tool, arguments, role, run) -> its answer.
+Sender = Callable[[ToolGateway, GatewayTool, dict[str, Any], str | None, str | None], str]
+
 
 class ServedGateway(BaseModel):
     """The gateway tools galaius's MCP server serves in this process: the cached listing at start
@@ -222,6 +234,7 @@ class ServedGateway(BaseModel):
 
     listing: AgentToolList = Field(default_factory=lambda: ToolGateway.current(online=False))
     interval: float = 120.0
+    sender: Sender | None = None
 
     def tools(self) -> list[types.Tool]:
         return [types.Tool.model_validate(tool.model_dump()) for tool in self.listing.served().of(GatewayServed.role())]
@@ -240,6 +253,12 @@ class ServedGateway(BaseModel):
         caller = Caller.environ()
         role, run_id = GatewayServed.role(), caller.get("GALAIUS_RUN_ID") or caller.get("GALAIUS_PARENT_RUN_ID")
         listed = self.listing.tool(name)
+        if listed is not None and listed.sends in arguments and self.sender is not None:
+            try:
+                text = await anyio.to_thread.run_sync(self.sender, gateway, listed, arguments, role, run_id)
+            except (GatewayCallFailed, OSError, ValueError) as error:
+                raise ToolError(str(error)) from error
+            return [types.TextContent(type="text", text=text)]
         try:
             text = await anyio.to_thread.run_sync(lambda: gateway.call(name, arguments, role=role, run_id=run_id, budget=listed.timeout if listed else None))
         except GatewayCallFailed as error:

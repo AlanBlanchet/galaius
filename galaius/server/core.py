@@ -30,6 +30,7 @@ from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 
 from galaius import __version__
 from galaius.agents.tool_gateway import ServedGateway
+from galaius.media.sending import FileSending
 from galaius.browser.manager import SessionRegistry, session_name
 from galaius.account.caller import Caller
 from galaius.agents import lending, messaging
@@ -574,7 +575,7 @@ class _SessionScopedMCP(FastMCP):
         ]
 
     #: External tools an agent here calls through the Galaius server (`galaius.agents.tool_gateway`).
-    gateway = ServedGateway()
+    gateway = ServedGateway(sender=FileSending.sent)
 
     async def list_tools(self):
         # A community run (`lending`) sees request_tool and the tools it may be lent, each with only the parameters it takes.
