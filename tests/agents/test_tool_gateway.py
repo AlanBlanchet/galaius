@@ -7,6 +7,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
+import httpx
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -92,3 +93,21 @@ def test_two_links_on_one_pc_each_keep_their_own_tools(tmp_path, monkeypatch) ->
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "own"))
     assert written["own"] != written["test-pc"]
     assert GatewayServed.model_validate_json(written["own"].read_text()).agents == {"main": ("ext__google_drive__list",)}
+
+
+def test_a_list_cached_by_an_older_galaius_is_read_whole_again(tmp_path, monkeypatch) -> None:
+    """An older galaius kept the list without the field it did not know, under the same revision: the server's « unchanged »
+    left the new one without it for good."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    asked: list[str | None] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers.get("if-none-match"))
+        tool = {"name": "ext__drive__send", "server_id": "s", "tool": "send", "sends": "path"}
+        return httpx.Response(304) if asked[-1] else httpx.Response(200, json={"revision": "r1", "agents": {"main": [tool["name"]]}, "tools": [tool]})
+
+    gateway = FakeServer(200, {}).gateway(tmp_path)
+    monkeypatch.setattr(CatalogConnection, "connect", lambda self: httpx.Client(base_url="http://server", transport=httpx.MockTransport(answer)))
+    gateway.cache_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.cache_path.write_text(json.dumps({"revision": "r1", "agents": {"main": ["ext__drive__send"]}, "tools": [{"name": "ext__drive__send", "server_id": "s", "tool": "send"}]}))
+    assert [gateway.listing().tools[0].sends for _ in range(2)] == ["path", "path"] and asked == [None, '"r1"']

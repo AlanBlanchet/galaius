@@ -69,12 +69,18 @@ class GatewayTool(BaseModel):
     held: bool = False
 
 
+#: The fields this galaius reads of a tool.
+SHAPE = ",".join(sorted(GatewayTool.model_fields))
+
+
 class AgentToolList(BaseModel):
     """What the server answers `GET /v1/machines/agent-tools`: per role, its gateway tools."""
 
     model_config = ConfigDict(frozen=True)
 
     revision: str = ""
+    #: The fields a tool had for the galaius that cached it (`SHAPE`): one that knew fewer dropped the rest.
+    shape: str = ""
     agents: dict[str, tuple[GatewayToolName, ...]] = Field(default_factory=dict)
     tools: tuple[GatewayTool, ...] = ()
 
@@ -165,16 +171,16 @@ class ToolGateway(BaseModel):
             held = AgentToolList.model_validate_json(self.cache_path.read_bytes())
         except (OSError, ValidationError):
             return None
-        return held if revision is None or held.revision == revision else None
+        return held if revision is None or (held.revision, held.shape) == (revision, SHAPE) else None
 
     def listing(self) -> AgentToolList:
-        """The listing read now (`If-None-Match` the cached one: an unchanged list costs a 304),
-        cached for the next reader. Raises CatalogConnectionError when the server cannot be read."""
+        """The listing read now (`If-None-Match` the cached one: an unchanged list costs a 304; one cached by a galaius
+        reading other fields is read whole again), cached for the next reader. Raises CatalogConnectionError when the server cannot be read."""
         cached = self.cached()
         try:
             with self.connection.connect() as client:
                 # `holders=1`: this galaius serves a member's tools to its holder runs alone (`ServedGateway.held`), so the server lists them.
-                response = client.get("/v1/machines/agent-tools?holders=1", headers={"if-none-match": f'"{cached.revision}"'} if cached.revision else {},
+                response = client.get("/v1/machines/agent-tools?holders=1", headers={"if-none-match": f'"{cached.revision}"'} if cached.revision and cached.shape == SHAPE else {},
                                       timeout=self.list_timeout)
         except httpx.HTTPError as error:
             raise CatalogConnectionError(f"the server's tool list could not be read ({type(error).__name__})") from error
@@ -184,7 +190,7 @@ class ToolGateway(BaseModel):
         if response.status_code != 200:
             raise CatalogConnectionError(f"the server refused its tool list (HTTP {response.status_code})")
         try:
-            value = AgentToolList.model_validate_json(response.content)
+            value = AgentToolList.model_validate_json(response.content).model_copy(update={"shape": SHAPE})
         except ValidationError as error:
             raise CatalogConnectionError("the server's tool list is not one this galaius reads") from error
         PRIVATE_FILES.replace_text(self.cache_path, value.model_dump_json())
