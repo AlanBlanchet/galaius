@@ -409,3 +409,36 @@ async def test_named_locator_returns_locator_when_unique():
     page = _page_with_match_count(1)
     locator = await _named_locator(page, HoverAction(name="Access", role="button"))
     assert locator is page.get_by_role.return_value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["close_tab", "new_tab", "switch_tab"])
+async def test_run_actions_can_leave_a_crashed_active_tab(operation):
+    """#280: tab controls must reach the healthy page without resetting the session."""
+    from galaius.actions.dispatch import _run_actions_browser
+    from galaius.actions.models import CloseTabAction, NewTabAction, SwitchTabAction
+
+    mgr = browser_manager()
+    await ready_or_skip(mgr)
+    try:
+        crashed = await mgr.get_page()
+        if operation == "switch_tab":
+            await mgr.new_tab()
+            await mgr.switch_tab(0)
+        mgr._on_crash(crashed)
+        with pytest.raises(RuntimeError, match="Tab 0 crashed"):
+            await mgr.get_page()
+
+        action = {
+            "close_tab": CloseTabAction(index=0),
+            "new_tab": NewTabAction(),
+            "switch_tab": SwitchTabAction(index=1),
+        }[operation]
+        report = await _run_actions_browser(mgr, [action], None, None, None, "default")
+        assert "ERROR" not in report, report
+        active = await mgr.get_page()
+        assert active is not crashed
+        assert active.context is crashed.context
+        assert crashed.is_closed() == (operation == "close_tab")
+    finally:
+        await mgr.close()

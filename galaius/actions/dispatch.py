@@ -1099,7 +1099,7 @@ async def _run_actions_browser(
     from galaius.server.vlm import _analyze, _run_compare, _run_observe  # noqa: PLC0415
 
     current_tab = mgr.active_tab  # the tab the prior tab-less scan acted on, so its refs resolve (#34)
-    page = await mgr.get_page(current_tab)
+    page = None
     step_reports: list[str] = []
     final: PageState | None = None
     snapshots: dict[int, bytes] = {}
@@ -1122,6 +1122,11 @@ async def _run_actions_browser(
                     )
                 )
                 continue
+
+            # Tab controls resolve their destination below. Looking up the old page first
+            # would prevent leaving a crashed tab (#280).
+            if page is None and not isinstance(action, (NewTabAction, SwitchTabAction, CloseTabAction)):
+                page = await mgr.get_page(current_tab)
 
             capture_step = isinstance(action, (ScreenshotAction, AnnotateAction))
             wait_consumed = capture_step
@@ -1336,7 +1341,7 @@ async def _run_actions_browser(
 
     try:
         if wait:
-            await _wait_fn(page, wait)
+            await _wait_fn(await mgr.get_page(current_tab), wait)
         # Always recapture at the END of the batch: a `final` kept from a mid-batch action's
         # before/after diff misses everything later actions changed (a login redirect, an
         # evaluate_js mutation, a render settling) — the "Final state" summary lagged reality (#65).
