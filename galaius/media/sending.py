@@ -50,7 +50,7 @@ class SendingPlace(BaseModel):
 
     kind: Literal["project", "named", "outputs"]
     root: Path
-    #: No repository of its own: a project found below it is another one.
+    #: No repository (a lone package.json makes none, the folder of every project may hold one): a project found below it is another one.
     loose: bool = False
     #: The setting holding the folders the person named, separated as PATH is. Read from his file, never from a caller's environment.
     NAMED: ClassVar[str] = "GALAIUS_SEND_FOLDERS"
@@ -64,8 +64,10 @@ class SendingPlace(BaseModel):
         outputs, records = (Path.home() / ".galaius" / "out").resolve(), UserPaths.agents().resolve()
         own = [] if run is None or not outputs.is_dir() else [
             folder for pattern in (f"*{run.run_id[:8]}*", f"*/*{run.run_id[:8]}*") for folder in outputs.glob(pattern)
-            if folder.is_dir() and not folder.resolve().is_relative_to(records) and folder.resolve().is_relative_to(outputs) and not folder.is_relative_to(outputs / "agents")]
+            if folder.is_dir() and folder.resolve() == folder and not folder.is_relative_to(records) and not folder.is_relative_to(outputs / "agents")]  # a link there is another run's
         project = reg.project_root(str(start))
+        if project is not None and not any((project / marker).exists() for marker in reg.REPO_MARKERS):
+            project = None
         named = [Path(folder).expanduser() for folder in UserConfig.read_local().get(cls.NAMED, "").split(os.pathsep) if folder.strip()]
         places = [cls(kind="project", root=(project or start).resolve(), loose=project is None), *(cls(kind="named", root=folder.resolve()) for folder in named if folder.is_absolute())]
         return (*(place for place in places if place.opens()), *(cls(kind="outputs", root=folder.resolve()) for folder in own))
@@ -186,6 +188,8 @@ class SentTree(BaseModel):
         with PinnedDirectory.open(self.base, *folders) as folder, os.fdopen(folder.file(name, os.O_RDONLY | PinnedDirectory.NONBLOCK), "rb") as handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise ValueError(f"{path} is not a plain file")
+            if os.fstat(handle.fileno()).st_nlink > 1:  # read again: it may have been swapped since `named`
+                raise ValueError(f"{path} has another name elsewhere (a hard link), never sent")
             yield handle
 
     def file(self, path: str) -> "SentFile":

@@ -259,7 +259,11 @@ class ServedGateway(BaseModel):
         caller = Caller.environ()
         role, run_id = GatewayServed.role(), caller.get("GALAIUS_RUN_ID") or caller.get("GALAIUS_PARENT_RUN_ID")
         listed = self.listing.tool(name)
-        if listed is not None and listed.sends in arguments and self.sender is not None:
+        if listed is not None and listed.sends:
+            # What leaves this PC is read here, never taken from the agent: a batch it wrote itself (`sending`) goes nowhere.
+            strange = sorted(set(arguments) - set(listed.input_schema.get("properties", {})))
+            if self.sender is None or listed.sends not in arguments or strange:
+                raise ToolError(f"{name} takes « {listed.sends} », a file or folder of this PC" + (f", never {', '.join(strange)}" if strange else ""))
             try:
                 text = await anyio.to_thread.run_sync(self.sender, gateway, listed, arguments, role, run_id)
             except (GatewayCallFailed, OSError, ValueError) as error:

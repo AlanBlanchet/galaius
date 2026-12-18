@@ -186,6 +186,24 @@ def test_a_run_started_in_a_folder_of_projects_or_of_secrets_sends_none_of_them(
             SentTree.named(path)
     with _as_run(monkeypatch, pc / "dev"):
         assert SentTree.named(str(pc / "dev")).files == ()
+    (pc / "dev/package.json").write_text("{}")  # a lone package file makes the folder of every project no project
+    (pc / "dev/notes").mkdir()
+    for cwd in ("dev", "dev/notes"):
+        with _as_run(monkeypatch, pc / cwd), pytest.raises(PermissionError):
+            SentTree.named(str(pc / "dev/other/contract.pdf"))
+    (pc / ".galaius/out/abcd1234-link").symlink_to(pc / ".galaius/out/ffff0000")
+    (pc / ".galaius/out/tied").symlink_to(pc / ".galaius/out/claude")
+    with _as_run(monkeypatch, pc / "dev/mine"), pytest.raises(PermissionError):
+        SentTree.named("~/.galaius/out/abcd1234-link/report.pdf")
+
+
+def test_a_file_swapped_for_another_name_of_a_secret_is_not_read(pc, monkeypatch) -> None:
+    with _as_run(monkeypatch, pc / "dev/mine"):
+        tree = SentTree.named("docs/deck.pdf")
+    (pc / "dev/mine/docs/deck.pdf").unlink()
+    (pc / "dev/mine/docs/deck.pdf").hardlink_to(pc / ".api_keys")
+    with pytest.raises(ValueError, match="hard link"):
+        tree.file("deck.pdf")
 
 
 def test_a_fenced_run_and_a_missing_file_are_refused(pc, monkeypatch) -> None:

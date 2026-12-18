@@ -111,3 +111,19 @@ def test_a_list_cached_by_an_older_galaius_is_read_whole_again(tmp_path, monkeyp
     gateway.cache_path.parent.mkdir(parents=True, exist_ok=True)
     gateway.cache_path.write_text(json.dumps({"revision": "r1", "agents": {"main": ["ext__drive__send"]}, "tools": [{"name": "ext__drive__send", "server_id": "s", "tool": "send"}]}))
     assert [gateway.listing().tools[0].sends for _ in range(2)] == ["path", "path"] and asked == [None, '"r1"']
+
+
+def test_a_sending_tool_takes_a_path_and_never_a_batch_the_agent_wrote(tmp_path, monkeypatch) -> None:
+    """2026-12-18: a call carrying its own `sending` (names and places it made up) and no path was forwarded as it was."""
+    server, sent = FakeServer(200, {"content": [{"type": "text", "text": "forwarded"}]}), []
+    monkeypatch.setattr(ToolGateway, "linked", classmethod(lambda cls: server.gateway(tmp_path)))
+    tool = LISTING.tools[0].model_copy(update={"sends": "path", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}, "folder": {"type": "string"}}}})
+    listing = LISTING.model_copy(update={"tools": (tool,)})
+    served = ServedGateway(listing=listing, sender=lambda *call: sent.append(call[2]) or "sent")
+    batch = {"files": [{"path": "a.pdf"}], "origin": {"kind": "project", "root": "/srv/site"}}
+    for arguments in ({"folder": "f", "sending": batch}, {"folder": "f", "path": "a.pdf", "sending": batch}, {"folder": "f"}):
+        with pytest.raises(ToolError, match="path"):
+            asyncio.run(served.call(tool.name, arguments))
+    with pytest.raises(ToolError):
+        asyncio.run(ServedGateway(listing=listing).call(tool.name, {"folder": "f", "path": "a.pdf"}))
+    assert asyncio.run(served.call(tool.name, {"folder": "f", "path": "a.pdf"}))[0].text == "sent" and sent == [{"folder": "f", "path": "a.pdf"}]
