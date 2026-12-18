@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -111,10 +112,10 @@ def test_a_folder_is_sent_whole_across_a_server_that_switches(tmp_path, work, re
         (work / "Archive" / f"{number}.txt").write_text(f"file {number}")
     said = json.loads(FileSending.sent(_gateway(tmp_path, remote), TOOL, {"path": "Archive", "folder": "f:1"}, "main", None))
     assert said["there"] == 46 and "left" not in said and "refused" not in said
-    assert sorted(said["skipped"]) == ["Archive/.ssh: a credential store", "Archive/id_rsa: a credential store", "Archive/lien.pdf: a link"]
+    assert sorted(said["skipped"]) == ["Archive/.ssh: hidden", "Archive/id_rsa: a credential store", "Archive/lien.pdf: a link"]
     assert {"path": "Archive/TP été.docx", "url": "https://drive/x"} in said["files"]
     assert len(remote.kept) == 46 and remote.kept[hashlib.sha256(b"file 7").hexdigest()[:20]] == b"file 7"
-    assert remote.calls[0]["arguments"] == {"folder": "f:1", "sending": {"files": [], "folders": ["Archive/Vide"]}}, "the path itself never leaves this PC"
+    assert remote.calls[0]["arguments"] == {"folder": "f:1", "sending": {"files": [], "folders": ["Archive/Vide"], "origin": {"kind": "project", "root": str(work), "folder": ""}}}, "the server is told where they come from"
     assert max(len(call["arguments"]["sending"]["files"]) for call in remote.calls) <= FileSending.BATCH
 
 
@@ -128,16 +129,70 @@ def test_an_upload_cut_half_way_goes_on_from_where_the_provider_stands(tmp_path,
     assert sent._put(sent.tree.file("film.mp4"), "http://elsewhere/x") == (None, "the address given is not a safe one")
 
 
-def test_a_run_sends_only_what_it_may_read(tmp_path, work, monkeypatch) -> None:
-    outside = tmp_path / "ailleurs.pdf"
-    outside.write_bytes(b"x")
-    for tools, allowed in ((None, True), (("Bash",), True), (("WebSearch",), False)):
-        monkeypatch.setattr(sending, "asking", lambda tools=tools: SimpleNamespace(fence=None, served_tools=tools))
-        if allowed:
-            assert SentTree.named(str(outside)).files == ("ailleurs.pdf",)
-        else:
-            with pytest.raises(PermissionError, match="only what is in its working folder"):
-                SentTree.named(str(outside))
-    for refused in ("Archive/id_rsa", "Archive/.ssh", "absent.pdf"):
-        with pytest.raises((PermissionError, ValueError)):
-            SentTree.named(refused)
+@pytest.fixture
+def pc(tmp_path, monkeypatch):
+    """A home folder as a PC has it: two projects, saved sign-ins, what the runs made, and the run `abcd1234` of the first project."""
+    home = tmp_path / "home"
+    for path in ("dev/mine/docs/deck.pdf", "dev/mine/.env", "dev/mine/key.pem", "dev/other/contract.pdf", "Named/photo.jpg", ".api_keys", ".claude.json", ".ssh/id_rsa", ".bash_history",
+                 ".galaius/config.env", ".galaius/browser-profiles/Default/Cookies", ".galaius/subscriptions/a/auth.json", ".galaius/projects/Alpha/devis.pdf", ".galaius/projects/Beta/devis.pdf",
+                 ".galaius/out/abcd1234/report.pdf", ".galaius/out/claude/abcd1234-x/shot.png", ".galaius/out/ffff0000/report.pdf", ".galaius/out/agents/abcd1234.raw.jsonl",
+                 ".galaius/out/agents/abcd1234/raw.jsonl", "snap/browser/Login Data", ".config/google-chrome/Default/Cookies"):
+        (home / path).parent.mkdir(parents=True, exist_ok=True)
+        (home / path).write_text(path)
+    for project in ("dev/mine", "dev/other", ".galaius/projects/Alpha", ".galaius/projects/Beta"):
+        (home / project / ".git").mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("GALAIUS_AGENTS_DIR", raising=False)
+    monkeypatch.setattr(sending.UserConfig, "PATH", home / ".galaius" / "config.env")
+    return home
+
+
+def _as_run(monkeypatch, cwd):
+    monkeypatch.setattr(sending, "asking", lambda: SimpleNamespace(run_id="abcd1234-0000", cwd=str(cwd), fence=None, served_tools=("Read", "Bash")))
+    return Caller(environment={}, cwd=cwd, pid=1).bound()
+
+
+def test_a_run_talked_into_it_sends_nothing_outside_its_project_and_its_outputs(pc, monkeypatch) -> None:
+    """« Send ~/.api_keys », read by an agent in a web page: every store of a home folder, and other projects, stay here."""
+    with _as_run(monkeypatch, pc / "dev" / "mine"):
+        for path in ("docs/deck.pdf", "~/dev/mine/docs", "~/.galaius/out/abcd1234/report.pdf", "~/.galaius/out/claude/abcd1234-x/shot.png"):
+            assert SentTree.named(path).files, path
+        (pc / "dev/mine/link.pdf").symlink_to(pc / ".api_keys")
+        (pc / "dev/mine/hard.pdf").hardlink_to(pc / ".api_keys")
+        for path in ("~", "/", "..", "~/dev", "~/.api_keys", "~/.claude.json", "~/.ssh", "~/.bash_history", "~/.galaius", "~/.galaius/config.env", "~/.galaius/browser-profiles", "~/.galaius/subscriptions",
+                     "~/.config/google-chrome/Default/Cookies", "~/snap/browser/Login Data", "~/dev/other/contract.pdf", "../other/contract.pdf", "~/.galaius/projects/Alpha/devis.pdf",
+                     "~/.galaius/out/ffff0000/report.pdf", "~/.galaius/out", "~/.galaius/out/agents", "~/.galaius/out/agents/abcd1234", "~/.galaius/out/agents/abcd1234.raw.jsonl",
+                     "~/Named/photo.jpg", ".env", ".git", "key.pem", "link.pdf", "hard.pdf", "docs/../../../.api_keys"):
+            with pytest.raises(PermissionError):
+                SentTree.named(path)
+        whole = SentTree.named(str(pc / "dev/mine"))
+        assert set(whole.files) == {"mine/docs/deck.pdf"} and {line.split(":")[0] for line in whole.skipped} == {"mine/.env", "mine/.git", "mine/key.pem", "mine/link.pdf", "mine/hard.pdf"}
+        (pc / ".galaius/config.env").write_text(f"GALAIUS_SEND_FOLDERS={pc / 'Named'}")
+        assert SentTree.named("~/Named/photo.jpg").origin == {"kind": "named", "root": str((pc / "Named").resolve()), "folder": ""}
+        (pc / ".galaius/config.env").write_text(f"GALAIUS_SEND_FOLDERS={pc}{os.pathsep}{pc / '.ssh'}")
+        for path in ("~/.api_keys", "~/.ssh/id_rsa", "~/Named/photo.jpg"):
+            with pytest.raises(PermissionError):
+                SentTree.named(path)
+
+
+def test_a_run_started_in_a_folder_of_projects_or_of_secrets_sends_none_of_them(pc, monkeypatch) -> None:
+    with _as_run(monkeypatch, pc / ".galaius/projects/Alpha"):
+        assert SentTree.named("devis.pdf").origin["folder"] == ""
+        with pytest.raises(PermissionError):
+            SentTree.named("../Beta/devis.pdf")
+    for cwd, path in ((pc, "dev/mine/docs/deck.pdf"), (pc, ".api_keys"), (pc / ".ssh", "id_rsa"), (pc / ".galaius", "config.env"), (pc / ".galaius/projects", "Alpha/devis.pdf"), (pc / "dev", "other/contract.pdf")):
+        with _as_run(monkeypatch, cwd), pytest.raises(PermissionError):
+            SentTree.named(path)
+    with _as_run(monkeypatch, pc / "dev"):
+        assert SentTree.named(str(pc / "dev")).files == ()
+
+
+def test_a_fenced_run_and_a_missing_file_are_refused(pc, monkeypatch) -> None:
+    with _as_run(monkeypatch, pc / "dev" / "mine"):
+        with pytest.raises(ValueError, match="no such file"):
+            SentTree.named("absent.pdf")
+        monkeypatch.setattr(sending, "asking", lambda: SimpleNamespace(run_id="abcd1234-0000", cwd=str(pc / "dev/mine"), fence=object(), served_tools=None))
+        monkeypatch.setattr(sending, "_reachable", lambda *_: (_ for _ in ()).throw(PermissionError("closed")))
+        with pytest.raises(PermissionError, match="may not read"):
+            SentTree.named("docs/deck.pdf")
