@@ -4,7 +4,10 @@ path, this process reads it, the agent never carries a byte.
 Batch after batch, the server is told each file's path, size and SHA-256 and answers where it stands; the bytes it asks for
 are put at the address it gives (the provider's own one-upload address, or the server's file relay), then the same batch is
 asked again until every file is there or refused. Nothing is put twice, so a lost answer, a server switching or the same
-call made again only goes on (`SECONDS` ends one call with what is left named)."""
+call made again only goes on (`SECONDS` ends one call with what is left named).
+
+An agent may have been talked into a call by a page or a mail it read: what leaves is decided by where it lies (`SendingPlace`:
+the run's project, its own outputs, a folder the person named), never by what the agent says. The server reads the names again."""
 
 import hashlib
 import json
@@ -16,19 +19,78 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, ClassVar
+from typing import Any, BinaryIO, ClassVar, Literal
 
 import httpx
 from galaius_core import CREDENTIAL_STORES
 from pydantic import BaseModel, ConfigDict, Field
 
 from galaius.account.caller import Caller
+from galaius.agents import registry as reg
 from galaius.agents.catalog.connection import CatalogConnectionError
-from galaius.agents.tool_gateway import FILE_READERS, GatewayCallFailed, GatewayTool, ToolGateway
+from galaius.agents.tool_gateway import GatewayCallFailed, GatewayTool, ToolGateway
+from galaius.config.user import UserConfig
+from galaius.host.paths import UserPaths
 from galaius.host.pinned_directory import PinnedDirectory
+from galaius.machine.places.levels import NEVER_GRANTABLE
 from galaius.media.files import READ_LEVELS, _reachable, asking
 
 PART = 1024 * 1024
+
+
+def private(name: str) -> str | None:
+    """Why a file or folder of this name never leaves this PC; None: it may."""
+    return "hidden" if name.startswith(".") else "a credential store" if CREDENTIAL_STORES.secret(name) else None
+
+
+class SendingPlace(BaseModel):
+    """One folder files may leave from."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["project", "named", "outputs"]
+    root: Path
+    #: No repository of its own: a project found below it is another one.
+    loose: bool = False
+    #: The setting holding the folders the person named, separated as PATH is. Read from his file, never from a caller's environment.
+    NAMED: ClassVar[str] = "GALAIUS_SEND_FOLDERS"
+
+    @classmethod
+    def all(cls, cwd: Path, run: "reg.AgentRun | None") -> "tuple[SendingPlace, ...]":
+        """Where the run asking may send from: the project it was launched in (its recorded folder, never the one it says),
+        the folders the person named (`NAMED`), its own folders among galaius's outputs. A person's own session:
+        the project it stands in, and the folders named."""
+        start = Path(run.cwd) if run is not None and run.cwd else cwd
+        outputs, records = (Path.home() / ".galaius" / "out").resolve(), UserPaths.agents().resolve()
+        own = [] if run is None or not outputs.is_dir() else [
+            folder for pattern in (f"*{run.run_id[:8]}*", f"*/*{run.run_id[:8]}*") for folder in outputs.glob(pattern)
+            if folder.is_dir() and not folder.resolve().is_relative_to(records) and folder.resolve().is_relative_to(outputs) and not folder.is_relative_to(outputs / "agents")]
+        project = reg.project_root(str(start))
+        named = [Path(folder).expanduser() for folder in UserConfig.read_local().get(cls.NAMED, "").split(os.pathsep) if folder.strip()]
+        places = [cls(kind="project", root=(project or start).resolve(), loose=project is None), *(cls(kind="named", root=folder.resolve()) for folder in named if folder.is_absolute())]
+        return (*(place for place in places if place.opens()), *(cls(kind="outputs", root=folder.resolve()) for folder in own))
+
+    def opens(self) -> bool:
+        """Whether files may leave from this root at all: never the home folder, the folder of every project nor one holding
+        them, never a hidden folder (a project put here by Galaius and a checkout of one apart)."""
+        home, projects = Path.home().resolve(), UserPaths.projects()
+        if home.is_relative_to(self.root) or projects.is_relative_to(self.root):
+            return False
+        below = self.root.relative_to(projects) if self.root.is_relative_to(projects) else self.root
+        return all(part == ".worktrees" or private(part) is None for part in below.parts)
+
+    def holds(self, target: Path) -> bool:
+        return target.is_relative_to(self.root)
+
+    def refusal(self, target: Path) -> str | None:
+        """Why `target`, inside, still never leaves."""
+        for part in target.relative_to(self.root).parts:
+            if (why := private(part)) is not None:
+                return f"{part} is {why}"
+        if self.loose and (other := reg.project_root(str(target if target.is_dir() else target.parent))) is not None and other != self.root and other.is_relative_to(self.root):
+            return "another project's"
+        home = Path.home().resolve()
+        return NEVER_GRANTABLE.refusal((), target.relative_to(home).parts) if target.is_relative_to(home) else None
 
 
 class SentTree(BaseModel):
@@ -43,19 +105,25 @@ class SentTree(BaseModel):
     empty: tuple[str, ...] = ()
     #: What is not sent, and why.
     skipped: tuple[str, ...] = ()
+    place: SendingPlace
 
     @classmethod
     def named(cls, path: str) -> "SentTree":
-        """What `path` (relative to the caller's working folder, or absolute) holds, where the caller's run may read it: its
-        fence's levels; with no fence, its working folder, or anywhere for a run that reads files itself. A link and a
-        credential store are never sent. ValueError / PermissionError: why not."""
+        """What `path` (relative to the caller's working folder, or absolute) holds, in a place files may leave from
+        (`SendingPlace.all`, every link followed first) and, for a fenced run, where its levels let it read. A link, a hidden
+        name and a credential store are never sent. ValueError / PermissionError: why not."""
         caller, run = Caller.current(), asking()
         home = caller.cwd.resolve()
         found = Path(os.path.normpath(home / Path(path).expanduser())).resolve()
         if any(CREDENTIAL_STORES.secret(part) for part in found.parts):
             raise PermissionError(f"{path}: a credential store is never sent")
-        if run is not None and run.fence is None and run.served_tools is not None and not FILE_READERS & set(run.served_tools) and not found.is_relative_to(home):
-            raise PermissionError(f"{path}: this run sends only what is in its working folder")
+        place = next((place for place in SendingPlace.all(home, run) if place.holds(found)), None)
+        if place is None:
+            where = f", or ~/.galaius/out/{run.run_id[:8]}/ for a file you made" if run is not None else ""
+            raise PermissionError(f"{path}: files leave this PC only from your project's folder{where}. Another folder needs the person's own words: tell your coordinator, "
+                                  "never copy it there to get it through")
+        if (why := place.refusal(found)) is not None:
+            raise PermissionError(f"{path}: never sent ({why})")
 
         def readable(target: Path) -> bool:
             if run is None or run.fence is None:
@@ -71,7 +139,9 @@ class SentTree(BaseModel):
         if not readable(found):
             raise PermissionError(f"{path}: this run may not read there")
         if found.is_file():
-            return cls(base=found.parent, files=(found.name,))
+            if os.stat(found).st_nlink > 1:  # its other name, a key's perhaps, is not checked
+                raise PermissionError(f"{path}: has another name elsewhere (a hard link), never sent")
+            return cls(base=found.parent, files=(found.name,), place=place)
         if not found.is_dir() or found.parent == found:
             raise ValueError(f"{path} is not a file nor a folder")
         files, empty, skipped = [], [], []
@@ -83,12 +153,17 @@ class SentTree(BaseModel):
                 said = target.relative_to(found.parent).as_posix()
                 if target.is_symlink():
                     skipped.append(f"{said}: a link")
-                elif CREDENTIAL_STORES.secret(name):
-                    skipped.append(f"{said}: a credential store")
+                elif (why := private(name)) is not None:
+                    skipped.append(f"{said}: {why}")
                 elif not readable(target):
                     skipped.append(f"{said}: not readable by this run")
                 elif target.is_dir():
-                    kept.append(name)
+                    if (why := place.refusal(target)) is not None:
+                        skipped.append(f"{said}: {why}")
+                    else:
+                        kept.append(name)
+                elif target.is_file() and target.stat().st_nlink > 1:
+                    skipped.append(f"{said}: has another name elsewhere (a hard link)")
                 elif target.is_file():
                     files.append(said)
                 else:
@@ -96,7 +171,13 @@ class SentTree(BaseModel):
             folders[:] = kept
             if not folders and not names:
                 empty.append(here.relative_to(found.parent).as_posix())
-        return cls(base=found.parent, files=tuple(files), empty=tuple(empty), skipped=tuple(skipped))
+        return cls(base=found.parent, files=tuple(files), empty=tuple(empty), skipped=tuple(skipped), place=place)
+
+    @property
+    def origin(self) -> dict[str, str]:
+        """Where the batches' paths start, as the server checks and logs it; a place sent whole starts in the folder holding it."""
+        below = self.base.relative_to(self.place.root).as_posix() if self.place.holds(self.base) else "."
+        return {"kind": self.place.kind, "root": str(self.place.root), "folder": "" if below == "." else below}
 
     @contextmanager
     def opened(self, path: str) -> Iterator[BinaryIO]:
@@ -183,7 +264,7 @@ class FileSending(BaseModel):
     def _ask(self, files: list[SentFile], folders: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         """One exchange, asked again while the server switches, is busy or cannot be reached: a batch puts nothing twice."""
         named = {key: value for key, value in self.arguments.items() if key != self.tool.sends}
-        body = {**named, "sending": {"files": [file.model_dump(exclude_none=True) for file in files], "folders": folders}}
+        body = {**named, "sending": {"files": [file.model_dump(exclude_none=True) for file in files], "folders": folders, "origin": self.tree.origin}}
         for attempt in range(self.ROUNDS):
             try:
                 text = self.gateway.call(self.tool.name, body, role=self.role, run_id=self.run_id, budget=self.tool.timeout)
