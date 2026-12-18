@@ -1,7 +1,7 @@
 """One try of a login of an agent program here (`AgentTryRequest`): the fixed prompt (`TRY_PROMPT`) sent through the program's own
-one-shot command (`AgentProvider.command`, the one every launch runs) on its cheapest model, no tool, in a folder of its own, its
-session removed after. What came of it is read by the launch walk's own readers: its pre-start check (`run._unavailable`: program
-switched off, login signed out) and the vendor-refusal readers every run's stream goes through (`quota.classify`,
+one-shot command (`AgentProvider.command`, the one every launch runs) on its cheapest model, with the fewest tools it runs with
+(`AgentProvider.fewest_tools`: none, where it can), in a folder of its own, its session removed after. What came of it is read by
+the launch walk's own readers: its pre-start check (`run._unavailable`: program switched off, login signed out) and the vendor-refusal readers every run's stream goes through (`quota.classify`,
 `AgentProvider.cut_of`) — one classifier, two callers — and what they read is remembered as a launch remembers it."""
 
 import asyncio
@@ -42,8 +42,8 @@ def _line(text: str) -> str:
 
 def cheapest_models(provider: AgentProvider, environment: dict[str, str]) -> tuple[str | None, ...]:
     """`provider`'s models a launch here would run, the cheapest first (`MODELS_TRIED` of them), then None: its program's own
-    default, which its login always takes. The launch walk's own ranking (`rank_candidates`), so never a catalogue id this
-    program cannot run or its vendor does not list for its key."""
+    default, which its login always takes. The launch walk's own ranking (`rank_candidates`) and its own cut to what the login
+    is served (`AgentProvider.served_models`): each model its vendor refuses costs a start of the program, out of the try's time."""
     from galaius.agents.run import rank_candidates   # noqa: PLC0415 — the launcher module is heavy; a try alone loads it
     from galaius.machine.agents import MODEL_RANKING   # noqa: PLC0415
     from galaius.models.registry import Model   # noqa: PLC0415
@@ -54,7 +54,9 @@ def cheapest_models(provider: AgentProvider, environment: dict[str, str]) -> tup
         logger.info("try of %s: no ranked model (%s); its default runs", provider.name, error)
         ranked = ()
     rows = {candidate.model: Model.named(candidate.catalog_id) if candidate.catalog_id else None for candidate in ranked}
-    priced = sorted((model for model, row in rows.items() if row is not None), key=lambda model: rows[model].thrift)
+    served = provider.served_models(environment)
+    priced = sorted((model for model, row in rows.items() if row is not None and (served is None or model.rsplit("/", 1)[-1] in served)),
+                    key=lambda model: rows[model].thrift)
     return (*priced[:MODELS_TRIED], None)
 
 
@@ -150,6 +152,7 @@ async def try_login(provider_name: str, subscription_id: UUID | None, environmen
     provider = PROVIDERS.get(provider_name)
     if provider is None:
         return SubscriptionTried(outcome="failed", detail=f"{provider_name} is not an agent program this Galaius knows")
+    tools = list(provider.fewest_tools)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + seconds - 2
     folder = Path(tempfile.mkdtemp(prefix=f"try-{uuid.uuid4().hex[:12]}-"))
@@ -160,7 +163,7 @@ async def try_login(provider_name: str, subscription_id: UUID | None, environmen
             return SubscriptionTried(outcome="login_refused" if refused.refusal.reason == "not_signed_in" else "failed", detail=str(refused)[:TRY_DETAIL_MAX])
         policy = await asyncio.to_thread(Policy.load)
         auth: dict[tuple[str, str], tuple[bool | None, str]] = {}
-        skipped = await _unavailable(provider, policy, permission_mode=TRY_TOUCH, images=False, allowed_tools=[], denied_tools=(),
+        skipped = await _unavailable(provider, policy, permission_mode=TRY_TOUCH, images=False, allowed_tools=tools, denied_tools=(),
                                      env=env, auth_cache=auth, route_key=str(subscription_id), coarse_accepted=True)
         login = auth.get((provider.name, str(subscription_id)), (None, ""))[1]
         if skipped is not None:
@@ -178,7 +181,7 @@ async def try_login(provider_name: str, subscription_id: UUID | None, environmen
             run_id = str(uuid.uuid4())
             try:
                 argv = provider.command(TRY_PROMPT, cwd=str(folder), model=model, mcp_config=None, run_id=run_id, permission_mode=TRY_TOUCH,
-                                        agent=TRY_ROLE, agent_prompt=TRY_ROLE_PROMPT, allowed_tools=[], coarse_accepted=True, environment=env)
+                                        agent=TRY_ROLE, agent_prompt=TRY_ROLE_PROMPT, allowed_tools=tools, coarse_accepted=True, environment=env)
             except (UnsupportedToolPolicy, ValueError) as error:
                 return SubscriptionTried(outcome="failed", model=model, detail=str(error)[:TRY_DETAIL_MAX])
             first, session, out, err, code = await _run(argv, cwd=folder, env=env, provider=provider, deadline=deadline)
