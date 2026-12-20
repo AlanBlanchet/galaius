@@ -133,7 +133,7 @@ impl Session {
 }
 
 /// `bytes` as the file at `path`, readable by its user alone, whole or not at all (written beside it, then renamed).
-pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
     let folder = path.parent().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no folder"))?;
     fs::create_dir_all(folder)?;
     let staged = folder.join(format!(".{}.{}", path.file_name().and_then(|name| name.to_str()).unwrap_or("file"), std::process::id()));

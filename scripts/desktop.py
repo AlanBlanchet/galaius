@@ -1,14 +1,16 @@
-"""The desktop app's installers, made from the GPU window's program (`rust/ui/window`) once it is built.
+"""The desktop app's installers, made from its program (`rust/ui/desktop`) once it is built.
 
-    desktop.py deb --program <wheel or program> --released-at <iso> --out <folder>
-    desktop.py windows --program <galaius-window.exe> --released-at <iso> --out <folder> [--makensis <makensis>]
+    desktop.py version --released-at <iso>
+    desktop.py deb --program <galaius-desktop> --released-at <iso> --out <folder>
+    desktop.py windows --program <galaius-desktop.exe> --released-at <iso> --out <folder> [--makensis <makensis>]
 
-`deb` writes `galaius-desktop_<version>_amd64.deb` (Debian, Ubuntu): the program as /usr/bin/galaius-desktop, its menu
-entry and its icon; it needs at least the C library the program names. `--program` takes the window's wheel
-(`release.py native --crate rust/ui/window`: the same attested bytes) or the program itself. `windows` writes
+`version` prints the version the installers carry: the build gives it to the program (`GALAIUS_DESKTOP_VERSION`), which
+compares it with the one its server offers and updates itself. `deb` writes `galaius-desktop_<version>_amd64.deb`
+(Debian, Ubuntu): the program as /usr/bin/galaius-desktop, its menu entry and its icon; it needs the system's web view
+(WebKitGTK), the tray library and at least the C library the program names. `windows` writes
 `galaius-desktop-setup-<version>.exe`: installed for the person alone (no administrator), a Start menu entry, removed from
 Settings like any program, every Windows program file in it signed with the backend `authenticode.py` reads from the
-environment (none set: unsigned). The version is the window crate's plus the commit's UTC time, so every later commit's
+environment (none set: unsigned). The version is the app crate's plus the commit's UTC time, so every later commit's
 installer upgrades the one before; every file carries the commit's time, so one commit always makes the same bytes.
 """
 
@@ -23,7 +25,6 @@ import sys
 import tarfile
 import tempfile
 import tomllib
-import zipfile
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -31,21 +32,23 @@ SOURCE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SOURCE / "scripts"))
 import authenticode
 
-WINDOW = SOURCE / "rust" / "ui" / "window"
-PACKAGING = WINDOW / "packaging"
+APP = SOURCE / "rust" / "ui" / "desktop"
+PACKAGING = APP / "packaging"
+#: The brand's pictures, shared with the GPU window.
+BRAND = SOURCE / "rust" / "ui" / "window" / "brand"
 #: The program as installed, and the package that installs it.
 COMMAND = "galaius-desktop"
-#: What the program loads besides the C library: the X11 keyboard libraries it links, the Vulkan loader the renderer opens
-#: at start, xdg-open for the sign-in page.
-DEPENDS = ("libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1", "xdg-utils")
-#: The Vulkan drivers of the GPUs whose own driver brings none (Intel, AMD): suggested, not required.
-RECOMMENDS = ("mesa-vulkan-drivers",)
+#: What the program loads besides the C library: the system's web view and its toolkit (the `t64` names are Ubuntu 24.04's),
+#: the tray library, the bus its notifications go through, xdg-open for the sign-in page.
+DEPENDS = ("libgcc-s1", "libwebkit2gtk-4.1-0", "libgtk-3-0t64 | libgtk-3-0", "libsoup-3.0-0", "libayatana-appindicator3-1", "libdbus-1-3", "xdg-utils")
+#: What the web view plays and records sound and video with (voice, meetings): suggested, not required.
+RECOMMENDS = ("gstreamer1.0-plugins-good", "gstreamer1.0-plugins-bad", "gstreamer1.0-libav")
 GLIBC = re.compile(rb"GLIBC_(\d+)\.(\d+)(?:\.(\d+))?\x00")
 
 
 def version(released_at: datetime) -> str:
-    """The window crate's version, then `+` and the commit's UTC time (Debian orders `+` suffixes, Windows shows it)."""
-    crate = tomllib.loads((WINDOW / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    """The app crate's version, then `+` and the commit's UTC time (Debian orders `+` suffixes, Windows shows it)."""
+    crate = tomllib.loads((APP / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     return f"{crate}+{released_at.astimezone(UTC):%Y%m%d%H%M%S}"
 
 
@@ -53,15 +56,6 @@ def publisher() -> str:
     """Who publishes it: the project's first author (`pyproject.toml`), as `Name <email>`."""
     author = tomllib.loads((SOURCE / "pyproject.toml").read_text(encoding="utf-8"))["project"]["authors"][0]
     return f"{author['name']} <{author['email']}>"
-
-
-def program_bytes(program: Path) -> bytes:
-    """The program itself: read from the wheel's scripts when given the wheel."""
-    if program.suffix != ".whl":
-        return program.read_bytes()
-    with zipfile.ZipFile(program) as wheel:
-        (name,) = [name for name in wheel.namelist() if re.fullmatch(r"[^/]+\.data/scripts/galaius-window", name)]
-        return wheel.read(name)
 
 
 def glibc_needed(program: bytes) -> str:
@@ -72,12 +66,12 @@ def glibc_needed(program: bytes) -> str:
 
 
 def deb(program: Path, released_at: datetime, out: Path) -> Path:
-    data = program_bytes(program)
+    data = program.read_bytes()
     stamp = int(released_at.timestamp())
     files = {
         f"usr/bin/{COMMAND}": (data, 0o755),
         "usr/share/applications/galaius.desktop": ((PACKAGING / "galaius.desktop").read_bytes(), 0o644),
-        "usr/share/icons/hicolor/scalable/apps/galaius.svg": ((WINDOW / "brand" / "icon.svg").read_bytes(), 0o644),
+        "usr/share/icons/hicolor/scalable/apps/galaius.svg": ((BRAND / "icon.svg").read_bytes(), 0o644),
     }
     control = "".join(f"{key}: {value}\n" for key, value in (
         ("Package", COMMAND),
@@ -90,7 +84,7 @@ def deb(program: Path, released_at: datetime, out: Path) -> Path:
         ("Section", "net"),
         ("Priority", "optional"),
         ("Homepage", "https://galaius.ai"),
-        ("Description", "Galaius desktop app\n Galaius drawn on the GPU: your conversations and their live streams."),
+        ("Description", "Galaius desktop app\n The whole of Galaius in its own window: conversations, agents, library, PCs, files, meetings."),
     ))
     md5sums = "".join(f"{hashlib.md5(body).hexdigest()}  {path}\n" for path, (body, _) in sorted(files.items()))
     out.mkdir(parents=True, exist_ok=True)
@@ -141,7 +135,7 @@ def windows(program: Path, released_at: datetime, out: Path, makensis: str, sign
         shutil.copyfile(program, work / f"{COMMAND}.exe")
         makensis, environment = signed_nsis(makensis, work / "nsis", signer)
         signer.sign([work / f"{COMMAND}.exe"])
-        defines = {"OUT": path, "PROGRAM": work / f"{COMMAND}.exe", "ICON": WINDOW / "brand" / "icon.ico", "VERSION": named,
+        defines = {"OUT": path, "PROGRAM": work / f"{COMMAND}.exe", "ICON": BRAND / "icon.ico", "VERSION": named,
                    "FILE_VERSION": ".".join(numbers), "PUBLISHER": publisher().split(" <")[0]}
         if signer.config:
             defines["SIGN"] = " ".join(f'"{part}"' for part in signer.command())
@@ -178,12 +172,17 @@ def found_makensis(given: str | None) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("format", choices=("deb", "windows"))
-    parser.add_argument("--program", type=Path, required=True)
+    parser.add_argument("format", choices=("version", "deb", "windows"))
+    parser.add_argument("--program", type=Path)
     parser.add_argument("--released-at", type=datetime.fromisoformat, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--makensis")
     args = parser.parse_args()
+    if args.format == "version":
+        print(version(args.released_at))
+        return
+    if args.program is None or args.out is None:
+        parser.error(f"{args.format} needs --program and --out")
     if args.format == "deb":
         print(deb(args.program, args.released_at, args.out))
     else:

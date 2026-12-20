@@ -2,7 +2,7 @@
 # release build pinned to its own compiler) never changes with it. Compiler: `rust-toolchain.toml` (GPUI needs 1.100).
 [workspace]
 resolver = "2"
-members = ["core", "window"]
+members = ["core", "window", "desktop"]
 
 [workspace.package]
 edition = "2021"

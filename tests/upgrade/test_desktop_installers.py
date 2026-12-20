@@ -1,11 +1,11 @@
-"""`scripts/desktop.py deb`: the desktop app's .deb from the window's program — what it installs, what it needs, and the same
+"""`scripts/desktop.py deb`: the desktop app's .deb from its program — what it installs, what it needs, and the same
 bytes for one commit (read with the standard library alone, so every system's suite checks it)."""
 
 import importlib.util
 import io
 import lzma
 import tarfile
-import zipfile
+import tomllib
 from datetime import UTC, datetime
 
 from tests.support.paths import REPO
@@ -34,27 +34,30 @@ def files(archive: bytes) -> dict[str, tarfile.TarInfo]:
         return {entry.name: entry for entry in tar.getmembers()}
 
 
-def test_the_deb_installs_the_program_its_menu_entry_and_icon_needing_the_newest_c_library_it_names(tmp_path):
-    wheel = tmp_path / "galaius_window-0.1.0-py3-none-linux_x86_64.whl"
-    with zipfile.ZipFile(wheel, "w") as archive:
-        archive.writestr("galaius_window-0.1.0.data/scripts/galaius-window", PROGRAM)
-    built = desktop.deb(wheel, AT, tmp_path / "a")
-    assert built.name == "galaius-desktop_0.1.0+20261205130000_amd64.deb"
+CRATE = tomllib.loads((REPO / "rust" / "ui" / "desktop" / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+
+
+def test_the_deb_installs_the_program_its_menu_entry_and_icon_needing_the_web_view_and_the_newest_c_library_it_names(tmp_path):
+    program = tmp_path / "galaius-desktop"
+    program.write_bytes(PROGRAM)
+    built = desktop.deb(program, AT, tmp_path / "a")
+    assert desktop.version(AT) == f"{CRATE}+20261205130000" and built.name == f"galaius-desktop_{CRATE}+20261205130000_amd64.deb"
     parts = members(built.read_bytes())
     assert list(parts) == ["debian-binary", "control.tar.xz", "data.tar.xz"] and parts["debian-binary"] == b"2.0\n"
     with tarfile.open(fileobj=io.BytesIO(lzma.decompress(parts["control.tar.xz"]))) as tar:
         control = tar.extractfile("./control").read().decode()
-    assert "Package: galaius-desktop\n" in control and "Version: 0.1.0+20261205130000\n" in control
-    assert "Depends: libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1, xdg-utils\n" in control
+    assert "Package: galaius-desktop\n" in control and f"Version: {CRATE}+20261205130000\n" in control
+    assert ("Depends: libc6 (>= 2.39), libgcc-s1, libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, libsoup-3.0-0, libayatana-appindicator3-1, "
+            "libdbus-1-3, xdg-utils\n") in control
     data = files(parts["data.tar.xz"])
-    program = data["./usr/bin/galaius-desktop"]
-    assert (program.mode, program.uname, program.mtime) == (0o755, "root", int(AT.timestamp()))
+    inside = data["./usr/bin/galaius-desktop"]
+    assert (inside.mode, inside.uname, inside.mtime) == (0o755, "root", int(AT.timestamp()))
     assert {"./usr/share/applications/galaius.desktop", "./usr/share/icons/hicolor/scalable/apps/galaius.svg"} <= set(data)
     assert list(data).index("./usr") < list(data).index("./usr/bin") < list(data).index("./usr/bin/galaius-desktop")
-    assert desktop.deb(wheel, AT, tmp_path / "b").read_bytes() == built.read_bytes(), "one commit, one .deb"
+    assert desktop.deb(program, AT, tmp_path / "b").read_bytes() == built.read_bytes(), "one commit, one .deb"
 
 
 def test_the_menu_entry_opens_galaius_links_and_matches_the_windows_class():
-    entry = (REPO / "rust" / "ui" / "window" / "packaging" / "galaius.desktop").read_text(encoding="utf-8")
+    entry = (REPO / "rust" / "ui" / "desktop" / "packaging" / "galaius.desktop").read_text(encoding="utf-8")
     assert "Exec=galaius-desktop %u\n" in entry and "MimeType=x-scheme-handler/galaius;\n" in entry
-    assert "StartupWMClass=galaius\n" in entry, "the window's app_id (main.rs): the dock groups it under this entry"
+    assert "StartupWMClass=galaius\n" in entry, "the window's class (shell.rs): the dock groups it under this entry"

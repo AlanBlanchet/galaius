@@ -1,0 +1,36 @@
+[package]
+name = "galaius-desktop"
+version = "0.2.0"
+description = "The Galaius desktop app: the whole platform in its own native window (the system's web view), signed in through the browser, with its tray icon, notifications and updates."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+galaius-ui-core = { path = "../core" }
+# The native window and its event loop, the system's web view in it (WebKitGTK on Linux, WebView2 on Windows).
+tao = "0.37"
+wry = "0.57"
+# Without its default `libxdo`: the tray menu needs no synthetic keys, and the app no library for them.
+tray-icon = { version = "0.25", default-features = false, features = ["libappindicator"] }
+notify-rust = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "3"
+sha2 = "0.10"
+base64 = "0.22"
+dirs = "6"
+# The icon: the mark drawn once at start (the version the window crate builds).
+resvg = { version = "0.49", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# An update's program is read out of its .deb (an `ar` of xz tars).
+tar = { version = "0.4", default-features = false }
+lzma-rs = "0.3"
+# The web view's own switches wry leaves off: microphone, camera, calls.
+webkit2gtk = { version = "2.0", features = ["v2_38"] }
+gtk = "0.18"
+
+[build-dependencies]
+# Windows: the icon resource (the SDK's resource compiler).
+embed-resource = "3"

@@ -1,4 +1,4 @@
-; The desktop app's Windows installer (scripts/desktop.py windows): the window's program, its Start menu entry and its
+; The desktop app's Windows installer (scripts/desktop.py windows): the app's program, its Start menu entry and its
 ; uninstaller, for the person alone (no administrator: %LOCALAPPDATA%\Programs). Defines: OUT, PROGRAM, ICON, VERSION,
 ; FILE_VERSION (four numbers), PUBLISHER; SIGN, when given, the command that Authenticode-signs the file it is handed
 ; (scripts/authenticode.py sign): the uninstaller is signed as NSIS writes it, before it is packed (NSIS 3.08+).
@@ -64,6 +64,12 @@ Section
   SectionGetSize 0 $0
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" $0
 SectionEnd
+
+; Run without a question (`/S`: the app updating itself), it opens the app again once installed.
+Function .onInstSuccess
+  IfSilent 0 +2
+  Exec '"$INSTDIR\${EXE}"'
+FunctionEnd
 
 Section "Uninstall"
   Delete "$SMPROGRAMS\${APP}.lnk"
