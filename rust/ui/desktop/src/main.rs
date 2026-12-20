@@ -11,6 +11,7 @@ mod rules;
 mod shell;
 mod signed;
 mod update;
+mod words;
 
 use galaius_ui_core::client::Server;
 

@@ -61,6 +61,9 @@ pub enum Said {
         gate: bool,
         #[serde(default)]
         theme: Option<String>,
+        /// The language it drew in, as the browser names it.
+        #[serde(default)]
+        lang: Option<String>,
     },
     /// Something for him while the window is not in front: its title, its words, and the place it opens (`#…`).
     Notify {
@@ -120,6 +123,35 @@ pub fn held_session<'a>(server: &str, name: &str, cookies: impl IntoIterator<Ite
             !name.is_empty() && *named == name && !value.is_empty() && domain.is_none_or(|domain| domain.trim_matches(['[', ']']).eq_ignore_ascii_case(host))
         })
         .map(|(_, _, value)| value)
+}
+
+/// Whether an address the web view was asked for counts as asked by him. A press says so; a redirect of the server
+/// continues what came before it (`pressed`: whether the address it follows was pressed), so one that nothing of his
+/// started opens no browser; anything else (a frame, a script, a timer) was not asked.
+pub fn asked(pressed: bool, gesture: bool, redirect: bool) -> bool {
+    if redirect {
+        pressed
+    } else {
+        gesture
+    }
+}
+
+/// The name a downloaded file is kept under: the suggested one without its folders and without leading dots (his
+/// shell and his desktop read files so named as their own settings); `galaius` when nothing is left.
+pub fn download_name(suggested: &str) -> String {
+    let name = suggested.rsplit(['/', '\\']).next().unwrap_or("").trim().trim_start_matches('.').trim();
+    if name.is_empty() {
+        "galaius".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
+/// Whether `url` is the server's own installer of this app: never downloaded by the web view, whose page cannot prove
+/// it; the computer's Galaius program checks and sets it up instead.
+pub fn installer(server: &str, url: &str) -> bool {
+    origin(url).is_some_and(|found| found == server.to_ascii_lowercase())
+        && (path(url).starts_with("/install/desktop/") || path(url).starts_with("/install/native/galaius-desktop"))
 }
 
 /// A link kept only when it is a place of the platform (`#chat?run=…`): never an address, never a script.
@@ -195,7 +227,7 @@ mod tests {
         let page = "https://galaius.example/plateform/";
         assert_eq!(
             said(SERVER, "k1", page, r#"{"kind":"page","gate":true,"theme":"dark","key":"k1"}"#),
-            Some(Said::Page { gate: true, theme: Some("dark".into()) })
+            Some(Said::Page { gate: true, theme: Some("dark".into()), lang: None })
         );
         assert_eq!(
             said(SERVER, "k1", page, r##"{"key":"k1","kind":"notify","title":"Fini","link":"#chat/abc"}"##),
@@ -239,6 +271,34 @@ mod tests {
         assert_eq!(held_session(SERVER, "__Host-galaius_session", [("__Secure-galaius_session", Some("galaius.example"), "theirs")]), None);
         assert_eq!(held_session(SERVER, "__Host-galaius_session", [("__Host-galaius_session", Some("galaius.example"), "")]), None);
         assert_eq!(held_session(SERVER, "", [("", Some("galaius.example"), "theirs")]), None);
+    }
+
+    #[test]
+    fn a_redirect_nothing_of_his_started_is_not_asked() {
+        assert!(asked(false, true, false), "his press");
+        assert!(asked(true, false, true), "the server's redirect of an address he pressed");
+        assert!(!asked(false, false, true), "a redirect of an address a frame or the app itself asked");
+        assert!(!asked(true, false, false), "a frame's own ask, after a press elsewhere");
+    }
+
+    #[test]
+    fn a_download_keeps_a_plain_name_never_a_hidden_or_a_placed_one() {
+        assert_eq!(download_name("rapport.pdf"), "rapport.pdf");
+        assert_eq!(download_name(".bashrc"), "bashrc");
+        assert_eq!(download_name("...profile"), "profile");
+        assert_eq!(download_name("../../.config/autostart/x.desktop"), "x.desktop");
+        assert_eq!(download_name("C:\\Users\\x\\.ssh\\config"), "config");
+        assert_eq!(download_name(" . "), "galaius");
+        assert_eq!(download_name(""), "galaius");
+    }
+
+    #[test]
+    fn the_servers_installer_of_the_app_is_told_apart() {
+        assert!(installer(SERVER, "https://galaius.example/install/desktop/linux"));
+        assert!(installer(SERVER, "https://galaius.example/install/native/galaius-desktop_0.3.0+20270101000000_amd64.deb"));
+        assert!(!installer(SERVER, "https://galaius.example/install/native/galaius_window-0.1.0-py3-none-linux_x86_64.whl"));
+        assert!(!installer(SERVER, "https://galaius.example/plateform/files/install/desktop/linux"));
+        assert!(!installer(SERVER, "https://evil.test/install/desktop/linux"));
     }
 
     #[test]

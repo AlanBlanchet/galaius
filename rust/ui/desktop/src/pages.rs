@@ -5,6 +5,8 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use galaius_ui_core::tokens::{Theme, Tokens};
 
+use crate::words::Language;
+
 /// The faces the tokens name, built in (OFL): a computer without them draws the same letters.
 const BODY: &[u8] = include_bytes!("../../window/brand/fonts/geologica/regular.ttf");
 const BODY_STRONG: &[u8] = include_bytes!("../../window/brand/fonts/geologica/semibold.ttf");
@@ -24,8 +26,19 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// One card: `title`, `words`, its presses, and `quiet`, a last press drawn as a link. `copied` is what « copy » copies.
-fn card(theme: Theme, title: &str, words: &str, presses: &[Press], quiet: Option<Press>, copied: &str, retry_seconds: Option<u32>) -> String {
+/// One card: its title, its words, its presses, `quiet`, a last press drawn as a link, what « copy » copies, and after
+/// how many seconds it asks again by itself.
+struct Card<'a> {
+    title: &'a str,
+    words: &'a str,
+    presses: &'a [Press],
+    quiet: Option<Press>,
+    copied: &'a str,
+    retry_seconds: Option<u32>,
+}
+
+/// A card drawn in `theme`, in `language`.
+fn card(theme: Theme, language: Language, Card { title, words, presses, quiet, copied, retry_seconds }: Card) -> String {
     let tokens = Tokens::built_in();
     let token = |group: &str, key: &str| tokens.text(theme, group, key).unwrap_or("inherit").to_owned();
     let face = |name: &str, weight: u32, bytes: &[u8]| {
@@ -40,7 +53,7 @@ fn card(theme: Theme, title: &str, words: &str, presses: &[Press], quiet: Option
     let quiet = quiet.map(|press| format!("<button class=\"quiet\" data-says=\"{}\">{}</button>", press.says, escape(press.words))).unwrap_or_default();
     let retry = retry_seconds.map(|seconds| format!("setTimeout(()=>say('retry'),{});", seconds * 1000)).unwrap_or_default();
     format!(
-        r#"<!doctype html><html lang="fr" data-theme="{theme}"><meta charset="utf-8"><meta name="color-scheme" content="{theme}"><title>Galaius</title>
+        r#"<!doctype html><html lang="{lang}" data-theme="{theme}"><meta charset="utf-8"><meta name="color-scheme" content="{theme}"><title>Galaius</title>
 <style>{body_face}{strong_face}{heading_face}
 *{{box-sizing:border-box}}
 html,body{{height:100%;margin:0}}
@@ -92,6 +105,7 @@ for(const button of document.querySelectorAll('button'))button.addEventListener(
         accent_ground = token("color", "primary-background-strong"),
         accent_text = token("color", "primary-text-strong"),
         mark = if theme == Theme::Dark { MARK_DARK } else { MARK },
+        lang = language.tag(),
         title = escape(title),
         words = escape(words),
         // `<` written as its escape: the link never closes the script it sits in.
@@ -100,41 +114,30 @@ for(const button of document.querySelectorAll('button'))button.addEventListener(
 }
 
 /// Waiting for the browser: `page` is the sign-in page it opened.
-pub fn signing_in(theme: Theme, page: &str) -> String {
+pub fn signing_in(theme: Theme, language: Language, page: &str) -> String {
+    let presses = [Press { words: language.reopen(), says: "reopen", strong: true }, Press { words: language.copy(), says: "copy", strong: false }];
+    let quiet = Some(Press { words: language.by_password(), says: "password", strong: false });
     card(
         theme,
-        "Connexion à Galaius",
-        "Autorisez cette fenêtre dans la page Galaius ouverte dans votre navigateur.",
-        &[Press { words: "Rouvrir la page", says: "reopen", strong: true }, Press { words: "Copier le lien", says: "copy", strong: false }],
-        Some(Press { words: "Se connecter avec un mot de passe", says: "password", strong: false }),
-        page,
-        None,
+        language,
+        Card { title: language.sign_in_title(), words: language.sign_in_words(), presses: &presses, quiet, copied: page, retry_seconds: None },
     )
 }
 
 /// The sign-in did not end well: why, in his words, and the way to try again.
-pub fn sign_in_failed(theme: Theme, why: &str) -> String {
-    card(
-        theme,
-        "Connexion impossible",
-        why,
-        &[Press { words: "Réessayer", says: "reopen", strong: true }],
-        Some(Press { words: "Se connecter avec un mot de passe", says: "password", strong: false }),
-        "",
-        None,
-    )
+pub fn sign_in_failed(theme: Theme, language: Language, why: &str) -> String {
+    let presses = [Press { words: language.retry(), says: "reopen", strong: true }];
+    let quiet = Some(Press { words: language.by_password(), says: "password", strong: false });
+    card(theme, language, Card { title: language.failed_title(), words: why, presses: &presses, quiet, copied: "", retry_seconds: None })
 }
 
 /// The server does not answer and nothing is kept to show: said once, tried again by itself.
-pub fn no_answer(theme: Theme) -> String {
+pub fn no_answer(theme: Theme, language: Language) -> String {
+    let presses = [Press { words: language.retry(), says: "retry", strong: true }];
     card(
         theme,
-        "Galaius ne répond pas",
-        "Vérifiez votre connexion à Internet. Un nouvel essai se fait tout seul dans quelques secondes.",
-        &[Press { words: "Réessayer", says: "retry", strong: true }],
-        None,
-        "",
-        Some(8),
+        language,
+        Card { title: language.no_answer_title(), words: language.no_answer_words(), presses: &presses, quiet: None, copied: "", retry_seconds: Some(8) },
     )
 }
 
@@ -146,7 +149,7 @@ mod tests {
     fn each_page_is_drawn_in_its_theme_with_the_tokens() {
         let tokens = Tokens::built_in();
         for theme in [Theme::Dark, Theme::Light] {
-            let page = signing_in(theme, "https://galaius.example/v1/auth/window?port=1");
+            let page = signing_in(theme, Language::French, "https://galaius.example/v1/auth/window?port=1");
             assert!(page.contains(&format!("background:{}", tokens.text(theme, "surface", "page").unwrap())));
             assert!(page.contains(&format!("data-theme=\"{}\"", theme.name())) && !page.contains("inherit;"));
             assert!(page.contains("data-says=\"reopen\"") && page.contains("data-says=\"copy\"") && page.contains("data-says=\"password\""));
@@ -155,14 +158,22 @@ mod tests {
 
     #[test]
     fn what_a_page_shows_or_copies_is_never_read_as_markup_or_script() {
-        let page = sign_in_failed(Theme::Dark, "<script>x</script> & \"y\"");
+        let page = sign_in_failed(Theme::Dark, Language::French, "<script>x</script> & \"y\"");
         assert!(page.contains("&lt;script&gt;x&lt;/script&gt; &amp; &quot;y&quot;"));
-        let page = signing_in(Theme::Dark, "https://a.example/?x=\"</script><script>alert(1)//");
+        let page = signing_in(Theme::Dark, Language::English, "https://a.example/?x=\"</script><script>alert(1)//");
         assert!(!page.contains("</script><script>alert(1)"), "the copied link closes no script");
     }
 
     #[test]
     fn no_answer_tries_again_by_itself() {
-        assert!(no_answer(Theme::Light).contains("setTimeout(()=>say('retry'),8000)"));
+        assert!(no_answer(Theme::Light, Language::French).contains("setTimeout(()=>say('retry'),8000)"));
+    }
+
+    #[test]
+    fn each_page_speaks_the_language_it_is_given() {
+        let (french, english) = (no_answer(Theme::Light, Language::French), no_answer(Theme::Light, Language::English));
+        assert!(french.contains("<html lang=\"fr\"") && french.contains("Galaius ne répond pas") && !french.contains("is not answering"));
+        assert!(english.contains("<html lang=\"en\"") && english.contains("Galaius is not answering") && !english.contains("ne répond pas"));
+        assert!(signing_in(Theme::Dark, Language::English, "x").contains("Sign in with a password"));
     }
 }

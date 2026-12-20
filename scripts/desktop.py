@@ -84,7 +84,9 @@ def deb(program: Path, released_at: datetime, out: Path) -> Path:
         ("Section", "net"),
         ("Priority", "optional"),
         ("Homepage", "https://galaius.ai"),
-        ("Description", "Galaius desktop app\n The whole of Galaius in its own window: conversations, agents, library, PCs, files, meetings."),
+        # One description for every reader of the package: French first, then English (a package's own text follows no account).
+        ("Description", "Galaius, application de bureau (desktop app)\n Tout Galaius dans sa fenêtre : conversations, agents, bibliothèque, PC, fichiers, réunions.\n .\n"
+                        " The whole of Galaius in its own window: conversations, agents, library, PCs, files, meetings."),
     ))
     md5sums = "".join(f"{hashlib.md5(body).hexdigest()}  {path}\n" for path, (body, _) in sorted(files.items()))
     out.mkdir(parents=True, exist_ok=True)

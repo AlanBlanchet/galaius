@@ -20,6 +20,7 @@ use wry::http::{HeaderMap, HeaderValue};
 use wry::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebContext, WebView, WebViewBuilder};
 
 use crate::rules::{self, Goes, Said};
+use crate::words::Language;
 use crate::{instance, pages, update};
 
 /// The header the app enters with: the session its sign-in gave it. A page cannot put a header on a navigation, so no
@@ -44,6 +45,14 @@ enum Told {
     /// The web view ended on the entry address itself: this server has no door for the app.
     NoDoor,
     Downloaded(Option<PathBuf>),
+    /// The page asked for the app's own installer: the computer's Galaius program is asked to set it up instead.
+    Update,
+    /// Whether that program set the later version up.
+    Updated(bool),
+    /// The build the server runs now.
+    Build(String),
+    /// What the web view kept of an earlier build is gone.
+    Fresh,
     Quit,
 }
 
@@ -64,6 +73,10 @@ struct App {
     /// The server's origin: the one whose pages are drawn here.
     origin: String,
     theme: Theme,
+    /// The language of the app's own words: the platform's, as its last page said it.
+    language: Language,
+    /// The computer's Galaius program is setting a later version up.
+    updating: bool,
     showing: Showing,
     /// The platform was drawn in this start: a sign-in card after that is his own sign-out, and opens no browser.
     was_in: bool,
@@ -106,6 +119,50 @@ fn kept_theme() -> Theme {
     }
 }
 
+/// The language the platform last drew in; before any page, the system's.
+fn kept_language() -> Language {
+    data_folder().and_then(|folder| std::fs::read_to_string(folder.join("language")).ok()).map_or_else(Language::system, |tag| Language::of(&tag))
+}
+
+/// The cookies the web view would send to `page`, each with its name, the host or domain it was set for, and its value.
+/// On Linux they are read from the web view itself, which names a cookie set for a whole domain with its leading dot.
+#[cfg(target_os = "linux")]
+fn held_cookies(view: &WebView, page: &str) -> Vec<(String, Option<String>, String)> {
+    use webkit2gtk::{CookieManagerExt, WebViewExt, WebsiteDataManagerExt};
+    use wry::WebViewExtUnix;
+    let Some(manager) = view.webview().website_data_manager().and_then(|manager| manager.cookie_manager()) else { return Vec::new() };
+    let (said, heard) = std::sync::mpsc::channel();
+    manager.cookies(page, gtk::gio::Cancellable::NONE, move |cookies| {
+        let found: Vec<_> = cookies
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut cookie| {
+                let text = |value: Option<gtk::glib::GString>| value.map(|value| value.to_string());
+                (text(cookie.name()).unwrap_or_default(), text(cookie.domain()), text(cookie.value()).unwrap_or_default())
+            })
+            .collect();
+        let _ = said.send(found);
+    });
+    // The answer comes through the window's own loop: it is turned until then, never longer than two seconds.
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < until {
+        if let Ok(found) = heard.try_recv() {
+            return found;
+        }
+        gtk::main_iteration_do(false);
+    }
+    Vec::new()
+}
+
+/// Elsewhere the library's own list is all there is: it drops a domain's leading dot, so a cookie set for the whole
+/// domain of the server's very host is not told apart there.
+#[cfg(not(target_os = "linux"))]
+fn held_cookies(view: &WebView, page: &str) -> Vec<(String, Option<String>, String)> {
+    view.cookies_for_url(page)
+        .map(|cookies| cookies.iter().map(|cookie| (cookie.name().to_owned(), cookie.domain().map(str::to_owned), cookie.value().to_owned())).collect())
+        .unwrap_or_default()
+}
+
 /// The mark as straight RGBA, for the window and the tray. None if the picture does not draw.
 fn icon_pixels() -> Option<Vec<u8>> {
     use resvg::{tiny_skia, usvg};
@@ -126,7 +183,8 @@ fn icon_pixels() -> Option<Vec<u8>> {
 }
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
-/// and `notify` for what the platform would otherwise push), and the page's own word once it is drawn. A platform
+/// and `notify` for what the platform would otherwise push), and the page's own word once it is drawn (with its theme
+/// and the language it drew in: the address's `lang`, else the browser's, the platform's own rule). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
 /// (by a link, by the platform's own history calls, by going back).
 /// `key`: this start's word, held inside the script alone (the page it runs in, never a frame): the app takes a
@@ -147,7 +205,7 @@ addEventListener("hashchange",moved);addEventListener("popstate",moved);
 const tell=()=>{{
   const gate=Boolean(document.querySelector('a[href*="/auth/google/start"],form[action$="/auth/password"]'));
   if(!gate&&!document.querySelector('link[rel="manifest"]'))return;
-  post({{kind:"page",gate,theme:document.documentElement.dataset.theme==="dark"?"dark":"light"}});
+  post({{kind:"page",gate,theme:document.documentElement.dataset.theme==="dark"?"dark":"light",lang:String(new URLSearchParams(location.search).get("lang")??navigator.language??"")}});
 }};
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",tell,{{once:true}});else tell();
 }})();"#,
@@ -157,12 +215,13 @@ if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",
 }
 
 /// Why a sign-in ended badly, in his words.
-fn sign_in_words(error: &Error) -> String {
+fn sign_in_words(error: &Error, language: Language) -> String {
     match error {
-        Error::Network(_) => "Le navigateur n’a pas répondu, ou Galaius n’est pas joignable. Vérifiez votre connexion puis réessayez.".into(),
-        Error::SignedOut | Error::Refused(_) => "Galaius a refusé cette connexion. Réessayez depuis cette fenêtre.".into(),
-        Error::Unreadable(_) => "Galaius a répondu d’une façon que cette version ne comprend pas. Réessayez dans un instant.".into(),
+        Error::Network(_) => language.no_browser(),
+        Error::SignedOut | Error::Refused(_) => language.refused(),
+        Error::Unreadable(_) => language.unreadable(),
     }
+    .to_owned()
 }
 
 impl App {
@@ -188,6 +247,16 @@ impl App {
                 // The kept copy, when there is one, draws within this time.
                 std::thread::sleep(Duration::from_secs(3));
                 let _ = proxy.send_event(Told::Unreached);
+                return;
+            }
+            // The build it runs now: a start after the server changed drops what the web view kept of the old one.
+            let version = agent
+                .get(&format!("{}/v1/version", server.as_str()))
+                .call()
+                .ok()
+                .and_then(|mut answer| answer.body_mut().read_json::<serde_json::Value>().ok());
+            if let Some(build) = version.as_ref().and_then(|version| version.get("build_id")).and_then(|build| build.as_str()) {
+                let _ = proxy.send_event(Told::Build(build.to_owned()));
             }
         });
     }
@@ -216,8 +285,9 @@ impl App {
         }
         let Some(named) = self.named.clone() else { return };
         let Some(page) = view.url().ok().filter(|url| rules::origin(url).as_deref() == Some(self.origin.as_str())) else { return };
-        let Ok(cookies) = view.cookies_for_url(&page) else { return };
-        let held = rules::held_session(&self.origin, &named, cookies.iter().map(|cookie| (cookie.name(), cookie.domain(), cookie.value()))).map(str::to_owned);
+        let cookies = held_cookies(view, &page);
+        let held = rules::held_session(&self.origin, &named, cookies.iter().map(|(name, domain, value)| (name.as_str(), domain.as_deref(), value.as_str())))
+            .map(str::to_owned);
         if held.is_some() {
             self.keep(held);
         }
@@ -227,20 +297,20 @@ impl App {
     fn sign_in(&mut self) {
         self.sign_in += 1;
         self.sign_in_page = None;
-        let (server, theme, proxy, round) = (self.server.clone(), self.theme, self.proxy.clone(), self.sign_in);
+        let (server, theme, language, proxy, round) = (self.server.clone(), self.theme, self.language, self.proxy.clone(), self.sign_in);
         std::thread::spawn(move || {
             let opener = {
                 let proxy = proxy.clone();
-                // The page is told which app asks: the browser that allows it then knows an app that updates itself is here.
+                // The page is told which app asks (its version), and drawn in the app's language.
                 move |url: &str| {
-                    let url = format!("{url}&version={}", update::VERSION.replace('+', "%2B"));
+                    let url = format!("{}&version={}", url.replace("&lang=fr", &format!("&lang={}", language.tag())), update::VERSION.replace('+', "%2B"));
                     let _ = proxy.send_event(Told::SignInPage(url.clone()));
                     signin::open_browser(&url)
                 }
             };
             let _ = match signin::sign_in(&server, theme, opener) {
                 Ok(session) => proxy.send_event(Told::SignedIn(session)),
-                Err(error) => proxy.send_event(Told::SignInFailed(round, sign_in_words(&error))),
+                Err(error) => proxy.send_event(Told::SignInFailed(round, sign_in_words(&error, language))),
             };
         });
     }
@@ -260,7 +330,8 @@ impl App {
                     place => self.place = place.or(self.place.take()),
                 }
             }
-            Told::Page(Said::Page { gate: false, theme }) => {
+            Told::Page(Said::Page { gate: false, theme, lang }) => {
+                self.keep_language(lang.as_deref());
                 if let Some(started) = self.started.take() {
                     eprintln!("galaius-desktop: the platform is drawn {} ms after the program started", started.elapsed().as_millis());
                 }
@@ -271,7 +342,8 @@ impl App {
                     self.open_place(view, &place);
                 }
             }
-            Told::Page(Said::Page { gate: true, theme }) => {
+            Told::Page(Said::Page { gate: true, theme, lang }) => {
+                self.keep_language(lang.as_deref());
                 self.keep_theme(theme.as_deref());
                 // The session the app held is over (or was never one): the next start asks with none.
                 self.keep(None);
@@ -284,7 +356,7 @@ impl App {
             }
             Told::Page(Said::Notify { title, body, link }) => {
                 if !(window.is_visible() && window.is_focused()) {
-                    notify(&title, &body, rules::place(link.as_deref()), self.proxy.clone());
+                    notify(&title, &body, rules::place(link.as_deref()), self.language, self.proxy.clone());
                 }
             }
             Told::Page(Said::Place { place }) => {
@@ -310,7 +382,7 @@ impl App {
             }
             Told::SignInPage(page) => {
                 self.showing = Showing::SigningIn;
-                let _ = view.load_html(&pages::signing_in(self.theme, &page));
+                let _ = view.load_html(&pages::signing_in(self.theme, self.language, &page));
                 self.sign_in_page = Some(page);
             }
             Told::SignedIn(session) => {
@@ -323,18 +395,55 @@ impl App {
             Told::SignInFailed(round, why) => {
                 if round == self.sign_in && self.showing == Showing::SigningIn {
                     self.sign_in_page = None;
-                    let _ = view.load_html(&pages::sign_in_failed(self.theme, &why));
+                    let _ = view.load_html(&pages::sign_in_failed(self.theme, self.language, &why));
                 }
             }
             Told::Unreached | Told::NoDoor => {
                 if self.showing == Showing::Loading {
                     self.showing = Showing::NoAnswer;
-                    let _ = view.load_html(&pages::no_answer(self.theme));
+                    let _ = view.load_html(&pages::no_answer(self.theme, self.language));
                 }
             }
             Told::Downloaded(path) => {
                 if let Some(name) = path.as_ref().and_then(|path| path.file_name()).and_then(|name| name.to_str()) {
-                    notify("Téléchargement terminé", name, None, self.proxy.clone());
+                    notify(self.language.downloaded(), name, None, self.language, self.proxy.clone());
+                }
+            }
+            Told::Update => {
+                if !self.updating {
+                    self.updating = true;
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let _ = proxy.send_event(Told::Updated(update::by_pc_program()));
+                    });
+                }
+            }
+            Told::Updated(done) => {
+                self.updating = false;
+                let language = self.language;
+                let (title, words) = if done {
+                    (language.updated_title(), language.updated_words())
+                } else {
+                    (language.update_elsewhere_title(), language.update_elsewhere_words())
+                };
+                notify(title, words, None, language, self.proxy.clone());
+            }
+            Told::Build(build) => {
+                if let Some(path) = data_folder().map(|folder| folder.join(format!("build-{}", self.server.file_name()))).filter(|_| build.len() <= 200) {
+                    let kept = std::fs::read_to_string(&path).ok();
+                    if kept.as_deref().map(str::trim) != Some(build.as_str()) {
+                        let _ = std::fs::write(&path, &build);
+                        // Not at a first start: nothing is kept yet.
+                        if kept.is_some() {
+                            self.fresh(view);
+                        }
+                    }
+                }
+            }
+            Told::Fresh => {
+                // The page is asked again from the server, unless one of the app's own cards is up.
+                if matches!(self.showing, Showing::Loading | Showing::Platform) {
+                    self.enter(view);
                 }
             }
             Told::Quit => {
@@ -355,6 +464,38 @@ impl App {
         }
     }
 
+    /// Drops what the web view kept of the server's pages (its cache, its offline copies, the page's own worker), never
+    /// his session or his settings, then says so (`Told::Fresh`). Linux alone: elsewhere the web view has no such call
+    /// that spares his settings.
+    #[cfg(target_os = "linux")]
+    fn fresh(&self, view: &WebView) {
+        use webkit2gtk::{WebViewExt, WebsiteDataManagerExtManual, WebsiteDataTypes};
+        use wry::WebViewExtUnix;
+        let Some(manager) = view.webview().website_data_manager() else { return };
+        let kinds = WebsiteDataTypes::MEMORY_CACHE
+            | WebsiteDataTypes::DISK_CACHE
+            | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE
+            | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
+            | WebsiteDataTypes::DOM_CACHE;
+        let proxy = self.proxy.clone();
+        manager.clear(kinds, gtk::glib::TimeSpan(0), gtk::gio::Cancellable::NONE, move |_| {
+            let _ = proxy.send_event(Told::Fresh);
+        });
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn fresh(&self, _: &WebView) {}
+
+    fn keep_language(&mut self, said: Option<&str>) {
+        let Some(language) = said.filter(|tag| !tag.trim().is_empty()).map(Language::of) else { return };
+        if language != self.language {
+            self.language = language;
+            if let Some(folder) = data_folder() {
+                let _ = std::fs::write(folder.join("language"), language.tag());
+            }
+        }
+    }
+
     fn keep_theme(&mut self, said: Option<&str>) {
         let theme = if said == Some("dark") { Theme::Dark } else { Theme::Light };
         if theme != self.theme {
@@ -372,11 +513,11 @@ impl App {
 }
 
 /// A notification of the system; pressed, it opens the window on its place.
-fn notify(title: &str, body: &str, place: Option<String>, proxy: EventLoopProxy<Told>) {
+fn notify(title: &str, body: &str, place: Option<String>, language: Language, proxy: EventLoopProxy<Told>) {
     let mut notification = notify_rust::Notification::new();
     notification.appname("Galaius").summary(title).body(body).icon("galaius");
     #[cfg(target_os = "linux")]
-    notification.action("default", "Ouvrir").hint(notify_rust::Hint::DesktopEntry("galaius".into()));
+    notification.action("default", language.open()).hint(notify_rust::Hint::DesktopEntry("galaius".into()));
     match notification.show() {
         #[cfg(target_os = "linux")]
         Ok(shown) => {
@@ -389,23 +530,24 @@ fn notify(title: &str, body: &str, place: Option<String>, proxy: EventLoopProxy<
             });
         }
         #[cfg(not(target_os = "linux"))]
-        Ok(_) => drop((place, proxy)),
+        Ok(_) => drop((place, language, proxy)),
         Err(error) => eprintln!("galaius-desktop: the system showed no notification ({error})"),
     }
 }
 
-/// A file the platform hands over goes to the person's downloads, never over one already there.
+/// A file the platform hands over goes to the person's downloads folder, under a plain name (`rules::download_name`),
+/// never over one already there. Without that folder it is not kept: nothing is ever written elsewhere in his home.
 fn download_path(suggested: &std::path::Path) -> Option<PathBuf> {
-    let folder = dirs::download_dir().or_else(dirs::home_dir)?;
-    let name = suggested.file_name().and_then(|name| name.to_str()).filter(|name| !name.is_empty()).unwrap_or("galaius");
-    let (stem, extension) = name.rsplit_once('.').map_or((name, String::new()), |(stem, extension)| (stem, format!(".{extension}")));
-    (0..1000).map(|n| folder.join(if n == 0 { name.to_owned() } else { format!("{stem} ({n}){extension}") })).find(|path| !path.exists())
+    let folder = dirs::download_dir().filter(|folder| folder.is_dir())?;
+    let name = rules::download_name(&suggested.to_string_lossy());
+    let (stem, extension) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(stem, extension)| (stem, format!(".{extension}")));
+    (0..1000).map(|n| folder.join(if n == 0 { name.clone() } else { format!("{stem} ({n}){extension}") })).find(|path| !path.exists())
 }
 
 /// The tray icon and its menu: the window again, or the end of the app. None where the desktop has no tray.
-fn tray(pixels: Option<Vec<u8>>, proxy: EventLoopProxy<Told>) -> Option<TrayIcon> {
+fn tray(pixels: Option<Vec<u8>>, language: Language, proxy: EventLoopProxy<Told>) -> Option<TrayIcon> {
     let built = std::panic::catch_unwind(move || {
-        let (open, quit) = (MenuItem::new("Ouvrir Galaius", true, None), MenuItem::new("Quitter", true, None));
+        let (open, quit) = (MenuItem::new(language.open_app(), true, None), MenuItem::new(language.quit(), true, None));
         let menu = Menu::new();
         menu.append_items(&[&open, &PredefinedMenuItem::separator(), &quit]).ok()?;
         let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Galaius").with_menu_on_left_click(false);
@@ -442,7 +584,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     gtk::glib::set_prgname(Some("galaius"));
     let event_loop = EventLoopBuilder::<Told>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let theme = kept_theme();
+    let (theme, language) = (kept_theme(), kept_language());
     let pixels = icon_pixels();
     let window = WindowBuilder::new()
         .with_title("Galaius")
@@ -536,12 +678,22 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             PermissionKind::Microphone | PermissionKind::Camera | PermissionKind::DisplayCapture | PermissionKind::Notifications => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
         })
-        .with_download_started_handler(|_, path| match download_path(path) {
-            Some(free) => {
-                *path = free;
-                true
+        .with_download_started_handler({
+            let (origin, proxy) = (origin.clone(), proxy.clone());
+            move |url, path| {
+                // The app's own installer is never taken by the web view, whose page cannot prove it.
+                if rules::installer(&origin, &url) {
+                    let _ = proxy.send_event(Told::Update);
+                    return false;
+                }
+                match download_path(path) {
+                    Some(free) => {
+                        *path = free;
+                        true
+                    }
+                    None => false,
+                }
             }
-            None => false,
         })
         .with_download_completed_handler({
             let proxy = proxy.clone();
@@ -559,7 +711,8 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
         let view = builder.build_gtk(window.default_vbox().ok_or("no place for the web view")?).map_err(|error| format!("no web view ({error})"))?;
         // Each address asked, of the page or of a frame in it (the web view does not say which): the system says
-        // whether his press, or a redirect of the server, asked for it.
+        // whether his press asked for it, or a redirect of the server that follows one (`rules::asked`).
+        let pressed = std::cell::Cell::new(false);
         view.webview().connect_decide_policy(move |_, decision, kind| {
             let Some(mut action) =
                 (kind == PolicyDecisionType::NavigationAction).then(|| decision.dynamic_cast_ref::<NavigationPolicyDecision>()?.navigation_action()).flatten()
@@ -567,7 +720,12 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
                 return false;
             };
             let Some(url) = action.request().and_then(|request| request.uri()) else { return false };
-            if goes(&url, action.is_user_gesture() || action.is_redirect()) {
+            let (gesture, redirect) = (action.is_user_gesture(), action.is_redirect());
+            let asked = rules::asked(pressed.get(), gesture, redirect);
+            if !redirect {
+                pressed.set(asked);
+            }
+            if goes(&url, asked) {
                 decision.use_();
             } else {
                 decision.ignore();
@@ -600,6 +758,8 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         server: server.clone(),
         origin: origin.clone(),
         theme,
+        language,
+        updating: false,
         showing: Showing::Loading,
         was_in: false,
         by_password: false,
@@ -625,7 +785,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         *flow = ControlFlow::Wait;
         match event {
             // The tray is made once the loop runs (the desktop's toolkit is up by then).
-            Event::NewEvents(StartCause::Init) => tray_icon = tray(pixels.clone(), proxy.clone()),
+            Event::NewEvents(StartCause::Init) => tray_icon = tray(pixels.clone(), language, proxy.clone()),
             // Closed with a tray, the app stays: its notifications still come, the tray opens it again.
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 app.keep_held(&view);
