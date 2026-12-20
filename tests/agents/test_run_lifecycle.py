@@ -180,7 +180,7 @@ class _Queue:
         monkeypatch.setattr(handback.messaging, "deliver_message", self.deliver)
         monkeypatch.setattr(relations, "handback_since", lambda **_: 0.0)
 
-    def deliver(self, run_id, message, *, sender, message_id, only_if_idle, turn):
+    def deliver(self, run_id, message, *, sender, message_id, only_if_idle, turn, across_conversations):
         if (item := next((item for item in agent_queue.items(run_id) if item.message_id == message_id), None)) is not None:
             return messaging.Delivery(state="error" if item.state == "failed" else "queued", text="again", run_id=run_id, repeated=True)
         assert agent_queue.enqueue(run_id, message_id=message_id, sender=sender, turn=turn)

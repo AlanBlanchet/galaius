@@ -22,6 +22,7 @@ from galaius.agents import registry as reg
 from galaius.agents.transport.events import Relation
 from galaius.agents.spawn_line import Spawn, SpawnLine
 from tests.support import register_run
+from tests.support.agents import setup_queue
 
 
 def _answered(run_id: str, text: str) -> None:
@@ -55,8 +56,8 @@ def _no_signal(monkeypatch):
 def sent(monkeypatch) -> list[dict]:
     calls: list[dict] = []
 
-    def deliver(run_id, message, *, sender, message_id, only_if_idle, turn):
-        assert only_if_idle and turn.refusal(message, None) is None
+    def deliver(run_id, message, *, sender, message_id, only_if_idle, turn, across_conversations):
+        assert only_if_idle and across_conversations and turn.refusal(message, None) is None
         calls.append({"run_id": run_id, "message": message, "message_id": message_id, "sender": sender})
         reg.record_message_event(from_run=sender, to_run=run_id, text=message, **turn.event_fields())  # as `queue_message`
         return handback.messaging.Delivery(state="queued", text="Queued.", run_id=run_id, queue_id="q")
@@ -890,3 +891,49 @@ def test_a_hand_back_to_a_run_holding_context_resolves_its_model_against_the_rea
         deliveries = handback.hand_back("eng")
     assert [(d.state, d.text) for d in deliveries if d.state == "error"] == []
     assert deliveries and deliveries[0].run_id == "lead"
+
+
+def test_a_report_from_a_run_of_another_conversation_reaches_the_run_that_asked_it(monkeypatch):
+    """2026-12-20: a coordinator's hand-back named its newest reporter as sender, a role's one run that another
+    conversation had started: refused « belongs to a different session », and the critic's verdict it carried beside it
+    never came back (3 h 30 of silence after « I come back with its verdict »). The send itself runs here
+    (`messaging.deliver_message`), its dispatcher alone left out (`setup_queue`)."""
+    provider = setup_queue(monkeypatch)
+    asker, critic, kept = (str(uuid.UUID(int=number)) for number in (1, 2, 3))
+    _ended(asker, 100.0, provider=provider.name, agent="tester", session_id="conversation-a", provider_session_id="vendor-asker")
+    _ended(critic, 150.0, agent="visual-critic", parent_run_id=asker, session_id="conversation-a")
+    _answered(critic, "FAIL: 2 of 5 pages.")
+    register_run(kept, agent="librarian", session_id="conversation-b")
+    with reg.record_lock(kept):
+        reg.note_asker_locked(kept, asker)
+    reg.finish(kept, exit_code=0, first=0)
+    reg._merge_record_locked(kept, {"finished_at": 200.0})
+    _answered(kept, "DONE: rule saved.")
+
+    handed = handback.hand_back(kept)
+
+    assert [(delivery.state, delivery.text) for delivery in handed if delivery.state == "error"] == []
+    queued = [item for item in agent_queue.items(asker) if item.message_id.startswith(handback.HAND_BACK_ID)]
+    assert [item.state for item in queued] == ["pending"]
+    said = reg.message_for(asker, queued[0].message_id).text
+    assert "FAIL: 2 of 5 pages." in said and "DONE: rule saved." in said
+
+
+def test_a_refused_hand_back_is_tried_again_and_its_reason_is_written(monkeypatch, caplog):
+    """A hand-back this computer refuses (its run's login at its limit at that moment, its dispatcher not started) carried
+    nothing and no later look asked it again: 2026-12-18..20, 44 of 89 ended « error », no reason written."""
+    watch = handback.EndWatch()
+    _ended(LEAD, time.time(), agent="main")
+    _ended("eng", time.time(), agent="backend-engineer", parent_run_id=LEAD)
+    _answered("eng", "DONE: pushed.")
+    answers = iter([("error", "ERROR: its login is at its limit."), ("queued", "Queued.")])
+    monkeypatch.setattr(handback.messaging, "deliver_message",
+                        lambda run_id, message, **_: handback.messaging.Delivery(state=(said := next(answers))[0], text=said[1], run_id=run_id))
+
+    with caplog.at_level("ERROR", logger=handback.log.name):
+        assert [delivery.state for delivery in watch.tick()] == ["error"]
+    assert "its login is at its limit" in caplog.text
+    assert set(watch.failed) == {"eng"}
+    watch.failed["eng"].next_at = 0.0               # its pause is over
+
+    assert [delivery.state for delivery in watch.tick()] == ["queued"] and not watch.failed

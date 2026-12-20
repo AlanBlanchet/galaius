@@ -258,6 +258,10 @@ def _resume(asker_id: str) -> messaging.Delivery | None:
         asker.run_id, "\n\n".join(report.section() for report in reports), sender=reports[-1].run_id,
         message_id=f"{HAND_BACK_ID}{asker.finished_at:.6f}-{reports[-1].run_id}-{ended[-1].finished_at:.6f}", only_if_idle=True,
         turn=agent_queue.MessageTurn(reports=tuple(report.run_id for report in reports)),
+        # Its recipient is the run these reports are owed (`owed`: an ask it made, checked when it asked), never an id the
+        # sender names: not held to the newest reporter's conversation. 2026-12-20: that reporter was a role's one run,
+        # started by another conversation; « belongs to a different session », and a critic's verdict beside it never came back.
+        across_conversations=True,
     )
 
 
@@ -384,7 +388,7 @@ class EndWatch(BaseModel):
     #: right after its resume). Read from the store at start, every run a cut ended (`registry.recently_cut`): one that
     #: stopped coming back while this watcher was down ends on its first look (a report already carried is never carried twice).
     held: frozenset[str] = Field(default_factory=lambda: frozenset(run.run_id for run in reg.recently_cut() if run.askers))
-    #: Ended runs whose hand-back raised, each with its tries and when the next one is due (`tick`): the look is never kept
+    #: Ended runs whose hand-back raised or was refused, each with its tries and when the next one is due (`tick`): the look is never kept
     #: while one is held here.
     failed: dict[str, "HandBackFailure"] = Field(default_factory=dict)
     #: The spawn line's own look (`SpawnLine.revive`, `report_lost`) raised at the last look: said once, not at every look.
@@ -407,8 +411,20 @@ class EndWatch(BaseModel):
         self.live, self.looked, self.held = live, now, cut
         return ended
 
+    def _try_again(self, run_id: str, now: float, *, why: str, raised: BaseException | None = None) -> None:
+        """Run `run_id`'s hand-back raised or was refused (`why`): tried again after a growing pause (`HandBackFailure`),
+        said at its first failure and when given up after `HAND_BACK_TRIES`."""
+        failure = HandBackFailure.after(self.failed.get(run_id), now)
+        if failure.tries == 1:
+            log.error("handing back the reports of run %s failed; tried again with growing pauses: %s", run_id[:8], why, exc_info=raised)
+        if failure.tries >= HAND_BACK_TRIES:
+            log.error("handing back the reports of run %s failed %d times (%s): given up", run_id[:8], failure.tries, why)
+            self.failed.pop(run_id, None)
+        else:
+            self.failed[run_id] = failure
+
     def tick(self) -> list[messaging.Delivery]:
-        """`hand_back` for every run that ended since the last look, and each whose hand-back raised at an earlier look
+        """`hand_back` for every run that ended since the last look, and each whose hand-back raised or was refused at an earlier look
         (`failed`); the deliveries it queued. The look is kept for the next watcher only once all of them went through:
         tester c7160575, a look kept before its hand-backs lost their endings for good to a re-exec or one raising between
         the two. A look replayed queues nothing twice (one message per ended turn, `_resume`)."""
@@ -416,17 +432,17 @@ class EndWatch(BaseModel):
         now = time.time()
         for run_id in sorted(set(self.ended()) | {run_id for run_id, failure in self.failed.items() if failure.next_at <= now}):
             try:
-                deliveries.extend(hand_back(run_id))
+                handed = hand_back(run_id)
+            except Exception as error:  # one unreadable record never stops the others; tried again once its pause is over, reported once
+                self._try_again(run_id, now, why=f"{type(error).__name__}: {error}", raised=error)
+                continue
+            deliveries.extend(handed)
+            # One this computer refused (state `error`) carried nothing, and no later look asks it again by itself: tried again
+            # as one that raised. 2026-12-18..20: 44 of 89 hand-backs ended « error », their reason never written.
+            if refused := [delivery for delivery in handed if delivery.state == "error"]:
+                self._try_again(run_id, now, why="; ".join(f"to {delivery.run_id[:8]}: {delivery.text}" for delivery in refused))
+            else:
                 self.failed.pop(run_id, None)
-            except Exception:  # one unreadable record never stops the others; tried again once its pause is over, reported once
-                failure = HandBackFailure.after(self.failed.get(run_id), now)
-                if failure.tries == 1:
-                    log.exception("handing back the reports of run %s failed; tried again with growing pauses", run_id[:8])
-                if failure.tries >= HAND_BACK_TRIES:
-                    log.error("handing back the reports of run %s failed %d times: given up", run_id[:8], failure.tries)
-                    self.failed.pop(run_id, None)
-                else:
-                    self.failed[run_id] = failure
         try:   # a spawn in line whose holder went away is held again; one that could not be is told to the run that asked it (`SpawnLine`)
             line = SpawnLine.here()
             line.revive()
