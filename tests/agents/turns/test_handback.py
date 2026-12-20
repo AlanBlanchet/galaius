@@ -56,8 +56,8 @@ def _no_signal(monkeypatch):
 def sent(monkeypatch) -> list[dict]:
     calls: list[dict] = []
 
-    def deliver(run_id, message, *, sender, message_id, only_if_idle, turn, across_conversations):
-        assert only_if_idle and across_conversations and turn.refusal(message, None) is None
+    def deliver(run_id, message, *, sender, message_id, only_if_idle, turn, across_conversations, keep_unstarted):
+        assert only_if_idle and across_conversations and keep_unstarted and turn.refusal(message, None) is None
         calls.append({"run_id": run_id, "message": message, "message_id": message_id, "sender": sender})
         reg.record_message_event(from_run=sender, to_run=run_id, text=message, **turn.event_fields())  # as `queue_message`
         return handback.messaging.Delivery(state="queued", text="Queued.", run_id=run_id, queue_id="q")
@@ -303,12 +303,13 @@ def test_a_run_waiting_on_its_own_agents_hands_back_its_final_report_once(sent, 
     assert all("Row H live." in call["message"] for call in sent)
 
 
-def test_a_child_still_at_work_holds_the_hand_back(sent, at_work, monkeypatch):
-    """Held without reading what each ended agent owes (`owed`, its messages and its askers'): 2026-11-03 a coordinator's
-    126 agents, each of theirs read too at each end of one, kept this PC's service at 130 % CPU."""
-    _ended("lead", 100.0, agent="main", provider_session_id="vendor-lead")
+def test_a_child_still_at_work_holds_the_hand_back_while_its_reports_gather(sent, at_work, monkeypatch):
+    """Held for `GROUPED_SECONDS` after its asker's turn (never until the last agent: owner 2026-12-20), without reading what
+    each ended agent owes (`owed`, its messages and its askers'): 2026-11-03 a coordinator's 126 agents, each of theirs
+    read too at each end of one, kept this PC's service at 130 % CPU."""
+    _ended("lead", time.time(), agent="main", provider_session_id="vendor-lead")
     for index in range(12):
-        _ended(f"eng-{index:02d}", 200.0 + index, agent="backend-engineer", parent_run_id="lead")
+        _ended(f"eng-{index:02d}", time.time(), agent="backend-engineer", parent_run_id="lead")
     at_work("rev", agent="code-reviewer", parent_run_id="lead")
     read, owed = [], handback.owed
     monkeypatch.setattr(handback, "owed", lambda run: read.append(run.run_id) or owed(run))
@@ -922,7 +923,7 @@ def test_a_report_from_a_run_of_another_conversation_reaches_the_run_that_asked_
 def test_a_refused_hand_back_is_tried_again_and_its_reason_is_written(monkeypatch, caplog):
     """A hand-back this computer refuses (its run's login at its limit at that moment, its dispatcher not started) carried
     nothing and no later look asked it again: 2026-12-18..20, 44 of 89 ended « error », no reason written."""
-    watch = handback.EndWatch()
+    watch = _watch()
     _ended(LEAD, time.time(), agent="main")
     _ended("eng", time.time(), agent="backend-engineer", parent_run_id=LEAD)
     _answered("eng", "DONE: pushed.")
@@ -937,3 +938,192 @@ def test_a_refused_hand_back_is_tried_again_and_its_reason_is_written(monkeypatc
     watch.failed["eng"].next_at = 0.0               # its pause is over
 
     assert [delivery.state for delivery in watch.tick()] == ["queued"] and not watch.failed
+
+
+class _Refusing:
+    """`messaging.deliver_message` for a hand-back, refusing while `refusals` lasts, then queueing as the real one records it."""
+
+    def __init__(self, monkeypatch, refusals: int) -> None:
+        self.left, self.sent = refusals, []
+        monkeypatch.setattr(handback.messaging, "deliver_message", self.deliver)
+
+    def deliver(self, run_id, message, *, sender, message_id, turn, **_):
+        if self.left:
+            self.left -= 1
+            return handback.messaging.Delivery(state="error", text="ERROR: refused here.", run_id=run_id)
+        reg.record_message_event(from_run=sender, to_run=run_id, text=message, event_id=message_id, **turn.event_fields())
+        self.sent.append((run_id, message))
+        return handback.messaging.Delivery(state="queued", text="Queued.", run_id=run_id, queue_id="q")
+
+
+def _watch() -> handback.EndWatch:
+    """A watch whose look hands back and nothing else: no queue sweep, no reports of before it."""
+    return handback.EndWatch(owed_handed=True, queues_swept=time.time())
+
+
+def test_a_hand_back_whose_dispatcher_did_not_start_stays_queued_and_is_started_again(monkeypatch):
+    """A hand-back whose dispatcher could not start was cancelled, and its message id answered « repeated » at every later
+    look: its reports never came again (2026-12-20, read in the code after 44 of 89 hand-backs ended « error »)."""
+    provider = setup_queue(monkeypatch)
+    starts: list[str] = []
+
+    def start(run_id, **_):
+        starts.append(run_id)
+        if len(starts) == 1:
+            raise RuntimeError("its unit could not start")
+        return 1
+
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", start)
+    watch = _watch()
+    asker, critic = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+    _ended(asker, time.time(), provider=provider.name, agent="tester", provider_session_id="vendor-asker")
+    _ended(critic, time.time(), agent="visual-critic", parent_run_id=asker)
+    _answered(critic, "FAIL: 2 of 5 pages.")
+
+    assert [delivery.state for delivery in watch.tick()] == ["error"]
+    assert [item.state for item in agent_queue.items(asker)] == ["pending"], "cancelled behind its reader"
+    watch.failed[critic].next_at = 0.0               # its pause is over
+
+    watch.tick()
+    assert starts == [asker, asker] and not watch.failed
+    assert [item.state for item in agent_queue.items(asker)] == ["pending"]
+
+
+@pytest.mark.parametrize("other_conversation", [False, True], ids=["its-own-agent-still-at-work", "an-agent-of-another-conversation-still-at-work"])
+def test_a_report_goes_without_waiting_for_the_last_agent(sent, at_work, other_conversation):
+    """Owner 2026-12-20: « un rapport part dès que le tour du parent est fini, groupé avec ceux qui arrivent dans les 60 s ;
+    il n'attend jamais le dernier agent, encore moins ceux d'une autre conversation » (a critic's verdict of 12:59 reached its
+    conversation's queue at 15:49, behind two agents of another conversation)."""
+    asker, critic, slow = (str(uuid.UUID(int=number)) for number in (1, 2, 3))
+    _ended(asker, time.time() - 3600, agent="main", session_id="conversation-a")
+    _ended(critic, time.time() - 3000, agent="visual-critic", parent_run_id=asker, session_id="conversation-a")
+    _answered(critic, "FAIL: 2 of 5 pages.")
+    if other_conversation:
+        at_work(slow, agent="librarian", session_id="conversation-b")
+        with reg.record_lock(slow):
+            reg.note_asker_locked(slow, asker)
+    else:
+        at_work(slow, agent="backend-engineer", parent_run_id=asker, session_id="conversation-a")
+
+    assert [delivery.state for delivery in handback.hand_back(critic)] == ["queued"]
+    assert [call["run_id"] for call in sent] == [asker] and "FAIL: 2 of 5 pages." in sent[0]["message"]
+
+
+def test_reports_arriving_within_the_grouping_window_come_as_one_message(sent, at_work, monkeypatch):
+    """Two agents ending seconds apart wake their asker once: the first report waits `GROUPED_SECONDS` for the second, and
+    goes alone at the end of them."""
+    watch = _watch()
+    asker, first, second, third = (str(uuid.UUID(int=number)) for number in (1, 2, 3, 4))
+    _ended(asker, time.time(), agent="main")
+    _ended(first, time.time(), agent="visual-critic", parent_run_id=asker)
+    _answered(first, "FAIL: 2 of 5 pages.")
+    working = at_work(second, agent="tester", parent_run_id=asker)
+    at_work(third, agent="backend-engineer", parent_run_id=asker)
+
+    assert watch.tick() == [] and sent == [] and first in watch.grouping, "sent without the report 60 s would have brought"
+    assert time.time() < watch.grouping[first] <= time.time() + handback.GROUPED_SECONDS
+    working.kill()
+    working.wait()
+    reg.finish(second, exit_code=0, first=0)
+    _answered(second, "PASS: 12 of 12.")
+    watch.grouping[first] = 0.0                     # the window is over, the third still at work
+    monkeypatch.setattr(handback, "GROUPED_SECONDS", 0.0)
+
+    watch.tick()
+    assert [call["run_id"] for call in sent] == [asker]
+    assert "FAIL: 2 of 5 pages." in sent[0]["message"] and "PASS: 12 of 12." in sent[0]["message"]
+
+
+def test_a_hand_back_refused_while_its_readers_login_is_shut_waits_for_its_reopening(monkeypatch):
+    """Owner 2026-12-20: « une limite de compte plus longue qu'une heure : l'attente continue jusqu'à la réouverture ». The
+    tries (`HAND_BACK_TRIES`, about an hour) ended before a five-hour window reopened."""
+    refusing = _Refusing(monkeypatch, refusals=handback.HAND_BACK_TRIES + 4)
+    reopens = time.time() + 5 * 3600
+    shut = [True]
+    monkeypatch.setattr(handback.quota, "shut", lambda *_, **__: type("Shut", (), {"until": reopens})() if shut[0] else None)
+    watch = _watch()
+    _ended(LEAD, time.time(), agent="main")
+    _ended("eng", time.time(), agent="backend-engineer", parent_run_id=LEAD)
+    _answered("eng", "DONE: pushed.")
+
+    for _ in range(handback.HAND_BACK_TRIES + 2):   # each time its wait is said over, the window still shut
+        watch.tick()
+        assert watch.failed["eng"].next_at == reopens and watch.failed["eng"].tries == 0
+        watch.failed["eng"].next_at = 0.0
+    shut[0], refusing.left = False, 0                # the window reopened
+
+    watch.tick()
+    assert [run_id for run_id, _ in refusing.sent] == [LEAD] and not watch.failed
+
+
+def test_a_hand_back_given_up_is_said_in_its_readers_conversation(monkeypatch):
+    """Owner 2026-12-20: « au bout des essais, la conversation du parent le dit en une ligne avec le nom de l'agent et
+    « Réessayer », jamais le silence »."""
+    _Refusing(monkeypatch, refusals=10 ** 6)
+    monkeypatch.setattr(handback.quota, "shut", lambda *_, **__: None)
+    watch = _watch()
+    lead, critic = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+    _ended(lead, time.time(), agent="main")
+    _ended(critic, time.time(), agent="visual-critic", name="visual-critic", parent_run_id=lead)
+    _answered(critic, "FAIL: 2 of 5 pages.")
+
+    for _ in range(handback.HAND_BACK_TRIES + 2):
+        watch.tick()
+        if critic in watch.failed:
+            watch.failed[critic].next_at = 0.0
+
+    said = [event.text for event in relations._messages(lead) if event.from_run == reg.UNDELIVERED_SENDER]
+    assert len(said) == 1 and "visual-critic" in said[0] and "« Réessayer »" in said[0] and critic[:8] not in said[0]
+    assert critic not in watch.failed
+
+
+def test_the_reports_still_owed_to_the_persons_conversation_are_handed_once(sent, monkeypatch):
+    """Owner 2026-12-20: at the first look of this version, the reports of the last 24 h still owed to a conversation the person
+    talks to are handed to it, once: its critic's verdict of four hours ago reaches it; no other run gets its old ones."""
+    monkeypatch.setenv("GALAIUS_AGENT_MESSAGE_EXPIRY_HOURS", "2")
+    now = time.time()
+    lead, critic, old, maker, tester = (str(uuid.UUID(int=number)) for number in (1, 2, 3, 4, 5))
+    _ended(lead, now - 5 * 3600, agent="main")
+    _ended(critic, now - 4 * 3600, agent="visual-critic", parent_run_id=lead)
+    _answered(critic, "FAIL: 2 of 5 pages.")
+    _ended(old, now - 30 * 3600, agent="tester", parent_run_id=lead)
+    _answered(old, "PASS: of two days ago.")
+    _ended(maker, now - 5 * 3600, agent="backend-engineer", parent_run_id=lead)
+    _answered(maker, "DONE: pushed.")
+    reg.record_message_event(from_run=maker, to_run=lead, text="DONE: pushed.", reports=(maker,))   # carried at the time
+    _ended(tester, now - 4 * 3600, agent="tester", parent_run_id=maker)
+    _answered(tester, "PASS: 3 of 3.")
+
+    handback.EndWatch(queues_swept=now).tick()
+    handback.EndWatch(queues_swept=now).tick()      # the next watcher, the service restarted: nothing twice
+
+    assert [call["run_id"] for call in sent] == [lead]
+    assert "FAIL: 2 of 5 pages." in sent[0]["message"] and "of two days ago" not in sent[0]["message"]
+
+
+@pytest.mark.parametrize("member", ["resting", "at-work", "started-from-the-web", "program-upgraded-in-between"])
+def test_a_childs_end_reaches_the_run_that_started_it_whatever_its_state(member, at_work, monkeypatch):
+    """One row per state of the run that asked: resting on its answer with its process kept, at work (handed at its turn's
+    end), a conversation started from the web, and the program restarted on a new version between the two endings."""
+    refusing = _Refusing(monkeypatch, refusals=0)
+    lead, critic = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
+    first = _watch()
+    first.tick()                                     # its look, kept for the watcher after it
+    if member in ("resting", "at-work"):
+        process = at_work(lead, agent="main")
+        reg.raw_events_path(lead).write_text(json.dumps({"type": "system", "subtype": "init", "session_id": "s"}) + "\n")
+        monkeypatch.setattr(reg, "resting", lambda run, **_: member == "resting" and run.run_id == lead)
+    else:
+        _ended(lead, time.time(), agent="main", **({"origin": "web"} if member == "started-from-the-web" else {}))
+    _ended(critic, time.time(), agent="visual-critic", parent_run_id=lead)
+    _answered(critic, "FAIL: 2 of 5 pages.")
+    watch = _watch() if member == "program-upgraded-in-between" else first
+
+    watch.tick()
+    if member == "at-work":
+        assert refusing.sent == [], "handed to a run on its turn"
+        process.kill()
+        process.wait()
+        reg.finish(lead, exit_code=0, first=0)
+        watch.tick()
+    assert [run_id for run_id, _ in refusing.sent] == [lead] and "FAIL: 2 of 5 pages." in refusing.sent[0][1]

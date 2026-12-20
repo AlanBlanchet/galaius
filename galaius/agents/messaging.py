@@ -187,11 +187,12 @@ def _session_id(run) -> str | None:
 def deliver_message(
     run_id: str, message: str, *, sender: str | None = None, environment: Mapping[str, str] | None = None, message_id: str | None = None,
     turn: agent_queue.QueuedTurn = agent_queue.MessageTurn(), only_if_idle: bool = False, for_run: str | None = None,
-    across_conversations: bool = False,
+    across_conversations: bool = False, keep_unstarted: bool = False,
 ) -> Delivery:
     """Record and enqueue one message (`queue_message`); a detached per-run dispatcher performs the resume.
     A message its dispatcher could not start for is cancelled: its caller is told it failed, so it never
-    runs later behind that caller's back.
+    runs later behind that caller's back. `keep_unstarted`: it stays queued instead (the error names its queue item):
+    its caller starts that dispatcher again itself (`handback.EndWatch`, whose report no caller would send a second time).
 
     `environment` is the one the dispatcher and its resumed turn run in, and names the sender
     when `sender` does not (`GALAIUS_RUN_ID`); this process's own when None."""
@@ -202,6 +203,8 @@ def deliver_message(
     refused = start_dispatcher(delivery.run_id, Caller.environ(environment))
     if refused is None:
         return delivery
+    if keep_unstarted:
+        return Delivery(state="error", text=f"ERROR: {refused}", run_id=delivery.run_id, queue_id=delivery.queue_id)
     if delivery.queue_id is not None and not delivery.repeated:
         agent_queue.mark(delivery.run_id, delivery.queue_id, "cancelled", error=refused)
     return Delivery(state="error", text=f"ERROR: {refused}", run_id=delivery.run_id)
