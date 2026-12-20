@@ -209,9 +209,11 @@ impl App {
         std::thread::spawn(move || {
             let opener = {
                 let proxy = proxy.clone();
+                // The page is told which app asks: the browser that allows it then knows an app that updates itself is here.
                 move |url: &str| {
-                    let _ = proxy.send_event(Told::SignInPage(url.to_owned()));
-                    signin::open_browser(url)
+                    let url = format!("{url}&version={}", update::VERSION.replace('+', "%2B"));
+                    let _ = proxy.send_event(Told::SignInPage(url.clone()));
+                    signin::open_browser(&url)
                 }
             };
             let _ = match signin::sign_in(&server, theme, opener) {
@@ -250,7 +252,6 @@ impl App {
             Told::Page(Said::Page { gate: true, theme }) => {
                 self.keep_theme(theme.as_deref());
                 // The session the app held is over (or was never one): the next start asks with none.
-                Session::forget(&self.server);
                 self.keep(None);
                 self.showing = Showing::Gate;
                 if !self.was_in && !self.by_password {
@@ -504,9 +505,8 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
 
     // The window and its web view stand: this program starts well, whatever the server answers.
     update::started_well();
-    // The session kept by the last start; on a computer where only the GPU window signed in, that one's.
+    // The session kept by the last start.
     let kept = kept_session(&server).and_then(|path| std::fs::read_to_string(path).ok()).map(|token| token.trim().to_owned()).filter(|token| !token.is_empty());
-    let kept = kept.or_else(|| Session::load(&server).map(|session| session.token));
     let mut app = App {
         server: server.clone(),
         theme,
