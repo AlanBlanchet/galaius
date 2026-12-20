@@ -96,6 +96,11 @@ fn kept_session(server: &Server) -> Option<PathBuf> {
     Some(data_folder()?.join(format!("session-{}", server.file_name())))
 }
 
+/// Where the app keeps the place of `server`'s platform he was last on: the next start opens there.
+fn kept_place(server: &Server) -> Option<PathBuf> {
+    Some(data_folder()?.join(format!("place-{}", server.file_name())))
+}
+
 fn kept_theme() -> Theme {
     match data_folder().and_then(|folder| std::fs::read_to_string(folder.join("theme")).ok()).as_deref().map(str::trim) {
         Some("dark") => Theme::Dark,
@@ -123,7 +128,8 @@ fn icon_pixels() -> Option<Vec<u8>> {
 }
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
-/// and `notify` for what the platform would otherwise push), and the page's own word once it is drawn.
+/// and `notify` for what the platform would otherwise push), and the page's own word once it is drawn. A platform
+/// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to.
 /// `key`: this start's word, held inside the script alone (the page it runs in, never a frame): the app takes a
 /// platform page's message only with it (`rules::said`).
 fn first_script(key: &str) -> String {
@@ -134,6 +140,8 @@ const key={key};
 const post=message=>{{try{{window.ipc.postMessage(JSON.stringify({{...message,key}}))}}catch{{}}}};
 Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify:(title,body,link)=>post({{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}})}})}});
 if(location.protocol==="about:")return;
+addEventListener("keydown",event=>{{if(event.key==="F5"||((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="r")){{event.preventDefault();location.reload()}}}},true);
+addEventListener("hashchange",()=>post({{kind:"place",place:location.hash}}));
 const tell=()=>{{
   const gate=Boolean(document.querySelector('a[href*="/auth/google/start"],form[action$="/auth/password"]'));
   if(!gate&&!document.querySelector('link[rel="manifest"]'))return;
@@ -266,6 +274,7 @@ impl App {
                 // The session the app held is over (or was never one): the next start asks with none.
                 self.keep(None);
                 self.named = None;
+                self.keep_place(None);
                 self.showing = Showing::Gate;
                 if !self.was_in && !self.by_password {
                     self.sign_in();
@@ -274,6 +283,11 @@ impl App {
             Told::Page(Said::Notify { title, body, link }) => {
                 if !(window.is_visible() && window.is_focused()) {
                     notify(&title, &body, rules::place(link.as_deref()), self.proxy.clone());
+                }
+            }
+            Told::Page(Said::Place { place }) => {
+                if self.showing == Showing::Platform {
+                    self.keep_place(rules::place(Some(&place)));
                 }
             }
             Told::Page(Said::Reopen) => match (&self.sign_in_page, self.showing) {
@@ -332,6 +346,16 @@ impl App {
             }
         }
         ControlFlow::Wait
+    }
+
+    /// `place` is where the next start opens (None: the platform's first place).
+    fn keep_place(&self, place: Option<String>) {
+        if let Some(path) = kept_place(&self.server) {
+            let _ = match place {
+                Some(place) => std::fs::write(path, place),
+                None => std::fs::remove_file(path),
+            };
+        }
     }
 
     fn keep_theme(&mut self, said: Option<&str>) {
@@ -430,6 +454,9 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         .with_window_icon(pixels.clone().and_then(|pixels| Icon::from_rgba(pixels, ICON_SIDE, ICON_SIDE).ok()))
         .build(&event_loop)
         .map_err(|error| format!("no window ({error})"))?;
+    // Where a start's time goes, said on stderr until the platform is drawn: the window, the web view, each page asked.
+    let mark = move |what: &str| eprintln!("galaius-desktop: {what} {} ms after the program started", started.elapsed().as_millis());
+    mark("the window stands");
 
     let folder = data_folder();
     if let Some(folder) = &folder {
@@ -490,7 +517,16 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         })
         .with_on_page_load_handler({
             let (proxy, enter, origin, at_server) = (proxy.clone(), format!("{}/v1/auth/window/enter", server.as_str()), origin.clone(), at_server.clone());
+            let marks = std::sync::atomic::AtomicUsize::new(0);
             move |event, url| {
+                if marks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+                    let path = url.split_once("://").and_then(|(_, rest)| rest.find(['/', '?', '#']).map(|at| &rest[at..])).unwrap_or(&url);
+                    mark(&format!(
+                        "a page {} ({})",
+                        if matches!(event, PageLoadEvent::Started) { "is asked" } else { "is loaded" },
+                        path.split(['?', '#']).next().unwrap_or("")
+                    ));
+                }
                 at_server.store(rules::origin(&url).as_deref() == Some(origin.as_str()), std::sync::atomic::Ordering::Relaxed);
                 if matches!(event, PageLoadEvent::Finished) && url == enter {
                     let _ = proxy.send_event(Told::NoDoor);
@@ -555,12 +591,15 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     #[cfg(not(target_os = "linux"))]
     let view = builder.with_navigation_handler(move |url| goes(&url, true)).build(&window).map_err(|error| format!("no web view ({error})"))?;
 
+    mark("the web view stands");
     // The window and its web view stand: this program starts well, whatever the server answers.
     update::started_well();
     // The session kept by the last start, and its cookie's name: the two lines of the file.
     let written = kept_session(&server).and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
     let mut lines = written.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned);
     let (kept, named) = (lines.next(), lines.next());
+    // Where he was at the last end, unless this start's word names a place.
+    let place = place.or_else(|| rules::place(std::fs::read_to_string(kept_place(&server)?).ok().as_deref()));
     let mut app = App {
         server: server.clone(),
         origin: origin.clone(),

@@ -70,6 +70,11 @@ pub enum Said {
         #[serde(default)]
         link: Option<String>,
     },
+    /// The platform moved to another of its places (`#…`; none: its first one).
+    Place {
+        #[serde(default)]
+        place: String,
+    },
     /// The app's own page: open the sign-in page again.
     Reopen,
     /// The app's own page: the server's sign-in card instead (a password account).
@@ -95,7 +100,7 @@ pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> 
     let Keyed { key: shown, said } = serde_json::from_str(message).ok()?;
     let platform = origin(from).is_some_and(|found| found == server.to_ascii_lowercase());
     match said {
-        Said::Page { .. } | Said::Notify { .. } => (platform && !key.is_empty() && shown == key).then_some(said),
+        Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } => (platform && !key.is_empty() && shown == key).then_some(said),
         Said::Reopen | Said::Password | Said::Retry => from.starts_with("about:").then_some(said),
     }
 }
@@ -212,6 +217,8 @@ mod tests {
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"page","gate":true}"#), None);
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"page","gate":true,"key":""}"#), None);
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"notify","title":"Fini","key":"k2"}"#), None);
+        assert_eq!(said(SERVER, "k1", page, r##"{"kind":"place","place":"#data"}"##), None);
+        assert_eq!(said(SERVER, "k1", page, r##"{"kind":"place","place":"#data","key":"k1"}"##), Some(Said::Place { place: "#data".into() }));
         assert_eq!(said(SERVER, "", page, r#"{"kind":"page","key":""}"#), None);
     }
 
