@@ -1705,7 +1705,8 @@ class MachineAgents(BaseModel):
         """One turn of a continued editor conversation, the opt-in checked on EVERY turn (turning it off stops them too).
         The `first` starts at once, one start per request (under the run's lock); every later one is queued durably under
         the request's id (`EditorTurn`) and started by the run's dispatcher once the turn before it ended, one at a time, in
-        the order sent: a message sent while it answers waits (`turn_end`), as a session's does. A run that continues his
+        the order sent: a message sent while it answers is read after that turn's next tool call where its CLI reads
+        mid-turn (`next_step`), else waits for its end (`turn_end`), as a session's does. A run that continues his
         editor's own session (`continues_in_place`) is refused while another process holds that session open
         (`EditorConversations.refuse_open`): one conversation, one writer. The images it shows (`media`, the run's own)
         are named to it by their files."""

@@ -10,8 +10,14 @@
 # subprocess made galaius read that run's identity: a false red on a green tree), with its own memory ceiling
 # (PREPUSH_TEST_MEMORY, 4G) inside the agents' slice; elsewhere the pushing agent's variables are stripped. The locale is
 # GitHub's too (C.UTF-8, English): a pusher's own language (LANG=fr_FR.UTF-8) made tests asserting English sentences fail.
+# The test files go in parts of PREPUSH_TEST_BATCH (4), PREPUSH_TEST_JOBS (4) parts side by side: a part mostly sleeps (0.3 of a
+# core), and 13 parts one after the other took an hour (2026-12-20). A part red beside the others is run once more alone before
+# it counts; each part's pass is kept at once, so a push cut short goes on from the parts that passed.
 set -uo pipefail
-BATCH="${PREPUSH_TEST_BATCH:-8}" MEMORY="${PREPUSH_TEST_MEMORY:-4G}"
+BATCH="${PREPUSH_TEST_BATCH:-4}" JOBS="${PREPUSH_TEST_JOBS:-4}" MEMORY="${PREPUSH_TEST_MEMORY:-4G}"
+for count in "$BATCH" "$JOBS"; do
+  case "$count" in ''|*[!0-9]*|0*) echo "pre-push: PREPUSH_TEST_BATCH=$BATCH and PREPUSH_TEST_JOBS=$JOBS must be whole numbers above 0" >&2; exit 1;; esac
+done
 # shellcheck disable=SC2068
 changed="$(git log --name-only --diff-filter=d --format= $@ -- '*.py' | sort -u)"
 [ -n "$(git log --name-only --format= $@ | sort -u)" ] || exit 0
@@ -35,10 +41,11 @@ all_files=("${files[@]}")
 
 # A change that passed here once is not retested after a rebase (2026-12-09: a 45 min run lost the race to a moving main eight
 # times, each rebase starting it over). A pass is recorded under the change's own `git patch-id` (the same after a clean rebase):
-# the base it ran on, then its test files. A push of that change on a newer base reruns only the repository's rules (they judge
+# the base it ran on, then the test files that passed, each part's as soon as it passes (2026-12-20: a push killed by its command's
+# one-hour limit at 11 green parts of 13 started over from none). A push of that change on a newer base reruns only the repository's rules (they judge
 # the whole tree) and any test file new to it, unless the base's move touched one of the change's files, one of those tests, a
 # conftest.py or a dependency (pyproject.toml, uv.lock): then everything runs. A single A..B range only; GitHub still runs every test after.
-records="$(git rev-parse --path-format=absolute --git-common-dir)/prepush-passed" key=""
+records="$(git rev-parse --path-format=absolute --git-common-dir)/prepush-passed" key="" kept="" skipped=""
 if [ "$#" = 1 ] && case "$1" in *...*|-*) false ;; *..*) true ;; *) false ;; esac; then
   base="${1%%..*}" tip="${1##*..}"
   key="$(git diff --binary "$base" "$tip" | git patch-id --stable | cut -d' ' -f1)"
@@ -60,27 +67,26 @@ if [ -n "$key" ] && [ -f "$records/$key" ]; then
       for file in "${all_files[@]}"; do
         if printf '%s\n' "$repo_rules" | grep -qFx "$file" || ! tail -n +2 "$records/$key" | grep -qFx "$file"; then files+=("$file"); fi
       done
-      echo "pre-push: this change passed $(( ${#all_files[@]} - ${#files[@]} )) of its test file(s) here on ${passed_on:0:8}; the base moved without touching them: not rerun" >&2
+      kept="$(tail -n +2 "$records/$key" | grep -vFx -f <(printf '%s\n' "$repo_rules") || true)"
+      skipped="pre-push: $(( ${#all_files[@]} - ${#files[@]} )) of this change's test file(s) passed here on ${passed_on:0:8} and nothing they read moved since: not rerun"
     fi
   fi
 fi
 [ -z "${PREPUSH_LIST_ONLY:-}" ] || { [ "${#files[@]}" = 0 ] || printf '%s\n' "${files[@]}"; exit 0; }   # what a push would run, for tests/repo/test_prepush_scan.py
 [ "${#files[@]}" -gt 0 ] || exit 0
-echo "pre-push: ${#files[@]} test file(s) touched by this push, run here first (Linux, batches of ${BATCH}):" >&2
+parts=$(( (${#files[@]} + BATCH - 1) / BATCH )) beside=$(( parts < JOBS ? parts : JOBS ))
+# How long: the seconds one test file took here last time (each part's own time, over its files), 40 before any (2026-12-20: 104 files
+# in 26 parts, 4 at once, 18 min). Said first, with the way past a time limit: a push dies with the command that started it.
+pace="$(cat "$records/pace" 2>/dev/null)"
+case "$pace" in ''|*[!0-9]*) pace=40;; esac
+apart="nohup git push <remote> <commit>:refs/heads/main > push.log 2>&1 &"
+! command -v systemd-run >/dev/null || apart="systemd-run --user --unit=push-<name> -p WorkingDirectory=\"\$PWD\" git push <remote> <commit>:refs/heads/main, read with journalctl --user -u push-<name>"
+echo "pre-push: ${#files[@]} test file(s) touched by this push run here first, in $parts part(s) of $BATCH, $beside at once: about $(( (${#files[@]} * pace / beside + 59) / 60 )) min. A command with a shorter time limit takes the push down with it: start it apart ($apart); a push cut short goes on from the parts that passed." >&2
+[ -z "$skipped" ] || echo "$skipped" >&2
 
-# The batches start when this computer is quiet: its tests have per-test time bounds (90 s, a cold console child, an ffmpeg clip) a
-# computer loaded by the agents running on it breaks (2026-11-19: load average 13 to 107 on 12 cores, a different test red on
-# every push, each passing alone). Waits while the 1-minute load average is over PREPUSH_QUIET_LOAD (default: the core count)
-# for at most PREPUSH_QUIET_SECONDS (default 1200) once per push, then runs anyway; no /proc/loadavg (not Linux): no wait.
-quiet() {
-  [ -r /proc/loadavg ] || return 0
-  local limit="${PREPUSH_QUIET_LOAD:-$(nproc 2>/dev/null || echo 4)}" until=$((SECONDS + ${PREPUSH_QUIET_SECONDS:-1200})) load told=0
-  case "$limit" in ''|*[!0-9.]*) echo "pre-push: PREPUSH_QUIET_LOAD=$limit is no number: not waiting" >&2; return 0;; esac
-  while read -r load _ < /proc/loadavg && awk -v current="$load" -v wanted="$limit" 'BEGIN { exit !(current > wanted) }' && [ "$SECONDS" -lt "$until" ]; do
-    [ "$told" = 0 ] && echo "pre-push: waiting for this computer to be quiet (load average $load, wanted under $limit; at most ${PREPUSH_QUIET_SECONDS:-1200} s)" >&2
-    told=1; sleep $(( until - SECONDS < 15 ? until - SECONDS : 15 ))
-  done
-}
+# No wait for a quiet computer any more: the 1-minute load average stays over the core count all day where agents share capped cores
+# (2026-12-20: load 20 to 35 on 12 cores while their group used 2.6 of its 6), so every push sat out the wait's whole 20 minutes.
+# What it protected (a time-bound test red on a busy computer) is what the second run alone settles.
 
 pytest_batch() {  # files...: one pytest process, as GitHub runs it
   # A per-test bound of 300 s here (GitHub keeps pyproject's 90 s): its thread timeout ends the whole batch process, and a computer
@@ -101,18 +107,52 @@ pytest_batch() {  # files...: one pytest process, as GitHub runs it
 uv run --frozen -q uv build --wheel --quiet --out-dir out/tests/prepush-wheel >/dev/null 2>&1 \
   || echo "pre-push: could not build the wheel (offline?); a wheel test may fail" >&2
 rm -rf out/tests/prepush-wheel
+# The record of this run: the base, then what stays passed from an earlier run; each part adds its files as it passes.
+if [ -n "$key" ] && mkdir -p "$records"; then
+  find "$records" -type f -mtime +14 -delete 2>/dev/null
+  { git rev-parse "$base"; [ -z "$kept" ] || printf '%s\n' "$kept"; } > "$records/$key.$$" && mv "$records/$key.$$" "$records/$key"
+fi
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+passed() {  # index: its files join the record, in one write (parts end side by side)
+  [ -z "$key" ] || printf '%s\n' "${files[@]:$1 * BATCH:BATCH}" >> "$records/$key"
+}
+
+part() {  # index: one part beside the others; its output is shown whole when it is red, its last line when it passed
+  local index="$1" began="$SECONDS" told="red: run once more alone when the others have ended"
+  if pytest_batch "${files[@]:index * BATCH:BATCH}" > "$work/$index.out" 2>&1; then
+    passed "$index"; told="passed"
+  else
+    cat "$work/$index.out" >&2; touch "$work/$index.red"
+  fi
+  echo "$(( SECONDS - began ))" > "$work/$index.seconds"
+  echo "pre-push: part $(( index + 1 ))/$parts $told in $(( SECONDS - began )) s ($(tail -n 1 "$work/$index.out" | cut -c1-80)); $(ls "$work" | grep -c '\.seconds$') of $parts done, $(( SECONDS / 60 )) min in" >&2
+}
+
+worker() {  # takes the next part nobody took (`mkdir` gives it to one worker only), until none is left
+  local index
+  for ((index = 0; index < parts; index++)); do
+    mkdir "$work/$index.taken" 2>/dev/null || continue
+    part "$index"
+  done
+}
+
+for ((job = 0; job < beside; job++)); do worker & done
+wait
 failed=0
-# Once for the whole push (a wait per batch would add up to nine times its bound), and only for tests with time bounds: the
-# repository's rules alone (a re-push after a rebase) start at once.
-[ -z "$(printf '%s\n' "${files[@]}" | grep -vFx -f <(printf '%s\n' "$repo_rules") || true)" ] || quiet
-for ((start = 0; start < ${#files[@]}; start += BATCH)); do
-  pytest_batch "${files[@]:start:BATCH}" >&2 || failed=1
+for ((index = 0; index < parts; index++)); do
+  [ -f "$work/$index.red" ] || continue
+  echo "pre-push: part $(( index + 1 ))/$parts once more, alone:" >&2
+  if pytest_batch "${files[@]:index * BATCH:BATCH}" >&2; then
+    passed "$index"; echo "pre-push: part $(( index + 1 ))/$parts passed alone: its red came from running beside the others" >&2
+  else
+    failed=1
+  fi
 done
 if [ "$failed" = 0 ]; then
-  if [ -n "$key" ] && mkdir -p "$records"; then
-    find "$records" -type f -mtime +14 -delete 2>/dev/null
-    { git rev-parse "$base"; printf '%s\n' "${all_files[@]}"; } > "$records/$key.$$" && mv "$records/$key.$$" "$records/$key"
-  fi
+  spent="$(cat "$work"/*.seconds | awk '{ total += $1 } END { print total + 0 }')"
+  [ -z "$key" ] || echo "$(( spent / ${#files[@]} + 1 ))" > "$records/pace"
   exit 0
 fi
 echo "pre-push: a test this push touches fails here; it would fail GitHub's checks too. Fix it, then push." >&2
