@@ -2,7 +2,8 @@
 //! notifications. The web view keeps its own copy between starts (session, the platform's files, its settings) in the
 //! person's data folder, so a start draws from it at once. Only the platform's pages are shown in it; every other address
 //! opens in the system browser, and the platform's Google sign-in is done there too (Google refuses web views): the app
-//! then enters with the session that sign-in gave it.
+//! then enters with the session that sign-in gave it. A session typed into the server's own card (a password account)
+//! is kept the same way once the server's door has said it is his (`learn_held`).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -51,6 +52,9 @@ enum Told {
     Updated(bool),
     /// The build the server runs now.
     Build(String),
+    /// What the server's door said of a session the app did not sign in to: its token and its cookie's name when it
+    /// is his (`learn_held`), none otherwise.
+    Held(Option<(String, String)>),
     Quit,
 }
 
@@ -87,9 +91,11 @@ struct App {
     sign_in_page: Option<String>,
     /// The session the next start enters with, as kept on disk (`kept_session`).
     kept: Option<String>,
-    /// The name the server gave that session's cookie when the app signed in. None: the app did not sign in (a
-    /// password typed in the server's card), and no session is read out of the web view.
+    /// The name the server gives that session's cookie: told at the app's sign-in, or by its door for a session typed
+    /// into the server's card (`learn_held`). None: no session is read out of the web view.
     named: Option<String>,
+    /// The door is being asked about a session the app did not sign in to: one ask at a time.
+    learning: bool,
     place: Option<String>,
     /// When the program started, until its first platform page is drawn (said once on stderr).
     started: Option<std::time::Instant>,
@@ -125,10 +131,14 @@ fn kept_language() -> Language {
     data_folder().and_then(|folder| std::fs::read_to_string(folder.join("language")).ok()).map_or_else(Language::system, |tag| Language::of(&tag))
 }
 
-/// The cookies the web view would send to `page`, each with its name, the host or domain it was set for, and its value.
+/// A cookie the web view holds: its name, the host or domain it was set for, its value, and whether it is hidden from
+/// page scripts (as the server's session is).
+type Held = (String, Option<String>, String, bool);
+
+/// The cookies the web view would send to `page`.
 /// On Linux they are read from the web view itself, which names a cookie set for a whole domain with its leading dot.
 #[cfg(target_os = "linux")]
-fn held_cookies(view: &WebView, page: &str) -> Vec<(String, Option<String>, String)> {
+fn held_cookies(view: &WebView, page: &str) -> Vec<Held> {
     use webkit2gtk::{CookieManagerExt, WebViewExt, WebsiteDataManagerExt};
     use wry::WebViewExtUnix;
     let Some(manager) = view.webview().website_data_manager().and_then(|manager| manager.cookie_manager()) else { return Vec::new() };
@@ -139,7 +149,7 @@ fn held_cookies(view: &WebView, page: &str) -> Vec<(String, Option<String>, Stri
             .into_iter()
             .map(|mut cookie| {
                 let text = |value: Option<gtk::glib::GString>| value.map(|value| value.to_string());
-                (text(cookie.name()).unwrap_or_default(), text(cookie.domain()), text(cookie.value()).unwrap_or_default())
+                (text(cookie.name()).unwrap_or_default(), text(cookie.domain()), text(cookie.value()).unwrap_or_default(), cookie.is_http_only())
             })
             .collect();
         let _ = said.send(found);
@@ -158,9 +168,14 @@ fn held_cookies(view: &WebView, page: &str) -> Vec<(String, Option<String>, Stri
 /// Elsewhere the library's own list is all there is: it drops a domain's leading dot, so a cookie set for the whole
 /// domain of the server's very host is not told apart there.
 #[cfg(not(target_os = "linux"))]
-fn held_cookies(view: &WebView, page: &str) -> Vec<(String, Option<String>, String)> {
+fn held_cookies(view: &WebView, page: &str) -> Vec<Held> {
     view.cookies_for_url(page)
-        .map(|cookies| cookies.iter().map(|cookie| (cookie.name().to_owned(), cookie.domain().map(str::to_owned), cookie.value().to_owned())).collect())
+        .map(|cookies| {
+            cookies
+                .iter()
+                .map(|cookie| (cookie.name().to_owned(), cookie.domain().map(str::to_owned), cookie.value().to_owned(), cookie.http_only() == Some(true)))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -286,21 +301,66 @@ impl App {
         self.kept = token;
     }
 
-    /// Keeps the session the web view holds now (a renewal changed it since the last look). Read only once the app
-    /// itself signed in, for the platform page drawn at the server's own address, under the one name the server gave
-    /// that session's cookie (`rules::held_session`): no other site's cookie, whatever its name, becomes his session.
+    /// The address of the platform page drawn, when it is the server's own: the only page whose cookies are looked at.
+    fn platform_page(&self, view: &WebView) -> Option<String> {
+        (self.showing == Showing::Platform).then(|| view.url().ok()).flatten().filter(|url| rules::origin(url).as_deref() == Some(self.origin.as_str()))
+    }
+
+    /// Keeps the session the web view holds now (a renewal changed it since the last look). Read only once a session
+    /// is kept and its cookie's name known (the app's own sign-in, or the door's word: `learn_held`), for the platform
+    /// page drawn at the server's own address, under that one name (`rules::held_session`): no other site's cookie,
+    /// whatever its name, becomes his session.
     fn keep_held(&mut self, view: &WebView) {
-        if self.showing != Showing::Platform || self.kept.is_none() {
+        if self.kept.is_none() {
             return;
         }
         let Some(named) = self.named.clone() else { return };
-        let Some(page) = view.url().ok().filter(|url| rules::origin(url).as_deref() == Some(self.origin.as_str())) else { return };
+        let Some(page) = self.platform_page(view) else { return };
         let cookies = held_cookies(view, &page);
-        let held = rules::held_session(&self.origin, &named, cookies.iter().map(|(name, domain, value)| (name.as_str(), domain.as_deref(), value.as_str())))
+        let held = rules::held_session(&self.origin, &named, cookies.iter().map(|(name, domain, value, _)| (name.as_str(), domain.as_deref(), value.as_str())))
             .map(str::to_owned);
         if held.is_some() {
             self.keep(held);
         }
+    }
+
+    /// The platform is drawn with a session the app did not sign in to: he typed his password into the server's own
+    /// card, and the web view holds that session under a name the app was never told (it would be gone at the next
+    /// start: the server's cookie lasts « this browser session »). The program itself shows the server's door, as a
+    /// start does, each cookie that may be it (`rules::may_be_session`: the server's very host, hidden from scripts);
+    /// the one the door sends back under the very name the web view holds it (`rules::door_took`) is his session, kept
+    /// from then on as a browser sign-in's is. Off the window's thread; the door's word comes back as `Told::Held`.
+    fn learn_held(&mut self, view: &WebView) {
+        if self.learning || self.named.is_some() {
+            return;
+        }
+        let Some(page) = self.platform_page(view) else { return };
+        let cookies = held_cookies(view, &page);
+        let asked: Vec<(String, String)> = rules::may_be_session(
+            &self.origin,
+            cookies.iter().map(|(name, domain, value, hidden)| (name.as_str(), domain.as_deref(), value.as_str(), *hidden)),
+        )
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+        if asked.is_empty() {
+            return;
+        }
+        self.learning = true;
+        let (door, proxy) = (self.enter_address(), self.proxy.clone());
+        std::thread::spawn(move || {
+            // The door answers with a redirect: read as it is, never followed.
+            let agent: ureq::Agent =
+                ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(6))).max_redirects(0).http_status_as_error(false).build().into();
+            let his = asked.into_iter().find(|(name, value)| {
+                agent
+                    .get(&door)
+                    .header(ENTER_WITH, value.as_str())
+                    .call()
+                    .is_ok_and(|answer| rules::door_took(name, value, answer.headers().get_all("set-cookie").iter().filter_map(|sent| sent.to_str().ok())))
+            });
+            let _ = proxy.send_event(Told::Held(his.map(|(name, value)| (value, name))));
+        });
     }
 
     /// The browser signs him in; the app's card waits for it.
@@ -350,6 +410,7 @@ impl App {
                     self.fresh(view);
                 }
                 self.keep_held(view);
+                self.learn_held(view);
                 self.keep_theme(theme.as_deref());
                 if let Some(place) = self.place.take() {
                     self.open_place(view, &place);
@@ -453,6 +514,23 @@ impl App {
                                 self.stale = true;
                             }
                         }
+                    }
+                }
+            }
+            Told::Held(his) => {
+                self.learning = false;
+                // No sign-in of the app's own since, and the platform page still runs with that very session (he may
+                // have signed out and in again while the door was asked).
+                if let (Some((token, named)), None, Some(page)) = (his, &self.named, self.platform_page(view)) {
+                    let cookies = held_cookies(view, &page);
+                    let held = rules::held_session(
+                        &self.origin,
+                        &named,
+                        cookies.iter().map(|(name, domain, value, _)| (name.as_str(), domain.as_deref(), value.as_str())),
+                    );
+                    if held == Some(token.as_str()) {
+                        self.named = Some(named);
+                        self.keep(Some(token));
                     }
                 }
             }
@@ -767,6 +845,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         sign_in_page: None,
         kept,
         named,
+        learning: false,
         place,
         started: Some(started),
         proxy: proxy.clone(),

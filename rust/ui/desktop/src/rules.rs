@@ -108,21 +108,63 @@ pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> 
     }
 }
 
-/// The session the web view holds for the server at `server` (its origin), among `cookies` (name, domain, value): the
-/// one cookie named as the server named it at the app's sign-in, set for that very host. A cookie of the same name set
-/// for another host, or for a whole domain, is not his session here.
-pub fn held_session<'a>(server: &str, name: &str, cookies: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str)>) -> Option<&'a str> {
-    let host = server.split_once("://")?.1;
+/// Whether a cookie set for `domain` (as the web view's store names it; none: the page's host alone) is of the very
+/// host of the server at `server` (its origin): never another host's, never a whole domain's.
+fn of_its_host(server: &str, domain: Option<&str>) -> bool {
+    let Some((_, host)) = server.split_once("://") else { return false };
     let host = host
         .strip_prefix('[')
         .and_then(|inside| inside.split_once(']'))
         .map_or_else(|| host.rsplit_once(':').map_or(host, |(host, _)| host), |(inside, _)| inside);
+    domain.is_none_or(|domain| domain.trim_matches(['[', ']']).eq_ignore_ascii_case(host))
+}
+
+/// The session the web view holds for the server at `server` (its origin), among `cookies` (name, domain, value): the
+/// one cookie named as the server names his session's (`name`: told at the app's sign-in, or by its door), set for
+/// that very host. A cookie of the same name set for another host, or for a whole domain, is not his session here.
+pub fn held_session<'a>(server: &str, name: &str, cookies: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str)>) -> Option<&'a str> {
     cookies
         .into_iter()
-        .find(|(named, domain, value)| {
-            !name.is_empty() && *named == name && !value.is_empty() && domain.is_none_or(|domain| domain.trim_matches(['[', ']']).eq_ignore_ascii_case(host))
-        })
+        .find(|(named, domain, value)| !name.is_empty() && *named == name && !value.is_empty() && of_its_host(server, *domain))
         .map(|(_, _, value)| value)
+}
+
+/// How many cookies the server's door is asked about after a sign-in the app did not make.
+pub const PROBED: usize = 4;
+
+/// The cookies that may be a session he typed his way into on the server's own card, among `cookies` (name, domain,
+/// value, hidden from page scripts): set for the server's very host, hidden from every script as a session is, and a
+/// value a header carries as it is. Name and value, at most `PROBED`: which one is his session is the door's to say
+/// (`door_took`).
+pub fn may_be_session<'a>(server: &str, cookies: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str, bool)>) -> Vec<(&'a str, &'a str)> {
+    cookies
+        .into_iter()
+        .filter(|(name, domain, value, hidden)| {
+            *hidden
+                && !name.is_empty()
+                && !value.is_empty()
+                && value.len() <= 512
+                && value.bytes().all(|byte| byte.is_ascii_graphic())
+                && of_its_host(server, *domain)
+        })
+        .map(|(name, _, value, _)| (name, value))
+        .take(PROBED)
+        .collect()
+}
+
+/// Whether the server's door, shown the cookie `name` = `value` by the program itself, says it is his session: among
+/// what its answer sets (`sent`, its `Set-Cookie` lines) is that very value under that very name. The door sends a
+/// value back only for a live session of a person; one the web view holds under another name is not the session its
+/// platform page runs with, and is never kept in its place.
+pub fn door_took<'a>(name: &str, value: &str, sent: impl IntoIterator<Item = &'a str>) -> bool {
+    !name.is_empty()
+        && !value.is_empty()
+        && sent.into_iter().any(|line| {
+            line.split(';')
+                .next()
+                .and_then(|first| first.split_once('='))
+                .is_some_and(|(named, back)| named.trim() == name && back.trim().trim_matches('"') == value)
+        })
 }
 
 /// Whether an address the web view was asked for counts as asked by him. A press says so; a redirect of the server
@@ -283,6 +325,39 @@ mod tests {
         assert_eq!(held_session(SERVER, "__Host-galaius_session", [("__Secure-galaius_session", Some("galaius.example"), "theirs")]), None);
         assert_eq!(held_session(SERVER, "__Host-galaius_session", [("__Host-galaius_session", Some("galaius.example"), "")]), None);
         assert_eq!(held_session(SERVER, "", [("", Some("galaius.example"), "theirs")]), None);
+    }
+
+    #[test]
+    fn a_session_typed_into_the_servers_card_is_among_the_cookies_of_its_very_host_that_no_script_reads() {
+        let held = [
+            ("theme", Some("galaius.example"), "dark", false),
+            ("__Host-galaius_session", Some("galaius.example"), "his-session-token", true),
+            ("__Host-galaius_session", Some("evil.test"), "their-session-token", true),
+            ("__Secure-galaius_session", Some(".galaius.example"), "a-sibling-hosts-token", true),
+            ("empty", Some("galaius.example"), "", true),
+            ("odd", Some("galaius.example"), "two words\r\nx-other: 1", true),
+        ];
+        assert_eq!(may_be_session(SERVER, held), [("__Host-galaius_session", "his-session-token")]);
+        assert_eq!(
+            may_be_session("http://127.0.0.1:8817", [("galaius_local_session", None, "his-session-token", true)]),
+            [("galaius_local_session", "his-session-token")]
+        );
+        // Never more of them than a card's sign-in leaves: the door is not asked about a jar's worth of values.
+        let many: Vec<_> = (0..40).map(|_| ("n", Some("galaius.example"), "some-value", true)).collect();
+        assert_eq!(may_be_session(SERVER, many).len(), PROBED);
+    }
+
+    #[test]
+    fn his_session_is_the_cookie_the_door_sends_back_under_the_very_name_the_web_view_holds_it() {
+        let sent = ["__Host-galaius_session_look=\"\"; Max-Age=0; Path=/", "__Host-galaius_session=his-session-token; HttpOnly; Path=/; SameSite=lax; Secure"];
+        assert!(door_took("__Host-galaius_session", "his-session-token", sent));
+        assert!(door_took("galaius_local_session", "his-session-token", ["galaius_local_session=\"his-session-token\"; Path=/"]));
+        // A dead or look-only session: the door sends nothing back. Another value: not this cookie.
+        assert!(!door_took("__Host-galaius_session", "his-session-token", []));
+        assert!(!door_took("__Host-galaius_session", "his-session-token", ["__Host-galaius_session=another-token; Path=/"]));
+        // A live session held under another name is not the one the platform page runs with: never kept in its place.
+        assert!(!door_took("planted", "their-session-token", ["__Host-galaius_session=their-session-token; Path=/"]));
+        assert!(!door_took("", "", ["=; Path=/"]));
     }
 
     #[test]
