@@ -715,7 +715,7 @@ wheels = [
 
 [[package]]
 name = "galaius"
-version = "0.64.3"
+version = "0.65.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
