@@ -51,8 +51,6 @@ enum Told {
     Updated(bool),
     /// The build the server runs now.
     Build(String),
-    /// What the web view kept of an earlier build is gone.
-    Fresh,
     Quit,
 }
 
@@ -77,6 +75,9 @@ struct App {
     language: Language,
     /// The computer's Galaius program is setting a later version up.
     updating: bool,
+    /// The server's build changed since the last start: the platform's page drops what it kept once it is drawn (a
+    /// page still loading has nothing to ask it of).
+    stale: bool,
     showing: Showing,
     /// The platform was drawn in this start: a sign-in card after that is his own sign-out, and opens no browser.
     was_in: bool,
@@ -181,6 +182,14 @@ fn icon_pixels() -> Option<Vec<u8>> {
             .collect(),
     )
 }
+
+/// What a platform page runs once when the server's build changed: its worker and the files that worker kept go, then
+/// the page is asked again.
+const FRESH: &str = r#"(async()=>{
+try{for(const kept of await navigator.serviceWorker.getRegistrations())await kept.unregister()}catch{}
+try{for(const name of await caches.keys())await caches.delete(name)}catch{}
+location.reload();
+})()"#;
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
 /// and `notify` for what the platform would otherwise push), and the page's own word once it is drawn (with its theme
@@ -337,6 +346,9 @@ impl App {
                     eprintln!("galaius-desktop: the platform is drawn {} ms after the program started", started.elapsed().as_millis());
                 }
                 (self.showing, self.was_in, self.by_password) = (Showing::Platform, true, false);
+                if std::mem::take(&mut self.stale) {
+                    self.fresh(view);
+                }
                 self.keep_held(view);
                 self.keep_theme(theme.as_deref());
                 if let Some(place) = self.place.take() {
@@ -434,17 +446,15 @@ impl App {
                     let kept = std::fs::read_to_string(&path).ok();
                     if kept.as_deref().map(str::trim) != Some(build.as_str()) {
                         let _ = std::fs::write(&path, &build);
-                        // Not at a first start: nothing is kept yet.
+                        // Not at a first start: nothing is kept yet. A page still loading drops it once drawn.
                         if kept.is_some() {
-                            self.fresh(view);
+                            if self.showing == Showing::Platform {
+                                self.fresh(view);
+                            } else {
+                                self.stale = true;
+                            }
                         }
                     }
-                }
-            }
-            Told::Fresh => {
-                // The page is asked again from the server, unless one of the app's own cards is up.
-                if matches!(self.showing, Showing::Loading | Showing::Platform) {
-                    self.enter(view);
                 }
             }
             Told::Quit => {
@@ -465,27 +475,16 @@ impl App {
         }
     }
 
-    /// Drops what the web view kept of the server's pages (its cache, its offline copies, the page's own worker), never
-    /// his session or his settings, then says so (`Told::Fresh`). Linux alone: elsewhere the web view has no such call
-    /// that spares his settings.
-    #[cfg(target_os = "linux")]
+    /// Drops what the platform's page kept of the server's files (its own worker, the copies that worker serves), never
+    /// his session or his settings, then asks the server for the page again. Asked of the page itself, with the web's
+    /// own calls: the same on every system, and only at the server's own address.
     fn fresh(&self, view: &WebView) {
-        use webkit2gtk::{WebViewExt, WebsiteDataManagerExtManual, WebsiteDataTypes};
-        use wry::WebViewExtUnix;
-        let Some(manager) = view.webview().website_data_manager() else { return };
-        let kinds = WebsiteDataTypes::MEMORY_CACHE
-            | WebsiteDataTypes::DISK_CACHE
-            | WebsiteDataTypes::OFFLINE_APPLICATION_CACHE
-            | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
-            | WebsiteDataTypes::DOM_CACHE;
-        let proxy = self.proxy.clone();
-        manager.clear(kinds, gtk::glib::TimeSpan(0), gtk::gio::Cancellable::NONE, move |_| {
-            let _ = proxy.send_event(Told::Fresh);
-        });
+        if view.url().ok().and_then(|url| rules::origin(&url)).as_deref() != Some(self.origin.as_str()) {
+            return;
+        }
+        eprintln!("galaius-desktop: the server's build changed: the kept copy of its pages is dropped");
+        let _ = view.evaluate_script(FRESH);
     }
-
-    #[cfg(not(target_os = "linux"))]
-    fn fresh(&self, _: &WebView) {}
 
     fn keep_language(&mut self, said: Option<&str>) {
         let Some(language) = said.filter(|tag| !tag.trim().is_empty()).map(Language::of) else { return };
@@ -761,6 +760,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         theme,
         language,
         updating: false,
+        stale: false,
         showing: Showing::Loading,
         was_in: false,
         by_password: false,
