@@ -141,7 +141,10 @@ class Watches(Runs):
             await asyncio.sleep(self.handback_seconds)
             try:
                 for delivery in await asyncio.to_thread(watch.tick):
-                    logger.info("run %s handed its agents' reports back: %s", delivery.run_id[:8], delivery.state)
+                    if delivery.state == "error":   # why, in the log: tried again by the watch (`EndWatch.tick`)
+                        logger.warning("run %s not handed its agents' reports: %s", delivery.run_id[:8], delivery.text)
+                    else:
+                        logger.info("run %s handed its agents' reports back: %s", delivery.run_id[:8], delivery.state)
             except Exception:  # one unreadable record never stops the watch
                 logger.exception("handing agents' reports back failed")
 
