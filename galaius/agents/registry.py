@@ -391,6 +391,9 @@ class AgentRun(OlderTokens, ContextGauge):
     #: given to another process is not this run's (Windows reuses pids within minutes). None when
     #: unknown (a record from before it was kept, or a system without start times).
     pid_started: int | None = None
+    #: The raw stream line the turn `pid` runs began at (`begin_turn_locked`): an answer before it is an earlier turn's,
+    #: never this process's (`resting`). None: its first turn, or a record written before it was kept.
+    turn_from: int | None = None
     #: The run's own scope holding `pid` (`own_scope`), recorded with it: the journal says how that unit ended
     #: (out of memory) under its name, never under the pid. None off systemd or until it is known.
     unit: str | None = None
@@ -1815,6 +1818,52 @@ def holds(by: StopActor | None) -> bool:
     return by is not None and by.kind != "agent"
 
 
+#: How long a run's stream must stand still on its answer before its process counts as resting (`resting`): a CLI that
+#: has just heard from something it waited on opens its next turn within moments of that answer.
+REST_SECONDS = 5.0
+#: Per run, the state of its stream (`_stream_source`) `resting` last read no answer on.
+_UNANSWERED: dict[str, str] = {}
+
+
+def resting(run: AgentRun, *, now: float | None = None) -> bool:
+    """`run`'s turn gave its answer and its stream has not moved since (`REST_SECONDS`), yet its process lives on: it
+    holds only what that turn left running behind it (a background command it waits on) and reads nothing sent to it
+    until that ends. 2026-12-20: a coordinator waiting on its agents that way left two of its person's messages unread
+    for a quarter of an hour, each shown as being worked on. Read outside the run's lock (its stream is read)."""
+    if run.kind != "process" or not run.working():
+        return False
+    try:
+        moved = raw_events_path(run.run_id).stat().st_mtime
+    except OSError:
+        return False
+    if (time.time() if now is None else now) - moved < REST_SECONDS:
+        return False
+    # Mid-work with a still stream (a long tool call) is read once per state of that stream, never once a second.
+    source = _stream_source(run.run_id)
+    if _UNANSWERED.get(run.run_id) == source:
+        return False
+    # The answer is this process's own: past where its turn began, no turn claimed after it (`_cuts_nothing`). A turn
+    # still starting up stands as still on the answer of the one before it.
+    from galaius.agents import agent_queue
+    answered = _digest(run).answered
+    if answered is None or answered < (run.turn_from or 0) or not _cuts_nothing(answered, agent_queue.items_seen(run.run_id)):
+        _UNANSWERED[run.run_id] = source
+        return False
+    _UNANSWERED.pop(run.run_id, None)
+    return True
+
+
+def end_resting(run: AgentRun) -> bool:
+    """End the process `run` rests in (`resting`), so what waits for it opens its next turn: its reaper records the
+    ending as the answer it gave (`finish`: a SIGTERM after an answer cuts nothing, the run reads done). False once its
+    record moved on to another process, or nothing could be signalled."""
+    with record_lock(run.run_id):
+        stored = _read_record(run.run_id)
+        if stored is None or stored.pid != run.pid or stored.lifecycle_token != run.lifecycle_token or not stored.process_running():
+            return False
+        return _terminate(stored.pid)
+
+
 def stop(run_id: str, *, by: StopActor | None, expected_lifecycle_token: str | None = None, item_id: str | None = None) -> bool:
     """Ask a run to stop, recording who did (`by`; None: no one, its own subscription cap cut it). Returns False for an
     unknown run rather than raising. A run that had given its answer, no turn since, is ended and stays done
@@ -2261,7 +2310,7 @@ def begin_turn_locked(
     says so in its events, with the model its start asked for: a switch is never only a field rewritten."""
     before = _read_record(run_id)
     updates = {
-        **_process_identity(pid, run_id), "lifecycle_token": secrets.token_hex(16),
+        **_process_identity(pid, run_id), "lifecycle_token": secrets.token_hex(16), "turn_from": raw_line_count(run_id),
         "status": "running", **PREVIOUS_ENDING,
         "pending_model": None, "pending_criterion": None, "pending_reasoning": None,
     }

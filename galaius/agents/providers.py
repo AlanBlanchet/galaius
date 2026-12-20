@@ -1179,8 +1179,8 @@ class ClaudeTurnSettings(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     #: The characters of a Bash command's output kept in the conversation (`bashOutputMaxChars`); the rest goes to a
-    #: file the agent is pointed at.
-    bash_output_chars: int
+    #: file the agent is pointed at. None: the session's own (an editor conversation continued elsewhere keeps his settings).
+    bash_output_chars: int | None = None
     #: Run after each of the turn's own tool calls (`PostToolUse`; what it prints as `additionalContext` the model reads
     #: before its next step), with the note telling the agent which of that context is the person's (`galaius.inbox_hook.NOTE`).
     inbox_hook: str | None = None
@@ -1191,7 +1191,8 @@ class ClaudeTurnSettings(BaseModel):
     close_hook: str | None = None
     #: The name a peer session's SendMessage addresses it by (`-n`): `<role>-<short run id>`. Unnamed, the CLI names a session
     #: after its folder (`<folder>-<2 hex>`) and a resume without `-n` drops the name: no peer finds a run by its role.
-    name: str
+    #: None: the session keeps the name it has (his editor conversation's own).
+    name: str | None = None
     #: No MCP server but the one galaius hands it (`--strict-mcp-config`): none the person configured for himself, so no
     #: credential of his reaches it through one (a community agent, `galaius.agents.catalog.community`).
     isolated: bool = False
@@ -1208,11 +1209,11 @@ class ClaudeTurnSettings(BaseModel):
             **({"SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": self.brief_hook}]}]} if self.brief_hook else {}),
             **({"Stop": [{"hooks": [{"type": "command", "command": self.close_hook, "timeout": CLOSE_TIMEOUT + 15}]}]} if self.close_hook else {}),
         }
-        settings = {"bashOutputMaxChars": self.bash_output_chars, **({"hooks": hooks} if hooks else {}),
+        settings = {**({"bashOutputMaxChars": self.bash_output_chars} if self.bash_output_chars is not None else {}), **({"hooks": hooks} if hooks else {}),
                     **({"claudeMdExcludes": list(self.unloaded)} if self.unloaded else {}),
                     **({"permissions": {"deny": [f"{tool}(/{path})" for path in self.refused for tool in ("Read", "Edit")]}} if self.refused else {})}
         notes = [note for hook, note in ((self.inbox_hook, INBOX_NOTE), (self.brief_hook, BRIEF_NOTE)) if hook]
-        return (["-n", self.name, "--settings", json.dumps(settings)] + (["--append-system-prompt", "\n\n".join(notes)] if notes else [])
+        return ((["-n", self.name] if self.name is not None else []) + ["--settings", json.dumps(settings)] + (["--append-system-prompt", "\n\n".join(notes)] if notes else [])
                 + (["--strict-mcp-config"] if self.isolated else []))
 
 
