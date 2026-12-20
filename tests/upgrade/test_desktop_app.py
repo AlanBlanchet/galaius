@@ -100,7 +100,7 @@ def test_the_first_app_is_replaced_in_his_own_folder_and_its_menu_entry_opens_th
     entry = (tmp_path / "share/applications/galaius.desktop").read_text().splitlines()
     assert f'Exec="{program}" %u' in entry and "Exec=galaius-desktop %u" not in entry
     assert "MimeType=x-scheme-handler/galaius;" in entry and "Icon=galaius" in entry
-    assert state["asked"] == ["desktop/index.json", f"native/{state['name']}", f"native/{state['name']}.sigstore.jsonl"]
+    assert state["asked"] == ["desktop/index.json", f"native/{state['name']}.sigstore.jsonl", f"native/{state['name']}"]   # the proof first
     # Set up once: the next check asks what is offered and fetches nothing.
     state["asked"].clear()
     assert app.ensure() is None and state["asked"] == ["desktop/index.json"]
@@ -120,6 +120,7 @@ def test_an_app_that_hands_over_gets_the_later_program_and_keeps_its_own_menu_en
     ("other sources", "is not"),
     ("altered bytes", "not about this file"),
     ("a file that is no .deb", "not a .deb"),
+    ("other bytes than the proven ones", "not the proven"),
 ])
 def test_an_installer_not_proven_is_never_set_up(pc, why: str, said: str) -> None:
     tmp_path, store, app, state = pc
@@ -131,9 +132,33 @@ def test_an_installer_not_proven_is_never_set_up(pc, why: str, said: str) -> Non
     if why == "a file that is no .deb":
         state["body"] = b"not an installer"
         state["proven"] = (state["name"], hashlib.sha256(state["body"]).hexdigest())
+    if why == "other bytes than the proven ones":   # the server names the proven sha256, and sends something else
+        state["index"] = {"linux": {"system": "linux", "file": state["name"], "sha256": state["proven"][1], "size": len(state["body"])}}
+        state["body"] = state["body"] + b"more"
     outcome = app.ensure()
     assert f"desktop app {OFFERED} not taken" in outcome and said in outcome
     assert not (tmp_path / "share/galaius/desktop/versions").exists() and not (tmp_path / "share/applications").exists()
+
+
+def test_the_proof_is_read_before_the_installer_and_a_refusal_is_not_asked_again_while_this_release_runs(pc) -> None:
+    """A computer whose release is built from other sources fetches the small proof, never the installer, and once."""
+    tmp_path, store, app, state = pc
+    released(tmp_path, store, state, same_sources=False)
+    assert "not taken" in app.ensure()
+    assert state["asked"] == ["desktop/index.json", f"native/{state['name']}.sigstore.jsonl"]
+    state["asked"].clear()
+    assert app.ensure() is None and state["asked"] == ["desktop/index.json"]
+
+
+def test_a_server_that_did_not_answer_is_asked_again(pc, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only what was offered and refused is remembered: a failed read is the network's, tried again at the next check."""
+    tmp_path, store, app, state = pc
+    released(tmp_path, store, state)
+    name, state["name"] = state["name"], "gone.deb"   # the index names the installer; its proof is not there yet
+    state["index"] = {"linux": {"system": "linux", "file": name, "sha256": state["proven"][1], "size": len(state["body"])}}
+    assert "not taken" in app.ensure()
+    state["name"] = name
+    assert f"desktop app {OFFERED} set up" in app.ensure()
 
 
 @pytest.mark.parametrize("held", [OFFERED, "0.3.0+20261101000000", "0.2.0+20261231000000"])

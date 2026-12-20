@@ -112,14 +112,26 @@ class DesktopApp(NativeProgram):
                     return None
                 version = named[1]
                 folder, settled = self.versions / version, self.cache / "settled" / self.program / version
-                if settled.exists() or (folder / "refused").exists():
+                # What this release refused of that file is not asked again while it runs (a check comes every few minutes).
+                refused = self.cache / "refused" / self.program / f"{version}.{commit}"
+                if settled.exists() or (folder / "refused").exists() or refused.exists():
                     return None
-                installer = source.fetch(http, f"native/{name}", 256 << 20)
+                # The small proof first, about this name and the sha256 the server names for it, then the sources: an
+                # installer this computer would refuse is never fetched.
+                digest = str(entry.get("sha256", "")).lower()
                 bundle = source.fetch(http, f"native/{name}{Attestation.suffix}", 1 << 20)
-            built_from = Attestation.read(bundle).verify(name, hashlib.sha256(installer).hexdigest())
-            self.check_sources(built_from, commit)
+                built_from = Attestation.read(bundle).verify(name, digest)
+                self.check_sources(built_from, commit)
+                installer = source.fetch(http, f"native/{name}", 256 << 20)
+            if hashlib.sha256(installer).hexdigest() != digest:
+                raise ReleaseRefused("the bytes the server sent are not the proven ones")
             program, entry_text = self.unpacked(installer)
-        except (httpx.HTTPError, ValueError, TypeError, AttributeError, ReleaseRefused, RuntimeError, OSError, subprocess.TimeoutExpired, tarfile.TarError) as error:
+        except (ReleaseRefused, ValueError, tarfile.TarError) as error:   # what was offered: refused, and remembered
+            if not version:
+                return None
+            self.settle(refused)
+            return self.say("refused", f"desktop app {version} not taken: {error}"[:1000])
+        except (httpx.HTTPError, TypeError, AttributeError, RuntimeError, OSError, subprocess.TimeoutExpired) as error:   # the network, this computer: tried again
             return self.say("refused", f"desktop app {version} not taken: {error}"[:1000]) if version else None
         folder.mkdir(parents=True, exist_ok=True)
         staged, path = folder / f".{self.program}-{os.getpid()}", folder / self.program
