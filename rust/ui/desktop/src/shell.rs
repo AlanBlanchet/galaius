@@ -184,7 +184,7 @@ fn icon_pixels() -> Option<Vec<u8>> {
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
 /// and `notify` for what the platform would otherwise push), and the page's own word once it is drawn (with its theme
-/// and the language it drew in: the address's `lang`, else the browser's, the platform's own rule). A platform
+/// and the language it drew in, which the platform writes on the page; said again when either changes). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
 /// (by a link, by the platform's own history calls, by going back).
 /// `key`: this start's word, held inside the script alone (the page it runs in, never a frame): the app takes a
@@ -205,9 +205,10 @@ addEventListener("hashchange",moved);addEventListener("popstate",moved);
 const tell=()=>{{
   const gate=Boolean(document.querySelector('a[href*="/auth/google/start"],form[action$="/auth/password"]'));
   if(!gate&&!document.querySelector('link[rel="manifest"]'))return;
-  post({{kind:"page",gate,theme:document.documentElement.dataset.theme==="dark"?"dark":"light",lang:String(new URLSearchParams(location.search).get("lang")??navigator.language??"")}});
+  post({{kind:"page",gate,theme:document.documentElement.dataset.theme==="dark"?"dark":"light",lang:String(document.documentElement.lang||navigator.language||"")}});
 }};
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",tell,{{once:true}});else tell();
+new MutationObserver(()=>{{if(document.querySelector('link[rel="manifest"]')&&!document.querySelector('a[href*="/auth/google/start"],form[action$="/auth/password"]'))tell()}}).observe(document.documentElement,{{attributes:true,attributeFilter:["lang","data-theme"]}});
 }})();"#,
         version = serde_json::Value::from(update::VERSION),
         key = serde_json::Value::from(key)
