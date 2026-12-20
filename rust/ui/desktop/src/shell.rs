@@ -25,8 +25,6 @@ use crate::{instance, pages, update};
 /// The header the app enters with: the session its sign-in gave it. A page cannot put a header on a navigation, so no
 /// page signs a web view in to someone else's account.
 const ENTER_WITH: &str = "x-galaius-window-session";
-/// The session cookie, as the server names it on a public address, below a base path, and on a plain loopback one.
-const SESSION_COOKIES: [&str; 3] = ["__Host-galaius_session", "__Secure-galaius_session", "galaius_local_session"];
 const ICON: &[u8] = include_bytes!("../../window/brand/icon.svg");
 const ICON_SIDE: u32 = 128;
 
@@ -45,6 +43,8 @@ enum Told {
     Unreached,
     /// The web view ended on the entry address itself: this server has no door for the app.
     NoDoor,
+    /// A platform link that asked for its own window: shown here instead.
+    Load(String),
     Downloaded(Option<PathBuf>),
     Quit,
 }
@@ -63,6 +63,8 @@ enum Showing {
 
 struct App {
     server: Server,
+    /// The server's origin: the one whose pages are drawn here.
+    origin: String,
     theme: Theme,
     showing: Showing,
     /// The platform was drawn in this start: a sign-in card after that is his own sign-out, and opens no browser.
@@ -73,6 +75,9 @@ struct App {
     sign_in_page: Option<String>,
     /// The session the next start enters with, as kept on disk (`kept_session`).
     kept: Option<String>,
+    /// The name the server gave that session's cookie when the app signed in. None: the app did not sign in (a
+    /// password typed in the server's card), and no session is read out of the web view.
+    named: Option<String>,
     place: Option<String>,
     /// When the program started, until its first platform page is drawn (said once on stderr).
     started: Option<std::time::Instant>,
@@ -119,11 +124,14 @@ fn icon_pixels() -> Option<Vec<u8>> {
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
 /// and `notify` for what the platform would otherwise push), and the page's own word once it is drawn.
-fn first_script() -> String {
+/// `key`: this start's word, held inside the script alone (the page it runs in, never a frame): the app takes a
+/// platform page's message only with it (`rules::said`).
+fn first_script(key: &str) -> String {
     format!(
         r#"(()=>{{
 if(window.top!==window)return;
-const post=message=>{{try{{window.ipc.postMessage(JSON.stringify(message))}}catch{{}}}};
+const key={key};
+const post=message=>{{try{{window.ipc.postMessage(JSON.stringify({{...message,key}}))}}catch{{}}}};
 Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify:(title,body,link)=>post({{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}})}})}});
 if(location.protocol==="about:")return;
 const tell=()=>{{
@@ -133,7 +141,8 @@ const tell=()=>{{
 }};
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",tell,{{once:true}});else tell();
 }})();"#,
-        version = serde_json::Value::from(update::VERSION)
+        version = serde_json::Value::from(update::VERSION),
+        key = serde_json::Value::from(key)
     )
 }
 
@@ -173,29 +182,32 @@ impl App {
         });
     }
 
-    /// `token` is the session the next start enters with (None: none); written only when it changed.
+    /// `token` is the session the next start enters with (None: none), written with its cookie's name (`named`) only
+    /// when it changed.
     fn keep(&mut self, token: Option<String>) {
         if token == self.kept {
             return;
         }
         if let Some(path) = kept_session(&self.server) {
-            let _ = match &token {
-                Some(token) => write_private(&path, token.as_bytes()),
-                None => std::fs::remove_file(&path),
+            let _ = match (&token, &self.named) {
+                (Some(token), Some(named)) => write_private(&path, format!("{token}\n{named}\n").as_bytes()),
+                _ => std::fs::remove_file(&path),
             };
         }
         self.kept = token;
     }
 
-    /// Keeps the session the web view holds now (a renewal changed it since the last look).
+    /// Keeps the session the web view holds now (a renewal changed it since the last look). Read only once the app
+    /// itself signed in, for the platform page drawn at the server's own address, under the one name the server gave
+    /// that session's cookie (`rules::held_session`): no other site's cookie, whatever its name, becomes his session.
     fn keep_held(&mut self, view: &WebView) {
-        if self.showing != Showing::Platform {
+        if self.showing != Showing::Platform || self.kept.is_none() {
             return;
         }
-        let held = view
-            .cookies()
-            .ok()
-            .and_then(|cookies| cookies.into_iter().find(|cookie| SESSION_COOKIES.contains(&cookie.name())).map(|cookie| cookie.value().to_owned()));
+        let Some(named) = self.named.clone() else { return };
+        let Some(page) = view.url().ok().filter(|url| rules::origin(url).as_deref() == Some(self.origin.as_str())) else { return };
+        let Ok(cookies) = view.cookies_for_url(&page) else { return };
+        let held = rules::held_session(&self.origin, &named, cookies.iter().map(|cookie| (cookie.name(), cookie.domain(), cookie.value()))).map(str::to_owned);
         if held.is_some() {
             self.keep(held);
         }
@@ -253,6 +265,7 @@ impl App {
                 self.keep_theme(theme.as_deref());
                 // The session the app held is over (or was never one): the next start asks with none.
                 self.keep(None);
+                self.named = None;
                 self.showing = Showing::Gate;
                 if !self.was_in && !self.by_password {
                     self.sign_in();
@@ -286,6 +299,7 @@ impl App {
             }
             Told::SignedIn(session) => {
                 self.by_password = false;
+                self.named = Some(session.cookie);
                 self.keep(Some(session.token));
                 self.enter(view);
                 self.show(window);
@@ -300,6 +314,11 @@ impl App {
                 if self.showing == Showing::Loading {
                     self.showing = Showing::NoAnswer;
                     let _ = view.load_html(&pages::no_answer(self.theme));
+                }
+            }
+            Told::Load(url) => {
+                if !url.starts_with("about:") && rules::goes(&self.origin, &url) == Goes::Stay {
+                    let _ = view.load_url(&url);
                 }
             }
             Told::Downloaded(path) => {
@@ -419,56 +438,69 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     let mut context = WebContext::new(folder.map(|folder| folder.join("web")));
     let origin = rules::origin(server.as_str()).ok_or_else(|| format!("{} is not a server address", server.as_str()))?;
     let ground = Tokens::built_in().rgb(theme, "surface", "page").unwrap_or(0xffffff);
+    // Where an address asked of the web view goes. `asked`: by his press, or by the server's own redirect; what a frame
+    // or a script asks alone stays out of the app and opens no browser either.
+    let goes = {
+        let (origin, proxy) = (origin.clone(), proxy.clone());
+        move |url: &str, asked: bool| match rules::goes(&origin, url) {
+            Goes::Stay => true,
+            Goes::SignIn => {
+                if asked {
+                    let _ = proxy.send_event(Told::Google);
+                }
+                false
+            }
+            Goes::Browser => {
+                if asked {
+                    let _ = signin::open_browser(url);
+                }
+                false
+            }
+            Goes::Nowhere => false,
+        }
+    };
+    // The page drawn is the platform's (the server's own address): only then are its asks his own.
+    let at_server = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let key = signin::random(24);
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color(((ground >> 16) as u8, (ground >> 8) as u8, ground as u8, 255))
-        .with_initialization_script(first_script())
+        .with_initialization_script(first_script(&key))
         .with_clipboard(true)
         .with_autoplay(true)
-        .with_navigation_handler({
-            let (origin, proxy) = (origin.clone(), proxy.clone());
-            move |url| match rules::goes(&origin, &url) {
-                Goes::Stay => true,
-                Goes::SignIn => {
-                    let _ = proxy.send_event(Told::Google);
-                    false
-                }
-                Goes::Browser => {
-                    let _ = signin::open_browser(&url);
-                    false
-                }
-                Goes::Nowhere => false,
-            }
-        })
-        // A link that asks for its own window: the platform's opens beside the app, anyone else's in the browser.
+        // A link that asks for its own window gets none (a second window would hold the session with none of these
+        // rules): the platform's opens here, anyone else's in the browser.
         .with_new_window_req_handler({
-            let origin = origin.clone();
-            move |url, _| match rules::goes(&origin, &url) {
-                Goes::Stay => NewWindowResponse::Allow,
-                Goes::Browser => {
-                    let _ = signin::open_browser(&url);
-                    NewWindowResponse::Deny
+            let (origin, proxy) = (origin.clone(), proxy.clone());
+            move |url, _| {
+                match rules::goes(&origin, &url) {
+                    Goes::Stay => drop(proxy.send_event(Told::Load(url))),
+                    Goes::Browser => drop(signin::open_browser(&url)),
+                    Goes::SignIn | Goes::Nowhere => {}
                 }
-                Goes::SignIn | Goes::Nowhere => NewWindowResponse::Deny,
+                NewWindowResponse::Deny
             }
         })
         .with_ipc_handler({
             let (origin, proxy) = (origin.clone(), proxy.clone());
             move |request| {
-                if let Some(said) = rules::said(&origin, &request.uri().to_string(), request.body()) {
+                if let Some(said) = rules::said(&origin, &key, &request.uri().to_string(), request.body()) {
                     let _ = proxy.send_event(Told::Page(said));
                 }
             }
         })
         .with_on_page_load_handler({
-            let (proxy, enter) = (proxy.clone(), format!("{}/v1/auth/window/enter", server.as_str()));
+            let (proxy, enter, origin, at_server) = (proxy.clone(), format!("{}/v1/auth/window/enter", server.as_str()), origin.clone(), at_server.clone());
             move |event, url| {
+                at_server.store(rules::origin(&url).as_deref() == Some(origin.as_str()), std::sync::atomic::Ordering::Relaxed);
                 if matches!(event, PageLoadEvent::Finished) && url == enter {
                     let _ = proxy.send_event(Told::NoDoor);
                 }
             }
         })
-        // Only the platform is ever drawn here: its microphone, camera, screen and notification asks are his own.
-        .with_permission_handler(|kind| match kind {
+        // The platform's microphone, camera, screen and notification asks are his own; while any other page is drawn
+        // (the app's cards, an address that is not the server's) every such ask is refused.
+        .with_permission_handler(move |kind| match kind {
+            _ if !at_server.load(std::sync::atomic::Ordering::Relaxed) => PermissionResponse::Deny,
             PermissionKind::Microphone | PermissionKind::Camera | PermissionKind::DisplayCapture | PermissionKind::Notifications => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
         })
@@ -487,10 +519,29 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         });
     #[cfg(target_os = "linux")]
     let view = {
+        use gtk::glib::Cast;
         use tao::platform::unix::WindowExtUnix;
-        use webkit2gtk::{SettingsExt, WebViewExt};
+        use webkit2gtk::{
+            NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt, WebViewExt,
+        };
         use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
         let view = builder.build_gtk(window.default_vbox().ok_or("no place for the web view")?).map_err(|error| format!("no web view ({error})"))?;
+        // Each address asked, of the page or of a frame in it (the web view does not say which): the system says
+        // whether his press, or a redirect of the server, asked for it.
+        view.webview().connect_decide_policy(move |_, decision, kind| {
+            let Some(mut action) =
+                (kind == PolicyDecisionType::NavigationAction).then(|| decision.dynamic_cast_ref::<NavigationPolicyDecision>()?.navigation_action()).flatten()
+            else {
+                return false;
+            };
+            let Some(url) = action.request().and_then(|request| request.uri()) else { return false };
+            if goes(&url, action.is_user_gesture() || action.is_redirect()) {
+                decision.use_();
+            } else {
+                decision.ignore();
+            }
+            true
+        });
         // What wry leaves off: the microphone and camera (voice, meetings), calls, streamed media.
         if let Some(settings) = view.webview().settings() {
             settings.set_enable_media_stream(true);
@@ -500,15 +551,19 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         }
         view
     };
+    // Elsewhere the web view says nothing of who asked: every address is taken as asked by him.
     #[cfg(not(target_os = "linux"))]
-    let view = builder.build(&window).map_err(|error| format!("no web view ({error})"))?;
+    let view = builder.with_navigation_handler(move |url| goes(&url, true)).build(&window).map_err(|error| format!("no web view ({error})"))?;
 
     // The window and its web view stand: this program starts well, whatever the server answers.
     update::started_well();
-    // The session kept by the last start.
-    let kept = kept_session(&server).and_then(|path| std::fs::read_to_string(path).ok()).map(|token| token.trim().to_owned()).filter(|token| !token.is_empty());
+    // The session kept by the last start, and its cookie's name: the two lines of the file.
+    let written = kept_session(&server).and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
+    let mut lines = written.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned);
+    let (kept, named) = (lines.next(), lines.next());
     let mut app = App {
         server: server.clone(),
+        origin: origin.clone(),
         theme,
         showing: Showing::Loading,
         was_in: false,
@@ -516,6 +571,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         sign_in: 0,
         sign_in_page: None,
         kept,
+        named,
         place,
         started: Some(started),
         proxy: proxy.clone(),

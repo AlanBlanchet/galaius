@@ -78,14 +78,43 @@ pub enum Said {
     Retry,
 }
 
-/// Who may say what: a platform page reports itself and notifies; the app's own pages ask for its acts.
-pub fn said(server: &str, from: &str, message: &str) -> Option<Said> {
-    let said: Said = serde_json::from_str(message).ok()?;
+/// A page's message with the word that proves who wrote it (`key`: this start's, held by the app's own script in the
+/// page itself, where no frame reads it).
+#[derive(Deserialize)]
+struct Keyed {
+    #[serde(default)]
+    key: String,
+    #[serde(flatten)]
+    said: Said,
+}
+
+/// Who may say what: a platform page reports itself and notifies; the app's own pages ask for its acts. `from` is the
+/// address of the page drawn, whoever wrote (the web view names no frame): a platform page's word counts only with
+/// `key`, which a frame inside it does not hold.
+pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> {
+    let Keyed { key: shown, said } = serde_json::from_str(message).ok()?;
     let platform = origin(from).is_some_and(|found| found == server.to_ascii_lowercase());
     match said {
-        Said::Page { .. } | Said::Notify { .. } => platform.then_some(said),
+        Said::Page { .. } | Said::Notify { .. } => (platform && !key.is_empty() && shown == key).then_some(said),
         Said::Reopen | Said::Password | Said::Retry => from.starts_with("about:").then_some(said),
     }
+}
+
+/// The session the web view holds for the server at `server` (its origin), among `cookies` (name, domain, value): the
+/// one cookie named as the server named it at the app's sign-in, set for that very host. A cookie of the same name set
+/// for another host, or for a whole domain, is not his session here.
+pub fn held_session<'a>(server: &str, name: &str, cookies: impl IntoIterator<Item = (&'a str, Option<&'a str>, &'a str)>) -> Option<&'a str> {
+    let host = server.split_once("://")?.1;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|inside| inside.split_once(']'))
+        .map_or_else(|| host.rsplit_once(':').map_or(host, |(host, _)| host), |(inside, _)| inside);
+    cookies
+        .into_iter()
+        .find(|(named, domain, value)| {
+            !name.is_empty() && *named == name && !value.is_empty() && domain.is_none_or(|domain| domain.trim_matches(['[', ']']).eq_ignore_ascii_case(host))
+        })
+        .map(|(_, _, value)| value)
 }
 
 /// A link kept only when it is a place of the platform (`#chat?run=…`): never an address, never a script.
@@ -159,17 +188,50 @@ mod tests {
     #[test]
     fn a_page_says_only_what_its_kind_may() {
         let page = "https://galaius.example/plateform/";
-        assert_eq!(said(SERVER, page, r#"{"kind":"page","gate":true,"theme":"dark"}"#), Some(Said::Page { gate: true, theme: Some("dark".into()) }));
         assert_eq!(
-            said(SERVER, page, r##"{"kind":"notify","title":"Fini","link":"#chat/abc"}"##),
+            said(SERVER, "k1", page, r#"{"kind":"page","gate":true,"theme":"dark","key":"k1"}"#),
+            Some(Said::Page { gate: true, theme: Some("dark".into()) })
+        );
+        assert_eq!(
+            said(SERVER, "k1", page, r##"{"key":"k1","kind":"notify","title":"Fini","link":"#chat/abc"}"##),
             Some(Said::Notify { title: "Fini".into(), body: String::new(), link: Some("#chat/abc".into()) })
         );
         // The app's acts are its own pages' alone; a page of the platform, or anyone else's, never asks for them.
-        assert_eq!(said(SERVER, page, r#"{"kind":"password"}"#), None);
-        assert_eq!(said(SERVER, "about:blank", r#"{"kind":"retry"}"#), Some(Said::Retry));
-        assert_eq!(said(SERVER, "about:blank", r#"{"kind":"notify","title":"x"}"#), None);
-        assert_eq!(said(SERVER, "https://evil.test/", r#"{"kind":"page"}"#), None);
-        assert_eq!(said(SERVER, page, "not json"), None);
+        assert_eq!(said(SERVER, "k1", page, r#"{"kind":"password","key":"k1"}"#), None);
+        assert_eq!(said(SERVER, "k1", "about:blank", r#"{"kind":"retry"}"#), Some(Said::Retry));
+        assert_eq!(said(SERVER, "k1", "about:blank", r#"{"kind":"notify","title":"x","key":"k1"}"#), None);
+        assert_eq!(said(SERVER, "k1", "https://evil.test/", r#"{"kind":"page","key":"k1"}"#), None);
+        assert_eq!(said(SERVER, "k1", page, "not json"), None);
+    }
+
+    #[test]
+    fn a_frame_inside_the_platform_page_says_nothing() {
+        // The web view names the page drawn for every message: a frame's word comes « from » the platform too. It
+        // holds no key: it neither ends his session (« the sign-in card is drawn ») nor shows a notification.
+        let page = "https://galaius.example/plateform/";
+        assert_eq!(said(SERVER, "k1", page, r#"{"kind":"page","gate":true}"#), None);
+        assert_eq!(said(SERVER, "k1", page, r#"{"kind":"page","gate":true,"key":""}"#), None);
+        assert_eq!(said(SERVER, "k1", page, r#"{"kind":"notify","title":"Fini","key":"k2"}"#), None);
+        assert_eq!(said(SERVER, "", page, r#"{"kind":"page","key":""}"#), None);
+    }
+
+    #[test]
+    fn only_the_servers_own_cookie_under_the_name_it_gave_is_his_session() {
+        let own = [("theme", Some("galaius.example"), "dark"), ("__Host-galaius_session", Some("galaius.example"), "his")];
+        assert_eq!(held_session(SERVER, "__Host-galaius_session", own), Some("his"));
+        assert_eq!(held_session(SERVER, "__Host-galaius_session", [("__Host-galaius_session", None, "his")]), Some("his"));
+        assert_eq!(held_session("http://127.0.0.1:8817", "galaius_local_session", [("galaius_local_session", Some("127.0.0.1"), "his")]), Some("his"));
+        assert_eq!(held_session("http://[::1]:8817", "galaius_local_session", [("galaius_local_session", Some("[::1]"), "his")]), Some("his"));
+        // Another site's cookie named like ours, first in the jar: never taken, the server's own still is.
+        let mixed = [("__Host-galaius_session", Some("evil.test"), "theirs"), ("__Host-galaius_session", Some("galaius.example"), "his")];
+        assert_eq!(held_session(SERVER, "__Host-galaius_session", mixed), Some("his"));
+        assert_eq!(held_session(SERVER, "__Host-galaius_session", [("__Host-galaius_session", Some("evil.test"), "theirs")]), None);
+        // A cookie for the whole domain (a sibling host can set one), a look-alike host, another of the server's names.
+        assert_eq!(held_session(SERVER, "__Secure-galaius_session", [("__Secure-galaius_session", Some(".galaius.example"), "theirs")]), None);
+        assert_eq!(held_session(SERVER, "__Host-galaius_session", [("__Host-galaius_session", Some("galaius.example.evil.test"), "theirs")]), None);
+        assert_eq!(held_session(SERVER, "__Host-galaius_session", [("__Secure-galaius_session", Some("galaius.example"), "theirs")]), None);
+        assert_eq!(held_session(SERVER, "__Host-galaius_session", [("__Host-galaius_session", Some("galaius.example"), "")]), None);
+        assert_eq!(held_session(SERVER, "", [("", Some("galaius.example"), "theirs")]), None);
     }
 
     #[test]

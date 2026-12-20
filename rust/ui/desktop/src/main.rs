@@ -9,6 +9,7 @@ mod instance;
 mod pages;
 mod rules;
 mod shell;
+mod signed;
 mod update;
 
 use galaius_ui_core::client::Server;

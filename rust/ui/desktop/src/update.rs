@@ -1,8 +1,10 @@
 //! The app updates itself from the server it opens: `GET /install/desktop/index.json` names the installer of each system
-//! with its sha256; a later version than this program's is fetched, checked against that sha256, and kept for the next
-//! start. Nothing asks for a password: on Linux the program is read out of the .deb into the person's own folder and the
-//! installed one hands over to it at start; on Windows the setup (installed for the person alone) runs silently at the
-//! next start. A kept program that did not get as far as its window once is refused for good, and the installed one opens.
+//! with its sha256 and the release signer's signature over this system, that version and that sha256 (`signed.rs`). A
+//! later version than this program's, signed, is fetched, checked against that sha256, and kept for the next start; an
+//! offer without that signature is left alone (the server cannot vouch for what it serves). Nothing asks for a
+//! password: on Linux the program is read out of the .deb into the person's own folder and the installed one hands
+//! over to it at start; on Windows the setup (installed for the person alone) runs silently at the next start. A kept
+//! program that did not get as far as its window once is refused for good, and the installed one opens.
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +13,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::rules::{installer_version, newer};
+use crate::signed;
 
 /// This program's version, as its installer names it (the build's `GALAIUS_DESKTOP_VERSION`: the crate's version and
 /// the commit's time); a build by hand has the crate's alone.
@@ -27,6 +30,9 @@ const LARGEST: u64 = 256 << 20;
 struct Installer {
     file: String,
     sha256: String,
+    /// The release signer's, base64 (`signed::statement`); a server that carries none offers nothing this app takes.
+    #[serde(default)]
+    signature: Option<String>,
 }
 
 /// Where the fetched versions are kept: one folder per version.
@@ -134,6 +140,10 @@ fn fetch(server: &Server) -> Result<Option<String>, String> {
     let folder = kept_folder().ok_or("no folder to keep it in")?.join(version);
     if folder.join("refused").exists() {
         return Ok(None);
+    }
+    // Before one byte of it is fetched: the release signer signed this version of this system with this sha256.
+    if !installer.signature.as_deref().is_some_and(|signature| signed::by_release_signer(SYSTEM, version, &installer.sha256, signature)) {
+        return Err(format!("version {version} is offered without the release signer's signature"));
     }
     let bytes = ureq::get(&format!("{}/install/desktop/{SYSTEM}", server.as_str()))
         .call()
