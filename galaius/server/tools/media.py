@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.media.platform import FOLDER, Media
+from galaius.media.writing import Writer
 from galaius.server.core import instrumented, mcp
 
 #: How every media tool costs money, and how its price is seen first: said in each one's description.
@@ -109,3 +110,23 @@ async def generate_music(prompt: str, max_cost_usd: float | None = None, folder:
 async def generate_sound(prompt: str, seconds: float | None = None, loop: bool = False, max_cost_usd: float | None = None, folder: str = FOLDER, from_files: list[str] | None = None,
                     replaces: str | None = None) -> str:
     return await _asked(lambda: SoundSpec(prompt=prompt, seconds=seconds, loop=loop), max_cost_usd=max_cost_usd, folder=folder, from_files=from_files, replaces=replaces)
+
+
+@mcp.tool(category="media", description=inspect.cleandoc(
+    """Rewrite a message for the person who will read it, with your company's writing model: the answer to what they asked
+    first, everyday words, short full sentences, at most 8 lines, every fact of your draft kept.
+
+    Use this on every message the person reads from you before you send it: a closing message, a question, a notification, a
+    mail draft. text: your draft. asked: what they asked, in their own words. language: a tag (fr, en…); your draft's by
+    default. reader: who reads it and where (« the owner, in a chat », « a question card »). It runs at once on the Galaius
+    platform, a few tenths of a cent charged to the person you work for (Galaius › Facturation): no price to ask first.
+
+    Returns the rewritten message alone. When it could not be rewritten (its facts changed twice, no writing model
+    answered), returns your draft as given after one line starting « NOT REWRITTEN: » that says why: send the draft then."""))
+@instrumented
+async def write(text: str, asked: str = "", language: str | None = None, reader: str = "") -> str:
+    try:
+        made = await asyncio.to_thread(lambda: Writer.rewrite(text, asked=asked, language=language, reader=reader))
+    except (ValidationError, CatalogConnectionError, ValueError, OSError) as error:
+        return f"NOT REWRITTEN: {error}\n\n{text}"
+    return made.text if made.notice is None else f"NOT REWRITTEN: {made.notice}\n\n{made.text}"

@@ -2361,6 +2361,61 @@
      }
     },
     {
+     "name": "write",
+     "description": "Rewrite a message for the person who will read it, with your company's writing model: the answer to what they asked\nfirst, everyday words, short full sentences, at most 8 lines, every fact of your draft kept.\n\nUse this on every message the person reads from you before you send it: a closing message, a question, a notification, a\nmail draft. text: your draft. asked: what they asked, in their own words. language: a tag (fr, en…); your draft's by\ndefault. reader: who reads it and where (« the owner, in a chat », « a question card »). It runs at once on the Galaius\nplatform, a few tenths of a cent charged to the person you work for (Galaius › Facturation): no price to ask first.\n\nReturns the rewritten message alone. When it could not be rewritten (its facts changed twice, no writing model\nanswered), returns your draft as given after one line starting « NOT REWRITTEN: » that says why: send the draft then.",
+     "inputSchema": {
+      "properties": {
+       "text": {
+        "title": "Text",
+        "type": "string"
+       },
+       "asked": {
+        "default": "",
+        "title": "Asked",
+        "type": "string"
+       },
+       "language": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Language"
+       },
+       "reader": {
+        "default": "",
+        "title": "Reader",
+        "type": "string"
+       }
+      },
+      "required": [
+       "text"
+      ],
+      "title": "writeArguments",
+      "type": "object"
+     },
+     "outputSchema": {
+      "properties": {
+       "result": {
+        "title": "Result",
+        "type": "string"
+       }
+      },
+      "required": [
+       "result"
+      ],
+      "title": "writeOutput",
+      "type": "object"
+     },
+     "_meta": {
+      "category": "media"
+     }
+    },
+    {
      "name": "report_issue",
      "description": "Record a problem, missing capability, or feedback about GALAIUS ITSELF — not the\nsite/app you're automating — for the person to read and pass on if they choose. Use when\ngalaius errors in a way that blocks you, behaves unexpectedly, or is missing something you\nneeded.\n\nThe report is saved in a private file on this computer and the answer says where; nothing\ngoes to GitHub or any public place. Set public=True only when the person told you to file\na public issue: then galaius files it on its public tracker when gh is authed, otherwise it\nreturns a prefilled issue link for them to open (tell them). Don't include secrets or\ncredentials; galaius appends its version + platform itself.\nkind: bug | limitation | feedback.",
      "inputSchema": {

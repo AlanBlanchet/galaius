@@ -250,5 +250,11 @@
   "name": "verify_ui",
   "category": "vision",
   "description": "Judge a UI against your LITERAL requirements \u2014 one PASS/FAIL per requirement, each anchored to the exact element it judged. The acceptance complement to review_ui (which DISCOVERS defects): hand it the checklist a freeform critique glosses (\"the coin pill shows a GOLD coin, not a flame\"; \"the bottom nav has exactly 4 tabs\"; \"the FAB does not overlap the tab bar\") and it tests each to the letter \u2014 presence is not enough, the form/color/count/state must match."
+ },
+ {
+  "server": "galaius",
+  "name": "write",
+  "category": "media",
+  "description": "Rewrite a message for the person who will read it, with your company's writing model: the answer to what they asked first, everyday words, short full sentences, at most 8 lines, every fact of your draft kept."
  }
 ]

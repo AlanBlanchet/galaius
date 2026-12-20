@@ -127,6 +127,10 @@ app.command(
     help="Draw images on the Galaius platform, charged to you.",
 )
 app.command(
+    "galaius.cli.commands.write:write", name="write",
+    help="Rewrite a draft in easy words for the person who reads it.",
+)
+app.command(
     "galaius.cli.commands.prompts:prompts_app", name="prompts",
     help="Author and synchronize prompts through a local Git worktree.",
 )
