@@ -43,8 +43,6 @@ enum Told {
     Unreached,
     /// The web view ended on the entry address itself: this server has no door for the app.
     NoDoor,
-    /// A platform link that asked for its own window: shown here instead.
-    Load(String),
     Downloaded(Option<PathBuf>),
     Quit,
 }
@@ -334,11 +332,6 @@ impl App {
                     let _ = view.load_html(&pages::no_answer(self.theme));
                 }
             }
-            Told::Load(url) => {
-                if !url.starts_with("about:") && rules::goes(&self.origin, &url) == Goes::Stay {
-                    let _ = view.load_url(&url);
-                }
-            }
             Told::Downloaded(path) => {
                 if let Some(name) = path.as_ref().and_then(|path| path.file_name()).and_then(|name| name.to_str()) {
                     notify("Téléchargement terminé", name, None, self.proxy.clone());
@@ -499,14 +492,13 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         .with_clipboard(true)
         .with_autoplay(true)
         // A link that asks for its own window gets none (a second window would hold the session with none of these
-        // rules): the platform's opens here, anyone else's in the browser.
+        // rules), and does not take his place in the app either: a web address, the platform's own or anyone else's,
+        // opens in the browser; anything else goes nowhere.
         .with_new_window_req_handler({
-            let (origin, proxy) = (origin.clone(), proxy.clone());
+            let origin = origin.clone();
             move |url, _| {
-                match rules::goes(&origin, &url) {
-                    Goes::Stay => drop(proxy.send_event(Told::Load(url))),
-                    Goes::Browser => drop(signin::open_browser(&url)),
-                    Goes::SignIn | Goes::Nowhere => {}
+                if (url.starts_with("http://") || url.starts_with("https://")) && matches!(rules::goes(&origin, &url), Goes::Stay | Goes::Browser) {
+                    let _ = signin::open_browser(&url);
                 }
                 NewWindowResponse::Deny
             }
