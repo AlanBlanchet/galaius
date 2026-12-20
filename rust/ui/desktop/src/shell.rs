@@ -129,7 +129,8 @@ fn icon_pixels() -> Option<Vec<u8>> {
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
 /// and `notify` for what the platform would otherwise push), and the page's own word once it is drawn. A platform
-/// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to.
+/// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
+/// (by a link, by the platform's own history calls, by going back).
 /// `key`: this start's word, held inside the script alone (the page it runs in, never a frame): the app takes a
 /// platform page's message only with it (`rules::said`).
 fn first_script(key: &str) -> String {
@@ -141,7 +142,10 @@ const post=message=>{{try{{window.ipc.postMessage(JSON.stringify({{...message,ke
 Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify:(title,body,link)=>post({{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}})}})}});
 if(location.protocol==="about:")return;
 addEventListener("keydown",event=>{{if(event.key==="F5"||((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="r")){{event.preventDefault();location.reload()}}}},true);
-addEventListener("hashchange",()=>post({{kind:"place",place:location.hash}}));
+let place=location.hash;
+const moved=()=>{{if(location.hash!==place){{place=location.hash;post({{kind:"place",place}})}}}};
+for(const name of["pushState","replaceState"]){{const own=history[name];history[name]=function(...said){{const done=own.apply(this,said);moved();return done}}}}
+addEventListener("hashchange",moved);addEventListener("popstate",moved);
 const tell=()=>{{
   const gate=Boolean(document.querySelector('a[href*="/auth/google/start"],form[action$="/auth/password"]'));
   if(!gate&&!document.querySelector('link[rel="manifest"]'))return;
