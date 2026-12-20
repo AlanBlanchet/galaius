@@ -911,7 +911,8 @@ def test_a_message_to_a_run_that_answered_and_only_waits_on_a_background_command
         draining.start()
         draining.join(20)
 
-        assert not draining.is_alive() and holding.poll() == -signal.SIGTERM
+        # Windows ends a program by its exit code alone (1), never by a signal.
+        assert not draining.is_alive() and holding.poll() == (1 if sys.platform == "win32" else -signal.SIGTERM)
         assert [item.state for item in agent_queue.items("r1")] == ["replied"]
         [opened] = provider.messages
         assert opened.startswith(f"{agent_queue.FREED_NOTE}\n\n") and opened.endswith("\n\nwhat about plugins?")
