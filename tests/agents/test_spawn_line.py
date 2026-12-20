@@ -14,7 +14,7 @@ import time
 import uuid
 
 import pytest
-from galaius_core import AgentRelation, AgentRevisionRef
+from galaius_core import AgentRelation, AgentRevisionRef, StopActor
 
 from galaius.account.caller import Caller
 from galaius.agents import registry as reg
@@ -313,6 +313,25 @@ def test_the_waiter_is_its_own_process_and_ends_when_taken_out_of_the_line(at_wo
     while reg._alive(holder) and not spawn_line.process_exited(holder):
         assert time.monotonic() < deadline, "the waiter outlived its place"
         time.sleep(0.2)
+
+
+@pytest.mark.parametrize("by", [StopActor(kind="agent", name="lead"), StopActor(kind="terminal")], ids=["an-agent", "the-person"])
+def test_a_waiting_spawn_stopped_under_its_run_record_leaves_the_line_and_never_starts(at_work, started, by):
+    """A start refused at launch leaves its run on record and waits in line under the same id: `agents stop` finds the record,
+    says « Stopped », and the place goes with it (2026-12-20: five runs stopped so started when their turn came)."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    busy = at_work("a")
+    untouched, queued = line.enter(_spawn()), line.enter(_spawn())
+    for waiting in (untouched, queued):
+        register_run(run_id=waiting.run_id, pid=None)   # what its refused first try recorded (`run_agent` registers each candidate)
+    assert reg.stop(queued.run_id, by=by)
+    assert line.describe(queued.run_id[:8]) is None and line.describe(untouched.run_id[:8]) is not None
+    busy.kill()
+    busy.wait()
+    assert line._turn(queued.run_id) == "gone"
+    line.wait(queued.run_id)
+    line.wait(untouched.run_id)   # a record alone takes no place out: the one nobody stopped starts
+    assert started == [untouched.run_id]
 
 
 def test_a_start_cut_off_or_an_unreadable_entry_reads_failed_and_never_refuses(at_work, started):

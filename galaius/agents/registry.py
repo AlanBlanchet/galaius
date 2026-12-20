@@ -1896,6 +1896,12 @@ def stop(run_id: str, *, by: StopActor | None, expected_lifecycle_token: str | N
                 agent_queue.cancel_pending_locked(run_id)
             elif agent_queue.mark_locked(run_id, item_id, "cancelled", error=agent_queue.WITHDRAWN_STOPPED) is None:
                 return False
+            if item_id is None and by is not None:
+                # A start refused at launch left this record and waits in line under the same id (`SpawnLine._defer`): stopped by
+                # someone, its place goes too, or it starts when its turn comes (2026-12-20, five runs). A cap's cut (None) is
+                # resumed by itself: its place stays. Circular layers: spawn_line imports run, which imports this module.
+                from galaius.agents.spawn_line import SpawnLine
+                SpawnLine.here().cancel(run_id)
             waiting = item_id is not None and any(item.state == "pending" for item in agent_queue.items_locked(run_id))
         except (ImportError, OSError, ValueError, RuntimeError):
             return False
