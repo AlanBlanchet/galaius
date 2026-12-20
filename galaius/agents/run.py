@@ -1331,13 +1331,17 @@ def launch_editor_turn(
     """One turn of a conversation the owner began in his editor, continued elsewhere (the machine serving the web): it
     resumes the run's provider session — his editor's own session for a run continuing it (one conversation, one
     coordinator), a copy's for a copy made before. No role, so no peer name (`AheadLaunch.turn_arguments`): the session
-    keeps the model and instructions it was begun with; the permission is the run's recorded one,
+    keeps the model and instructions it was begun with, and of galaius's turn settings only the hook that hands it what is
+    sent while it works (`agent_queue.inbox_hook`, where its CLI reads mid-turn: 2026-12-20, a message sent to one in a long
+    turn waited for that turn's end); the permission is the run's recorded one,
     the environment exactly `environment` (never this process's). `raw_index`: where its attempt's events begin (its queue
     item's, `EditorTurn`), the stream's end when None; `record_locked`: the caller holds `record_lock`."""
     session = run.provider_session_id or run.run_id
     restore_folder(run, provider, session, environment, record_locked=record_locked)
     decides = fence_decides(provider, run.fence, run.permission_mode)
+    reads = provider.takes_turn_settings and agent_queue.reads_next_step(run)
     options = {"permission_mode": run.permission_mode, "fence_decides": decides,
+               **({"turn": ClaudeTurnSettings(inbox_hook=agent_queue.inbox_hook(run.run_id))} if reads else {}),
                # Inside its fence the editor's own galaius entry cannot start: the run's own, alone.
                **({"mcp_config": mesh_config(run_id=run.run_id, role=run.agent, fence=run.fence)} if decides and run.mesh_enabled else {})}
     argv, stdin = carried(provider, message, lambda text: provider.resume_command(session, text, **options), lambda: provider.resume_ahead_command(session, **options))

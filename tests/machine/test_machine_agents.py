@@ -890,7 +890,8 @@ def test_an_editor_conversation_open_in_another_process_is_never_written_from_th
 
 def test_a_message_sent_while_a_continued_conversation_answers_waits_in_its_queue_for_the_next_turn(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """2026-10-30 « stop placing hard rules »: a message to a continued conversation still answering was refused (« send this
-    once it has finished »); it is now queued durably, in its order, for the run's dispatcher to open once that turn ends
+    once it has finished »); it is now queued durably, in its order: read by that turn after its next tool call (its CLI
+    reads mid-turn, 2026-12-20), else opened by the run's dispatcher once that turn ends
     (`test_messages_to_a_continued_editor_conversation_wait_in_its_queue_and_open_its_turns_in_order`)."""
     agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
     _, inside = _editor(tmp_path, base, base / "project" / "src")
@@ -907,7 +908,7 @@ def test_a_message_sent_while_a_continued_conversation_answers_waits_in_its_queu
     run = reg.get_run(str(started.run_id))
     assert run is not None
     answers = [agents.continue_turn(run, text, request_id=uuid4()) for text in ("second", "third")]
-    assert [answer.reads_at for answer in answers] == ["turn_end", "turn_end"] and turns == ["first"]
+    assert [answer.reads_at for answer in answers] == ["next_step", "next_step"] and turns == ["first"]
     # Each carries its folder's marks to the dispatcher, whose environment is its first caller's.
     assert [(item.turn.kind, item.state, getattr(item.turn, "marks", None)) for item in agent_queue.items(run.run_id)] == [("editor", "pending", {PROJECT_SETTINGS_OFF: "1"})] * 2
     assert [event.text for event in reg.read_messages(run.run_id)] == ["first", "second", "third"]

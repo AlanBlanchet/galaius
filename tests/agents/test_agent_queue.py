@@ -3,8 +3,10 @@
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from types import SimpleNamespace
@@ -769,7 +771,7 @@ def test_every_agent_turn_runs_under_galaius_settings_and_gets_its_task_back_aft
     """First turn and resumed turn alike: the role's compaction point and Bash output as `--settings` (which beat
     the user's own on 2.1.288), and a `SessionStart` hook that hands a compacted conversation its recorded task back
     (cut, saying so, past `LIMIT`) with the launch note saying what it is; a session that merely starts or resumes gets nothing. An editor conversation's
-    turn carries none of it: the owner's own settings apply. A fenced run gets no brief: its record is out of reach there;
+    turn carries of it only the hook that hands it what is sent while it works: the owner's own settings apply. A fenced run gets no brief: its record is out of reach there;
     an unreadable record says so and fails the hook, which the CLI records and goes past."""
     monkeypatch.setattr(reg, "active_interpreter", lambda: sys.executable)
     task = "- fix the footer"
@@ -854,6 +856,69 @@ def test_a_message_to_a_working_run_is_read_after_its_next_own_tool_call_and_set
 
     assert [item.state for item in agent_queue.items("r2")] == ["replied"] and provider.messages == []
     assert not (tmp_path / "shadowed").exists()
+
+
+def test_a_message_to_a_continued_editor_conversation_in_a_long_turn_is_read_after_its_next_tool_call(monkeypatch, tmp_path):
+    """2026-12-20: a message he sent to his editor conversation, continued from the web and in a long turn, waited for that
+    turn's end (shown as being worked on meanwhile). Its turns carry the inbox hook and nothing else of galaius's settings
+    (his own apply); the message is read at the turn's next tool call, his words under the person's heading, no card."""
+    provider = setup_queue(monkeypatch)
+    provider.reads_mid_turn = True
+    monkeypatch.setattr(reg, "active_interpreter", lambda: sys.executable)
+    run = reg.get_run("r1").model_copy(update={"agent": None, "pid": os.getpid(), "cwd": str(tmp_path)})
+    reg.save_run(run)
+    sent = messaging.deliver_message("r1", "also check the footer", sender=reg.PERSON_SENDER, turn=agent_queue.EditorTurn())
+    assert sent.reads_at == "next_step"
+    heading = inbox_hook.HEADING.format(who=inbox_hook.OPERATOR)
+    assert agent_queue.inject("r1") == [f"{heading}\n\nalso check the footer"]
+    assert [item.state for item in agent_queue.items("r1")] == ["running"]
+
+    launched: list[list[str]] = []
+    monkeypatch.setattr(agent_run, "_spawn_turn", lambda provider, argv, run, **rest: launched.append(argv))
+    monkeypatch.setattr(agent_run, "restore_folder", lambda *args, **rest: None)
+    agent_run.launch_editor_turn(ClaudeCodeProvider(), run.model_copy(update={"provider": "claude"}), "go on", environment={})
+    [argv] = launched
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    assert list(settings) == ["hooks"] and list(settings["hooks"]) == ["PostToolUse"] and "-n" not in argv
+    assert settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"] == agent_queue.inbox_hook("r1")
+    assert argv[argv.index("--append-system-prompt") + 1] == inbox_hook.NOTE
+
+
+def test_a_message_to_a_run_that_answered_and_only_waits_on_a_background_command_opens_its_turn_now(monkeypatch):
+    """2026-12-20: a coordinator had answered and kept its process up for a background wait on its agents; two messages he
+    then sent stayed unread for a quarter of an hour (the dispatcher waited for that process to end). Such a process is
+    ended once a message waits behind it, the run reads done on the answer it gave, and the message opens the next turn,
+    told that its background commands were ended. A turn still starting up on an earlier answer is never taken for one."""
+    provider = setup_queue(monkeypatch)
+    monkeypatch.setattr(reg, "REST_SECONDS", 0.0)
+    holding = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    try:
+        with reg.open_raw_events("r1", append=True) as stream:
+            stream.write(json.dumps({"type": "result", "is_error": False, "session_id": "vendor"}).encode() + b"\n")
+        run = reg.begin_turn("r1", pid=holding.pid)   # a turn began after that answer, nothing written yet
+        assert run is not None and not reg.resting(run)
+        with reg.open_raw_events("r1", append=True) as stream:
+            stream.write(json.dumps({"type": "assistant", "session_id": "vendor", "message": {"content": [{"type": "text", "text": "done; I wait for my agents"}]}}).encode() + b"\n")
+            stream.write(json.dumps({"type": "result", "is_error": False, "session_id": "vendor"}).encode() + b"\n")
+        assert reg.resting(run)
+
+        def reap() -> None:   # as the launcher that started that turn does
+            reg.finish("r1", exit_code=holding.wait(), first=1, expected_pid=holding.pid, expected_lifecycle_token=run.lifecycle_token)
+
+        threading.Thread(target=reap, daemon=True).start()
+        messaging.deliver_message("r1", "what about plugins?", sender=reg.PERSON_SENDER)
+        draining = threading.Thread(target=agent_queue.dispatch, args=("r1",), daemon=True)
+        draining.start()
+        draining.join(20)
+
+        assert not draining.is_alive() and holding.poll() == -signal.SIGTERM
+        assert [item.state for item in agent_queue.items("r1")] == ["replied"]
+        [opened] = provider.messages
+        assert opened.startswith(f"{agent_queue.FREED_NOTE}\n\n") and opened.endswith("\n\nwhat about plugins?")
+        assert reg.get_run("r1").status == "done"
+    finally:
+        holding.kill()
+        holding.wait()
 
 
 def test_a_compaction_waits_for_the_running_turn_and_is_settled_only_by_the_compaction(monkeypatch):

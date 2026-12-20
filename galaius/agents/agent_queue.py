@@ -68,6 +68,12 @@ _WORKING_PAUSE_SECONDS = 1.0
 _HUB_LOOK_SECONDS = 0.5
 #: Runs whose hand-off to another provider was refused (`fallback.hand_on`) in this dispatcher: their turn goes to their own provider.
 _HANDOFF_REFUSED: set[str] = set()
+#: Runs whose resting process this dispatcher ended for a message waiting behind it (`_free_resting`): the turn that message
+#: opens is told so, once (`FREED_NOTE`).
+_FREED: set[str] = set()
+#: What a turn opens on when its run's background commands were ended for it (`_free_resting`).
+FREED_NOTE = ("[Galaius: this run had given its answer and was only waiting on background commands when the message below came; "
+              "they were ended so it is read now. Start again any of them you still need.]")
 _DISPATCHER_RECOVERY_TIMEOUT = 30.0
 
 log = logging.getLogger(__name__)
@@ -293,16 +299,16 @@ class CompactionTurn(QueuedTurn):
 
 
 class EditorTurn(MessageTurn):
-    """A message to a conversation the owner began in his editor and continues from the web (`launch_editor_turn`): a
-    turn of its own once the one before it ended, his words as he wrote them, the copy resumed as it was begun (no
-    role, so no policy); refused once this PC's owner turned continuing off (`galaius machine agents --continue off`)."""
+    """A message to a conversation the owner began in his editor and continues from the web (`launch_editor_turn`): read
+    by the turn running after its next tool call like any message (its turns carry the inbox hook), else a turn of its own
+    once the one before it ended; his words as he wrote them, the copy resumed as it was begun (no role, so no policy,
+    and no card of where it stands); refused once this PC's owner turned continuing off (`galaius machine agents --continue off`)."""
 
     kind: Literal["editor"] = "editor"  # pyright: ignore[reportIncompatibleVariableOverride]
     #: Its folder's marks when sent (`MachineAgents.folder_marks`): the dispatcher's environment is its first caller's,
     #: so a turn in a folder placed from the web carries its own (`PROJECT_SETTINGS_OFF`, `UNTRUSTED_FOLDERS`).
     marks: dict[Annotated[str, Field(max_length=80)], Annotated[str, Field(max_length=32_000)]] = Field(
         default_factory=dict, max_length=8, exclude_if=lambda value: not value)
-    mid_turn = False
     policed = False
 
     @classmethod
@@ -321,7 +327,7 @@ class EditorTurn(MessageTurn):
         if message is None:
             return None
         text = self._inline(run, message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run)))
-        return "\n\n".join(part for part in (heading(message, run, mid_turn=False), text) if part)
+        return "\n\n".join(part for part in (heading(message, run, mid_turn=mid_turn), text) if part)
 
     def launch(self, run: reg.AgentRun, prompt: str, *, raw_index: int) -> ContinuationHandle:
         # Circular layers: machine and run import this module.
@@ -1156,7 +1162,9 @@ def inject(run_id: str) -> list[str]:
     if not said and not note:
         return []
     # After the messages: hook context opening with the person's own heading is theirs (`inbox_hook.NOTE`).
-    return [*sorted((text for _, text in said), key=lambda text: not text.startswith(persons)), *([note] if note else []), card(run, mid_turn=True)]
+    # Where it stands is a role run's: a conversation continued from his editor is resumed as it was begun (`EditorTurn`).
+    stands = [card(run, mid_turn=True)] if not said or any(item.turn.policed for item, _ in said) else []
+    return [*sorted((text for _, text in said), key=lambda text: not text.startswith(persons)), *([note] if note else []), *stands]
 
 
 #: What a turn has read of the messages sent to it: handed to that turn, or a turn opened on it.
@@ -1399,6 +1407,20 @@ def _hand_on_locked(run_id: str) -> None:
         log.warning("agent queue %s: no dispatcher for the item sent again: %s", path(run_id), error)
 
 
+def _free_resting(run_id: str) -> bool:
+    """End the process `run_id` rests in (`reg.resting`: its answer given, only what it left running behind it keeps it up)
+    when a message waits that no step of a turn will read there, so that message opens the next turn now instead of when
+    those background commands end; that turn is told (`FREED_NOTE`). True when it ended one. Outside the run's lock."""
+    run = reg.get_run(run_id)
+    if run is None or run.held_at is not None or not any(item.state == "pending" and _due(item) for item in items_seen(run_id)):
+        return False
+    if not (reg.resting(run) and reg.end_resting(run)):
+        return False
+    log.info("agent queue %s: its run rested on background commands with a message waiting: process %s ended", path(run_id), run.pid)
+    _FREED.add(run_id)
+    return True
+
+
 def _settled(run_id: str, claimed: QueueItem | None, lifecycle: ContinuationHandle) -> None:
     """Wait for the turn `lifecycle` runs for item `claimed`, parkable meanwhile (`parking`), then settle it; None: its
     item left the queue while this process was parked, so only the run's resume ends."""
@@ -1407,6 +1429,10 @@ def _settled(run_id: str, claimed: QueueItem | None, lifecycle: ContinuationHand
             parking.PARKING.running(parking.Turn(run_id=run_id, item_id=claimed.id, pid=lifecycle.process.pid, raw_index=lifecycle.raw_index,
                                                  lifecycle_token=lifecycle.lifecycle_token, stderr_fd=lifecycle.stderr_file.fileno()),
                                     ended=lifecycle.completed.is_set)
+    # A turn that answered and stays up for what it left running reads nothing queued behind it: ended for the next one.
+    while not lifecycle.completed.wait(_WORKING_PAUSE_SECONDS):
+        with suppress(OSError, ValueError):
+            _free_resting(run_id)
     code = lifecycle.wait()
     if claimed is not None:
         settle(run_id, claimed, code)
@@ -1426,6 +1452,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
             recover: tuple[QueueItem, reg.AgentRun] | None = None
             handoff: tuple[QueueItem, reg.AgentRun, str] | None = None   # made after the lock (`fallback.hand_on`: the spawn takes it)
             handed_to: tuple["walk.LeftWhy | None", str, UUID | None] = (None, "", None)   # why and where it goes, said once the successor took it
+            rests = False   # its turn runs in a process this dispatcher does not wait on: looked at after the lock (`_free_resting`)
             faulted: tuple[QueueItem, reg.AgentRun, str, Exception] | None = None   # likewise (`fallback.relaunch_fresh`)
             pause, only_a_place = _POLL_SECONDS, False
             if (stopped := reg.get_run(run_id)) is not None and not stopped.working():
@@ -1449,6 +1476,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                     return
                 if run.working():
                     item, pause = None, _WORKING_PAUSE_SECONDS
+                    rests = pending is not None
                 elif running is not None:
                     # The previous dispatcher may have died after the provider child finished but
                     # before it could persist the item's terminal state. Inspect the transcript
@@ -1486,6 +1514,9 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                             prompt = item.turn.prompt(run, item.message_id)
                             if prompt is not None and isinstance(item.turn, MessageTurn) and (note := withdrawn_note_locked(run_id)):
                                 prompt = f"{note}\n\n{prompt}"
+                            if prompt is not None and isinstance(item.turn, MessageTurn) and run_id in _FREED:
+                                _FREED.discard(run_id)
+                                prompt = f"{FREED_NOTE}\n\n{prompt}"
                             if prompt is None:
                                 _replace_item_locked(
                                     run_id, item.id, state="failed", finished_at=time.time(),
@@ -1582,6 +1613,10 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                     if attempt_state is not None:
                         reg.end_resume_locked(run_id)
                 continue
+            if rests:
+                with suppress(OSError, ValueError):
+                    if _free_resting(run_id):
+                        pause = _POLL_SECONDS
             if item is None:
                 if only_a_place:
                     parking.PARKING.rest(run_id, pause)
