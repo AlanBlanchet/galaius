@@ -219,13 +219,21 @@ def agents_stop(run_id: str) -> None:
 @agents_app.command(name="work-for")
 def agents_work_for(run_id: str) -> None:
     """Say the agent running this command works for run RUN_ID: its record lists RUN_ID among the runs that asked it
-    (`asked_by`), as a message RUN_ID sent it would. Only an agent's own record: run from inside an agent run."""
-    caller, asker = os.environ.get("GALAIUS_RUN_ID") or "", reg.resolve_run_id(run_id)
-    if reg.get_run(caller) is None:
-        print("ERROR: work-for names who the running agent works for; run it from inside an agent run (GALAIUS_RUN_ID).")
+    (`asked_by`), as a message RUN_ID sent it would. Only an agent's own record: the run this process belongs to
+    (`messaging.asking_run`, never a variable it could set). RUN_ID is a run of its conversation or one that already wrote
+    to it, as a spawn `--for` holds it (`Spawn.naming_refusal`): its report is handed to RUN_ID across conversations
+    (`handback._resume`), so a run never lists a conversation that asked it nothing."""
+    caller, asker = messaging.asking_run() or "", reg.resolve_run_id(run_id)
+    if (own := reg.get_run(caller)) is None:
+        print("ERROR: work-for names who the running agent works for; run it from inside an agent run.")
         raise SystemExit(1)
-    if asker is None:
+    if asker is None or (named := reg.get_run(asker)) is None:
         print(f"ERROR: no agent run {run_id!r}.")
+        raise SystemExit(1)
+    wrote = any(event.to_run == caller and asker in (event.from_run, event.for_run) for event in reg.read_messages(caller))
+    if not (reg.same_conversation(own, named) or wrote):
+        print(f"ERROR: {asker[:8]} is a run of another conversation that sent {caller[:8]} nothing: a run works for one of its "
+              "conversation or one that asked it.")
         raise SystemExit(1)
     with reg.record_lock(caller):
         reg.note_asker_locked(caller, asker)

@@ -664,11 +664,17 @@ def _prune(root: Path) -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def defanged(text: str) -> str:
+    """`text` with whatever could pass for what Galaius writes made plain (`_FORGED`): `‹` for the bracket of a Galaius
+    heading or a delimiter's `<`, `> ` before a heading at a line's start."""
+    return _FORGED.sub(lambda found: "> " if not found.group() else "‹", text)
+
+
 def quote(text: str, limit: int | None = REPORT_MAX) -> str:
     """Strangers' `text` as an agent reads it: at most `limit` characters, as it reads (`visible`), no credential in it
     (`_SECRET`), whatever could pass for what Galaius writes defanged (`_FORGED`: `‹` for a bracket or a delimiter's `<`,
     `> ` before a heading), between delimiters made for this one read, which its writer never saw."""
-    neutral = _FORGED.sub(lambda found: "> " if not found.group() else "‹", _SECRET.sub("(credential removed)", visible(text)))
+    neutral = defanged(_SECRET.sub("(credential removed)", visible(text)))
     neutral = neutral if limit is None or len(neutral) <= limit else f"{neutral[:limit]}\n… (clipped)"
     tag = f"community-text-{secrets.token_hex(8)}"
     return f"<{tag}>\n{neutral}\n</{tag}>"
@@ -685,7 +691,7 @@ def gist(text: object, limit: int) -> str:
     and « a run of no role » in a spawn-lost notice)."""
     bare = _WRAPPER.sub("", _SECRET.sub("(credential removed)", visible(str(text or ""))))
     first = next((line for line in bare.splitlines() if line.strip()), "")
-    line = plain_line(_FORGED.sub(lambda found: "> " if not found.group() else "‹", first), limit + 1)
+    line = plain_line(defanged(first), limit + 1)
     return f"{line[:limit].rstrip()}…" if len(line) > limit else line
 
 
