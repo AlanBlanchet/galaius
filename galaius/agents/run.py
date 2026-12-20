@@ -226,6 +226,19 @@ def _named_programs(rule: str) -> frozenset[str]:
     return frozenset(name for name in (criteria.provider_require(), criteria.provider_prefer()) if name)
 
 
+def _of_program(model: str, programs: Iterable[str]) -> tuple[str | None, str]:
+    """A plain model id asked the way galaius prints a row, `<program>/<id>` (« claude/claude-opus-5-5 » on a run card, in a
+    refusal): that program and its bare id, the prefix ours and never the vendor's (2026-12-20: handed whole to its CLI, « the
+    selected model may not exist », remembered as the vendor refusing that login). (None, `model`) for any other id: the catalogue's
+    own, an endpoint's (`ollama/…`, `resolve_model`'s), a namespace no program here is named after."""
+    program, _, rest = model.partition("/")
+    if not rest or program not in programs or Model.by_id(model) is not None:
+        return None, model
+    while rest.startswith(f"{program}/") and Model.by_id(rest) is None:   # the prefix twice, as a card of such a start printed it
+        rest = rest[len(program) + 1:]
+    return program, rest
+
+
 def _held_keys(pinned: RunSubscription, rule: str) -> dict[str, list[RunSubscription]]:
     """Per key program `rule` names (`_named_programs`) other than the program `pinned` runs, the subscriptions on this
     PC holding his key of it, under the caps a start from the server last named for each (`Subscription.limits`; none
@@ -256,11 +269,12 @@ def _ranked_candidates(
     universe = [p for p in PROVIDERS.values() if not _keyed(p) or p in providers] + [p for p in providers if p.name not in PROVIDERS]
     allowed = {p.name for p in providers}
     if not is_criterion(model):
-        row = Model.by_id(model)
+        program, name = _of_program(model, {*PROVIDERS, *allowed})
+        row = Model.by_id(name)
         candidates = tuple(
-            reg.LaunchCandidate(provider=p.name, model=model, rank=0,
+            reg.LaunchCandidate(provider=p.name, model=name, rank=0,
                                 catalog_id=row.catalog_id if row is not None else None)
-            for p in universe if p.name in allowed and (row is None or p.can_run(row, env))
+            for p in universe if p.name in allowed and program in (None, p.name) and (row is None or p.can_run(row, env))
         )
         if not candidates:
             names = ", ".join(sorted(allowed)) or "none"

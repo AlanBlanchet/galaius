@@ -250,6 +250,45 @@ def test_plain_model_unavailable_for_selected_provider_names_pool(team):
         rank_candidates("b-strong", {}, providers=[alpha])
 
 
+@pytest.mark.parametrize(("asked", "candidates"), [
+    pytest.param("beta/b-strong", [("beta", "b-strong", "vendor-b/b-strong")], id="a-catalogued-model-of-the-named-program"),
+    pytest.param("alpha/not-in-the-catalogue", [("alpha", "not-in-the-catalogue", None)], id="a-model-the-catalogue-lacks"),
+    pytest.param("alpha/alpha/a-mid", [("alpha", "a-mid", "vendor-a/a-mid")], id="the-prefix-twice-as-a-run-card-once-printed-it"),
+    # A prefix naming no program here is an endpoint's or a vendor's own: untouched (`resolve_model`), offered to every CLI as before.
+    pytest.param("ollama/some-model", [("alpha", "ollama/some-model", None), ("beta", "ollama/some-model", None)], id="another-prefix-untouched"),
+    pytest.param("a-mid", [("alpha", "a-mid", "vendor-a/a-mid")], id="the-bare-id-as-before"),
+])
+def test_a_model_named_as_galaius_prints_it_is_its_programs_bare_id(team, asked, candidates):
+    """Every line of galaius names a row `<program>/<model>` (a run card, a refusal: « claude/claude-opus-5-5 »). Asked back in
+    that form it is that program's model, the prefix ours and never the vendor's: 2026-12-20, six starts asked so handed their CLI
+    the whole string, the vendor answered the model may not exist, and that was remembered as its refusal of the login."""
+    found = rank_candidates(asked, {}, providers=list(team))
+    assert [(c.provider, c.model, c.catalog_id) for c in found] == candidates
+
+
+def test_a_model_named_with_a_program_outside_the_pool_is_refused_as_its_bare_id_is(team):
+    alpha, _ = team
+    with pytest.raises(ModelUnavailable, match="alpha.*beta/b-strong"):
+        rank_candidates("beta/b-strong", {}, providers=[alpha])
+
+
+@pytest.mark.parametrize(("asked", "program", "goes_to"), [
+    pytest.param("alpha/a-weak", "alpha", "a-weak", id="asked-with-its-program-the-bare-id-is-what-the-cli-hears"),
+    pytest.param("a-weak", "alpha", "a-weak", id="asked-bare-as-before"),
+    # Named for a program this turn is not on: its role's rule alone, never a resume refused for good (`agent_queue._permanent`).
+    pytest.param("beta/b-strong", "alpha", "a-mid", id="asked-of-another-program-its-roles-rule"),
+])
+def test_a_resumed_turn_asks_the_vendor_the_bare_id_of_a_model_named_with_its_program(team, monkeypatch, asked, program, goes_to):
+    """The guard of 2026-12-20: runs started « --model claude/claude-opus-5-5 » died at each resumed turn, their CLI handed
+    `claude/claude-opus-5-5` (« There's an issue with the selected model »)."""
+    from galaius.agents.limits import walk
+
+    monkeypatch.setattr(walk, "PROVIDERS", run_module.PROVIDERS)
+    policy = run_module.load_policy()
+    run = register_run("named", pid=None, provider=program, agent="tester", model="a-mid", requested_model=asked, requested_criterion=CRITERION)
+    assert run_module.resume_model(run, policy, {}, provider=run_module.PROVIDERS[program])[1] == goes_to
+
+
 @pytest.mark.asyncio
 async def test_failed_auth_probe_has_its_own_skip_reason(team, tmp_path):
     alpha, beta = team

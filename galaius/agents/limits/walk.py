@@ -229,11 +229,12 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
     if (asked := run.requested_model) and asked != criterion:
         # What its start asked by name goes first, its role's rule behind it, as `run_agent` walked it: a later turn never falls to the
         # role's rule alone (2026-11-29: runs spawned --model claude-opus-5-5 took every later turn on Sonnet, the rule's first row).
-        first = ranked(asked)
-        if run.parent_run_id is not None:   # an agent's choice narrows its role's list (`_clearing`); one it no longer ranks: the rule alone
-            with suppress(run_module.ModelUnavailable):
-                table = tuple({(row.provider, row.model): row for row in (*run_module._clearing(first, table, agent=run.agent, asked=asked), *table)}.values())
-        else:
+        # A name no program of this turn runs (asked of another program than the one its turn is on): the rule alone, never a resume
+        # refused for good (`agent_queue._permanent`).
+        with suppress(run_module.ModelUnavailable):
+            first = ranked(asked)
+            if run.parent_run_id is not None:   # an agent's choice narrows its role's list (`_clearing`); one it no longer ranks: the rule alone
+                first = run_module._clearing(first, table, agent=run.agent, asked=asked)
             table = tuple({(row.provider, row.model): row for row in (*first, *table)}.values())
     if context_tokens:
         window = lambda row: run_module._context_of(row.model, table)   # noqa: E731
