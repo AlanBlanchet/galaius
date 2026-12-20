@@ -10,6 +10,7 @@ for each run `EndWatch` sees end (the machine service's loop, `machines.MachineR
 import json
 import logging
 import math
+import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
@@ -24,7 +25,7 @@ from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
 from galaius.agents.transport.events import AgentEvent
 from galaius.agents import registry as reg
-from galaius.agents.catalog.community import CommunityAgent, defanged, gist, named, quote
+from galaius.agents.catalog.community import CommunityAgent, gist, named, quote, visible
 from galaius.agents.catalog.relations import live, one_read, owed
 from galaius.agents.limits import quota
 from galaius.agents.spawn_line import SpawnLine
@@ -50,6 +51,20 @@ GROUPED_SECONDS = 60.0
 #: The statuses of a parent whose turn ended on its own (a conversation's done turn reads "waiting"); a person's stop or a
 #: failure is never resumed behind them.
 _ENDED_ITS_TURN = frozenset({"done", "waiting"})
+
+
+#: What in a report could pass for a line of the hand-back carrying it: the bracket opening a Galaius heading
+#: (`relations.heading`), and a section heading of its own shape (`Report.section`: « ## <agent> <id> — <status> »). A
+#: report's own headings are its words and stay as written.
+_OURS = re.compile(r"\[(?=\s*galaius)|^(?=\s*##\s+\S.*\s[0-9a-f]{8}\s+[—–-]\s+\S+\s*$)", re.IGNORECASE)
+
+
+def _plain(text: str) -> str:
+    """A report's `text` with each line that reads (`visible`: a full-width bracket, a zero-width character inside the
+    word) as one of ours (`_OURS`) made plain: `‹` for that bracket, `> ` before that heading. Every other line is kept
+    as its run wrote it."""
+    return "\n".join(_OURS.sub(lambda found: "> " if not found.group() else "‹", read) if _OURS.search(read := visible(line)) else line
+                     for line in text.split("\n"))
 
 
 class Report(BaseModel):
@@ -119,8 +134,8 @@ class Report(BaseModel):
         if self.community is not None:
             text = quote(self.text or "(it ended without a final message)")
             return f"## {self.community.label()} {self.run_id[:8]} — {self.status}\n{text}"
-        # A report is its run's own words, steered by what it read: nothing in it passes for a line of ours (`defanged`).
-        text = defanged(self.text if limit is None or len(self.text) <= limit else self._clipped(limit))
+        # A report is its run's own words, steered by what it read: no line of it passes for one of ours (`_plain`).
+        text = _plain(self.text if limit is None or len(self.text) <= limit else self._clipped(limit))
         lead = f"{self.relaunched}\n" if self.relaunched else ""
         return f"## {self.agent or 'agent'} {self.run_id[:8]} — {self.status}\n{lead}{text or '(it ended without a final message)'}"
 
