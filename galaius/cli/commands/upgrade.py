@@ -8,6 +8,7 @@ from cyclopts import App
 
 from galaius.config.user import UserConfig
 from galaius.upgrade.check import UpgradeCheck
+from galaius.upgrade.desktop_app import DesktopApp
 from galaius.upgrade.native import NativeProgram
 from galaius.upgrade.store import Runtime, RuntimeStore
 
@@ -47,6 +48,18 @@ def upgrade_check(background: bool = False) -> None:
         return
     # Compiling takes minutes: the unattended check does it, never one a person is waiting on.
     NativeProgram(store=check.store, enabled=check.config.native_build, server=UpgradeCheck.server()).ensure()
+    # The desktop app, where there is one: its later version, proven here, set up in the person's own folder.
+    DesktopApp(store=check.store, server=UpgradeCheck.server()).ensure()
+
+
+@upgrade_app.command(name="desktop")
+def upgrade_desktop() -> None:
+    """Set up the desktop app's later version now, when the server offers one that proves itself (no password)."""
+    check = UpgradeCheck.configured()
+    said = DesktopApp(store=check.store, server=UpgradeCheck.server()).ensure()
+    print(said or "The desktop app is current here, or this computer has none.")
+    if said is not None and " set up in " not in said:
+        sys.exit(1)
 
 
 @upgrade_app.command(name="use")
