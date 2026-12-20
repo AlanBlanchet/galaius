@@ -83,3 +83,95 @@ def test_a_change_that_passed_reruns_only_the_repository_rules_after_a_rebase_it
     git(tmp_path, "commit", "-qm", "moved")
     git(tmp_path, "rebase", "-q", "main", "change")
     assert listed(tmp_path, "main..change") == (everything if rerun else ["tests/repo/test_folder_size.py"])
+
+
+#: Stands for `uv` on the hook's PATH: `uv run … pytest … <files>` records each call (how many run at that moment, then its files) under
+#: `.fake/` of the repository it runs in; a file named in `.fake/red/` fails that many times; with `.fake/together` a call passes only once
+#: a second one has started beside it. Anything else `uv` is asked (the wheel build) passes.
+FAKE_UV = r"""#!/usr/bin/env bash
+case " $* " in *" pytest "*) ;; *) exit 0 ;; esac
+files=""; for word in "$@"; do case "$word" in tests/*) files="$files $word" ;; esac; done
+state=.fake; mkdir -p "$state/running" "$state/started"
+touch "$state/running/$$" "$state/started/$$"
+echo "$(ls "$state/running" | wc -l | tr -d ' ')$files" >> "$state/calls"
+code=0
+if [ -f "$state/together" ]; then
+  code=1
+  for _ in $(seq 200); do [ "$(ls "$state/started" | wc -l)" -ge 2 ] && { code=0; break; }; sleep 0.1; done
+fi
+for file in $files; do
+  left="$(cat "$state/red/$(basename "$file")" 2>/dev/null || echo 0)"
+  [ "$left" -gt 0 ] && { echo $((left - 1)) > "$state/red/$(basename "$file")"; echo "FAILED $file"; code=1; }
+done
+rm -f "$state/running/$$"
+exit "$code"
+"""
+
+
+def pushing(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """A repository whose change `main..change` touches two modules, each named by one test file, and the environment a push of it runs
+    the scan in: three parts of one file, two at once, a `uv` that stands for the tests, no user manager (each part a plain process)."""
+    repo, tools = tmp_path / "repo", tmp_path / "tools"
+    (repo / "tests" / "repo").mkdir(parents=True)
+    (repo / "galaius").mkdir()
+    tools.mkdir()
+    (repo / "tests" / "repo" / "test_folder_size.py").write_text("def test_x(): pass\n")
+    for name in ("a", "b"):
+        (repo / "galaius" / f"{name}.py").write_text("x = 1\n")
+        (repo / "tests" / f"test_{name}.py").write_text(f"import galaius.{name}\n")
+    (repo / ".gitignore").write_text(".fake/\n")
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "checkout", "-qb", "change")
+    for name in ("a", "b"):
+        (repo / "galaius" / f"{name}.py").write_text("x = 2\n")
+    git(repo, "commit", "-qam", "change")
+    (tools / "uv").write_text(FAKE_UV)
+    (tools / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+    for tool in tools.iterdir():
+        tool.chmod(0o755)
+    (repo / ".fake" / "red").mkdir(parents=True)
+    return repo, {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "PREPUSH_TEST_BATCH": "1", "PREPUSH_TEST_JOBS": "2"}
+
+
+def push(repo: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(SCAN), "main..change"], cwd=repo, capture_output=True, text=True, env=environment, timeout=120)
+
+
+def calls(repo: Path) -> list[str]:
+    return (repo / ".fake" / "calls").read_text().splitlines()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")
+def test_the_parts_run_side_by_side_and_the_first_line_says_how_long_and_how_to_push_past_a_time_limit(tmp_path: Path) -> None:
+    """2026-12-20: 13 parts one after the other, each mostly asleep, took an hour; the command that pushed had a one-hour limit and died at 11 of 13."""
+    repo, environment = pushing(tmp_path)
+    (repo / ".fake" / "together").touch()   # a part passes only while another runs beside it
+    done = push(repo, environment)
+    assert done.returncode == 0, done.stderr
+    first = done.stderr.splitlines()[0]
+    assert "3 test file(s)" in first and "3 part(s)" in first and "2 at once" in first and "about 1 min" in first, first
+    assert "time limit" in first and "git push" in first and "goes on" in first, first
+    assert [line for line in done.stderr.splitlines() if "3 of 3 done" in line], done.stderr   # a line of progress per part
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")
+@pytest.mark.parametrize(("reds", "pushed"), [(1, True), (2, False)], ids=["red-beside-the-others", "red-alone-too"])
+def test_a_red_part_is_run_once_more_alone_before_it_counts_and_a_cut_push_goes_on_where_it_stopped(tmp_path: Path, reds: int, pushed: bool) -> None:
+    """2026-12-20: four parts side by side gave one timing red that passed alone; a push killed at 11 green parts of 13 started over from none."""
+    repo, environment = pushing(tmp_path)
+    (repo / ".fake" / "red" / "test_b.py").write_text(f"{reds}\n")
+    done = push(repo, environment)
+    assert (done.returncode == 0) is pushed, done.stderr
+    assert [line.split()[1] for line in calls(repo)].count("tests/test_b.py") == 2, "red once: run once more, never a third time"
+    assert calls(repo)[-1] == "1 tests/test_b.py", "the second run has the computer to itself"
+    if pushed:
+        assert "passed alone" in done.stderr, done.stderr
+        return
+    assert "FAILED tests/test_b.py" in done.stderr, "what failed is shown"
+    assert listed(repo, "main..change") == ["tests/repo/test_folder_size.py", "tests/test_b.py"], "the part that passed is kept"
+    again = push(repo, environment)   # the same push, started again
+    assert again.returncode == 0, again.stderr
+    assert [line.split()[1] for line in calls(repo)].count("tests/test_a.py") == 1, "not run a second time"
+    assert listed(repo, "main..change") == ["tests/repo/test_folder_size.py"]
