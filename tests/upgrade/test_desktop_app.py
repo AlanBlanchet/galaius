@@ -69,12 +69,25 @@ def pc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return tmp_path, store, app, state
 
 
-def released(tmp_path: Path, store: RuntimeStore, state: dict, same_sources: bool = True) -> None:
+def released(tmp_path: Path, store: RuntimeStore, state: dict, same_sources: bool = True, same_keys: bool = True) -> None:
     """The signed release this computer runs, and the commit the installer was built from."""
     public(tmp_path / "public", "app v0")
     (tmp_path / "public/scripts/desktop.py").write_text("the packaging")
+    keys = tmp_path / "public/galaius/data/release-keys"
+    keys.mkdir(parents=True)
+    (keys / "retired.txt").write_text("")
     state["attested"] = public(tmp_path / "public", "app v1")
+    if not same_keys:
+        (keys / "retired.txt").write_text("a key retired since that build\n")
     runtime(store, public(tmp_path / "public", "app v1" if same_sources else "app v2"))
+
+
+def test_a_build_made_with_other_release_keys_than_the_release_in_use_is_refused(pc) -> None:
+    """The app's program carries the release keys it trusts: one built before a key was retired still trusts it."""
+    tmp_path, store, app, state = pc
+    released(tmp_path, store, state, same_keys=False)
+    assert "not taken" in app.ensure()
+    assert not (app.versions / OFFERED).exists()
 
 
 def test_the_first_app_is_replaced_in_his_own_folder_and_its_menu_entry_opens_the_new_one(pc) -> None:

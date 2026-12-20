@@ -73,7 +73,7 @@ struct App {
     theme: Theme,
     /// The language of the app's own words: the platform's, as its last page said it.
     language: Language,
-    /// The computer's Galaius program is setting a later version up.
+    /// The computer's Galaius program was asked for a later version in this start: once, whatever a page asks again.
     updating: bool,
     /// The server's build changed since the last start: the platform's page drops what it kept once it is drawn (a
     /// page still loading has nothing to ask it of).
@@ -432,7 +432,6 @@ impl App {
                 }
             }
             Told::Updated(done) => {
-                self.updating = false;
                 let language = self.language;
                 let (title, words) = if done {
                     (language.updated_title(), language.updated_words())

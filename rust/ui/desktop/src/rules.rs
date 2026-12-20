@@ -150,8 +150,20 @@ pub fn download_name(suggested: &str) -> String {
 /// Whether `url` is the server's own installer of this app: never downloaded by the web view, whose page cannot prove
 /// it; the computer's Galaius program checks and sets it up instead.
 pub fn installer(server: &str, url: &str) -> bool {
+    let path = plain(path(url));
     origin(url).is_some_and(|found| found == server.to_ascii_lowercase())
-        && (path(url).starts_with("/install/desktop/") || path(url).starts_with("/install/native/galaius-desktop"))
+        && (path.starts_with("/install/desktop/") || path.starts_with("/install/native/galaius-desktop"))
+}
+
+/// `path` with each `%XX` read as the byte it stands for: the server reads it so, however a page wrote it.
+fn plain(path: &str) -> String {
+    let (bytes, mut read, mut at) = (path.as_bytes(), Vec::with_capacity(path.len()), 0);
+    while at < bytes.len() {
+        let byte = bytes.get(at + 1..at + 3).filter(|_| bytes[at] == b'%').and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        read.push(byte.unwrap_or(bytes[at]));
+        at += if byte.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&read).into_owned()
 }
 
 /// A link kept only when it is a place of the platform (`#chat?run=…`): never an address, never a script.
@@ -299,6 +311,10 @@ mod tests {
         assert!(!installer(SERVER, "https://galaius.example/install/native/galaius_window-0.1.0-py3-none-linux_x86_64.whl"));
         assert!(!installer(SERVER, "https://galaius.example/plateform/files/install/desktop/linux"));
         assert!(!installer(SERVER, "https://evil.test/install/desktop/linux"));
+        // However the address is written.
+        assert!(installer(SERVER, "https://galaius.example/install/native/galaius%2Ddesktop_0.3.0_amd64.deb"));
+        assert!(installer(SERVER, "https://galaius.example/install/%64esktop/linux"));
+        assert!(!installer(SERVER, "https://galaius.example/install/native/galaius%5Fwindow-0.1.0-py3-none-linux_x86_64.whl"));
     }
 
     #[test]

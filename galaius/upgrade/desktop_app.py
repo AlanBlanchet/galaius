@@ -38,7 +38,9 @@ def data_home() -> Path:
 class DesktopApp(NativeProgram):
     program: str = "galaius-desktop"
     workspace: str = "rust/ui/Cargo.toml"
-    sources: tuple[str, ...] = (*NativeProgram.WINDOW["sources"], "scripts/desktop.py")
+    #: What the app is built from: the window's sources, its packaging, and the release keys its program carries (a build
+    #: made before a key was retired still trusts it).
+    sources: tuple[str, ...] = (*NativeProgram.WINDOW["sources"], "scripts/desktop.py", "galaius/data/release-keys")
     data: Path = Field(default_factory=data_home)
     #: The installer's name, as `scripts/desktop.py` writes it: its version is the app's.
     INSTALLER: ClassVar[re.Pattern[str]] = re.compile(r"galaius-desktop_(\d+\.\d+\.\d+(?:\+\d{14})?)_amd64\.deb")

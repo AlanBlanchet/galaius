@@ -157,8 +157,11 @@ def test_only_the_unattended_check_compiles(monkeypatch: pytest.MonkeyPatch, bac
     check = type("Check", (), {"store": None, "config": type("Config", (), {"native_build": True}), "run": lambda self: "up to date"})()
     monkeypatch.setattr(upgrade.UpgradeCheck, "configured", classmethod(lambda _cls: check))
     monkeypatch.setattr(upgrade, "NativeProgram", lambda **_: type("Native", (), {"ensure": lambda self: asked.append(True)})())
+    # The desktop app's later version is set up by that same unattended check alone.
+    apps: list[bool] = []
+    monkeypatch.setattr(upgrade, "DesktopApp", lambda **_: type("App", (), {"ensure": lambda self: apps.append(True)})())
     upgrade.upgrade_check(background=background)
-    assert bool(asked) is built
+    assert bool(asked) is built and bool(apps) is built
 
 
 def test_the_window_builds_from_its_own_workspace_with_the_compiler_it_names(tmp_path: Path, computer) -> None:
