@@ -914,6 +914,7 @@ def test_a_message_kept_for_his_editor_names_its_picture_and_a_cli_that_cannot_s
     monkeypatch.setattr(reg.RunMedia, "keep", classmethod(lambda cls, run_id, images: (shot,)))
     _no_live_claude.append({"pid": 4242, "sessionId": str(editor)})
     kept = _answer(agents, _request("continue", session_id=str(editor), text="look"))
+    assert kept.reads_at == "turn_end"   # at rest in his editor: read when its next turn opens, never said « next step »
     assert _hook_reads(tmp_path, editor) == editor_hook.handed([reg.RunMedia.mentioned("look", [reg.RunMedia.path(str(kept.run_id), shot)])])
 
     def unknown(self):

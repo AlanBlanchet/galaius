@@ -32,7 +32,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path, PurePosixPath
-from typing import ClassVar, TypeVar
+from typing import ClassVar, Literal, TypeVar
 from uuid import UUID, uuid4
 
 from annotated_types import MaxLen
@@ -1743,9 +1743,11 @@ class MachineAgents(BaseModel):
                 raise
         return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="sent", reads_at="now")
 
-    def keep_for_editor(self, run: reg.AgentRun, text: str, *, request_id: UUID, inbox: Path, media: tuple[str, ...] = ()) -> MachineAgentAnswer:
+    def keep_for_editor(self, run: reg.AgentRun, text: str, *, request_id: UUID, inbox: Path, media: tuple[str, ...] = (),
+                        reads_at: Literal["next_step", "turn_end"] = "turn_end") -> MachineAgentAnswer:
         """His words to a conversation his editor holds open, kept in `inbox` for that session's own process
-        (`galaius.editor_hook`: it reads them at its next step) — never a turn started beside it. The opt-in is checked as on
+        (`galaius.editor_hook`; `reads_at`: after its next tool call when it is at work, else when its next turn opens) —
+        never a turn started beside it. The opt-in is checked as on
         every turn; `run` (the one continuing that session) records them once per request, so the web shows them where it
         shows the conversation; the images they show (`media`, the run's own) are named to it by their files."""
         require_continue(self.continue_conversations)
@@ -1754,7 +1756,7 @@ class MachineAgents(BaseModel):
                 reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text=text, event_id=str(request_id), media=media)
             said = reg.RunMedia.mentioned(text, (reg.RunMedia.path(run.run_id, name) for name in media))
             editor_hook.keep(inbox, str(run.provider_session_id), str(request_id), said)
-        return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="kept for the conversation open in your editor", reads_at="next_step")
+        return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="kept for the conversation open in your editor", reads_at=reads_at)
 
     # ---- logs ------------------------------------------------------------------------------------
 
