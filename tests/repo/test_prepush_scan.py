@@ -175,3 +175,40 @@ def test_a_red_part_is_run_once_more_alone_before_it_counts_and_a_cut_push_goes_
     assert again.returncode == 0, again.stderr
     assert [line.split()[1] for line in calls(repo)].count("tests/test_a.py") == 1, "not run a second time"
     assert listed(repo, "main..change") == ["tests/repo/test_folder_size.py"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")
+@pytest.mark.parametrize(("holder", "started", "ref", "pushed"), [
+    ("alive", "before", "refs/heads/main", False),
+    ("alive", "while-the-tests-run", "refs/heads/main", False),
+    ("alive", "before", "refs/heads/release/1", True),
+    ("gone", "before", "refs/heads/main", True),
+    (None, "", "refs/heads/main", True),
+])
+def test_a_push_to_main_waits_while_a_release_is_signed_from_it(tmp_path: Path, holder: str | None, started: str, ref: str, pushed: bool) -> None:
+    """2026-12-21: a push landed on main while a release was being built from its tip: the release came from the newer commit, and the run that
+    had asked for it was refused. A linked worktree reads the same hold as its repository."""
+    main, linked = tmp_path / "main", tmp_path / "linked"
+    (main / ".githooks").mkdir(parents=True)
+    for name in ("pre-push", "private-terms.sh"):
+        (main / ".githooks" / name).write_text((SCAN.parent / name).read_text())
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    hold = f"{os.getpid() if holder == 'alive' else ended.pid} a release is being signed\n" if holder else ""
+    file = main / ".git" / "info" / "push-hold"
+    (main / ".githooks" / "affected-tests.sh").write_text(f"printf '{hold.strip()}' > '{file}'\n" if started == "while-the-tests-run" else "true\n")
+    for script in (main / ".githooks").iterdir():
+        script.chmod(0o755)
+    git(main, "init", "-q", "-b", "main")
+    git(main, "add", "-A")
+    git(main, "commit", "-qm", "one")
+    git(main, "worktree", "add", "-q", str(linked), "-b", "change")
+    if hold and started == "before":
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(hold)
+    sha = git(linked, "rev-parse", "HEAD").strip()
+    done = subprocess.run([str(linked / ".githooks" / "pre-push"), "origin", "git@github.com:AlanBlanchet/galaius.git"], cwd=linked, capture_output=True, text=True,
+                          input=f"refs/heads/change {sha} {ref} {'0' * 40}\n")
+    assert (done.returncode == 0) == pushed, done.stderr
+    assert ("main is held: a release is being signed" in done.stderr) != pushed, done.stderr
+    assert not pushed or "push-hold" not in done.stderr, done.stderr

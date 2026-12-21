@@ -7,6 +7,16 @@ set -uo pipefail
 . "$(dirname "$0")/private-terms.sh"
 terms="$(private_terms)"
 
+# A release is built from main's tip: while one is being signed, a push would move main under it. Whoever signs it writes
+# <git-common-dir>/info/push-hold (« PID WHY »); its process gone, nothing is held.
+main_held() {
+  local hold holder why
+  hold="$(git rev-parse --git-common-dir)/info/push-hold"
+  [ -f "$hold" ] && { read -r holder why <"$hold" || [ -n "${holder:-}" ]; } 2>/dev/null || return 1
+  kill -0 "$holder" 2>/dev/null || return 1
+  echo "pre-push: main is held: ${why:-a release is being signed} (process $holder). Push again in a few minutes." >&2
+}
+
 zero=0000000000000000000000000000000000000000
 status=0
 # This public repository takes main, release/* and tags only: every push runs its CI and a failed
@@ -21,6 +31,7 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
       *) echo "pre-push: $_remote_ref: the public repository takes main, release/* and tags only; experiments never run here" >&2
          status=1; continue ;;
     esac
+    [ "$_remote_ref" = refs/heads/main ] && main_held && { status=1; continue; }
   fi
   # A new branch, or a remote tip this clone never saw (a force-push over rewritten history): scan
   # everything no known remote already has, never an empty range.
@@ -57,6 +68,7 @@ done
 # Main's own checks run on three systems at once: the tests this push touches pass here first (.githooks/affected-tests.sh).
 # shellcheck disable=SC2086
 [ "$status" = 0 ] && [ -n "${tested:-}" ] && { "$(dirname "$0")/affected-tests.sh" $tested || status=1; }
+[ "$status" = 0 ] && [ -n "${tested:-}" ] && main_held && status=1   # a release may have started while the tests ran
 
-[ "$status" = 0 ] || echo "pre-push: nothing was pushed. Remove the material above (or rewrite those commits) first." >&2
+[ "$status" = 0 ] || echo "pre-push: nothing was pushed. Remove the material above (or rewrite those commits) first, or wait for a held main." >&2
 exit "$status"
