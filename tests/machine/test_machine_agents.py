@@ -885,10 +885,13 @@ def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_ses
     assert (run.status, run.pid, run.provider_session_id, run.continues_session) == ("done", None, str(editor), str(editor))
     assert [(item.kind, item.source, item.run_id) for item in agents.runs.read()] == [("continued", editor, kept.run_id)]
     assert _answer(agents, request).run_id == kept.run_id                                   # asked again: once
-    again = _answer(agents, _request("continue", session_id=str(editor), text="and this", origin="carried"))   # the run already continuing it
+    again = _answer(agents, _request("continue", session_id=str(editor), text="and this", origin="carried", own_words="this"))   # the run already continuing it
     sent = _answer(agents, _request("send", run_id=str(kept.run_id), text="a third", origin="typed"))         # written in that run's own pane
     assert again.run_id == sent.run_id == kept.run_id and len(agents.runs.read()) == 1 and turns == [] and sent.reads_at == "next_step"
-    assert [event.text for event in reg.read_messages(str(kept.run_id))] == ["go", "and this", "a third"]
+    assert [event.text for event in reg.read_messages(str(kept.run_id))] == ["go", "and this", "a third"]                 # each once
+    regretted = _answer(agents, _request("send", run_id=str(kept.run_id), text="forget it", origin="typed"))
+    back = _request("retract", run_id=str(kept.run_id), message_id=str(regretted.request_id), by={"kind": "person", "name": "Alan"})
+    assert _answer(agents, back).retracted == "unread"                                       # taken back before it was handed over
     assert _hook_reads(tmp_path, uuid4()) == ""                                              # another session's hook: not its words
     assert agents._read_messages(kept.run_id) == ()                                         # kept is not read: said read once handed over
     read = _hook_reads(tmp_path, editor)
@@ -897,8 +900,8 @@ def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_ses
         handle.write(json.dumps({"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [read]}}, ensure_ascii=False) + "\n")
     assert agents._read_messages(kept.run_id) == (sent.request_id, again.request_id, request.id)
     # Only what the server's signed request said he typed is his; words it carried along are passed on as information.
-    assert read == editor_hook.handed([editor_hook.Kept(who, text, str(answer.request_id)) for who, text, answer in (
-        (editor_hook.PERSON, "go", kept), (editor_hook.RELAYED, "and this", again), (editor_hook.PERSON, "a third", sent))])
+    assert read == editor_hook.handed([editor_hook.Kept(who, text, str(answer.request_id), own) for who, text, answer, own in (
+        (editor_hook.PERSON, "go", kept, ""), (editor_hook.RELAYED, "and this", again, "this"), (editor_hook.PERSON, "a third", sent, ""))])
     assert _hook_reads(tmp_path, editor, "Stop") == ""
     _no_live_claude.clear()
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)

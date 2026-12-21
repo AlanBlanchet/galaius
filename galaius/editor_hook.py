@@ -70,11 +70,19 @@ ID_KEPT_SECONDS, SEEN_WITHIN_SECONDS, TRANSCRIPT_TAIL, DRAFT_SECONDS = 14 * 8640
 
 
 class Kept(NamedTuple):
-    """A message as its session is handed it: who wrote it (`HEADINGS`), its words, its id."""
+    """A message as its session is handed it: who wrote it (`HEADINGS`), its words, its id; `own`, the words of a relayed one
+    the person wrote himself (his answer beside the question it answers, his words beside the code he selected)."""
 
     who: str
     text: str
     id: str
+    own: str = ""
+
+
+def wrote(origin: str | None, own_words: str = "") -> tuple[str, str]:
+    """(who, own) of a message whose signed request says `origin` and `own_words` (`AgentMessageSpec`): the person's whole
+    only when he typed it all, `own` his part of one the server put words around; unsaid, none of it is his."""
+    return (PERSON, "") if origin == "typed" else (RELAYED, own_words if origin == "carried" else "")
 
 
 def _plain(path: Path) -> bool:
@@ -122,8 +130,8 @@ def _id(path: Path) -> str:
     return path.name.split(".")[2]
 
 
-def keep(inbox: Path, session_id: str, message_id: str, text: str, *, who: str = RELAYED, now: float | None = None) -> bool:
-    """`text` kept for `session_id` under `message_id` (`who` wrote it: `HEADINGS`; unsaid, never the person); False when that
+def keep(inbox: Path, session_id: str, message_id: str, text: str, *, who: str = RELAYED, own: str = "", now: float | None = None) -> bool:
+    """`text` kept for `session_id` under `message_id` (`who` wrote it, `own` his part of it: `Kept`; unsaid, never the person); False when that
     message is here already (asked again: said once). Written whole under another name, then named pending: a hook never
     reads half a message. Raises when it cannot be written: a message answered « kept » is one a hook will find."""
     if not _SESSION.fullmatch(session_id) or not _MESSAGE.fullmatch(message_id) or who not in HEADINGS:
@@ -143,9 +151,23 @@ def keep(inbox: Path, session_id: str, message_id: str, text: str, *, who: str =
     draft = inbox / f"{stem}.{os.getpid()}.draft"
     descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump({"session_id": session_id, "message_id": message_id, "text": text, "who": who, "at": now}, handle)
+        json.dump({"session_id": session_id, "message_id": message_id, "text": text, "who": who, "at": now, **({"own": own} if own else {})}, handle)
     os.replace(draft, inbox / f"{stem}{PENDING}")
     return True
+
+
+def take_back(inbox: Path, session_id: str, message_id: str) -> bool:
+    """The message `message_id` still kept for `session_id` removed before any hook handed it over: its id alone is kept,
+    never read (`.lost`). False: none of that id waits here (handed over already, or never kept)."""
+    for path in waiting(inbox, session_id):
+        if _id(path) == message_id:
+            try:
+                os.rename(path, gone := path.with_suffix(LOST))   # one winner: this, or the hook handing it over (`take`)
+            except OSError:
+                return False
+            _emptied(gone, LOST)
+            return True
+    return False
 
 
 def waiting(inbox: Path, session_id: str) -> list[Path]:
@@ -179,7 +201,8 @@ def take(inbox: Path, session_id: str) -> list[Kept]:
         value = _load(claimed) or {}
         text = value.get("text")
         if isinstance(text, str) and text.strip():
-            said.append(Kept(_who(value), text, _id(claimed)))
+            own = value.get("own")
+            said.append(Kept(_who(value), text, _id(claimed), own if isinstance(own, str) else ""))
         else:
             _emptied(claimed, SEEN)   # nothing to say: nothing to wait for
     return said
@@ -193,14 +216,17 @@ def _end(message_id: str) -> str:
 
 def _block(message: Kept) -> str:
     """One message as the session reads it: its sender's heading, its words — nothing in them reads as a line of Galaius's
-    own (a text carrying the person's heading would otherwise hand a second « his » message) — then its end."""
-    return f"{HEADINGS[message.who]}\n{_OURS.sub('[(quoted) Galaius:', message.text)}\n{_end(message.id)}"
+    own (a text carrying the person's heading would otherwise hand a second « his » message) — then, of a relayed one, the
+    words he wrote himself under his — then its end."""
+    parts = [(message.who, message.text), *([(PERSON, message.own)] if message.own.strip() and message.who == RELAYED else [])]
+    return "\n".join([*(f"{HEADINGS[who]}\n{_OURS.sub('[(quoted) Galaius:', text)}" for who, text in parts), _end(message.id)])
 
 
 def handed(items: list[Kept]) -> str:
     """What the session reads: each message under its sender's heading, then — with one of the person's — which of its
     context is his."""
-    return "\n\n".join([*(_block(item) for item in items), *([NOTE] if any(item.who == PERSON for item in items) else [])])
+    blocks = [_block(item) for item in items]
+    return "\n\n".join([*blocks, *([NOTE] if any(HEADING in block for block in blocks) else [])])
 
 
 def settle(inbox: Path, session_id: str, transcript: Path | None, *, now: float | None = None) -> frozenset[str]:

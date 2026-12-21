@@ -122,8 +122,8 @@ def _held_editor(monkeypatch, provider, kept, *, keeps=True, why="this conversat
             if not keeps:
                 raise AgentRefused("in_editor", "this computer cannot hand it your message there")
 
-        def keep_as(self, run, text, message_id, *, who):
-            kept.append((text, who))
+        def keep_as(self, run, text, message_id, *, who, own=""):
+            kept.append((text, who, own))
 
     editor = Held()
     editor.provider = SimpleNamespace(name=provider.name)
@@ -170,7 +170,7 @@ def test_a_queued_message_to_a_conversation_his_editor_holds_open_never_starts_a
     held = _held_editor(monkeypatch, provider, kept, keeps=keeps)
     monkeypatch.setattr(agent_run, "launch_editor_turn", lambda *args, **options: pytest.fail("a turn started beside the editor"))
     assert messaging.deliver_message("r1", "from the web", sender=reg.PERSON_SENDER, turn=agent_queue.EditorTurn(typed=True)).state != "error"
-    assert messaging.deliver_message("r1", "earlier turns, then his words", sender=reg.PERSON_SENDER, turn=agent_queue.EditorTurn()).state != "error"
+    assert messaging.deliver_message("r1", "« Ship? » → yes", sender=reg.PERSON_SENDER, turn=agent_queue.EditorTurn(own="yes")).state != "error"
     assert messaging.deliver_message("r1", "shipped", sender="child", turn=agent_queue.MessageTurn(reports=("child",))).state != "error"
 
     agent_queue.dispatch("r1")
@@ -181,7 +181,7 @@ def test_a_queued_message_to_a_conversation_his_editor_holds_open_never_starts_a
     assert "typed" not in agent_queue.EditorTurn().model_dump() and agent_queue.EditorTurn(typed=True).model_dump()["typed"] is True
     if keeps:
         # His only when the server said he typed it; what came through his account otherwise is passed on; an agent's is its own.
-        assert kept[:2] == [("from the web", editor_hook.PERSON), ("earlier turns, then his words", editor_hook.RELAYED)]
+        assert kept[:2] == [("from the web", editor_hook.PERSON, ""), ("« Ship? » → yes", editor_hook.RELAYED, "yes")]
         assert kept[2][1] == editor_hook.AGENT and kept[2][0].endswith("shipped") and kept[2][0] != "shipped"
         assert all("kept for the conversation open in the editor" in item.error for item in items)
     else:

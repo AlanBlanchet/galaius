@@ -95,9 +95,9 @@ class EditorConversations(ABC):
         """This CLI's sessions run the hook that hands them what is kept for them; raises `AgentRefused` when they cannot.
         A CLI with no such hook: `keep_as` refuses."""
 
-    def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, who: str) -> None:
+    def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, who: str, own: str = "") -> None:
         """`text` (whole, as its turn would have read it) kept for the process holding `run`'s session open (its hook there:
-        `hooked`), under the heading of `who` wrote it (`editor_hook.HEADINGS`): the queue's own way in (`EditorTurn`)."""
+        `hooked`), under the heading of `who` wrote it, `own` his part of it (`editor_hook.Kept`): the queue's own way in (`EditorTurn`)."""
         raise AgentRefused("in_editor", "this conversation is open in your editor on this computer: write to it there")
 
     def waiting(self, run: reg.AgentRun) -> frozenset[str]:
@@ -105,10 +105,15 @@ class EditorConversations(ABC):
         handed yet: sent, not read."""
         return frozenset()
 
-    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), origin: str | None = None) -> MachineAgentAnswer | None:
+    def taken_back(self, run: reg.AgentRun, message_id: str) -> bool:
+        """His message `message_id`, kept for the process holding `run`'s conversation, removed before that process was handed
+        it; False: it holds none of that id."""
+        return False
+
+    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), origin: str | None = None, own_words: str = "") -> MachineAgentAnswer | None:
         """His words to the conversation `run` continues, kept for the process that holds it open (`refuse_open` refused):
         that process reads them at its next step, nothing is written beside it. `origin`: who wrote them, as the server's
-        signed request says (`AgentMessageSpec.origin`); only `typed` is handed on as the person's own. None: this CLI has
+        signed request says (`AgentMessageSpec.origin`); only `typed`, and the `own_words` of a carried one, are handed on as the person's own. None: this CLI has
         no way to hand them over, and the refusal stands."""
         return None
 
@@ -320,9 +325,10 @@ class ClaudeEditor(EditorConversations):
         if not (found := self._files(request.session_id)):
             return None
         agents = self.agents
-        origin = getattr(request, "origin", None)   # who wrote it, where its server says (`AgentMessageSpec.origin`)
+        # Who wrote it, and which of its words are his, where its server says (`AgentMessageSpec.origin`).
+        wrote = {"origin": getattr(request, "origin", None), "own_words": getattr(request, "own_words", "")}
         if (run := self._continuing(request.session_id)) is not None:
-            return agents.continue_turn(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images), origin=origin)
+            return agents.continue_turn(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images), **wrote)
         root, where, first = self._placed(request.session_id, found)
         try:
             self.refuse_open(request.session_id)
@@ -333,7 +339,7 @@ class ClaudeEditor(EditorConversations):
 
             require_continue(agents.continue_conversations)   # before a run is made or a setting written for it
             run = self._at_rest(request, root, where, first)
-            return self.kept(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images), origin=origin)
+            return self.kept(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images), **wrote)
         agents.runs.refuse_full(request)
         folder = agents.folder(root, where)
         run = reg.AgentRun(run_id=str(uuid4()), provider=self.provider.name, name="Editor conversation", task=redact(first, agents.secrets)[:500] or request.text[:500],
@@ -341,7 +347,7 @@ class ClaudeEditor(EditorConversations):
                            continues_session=str(request.session_id), provider_session_id=str(request.session_id), started_at=time.time(), status="running")
         reg.save_run(run)
         agents.runs.add(WebRun(run_id=UUID(run.run_id), root=root, path=where, kind="continued", source=request.session_id))
-        agents.continue_turn(run, request.text, request_id=request.id, first=True, media=reg.RunMedia.keep(run.run_id, request.images), origin=origin)
+        agents.continue_turn(run, request.text, request_id=request.id, first=True, media=reg.RunMedia.keep(run.run_id, request.images), **wrote)
         return MachineAgentAnswer(request_id=request.id, run_id=UUID(run.run_id))
 
     def _placed(self, session_id: UUID, found: list[Path]) -> tuple[str, str, str]:
@@ -379,19 +385,22 @@ class ClaudeEditor(EditorConversations):
             transcript = None
         return editor_hook.settle(self.inbox, run.provider_session_id, transcript)
 
-    def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, who: str) -> None:
+    def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, who: str, own: str = "") -> None:
         name = message_id if editor_hook._MESSAGE.fullmatch(message_id) else hashlib.sha256(message_id.encode()).hexdigest()
-        editor_hook.keep(self.inbox, str(run.provider_session_id), name, text, who=who)
+        editor_hook.keep(self.inbox, str(run.provider_session_id), name, text, who=who, own=own)
 
-    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), origin: str | None = None) -> MachineAgentAnswer | None:
+    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), origin: str | None = None, own_words: str = "") -> MachineAgentAnswer | None:
         self.hooked()   # first: kept with no hook to hand them over, his words would never be read
         # At work there, the session reads them after its next tool call; at rest (or unknown), when its next turn opens.
         try:
             busy = any(item.get("sessionId") == run.provider_session_id and item.get("status") == "busy" for item in ClaudeCodeProvider().live_sessions())
         except (OSError, subprocess.SubprocessError, ValueError, TypeError):
             busy = False
-        return self.agents.keep_for_editor(run, text, request_id=request_id, inbox=self.inbox, media=media, reads_at="next_step" if busy else "turn_end",
-                                           who=editor_hook.PERSON if origin == "typed" else editor_hook.RELAYED)
+        who, own = editor_hook.wrote(origin, own_words)
+        return self.agents.keep_for_editor(run, text, request_id=request_id, inbox=self.inbox, media=media, reads_at="next_step" if busy else "turn_end", who=who, own=own)
+
+    def taken_back(self, run: reg.AgentRun, message_id: str) -> bool:
+        return run.provider == self.provider.name and editor_hook.take_back(self.inbox, run.provider_session_id or "", message_id)
 
 
 class CodexEditor(EditorConversations):

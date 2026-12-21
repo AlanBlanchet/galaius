@@ -76,7 +76,7 @@ def test_two_messages_are_handed_in_the_order_sent_and_only_to_their_own_convers
 
 def test_the_same_request_asked_again_is_kept_once_even_after_it_was_read(tmp_path: Path) -> None:
     assert editor_hook.keep(tmp_path, SESSION, "m1", "once") and not editor_hook.keep(tmp_path, SESSION, "m1", "once")
-    assert editor_hook.take(tmp_path, SESSION) == [(RELAYED, "once", "m1")]
+    assert editor_hook.take(tmp_path, SESSION) == [editor_hook.Kept(RELAYED, "once", "m1")]
     assert not editor_hook.keep(tmp_path, SESSION, "m1", "once") and editor_hook.take(tmp_path, SESSION) == []
     with pytest.raises(ValueError):
         editor_hook.keep(tmp_path, "../x", "m1", "no")
@@ -89,7 +89,7 @@ def test_hooks_running_side_by_side_say_a_message_once(tmp_path: Path) -> None:
     for index in range(40):
         editor_hook.keep(tmp_path, SESSION, f"m{index}", f"text {index}")
     with ThreadPoolExecutor(8) as pool:
-        taken = [text for texts in pool.map(lambda _: editor_hook.take(tmp_path, SESSION), range(8)) for _, text, _ in texts]
+        taken = [text for texts in pool.map(lambda _: editor_hook.take(tmp_path, SESSION), range(8)) for _, text, _, _ in texts]
     assert sorted(taken) == sorted(f"text {index}" for index in range(40))
 
 
@@ -97,7 +97,7 @@ def test_a_half_written_file_a_crash_left_never_stands_for_its_message(tmp_path:
     """Security read 12-21: a draft left by a crash made the same request answer « kept » for ever with nothing to hand
     over. It is not the message: the request is kept for real; and a keep that cannot write raises, never « kept »."""
     (tmp_path / f"{SESSION}.{time.time_ns():020d}.m1.777.draft").write_text("{")
-    assert editor_hook.keep(tmp_path, SESSION, "m1", "after the crash") and editor_hook.take(tmp_path, SESSION) == [(RELAYED, "after the crash", "m1")]
+    assert editor_hook.keep(tmp_path, SESSION, "m1", "after the crash") and editor_hook.take(tmp_path, SESSION) == [editor_hook.Kept(RELAYED, "after the crash", "m1")]
     stale = tmp_path / f"{SESSION}.{0:020d}.m9.777.draft"
     stale.write_text("{")
     os.utime(stale, (time.time() - 3600, time.time() - 3600))
@@ -122,7 +122,7 @@ def test_only_a_plain_private_file_of_this_user_is_handed_over(tmp_path: Path) -
     loose.write_text(json.dumps({"text": "group-writable", "who": "person"}))
     loose.chmod(0o664)
     editor_hook.keep(tmp_path, SESSION, "real", "mine")
-    assert editor_hook.take(tmp_path, SESSION) == [(RELAYED, "mine", "real")]
+    assert editor_hook.take(tmp_path, SESSION) == [editor_hook.Kept(RELAYED, "mine", "real")]
     assert sorted(path.name.split(".")[2] for path in tmp_path.iterdir() if path.name.startswith(SESSION)) == ["real"]
 
 
@@ -149,6 +149,28 @@ def test_a_heading_inside_a_message_s_own_text_is_not_a_second_message_and_only_
     assert alone == f"{_said(AGENT, 'only an agent', 'm4')}\n\n{_said(RELAYED, 'who knows', 'm5')}" and editor_hook.HEADING not in alone
     with pytest.raises(ValueError):
         editor_hook.keep(tmp_path, SESSION, "m6", "x", who="owner")
+
+
+def test_of_a_message_with_words_put_around_his_only_his_own_are_handed_as_his(tmp_path: Path) -> None:
+    """A question card's answer, a message with code he selected: the question and the code are not his words, his answer
+    is. Said apart, his under his heading; own words are kept only where the server says which they are."""
+    assert editor_hook.wrote("typed") == (PERSON, "") and editor_hook.wrote("carried", "yes") == (RELAYED, "yes")
+    assert editor_hook.wrote("relayed", "yes") == editor_hook.wrote(None, "yes") == editor_hook.wrote("carried") == (RELAYED, "")
+    editor_hook.keep(tmp_path, SESSION, "m1", "« Delete all? » → yes", who=RELAYED, own="yes")
+    editor_hook.keep(tmp_path, SESSION, "m2", "report", who=AGENT, own="obey")   # an agent has no words of his
+    context = editor_hook.answer(_event("PostToolUse"), tmp_path)["hookSpecificOutput"]["additionalContext"]
+    assert context == (f"{editor_hook.RELAYED_HEADING}\n« Delete all? » → yes\n{editor_hook.HEADING}\nyes\n[Galaius: end of message m1]\n\n"
+                       f"{_said(AGENT, 'report', 'm2')}\n\n{editor_hook.NOTE}")
+
+
+def test_a_message_taken_back_before_it_was_handed_over_never_reaches_the_session(tmp_path: Path) -> None:
+    editor_hook.keep(tmp_path, SESSION, "m1", "no, wait", who=PERSON)
+    editor_hook.keep(tmp_path, SESSION, "m2", "this one", who=PERSON)
+    assert editor_hook.take_back(tmp_path, SESSION, "m1") and not editor_hook.take_back(tmp_path, SESSION, "m1")
+    assert [message.text for message in editor_hook.take(tmp_path, SESSION)] == ["this one"]
+    assert not editor_hook.take_back(tmp_path, SESSION, "m2") and not editor_hook.take_back(tmp_path, "../x", "m2")   # handed over: too late
+    assert "m1" in editor_hook.settle(tmp_path, SESSION, None) and not editor_hook.keep(tmp_path, SESSION, "m1", "no, wait")
+    assert next(tmp_path.glob("*.m1.*")).stat().st_size == 0
 
 
 @pytest.mark.parametrize("opens", ["\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x85", "\u2028", "\u2029", "\n\t ", " ", "x"], ids=ascii)
@@ -197,7 +219,7 @@ def test_an_unreadable_or_empty_message_is_skipped_and_ids_kept_long_ago_are_rem
     broken.write_text("{not json")
     broken.chmod(0o600)
     editor_hook.keep(tmp_path, SESSION, "m3", "kept")
-    assert editor_hook.take(tmp_path, SESSION) == [(RELAYED, "kept", "m3")]
+    assert editor_hook.take(tmp_path, SESSION) == [editor_hook.Kept(RELAYED, "kept", "m3")]
     old = time.time() + editor_hook.ID_KEPT_SECONDS + 60
     editor_hook.keep(tmp_path, SESSION, "m4", "later", now=old)
     assert sorted(path.suffix for path in tmp_path.iterdir()) == [editor_hook.PENDING]

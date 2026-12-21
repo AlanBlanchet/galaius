@@ -349,6 +349,8 @@ class EditorTurn(MessageTurn):
     #: The person typed these words himself, as the server's signed request said (`AgentMessageSpec.origin`): kept for his
     #: editor, only such a message is handed on as his (`hand_to`). Left out when not: an older dispatcher reads it.
     typed: bool = Field(default=False, exclude_if=lambda value: not value)
+    #: The words of it he wrote himself, when the server put others around them (`AgentMessageSpec.own_words`): as `typed`.
+    own: str = Field(default="", exclude_if=lambda value: not value)
     policed = False
 
     @classmethod
@@ -383,7 +385,7 @@ class EditorTurn(MessageTurn):
         """Kept for the editor's own process under its sender's heading (the person's only for words the server said he
         typed, an agent's for an agent's; 2026-12-21: an agent's message would have resumed his session beside the editor)."""
         who = editor_hook.AGENT if sender != reg.PERSON_SENDER else editor_hook.PERSON if self.typed else editor_hook.RELAYED
-        editor.keep_as(run, prompt, message_id, who=who)
+        editor.keep_as(run, prompt, message_id, who=who, own=self.own if who == editor_hook.RELAYED else "")
 
     def launch(self, run: reg.AgentRun, prompt: str, *, raw_index: int) -> ContinuationHandle:
         # Circular layers: machine and run import this module.
