@@ -58,6 +58,8 @@ EVENTS = tuple(sorted(CONTEXT_EVENTS | BLOCK_EVENTS))
 #: A message's states, by its file's suffix: kept · handed to the session · seen in its transcript (emptied) · handed, and
 #: its transcript never showed it (emptied). The last two only keep its id, so the same request is never kept twice.
 PENDING, READ, SEEN, LOST = ".pending", ".read", ".seen", ".lost"
+#: The mark of who is taking a kept message, beside it while that lasts (`_claim`).
+CLAIM = ".claim"
 #: A session id as its CLI writes it (a UUID): the only shape a file here is named after.
 _SESSION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _MESSAGE = re.compile(r"[0-9A-Za-z_-]{1,80}")
@@ -126,6 +128,32 @@ def _emptied(path: Path, suffix: str) -> None:
         pass
 
 
+def _claim(path: Path, suffix: str) -> Path | None:
+    """`path` under `suffix`, for this caller alone; None when another took it. Only who holds its mark — a file made only where
+    none is — renames it: on Windows a rename has no single winner, a file already renamed takes its own name again. A mark a
+    crash left is dropped once older than any claim."""
+    mark, taken = path.with_suffix(CLAIM), path.with_suffix(suffix)
+    try:
+        os.close(os.open(mark, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600))
+    except OSError:
+        try:
+            if time.time() - os.lstat(mark).st_mtime > DRAFT_SECONDS:
+                mark.unlink()
+        except OSError:
+            pass
+        return None
+    try:
+        os.rename(path, taken)
+        return taken
+    except OSError:
+        return None
+    finally:
+        try:
+            mark.unlink()
+        except OSError:
+            pass   # `keep` clears it
+
+
 def _id(path: Path) -> str:
     return path.name.split(".")[2]
 
@@ -139,7 +167,7 @@ def keep(inbox: Path, session_id: str, message_id: str, text: str, *, who: str =
     inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
     now = time.time() if now is None else now
     for old in inbox.iterdir():
-        limit = ID_KEPT_SECONDS if old.suffix in (SEEN, LOST, READ) else DRAFT_SECONDS if old.suffix == ".draft" else None
+        limit = ID_KEPT_SECONDS if old.suffix in (SEEN, LOST, READ) else DRAFT_SECONDS if old.suffix in (".draft", CLAIM) else None
         try:
             if limit is not None and now - os.lstat(old).st_mtime > limit:
                 old.unlink()   # a half-written file a crash left never stands for its message
@@ -161,9 +189,7 @@ def take_back(inbox: Path, session_id: str, message_id: str) -> bool:
     never read (`.lost`). False: none of that id waits here (handed over already, or never kept)."""
     for path in waiting(inbox, session_id):
         if _id(path) == message_id:
-            try:
-                os.rename(path, gone := path.with_suffix(LOST))   # one winner: this, or the hook handing it over (`take`)
-            except OSError:
+            if (gone := _claim(path, LOST)) is None:   # one winner: this, or the hook handing it over (`take`)
                 return False
             _emptied(gone, LOST)
             return True
@@ -181,7 +207,7 @@ def _who(value: dict) -> str:
 
 
 def take(inbox: Path, session_id: str) -> list[Kept]:
-    """Every message kept for `session_id`, in the order sent, each claimed by this caller alone (the rename): what
+    """Every message kept for `session_id`, in the order sent, each claimed by this caller alone (`_claim`): what
     another hook claimed meanwhile is that hook's to say. Anything there that is not a plain private file of this user is
     removed unread; one that cannot be read stays claimed and is skipped."""
     said = []
@@ -192,12 +218,12 @@ def take(inbox: Path, session_id: str) -> list[Kept]:
             except OSError:
                 pass
             continue
-        claimed = path.with_suffix(READ)
+        if (claimed := _claim(path, READ)) is None:
+            continue
         try:
-            os.rename(path, claimed)
             os.utime(claimed)   # handed now: how long its transcript is given to show it (`settle`)
         except OSError:
-            continue
+            pass
         value = _load(claimed) or {}
         text = value.get("text")
         if isinstance(text, str) and text.strip():

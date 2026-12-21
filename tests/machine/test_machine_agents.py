@@ -969,7 +969,8 @@ def test_the_hook_that_hands_a_kept_message_is_installed_in_claude_s_settings_be
     ours, start = ({"hooks": [{"type": "command", "command": editor_hook.command(argv, inbox, always=always)}]} for always in (False, True))
     assert written["model"] == "opus" and written["hooks"]["PreToolUse"] == [mine] and written["hooks"]["Stop"] == [mine, mixed, ours]
     assert written["hooks"]["PostToolUse"] == [{"matcher": "*", **ours}] and written["hooks"]["UserPromptSubmit"] == [ours]
-    assert written["hooks"]["SessionStart"] == [start] != [ours]                                # a start says whose words these are
+    assert written["hooks"]["SessionStart"] == [start]                                          # a start says whose words these are
+    assert start != ours or sys.platform == "win32"                                            # where no shell checks first, every hook runs
     stamp = settings.stat().st_mtime_ns
     went = _answer(agents, _request("continue", session_id=str(editor), text="go"))
     _answer(agents, _request("sessions"))

@@ -85,12 +85,25 @@ def test_the_same_request_asked_again_is_kept_once_even_after_it_was_read(tmp_pa
 
 
 def test_hooks_running_side_by_side_say_a_message_once(tmp_path: Path) -> None:
-    """Tool calls made together end together: each runs the hook; the rename has one winner."""
+    """Tool calls made together end together: each runs the hook; a message has one winner, on Windows too, where two renames
+    of one file both succeed (seen 12-21: one message said six times)."""
     for index in range(40):
         editor_hook.keep(tmp_path, SESSION, f"m{index}", f"text {index}")
     with ThreadPoolExecutor(8) as pool:
         taken = [text for texts in pool.map(lambda _: editor_hook.take(tmp_path, SESSION), range(8)) for _, text, _, _ in texts]
     assert sorted(taken) == sorted(f"text {index}" for index in range(40))
+    assert not list(tmp_path.glob(f"*{editor_hook.CLAIM}"))
+
+
+def test_a_message_another_hook_is_taking_is_left_to_it_and_one_whose_taker_died_is_said_later(tmp_path: Path) -> None:
+    editor_hook.keep(tmp_path, SESSION, "m1", "go")
+    (path,) = editor_hook.waiting(tmp_path, SESSION)
+    mark = path.with_suffix(editor_hook.CLAIM)
+    mark.write_text("")
+    assert editor_hook.take(tmp_path, SESSION) == [] and not editor_hook.take_back(tmp_path, SESSION, "m1") and mark.exists()
+    os.utime(mark, (time.time() - 3600, time.time() - 3600))
+    assert editor_hook.take(tmp_path, SESSION) == [] and not mark.exists()
+    assert editor_hook.take(tmp_path, SESSION) == [editor_hook.Kept(RELAYED, "go", "m1")]
 
 
 def test_a_half_written_file_a_crash_left_never_stands_for_its_message(tmp_path: Path) -> None:
