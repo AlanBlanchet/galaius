@@ -967,19 +967,124 @@ def test_the_hook_that_hands_a_kept_message_is_installed_in_claude_s_settings_be
     inbox = tmp_path / "galaius" / "editor-inbox"
     argv = [reg.active_interpreter(), "-I", "-m", "galaius.editor_hook", str(inbox)]
     ours, start = ({"hooks": [{"type": "command", "command": editor_hook.command(argv, inbox, always=always)}]} for always in (False, True))
+    wakes = {"hooks": [{**ours["hooks"][0], "asyncRewake": True, "timeout": 60}]}                # in the background, and it may open a turn
+    assert [written["hooks"][event] for event in sorted(editor_hook.WAKE_EVENTS)] == [[wakes], [wakes]]
     assert written["model"] == "opus" and written["hooks"]["PreToolUse"] == [mine] and written["hooks"]["Stop"] == [mine, mixed, ours]
     assert written["hooks"]["PostToolUse"] == [{"matcher": "*", **ours}] and written["hooks"]["UserPromptSubmit"] == [ours]
     assert written["hooks"]["SessionStart"] == [start]                                          # a start says whose words these are
     assert start != ours or sys.platform == "win32"                                            # where no shell checks first, every hook runs
-    stamp = settings.stat().st_mtime_ns
+    stamp = settings.stat().st_ino   # a write puts another file in its place; a touch, which wakes a session at rest, does not
     went = _answer(agents, _request("continue", session_id=str(editor), text="go"))
     _answer(agents, _request("sessions"))
-    assert settings.stat().st_mtime_ns == stamp and not list(tmp_path.glob(".settings.json.galaius-*"))
+    assert settings.stat().st_ino == stamp and not list(tmp_path.glob(".settings.json.galaius-*"))
     settings.write_text("{ not json")
     with pytest.raises(AgentRefused, match="cannot hand it your message") as refused:
         _answer(agents, _request("continue", session_id=str(editor), text="lost?"))
     assert refused.value.refusal.reason == "in_editor" and _hook_reads(tmp_path, editor) == editor_hook.handed([editor_hook.Kept(editor_hook.RELAYED, "go", str(went.request_id))])
     assert _answer(agents, _request("sessions")).sessions                                      # still listed; the fault is logged
+
+
+def test_the_hook_is_there_before_his_first_message_and_leaves_with_the_account(base: Path, tmp_path: Path) -> None:
+    """12-21 20:16: the hook went in at the first message kept, so his open editor had none. In place as the client starts, only
+    where Claude Code has been used and he lets the web continue his conversations; signed out, only ours goes."""
+    projects, settings = tmp_path / ".claude" / "projects", tmp_path / ".claude" / "settings.json"
+
+    def start(**opted: bool) -> None:
+        for editor in EditorConversations.every(_agents(base, tmp_path, **opted).model_copy(update={"editor_projects": projects})):
+            editor.ready()
+
+    start(continue_conversations=True)
+    assert not projects.parent.exists()                                                       # no Claude Code here: nothing made
+    projects.mkdir(parents=True)
+    start()
+    assert not settings.exists()
+    mine = {"model": "opus", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}
+    settings.write_text(json.dumps(mine))
+    start(continue_conversations=True)
+    assert set(json.loads(settings.read_text())["hooks"]) == set(editor_hook.EVENTS)
+    ClaudeEditor.unhook(settings)
+    assert json.loads(settings.read_text()) == mine
+    ClaudeEditor.unhook(tmp_path / "none.json")
+    assert not (tmp_path / "none.json").exists()
+
+
+def test_a_kept_message_wakes_a_session_at_rest_and_goes_on_here_once_its_editor_stays_closed(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_live_claude: list[dict]) -> None:
+    """« It's pending. Horrible for a user »: a message kept for an editor was read at the next prompt typed there, or never.
+    At rest its session is woken at once: its watched file, or, opened before the hook was there, the settings' time; at work
+    it is left alone. Unheard, it is woken once more, once. Its editor closed (this PC restarted), what waits opens turns here
+    in the order sent, each as who wrote it, once: not while a reloading window may still open it again, nor when the CLI
+    cannot say, nor one already read there."""
+    agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
+    settings = tmp_path / "settings.json"
+    _, session = _editor(tmp_path, base, base / "project")
+    editor = next(kind for kind in EditorConversations.every(agents) if kind.provider.name == "claude")
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    _no_live_claude.append({"pid": 4242, "sessionId": str(session), "status": "busy"})
+
+    def touched() -> bool:
+        moved = settings.stat().st_mtime > 1.0
+        os.utime(settings, (1.0, 1.0))
+        return moved
+
+    editor.hooked()
+    touched()
+    first = _answer(agents, _request("continue", session_id=str(session), text="one", origin="typed"))
+    assert not touched()                                                                      # at work: read at its next step
+    _no_live_claude[0]["status"] = "idle"
+    second = _answer(agents, _request("continue", session_id=str(session), text="two"))
+    assert touched()
+    file = editor_hook.watched(editor.inbox, str(session))
+    file.write_text("told")
+    third = _answer(agents, _request("continue", session_id=str(session), text="three", origin="typed"))
+    assert not touched() and file.read_text() != "told"                                       # it watches its own file: that one alone
+    closed: dict[str, float] = {}
+    now = time.time()
+    assert editor.carry_on(closed, now + 1) == [] and not touched()
+    assert editor.carry_on(closed, now + 10) == [] and settings.stat().st_mtime > 1.0         # not heard: once more
+    os.utime(settings, (now + 10, now + 10))
+    editor.carry_on(closed, now + 20)
+    assert settings.stat().st_mtime == now + 10                                               # and only once
+
+    path = next((tmp_path / "projects").glob(f"*/{session}.jsonl"))
+    with path.open("a") as transcript:
+        transcript.write(json.dumps({"content": editor_hook.handed([editor_hook.Kept("person", "one", str(first.request_id))])}) + "\n")
+    inbox_first = next(editor.inbox.glob(f"*.{first.request_id}{editor_hook.PENDING}"))
+    inbox_first.rename(inbox_first.with_suffix(editor_hook.READ))                             # handed there, and shown by its transcript
+    _no_live_claude.clear()
+    assert editor.carry_on(closed, now + 30) == [] and closed
+    _no_live_claude.append({"pid": 4343, "sessionId": str(session), "status": "busy"})        # its window reloaded
+    assert editor.carry_on(closed, now + 60) == [] and not closed
+    _no_live_claude.clear()
+    assert editor.carry_on(closed, now + 70) == []
+    with monkeypatch.context() as unknown:
+        unknown.setattr(ClaudeCodeProvider, "live_sessions", lambda self: json.loads("not json"))
+        with pytest.raises(ValueError):
+            editor.carry_on(closed, now + 200)
+    run = str(first.run_id)
+    assert agent_queue.items(run) == [] and editor.carry_on(closed, now + 200) == [run, run]
+    assert [(item.message_id, item.state, item.turn.typed) for item in agent_queue.items(run)] == [
+        (str(second.request_id), "pending", False), (str(third.request_id), "pending", True)]
+    # Asked again by a client that died half-way, or once its turn ended: never a second turn of the same words.
+    assert agent_queue.queue_kept(run, str(second.request_id), typed=False, own="")
+    agent_queue.mark(run, agent_queue.items(run)[0].id, "replied")
+    assert agent_queue.queue_kept(run, str(second.request_id), typed=False, own="") and [item.state for item in agent_queue.items(run)] == ["replied", "pending"]
+    # One handed to that editor from the queue comes back to its place there.
+    agent_queue.mark(run, agent_queue.items(run)[1].id, "replied", error=agent_queue.KEPT_THERE)
+    assert agent_queue.queue_kept(run, str(third.request_id), typed=True, own="") and [item.state for item in agent_queue.items(run)] == ["replied", "pending"]
+    assert editor.carry_on(closed, now + 300) == [] and [event.text for event in reg.read_messages(run)] == ["one", "two", "three"]
+
+
+def test_words_sent_after_his_editor_closed_go_behind_those_still_waiting_for_it(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_live_claude: list[dict]) -> None:
+    agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
+    _, session = _editor(tmp_path, base, base / "project")
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    _no_live_claude.append({"pid": 4242, "sessionId": str(session)})
+    kept = _answer(agents, _request("continue", session_id=str(session), text="one"))
+    _no_live_claude.clear()
+    sent = _answer(agents, _request("continue", session_id=str(session), text="two"))
+    assert [item.message_id for item in agent_queue.items(str(kept.run_id))] == [str(kept.request_id), str(sent.request_id)]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="links and advisory locks as POSIX has them")

@@ -63,7 +63,7 @@ from galaius.agents.limits.warm import WarmStart
 from galaius import editor_hook
 from galaius.config.user import UserConfig
 from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered, available
-from galaius.machine.editors import EDITOR_SESSIONS_MAX, EditorConversations
+from galaius.machine.editors import EDITOR_SESSIONS_MAX, EditorConversations, claude_projects
 from galaius.machine.peer.audit import PeerAudit
 from galaius.machine.peer.switch import PeerSwitch
 from galaius.machine.web_runs import HELD, WebRun, WebRuns, listed
@@ -366,7 +366,7 @@ class MachineAgents(BaseModel):
     login_seal: LoginSeal | None = None
     logs: LogRing | None = None
     #: Where the editor keeps its conversations (Claude Code: one JSONL file per conversation).
-    editor_projects: Path = Field(default_factory=lambda: Path.home() / ".claude" / "projects")
+    editor_projects: Path = Field(default_factory=claude_projects)
     #: How to run this installation's own CLI (the `galaius` beside this interpreter).
     cli: tuple[str, ...] = Field(default_factory=lambda: MachineAgents.own_cli())
     #: The owner's levels, and whether agents must start inside the fence built from them (set on the
@@ -1735,6 +1735,7 @@ class MachineAgents(BaseModel):
                         if refused.refusal.reason != "in_editor" or (kept := editor.kept(run, text, request_id=request_id, media=media, origin=origin, own_words=own_words)) is None:
                             raise
                         return kept
+                    editor.go_on(run)   # closed since: what still waited for it goes ahead of these words
         if not first:
             delivery = deliver_message(run.run_id, text, sender=reg.PERSON_SENDER, environment=self.environment_in(Path(run.cwd)),
                                        message_id=str(request_id), turn=agent_queue.EditorTurn(media=media, marks=self.folder_marks(Path(run.cwd)), typed=origin == "typed", own=editor_hook.wrote(origin, own_words)[1]))
@@ -1765,7 +1766,7 @@ class MachineAgents(BaseModel):
             if reg.message_for(run.run_id, str(request_id)) is None:
                 reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text=text, event_id=str(request_id), media=media)
             said = reg.RunMedia.mentioned(text, (reg.RunMedia.path(run.run_id, name) for name in media))
-            editor_hook.keep(inbox, str(run.provider_session_id), str(request_id), said, who=who, own=own)
+            editor_hook.keep(inbox, str(run.provider_session_id), str(request_id), said, who=who, own=own, run=run.run_id)
         return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="kept for the conversation open in your editor", reads_at=reads_at)
 
     # ---- logs ------------------------------------------------------------------------------------

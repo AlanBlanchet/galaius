@@ -49,18 +49,31 @@ def _successor(run: reg.AgentRun, task: str, relaunches: reg.Relaunch | None) ->
         pool.shutdown(wait=False)   # a start past `SPAWN_SECONDS` is left to end on its own, never waited for
 
 
+#: How much of the ended run's last report its successor is handed.
+REPORT_CHARS = 4000
+#: What stands above that report: a successor answers what is new, never what was already read (2026-12-21: one answer written four times).
+ALREADY_READ = ("Its last report, which whoever it reports to already has: never write it again, whole or reworded; answer only what the message "
+                "above adds, and in one short line when it adds nothing.")
+
+
+def _last_report(run: reg.AgentRun) -> str:
+    from galaius.agents.catalog import relations   # noqa: PLC0415 — circular, as `_successor`
+
+    return "\n\n".join(relations.final_parts(run.run_id))[-REPORT_CHARS:]
+
+
 def hand_on(run: reg.AgentRun, message: str) -> str | None:
     """Stopped `run`'s conversation continued by a successor on another provider (`SpawnLine.hand_on`: the ranked walk across
     providers, its own passed over by its notes), `message` its task with where the conversation can be read. The successor's run
     id, None when it could not be started (logged). Never called under `run`'s record lock: `relations.succeed` takes it."""
+    last = _last_report(run)
     return _successor(run, f"{message}\n\n[Galaius: you continue run {run.run_id[:8]} ({run.name}), which ran on {run.provider} and could not take this "
-                           f"message: no model of its provider can take it on any login. Its conversation: `galaius agents events {run.run_id}`.]", None)
+                           f"message: no model of its provider can take it on any login. Its conversation: `galaius agents events {run.run_id}`."
+                           + (f" {ALREADY_READ}\n{last}" if last else "") + "]", None)
 
 
 #: The errors that are this computer's own code failing, never a cause waiting changes: a resume that raises one is not tried again.
 CODE_FAULTS = (AttributeError, TypeError, NameError, LookupError, AssertionError, ImportError)
-#: How much of the ended run's last report its fresh successor is handed.
-REPORT_CHARS = 4000
 
 
 def code_fault(error: BaseException) -> bool:
@@ -74,10 +87,8 @@ def relaunch_fresh(run: reg.AgentRun, message: str, error: BaseException | str) 
     and `run`'s last report; each records the other (`relaunched_from`, `replaced_by`), what is sent to `run` later reaches it
     (`relations.succeed`). The repair never depends on the path that broke: it starts a run, resumes nothing. Its run id, None when
     it could not be started (logged). Never called under `run`'s record lock."""
-    from galaius.agents.catalog import relations   # noqa: PLC0415 — circular, as `_successor`
-
     why = f"{type(error).__name__}: {error}" if isinstance(error, BaseException) else error
-    last = "\n\n".join(relations.final_parts(run.run_id))[-REPORT_CHARS:]
+    last = _last_report(run)
     task = (f"{message}\n\n[Galaius: you continue run {run.run_id[:8]} ({run.name}), which could not be resumed ({why[:300]}). "
-            f"Its conversation: `galaius agents events {run.run_id}`." + (f" Its last report:\n{last}" if last else "") + "]")
+            f"Its conversation: `galaius agents events {run.run_id}`." + (f" {ALREADY_READ}\n{last}" if last else "") + "]")
     return _successor(run, task, reg.Relaunch(run_id=run.run_id, provider=run.provider, model=run.model, said=why[:reg.RELAUNCH_SAID_MAX], cause="fault"))
