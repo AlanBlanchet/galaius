@@ -77,6 +77,19 @@ async def test_the_coordinator_posts_its_question_and_keeps_working(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_a_card_without_an_answer_decides_nothing(monkeypatch):
+    """The reply and the tool's own text say it alike: silence never runs the recommended option."""
+    register_run("main-1", name="main", provider_session_id="vendor-main")
+    _asking(monkeypatch, "main-1")
+
+    said = await _ask()
+
+    for text in (said, " ".join(tools_agents.ask_owner.__doc__.split())):
+        assert tools_agents.UNANSWERED in text
+    assert "decides nothing" in tools_agents.UNANSWERED and "stays not done" in tools_agents.UNANSWERED
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("criticality", "refusal"), [
     pytest.param("style", "Only these reasons reach him", id="not-critical"),
     pytest.param("", "Only these reasons reach him", id="no-reason"),

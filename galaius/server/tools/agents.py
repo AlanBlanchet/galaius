@@ -588,6 +588,9 @@ def _read_cold(run_id: str, posted: OwnerQuestion) -> str | None:
             return NOT_HIS
         case _:
             return f"read cold, he would not understand it: {verdict.why}. Write it again for someone who knows nothing of your work"
+#: What a card without an answer means, said to every asker (the tool's text and its reply).
+UNANSWERED = ("A card he does not answer decides nothing, its act stays not done: never run the recommended option on his files, mail, "
+              "money, accounts, prod or anything public.")
 
 
 def _ask(subject: str, question: str, options: list[QuestionOption], recommended: int, criticality: Criticality, reason: str) -> str:
@@ -623,7 +626,7 @@ def _ask(subject: str, question: str, options: list[QuestionOption], recommended
     return (f"Asked the owner: question {posted.short}, a card in his conversation with your options and a notification on his "
             "devices. Do not wait for it: keep working on everything that does not depend on it, and end your turn when that is "
             f"done. His answer arrives later as a message from him opening « [question {posted.short}] »; act on it then. A tapped option is his choice; his own words (« Autre ») "
-            "steer you and approve no irreversible act they do not name.")
+            f"steer you and approve no irreversible act they do not name. {UNANSWERED}")
 
 
 @mcp.tool(category="agents")
@@ -641,7 +644,8 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
     a check, a tool): that is yours, and no test ever writes in his files or accounts. Never what this conversation already
     asked him, answered or not: you get his answer, or his silence, back.
 
-    Until he answers, do nothing the question asks about, the recommended option included.
+    A card he does not answer decides nothing, its act stays not done: never run the recommended option on his files, mail,
+    money, accounts, prod or anything public.
 
     He reads it cold, maybe on his phone, with none of your context: write in the language he writes to you (French when
     he writes French), plain words, no internal ids (run, commit, question ids), no agent or role names he did not choose.
