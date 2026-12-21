@@ -230,3 +230,44 @@ test("a runtime version read once is reused until the executable on disk changes
   fs.utimesSync(executable, later, later);
   assert.equal((await resolve()).available, false, "a changed executable is asked again");
 });
+
+test("the editor's tool server starts from what this computer holds, never from a ref nothing publishes", () => {
+  const { toolServerCommand } = require_("../../out/conversation/conversationBackend.js") as {
+    toolServerCommand(options: {
+      projectPath?: string;
+      source: string;
+      path?: string;
+      platform?: NodeJS.Platform;
+      pathExt?: string;
+    }): { command: string; args: string[]; origin: string };
+  };
+  const root = path.resolve("..", "out/tests/tool-server-command");
+  fs.rmSync(root, { recursive: true, force: true });
+  // An install as an upgrade lays it out: a versioned runtime folder, and the entry on the executable path that links to it.
+  const runtime = path.join(root, "runtimes", "1.0.0", "bin");
+  const bin = path.join(root, "bin");
+  for (const directory of [runtime, bin]) fs.mkdirSync(directory, { recursive: true });
+  fs.copyFileSync(path.resolve("test/fixtures/fakeHost.ts"), path.join(runtime, "galaius"));
+  fs.chmodSync(path.join(runtime, "galaius"), 0o700);
+  fs.symlinkSync(path.join(runtime, "galaius"), path.join(bin, "galaius"));
+  const source: string = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8")).repository.url;
+
+  for (const [name, options, expected] of [
+    ["installed", { path: bin }, { command: path.join(bin, "galaius"), args: ["mcp"], origin: "local_path" }],
+    ["installed, first of two", { path: [bin, runtime].join(path.delimiter) },
+      { command: path.join(bin, "galaius"), args: ["mcp"], origin: "local_path" }],
+    ["dev checkout named", { path: bin, projectPath: " /a/checkout " },
+      { command: "uv", args: ["run", "--directory", "/a/checkout", "galaius", "mcp"], origin: "project_checkout" }],
+    ["none installed", { path: "" },
+      { command: "uvx", args: ["--from", `git+${source}`, "galaius", "mcp"], origin: "published_source" }],
+    ["entry not executable", { path: path.join(root, "runtimes") },
+      { command: "uvx", args: ["--from", `git+${source}`, "galaius", "mcp"], origin: "published_source" }],
+  ] as const) {
+    const resolved = toolServerCommand({ source, ...options });
+    assert.deepEqual(resolved, expected, name);
+    // The complaint: `@v<extension version>` names a tag the repository never cut, so uvx failed at its git step.
+    assert.doesNotMatch(resolved.args.join(" "), /@v?\d/, `${name}: no version ref`);
+  }
+  // The entry, not the versioned program behind it: that folder is removed by a later upgrade.
+  assert.notEqual(fs.realpathSync(path.join(bin, "galaius")), path.join(bin, "galaius"));
+});

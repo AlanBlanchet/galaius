@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import * as fs from "fs";
 import * as path from "path";
 import { extensionManifest, GALAIUS_CONFIG_PATH } from "./paths";
+import { toolServerCommand } from "./conversation/conversationBackend";
 
 export const SETTING_SECTION = "galaius";
 export const IS_SECRET_RE = /KEY|SECRET|TOKEN/i;
@@ -319,15 +320,9 @@ export function metaOf(model: string, data: ModelsData): ModelInfo | undefined {
   return prov ? data.providers[prov]?.models[model] : undefined;
 }
 
-/** The extension's own version — used to pin the uvx install to the matching released git tag,
- *  so a colleague gets exactly the galaius that ships with their extension, never main/dev
- *  HEAD. */
-function extensionVersion(): string {
-  try {
-    return JSON.parse(fs.readFileSync(extensionManifest(), "utf8")).version || "";
-  } catch {
-    return "";
-  }
+/** Where this extension is published from (the manifest's repository): the source uvx runs on a computer with no galaius. */
+function publishedSource(): string {
+  return JSON.parse(fs.readFileSync(extensionManifest(), "utf8")).repository.url;
 }
 
 /** A local galaius checkout to run instead of the released build — **DEV ONLY, opt-in**. Set the
@@ -342,18 +337,13 @@ export function devProjectPath(): string {
  *  Shared between MCP server registration and dashboard subprocess spawning.
  */
 export function resolveCommand(log?: vscode.OutputChannel): [string, string[]] {
-  const dev = devProjectPath();
-  if (dev) {
-    log?.appendLine(`Dev mode (opt-in): running galaius from ${dev}`);
-    return ["uv", ["run", "--directory", dev, "galaius", "mcp"]];
-  }
-  // Default for everyone: the published build via uvx (galaius isn't on PyPI — the bare
-  // galaius name belongs to an unrelated package there), pinned to this extension's release
-  // tag so the server matches the extension. uvx caches the build after the first run.
-  const v = extensionVersion();
-  const ref = v ? `@v${v}` : "";
-  log?.appendLine(`Running published galaius via uvx (${ref || "main"})`);
-  return ["uvx", ["--from", `git+https://github.com/AlanBlanchet/galaius${ref}`, "galaius", "mcp"]];
+  const { command, args, origin } = toolServerCommand({ projectPath: devProjectPath(), source: publishedSource() });
+  log?.appendLine({
+    project_checkout: `Dev mode (opt-in): running galaius from ${devProjectPath()}`,
+    local_path: `Running the galaius installed on this computer (${command})`,
+    published_source: "No galaius installed on this computer: running the published source via uvx",
+  }[origin]);
+  return [command, args];
 }
 
 /** A local galaius checkout, if one is opted into (same source as resolveCommand). DEV ONLY. */

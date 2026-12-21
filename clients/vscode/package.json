@@ -53,7 +53,7 @@
         "galaius.projectPath": {
           "type": "string",
           "default": "",
-          "description": "DEV ONLY — path to a local galaius checkout to run via 'uv run' instead of the released build. Leave EMPTY (the default) to run the published galaius from GitHub via uvx (zero-config). Never auto-detected, so opening a clone of the repo does not silently run your working tree. Can also be set with the GALAIUS_PROJECT_PATH env var."
+          "description": "DEV ONLY — path to a local galaius checkout to run via 'uv run' instead of the released build. Leave EMPTY (the default) to run the galaius installed on this computer, or with none installed the published galaius from GitHub via uvx (zero-config). Never auto-detected, so opening a clone of the repo does not silently run your working tree. Can also be set with the GALAIUS_PROJECT_PATH env var."
         },
         "galaius.display.currency": {
           "type": "string",

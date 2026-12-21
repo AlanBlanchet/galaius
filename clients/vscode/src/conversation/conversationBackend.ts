@@ -84,14 +84,18 @@ function canonicalDirectory(value: string): string | undefined {
   } catch { return undefined; }
 }
 
+/** One `galaius` the executable path holds: `entry` as that path names it (the link an upgrade moves to the next runtime),
+ *  `file` the program behind it. */
+interface InstalledRuntime { entry: string; file: string }
+
 function executableCandidates(
   searchPath: string,
   platform: NodeJS.Platform,
   pathExt: string,
-): string[] {
+): InstalledRuntime[] {
   const extensions = platform === "win32" ? pathExt.split(";").filter(Boolean) : [""];
   const delimiter = platform === "win32" ? ";" : ":";
-  const candidates: string[] = [];
+  const candidates: InstalledRuntime[] = [];
   const seen = new Set<string>();
   for (const directory of searchPath.split(delimiter).filter(path.isAbsolute)) {
     for (const extension of extensions) {
@@ -102,11 +106,48 @@ function executableCandidates(
         if (!fs.statSync(canonical).isFile() || seen.has(canonical)) continue;
         fs.accessSync(canonical, fs.constants.X_OK);
         seen.add(canonical);
-        candidates.push(canonical);
+        candidates.push({ entry: candidate, file: canonical });
       } catch { /* keep searching the inherited executable path */ }
     }
   }
   return candidates;
+}
+
+/** Where a galaius is looked for: the editor's own executable path unless a test names one. */
+interface RuntimeSearch { path?: string; platform?: NodeJS.Platform; pathExt?: string }
+
+function installedRuntimes(search: RuntimeSearch): InstalledRuntime[] {
+  return executableCandidates(
+    search.path ?? process.env.PATH ?? "",
+    search.platform ?? process.platform,
+    search.pathExt ?? process.env.PATHEXT ?? ".EXE;.CMD;.BAT",
+  );
+}
+
+export interface ToolServerOptions extends RuntimeSearch {
+  projectPath?: string;
+  /** The published source (the manifest's repository), run through uvx on a computer with no galaius installed. */
+  source: string;
+}
+
+export interface ToolServerCommand {
+  command: string;
+  args: string[];
+  origin: "project_checkout" | "local_path" | "published_source";
+}
+
+/** How the editor's own tool list starts galaius's tool server (`galaius mcp`): the dev checkout when one is named, else the
+ *  galaius installed on this computer, by the entry its executable path holds, so each start runs the runtime an upgrade made
+ *  current (the program behind it is a versioned folder a later upgrade removes). With none installed, the published source
+ *  through uvx, on its default branch: the repository cuts no tag per version (none after v0.27.0, read 2026-12-21), so the
+ *  former `@v<extension version>` ref failed at the git step and the server never started. */
+export function toolServerCommand(options: ToolServerOptions): ToolServerCommand {
+  const serve = ["galaius", "mcp"];
+  const projectPath = options.projectPath?.trim();
+  if (projectPath) return { command: "uv", args: ["run", "--directory", projectPath, ...serve], origin: "project_checkout" };
+  const [installed] = installedRuntimes(options);
+  if (installed) return { command: installed.entry, args: serve.slice(1), origin: "local_path" };
+  return { command: "uvx", args: ["--from", `git+${options.source}`, ...serve], origin: "published_source" };
 }
 
 export async function resolveConversationBackend(
@@ -129,11 +170,7 @@ export async function resolveConversationBackend(
       origin: "project_checkout",
     };
   }
-  const candidates = executableCandidates(
-    options.path ?? process.env.PATH ?? "",
-    options.platform ?? process.platform,
-    options.pathExt ?? process.env.PATHEXT ?? ".EXE;.CMD;.BAT",
-  );
+  const candidates = installedRuntimes(options).map((runtime) => runtime.file);
   if (candidates.length === 0) {
     return { available: false, reason: `Install galaius ${options.minimumVersion} or newer, then reload the window.` };
   }
