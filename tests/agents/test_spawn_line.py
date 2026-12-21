@@ -29,6 +29,7 @@ from galaius.agents.spawn_line import ASIDE, READY_STATE, STUCK, Admission, Load
 from galaius.cli.commands.agents.runs import agents_require_role
 from galaius.cli.commands.agents.spawn import agents_spawn
 from galaius.host import processes
+from galaius.host.private_files import PRIVATE_FILES
 from galaius.host.processes import process_parent, process_started
 from galaius.machine.web_runs import WebRun, WebRuns
 from galaius.host.paths import UserPaths
@@ -348,6 +349,55 @@ def test_a_start_cut_off_or_an_unreadable_entry_reads_failed_and_never_refuses(a
         replace(b"{not json")
     assert line.enter(_spawn()).ahead is None
     assert [path.name.startswith("#spawn-line.state.unreadable-") for path in reg.agents_dir().iterdir()].count(True) == 1
+
+
+@pytest.mark.parametrize("holder, kept", [("alive", True), ("gone", False)])
+def test_a_place_another_version_wrote_stays_as_that_version_wrote_it(at_work, started, holder, kept):
+    """2026-12-21: waiters of the version before an update rewrote two spawns of the new one as failed, their task gone. An entry this
+    build cannot read is written back untouched while its holder lives, and is forgotten like any failed one once it is gone."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("busy")
+    queued = line.enter(_spawn())
+    theirs = {"run_id": "from-a-newer-galaius", "state": "parked", "asked_at": 1.0, "holder": os.getpid(), "spawn": {"task": "theirs"},
+              "holder_started": spawn_line.process_started(os.getpid()) if holder == "alive" else -1, "a_new_field": [1]}
+    with reg.shared_state("spawn-line") as (raw, replace, _):
+        replace(json.dumps([*json.loads(raw), theirs]).encode())
+    assert line.cancel(queued.run_id[:8]) == queued.run_id   # the line written back by this build
+    assert json.loads(reg.shared_state_seen("spawn-line")) == ([theirs] if kept else [])
+
+
+@pytest.mark.parametrize("own, active, goes_on", [
+    ("old", "new", True), ("new", "new", False), ("elsewhere", "new", False), ("old", None, False)],
+    ids=["updated-meanwhile", "same-version", "a-checkout", "pointer-unreadable"])
+@pytest.mark.skipif(sys.platform == "win32", reason="a child there, this process replaced elsewhere")
+def test_a_start_whose_turn_comes_after_an_update_goes_on_in_the_active_version(at_work, started, monkeypatch, tmp_path, own, active, goes_on):
+    """2026-12-21: starts in line across an update were launched by the version before it, on the exhausted model it still offered."""
+    store = spawn_line.RuntimeStore(root=tmp_path / "runtimes")
+    for name in ("old", "new"):
+        (store.root / name / "bin").mkdir(parents=True)
+        (store.root / name / "bin" / "python").touch()
+    monkeypatch.setenv("GALAIUS_RUNTIMES", str(store.root))
+    PRIVATE_FILES.write_text(store.pointer_path, json.dumps({"active": str(store.root / active)}) if active else "{not json")
+    monkeypatch.setattr(spawn_line.Runtime, "own", classmethod(lambda cls: cls(path=(tmp_path if own == "elsewhere" else store.root) / own)))
+    became = []
+
+    def execv(program, command):
+        became.append(command)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(spawn_line.os, "execv", execv)
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    busy = at_work("busy")
+    queued = line.enter(_spawn())
+    busy.kill()
+    busy.wait()
+    command = (queued.run_id, "--yields", "1")
+    if goes_on:
+        with pytest.raises(SystemExit):
+            line.wait(queued.run_id, command=command)
+        assert became == [[str(store.root / "new" / "bin" / "python"), "-P", "-m", "galaius.agents.spawn_line", *command]] and started == []
+    line.wait(queued.run_id, command=() if goes_on else command)   # a caller that is no waiter of its own is never replaced
+    assert started == [queued.run_id] and len(became) == goes_on
 
 
 @pytest.mark.parametrize("parent_works, lead_works, told_run, kind", [

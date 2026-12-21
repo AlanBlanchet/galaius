@@ -667,6 +667,11 @@ class Held(BaseModel):
     #: The process holding it and when that process started: an entry whose holder is gone is nobody's.
     holder: int
     holder_started: int | None
+    #: The entry as another build of galaius wrote it, when this one cannot read it: written back untouched (`stored`).
+    raw: dict[str, object] | None = Field(default=None, exclude=True)
+
+    def stored(self) -> dict[str, object]:
+        return self.model_dump(mode="json") if self.raw is None else self.raw
 
     def held(self) -> bool:
         return self.holder_started is not None and process_started(self.holder) == self.holder_started and not process_exited(self.holder)
@@ -700,9 +705,9 @@ def _listed(name: str, kind: type[H]) -> Iterator[list[H]]:
             keep_aside()
             logger.warning("%s unreadable, kept aside and started over: %s", name, error)
             listed = []
-        before = [entry.model_dump(mode="json") for entry in listed]
+        before = [entry.stored() for entry in listed]
         yield listed
-        after = [entry.model_dump(mode="json") for entry in listed]
+        after = [entry.stored() for entry in listed]
         if after != before:
             replace(json.dumps(after, ensure_ascii=False).encode())
 
@@ -782,12 +787,14 @@ class Place(Held):
 
     @classmethod
     def unreadable(cls, raw: object, error: Exception) -> Place | None:
-        """Kept as failed under its run id (None: it has none)."""
+        """Shown as failed under its run id (None: it has none), and written back as it was (`raw`): another build, before or
+        after an update, holds it and reads it (2026-12-21: two spawns lost to waiters of the build before)."""
         run_id = raw.get("run_id") if isinstance(raw, dict) else None
         if not isinstance(run_id, str):
             return None
-        asked = raw.get("asked_at")
-        return cls(run_id=run_id, asked_at=asked if isinstance(asked, (int, float)) else time.time(), state="failed", holder=0, holder_started=None,
+        asked, holder, holder_started = raw.get("asked_at"), raw.get("holder"), raw.get("holder_started")
+        return cls(run_id=run_id, asked_at=asked if isinstance(asked, (int, float)) else time.time(), state="failed", raw=raw,
+                   holder=holder if isinstance(holder, int) else 0, holder_started=holder_started if isinstance(holder_started, int) else None,
                    said=f"its place in line is unreadable by this galaius ({type(error).__name__}); spawn it again")
 
 
@@ -1178,7 +1185,9 @@ class SpawnLine(BaseModel):
         now, kept = time.time(), []
         for place in places:
             if place.state == "failed":
-                if now - place.asked_at < FAILED_KEPT_SECONDS or (place.lost and not place.told and SpawnLine._asker_of(place) is not None):
+                if place.raw is not None and place.held():
+                    kept.append(place)
+                elif now - place.asked_at < FAILED_KEPT_SECONDS or (place.lost and not place.told and SpawnLine._asker_of(place) is not None):
                     kept.append(place)
                 elif reg.get_run(place.run_id) is None:
                     reg.stderr_path(place.run_id).unlink(missing_ok=True)
@@ -1773,19 +1782,22 @@ class SpawnLine(BaseModel):
             places[index] = place = place.model_copy(update={"state": "starting"})
             return place
 
-    def wait(self, run_id: str, *, lean: int | None = None, once: bool = False) -> bool:
+    def wait(self, run_id: str, *, lean: int | None = None, once: bool = False, command: tuple[str, ...] = ()) -> bool:
         """The waiter: once `run_id` may start, start it, then free its place; ends when the place is gone. `lean` (the pid of
         the lean or native waiter this is the child of): True, the place handed back to it, when the run may not start yet and
         `spawn_wait.verdict` says it need not be looked at every `POLL_SECONDS`, or at once when `once` (the native waiter, which
-        judges the head's turn itself)."""
+        judges the head's turn itself). `command`: this process's own arguments, when it is a waiter an update may replace
+        (`_go_on_in_active`)."""
         line = self
         while True:
+            _go_on_in_active(command)
             while (turn := line._turn(run_id)) == "wait":
                 if lean is not None and os.getppid() == lean and (once or verdict(
                         reg.shared_state_seen(LINE_STATE), reg.shared_state_seen(READY_STATE), run_id, now=time.time(), since=time.time()) == "sleep"):
                     if self._hand_back(run_id, lean):
                         return True
                 time.sleep(POLL_SECONDS)
+                _go_on_in_active(command)
                 line = SpawnLine.here() if self.live else self
             if turn == "gone":
                 return False
@@ -1814,6 +1826,28 @@ class SpawnLine(BaseModel):
         return True
 
 
+def _go_on_in_active(command: tuple[str, ...]) -> None:
+    """This waiter, started with `command`, becomes the active version's when an update came since: a start in line is launched by
+    the version installed when its turn comes (2026-12-21: starts in line across an update went out on the exhausted model the
+    version before still offered). In place on POSIX (same pid, still the holder of its place), as a child on Windows. Never one
+    running from a checkout or another store."""
+    if not command:
+        return
+    store, own = RuntimeStore.default(), Runtime.own()
+    if own.path.parent != store.root:
+        return
+    try:
+        active = store.active()
+    except (OSError, ValueError):   # the pointer cannot be read: this version launches it
+        return
+    if active.path == own.path:
+        return
+    successor = [str(active.python), "-P", "-m", "galaius.agents.spawn_line", *command]
+    if sys.platform == "win32":
+        raise SystemExit(subprocess.run(successor, check=False).returncode)
+    os.execv(successor[0], successor)
+
+
 def main() -> None:
     arguments = sys.argv[1:]
     once = arguments[-1:] == ["--once"]
@@ -1823,7 +1857,7 @@ def main() -> None:
         raise SystemExit("usage: python -m galaius.agents.spawn_line RUN_ID [--yields WAITER_PID [--once]]")
     share_malloc_arenas()  # one waiter per spawn in line, 12 threads each: ~120 of its 252 MB sat in their arenas (2026-11-09)
     RuntimeStore.default().register(Runtime.own(), os.getpid())  # its runtime stays until it ends
-    raise SystemExit(YIELDED if SpawnLine.here().wait(arguments[0], lean=lean, once=once) else 0)
+    raise SystemExit(YIELDED if SpawnLine.here().wait(arguments[0], lean=lean, once=once, command=tuple(sys.argv[1:])) else 0)
 
 
 if __name__ == "__main__":
