@@ -87,6 +87,11 @@ class EditorConversations(ABC):
         editor, a terminal — or when this CLI cannot say: a turn written beside it would split the conversation in two. A
         CLI whose continued conversation is never his own session (a copy) raises nothing."""
 
+    def waiting(self, run: reg.AgentRun) -> frozenset[str]:
+        """The ids of his messages kept for the process holding `run`'s conversation open (`kept`) that it has not been
+        handed yet: sent, not read."""
+        return frozenset()
+
     def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = ()) -> MachineAgentAnswer | None:
         """His words to the conversation `run` continues, kept for the process that holds it open (`refuse_open` refused):
         that process reads them at its next step, nothing is written beside it. None: this CLI has no way to hand them
@@ -345,6 +350,11 @@ class ClaudeEditor(EditorConversations):
             reg.save_run(run)
             agents.runs.add(WebRun(run_id=UUID(run.run_id), root=root, path=where, kind="continued", source=request.session_id))
             return run
+
+    def waiting(self, run: reg.AgentRun) -> frozenset[str]:
+        if run.provider != self.provider.name or not run.provider_session_id:
+            return frozenset()
+        return frozenset(path.name.split(".")[2] for path in editor_hook.waiting(self.inbox, run.provider_session_id))
 
     def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = ()) -> MachineAgentAnswer | None:
         self.hooked()   # first: kept with no hook to hand them over, his words would never be read

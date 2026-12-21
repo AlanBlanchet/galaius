@@ -888,7 +888,9 @@ def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_ses
     assert again.run_id == sent.run_id == kept.run_id and len(agents.runs.read()) == 1 and turns == [] and sent.reads_at == "next_step"
     assert [event.text for event in reg.read_messages(str(kept.run_id))] == ["go", "and this", "a third"]
     assert _hook_reads(tmp_path, uuid4()) == ""                                              # another session's hook: not its words
+    assert agents._read_messages(kept.run_id) == ()                                         # kept is not read: said read once handed over
     read = _hook_reads(tmp_path, editor)
+    assert agents._read_messages(kept.run_id) == (sent.request_id, again.request_id, request.id)
     assert read == editor_hook.handed(["go", "and this", "a third"]) and _hook_reads(tmp_path, editor, "Stop") == ""
     _no_live_claude.clear()
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)

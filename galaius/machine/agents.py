@@ -871,13 +871,16 @@ class MachineAgents(BaseModel):
 
     def _read_messages(self, run_id: UUID) -> tuple[UUID, ...]:
         """The messages from the web (`AgentSendRequest.id`) run `run_id` has read, the latest first:
-        a session's since this runner started; a continued copy's, each opening its own turn; an
-        agent's, handed to its turn (`agent_queue.READ`)."""
+        a session's since this runner started; a continued conversation's, each opening its own turn, or handed to his
+        editor's process holding it open; an agent's, handed to its turn (`agent_queue.READ`)."""
         match self._kind(run_id):
             case "session":
                 return self.sessions.read(str(run_id)) if self.sessions is not None else ()
             case "continued":
-                ids = [event.event_id for event in reversed(reg.read_messages(str(run_id))) if event.from_run == reg.PERSON_SENDER]
+                # One kept for his editor's own process is read once that process was handed it (`EditorConversations.waiting`).
+                run = reg.get_run(str(run_id))
+                kept = frozenset().union(*(editor.waiting(run) for editor in EditorConversations.every(self))) if run is not None else frozenset()
+                ids = [event.event_id for event in reversed(reg.read_messages(str(run_id))) if event.from_run == reg.PERSON_SENDER and event.event_id not in kept]
             case _:
                 ids = agent_queue.read_ids(str(run_id))
         # Only ids the web gave (a request id, as it writes it): a message sent from this computer has its own.
