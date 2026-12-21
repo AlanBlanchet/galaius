@@ -213,10 +213,17 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         # its hooks when a session starts (`SessionStops`). Settings that are not JSON are left as they are.
         if (hooked := await asyncio.to_thread(SessionStops().install)) not in SETTINGS_OK:
             logger.warning("the web cannot stop an editor session on this computer: its Claude Code settings are %s", hooked)
+        # The hook that hands an open editor session what he writes to it on Galaius, there before he writes: a session opened
+        # from now on is woken at rest (`EditorConversations.ready`).
+        for editor in self.editors(config):
+            try:
+                await asyncio.to_thread(editor.ready)
+            except Exception as error:   # never a reason not to connect; tried again as a message is kept
+                logger.warning("editor conversations: the hook that hands them a web message is not installed: %s", error)
         # Local and independent of the server: a run killed while the PC is offline is settled too.
         settled = asyncio.Event()
         settler = asyncio.create_task(self._settle_runs(settled))
-        handing = asyncio.create_task(self._hand_back())
+        handing = asyncio.create_task(self._hand_back(config))
         silences = asyncio.create_task(self._tell_silences())
         reviewing = asyncio.create_task(self._review_turns())
         reports = asyncio.create_task(self._deliver_reports(config))

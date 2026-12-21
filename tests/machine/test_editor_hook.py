@@ -45,12 +45,58 @@ def test_a_session_of_his_is_told_as_it_starts_which_hook_context_is_his(tmp_pat
     it ». Told at every start (opened, resumed, compacted), before any message and with one waiting; a run Galaius
     launched is told at its launch, never here; no other event says anything with nothing waiting."""
     start = editor_hook.answer(_event("SessionStart"), tmp_path)["hookSpecificOutput"]
-    assert start == {"hookEventName": "SessionStart", "additionalContext": editor_hook.SESSION_NOTE} and editor_hook.HEADING in editor_hook.SESSION_NOTE
+    watched = {"watchPaths": [str(editor_hook.wake_file(tmp_path, SESSION))]}                    # what its Claude Code watches to wake it
+    assert start == {"hookEventName": "SessionStart", "additionalContext": editor_hook.SESSION_NOTE, **watched} and editor_hook.HEADING in editor_hook.SESSION_NOTE
     assert editor_hook.answer(_event("SessionStart"), tmp_path, launched=True) is None
     assert all(editor_hook.answer(_event(name), tmp_path) is None for name in ("PostToolUse", "UserPromptSubmit", "Stop"))
     editor_hook.keep(tmp_path, SESSION, "m1", "ship it", who=editor_hook.PERSON)
     context = editor_hook.answer(_event("SessionStart"), tmp_path)["hookSpecificOutput"]["additionalContext"]
     assert context == f"{editor_hook.SESSION_NOTE}\n\n{editor_hook.handed([editor_hook.Kept(PERSON, 'ship it', 'm1')])}"
+
+
+@pytest.mark.parametrize("name", sorted(editor_hook.WAKE_EVENTS))
+def test_a_session_at_rest_is_woken_by_a_bell_that_holds_no_word_of_his(tmp_path: Path, name: str) -> None:
+    """12-21 « Right now i couldn't type my message in galaius »: at rest, a session read his message at its next prompt only.
+    The bell (exit 2 of a background hook) opens a turn, whose own hook hands the message: Claude Code shows a bell to its
+    model as an automated notice, not the person, so nothing of his travels in it. Rung for its own session, and only while a
+    message waits: a second event, another session's or a sub-agent's says nothing."""
+    def hook(event: dict) -> tuple[int, str, str]:
+        done = subprocess.run([sys.executable, "-P", "-m", "galaius.editor_hook", str(tmp_path)], input=json.dumps(event), text=True, capture_output=True)
+        return done.returncode, done.stdout, done.stderr.strip()
+
+    editor_hook.keep(tmp_path, SESSION, "m1", "ship it", who=PERSON)
+    assert hook(_event(name, OTHER)) == hook(_event(name, agent_id="a-sub")) == (0, "", "")
+    assert hook(_event(name)) == (2, "", editor_hook.BELL) and "ship it" not in editor_hook.BELL
+    assert not any(line in editor_hook.BELL for line in editor_hook.HEADINGS.values()) and editor_hook.his_messages(editor_hook.BELL) == ()
+    assert [item.text for item in editor_hook.take(tmp_path, SESSION)] == ["ship it"]                # the bell took nothing
+    assert hook(_event(name)) == (0, "", "")
+
+
+def test_the_bell_is_rung_on_the_file_a_session_was_told_to_watch_and_says_when_it_watches_none(tmp_path: Path) -> None:
+    assert not editor_hook.ring(tmp_path, SESSION) and list(tmp_path.iterdir()) == []                  # opened before the hook was there
+    (told,) = editor_hook.answer(_event("SessionStart"), tmp_path)["hookSpecificOutput"]["watchPaths"]
+    before = Path(told).read_text()
+    assert editor_hook.ring(tmp_path, SESSION) and Path(told).read_text() != before
+    assert editor_hook.answer(_event("SessionStart", OTHER), tmp_path, launched=True) is None         # a run Galaius launched watches nothing
+    assert not editor_hook.ring(tmp_path, OTHER)
+
+
+def test_what_an_editor_closed_without_reading_leaves_once_in_order_and_no_hook_hands_it_any_more(tmp_path: Path) -> None:
+    """One waiting, and one a hook handed that no transcript shows (a session closed under it), leave together, out of a
+    reopened session's reach; a caller that died before opening their turns is given them again; one read never leaves."""
+    transcript = tmp_path / "t.jsonl"
+    editor_hook.keep(tmp_path, SESSION, "m0", "read", who=PERSON, run="r1")
+    transcript.write_text(json.dumps({"content": editor_hook.handed(editor_hook.take(tmp_path, SESSION))}))
+    editor_hook.keep(tmp_path, SESSION, "m1", "handed, never shown", who=PERSON, run="r1")
+    editor_hook.take(tmp_path, SESSION)
+    editor_hook.keep(tmp_path, SESSION, "m2", "waiting", who=RELAYED, own="mine", run="r2", ref="handback-1.5-x")
+    editor_hook.keep(tmp_path, OTHER, "m3", "elsewhere", run="r3")
+    assert set(editor_hook.unread(tmp_path)) == {SESSION, OTHER}
+    assert editor_hook.settle(tmp_path, SESSION, transcript) == {"m1", "m2"}
+    left = editor_hook.leave(tmp_path, SESSION)
+    assert [(item.run, item.ref, item.who, item.own) for item in left] == [("r1", "m1", PERSON, ""), ("r2", "handback-1.5-x", RELAYED, "mine")]
+    assert editor_hook.answer(_event("SessionStart"), tmp_path, launched=True) is None and editor_hook.leave(tmp_path, SESSION) == left
+    assert not editor_hook.keep(tmp_path, SESSION, "m2", "waiting") and editor_hook.settle(tmp_path, SESSION, transcript) == {"m1", "m2"}
 
 
 def test_a_message_that_came_after_the_last_tool_call_keeps_the_turn_going(tmp_path: Path) -> None:

@@ -23,8 +23,9 @@ from uuid import UUID, uuid4
 
 from galaius_core import AgentContinueRequest, AgentRefused, MachineAgentAnswer, MachineAgentSession
 
-from galaius.agents import registry as reg
+from galaius.agents import agent_queue, registry as reg
 from galaius.agents.host import ConversationRefused
+from galaius.agents.messaging import Caller, start_dispatcher
 from galaius.agents.providers import AgentProvider, ClaudeCodeProvider, CodexProvider, program_providers
 from galaius.agents.run import LAUNCH_STAMP
 from galaius import editor_hook
@@ -43,6 +44,22 @@ EDITOR_SESSIONS_DAYS, EDITOR_SESSIONS_MAX = 14, 40
 EDITOR_LIVE_SECONDS = 120
 #: How long the hook's install waits for the other writer of Claude's settings (a prompt install) before it is refused.
 SETTINGS_PATIENCE = 30.0
+#: How long a session at rest is given to hear what woke it (`ClaudeEditor._wake`) before its settings are touched
+#: (`ClaudeEditor.carry_on`): a turn he interrupted ends with no hook of its own to hand over what came meanwhile.
+UNHEARD_SECONDS = 6.0
+#: How long a session must be found closed before what waits for it goes on here: an editor reloading its window closes a
+#: session and opens it again seconds later, and one conversation never has two writers.
+CLOSED_SECONDS = 45.0
+
+
+def claude_projects() -> Path:
+    """Where the Claude Code of his editor keeps its conversations on this computer, its settings beside it."""
+    return Path.home() / ".claude" / "projects"
+
+
+def inbox_beside(projects: Path) -> Path:
+    """Where his words wait for a session open in the editor: beside the settings whose hook reads it."""
+    return projects.parent / "galaius" / "editor-inbox"
 
 
 class EditorConversations(ABC):
@@ -95,6 +112,22 @@ class EditorConversations(ABC):
         """This CLI's sessions run the hook that hands them what is kept for them; raises `AgentRefused` when they cannot.
         A CLI with no such hook: `keep_as` refuses."""
 
+    def ready(self) -> None:
+        """At this client's start and each update: `hooked`, before the first message of his needs it, where this CLI has
+        been used here and he lets the web continue his conversations. Raises as `hooked`."""
+
+    def carry_on(self, closed: dict[str, float], now: float) -> list[str]:
+        """What is kept for a session of his and still unread, looked at again (the client's own pass, every few seconds): a
+        session at rest that did not hear is woken once more; one whose editor closed has its messages opened here, each a
+        turn of the run holding it. `closed`: since when each such session was found closed, kept by the caller between two
+        looks. The runs a turn was opened for."""
+        return []
+
+    def go_on(self, run: reg.AgentRun) -> list[str]:
+        """What is kept for the session `run` continues, no editor holding it any more, opened here in the order sent; the runs
+        a turn was opened for."""
+        return []
+
     def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, who: str, own: str = "") -> None:
         """`text` (whole, as its turn would have read it) kept for the process holding `run`'s session open (its hook there:
         `hooked`), under the heading of `who` wrote it, `own` his part of it (`editor_hook.Kept`): the queue's own way in (`EditorTurn`)."""
@@ -137,8 +170,7 @@ class ClaudeEditor(EditorConversations):
 
     @property
     def inbox(self) -> Path:
-        """Where his words wait for a session open in the editor: beside the settings whose hook reads it."""
-        return self.agents.editor_projects.parent / "galaius" / "editor-inbox"
+        return inbox_beside(self.agents.editor_projects)
 
     def hooked(self) -> None:
         """Claude's own settings (beside its conversations) run `galaius.editor_hook` in every session of his, at each
@@ -152,29 +184,57 @@ class ClaudeEditor(EditorConversations):
             settings.parent.mkdir(parents=True, exist_ok=True)
             # One writer at a time with the prompt install, which merges its own hooks into the same file.
             with self._lock, writing(settings, patience=SETTINGS_PATIENCE):
-                target = settings.resolve()   # a settings file that is a link stays one: its target is what is written
-                current = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
-                hooks = current.setdefault("hooks", {}) if isinstance(current, dict) else None
-                if not isinstance(hooks, dict):
-                    raise ValueError("Claude's settings are not an object with hooks")
-                changed = False
-                for event in editor_hook.EVENTS:
-                    command = editor_hook.command(argv, self.inbox, always=event == "SessionStart")   # a start says whose words these are
-                    group = {**({"matcher": "*"} if event == "PostToolUse" else {}), "hooks": [{"type": "command", "command": command}]}
-                    groups = hooks.get(event, [])
-                    if not isinstance(groups, list):
-                        raise ValueError("Claude's settings hold hooks this cannot read")
-                    if [item for item in groups if self._ours(item)] != [group]:
-                        hooks[event], changed = [*(item for item in groups if not self._ours(item)), group], True
-                if changed:
-                    draft = target.with_name(f".{target.name}.galaius-{os.getpid()}")
-                    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
-                    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                        handle.write(json.dumps(current, indent=2, sort_keys=True) + "\n")
-                    os.replace(draft, target)
+                self._write_groups(settings, {event: self._group(event, argv) for event in editor_hook.EVENTS})
         except (OSError, ValueError) as error:
             raise AgentRefused("in_editor", "this conversation is open in your editor on this computer, and this computer "
                                             "cannot hand it your message there: write to it there") from error
+
+    def _group(self, event: str, argv: list[str]) -> dict[str, object]:
+        """This installation's hook at `event`. A waking one runs in the background and opens a turn (`asyncRewake`); its group
+        names no file: Claude Code watches those a session's start told it (`editor_hook.wake_file`)."""
+        command = editor_hook.command(argv, self.inbox, always=event == "SessionStart")   # a start says whose words these are
+        wakes = {"asyncRewake": True, "timeout": 60} if event in editor_hook.WAKE_EVENTS else {}
+        return {**({"matcher": "*"} if event == "PostToolUse" else {}), "hooks": [{"type": "command", "command": command, **wakes}]}
+
+    @classmethod
+    def _write_groups(cls, settings: Path, wanted: dict[str, dict[str, object]]) -> None:
+        """`settings` (its writers' lock held) with exactly `wanted` of this installation's own groups, one per event, every
+        other group and setting left as found; written only when that changes something."""
+        target = settings.resolve()   # a settings file that is a link stays one: its target is what is written
+        current = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+        hooks = current.setdefault("hooks", {}) if isinstance(current, dict) else None
+        if not isinstance(hooks, dict):
+            raise ValueError("Claude's settings are not an object with hooks")
+        changed = False
+        for event in dict.fromkeys((*wanted, *hooks)):
+            groups = hooks.get(event, [])
+            if not isinstance(groups, list):
+                if event in wanted:
+                    raise ValueError("Claude's settings hold hooks this cannot read")
+                continue
+            ours = [wanted[event]] if event in wanted else []
+            if [item for item in groups if cls._ours(item)] != ours:
+                hooks[event], changed = [*(item for item in groups if not cls._ours(item)), *ours], True
+                if not hooks[event]:
+                    del hooks[event]
+        if not changed:
+            return
+        draft = target.with_name(f".{target.name}.galaius-{os.getpid()}")
+        descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(current, indent=2, sort_keys=True) + "\n")
+        os.replace(draft, target)
+
+    @classmethod
+    def unhook(cls, settings: Path) -> None:
+        """This installation's hook out of Claude's `settings` (the computer left its account); a file this cannot read is left."""
+        if settings.is_file():
+            with cls._lock, writing(settings, patience=SETTINGS_PATIENCE):
+                cls._write_groups(settings, {})
+
+    def ready(self) -> None:
+        if self.agents.continue_conversations and self.agents.editor_projects.parent.is_dir():
+            self.hooked()
 
     @staticmethod
     def _ours(group: object) -> bool:
@@ -387,13 +447,71 @@ class ClaudeEditor(EditorConversations):
 
     def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, who: str, own: str = "") -> None:
         name = message_id if editor_hook._MESSAGE.fullmatch(message_id) else hashlib.sha256(message_id.encode()).hexdigest()
-        editor_hook.keep(self.inbox, str(run.provider_session_id), name, text, who=who, own=own)
+        editor_hook.keep(self.inbox, str(run.provider_session_id), name, text, who=who, own=own, run=run.run_id, ref=message_id)
+        self._wake(run)
+
+    def _wake(self, run: reg.AgentRun) -> None:
+        """The session `run` continues, woken for what was just kept for it when it is at rest; at work, it reads it at its next
+        step by itself. Never a reason to refuse a message already kept: the client's pass looks again (`carry_on`)."""
+        try:
+            if self._read_there(run) == "turn_end" and not editor_hook.ring(self.inbox, str(run.provider_session_id)):
+                self._touch()
+        except OSError:
+            logger.warning("the editor session of run %s was not woken for the message kept for it", run.run_id[:8], exc_info=True)
+
+    def _touch(self) -> None:
+        """Claude's settings file touched, nothing in it changed: every open session looks for a message of its own
+        (`editor_hook.WAKE_EVENTS`), the only thing one opened before the hook was there hears."""
+        settings = self.agents.editor_projects.parent / "settings.json"
+        if settings.exists():
+            os.utime(settings)
+
+    def carry_on(self, closed: dict[str, float], now: float) -> list[str]:
+        waits = editor_hook.unread(self.inbox) if self.agents.continue_conversations and self.inbox.is_dir() else {}
+        for session_id in set(closed) - set(waits):
+            del closed[session_id]
+        if not any(now - at >= UNHEARD_SECONDS for at in waits.values()):
+            return []
+        live = {str(item.get("sessionId")): item for item in ClaudeCodeProvider().live_sessions()}   # raises: nothing is known, nothing is moved
+        opened = []
+        for session_id, at in waits.items():
+            held = live.get(session_id)
+            if held is not None:
+                closed.pop(session_id, None)
+                # Once per message: the time of that touch says it was done.
+                kept = editor_hook.waiting(self.inbox, session_id)
+                heard_by = max((path.stat().st_mtime for path in kept if path.exists()), default=now) + UNHEARD_SECONDS
+                if held.get("status") != "busy" and heard_by <= now and (self.agents.editor_projects.parent / "settings.json").stat().st_mtime < heard_by:
+                    self._touch()
+                continue
+            if now - closed.setdefault(session_id, now) < CLOSED_SECONDS or (run := self._continuing(UUID(session_id))) is None:
+                continue
+            opened.extend(self.go_on(run))
+        return opened
+
+    def go_on(self, run: reg.AgentRun) -> list[str]:
+        if run.provider != self.provider.name or not run.provider_session_id or not self.inbox.is_dir():
+            return []
+        self.waiting(run)   # one its transcript shows is read, whatever became of the hook that handed it
+        opened = []
+        for message in editor_hook.leave(self.inbox, run.provider_session_id):
+            holder = message.run or run.run_id
+            if agent_queue.queue_kept(holder, message.ref, typed=message.who == editor_hook.PERSON, own=message.own):
+                # Gone from here before its turn may start: an editor opened again meanwhile is handed it anew (`keep_as`).
+                message.path.unlink(missing_ok=True)
+                opened.append(holder)
+        for holder in dict.fromkeys(opened):
+            if (refused := start_dispatcher(holder, Caller.environ(None))) is not None:
+                logger.warning("%s; its queue is swept again shortly", refused)   # `agent_queue.revive_orphans`
+        return opened
 
     def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), origin: str | None = None, own_words: str = "") -> MachineAgentAnswer | None:
         self.hooked()   # first: kept with no hook to hand them over, his words would never be read
         who, own = editor_hook.wrote(origin, own_words)
-        return self.agents.keep_for_editor(run, text, request_id=request_id, inbox=self.inbox, media=media,
+        kept = self.agents.keep_for_editor(run, text, request_id=request_id, inbox=self.inbox, media=media,
                                            reads_at="editor" if origin is not None else self._read_there(run), who=who, own=own)
+        self._wake(run)
+        return kept
 
     @staticmethod
     def _read_there(run: reg.AgentRun) -> ReadsAt:

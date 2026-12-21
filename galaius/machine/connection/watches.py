@@ -1,6 +1,7 @@
 """Trait: watches over runs, usage, hand-backs and silences."""
 
 import asyncio
+import time
 from datetime import UTC, datetime
 import websockets
 from galaius.agents.turns.handback import EndWatch, SilenceWatch
@@ -10,10 +11,12 @@ from galaius.agents.limits.subscription_watch import SubscriptionWatch
 from galaius.agents import registry as reg
 import logging
 
+from galaius import editor_hook
 from galaius.machine.connection import logs
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import EnrollmentChanged
 from galaius.machine.connection.runs import Runs
+from galaius.machine.editors import claude_projects, inbox_beside
 
 logger = logging.getLogger(__package__)
 
@@ -134,11 +137,19 @@ class Watches(Runs):
                     settled.set()
             await asyncio.sleep(self.settle_seconds)
 
-    async def _hand_back(self) -> None:
-        """Every `handback_seconds`, resume each parent whose last pending agent ended since (`handback.EndWatch`)."""
-        watch = await asyncio.to_thread(EndWatch)
+    async def _hand_back(self, config: MachineConfig) -> None:
+        """Every `handback_seconds`, resume each parent whose last pending agent ended since (`handback.EndWatch`), and look
+        again at the messages kept for his editor that it has not read (`EditorConversations.carry_on`)."""
+        watch, closed = await asyncio.to_thread(EndWatch), {}
         while True:
             await asyncio.sleep(self.handback_seconds)
+            try:
+                for run_id in await asyncio.to_thread(self._carry_on, config, closed):
+                    logger.info("run %s opens a turn on a message its editor closed without reading", run_id[:8])
+            except EnrollmentChanged:
+                pass  # the connection loop reconnects with the new enrollment; the next pass reads it
+            except Exception:  # one failed look never stops the next
+                logger.exception("looking again at the messages kept for an editor failed")
             try:
                 for delivery in await asyncio.to_thread(watch.tick):
                     if delivery.state == "error":   # why, in the log: tried again by the watch (`EndWatch.tick`)
@@ -147,6 +158,12 @@ class Watches(Runs):
                         logger.info("run %s handed its agents' reports back: %s", delivery.run_id[:8], delivery.state)
             except Exception:  # one unreadable record never stops the watch
                 logger.exception("handing agents' reports back failed")
+
+    def _carry_on(self, config: MachineConfig, closed: dict[str, float]) -> list[str]:
+        if not closed and not editor_hook.unread(inbox_beside(claude_projects())):
+            return []   # nothing kept, as nearly always: one folder listed, nothing else read
+        now = time.time()
+        return [run_id for editor in self.editors(self._current_config(config)) for run_id in editor.carry_on(closed, now)]
 
     async def _review_turns(self) -> None:
         """Every `settle_seconds`, ask the reviews each coordinator's answer to the person that ended owes, and hand each

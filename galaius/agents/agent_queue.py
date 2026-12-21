@@ -1357,6 +1357,29 @@ def rearm_locked(run_id: str, message_id: str) -> QueueItem | None:
                                 attempts=0, fallbacks=0, not_before=None, waiting=None, waiting_since=None, error="")
 
 
+#: What an item handed to the process of his editor is settled with (`dispatch`): no turn of its run read it.
+KEPT_THERE = "kept for the conversation open in the editor"
+
+
+def queue_kept(run_id: str, message_id: str, *, typed: bool, own: str) -> bool:
+    """The message `message_id` of run `run_id`'s transcript, kept for his editor and unread as that editor closed, waits for a
+    turn of the run like any message (`EditorTurn`, still held to « one writer » as its turn starts); its caller starts the
+    dispatcher. Asked again, it is queued once. False: the run's queue is full."""
+    with reg.record_lock(run_id):
+        message = reg.message_for(run_id, message_id)
+        if message is None:
+            log.warning("run %s holds no message %s any more: nothing to open", run_id[:8], message_id)
+            return True
+        item = next((item for item in items_locked(run_id) if item.message_id == message_id), None)
+        if item is None:   # it came while the editor held the session: kept at once, never queued
+            sender = message.from_run or reg.PERSON_SENDER
+            item = enqueue_locked(run_id, message_id=message_id, sender=sender, turn=EditorTurn(media=tuple(message.media), typed=typed, own=own))
+        elif item.state == "replied" and item.error == KEPT_THERE:   # handed to that editor from the queue: back in its place
+            item = _replace_item_locked(run_id, item.id, state="pending", started_at=None, finished_at=None, raw_index=None, attempt_token=None,
+                                        attempts=0, fallbacks=0, not_before=None, waiting=None, waiting_since=None, error="")
+    return item is not None
+
+
 #: How long a dispatcher waits before trying a turn again whose pinned revision its service could not be reached for
 #: (`CatalogOffline`): the link is back in seconds to minutes, and nothing is refused meanwhile.
 SERVICE_POLL_SECONDS = 10.0
@@ -1704,7 +1727,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                                 # started here — or, where that could not be done, failed with the reason; never beside it.
                                 why = _hand_over(known, run, item, prompt)
                                 _replace_item_locked(run_id, item.id, state="replied" if why is None else "failed", finished_at=time.time(),
-                                                     error="kept for the conversation open in the editor" if why is None else why,
+                                                     error=KEPT_THERE if why is None else why,
                                                      waiting=None, waiting_since=None)
                                 reg.end_resume_locked(run_id)
                                 item = None
