@@ -6,15 +6,16 @@ The table is the role's ranked list (`run.rank_candidates`), top row first; a un
 unit nothing shuts (`quota.shut`: a lost sign-in, a usage window, a pool, an overloaded API, whatever a refusal remembered), and
 nothing waits while one can run. Start, resume, a refusal in the middle of work, an overload and a lost login all end here; a
 step never goes by a second order. Nothing open: the unit that reopens first is returned as asking, and the vendor decides: a
-request is never refused for what this PC remembers. A step to another provider is a successor carrying the conversation
-(`fallback.hand_on`), to another login the session carried (`registry.carry`), to another model a new turn on the same session.
+request is never refused for what this PC remembers. A conversation stays on its own program while any login of his runs any row
+of it there (`of_run`); the step to another provider is a successor carrying it on (`fallback.hand_on`), to another login the session carried (`registry.carry`), to another model a new turn on the same session.
 """
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from itertools import groupby
 from typing import TYPE_CHECKING, Literal, NamedTuple
@@ -94,6 +95,22 @@ def walk(units: Iterable[Unit], *, now: float | None = None, gate: Callable[[Uni
         return None
     first = min(passed, key=lambda one: _reopens(one.shut))
     return Step(first.unit, first.shut, tuple(passed))
+
+
+def not_listed(served: Collection[str] | None, model: str | None) -> bool:
+    """Whether a program's own list for a login (`AgentProvider.served_models`; None: it keeps none) leaves `model` out."""
+    return served is not None and bool(model) and model.rsplit("/", 1)[-1] not in served
+
+
+def served_by(provider: str, login: UUID | None, environment: Mapping[str, str]) -> Collection[str] | None:
+    """What `provider`'s program lists for `login` (None: this PC's own), read as a turn on it would read it; None when it lists nothing."""
+    if (program := PROVIDERS.get(provider)) is None:
+        return None
+    own = Subscription.unpinned(environment)
+    try:
+        return program.served_models(own if login is None else {**own, **Subscription.of(login).overlay()})
+    except SubscriptionRefused:   # a login signed in nowhere here: the walk's own reading of it says so, not this list
+        return None
 
 
 def login_lost(provider: str, login: UUID | None) -> bool:
@@ -208,8 +225,19 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
     rule = policy.switch if policy is not None else SwitchPolicy.current(online=False)
     lost = login_lost(run.provider, run.subscription_id)
 
+    served = functools.cache(lambda provider, login: served_by(provider, login, environment))
+
+    def unlisted(unit: Unit) -> bool:
+        if (names := served(unit.provider, unit.login)) is None:
+            return False
+        routed, model = run_module.resolve_model(unit.model, dict(environment), provider=PROVIDERS[unit.provider],
+                                                 weights=policy.weights_for(run.agent) if policy is not None and run.agent else "")
+        return not routed and not_listed(names, model)
+
     def gate(unit: Unit) -> ShutEntry | None:
         current = (unit.provider, unit.login) == (run.provider, run.subscription_id)
+        if unlisted(unit):   # a start passes it over (`run_agent`), so no turn moves to it
+            return ShutEntry(provider=unit.provider, login="" if unit.login is None else str(unit.login), reason="limit", model=unit.model)
         return switch_shut(unit.provider, unit.login, rule, current=current, kept=run.origin != "pc", leaving=lost)
 
     if not criterion or policy is None:
@@ -254,6 +282,10 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
         # A model whose window is below the conversation's size goes behind every model that fits (2026-10-23: a 1M-token conversation
         # put on a 200k model that could not compact it); when none fits the largest window is asked, and it compacts.
         table = (*fits, *sorted((row for row in table if row not in fits), key=lambda row: -(window(row) or 0)))
+    # Its own program's rows first, each on every login of his: leaving it is a new run that has to be told what this one knows, and
+    # that says again what he already read (2026-12-21: a coordinator replaced at each report, four times in an hour, for a row of
+    # another program ranked above the model it ran on).
+    table = tuple(sorted(table, key=lambda row: row.provider != run.provider))
     logins = {name: logins_of(run, name) if across else [run.subscription_id] for name in names}
     step = walk(units_of(table, logins), now=now, gate=gate)
     return step._replace(off=True) if step is not None and off else step
@@ -312,9 +344,8 @@ def left_why(run: "reg.AgentRun", step: Step) -> LeftWhy | None:
     own = next((one.shut for one in step.passed if (one.unit.provider, one.unit.login) == (run.provider, run.subscription_id)), None)
     if own is None:
         return None
-    if own.model is not None and quota.shut(run.provider, own.model, subscription=run.subscription_id, usage_only=True) is None \
-            and quota.not_served(run.provider, own.model, subscription=run.subscription_id) is not None:
-        return "not_served"
+    if own.model is not None and quota.shut(run.provider, own.model, subscription=run.subscription_id, usage_only=True) is None:
+        return "not_served"   # no usage holds it: the vendor refused it to this account, or its program does not list it
     return {"login_lost": "login_lost", "overload": "overloaded"}.get(own.reason, "limit")
 
 

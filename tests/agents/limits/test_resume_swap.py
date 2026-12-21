@@ -21,7 +21,7 @@ from galaius.agents.limits.subscriptions import RunSubscription, Subscription
 from galaius.agents.providers import PROVIDERS
 from galaius.agents.transport.events import RunCut
 from galaius.usage_dialects import CountedTokens
-from tests.support.agents import QueueProvider, read_usage, setup_queue, use_policy
+from tests.support.agents import QueueProvider, read_usage, register_run, setup_queue, use_policy
 
 FABLE_POOL = "You've reached your Fable limit. Switch to another model."
 WEEK = "You've hit your weekly limit · resets {at} (UTC)"
@@ -286,3 +286,84 @@ def test_a_resume_never_lands_on_a_login_that_is_not_signed_in_while_the_pcs_own
         quota.pause_login("claude", "login_lost", subscription=login.id, said="Not logged in · Please run /login")
     _, pinned = _resume()
     assert pinned is None, f"resumed on {pinned}, not on the PC's own login"
+
+
+class _OtherProgram(QueueProvider):
+    """A second program signed in here, ranked between the two Claude rows; `served`: what its own list names for this account."""
+
+    name = "other"
+    served: frozenset[str] | None = None
+
+    def served_models(self, environment):
+        return self.served
+
+
+def _wake(sender: str) -> None:
+    """A message to ended `r1` as each of its four sorts reaches it: his, a child's report, a reflection's (to read, no reply), another session's."""
+    turn = agent_queue.MessageTurn(fyi=True) if sender == "reflection" else None
+    who = {"person": "operator", "session": "session:4d5e6f7a-1111-4222-8333-444455556666"}.get(sender, sender)
+    if who == sender:
+        register_run(run_id=sender, pid=None, agent=sender, parent_run_id="r1")
+    messaging.deliver_message("r1", "news", sender=who, **({"turn": turn} if turn else {}))
+    agent_queue.dispatch("r1")
+
+
+@pytest.fixture
+def two_programs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """`r1` ended its turn on login `a` with the lower Claude row, the top one's pool out on every login; the other program ranks between."""
+    provider, logins, _ = _stopped_run(monkeypatch, tmp_path, model="lower-model")
+    other = _OtherProgram()
+    monkeypatch.setattr(walk, "PROVIDERS", {"claude": provider, "other": other})
+    use_policy(monkeypatch, run_module, agents={"tester": "table"}, providers={"claude": True, "other": True})
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+        reg.LaunchCandidate(provider=name, model=model, rank=rank) for rank, (name, model) in enumerate(
+            (("claude", "fable-fixture"), ("other", "other-model"), ("claude", "lower-model"))) if name in {one.name for one in providers}))
+    monkeypatch.setattr(run_module, "rank_below", lambda *_, **__: ())
+    for login in (*logins.values(), OWN):
+        _hold("pool", login)
+    handed: list[str] = []
+    monkeypatch.setattr(fallback, "_successor", lambda run, task, relaunches: handed.append(task))
+    return SimpleNamespace(provider=provider, logins=logins, other=other, handed=handed)
+
+
+@pytest.mark.parametrize("served", [None, frozenset({"unlisted-elsewhere"})], ids=["other-program-open", "other-program-does-not-serve-it"])
+@pytest.mark.parametrize(("shut", "login"), [((), "a"), (("a",), "b")], ids=["its-login-answers", "its-login-used-up"])
+@pytest.mark.parametrize("sender", ["person", "code-reviewer", "reflection", "session"])
+def test_a_run_woken_goes_on_itself_while_its_own_program_has_a_model(two_programs, sender: str, shut: tuple[str, ...], login: str, served) -> None:
+    """2026-12-21: a coordinator that had answered was replaced at each report (four runs in an hour, the same answer written to him four times):
+    the walk took a row of another program ranked above the model it ran on, one that program did not even serve his account."""
+    two_programs.other.served = served
+    for name in shut:
+        _hold("window", two_programs.logins[name])
+    _wake(sender)
+    run = reg.get_run("r1")
+    assert (run.model, run.subscription_id, run.successor) == ("lower-model", two_programs.logins[login].id, None)
+    assert len(two_programs.provider.messages) == 1 and two_programs.handed == []
+
+
+@pytest.mark.parametrize(("served", "moves"), [(None, True), (frozenset({"other-model"}), True), (frozenset({"unlisted-elsewhere"}), False)])
+def test_another_program_takes_over_only_with_no_model_left_and_a_model_it_serves(two_programs, served, moves: bool) -> None:
+    two_programs.other.served = served
+    for login in (*two_programs.logins.values(), OWN):
+        _hold("window", login)
+    step = walk.step_of(reg.get_run("r1"))
+    assert (step.unit.provider == "other" and step.open) is moves
+    assert not step.open or walk.left_why(reg.get_run("r1"), step) == "limit"
+
+
+def test_a_successor_is_told_what_the_person_already_read(two_programs, monkeypatch: pytest.MonkeyPatch) -> None:
+    from galaius.agents.catalog import relations
+
+    monkeypatch.setattr(relations, "final_parts", lambda run_id, **_: ("The slides are ready.",))
+    fallback.hand_on(reg.get_run("r1"), "a report")
+    assert "The slides are ready." in two_programs.handed[0] and "already has" in two_programs.handed[0]
+
+
+def test_a_run_that_had_answered_and_was_handed_on_reads_done_never_cut(two_programs) -> None:
+    """Its message is its successor's: nothing of its own work was cut (2026-12-21: each read « process gone » beside the answer it had given)."""
+    _wake("person")   # a turn of its own, answered
+    reg.record_message_event(from_run="code-reviewer", to_run="r1", text="a report")
+    reg.save_run(reg.get_run("r1").model_copy(update={"status": "interrupted", "exit_code": None, "stream_digest": None}))
+    for successor, reads in ((None, "interrupted"), (str(uuid4()), "done")):
+        reg._update_fields("r1", {"successor": successor})
+        assert next(run for run in reg.list_runs() if run.run_id == "r1").status == reads

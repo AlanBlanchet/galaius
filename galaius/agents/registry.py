@@ -3334,6 +3334,8 @@ def _derive(run: AgentRun) -> AgentRun:
     # Without this, a run whose supervisor died reports "interrupted" while its transcript
     # plainly says it completed.
     ending = digest.ending if run.exit_code is None and run.status != "starting" else None  # its previous turn's ending is no longer how it stands
+    if ending is None and run.status == "interrupted" and run.successor is not None and digest.answered is not None:
+        ending = "done"   # it had answered, and the message that came after is its successor's: nothing of its work was cut
     if ending is not None:
         run.status = (
             # A conversation whose turn ended rests `waiting` only while its process lives; once gone it is `done`, never revived.
