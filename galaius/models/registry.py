@@ -5,6 +5,8 @@ import re
 import json
 import logging
 import os
+import threading
+import time
 from typing import TYPE_CHECKING, ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
@@ -714,19 +716,59 @@ class Model(RegistryMixin, BaseModel):
     #: Set once anything has taken charge of the registry — a load, or a test's own _register() —
     #: so `catalog()` fills it exactly once and never over a fixture.
     _catalog_loaded: ClassVar[bool] = False
+    #: What `load_registry` was given and the version of each live input file it read then (`Criteria.input_files`);
+    #: None: the registry was filled by hand (a test's `_register`), which no file change replaces.
+    _loaded_from: ClassVar[tuple[str | None, tuple] | None] = None
+    #: When `catalog()` last compared those versions (monotonic): at most once per `INPUTS_CHECK_SECONDS`.
+    _inputs_checked: ClassVar[float] = 0.0
+    INPUTS_CHECK_SECONDS: ClassVar[float] = 30.0
+    _reloading: ClassVar[threading.Lock] = threading.Lock()
+
+    @classmethod
+    def _reset(cls) -> None:
+        """Emptied by hand: what fills it next is no longer a load a changed file may replace."""
+        super()._reset()
+        cls._loaded_from = None
 
     @classmethod
     def catalog(cls) -> list["Model"]:
-        """The registry, loaded from bundled data the FIRST time anything asks it a question.
+        """The registry, loaded from bundled data the FIRST time anything asks it a question, and
+        loaded again once a live input it was built from has changed on disk.
 
         Only `galaius.runtime` used to load it, so a process that never imported that module —
         the CLI's `agents spawn` — answered every criterion from an EMPTY list, read as "no
         model configured at all", while tests passed because conftest imports runtime for them.
-        A registry somebody already filled (`load_registry`, or a test's `_register`) is left alone.
+        A registry somebody filled by hand (a test's `_register`) is left alone.
+
+        A long-lived process (the run mirror ranking every role, a server) read the registry once at its start: a
+        model the vendor list gained after that reached no role until a restart.
         """
         if not cls._registry and not cls._catalog_loaded:
             cls.load_registry()
+        elif cls._loaded_from is not None and time.monotonic() - cls._inputs_checked >= cls.INPUTS_CHECK_SECONDS:
+            cls._inputs_checked = time.monotonic()
+            models_json, versions = cls._loaded_from
+            if versions != cls._input_versions() and cls._reloading.acquire(blocking=False):
+                try:
+                    cls.load_registry(models_json)
+                finally:
+                    cls._reloading.release()
         return cls._registry
+
+    @staticmethod
+    def _input_versions() -> tuple:
+        """Each live input file's version (`TTLCache.version`'s fields), None for an absent one."""
+        from galaius.catalog.criteria import Criteria
+
+        versions = []
+        for path, _cache in Criteria.input_files():
+            try:
+                info = path.stat()
+            except OSError:
+                versions.append(None)
+                continue
+            versions.append((info.st_ino, info.st_mtime_ns, info.st_size))
+        return tuple(versions)
 
     @classmethod
     def rescored(cls, models: list["Model"]) -> list["Model"]:
@@ -762,6 +804,8 @@ class Model(RegistryMixin, BaseModel):
         Same live-merge shape as the Ollama pass, same reason: a bundled catalog structurally
         cannot know. Rows come from live catalog or pricing sources; missing prices stay None,
         so a newly measured model remains selectable without being treated as free by `thrift`.
+        A row the board does not measure yet (a release of the day) is registered with no score:
+        shown and pickable by hand, ranked after every measured model, outside any score bar.
 
         `scores` is keyed by :func:`bare_model_name`, collapsing every regional spelling of one
         model onto one key; the id registered is the least-qualified one (`claude-opus-5`,
@@ -776,7 +820,7 @@ class Model(RegistryMixin, BaseModel):
         best: dict[str, tuple[str, dict]] = {}
         for model_id, row in priced.items():
             key = bare_model_name(model_id)
-            if key not in scores or key in have:
+            if key in have:
                 continue
             # Fewest qualifiers wins: the canonical spelling is the one nobody had to prefix.
             rank = (model_id.count("/") + model_id.count("."), len(model_id))
@@ -786,7 +830,7 @@ class Model(RegistryMixin, BaseModel):
         for key, (model_id, row) in best.items():
             model = cls._from_litellm_cost(
                 model_id, row.get("litellm_provider") or model_id.split("/")[0].split(".")[0], row)
-            model.intelligence_score = scores[key]
+            model.intelligence_score = scores.get(key)
             cls._register(model)
         return len(best)
 
@@ -830,27 +874,32 @@ class Model(RegistryMixin, BaseModel):
             # The second live pass, same reason as the first: the board on disk ranks models the
             # bundled snapshot never heard of, and a criterion can't choose what the catalog
             # doesn't know exists. Cached, so no command pays litellm's import to find that out.
-            from galaius.catalog.models import bare_model_name, live_scores, load_catalog, ranked_extras
+            from galaius.catalog.models import VENDOR_PROVIDERS, bare_model_name, live_scores, load_catalog, ranked_extras
 
             scores = live_scores()
-            rows = ranked_extras()
-            # The live model catalog can learn a release before LiteLLM's static price map does.
-            # Carry those rows too; absent prices stay None and `thrift` keeps them behind priced
-            # candidates. This is the same live-source merge, not a model-name exception list.
-            # `bare_model_name` is the JOIN key: it folds `5.6` and `5-6` so a score finds its model
+            # litellm's rows are the board's models: a cached copy outliving its board registers none of them unscored.
+            rows = {model_id: row for model_id, row in ranked_extras().items() if bare_model_name(model_id) in scores}
+            # The live model catalog can learn a release before LiteLLM's static price map does,
+            # and before the board measures it. Carry those rows too: a measured one of any vendor,
+            # an unmeasured one of a vendor some program runs (`VENDOR_PROVIDERS`), registered with
+            # no score. Absent prices stay None and `thrift` keeps them behind priced candidates.
+            # This is the same live-source merge, not a model-name exception list.
+            # `bare_model_name` is the JOIN key: it folds a dotted and a hyphenated version so a score finds its model
             # across resellers. The id registered must stay the catalog's own spelling, because it
-            # is what a harness is launched with — codex rejects `gpt-5-6-luna` outright.
+            # is what a harness is launched with — codex rejects the hyphenated spelling of its dotted ids outright.
             known = {bare_model_name(model_id) for model_id in rows}
             # No board, nothing to merge: never fetched then, as an offline fetch falls back to litellm's map (~2.5 s at
             # every boot, the MCP server's included).
             for info in load_catalog().models if scores else ():
                 key = bare_model_name(info.id)
-                if key not in scores or key in known:
+                vendor, _, name = info.id.partition("/")
+                provider = VENDOR_PROVIDERS.get(vendor)
+                # A reseller variant (`:batch`, `:free`) is its model's row, never one of its own.
+                if key in known or (key not in scores and (provider is None or not name or ":" in name)):
                     continue
                 known.add(key)
-                provider, _, name = info.id.partition("/")
                 rows[name or info.id] = {
-                    "litellm_provider": provider,
+                    "litellm_provider": provider or vendor,
                     "input_cost_per_token": info.input_cost_per_token,
                     "output_cost_per_token": info.output_cost_per_token,
                     "mode": "chat",
@@ -879,6 +928,9 @@ class Model(RegistryMixin, BaseModel):
         # Applied at LOAD, never on every read: a test that registers its own models is stating
         # what they score, and rescoring those against this machine's board would erase it.
         cls.rescored(cls._registry)
+        # Read after every input was read (and a stale one fetched and written): this load's own writes reload nothing.
+        cls._loaded_from = (models_json, cls._input_versions())
+        cls._inputs_checked = time.monotonic()
 
     @classmethod
     def hydrate_benchmark_scores(

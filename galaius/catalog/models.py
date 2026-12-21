@@ -68,9 +68,17 @@ class Catalog:
         return f"{len(self.models)} models · {self.source} · {describe_age(self.age_seconds)}"
 
 
+#: How often the vendor list is read again. A release enters it the minute it ships (owner 2026-12-21 « i shouldn't have to ask
+#: you for it »): a 12 h TTL kept one out of every list for up to half a day. One unauthenticated
+#: GET of ~0.5 MB, with no quota to spend, unlike the benchmark board's 100 calls a day.
+CATALOG_REFRESH_SECONDS = 10 * 60
 #: Beside the agent registry, fixed path — CLI and extension both read it, must not move with
-#: ``GALAIUS_DEBUG_DIR``.
-CACHE = TTLCache("model_catalog.json", TTL_SECONDS)
+#: ``GALAIUS_DEBUG_DIR``. Its TTL stays what a panel may call live; `CATALOG_REFRESH_SECONDS` is how soon it is read again.
+CACHE = TTLCache("model_catalog.json", TTL_SECONDS, refresh_seconds=CATALOG_REFRESH_SECONDS)
+#: The live list's vendor prefix (`anthropic/claude-…`, `google/gemini-…`) → the provider galaius and its programs call it
+#: by. A listed model of one of these enters the registry with no score yet (`Model.load_registry`); another vendor's only
+#: once the board measures it, as no program here runs it by its own name.
+VENDOR_PROVIDERS: dict[str, str] = {"anthropic": "anthropic", "openai": "openai", "google": "gemini", "mistralai": "mistral"}
 
 
 def cache_path() -> Path:
@@ -432,9 +440,9 @@ def _write_cache(catalog: Catalog) -> None:
 def load_catalog(*, refresh: bool = False) -> Catalog:
     """The freshest catalog available, never raising.
 
-    Order: cache still inside TTL, then live fetch, then STALE cache, then LiteLLM's static
-    map. Last two marked not-live, so a caller can say so rather than presenting aged numbers
-    as current.
+    Order: cache read inside `CATALOG_REFRESH_SECONDS`, then live fetch, then the older cache (still
+    live inside its TTL, else not), then LiteLLM's static map (not live), so a caller can say so
+    rather than presenting aged numbers as current.
 
     ``refresh`` skips the TTL and re-fetches — what the periodic refresher passes, so a
     long-lived server doesn't keep serving what it read at startup — and raises
@@ -442,7 +450,7 @@ def load_catalog(*, refresh: bool = False) -> Catalog:
     ``@lru_cache``d, making any refresher a silent no-op after its first call.)
     """
     cached = _read_cache()
-    if not refresh and cached is not None and cached.age_seconds <= TTL_SECONDS:
+    if not refresh and cached is not None and cached.age_seconds <= CACHE.refresh_every:
         return cached
     try:
         fresh = CACHE.refetch("OpenRouter", _fetch, asked=refresh)

@@ -124,6 +124,9 @@ class TTLCache:
     machine_local: bool = False
     #: How long a failure that names no retry time holds off the automatic reads (`refetch`).
     failure_backoff_seconds: float = FAILURE_BACKOFF_SECONDS
+    #: How often the source is read again, when sooner than :attr:`ttl_seconds`: a vendor's model list names a release
+    #: the minute it ships, while a copy that old is still current for what a panel calls live. None: at the TTL.
+    refresh_seconds: float | None = None
     _built: dict[Callable, _Built] = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @property
@@ -203,10 +206,15 @@ class TTLCache:
             return None
         return failure if failure.vendor or not asked else None
 
+    @property
+    def refresh_every(self) -> float:
+        """Seconds between two reads of the source (:attr:`refresh_seconds`, else the TTL)."""
+        return self.ttl_seconds if self.refresh_seconds is None else min(self.refresh_seconds, self.ttl_seconds)
+
     def due_at(self) -> float:
-        """When a refresher should next fetch: the vendor's retry time, else TTL expiry."""
+        """When a refresher should next fetch: the vendor's retry time, else :attr:`refresh_every` after the last fetch."""
         deferral = self.deferral()
-        return deferral.retry_at if deferral is not None else self.fetched_at + self.ttl_seconds
+        return deferral.retry_at if deferral is not None else self.fetched_at + self.refresh_every
 
     def refetch(self, vendor: str, fetch: Callable[[], T], *, asked: bool = False) -> T:
         """Run ``fetch`` unless a wait recorded beside the cache is still open (`deferral`).
