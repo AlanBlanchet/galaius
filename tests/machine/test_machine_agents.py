@@ -37,6 +37,7 @@ from galaius.agents import registry as reg
 from galaius.agents.host import ConversationRefused
 from galaius.agents.run import ModelUnavailable
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
+from galaius.machine.editors import ClaudeEditor
 from galaius.machine.agents import LISTED_RUNS, NO_REPLAY, LogRing, MachineAgents, MachineSessions, interaction_digest
 from galaius.machine.editors import EditorConversations
 from galaius.machine.web_runs import WebRun, WebRuns
@@ -881,13 +882,13 @@ def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_ses
     request = _request("continue", session_id=str(editor), text="go", origin="typed")
     kept = _answer(agents, request)
     run = reg.get_run(str(kept.run_id))
-    assert turns == [] and kept.reads_at == "next_step" and "editor" in kept.detail
+    assert turns == [] and kept.reads_at == "editor" and "editor" in kept.detail
     assert (run.status, run.pid, run.provider_session_id, run.continues_session) == ("done", None, str(editor), str(editor))
     assert [(item.kind, item.source, item.run_id) for item in agents.runs.read()] == [("continued", editor, kept.run_id)]
     assert _answer(agents, request).run_id == kept.run_id                                   # asked again: once
     again = _answer(agents, _request("continue", session_id=str(editor), text="and this", origin="carried", own_words="this"))   # the run already continuing it
     sent = _answer(agents, _request("send", run_id=str(kept.run_id), text="a third", origin="typed"))         # written in that run's own pane
-    assert again.run_id == sent.run_id == kept.run_id and len(agents.runs.read()) == 1 and turns == [] and sent.reads_at == "next_step"
+    assert again.run_id == sent.run_id == kept.run_id and len(agents.runs.read()) == 1 and turns == [] and sent.reads_at == "editor"
     assert [event.text for event in reg.read_messages(str(kept.run_id))] == ["go", "and this", "a third"]                 # each once
     regretted = _answer(agents, _request("send", run_id=str(kept.run_id), text="forget it", origin="typed"))
     back = _request("retract", run_id=str(kept.run_id), message_id=str(regretted.request_id), by={"kind": "person", "name": "Alan"})
@@ -926,6 +927,8 @@ def test_a_message_kept_for_his_editor_names_its_picture_and_a_cli_that_cannot_s
     _no_live_claude.append({"pid": 4242, "sessionId": str(editor)})
     kept = _answer(agents, _request("continue", session_id=str(editor), text="look"))
     assert kept.reads_at == "turn_end"   # at rest in his editor: read when its next turn opens, never said « next step »
+    _no_live_claude[0]["status"] = "busy"
+    assert ClaudeEditor._read_there(reg.get_run(str(kept.run_id))) == "next_step"   # neither says « editor »: a server that names no author cannot read it
     named = reg.RunMedia.mentioned("look", [reg.RunMedia.path(str(kept.run_id), shot)])
     assert _hook_reads(tmp_path, editor) == editor_hook.handed([editor_hook.Kept(editor_hook.RELAYED, named, str(kept.request_id))])
 

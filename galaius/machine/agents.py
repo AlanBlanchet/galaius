@@ -1753,9 +1753,9 @@ class MachineAgents(BaseModel):
         return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="sent", reads_at="now")
 
     def keep_for_editor(self, run: reg.AgentRun, text: str, *, request_id: UUID, inbox: Path, media: tuple[str, ...] = (),
-                        reads_at: Literal["next_step", "turn_end"] = "turn_end", who: str = editor_hook.RELAYED, own: str = "") -> MachineAgentAnswer:
+                        reads_at: ReadsAt = "turn_end", who: str = editor_hook.RELAYED, own: str = "") -> MachineAgentAnswer:
         """His words to a conversation his editor holds open, kept in `inbox` for that session's own process
-        (`galaius.editor_hook`; `reads_at`: after its next tool call when it is at work, else when its next turn opens) —
+        (`galaius.editor_hook`, at its next step or the next turn he opens there; `reads_at`: how the server is told so) —
         never a turn started beside it; `who` wrote them, `own` his part of them (`editor_hook.wrote`). The opt-in is checked as on
         every turn; `run` (the one continuing that session) records them once per request, so the web shows them where it
         shows the conversation; the images they show (`media`, the run's own) are named to it by their files."""

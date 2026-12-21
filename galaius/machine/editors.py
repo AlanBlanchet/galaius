@@ -391,13 +391,19 @@ class ClaudeEditor(EditorConversations):
 
     def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), origin: str | None = None, own_words: str = "") -> MachineAgentAnswer | None:
         self.hooked()   # first: kept with no hook to hand them over, his words would never be read
-        # At work there, the session reads them after its next tool call; at rest (or unknown), when its next turn opens.
+        who, own = editor_hook.wrote(origin, own_words)
+        return self.agents.keep_for_editor(run, text, request_id=request_id, inbox=self.inbox, media=media,
+                                           reads_at="editor" if origin is not None else self._read_there(run), who=who, own=own)
+
+    @staticmethod
+    def _read_there(run: reg.AgentRun) -> ReadsAt:
+        """When the session reads kept words, for a server released before `ReadsAt` had `editor` (it says no `origin`): at
+        work, after its next tool call; at rest (or unknown), when its next turn opens."""
         try:
             busy = any(item.get("sessionId") == run.provider_session_id and item.get("status") == "busy" for item in ClaudeCodeProvider().live_sessions())
         except (OSError, subprocess.SubprocessError, ValueError, TypeError):
             busy = False
-        who, own = editor_hook.wrote(origin, own_words)
-        return self.agents.keep_for_editor(run, text, request_id=request_id, inbox=self.inbox, media=media, reads_at="next_step" if busy else "turn_end", who=who, own=own)
+        return "next_step" if busy else "turn_end"
 
     def taken_back(self, run: reg.AgentRun, message_id: str) -> bool:
         return run.provider == self.provider.name and editor_hook.take_back(self.inbox, run.provider_session_id or "", message_id)
