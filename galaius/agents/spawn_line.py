@@ -1426,6 +1426,23 @@ class SpawnLine(BaseModel):
             self._hold(run_id, spawn, asker)
         return Admission(run_id=run_id, ahead=ahead, load=load, held=said)
 
+    @staticmethod
+    def _done_elsewhere(run_id: str, spawn: Spawn) -> bool:
+        """Whether another run does the work of the start `run_id` that waits: its own record, left by an older galaius after a refused
+        try (`_defer`), was resumed and handed on; or it takes over (`Spawn.relaunching`) from a run whose recorded successor is another
+        one, waiting or at work. 2026-12-21: one refused brief had left five starts in line, each about to do the whole job again."""
+        if (stale := reg.get_run(run_id)) is not None and stale.successor is not None and relations.exists(stale.successor):
+            return True
+        taker, before, climbed = run_id, spawn.continues if spawn.asked_on is not None else None, set()
+        while before is not None and before not in climbed and (run := reg.get_run(before)) is not None:
+            climbed.add(before)
+            if run.successor not in (None, taker):
+                last = relations.live(run.run_id)
+                if last != run_id and (reg.in_line(last) or ((other := reg.get_run(last)) is not None and other.working())):
+                    return True
+            taker, before = before, run.relaunched_from.run_id if run.relaunched_from is not None else None
+        return False
+
     def let_through(self) -> list[str]:
         """Each start held at launch one of whose holds no longer stands (`Hold.holding`: its login answers again, or was only held for
         one family of its models) waits for its place alone from now on, so its waiter wakes: a lean one reads a usage hold at its named
@@ -1726,8 +1743,7 @@ class SpawnLine(BaseModel):
         with self._places() as listed:   # the run it takes over, read outside the lock below (`Spawn.taken_over`)
             asked = next((place.spawn for place in listed if place.run_id == run_id), None)
         gone = asked.taken_over() if asked is not None else frozenset()
-        # Its own record, left by an older galaius after a refused try (`_defer`), was resumed and handed on: that run has its work.
-        taken = asked is not None and (stale := reg.get_run(run_id)) is not None and stale.successor is not None and relations.exists(stale.successor)
+        taken = asked is not None and self._done_elsewhere(run_id, asked)
         with self._places() as places:
             place = next((place for place in places if place.run_id == run_id), None)
             if place is None or place.state != "waiting" or place.spawn is None:
