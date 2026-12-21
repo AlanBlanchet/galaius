@@ -41,6 +41,7 @@ from galaius.agents.turns.session_stops import SETTINGS_OK, SessionStops
 from galaius.cli.commands.prompts import PromptMode
 from galaius.prompts.heads import ServerPrompts
 from galaius.machine.service import MACHINE_SERVICE, ServiceUnavailable
+from galaius.machine.editors import ClaudeEditor, claude_projects
 from galaius.machine.connection import problems, transport
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.runner import MachineRunner
@@ -814,6 +815,10 @@ def logout() -> None:
     # The hook that let the web stop his editor sessions goes with the computer's place in the account.
     if (unhooked := SessionStops().uninstall()) not in SETTINGS_OK:
         print(f"The hook that stops an editor session from the web stays in your Claude Code settings ({unhooked}).", file=sys.stderr)
+    try:
+        ClaudeEditor.unhook(claude_projects().parent / "settings.json")
+    except (OSError, ValueError) as kept:
+        print(f"The hook that hands an editor session your Galaius messages stays in your Claude Code settings ({kept}).", file=sys.stderr)
     MachineRunner.default_config_path().unlink(missing_ok=True)
     account.key_path.unlink(missing_ok=True)
     CatalogConnection.path().unlink(missing_ok=True)
