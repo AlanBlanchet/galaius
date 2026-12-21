@@ -134,56 +134,70 @@ def _run(role: str, revision: str | None = "head", community: object | None = No
 
 
 DIRECTOR = _run("director")
+APP = "ask_app_engineer"
 OWN = "its own delegates (ask_app_engineer, ask_backend_engineer)"
 ONLY = "community agents and skills only"
+UNREAD = "cannot be read"
 
 
 @pytest.mark.parametrize(("record", "kwargs", "said"), [
-    (DIRECTOR, dict(delegate="ask_app_engineer"), None),
+    (DIRECTOR, dict(delegate=APP), None),
     (DIRECTOR, dict(delegate="app-engineer"), None),
     (DIRECTOR, dict(agent="backend-engineer"), None),
     (DIRECTOR, dict(agent_ref=_ref("app-engineer")), None),
-    (DIRECTOR, dict(agent="backend-engineer", machine="auto"), None),
-    (_run("director", None), dict(delegate="ask_app_engineer"), None),
+    (DIRECTOR, dict(delegate=APP, agent="app-engineer", agent_ref=_ref("app-engineer")), None),
+    (DIRECTOR, dict(agent="backend-engineer", machine="auto", project="p"), None),
+    (_run("director", None), dict(delegate=APP), None),
     (_run("director", "earlier"), dict(delegate="ask_backend_engineer"), None),
-    (_run("director", "earlier"), dict(delegate="ask_app_engineer"), "its own delegates (ask_backend_engineer)"),
+    (_run("director", "earlier"), dict(delegate=APP), "its own delegates (ask_backend_engineer)"),
     (DIRECTOR, dict(delegate="ask_deployer"), OWN),
     (DIRECTOR, dict(agent="deployer"), OWN),
     (DIRECTOR, dict(agent="no-such-role"), OWN),
+    (DIRECTOR, dict(agent=APP), OWN),
     (DIRECTOR, dict(agent_ref=_ref("deployer")), OWN),
+    (DIRECTOR, dict(agent_ref=_ref("app-engineer", "another")), OWN),
     (DIRECTOR, dict(), OWN),
-    (DIRECTOR, dict(delegate="ask_app_engineer", machine="auto"), OWN),
-    (_run("director", "gone"), dict(delegate="ask_app_engineer"), ONLY),
-    (_run("director", community=object()), dict(delegate="ask_app_engineer"), ONLY),
+    (DIRECTOR, dict(delegate=APP, agent="deployer"), OWN),
+    (DIRECTOR, dict(delegate=APP, agent="backend-engineer"), OWN),
+    (DIRECTOR, dict(delegate=APP, agent_ref=_ref("deployer")), OWN),
+    (DIRECTOR, dict(agent="app-engineer", agent_ref=_ref("deployer")), OWN),
+    (DIRECTOR, dict(agent="deployer", agent_ref=_ref("app-engineer")), OWN),
+    (DIRECTOR, dict(delegate=APP, machine="auto", project="p"), OWN),
+    (DIRECTOR, dict(delegate=APP, agent="deployer", machine="auto", project="p"), OWN),
+    (_run("director", "gone"), dict(delegate=APP), UNREAD),
+    (_run("removed-role"), dict(delegate=APP), UNREAD),
+    (_run("director", community=object()), dict(delegate=APP), ONLY),
     (_run("app-engineer"), dict(delegate="ask_backend_engineer"), ONLY),
     (_run("app-engineer"), dict(agent="backend-engineer"), ONLY),
-    (_run("removed-role"), dict(delegate="ask_app_engineer"), ONLY),
 ], ids=[
     "its delegate by name", "its delegate spelled as the role", "its delegate as agent", "its delegate's exact revision",
-    "its delegate on another PC", "an unpinned run reads its role's head", "the pinned revision's delegate",
-    "a delegate only the head declares", "another lead's delegate", "another lead's delegate as agent", "an unknown role",
-    "another role's revision", "no role named", "another PC told no role", "a pinned revision the catalog cannot answer for",
-    "a community run", "a maker declaring none", "a maker declaring none, by agent", "a role the catalog no longer holds",
+    "its delegate named three ways", "its delegate on another PC", "an unpinned run reads its role's head",
+    "the pinned revision's delegate", "a delegate only the head declares", "another lead's delegate",
+    "another lead's delegate as agent", "an unknown role", "a capability's name as agent", "another role's revision",
+    "its delegate at a revision it does not pin", "no role named", "its delegate beside another lead's role",
+    "its delegate beside another of its own", "its delegate beside another role's revision", "its delegate as agent beside another revision",
+    "another role as agent beside its delegate's revision", "another PC told no role", "another PC told another role beside its delegate",
+    "a pinned revision the catalog cannot answer for", "a role the catalog no longer holds", "a community run",
+    "a maker declaring none", "a maker declaring none, by agent",
 ])
-def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role(monkeypatch, record, kwargs, said) -> None:
-    monkeypatch.setattr(agents, "load_policy", lambda: Policy(catalog=_company()))
-    monkeypatch.setattr(reg, "get_run", lambda run_id: record)
-    free, refused = agents._spawn_reach("r1", None, kwargs.pop("machine", None), **kwargs)
-    assert not free
-    if said is None:
-        assert refused is None
-    else:
-        assert said in refused and (said is ONLY) == ("its own delegates" not in refused)
-
-
-def test_a_declared_delegate_passes_the_gate_of_the_tool_itself(asking, monkeypatch: pytest.MonkeyPatch) -> None:
-    asking(DIRECTOR)
-    monkeypatch.setattr(agents, "load_policy", lambda: Policy(catalog=_company()))
-    seen = {}
+def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role(asking, monkeypatch, record, kwargs, said) -> None:
+    """Through the tool itself: a start it lets through reaches the launch (another PC with `machine`) carrying no bare role
+    name but one of the asking run's own delegates (what an overflow to another PC would start, `Spawn._role_name`)."""
+    asking(record)
+    policy, reached = Policy(catalog=_company()), {}
 
     def asked(**fields):
-        seen.update(fields)
+        reached.update(fields)
         raise ValueError("reached the launch")
+    monkeypatch.setattr(agents, "load_policy", lambda: policy)
+    monkeypatch.setattr(agents, "PROVIDERS", {"any": SimpleNamespace(valid_definition=lambda name: True, permission_modes=lambda: ())})
     monkeypatch.setattr(agents.Spawn, "asked", asked)
-    answer = asyncio.run(agents.agent_spawn(task="t", delegate="ask_app_engineer"))
-    assert answer == "ERROR: reached the launch" and seen["delegate"] == "ask_app_engineer"
+    monkeypatch.setattr(agents, "_peer_spawn", lambda machine, project, task, agent, *rest: reached.update(agent=agent) or "placed")
+    answer = asyncio.run(agents.agent_spawn(task="t", **kwargs))
+    if said is None:
+        own = {pin.id for pin in policy.own_delegates(record.agent, record.agent_ref).values()}
+        assert answer == ("placed" if "machine" in kwargs else "ERROR: reached the launch")
+        assert reached["agent"] in own or (reached["agent"] is None and "machine" not in kwargs)
+    else:
+        assert answer.startswith("ERROR:") and said in answer and ONLY in answer and not reached
+        assert ("its own delegates" in answer) == (said not in (ONLY, UNREAD))

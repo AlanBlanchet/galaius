@@ -413,31 +413,33 @@ class Policy:
     def own_delegates(self, agent: str | None, pinned: AgentRevisionRef | None = None) -> dict[str, AgentRevisionRef]:
         """The delegate capabilities a run of `agent` declares itself, each name with the revision it pins: those of its
         `pinned` revision (the exact one, as `for_launch` reads its parent's), of its role's head while it runs unpinned.
-        None without a catalog, nor for a role or a revision the catalog cannot answer for (never the head in a pin's place)."""
+        None without a catalog; a role or a revision the catalog cannot answer for raises (`CatalogConnectionError`: never
+        the head in a pin's place, and never read as « declares none »)."""
         if self.catalog is None or agent is None:
             return {}
-        try:
-            own = self.catalog.at_revision(pinned).revision(pinned) if pinned is not None else self.catalog.role(agent)
-        except CatalogConnectionError:
-            return {}
+        own = self.catalog.at_revision(pinned).revision(pinned) if pinned is not None else self.catalog.role(agent)
         return {capability.name: capability.agent for capability in own.capabilities if capability.kind == "delegate"}
 
     def among_delegates(self, own: Mapping[str, AgentRevisionRef], *, role: str | None = None,
                         reference: AgentRevisionRef | None = None, capability: str | None = None) -> bool:
-        """Whether a start asks for one of `own` (`own_delegates`): the `capability` it names, spelled any way
-        (`delegate_name`); naming none, the agent of its exact `reference`, else of its `role`. Which revision of that agent
-        starts stays the launch's to hold to the pin (`for_launch`)."""
-        if not own or self.catalog is None:
+        """Whether a start asks for one of `own` (`own_delegates`) and for nothing else: EVERY naming it gives names that
+        same delegate — its `capability` (spelled any way, `delegate_name`), its exact `reference` (the pin itself), its
+        `role` (the pin's agent). One naming read alone let `delegate=<its own>` pass beside `agent=<another role>`, which
+        the launch refuses and whoever reads the bare name (`Spawn._role_name`: an overflow to another PC) then starts."""
+        if self.catalog is None or (role is None and reference is None and capability is None):
             return False
+        pins = list(own.values())
         if capability is not None:
-            return self.catalog.snapshot.delegate_name(capability) in own
-        agents = {pin.id for pin in own.values()}
+            pins = [pin for name, pin in own.items() if name == self.catalog.snapshot.delegate_name(capability)]
         if reference is not None:
-            return reference.id in agents
-        try:
-            return role is not None and self.catalog.snapshot.role(role).id in agents
-        except CatalogConnectionError:
-            return False
+            pins = [pin for pin in pins if pin == reference]
+        if role is not None:
+            try:
+                identity = self.catalog.snapshot.role(role).id
+            except CatalogConnectionError:
+                return False
+            pins = [pin for pin in pins if pin.id == identity]
+        return bool(pins)
 
     def provider_active(self, provider: str) -> bool:
         """Whether galaius drives agents through this vendor.
