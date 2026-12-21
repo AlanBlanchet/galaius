@@ -22,6 +22,7 @@ from galaius.agents.turns import review_marks as turn_review_marks
 from galaius.agents import registry as reg
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
+from galaius_core import spoken
 from galaius.host.file_stamp import FileStamp
 from galaius.agents.transport.events import AgentEvent, Relation
 from galaius.inbox_hook import HEADING, OPERATOR
@@ -781,6 +782,13 @@ def _his_words(run: reg.AgentRun) -> str:
     if run.finished_at is None and run.parent_run_id is None and not run.asked_by:
         words = f"{run.task} {words}"
     return words.strip()
+
+
+def his_language(run_id: str) -> Literal["fr", "en"] | None:
+    """The language the person last wrote to run `run_id` in (`galaius_core.spoken`); None when none of his messages there tells."""
+    return next((language for event in reversed(_messages(run_id))
+                 if event.from_run == reg.PERSON_SENDER and event.to_run == run_id and not event.text.startswith("[question ")
+                 and (language := spoken(event.text))), None)
 
 
 def _recalled(run: reg.AgentRun, words: str) -> str:

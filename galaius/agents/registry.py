@@ -42,7 +42,7 @@ from pydantic import ConfigDict, BaseModel, Field, PrivateAttr, ValidationInfo, 
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.usage_dialects import CountedTokens, OlderTokens
-from galaius_core import SubscriptionLimits, OPEN_MAX, OwnerQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts
+from galaius_core import SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts
 
 from galaius.agents.transport.events import (
     CONTEXT_FIELDS, PERSON_SENDER, AgentEvent, SESSION_SENDER_PREFIX, is_session_sender, session_sender, MessageFields, RunCut, UsageLedger, WakeReply, answered_line, its_work, model_spoke,
@@ -552,8 +552,11 @@ class AgentRun(OlderTokens, ContextGauge):
     #: what is still owed: the report reaches it until one answers that ask, never again for an ask answered before.
     inherited_asks: dict[str, float] = Field(default_factory=dict, exclude_if=lambda value: not value)
     #: The critical questions it put to the owner that he has not answered yet (`ask_owner`), oldest first: each a card in
-    #: his conversation until a message from him carries its `answer_id` (`question_answered_locked`).
+    #: his conversation until a message from him carries its `answer_id` (`question_answered`), or it is withdrawn.
     asking: tuple[OwnerQuestion, ...] = Field(default=(), exclude_if=lambda value: not value)
+    #: Those of its questions that wait no more, answered or withdrawn, oldest first, the last `SETTLED_QUESTIONS_MAX`: the next
+    #: one on the same thing in its conversation is refused with them (`ask_owner`).
+    settled_questions: tuple[SettledQuestion, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     status: RunStatus = "running"
 
@@ -2193,37 +2196,123 @@ class QuestionRefused(ValueError):
     """Why a run may not put a question to the owner now (`ask_owner`)."""
 
 
+#: How many answered or withdrawn questions one run's record keeps (`AgentRun.settled_questions`).
+SETTLED_QUESTIONS_MAX = 20
+
+
+def _conversation_of(run: AgentRun) -> str | None:
+    """The editor or terminal conversation `run` belongs to, by its id; None for a run started from the web, whose session
+    names its computer: what follows it is its own chain (`AgentRun.successor`)."""
+    session = run.continues_session or run.session_id
+    return None if session is None or session.startswith("web-") else session
+
+
+def questions_put(run_id: str) -> tuple[tuple[AgentRun, OwnerQuestion | SettledQuestion], ...]:
+    """Every question put to the owner in run `run_id`'s conversation, waiting or settled, oldest first, each with the run
+    holding it: its own, those of the runs it took over from (its predecessors' chains reach it) and of its conversation's other
+    runs. Only a record naming a question is read (a cold listing of a long history takes 20 s, this 0.5 s)."""
+    asker = get_run(run_id)
+    if asker is None:
+        return ()
+    conversation, found = _conversation_of(asker), []
+    for path in agents_dir().glob("*.json"):
+        if path.name.endswith(".queue.json"):
+            continue
+        try:
+            written = path.read_bytes()
+        except OSError:
+            continue
+        if (b'"asking"' not in written and b'"settled_questions"' not in written) or (holder := get_run(path.stem)) is None:
+            continue
+        if holder.run_id == run_id or (conversation is not None and _conversation_of(holder) == conversation) or run_id in successors(holder):
+            found += [(holder, question) for question in (*holder.asking, *holder.settled_questions)]
+    return tuple(sorted(found, key=lambda put: put[1].question.at if isinstance(put[1], SettledQuestion) else put[1].at))
+
+
+def successors(run: AgentRun) -> tuple[str, ...]:
+    """The runs that took over from `run`, one after the other (`AgentRun.successor`)."""
+    ids: list[str] = []
+    while run.successor and run.successor not in ids:
+        ids.append(run.successor)
+        if (after := get_run(run.successor)) is None:
+            break
+        run = after
+    return tuple(ids)
+
+
+def already_put(put: OwnerQuestion | SettledQuestion) -> str:
+    """Why the thing `put` asks is not asked again, with what he said of it, or his silence."""
+    question = put.question if isinstance(put, SettledQuestion) else put
+    if question.news:
+        return f"this news was already told in this conversation (« {question.question} »): say nothing twice"
+    if not isinstance(put, SettledQuestion):
+        return (f"already asked in this conversation and still waiting for him: « {question.question} ». Never ask it again, and do not "
+                "do what it asks before he answers: keep working on the rest; his answer reaches you as his message")
+    if put.answer is None:
+        return (f"already asked in this conversation and withdrawn, he did not answer: « {question.question} ». Never ask it again, and do not "
+                "do what it asked: decide without him, on a path that needs none")
+    return f"already asked and answered in this conversation: {put.answer}. Act on that answer"
+
+
+def may_ask(run_id: str, question: OwnerQuestion) -> AgentRun:
+    """The record of run `run_id`, which may put `question` to the owner. Raises QuestionRefused for a run that is not its
+    conversation's coordinator (another run launched it: it asks its coordinator instead), for the same thing already put in its
+    conversation by any run of it, waiting, answered or withdrawn (owner 2026-12-21: one question put five times in two hours by
+    five runs), or for one already holding `OPEN_MAX` unanswered questions."""
+    run = get_run(run_id)
+    if run is None:
+        raise QuestionRefused(f"no agent run {run_id!r}")
+    if run.parent_run_id is not None:
+        raise QuestionRefused(f"only the coordinator asks the owner: send this question to {run.root_run_id or run.parent_run_id} (agent_send) "
+                              "and keep working on everything that does not depend on it")
+    for _holder, put in reversed(questions_put(run_id)):
+        if question.same_thing(put.question if isinstance(put, SettledQuestion) else put):
+            raise QuestionRefused(already_put(put))
+    if not question.news and sum(not item.news for item in run.asking) >= OPEN_MAX:
+        raise QuestionRefused(f"{OPEN_MAX} questions already wait for the owner: decide this one yourself, or wait for an answer")
+    return run
+
+
 def ask_owner(run_id: str, question: OwnerQuestion) -> AgentRun:
-    """Post `question` on run `run_id` for the owner, never waiting on it. Raises QuestionRefused for a run that is not its
-    conversation's coordinator (another run launched it: it asks its coordinator instead), or one already holding
-    `OPEN_MAX` unanswered questions."""
-    with record_lock(run_id):
-        run = get_run(run_id)
-        if run is None:
-            raise QuestionRefused(f"no agent run {run_id!r}")
-        if run.parent_run_id is not None:
-            raise QuestionRefused(f"only the coordinator asks the owner: send this question to {run.root_run_id or run.parent_run_id} (agent_send) "
-                                  "and keep working on everything that does not depend on it")
+    """Post `question` on run `run_id` for the owner, never waiting on it; QuestionRefused when it may not (`may_ask`)."""
+    with record_lock(run_id):   # two calls at once never post the same thing twice
+        run = may_ask(run_id, question)
         held = list(run.asking)
         if question.news:  # news never blocks a question: past OPEN_MAX news items, the oldest leaves
             news = [item for item in held if item.news]
             held = [item for item in held if not item.news or item in news[len(news) - OPEN_MAX + 1:]]
-        elif sum(not item.news for item in held) >= OPEN_MAX:
-            raise QuestionRefused(f"{OPEN_MAX} questions already wait for the owner: decide this one yourself, or wait for an answer")
         posted = _merge_record_locked(run_id, {"asking": [*(item.model_dump(mode="json") for item in held), question.model_dump(mode="json")]})
     if posted is None:
         raise QuestionRefused(f"run {run_id!r}'s record could not be written")
     return posted
 
 
-def question_answered_locked(run_id: str, message_id: str) -> OwnerQuestion | None:
-    """The question of run `run_id` a person's message `message_id` answers, closed on its record while the caller holds
-    `record_lock(run_id)`; None when it answers none."""
-    run = get_run(run_id)
-    answered = next((question for question in run.asking if question.answer_id == message_id), None) if run is not None else None
-    if answered is not None:
-        _merge_record_locked(run_id, {"asking": [held.model_dump(mode="json") for held in run.asking if held is not answered]})
-    return answered
+def question_answered(run_id: str, message_id: str | None) -> OwnerQuestion | None:
+    """The question of run `run_id`, waiting or settled (a tap sent again), a person's message `message_id` answers; None when
+    it answers none."""
+    run = get_run(run_id) if message_id is not None else None
+    return next((question for question in (*run.asking, *(item.question for item in run.settled_questions))
+                 if question.answer_id == message_id), None) if run is not None else None
+
+
+def settle_question_locked(run_id: str, question: OwnerQuestion, answer: str | None) -> None:
+    """Close `question` on run `run_id`'s record while the caller holds `record_lock(run_id)`: `answer`, his as its run read
+    it, or None when it is withdrawn, never answered for him."""
+    if (run := get_run(run_id)) is None or question not in run.asking:
+        return
+    settled = [*run.settled_questions, SettledQuestion(question=question, answer=answer)][-SETTLED_QUESTIONS_MAX:]
+    _merge_record_locked(run_id, {"asking": [held.model_dump(mode="json") for held in run.asking if held != question],
+                                  "settled_questions": [item.model_dump(mode="json") for item in settled]})
+
+
+def withdraw_questions(run_id: str) -> tuple[OwnerQuestion, ...]:
+    """Take every question run `run_id` still holds off his screen, unanswered; those withdrawn."""
+    with record_lock(run_id):
+        run = get_run(run_id)
+        waiting = tuple(question for question in run.asking if not question.news) if run is not None else ()
+        for question in waiting:
+            settle_question_locked(run_id, question, None)
+    return waiting
 
 
 def community_changed(run_id: str, change: Callable[[CommunityAgent], CommunityAgent | None]) -> AgentRun | None:

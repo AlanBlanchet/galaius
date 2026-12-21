@@ -6,18 +6,26 @@ import json
 import os
 from pathlib import Path
 
+import httpx
 import pytest
-from galaius_core import OPEN_MAX, OwnerQuestion, QuestionAnswer
+from galaius_core import OPEN_MAX, OwnerQuestion, QuestionAnswer, QuestionVerdict
 
 import galaius.server.tools.agents as tools_agents
 from galaius.account.caller import Caller
 from galaius.agents import agent_queue, messaging
 from galaius.agents import registry as reg
+from galaius.agents.catalog import relations
+from galaius.agents.catalog.connection import CatalogConnectionError
 from tests.support import ScriptedProvider, install_provider, register_run, use_policy
 
 SUBJECT = "base de données preprod (serveur galaius)"
 OPTIONS = [{"label": "Supprimer", "consequence": "la base preprod repart vide", "cost": "1 min de coupure"},
            {"label": "Garder", "consequence": "rien ne change, la migration attend", "cost": "rien"}]
+PLAIN = [{"label": "Oui", "consequence": "c'est fait dans la minute", "cost": "rien"}, {"label": "Non", "consequence": "rien ne change", "cost": "rien"}]
+#: Owner 2026-12-21 « these quetions just make no sens for a user »: one card of five in two hours (names changed).
+OURS = {"subject": "Dossier Martin dans ton Drive pro", "question": "Je fais un test d'écriture dans ton Drive pro et j'archive le devis MARTIN-01 ?",
+        "options": [{"label": "Oui, test et archivage", "consequence": "Le garde est essayé sur le vrai Drive.", "cost": "rien"},
+                    {"label": "Test seul", "consequence": "Le devis reste où il est.", "cost": "rien"}]}
 
 
 class _Resumable(ScriptedProvider):
@@ -27,6 +35,23 @@ class _Resumable(ScriptedProvider):
 
     def validate_tool_policy(self, allowed_tools, denied_tools, *, coarse_accepted=False):
         pass
+
+
+@pytest.fixture(autouse=True)
+def reader(monkeypatch):
+    """The platform's cold reader, which finds nothing to say unless a row sets its verdict or its failure; what it read."""
+    class Reader:
+        said, read = QuestionVerdict(), []
+
+        def read_question(self, asked):
+            self.read.append(asked)
+            if isinstance(self.said, Exception):
+                raise self.said
+            return self.said
+    held = Reader()
+    held.read = []
+    monkeypatch.setattr(tools_agents.ServerWorkspace, "configured", classmethod(lambda cls: held))
+    return held
 
 
 def _asking(monkeypatch, run_id: str | None) -> None:
@@ -139,8 +164,9 @@ async def test_his_editor_coordinators_news_rides_on_its_sessions_newest_root(mo
 async def test_past_the_open_cap_it_decides_itself(monkeypatch):
     register_run("main-1", name="main")
     _asking(monkeypatch, "main-1")
-    for _ in range(OPEN_MAX):
-        assert (await _ask()).startswith("Asked")
+    for subject, question in (("site public galaius.ai", "Publier la page d'accueil ?"), ("facture Exemple de décembre", "Payer 40 € maintenant ?"),
+                              ("compte Stripe de ton entreprise", "Ouvrir un accès en lecture ?"))[:OPEN_MAX]:
+        assert (await _ask(subject=subject, question=question, options=PLAIN)).startswith("Asked")
 
     assert "decide this one yourself" in await _ask()
     assert len(reg.get_run("main-1").asking) == OPEN_MAX
@@ -163,3 +189,101 @@ def test_his_message_under_the_answer_id_closes_the_question_and_reaches_the_run
     assert (reg.get_run("main-1").asking == ()) is closes
     if again is not None:  # a retried tap is the same message: queued once
         assert again.repeated and len(agent_queue.items("main-1")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_question_about_our_own_tests_is_refused_with_what_to_do_instead(monkeypatch, reader):
+    register_run("main-1", name="main")
+    _asking(monkeypatch, "main-1")
+
+    said = await _ask("prod", **OURS)
+
+    assert said.startswith("ERROR: not asked") and "not his to answer" in said and "Check on a copy" in said
+    assert reg.get_run("main-1").asking == () and reader.read == []   # code refused it: no model read it
+
+
+FIRST, NEXT = "0b9d2c4e-7a51-4f3e-9c2a-5e8f1d6a3b71", "0b9d2c4e-7a51-4f3e-9c2a-5e8f1d6a3b72"
+
+
+def _handed_over(monkeypatch) -> OwnerQuestion:
+    """A run asked, then was cut and the next one took over, as a usage limit does."""
+    register_run(FIRST, name="main", agent="main", provider="fake", session_id="web-pc", provider_session_id="vendor-1")
+    question = OwnerQuestion(subject=SUBJECT, question="Supprimer la base preprod ?", options=OPTIONS, recommended=0, criticality="destructive", reason="irréversible")
+    reg.ask_owner(FIRST, question)
+    register_run(NEXT, name="main", session_id="web-pc", provider="fake", agent="main", provider_session_id="vendor-2")
+    assert relations.succeed(FIRST, NEXT, cross_project=True)
+    _asking(monkeypatch, NEXT)
+    return question
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("settled", "said_back"), [
+    pytest.param(None, "still waiting for him", id="waiting"),
+    pytest.param("withdrawn", "he did not answer", id="withdrawn"),
+    pytest.param("answered", "B : Garder", id="answered"),
+])
+async def test_the_next_run_of_the_conversation_never_asks_it_again(monkeypatch, settled, said_back):
+    question = _handed_over(monkeypatch)
+    if settled == "withdrawn":
+        assert reg.withdraw_questions(FIRST) == (question,)
+    elif settled == "answered":
+        with reg.record_lock(FIRST):
+            reg.settle_question_locked(FIRST, question, question.answer_text(QuestionAnswer(option=1)))
+
+    said = await _ask(question="On supprime maintenant la base de données preprod ?")
+
+    assert said.startswith("ERROR: not asked: already asked") and said_back in said
+    assert reg.get_run(NEXT).asking == ()
+    assert len(reg.get_run(FIRST).asking) == (settled is None)
+
+
+@pytest.mark.asyncio
+async def test_another_conversation_of_the_same_computer_may_ask_the_same(monkeypatch):
+    _handed_over(monkeypatch)
+    register_run("other", name="main", session_id="web-pc")
+    _asking(monkeypatch, "other")
+    assert (await _ask()).startswith("Asked the owner")
+
+
+def test_his_answer_to_a_run_handed_off_reaches_the_one_that_took_over(monkeypatch):
+    install_provider(monkeypatch, _Resumable())
+    use_policy(monkeypatch, messaging, agents={"main": "fresh-model"}, reasoning={"main": "high"}, providers={"fake": True})
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    question = _handed_over(monkeypatch)
+    text = question.answer_text(QuestionAnswer(option=1))
+
+    deliveries = [messaging.deliver_message(FIRST, text, sender=reg.PERSON_SENDER, message_id=question.answer_id) for _tap in range(2)]
+
+    assert [delivery.state for delivery in deliveries] == ["queued", "queued"] and deliveries[1].repeated
+    assert len(agent_queue.items(NEXT)) == 1 and agent_queue.items(FIRST) == []
+    asked = reg.get_run(FIRST)
+    assert asked.asking == () and [item.answer for item in asked.settled_questions] == [text]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("verdict", "posted", "said_back"), [
+    pytest.param(QuestionVerdict(fault="not_his", why="test"), False, "not his to answer", id="not-his"),
+    pytest.param(QuestionVerdict(fault="unclear", why="dis ce qu'est la preprod"), False, "dis ce qu'est la preprod", id="unclear"),
+    pytest.param(QuestionVerdict(fault="effect", why="A et B sont inversés"), False, "A et B sont inversés", id="label-and-effect"),
+    pytest.param(QuestionVerdict(fault="same", same=7), True, "Asked", id="names-no-question"),
+    pytest.param(CatalogConnectionError("down"), True, "Asked", id="reader-down"),
+    pytest.param(httpx.ReadTimeout("slow"), True, "Asked", id="reader-slow"),
+])
+async def test_every_question_is_read_cold_and_a_silent_reader_refuses_nothing(monkeypatch, reader, verdict, posted, said_back):
+    register_run("main-1", name="main")
+    _asking(monkeypatch, "main-1")
+    reader.said = verdict
+
+    said = await _ask()
+
+    assert said_back in said and said.startswith("Asked") is posted
+    assert len(reg.get_run("main-1").asking) == posted and len(reader.read) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_card_is_in_the_language_he_writes(monkeypatch):
+    register_run("main-1", name="main")
+    _asking(monkeypatch, "main-1")
+    with reg.record_lock("main-1"):
+        reg.record_message_event_locked(from_run=reg.PERSON_SENDER, to_run="main-1", text="Can you clean the servers for me, please?", event_id="m1")
+    assert "he writes to you in English" in await _ask()
