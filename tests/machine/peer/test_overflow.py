@@ -74,8 +74,9 @@ def full(monkeypatch, tmp_path):
         child.wait()
 
 
-def _spawn(folder: Path, task: str = "find the vendor's limits", agent: str = "web-researcher", parent: str | None = "lead") -> Spawn:
-    return Spawn(task=task, cwd=str(folder), agent=agent, parent_run_id=parent, session_id="s1")
+def _spawn(folder: Path, task: str = "find the vendor's limits", agent: str = "web-researcher", parent: str | None = "lead",
+           delegate: str | None = None) -> Spawn:
+    return Spawn(task=task, cwd=str(folder), agent=agent, parent_run_id=parent, session_id="s1", delegate=delegate)
 
 
 def test_a_spawn_held_by_a_full_line_starts_on_the_free_pc_out_of_the_line_with_its_named_files(full, tmp_path):
@@ -98,14 +99,15 @@ def test_a_spawn_held_by_a_full_line_starts_on_the_free_pc_out_of_the_line_with_
     assert [entry.run_id for entry in overflow.placed_for("lead")] == [placed.run_id]   # its asker's RUNNING close stands on it
 
 
-@pytest.mark.parametrize(("agent", "parent", "other", "said"), [
-    ("backend-engineer", "lead", OTHER, None),   # a role working from this PC's own work: the normal wait, said nowhere
-    ("web-researcher", None, OTHER, None),       # nobody here to hand its report to
-    ("web-researcher", "lead", PcState(id=uuid4(), name="Other PC", state="offline", why_not="not connected"), "Other PC: not connected"),
+@pytest.mark.parametrize(("agent", "parent", "other", "said", "delegate"), [
+    ("backend-engineer", "lead", OTHER, None, None),   # a role working from this PC's own work: the normal wait, said nowhere
+    ("web-researcher", None, OTHER, None, None),       # nobody here to hand its report to
+    ("web-researcher", "lead", PcState(id=uuid4(), name="Other PC", state="offline", why_not="not connected"), "Other PC: not connected", None),
+    ("web-researcher", "lead", OTHER, None, "ask_app_engineer"),   # a role its start cannot resolve (named beside a delegate): never placed under its bare name
 ])
-def test_a_spawn_stays_in_line_here_when_no_other_pc_may_take_it(full, tmp_path, agent, parent, other, said):
+def test_a_spawn_stays_in_line_here_when_no_other_pc_may_take_it(full, tmp_path, agent, parent, other, said, delegate):
     line, folder = full
-    spawn = _spawn(folder, agent=agent, parent=parent)
+    spawn = _spawn(folder, agent=agent, parent=parent, delegate=delegate)
     admission = line.enter(spawn)
     client = Client(other=other)
     kept, why = overflow.take(line, admission, spawn, client=client, home=tmp_path)

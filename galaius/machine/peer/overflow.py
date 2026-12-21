@@ -190,7 +190,9 @@ def take(line: SpawnLine, admission: Admission, spawn: Spawn, *, client: PeerCli
     Taken out of the line before its start elsewhere: a start refused there puts it back in line; one still on its way (or
     whose answer the link lost) is left to its follower, never started here too."""
     config, home = config or Config(), home or Path.home()
-    role = spawn._role_name()
+    # The role its start here would run as, never the bare name it carries: a spawn the launch cannot resolve (a delegate
+    # named beside another role) is refused by its start here, and starts nowhere else under that name.
+    role = resolved[1] if (resolved := spawn._role()) is not None else None
     if why_not(spawn, role, tuple(config.agent_runs_elsewhere_roles)) is not None:
         return admission, None
     assert role is not None and spawn.parent_run_id is not None
