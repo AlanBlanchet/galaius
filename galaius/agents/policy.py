@@ -28,7 +28,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any, Literal, get_args
 from galaius_core import AgentRelation, AgentRevisionRef, ReasoningLevel, tier_of
 
@@ -399,8 +399,9 @@ class Policy:
 
     def spawns_freely(self, agent: str | None, pinned: AgentRevisionRef | None = None) -> bool:
         """Whether a run of `agent` (at its `pinned` revision) may start any agent with `agent_spawn`: a plain run, an
-        unrestricted role, or one whose own list names it. Every other role holds `agent_spawn` for community agents and
-        skills alone (`COMMUNITY_TOOLS`); a role the catalog no longer holds starts none but those."""
+        unrestricted role, or one whose own list names it. Every other role holds `agent_spawn` for its own delegates
+        (`own_delegates`) and for community agents and skills (`COMMUNITY_TOOLS`); a role the catalog no longer holds starts
+        none but the latter."""
         if agent is None:
             return True
         try:
@@ -408,6 +409,35 @@ class Policy:
         except CatalogConnectionError:
             return False
         return own is None or f"{TOOL_PREFIX}{SPAWN_TOOL}" in own
+
+    def own_delegates(self, agent: str | None, pinned: AgentRevisionRef | None = None) -> dict[str, AgentRevisionRef]:
+        """The delegate capabilities a run of `agent` declares itself, each name with the revision it pins: those of its
+        `pinned` revision (the exact one, as `for_launch` reads its parent's), of its role's head while it runs unpinned.
+        None without a catalog, nor for a role or a revision the catalog cannot answer for (never the head in a pin's place)."""
+        if self.catalog is None or agent is None:
+            return {}
+        try:
+            own = self.catalog.at_revision(pinned).revision(pinned) if pinned is not None else self.catalog.role(agent)
+        except CatalogConnectionError:
+            return {}
+        return {capability.name: capability.agent for capability in own.capabilities if capability.kind == "delegate"}
+
+    def among_delegates(self, own: Mapping[str, AgentRevisionRef], *, role: str | None = None,
+                        reference: AgentRevisionRef | None = None, capability: str | None = None) -> bool:
+        """Whether a start asks for one of `own` (`own_delegates`): the `capability` it names, spelled any way
+        (`delegate_name`); naming none, the agent of its exact `reference`, else of its `role`. Which revision of that agent
+        starts stays the launch's to hold to the pin (`for_launch`)."""
+        if not own or self.catalog is None:
+            return False
+        if capability is not None:
+            return self.catalog.snapshot.delegate_name(capability) in own
+        agents = {pin.id for pin in own.values()}
+        if reference is not None:
+            return reference.id in agents
+        try:
+            return role is not None and self.catalog.snapshot.role(role).id in agents
+        except CatalogConnectionError:
+            return False
 
     def provider_active(self, provider: str) -> bool:
         """Whether galaius drives agents through this vendor.

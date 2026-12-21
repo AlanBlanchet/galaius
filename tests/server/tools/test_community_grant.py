@@ -8,6 +8,7 @@ import pytest
 from galaius.agents import messaging, registry as reg
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.connection import RoleAbsent
+from galaius.agents.catalog.entries import CatalogSnapshot
 from galaius.agents.policy import Policy
 from galaius.agents.tool_gateway import AgentToolList
 from galaius.server.tools import agents
@@ -92,3 +93,97 @@ def test_a_role_holding_the_grant_alone_starts_no_mcp_member_holder(asking, monk
     monkeypatch.setattr(CommunityAgent, "read", classmethod(lambda cls, entry, task: holder))
     answer = asyncio.run(agents.agent_spawn(task="t", community="lib:abc"))
     assert answer.startswith("ERROR:") and "MCP server's holder" in answer
+
+
+def _ref(role: str, revision: str = "head") -> SimpleNamespace:
+    return SimpleNamespace(id=role, revision=revision)
+
+
+def _agent(role: str, delegates: tuple[str, ...] = (), revision: str = "head") -> SimpleNamespace:
+    """A role listing Read alone, declaring each of `delegates` as its `ask_<role>` capability."""
+    capabilities = [SimpleNamespace(kind="delegate", name=f"ask_{each.replace('-', '_')}", agent=_ref(each)) for each in delegates]
+    return SimpleNamespace(id=role, revision=revision, role_key=role, harness_tools=("Read",), capabilities=capabilities)
+
+
+def _company() -> SimpleNamespace:
+    """A catalog whose director declares two engineers, another lead the deployer (so the catalog declares that name too,
+    never the director's revision), and an earlier director revision the backend engineer alone."""
+    heads = [_agent("director", ("app-engineer", "backend-engineer")), _agent("ops-lead", ("deployer",)),
+             _agent("app-engineer"), _agent("backend-engineer"), _agent("deployer")]
+    earlier = _agent("director", ("backend-engineer",), revision="earlier")
+
+    def role(key: str):
+        if (found := next((agent for agent in heads if agent.role_key == key), None)) is None:
+            raise RoleAbsent(sentence="absent")
+        return found
+
+    def revision(reference):
+        held = next((agent for agent in (*heads, earlier) if (agent.id, agent.revision) == (reference.id, reference.revision)), None)
+        if held is None:
+            raise RoleAbsent(sentence="pinned revision absent")
+        return held
+    snapshot = SimpleNamespace(agents=heads, role=role)
+    snapshot.delegate_name = lambda name: CatalogSnapshot.delegate_name(snapshot, name)
+    catalog = SimpleNamespace(snapshot=snapshot, role=role, revision=revision)
+    catalog.at_revision = lambda reference: revision(reference) and catalog
+    return catalog
+
+
+def _run(role: str, revision: str | None = "head", community: object | None = None) -> SimpleNamespace:
+    return SimpleNamespace(agent=role, community=community, agent_ref=_ref(role, revision) if revision else None)
+
+
+DIRECTOR = _run("director")
+OWN = "its own delegates (ask_app_engineer, ask_backend_engineer)"
+ONLY = "community agents and skills only"
+
+
+@pytest.mark.parametrize(("record", "kwargs", "said"), [
+    (DIRECTOR, dict(delegate="ask_app_engineer"), None),
+    (DIRECTOR, dict(delegate="app-engineer"), None),
+    (DIRECTOR, dict(agent="backend-engineer"), None),
+    (DIRECTOR, dict(agent_ref=_ref("app-engineer")), None),
+    (DIRECTOR, dict(agent="backend-engineer", machine="auto"), None),
+    (_run("director", None), dict(delegate="ask_app_engineer"), None),
+    (_run("director", "earlier"), dict(delegate="ask_backend_engineer"), None),
+    (_run("director", "earlier"), dict(delegate="ask_app_engineer"), "its own delegates (ask_backend_engineer)"),
+    (DIRECTOR, dict(delegate="ask_deployer"), OWN),
+    (DIRECTOR, dict(agent="deployer"), OWN),
+    (DIRECTOR, dict(agent="no-such-role"), OWN),
+    (DIRECTOR, dict(agent_ref=_ref("deployer")), OWN),
+    (DIRECTOR, dict(), OWN),
+    (DIRECTOR, dict(delegate="ask_app_engineer", machine="auto"), OWN),
+    (_run("director", "gone"), dict(delegate="ask_app_engineer"), ONLY),
+    (_run("director", community=object()), dict(delegate="ask_app_engineer"), ONLY),
+    (_run("app-engineer"), dict(delegate="ask_backend_engineer"), ONLY),
+    (_run("app-engineer"), dict(agent="backend-engineer"), ONLY),
+    (_run("removed-role"), dict(delegate="ask_app_engineer"), ONLY),
+], ids=[
+    "its delegate by name", "its delegate spelled as the role", "its delegate as agent", "its delegate's exact revision",
+    "its delegate on another PC", "an unpinned run reads its role's head", "the pinned revision's delegate",
+    "a delegate only the head declares", "another lead's delegate", "another lead's delegate as agent", "an unknown role",
+    "another role's revision", "no role named", "another PC told no role", "a pinned revision the catalog cannot answer for",
+    "a community run", "a maker declaring none", "a maker declaring none, by agent", "a role the catalog no longer holds",
+])
+def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role(monkeypatch, record, kwargs, said) -> None:
+    monkeypatch.setattr(agents, "load_policy", lambda: Policy(catalog=_company()))
+    monkeypatch.setattr(reg, "get_run", lambda run_id: record)
+    free, refused = agents._spawn_reach("r1", None, kwargs.pop("machine", None), **kwargs)
+    assert not free
+    if said is None:
+        assert refused is None
+    else:
+        assert said in refused and (said is ONLY) == ("its own delegates" not in refused)
+
+
+def test_a_declared_delegate_passes_the_gate_of_the_tool_itself(asking, monkeypatch: pytest.MonkeyPatch) -> None:
+    asking(DIRECTOR)
+    monkeypatch.setattr(agents, "load_policy", lambda: Policy(catalog=_company()))
+    seen = {}
+
+    def asked(**fields):
+        seen.update(fields)
+        raise ValueError("reached the launch")
+    monkeypatch.setattr(agents.Spawn, "asked", asked)
+    answer = asyncio.run(agents.agent_spawn(task="t", delegate="ask_app_engineer"))
+    assert answer == "ERROR: reached the launch" and seen["delegate"] == "ask_app_engineer"
