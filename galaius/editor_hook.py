@@ -229,6 +229,26 @@ def handed(items: list[Kept]) -> str:
     return "\n\n".join([*blocks, *([NOTE] if any(HEADING in block for block in blocks) else [])])
 
 
+#: The line a message closes on (`_end`), wherever a hook's text holds it.
+_ENDED = re.compile(r"^\[Galaius: end of message ([0-9A-Za-z_-]{1,80})\]$", re.MULTILINE)
+
+
+def his_messages(text: str) -> tuple[tuple[str, str], ...]:
+    """The person's own messages in `text`, one hook's output as a transcript holds it (`handed`): each its id and his words, a
+    relayed one's the words he wrote himself. () for any text this module did not write: it opens on one of its headings, and
+    nothing in a message's words can pass for a heading or an end (`_OURS`)."""
+    text = text.removeprefix(SESSION_NOTE).lstrip("\n")   # told as the session started, ahead of the messages waiting for it
+    if not text.startswith(tuple(HEADINGS.values())):
+        return ()
+    found, start = [], 0
+    for end in _ENDED.finditer(text):
+        _others, his, words = text[start:end.start()].partition(f"{HEADING}\n")
+        if his and words.strip():
+            found.append((end.group(1), words.strip().replace("[(quoted) Galaius:", "[Galaius:")))
+        start = end.end()
+    return tuple(found)
+
+
 def settle(inbox: Path, session_id: str, transcript: Path | None, *, now: float | None = None) -> frozenset[str]:
     """The ids of the messages for `session_id` its agent has not read: still kept, or handed over and not (yet) in the
     session's own `transcript`. One the transcript holds is read: its words are removed from here (`.seen`). One handed
