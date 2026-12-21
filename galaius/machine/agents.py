@@ -891,7 +891,8 @@ class MachineAgents(BaseModel):
         run = self._require_run(request.run_id)
         if media_kind(request.name, request.as_file) == "file":
             data, size = self._plain_file(reg.RunFiles.path(run.run_id, request.name), "file", request.offset)
-            return MachineAgentAnswer(request_id=request.id, file=AgentFile.of(data, request.name, request.offset, size))
+            held = reg.RunFiles.entry(run.run_id, request.name) if not request.offset else None
+            return MachineAgentAnswer(request_id=request.id, file=AgentFile.of(data, request.name, request.offset, size).model_copy(update={"story": held and held.story}))
         path = reg.RunMedia.path(run.run_id, request.name)
         if not path.is_file():
             written = self._named_image(run.run_id, request.name)
