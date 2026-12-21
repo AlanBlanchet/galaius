@@ -690,6 +690,19 @@ class Criteria:
             return [m for m in models if runnable(m)]
         return [m for m in models if not available_only or m.is_available()]
 
+    def below(self) -> "Criteria | None":
+        """This requirement without its quality floors, each floor's measure ranked on instead (best first): what stands under it once
+        nothing that clears it can run. Its other terms stay (a price cap, a capability, a quality ceiling, a program). None when it
+        has no floor."""
+        def floor(term: Term) -> bool:
+            variable = Variables.by_name(term.field)
+            return bool(term.op) and variable is not None and variable.rankable and (">" in term.op) == variable.higher_is_better
+
+        if not any(floor(term) for term in self.terms):
+            return None
+        terms = {str(one): one for one in (Term(term.field, ranking=True) if floor(term) else term for term in self.terms)}
+        return Criteria.parse(" and ".join((*terms, *(str(one) for one in self.providers))))
+
     def against_the_board(self) -> tuple[Term, ...]:
         """Terms with every board-relative bar turned into today's number — read ONCE, so every
         model is judged against the same bar and the board isn't walked per candidate."""

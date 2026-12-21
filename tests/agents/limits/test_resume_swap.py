@@ -230,7 +230,7 @@ def test_an_exhausted_providers_waiting_message_goes_to_a_successor_on_another_p
     [(stopped, task)] = made
     assert stopped == "r1" and "go on" in task
     item = agent_queue.items("r1")[0]
-    assert item.state == "replied"
+    assert item.state == ("handed" if spawn_answers else "replied"), "carried, not replied: its successor has not read it yet"
     assert (provider.messages == []) is spawn_answers, "a refused hand-off asks the run's own provider after all, a made one spends no turn on it"
 
 

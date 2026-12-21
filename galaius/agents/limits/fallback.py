@@ -37,6 +37,11 @@ def _successor(run: reg.AgentRun, task: str, relaunches: reg.Relaunch | None) ->
     pool = ThreadPoolExecutor(max_workers=1)   # a thread of its own: its caller may run inside an event loop
     try:
         return pool.submit(start).result(timeout=SPAWN_SECONDS)
+    except TimeoutError:   # its start goes on: a hand-off's run already holds `run` (`relations.succeed`) and is its successor, never a
+        # second one; a repair's caller keeps the first error, and its next try finds that run (`messaging._relaunched`)
+        log.warning("the run taking over from %s is still starting after %g s", run.run_id[:8], SPAWN_SECONDS)
+        taken = reg.get_run(run.run_id) if relaunches is None else None
+        return taken.successor if taken is not None else None
     except Exception as error:   # noqa: BLE001 — a successor that cannot start leaves the turn to its caller
         log.warning("could not hand run %s on to a successor: %s", run.run_id[:8], error)
         return None

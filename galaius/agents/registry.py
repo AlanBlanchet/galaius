@@ -3667,7 +3667,26 @@ class CutOwed(NamedTuple):
     at: float | None
 
 
+def in_line(run_id: str) -> bool:
+    """Whether `run_id` is a spawn this PC's line still holds, waiting or being started (`spawn_line.Place`), read without its
+    lock. Its walk records it under each candidate it tries (`run.run_agent`): one the vendor refused leaves a dead process on
+    that record, which is no cut. 2026-12-21: each was « resumed » onto another program while its place still waited, and every
+    refusal there put one more copy of the same work in line."""
+    try:
+        places = json.loads(shared_state_seen(PLACE_RULES.line.state) or b"[]")
+    except ValueError:
+        return False
+    return any(isinstance(place, dict) and place.get("run_id") == run_id and place.get("spawn") is not None
+               and place.get("state") in ("waiting", "starting") for place in (places if isinstance(places, list) else ()))
+
+
 def cut_resume(run: AgentRun, *, now: float | None = None) -> CutOwed | None:
+    """How `run` comes back by itself (`_cut_owed`); None while it is still in line (`in_line`): its place starts it."""
+    owed = _cut_owed(run, now=now)
+    return None if owed is not None and in_line(run.run_id) else owed
+
+
+def _cut_owed(run: AgentRun, *, now: float | None = None) -> CutOwed | None:
     """How `run` comes back with no one's click (owner 2026-10-20: « Shouldn't things continue on their own ? »): every
     cut (`cut_cause`) that ended since this PC resumes cuts (`cut_resume_since`), once per cut, whatever time since —
     a process cut at once, a usage limit at its reset (`limit_resume_at`), a network failure after a bounded backoff
@@ -3789,12 +3808,14 @@ RESUME_OVERDUE = 600.0
 
 def self_resuming(run: AgentRun, *, now: float | None = None) -> bool:
     """`run` was cut and comes back by itself (`cut_resume`), or its brief starts again elsewhere (`relaunch_pending`): its
-    work has not ended, its launcher is not woken with its cut (`handback`). A cut due at once that no runner claimed within
+    work has not ended, its launcher is not woken with its cut (`handback`); nor has one still in line (`in_line`). A cut due at once that no runner claimed within
     `RESUME_OVERDUE` holds nobody any more: its askers hear its cut, and a resume that still comes later reports as any turn.
     A cut that times its own resume (`SELF_TIMED_CUTS`: a usage limit's reset, a network back) or waits for a sign-in keeps
     its wait."""
     moment = time.time() if now is None else now
     cut = cut_resume(run, now=moment)
+    if cut is None and _cut_owed(run, now=moment) is not None:   # still in line: its place starts it
+        return True
     overdue = cut is not None and cut.cause not in SELF_TIMED_CUTS and cut.at is not None and moment - cut.at > RESUME_OVERDUE
     return (cut is not None and not overdue) or relaunch_pending(run, now=moment)
 

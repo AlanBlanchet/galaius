@@ -682,6 +682,7 @@ class EndWatch(BaseModel):
         try:   # a spawn in line whose holder went away is held again; one that could not be is told to the run that asked it (`SpawnLine`)
             line = SpawnLine.here()
             line.revive()
+            line.let_through()   # a start paused for usage goes on once a login of it answers, never kept to the hour it was told
             overflow.revive()   # a run placed on another PC whose follower went away is followed again
             deliveries.extend(line.report_lost())
             deliveries.extend(line.report_slow())

@@ -85,7 +85,9 @@ class CorruptQueueStateError(RuntimeError):
     """The durable queue cannot be trusted and was left untouched."""
 
 
-QueueState = Literal["pending", "running", "replied", "failed", "cancelled", "uncertain"]
+QueueState = Literal["pending", "running", "handed", "replied", "failed", "cancelled", "uncertain"]
+#: `handed`: carried by the run that took over from its own (`relations.succeed`), whose turn has not read it yet: still owed
+#: (`_settle_handed`), never told as replied (2026-12-21: two messages read « replied » while their carrier waited for hours).
 #: The states of an item waiting or being delivered.
 ACTIVE: frozenset[QueueState] = frozenset({"pending", "running"})
 #: What a queue file holds only while one of its items is still pending (its state, as written), or a message its person
@@ -1130,6 +1132,79 @@ def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
     return expired
 
 
+def _carried(run_id: str, item: QueueItem) -> tuple[QueueState, str] | None:
+    """What became of `item`, `handed` to the runs that took over from `run_id`: `replied` once one of them read it, `pending` when
+    the last ended or went without reading it; None while it waits in line or works. Called under no run's lock."""
+    from galaius.agents.catalog import relations   # noqa: PLC0415 — circular: relations reads this module's items
+
+    carriers = relations.chain(run_id)[1:]
+    for carrier in carriers:
+        sent = next((other for other in items_seen(carrier) if other.message_id == item.message_id), None)
+        if sent is not None:   # sent on to a run already on record: its own queue says
+            if sent.state in ("replied", "uncertain"):
+                return "replied", f"read by run {carrier[:8]}, which took over"
+            return None if sent.state in (*ACTIVE, "handed") else (sent.state, sent.error)
+        if reg.raw_events_path(carrier).exists() and reg.model_spoke_in(carrier):
+            return "replied", f"read by run {carrier[:8]}, which took over"
+    if carriers and reg.in_line(carriers[-1]):
+        return None
+    last = reg.get_run(carriers[-1]) if carriers else None
+    if last is not None and (last.working() or reg.self_resuming(last)):
+        return None
+    return "pending", "the run that took over ended before it read it"
+
+
+def _settle_handed(run_id: str) -> None:
+    """Settle each `handed` message of `run_id` whose carrier read it, or ended without (`_carried`): owed again then, at most
+    `LIMIT_FALLBACKS` times, `failed` with the reason past that."""
+    for item in [item for item in items_seen(run_id) if item.state == "handed"]:
+        if (became := _carried(run_id, item)) is None:
+            continue
+        state, said = became
+        with reg.record_lock(run_id):
+            if (now := item_locked(run_id, item.id)) is None or now.state != "handed":
+                continue
+            if state == "pending" and item.fallbacks < LIMIT_FALLBACKS:
+                _replace_item_locked(run_id, item.id, state="pending", started_at=None, finished_at=None, raw_index=None, attempt_token=None,
+                                     fallbacks=item.fallbacks + 1, error="")
+            else:
+                _replace_item_locked(run_id, item.id, state="failed" if state == "pending" else state, finished_at=time.time(), error=said)
+
+
+def _taken_over(run: reg.AgentRun, item: QueueItem) -> bool:
+    """Whether the run that took over from `run` is the one to read `item`: it waits in line, or is on record and `item` is no
+    person's (his message to a run is that run's to answer)."""
+    from galaius.agents.catalog import relations   # noqa: PLC0415 — circular: relations reads this module's items
+
+    taker = relations.live(run.run_id)
+    return taker != run.run_id and (reg.in_line(taker) or (item.sender != reg.PERSON_SENDER and reg.get_run(taker) is not None))
+
+
+def _join_successor(run: reg.AgentRun, item: QueueItem, prompt: str) -> str | None:
+    """`item`, a message `run` cannot take, given to the run that already took over from it, never to one more copy of the same work:
+    added to its brief while it waits in line, else sent on to it from the same sender. That run's id; None when there is none, or it
+    cannot take it either. Called under no run's lock. 2026-12-21: three messages to one cut run had made three copies of it."""
+    from galaius.agents import messaging   # noqa: PLC0415 — circular: messaging and the line import this module
+    from galaius.agents.catalog import relations   # noqa: PLC0415
+    from galaius.agents.spawn_line import SpawnLine   # noqa: PLC0415
+
+    taker = relations.live(run.run_id)
+    if taker == run.run_id:
+        return None
+    if item.sender in reg.SYSTEM_SENDERS and relations.exists(taker):
+        return taker   # this computer's own « go on »: the work goes on there already
+    if SpawnLine.here().add_to_brief(taker, prompt):
+        return taker
+    sent = reg.message_for(run.run_id, item.message_id)
+    if sent is None or reg.get_run(taker) is None:
+        return None
+    delivery = messaging.deliver_message(taker, sent.text, sender=item.sender, message_id=item.message_id, turn=item.turn, across_conversations=True)
+    if delivery.state != "queued":
+        log.warning("agent queue %s: message %s could not join run %s: %s", path(run.run_id), item.message_id, taker[:8], delivery.text[:300])
+        return None
+    return taker
+
+
 def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
     """Hand to a dispatcher again every run whose queue holds a message pending or in flight and whose dispatcher is gone: a
     power-off or a crash took it, and until the next message to that run nothing delivered what waited (2026-11-23: a tester's report
@@ -1144,9 +1219,15 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
     revived: list[str] = []
     for queue_file in sorted(reg.agents_dir().glob(f"*{reg.QUEUE_SUFFIX}")):
         payload = reg._read_private(queue_file)
+        run_id = queue_file.name.removesuffix(reg.QUEUE_SUFFIX)
+        if payload is not None and b'"handed"' in payload:
+            try:
+                _settle_handed(run_id)
+                payload = reg._read_private(queue_file)
+            except (OSError, RuntimeError, ValueError, CorruptQueueStateError):
+                log.warning("agent queue %s: could not settle what its successor carries", queue_file, exc_info=True)
         if payload is None or not any(f'"{state}"'.encode() in payload for state in ACTIVE):
             continue
-        run_id = queue_file.name.removesuffix(reg.QUEUE_SUFFIX)
         try:
             with reg.record_lock(run_id):
                 state = _state(run_id)
@@ -1586,9 +1667,13 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                         if run.subscription_id != before.subscription_id:
                             _say_handover_locked(before, left, step.unit.provider, step.unit.login)
                     run = reg.begin_resume_locked(run_id) or run
+                    if step is not None and (fell := walk.fell_from(run, step)) is not None:
+                        reg.note_fell_back_locked(run_id, fell)   # the run says which model a limit kept from this turn
                     # A turn the table moves to another program starts none here: its successor takes a place of its own, and what holds this
                     # run's login (the window that shut it) holds nothing of it (an automatic resume waited on that hold for ever).
-                    moving = step is not None and step.unit.provider != run.provider and run_id not in _HANDOFF_REFUSED and isinstance(pending.turn, MessageTurn)
+                    # Nor does one another run took over from: its work goes on there, never twice (`_join_successor`).
+                    moves = step is not None and step.unit.provider != run.provider and run_id not in _HANDOFF_REFUSED
+                    moving = isinstance(pending.turn, MessageTurn) and (moves or _taken_over(run, pending))
                     # A resumed turn is a run at work like a spawn: it waits for a place on this computer.
                     line = SpawnLine.here()
                     with nullcontext(True) if moving else line.resuming(run) as admitted:
@@ -1626,7 +1711,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                             elif moving:
                                 # The table's first unit that can run is another program's: it takes the conversation on (`fallback`).
                                 handoff, item = (item, run, prompt), None
-                                handed_to = (left, step.unit.provider, step.unit.login)
+                                handed_to = (left, step.unit.provider, step.unit.login) if step is not None else handed_to
                             else:
                                 try:
                                     run = item.turn.begin_locked(run)
@@ -1675,23 +1760,31 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                 continue
             if handoff is not None:
                 handed, stopped, waiting_message = handoff
-                successor = fallback.hand_on(stopped, waiting_message)
+                joined = _join_successor(stopped, handed, waiting_message)
+                # Taken over by a run that cannot be messaged yet (its session is starting): tried again, never one more copy of the work.
+                taken = joined is None and _taken_over(stopped, handed)
+                successor = joined if joined is not None or taken else fallback.hand_on(stopped, waiting_message)
                 with reg.record_lock(run_id):
                     if successor is not None:
-                        _say_handover_locked(stopped, *handed_to)
-                        _replace_item_locked(run_id, handed.id, state="replied", finished_at=time.time(), error=f"continued by run {successor[:8]} on another provider")
+                        if joined is None:
+                            _say_handover_locked(stopped, *handed_to)
+                        _replace_item_locked(run_id, handed.id, state="handed", error=f"carried by run {successor[:8]}, which took over")
+                    elif taken:
+                        if not _again_locked(run_id, handed, "the run that took over from it could not be reached"):
+                            _replace_item_locked(run_id, handed.id, state="failed", finished_at=time.time(), error="the run that took over from it could not be reached")
                     else:
-                        _HANDOFF_REFUSED.add(run_id)   # its turn is asked of its own provider after all: the vendor is the one that knows
+                        if not _taken_over(stopped, handed):   # taken over meanwhile: its next look joins that run
+                            _HANDOFF_REFUSED.add(run_id)   # its turn is asked of its own provider after all: the vendor is the one that knows
                         _replace_item_locked(run_id, handed.id, state="pending", started_at=None, raw_index=None, attempt_token=None, error="")
                     reg.end_resume_locked(run_id)
                 continue
             if faulted is not None:
                 stuck, stuck_run, said, fault = faulted
-                successor = fallback.relaunch_fresh(stuck_run, said, fault)
+                successor = _join_successor(stuck_run, stuck, said) or fallback.relaunch_fresh(stuck_run, said, fault)
                 with reg.record_lock(run_id):
                     if successor is not None:
-                        _replace_item_locked(run_id, stuck.id, state="replied", finished_at=time.time(), waiting=None, waiting_since=None,
-                                             error=f"continued by run {successor[:8]}: its resume raised {type(fault).__name__}")
+                        _replace_item_locked(run_id, stuck.id, state="handed", waiting=None, waiting_since=None,
+                                             error=f"carried by run {successor[:8]}: its resume raised {type(fault).__name__}")
                     else:   # no fresh run could start either: the run reads failed with the reason, its sender told
                         detail = _safe_process_detail(str(fault))
                         _replace_item_locked(run_id, stuck.id, state="failed", finished_at=time.time(), error=detail, waiting=None, waiting_since=None)
@@ -1739,7 +1832,7 @@ async def wait_for_item(run_id: str, item_id: str) -> QueueItem | None:
     recovery_attempted = False
     while True:
         current = item(run_id, item_id)
-        if current is None or current.state in {"replied", "failed", "cancelled", "uncertain"}:
+        if current is None or current.state in {"handed", "replied", "failed", "cancelled", "uncertain"}:
             return current
         try:
             with reg.record_lock(run_id):

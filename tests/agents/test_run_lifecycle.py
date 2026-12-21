@@ -124,7 +124,7 @@ def test_a_resume_the_dispatcher_cannot_start_for_a_code_reason_goes_to_a_fresh_
     agent_queue.dispatch("r1")
 
     [item] = agent_queue.items("r1")
-    assert item.state == "replied" and item.attempts == 0, "no pause, no second try of a bug"
+    assert item.state == "handed" and item.attempts == 0, "no pause, no second try of a bug"
     assert len(started) == 1 and "go on" in started[0]["task"] and "Shipped." in started[0]["task"]
     assert reg.get_run("r1").status != "failed", "the run is not failed by what its own code broke"
 
