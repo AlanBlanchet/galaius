@@ -165,6 +165,74 @@ def test_an_answer_to_a_frustrated_message_also_gets_its_frustration_analysis(as
         assert "frustration" in asked[-1]["--task"] and "DURABLE CHANGE" in asked[-1]["--task"]
 
 
+SECOND = str(uuid.UUID(int=23 << 96))
+
+
+def _handed_on(monkeypatch) -> None:
+    """MAIN answered him; an agent's report then made SECOND take over from it, its brief that report, and SECOND ended."""
+    _ended(MAIN)
+    register_run(SECOND, agent="main", name="main", task="[Galaius: reports from reflection] why is it still broken !! read them; no reply")
+    assert relations.succeed(MAIN, SECOND)
+    time.sleep(0.01)
+
+
+@pytest.mark.parametrize("he_wrote", [False, True], ids=["an-agents-report-opened-it", "his-message-opened-it"])
+def test_a_run_that_took_over_is_reviewed_only_for_words_of_his_and_with_them(asked, monkeypatch, he_wrote: bool) -> None:
+    """2026-12-21: seven coordinators in half an hour, each replaced at the report of the review of the one before; each one's brief,
+    written by the runtime, was handed to the next review as « his message », and the last acted on it."""
+    register_run(MAIN, agent="main", name="main")
+    watch = turn_reviews.TurnReviewWatch(started=time.time() - 1)
+    reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=MAIN, text="ajoute le mode sombre")
+    _ended(MAIN)
+    watch.tick(REFLECTION_ONLY)
+    assert len(asked) == 1 and "ajoute le mode sombre" in asked[0]["--task"], "the review is handed his own words"
+    if he_wrote:
+        reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=MAIN, text="mets-le aussi sur le telephone")
+    _handed_on(monkeypatch)
+    _ended(SECOND)
+    for _ in range(2):
+        watch.tick(TurnReviews())
+    since = [(spawn["--agent"], spawn["--parent-run-id"]) for spawn in asked[1:] if spawn["--parent-run-id"] == SECOND]
+    assert since == ([("reflection", SECOND)] if he_wrote else [])
+    if he_wrote:
+        assert "mets-le aussi sur le telephone" in asked[-1]["--task"] and "still broken" not in asked[-1]["--task"]
+
+
+@pytest.mark.parametrize("he_asks_too", [False, True], ids=["the-runtimes-ask-alone", "the-coordinator-asks-it-after"])
+def test_a_review_that_waited_for_a_place_wakes_no_one_either(monkeypatch, he_asks_too: bool) -> None:
+    """2026-12-21: with every place taken the review had no record yet when it was asked: read as refused, never marked, and its report
+    woke the coordinator hours after his last message."""
+    monkeypatch.setattr(turn_reviews.subprocess, "run", lambda argv, **_: turn_reviews.subprocess.CompletedProcess(argv, 0, f"en file\n{REFLECTION}\n", ""))
+    monkeypatch.setattr(reg, "in_line", lambda run_id: run_id == REFLECTION)
+    watch = turn_reviews.TurnReviewWatch(started=time.time() - 1)
+    register_run(MAIN, agent="main", name="main", asked_by=(str(uuid.uuid4()),))
+    reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=MAIN, text="ajoute le mode sombre")
+    _ended(MAIN)
+    watch.tick(REFLECTION_ONLY)
+    register_run(REFLECTION, agent="reflection", name="reflection", parent_run_id=MAIN)   # its place came
+    if he_asks_too:
+        time.sleep(0.01)
+        reg.record_message_event(from_run=MAIN, to_run=REFLECTION, text="look at the second half too")
+    _ended(REFLECTION, report=REPORT)
+    assert (MAIN in relations.owed(reg.get_run(REFLECTION))) is he_asks_too
+    if not he_asks_too:
+        assert handback.hand_back(REFLECTION) == []
+        assert "R1 rerun the visual check" in relations.card(reg.get_run(MAIN)), "read on the turn he opens next"
+
+
+def test_a_review_another_run_took_over_wakes_no_one_either(asked) -> None:
+    """Its model used up, a review goes on in a new run under the same coordinator: that one's report is a review's too."""
+    watch = turn_reviews.TurnReviewWatch(started=time.time() - 1)
+    register_run(MAIN, agent="main", name="main")
+    _ended(MAIN)
+    watch.tick(REFLECTION_ONLY)
+    register_run(SECOND, agent="reflection", name="reflection", parent_run_id=MAIN)
+    assert relations.succeed(REFLECTION, SECOND)
+    _ended(SECOND, report=REPORT)
+    assert relations.owed(reg.get_run(SECOND)) == () and handback.hand_back(SECOND) == []
+    assert "R1 rerun the visual check" in relations.card(reg.get_run(MAIN))
+
+
 def test_a_signal_is_configuration():
     custom = TurnReviews(reviews=(TurnReview(role="frustration-analyzer", ask="{signal}",
                                               signal={"patterns": [r"\bfeu\b"], "exclamations": None}),))

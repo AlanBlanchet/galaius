@@ -1814,6 +1814,12 @@ def _cuts_nothing(answered: int | None, items: Iterable["QueueItem"]) -> bool:
         item.started_at is not None and (item.raw_index is None or item.raw_index > answered) for item in items)
 
 
+def _answer_stands(run: AgentRun, answered: int) -> bool:
+    """`_cuts_nothing` for a run whose process is gone, its queue read without its lock."""
+    from galaius.agents import agent_queue
+    return _cuts_nothing(answered, agent_queue.items_seen(run.run_id))
+
+
 def holds(by: StopActor | None) -> bool:
     """Whether a stop by `by` holds the run (`AgentRun.held_at`): a person's, his terminal's, his PC's agents switched off,
     a place removed. An agent's never does: a coordinator ending its finished agent sends it work again later, and its own
@@ -3334,8 +3340,9 @@ def _derive(run: AgentRun) -> AgentRun:
     # Without this, a run whose supervisor died reports "interrupted" while its transcript
     # plainly says it completed.
     ending = digest.ending if run.exit_code is None and run.status != "starting" else None  # its previous turn's ending is no longer how it stands
-    if ending is None and run.status == "interrupted" and run.successor is not None and digest.answered is not None:
-        ending = "done"   # it had answered, and the message that came after is its successor's: nothing of its work was cut
+    if ending is None and run.status == "interrupted" and digest.answered is not None and (
+            run.successor is not None or digest.answered >= (run.turn_from or 0) and _answer_stands(run, digest.answered)):
+        ending = "done"   # it had answered; what came after is a note, or its successor's to take: nothing of its work was cut
     if ending is not None:
         run.status = (
             # A conversation whose turn ended rests `waiting` only while its process lives; once gone it is `done`, never revived.

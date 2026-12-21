@@ -267,6 +267,9 @@ def succeed(predecessor_id: str, successor_id: str, *, cross_project: bool = Fal
         reg._merge_record_locked(predecessor_id, {"successor": successor_id})
     if predecessor.continues_session is not None:   # the conversation it continued stays the successor's
         reg.mark_continues(successor_id, predecessor.continues_session)
+    marks = turn_review_marks.seen()
+    if predecessor_id in marks.asked and not owed(predecessor):   # a review the runtime alone asked stays one: its report wakes no one
+        turn_review_marks.update(lambda stored: stored.with_(turn_review_marks.Marks(asked={successor_id: marks.asked[predecessor_id]})))
     return True
 
 
@@ -557,6 +560,7 @@ def _open(run: reg.AgentRun) -> dict[str, float | None]:
     since = handback_since()
     return {asker: at for asker, (at, message) in _ask_marks(run).items()
             if live(asker) != run.run_id and (at is None or not _reported(run.run_id, to=asker, since=at))
+            and not (at is not None and _asked_by_runtime(run, at))
             and not (at is not None and at < since and _answered_before(run, message, since))}
 
 
@@ -634,6 +638,15 @@ def _ask_marks(run: reg.AgentRun) -> dict[str, tuple[float | None, str | None]]:
     own = {link.run_id for link in lineage(run)}
     return {asker: mark for asker, mark in asked.items()
             if asker not in own and ((other := _get(asker)) is None or not _commands(run.run_id, other))}
+
+
+def _asked_by_runtime(run: reg.AgentRun, at: float) -> bool:
+    """Whether the ask `run` holds since `at` is the runtime's own for a review (`turn_reviews.Ask`), its start or a message
+    up to the last time it was asked: the coordinator reads that review on its next card (`_left_open`), so its report wakes
+    no one, neither the run it was asked for nor one that took over from it. An ask made after it is the asker's own. 2026-12-21: a
+    review that had waited for a place, or whose coordinator had been replaced, woke it: seven coordinators in half an hour."""
+    asked = turn_review_marks.seen().asked.get(run.run_id)
+    return asked is not None and (at <= asked or at == run.started_at)
 
 
 def _reported(run_id: str, *, to: str, since: float) -> bool:
@@ -729,7 +742,7 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False) -> str:
     idle = {other.agent: other for other in reversed(conversation) if other.agent and other.agent not in coordinators and _reusable(other)}
     if idle:
         lines.append("Idle, to reuse: " + ", ".join(placed(other.run_id) for other in sorted(idle.values(), key=lambda other: other.agent or "")) + ".")
-    if rows := _left_open(run, conversation):
+    if rows := _left_open(run):
         lines.append(rows)
     if (words := _his_words(run)) and run.community is None and run.agent in Config().agent_turn_reviews.coordinators:
         if recalled := _recalled(run, words):
@@ -752,15 +765,16 @@ def report_section(report: str, name: str) -> str:
     return (rest[:end.start()] if end else rest).strip()
 
 
-def _left_open(run: reg.AgentRun, conversation: Sequence[reg.AgentRun]) -> str:
-    """The rows each review the runtime asked about a coordinator's answers to the person left open
+def _left_open(run: reg.AgentRun) -> str:
+    """The rows each review the runtime asked about a coordinator's answers to the person (its own, or those of a run it took
+    over from) left open
     (`Config.agent_turn_reviews`), on the first card drawn after that review's turn ended, however many of the
     coordinator's turns started meanwhile; each written down as shown (`turn_review_marks`), never shown again."""
     reviews = Config().agent_turn_reviews
     if run.community is not None or run.agent not in reviews.coordinators:
         return ""
     marks = turn_review_marks.read()
-    ended = [other for other in conversation if other.parent_run_id == run.run_id and other.run_id in marks.asked
+    ended = [other for run_id in marks.asked if (other := _get(run_id)) is not None and live(other.parent_run_id or "") == run.run_id
              and other.finished_at is not None and other.finished_at > marks.shown.get(other.run_id, 0.0) and not _working(other)]
     if not ended:
         return ""
