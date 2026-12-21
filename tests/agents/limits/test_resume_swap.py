@@ -359,11 +359,20 @@ def test_a_successor_is_told_what_the_person_already_read(two_programs, monkeypa
     assert "The slides are ready." in two_programs.handed[0] and "already has" in two_programs.handed[0]
 
 
-def test_a_run_that_had_answered_and_was_handed_on_reads_done_never_cut(two_programs) -> None:
-    """Its message is its successor's: nothing of its own work was cut (2026-12-21: each read « process gone » beside the answer it had given)."""
+@pytest.mark.parametrize(("handed_on", "claimed", "reads"), [(False, False, "done"), (True, True, "done"), (False, True, "interrupted")],
+                         ids=["a-note-after-its-answer", "its-message-is-its-successors", "a-turn-begun-after-its-answer"])
+def test_a_run_that_had_answered_reads_cut_only_when_a_turn_began_since(two_programs, handed_on: bool, claimed: bool, reads: str) -> None:
+    """2026-12-21: a note put on an ended run after its answer made it read « process gone », so the runtime woke it to go on with work it had
+    finished: 13 of a day's 24 automatic resumes, his coordinator among them."""
     _wake("person")   # a turn of its own, answered
-    reg.record_message_event(from_run="code-reviewer", to_run="r1", text="a report")
     reg.save_run(reg.get_run("r1").model_copy(update={"status": "interrupted", "exit_code": None, "stream_digest": None}))
-    for successor, reads in ((None, "interrupted"), (str(uuid4()), "done")):
-        reg._update_fields("r1", {"successor": successor})
-        assert next(run for run in reg.list_runs() if run.run_id == "r1").status == reads
+    reg.record_message_event(from_run="code-reviewer", to_run="r1", text="reviewed: nothing to do")
+    if claimed:
+        messaging.deliver_message("r1", "go on", sender="operator")
+        with reg.record_lock("r1"):
+            waiting = next(item for item in agent_queue.items_locked("r1") if item.state == "pending")
+            agent_queue._replace_item_locked("r1", waiting.id, state="failed", started_at=time.time(), finished_at=time.time(), raw_index=5)
+    if handed_on:
+        reg._update_fields("r1", {"successor": str(uuid4())})
+    run = next(run for run in reg.list_runs() if run.run_id == "r1")
+    assert (run.status, reg.cut_cause(run)) == (reads, "process_gone" if reads == "interrupted" else None)
