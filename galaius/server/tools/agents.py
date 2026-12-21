@@ -588,6 +588,8 @@ def _read_cold(run_id: str, posted: OwnerQuestion) -> str | None:
             return NOT_HIS
         case _:
             return f"read cold, he would not understand it: {verdict.why}. Write it again for someone who knows nothing of your work"
+
+
 #: What a card without an answer means, said to every asker (the tool's text and its reply).
 UNANSWERED = ("A card he does not answer decides nothing, its act stays not done: never run the recommended option on his files, mail, "
               "money, accounts, prod or anything public.")
