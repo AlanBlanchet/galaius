@@ -1599,9 +1599,12 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                         item = claim_next_locked(run_id) if admitted and ask is None else None
                         if item is not None:
                             prompt = item.turn.prompt(run, item.message_id)
-                            if prompt is not None and isinstance(item.turn, MessageTurn) and (note := withdrawn_note_locked(run_id)):
+                            # Handed to his editor, it is read under its sender's heading: what this run is owed is no word of
+                            # theirs, and waits for its own next turn.
+                            owes = prompt is not None and isinstance(item.turn, MessageTurn) and (known is None or known.refused is None)
+                            if owes and (note := withdrawn_note_locked(run_id)):
                                 prompt = f"{note}\n\n{prompt}"
-                            if prompt is not None and isinstance(item.turn, MessageTurn) and run_id in _FREED:
+                            if owes and run_id in _FREED:
                                 _FREED.discard(run_id)
                                 prompt = f"{FREED_NOTE}\n\n{prompt}"
                             if prompt is None:

@@ -188,6 +188,25 @@ def test_a_queued_message_to_a_conversation_his_editor_holds_open_never_starts_a
         assert kept == [] and all("cannot hand it" in item.error for item in items)
 
 
+def test_what_the_run_is_owed_never_stands_under_his_heading_in_the_editor(monkeypatch):
+    """Third security read 2026-12-21: a message he took back earlier had its note written over his next words, both handed to
+    the open editor as typed by him. Handed there his words go alone; the note stays owed to the run's own next turn."""
+    provider = setup_queue(monkeypatch)
+    session, kept = str(uuid.uuid4()), []
+    reg.save_run(reg.get_run("r1").model_copy(update={"agent": None, "session_id": "web-pc", "continues_session": session, "provider_session_id": session, "pid": 999999}))
+    monkeypatch.setattr(MachineRunner, "load", lambda self: SimpleNamespace(continue_conversations=True))
+    _held_editor(monkeypatch, provider, kept)
+    owed = ["[Taken back: do not act on it]"]
+    monkeypatch.setattr(agent_queue, "withdrawn_note_locked", lambda run_id: owed.pop() if owed else "")
+    monkeypatch.setattr(agent_queue, "_FREED", {"r1"})
+    assert messaging.deliver_message("r1", "from the web", sender=reg.PERSON_SENDER, turn=agent_queue.EditorTurn(typed=True)).state != "error"
+
+    agent_queue.dispatch("r1")
+
+    assert kept == [("from the web", editor_hook.PERSON, "")]
+    assert len(owed) == 1 and agent_queue._FREED == {"r1"}   # still owed
+
+
 def test_an_agents_report_to_a_continued_editor_conversation_opens_its_turn_with_its_folders_marks(monkeypatch):
     """2026-12-09: an agent spawned in the editor conversation he then continued from the web could not report to the copy
     (it names no role: a policed turn was refused). Its report opens one of the copy's turns, said by whom; its folder's
