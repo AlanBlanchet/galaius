@@ -133,6 +133,33 @@ _WRAPPER_PROVIDERS = frozenset(
     }
 )
 
+# litellm rows whose id the vendor's own API refuses, each with the id it takes; None: retired, nothing answers it. From the
+# vendor's model cards (docs.mistral.ai/models, read 2026-12-21; `mistral-large-3` answered « Invalid model » 2026-12-20).
+_VENDOR_IDS: dict[str, str | None] = {
+    "mistral/mistral-large-3": "mistral/mistral-large-2512",
+    "mistral/ministral-3-14b-2512": "mistral/ministral-14b-2512",
+    "mistral/ministral-3-8b-2512": "mistral/ministral-8b-2512",
+    "mistral/ministral-3-3b-2512": "mistral/ministral-3b-2512",
+    "mistral/mistral-medium-3-1-2508": None,
+    "mistral/mistral-small-3-2-2506": None,
+    "mistral/pixtral-12b-2409": None,
+    "mistral/pixtral-large-2411": None,
+    "mistral/pixtral-large-latest": None,
+}
+# Models the vendor serves that litellm does not price yet, or prices as an older one (same cards, same day).
+_VENDOR_PRICES: dict[str, dict] = {
+    "mistral/mistral-large-4-0": {"input_cost_per_token": 0.7e-6, "output_cost_per_token": 2.1e-6, "cache_read_input_token_cost": 0.07e-6},
+    "mistral/mistral-small-latest": {"input_cost_per_token": 0.15e-6, "output_cost_per_token": 0.6e-6},
+}
+
+
+def _vendor_rows(model_cost: dict[str, dict]) -> dict[str, dict]:
+    """litellm's rows under the ids their vendors take (`_VENDOR_IDS`), completed by `_VENDOR_PRICES`."""
+    rows = {_VENDOR_IDS.get(model, model): info for model, info in model_cost.items() if _VENDOR_IDS.get(model, model) is not None}
+    for model, prices in _VENDOR_PRICES.items():
+        rows[model] = {"litellm_provider": model.split("/")[0], "supports_vision": True, "supports_response_schema": True, **rows.get(model, {}), **prices}
+    return rows
+
 
 @contextmanager
 def _cleared_api_env():
@@ -504,7 +531,7 @@ else:
     print("Warning: No AA scores available — falling back to cost-based heuristic")
 
 providers: dict[str, dict] = {}
-for model, info in litellm.model_cost.items():
+for model, info in _vendor_rows(litellm.model_cost).items():
     if not info.get("supports_vision"):
         continue
     provider = info.get("litellm_provider", "")

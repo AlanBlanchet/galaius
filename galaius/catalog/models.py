@@ -146,6 +146,17 @@ _SUFFIXES = (
 )
 
 
+#: Mistral's API names a release by its month (or `-latest`), the boards by its version: the version each id is
+#: (docs.mistral.ai/models, read 2026-12-21). Without it `mistral-large-2512` (Large 3) took Large 2411's score.
+VERSION_OF = {
+    "mistral-large-4-0": "mistral-large-4",
+    "mistral-large-2512": "mistral-large-3",
+    "mistral-medium-latest": "mistral-medium-3-5",
+    "mistral-small-latest": "mistral-small-4",
+    "mistral-small-2603": "mistral-small-4",
+}
+
+
 def bare_model_name(model_id: str) -> str:
     """The model's own name, without whoever resells it. `azure/gpt-5.5`,
     `us.anthropic.claude-opus-4-7`, `vertex_ai/claude-opus-4-7@default` and
@@ -156,6 +167,8 @@ def bare_model_name(model_id: str) -> str:
         # "ft", collapsing unrelated fine-tunes onto one row.
         return model_id.lower().replace(".", "-")
     name = model_id.rsplit("/", 1)[-1].lower()
+    if name in VERSION_OF:
+        return VERSION_OF[name]
     name = re.sub(r"\s*\[[^\]]*\]\s*$", "", name)             # context variant: [1m]
     name = re.sub(r"^[a-z]{2,6}\.(?=[a-z])", "", name)          # region: us. eu. apac. global.
     vendorless = re.sub(r"^[a-z0-9_-]+\.(?=[a-z])", "", name)   # vendor: anthropic. meta.

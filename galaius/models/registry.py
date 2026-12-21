@@ -400,7 +400,10 @@ class Model(RegistryMixin, BaseModel):
 
     @property
     def published_id_key(self) -> str:
-        return self.published_key(self.id.split("/", 1)[-1])
+        from galaius.catalog.models import VERSION_OF  # lazy, as `bare_model_name` above: a circular import
+
+        name = self.id.split("/", 1)[-1]
+        return self.published_key(VERSION_OF.get(name, name))
 
     @classmethod
     def match_published(cls, name: str) -> "Model | None":

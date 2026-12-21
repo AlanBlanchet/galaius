@@ -3744,7 +3744,7 @@
         "MISTRAL_API_KEY"
       ],
       "models": {
-        "mistral/ministral-3-14b-2512": {
+        "mistral/ministral-14b-2512": {
           "supports_response_schema": true,
           "input_cost_per_million": 0.2,
           "output_cost_per_million": 0.2,
@@ -3754,7 +3754,7 @@
             "vlm"
           ]
         },
-        "mistral/ministral-3-3b-2512": {
+        "mistral/ministral-3b-2512": {
           "supports_response_schema": true,
           "input_cost_per_million": 0.1,
           "output_cost_per_million": 0.1,
@@ -3764,7 +3764,7 @@
             "vlm"
           ]
         },
-        "mistral/ministral-3-8b-2512": {
+        "mistral/ministral-8b-2512": {
           "supports_response_schema": true,
           "input_cost_per_million": 0.15,
           "output_cost_per_million": 0.15,
@@ -3779,17 +3779,16 @@
           "input_cost_per_million": 0.5,
           "output_cost_per_million": 1.5,
           "cache_read_cost_per_million": 0.05,
-          "intelligence_score": 13.0,
+          "intelligence_score": 22.8,
           "capabilities": [
             "vlm"
           ]
         },
-        "mistral/mistral-large-3": {
+        "mistral/mistral-large-4-0": {
           "supports_response_schema": true,
-          "input_cost_per_million": 0.5,
-          "output_cost_per_million": 1.5,
-          "cache_read_cost_per_million": 0.05,
-          "intelligence_score": 22.8,
+          "input_cost_per_million": 0.7,
+          "output_cost_per_million": 2.1,
+          "cache_read_cost_per_million": 0.07,
           "capabilities": [
             "vlm"
           ]
@@ -3804,15 +3803,6 @@
             "vlm"
           ]
         },
-        "mistral/mistral-medium-3-1-2508": {
-          "supports_response_schema": true,
-          "input_cost_per_million": 0.4,
-          "output_cost_per_million": 2.0,
-          "intelligence_score": 21.3,
-          "capabilities": [
-            "vlm"
-          ]
-        },
         "mistral/mistral-medium-latest": {
           "supports_response_schema": true,
           "input_cost_per_million": 0.4,
@@ -3823,48 +3813,11 @@
             "vlm"
           ]
         },
-        "mistral/mistral-small-3-2-2506": {
-          "supports_response_schema": true,
-          "input_cost_per_million": 0.06,
-          "output_cost_per_million": 0.18,
-          "intelligence_score": 15.1,
-          "capabilities": [
-            "vlm"
-          ]
-        },
         "mistral/mistral-small-latest": {
           "supports_response_schema": true,
-          "input_cost_per_million": 0.06,
-          "output_cost_per_million": 0.18,
-          "cache_read_cost_per_million": 0.015,
-          "intelligence_score": 10.2,
-          "capabilities": [
-            "vlm"
-          ]
-        },
-        "mistral/pixtral-12b-2409": {
-          "supports_response_schema": true,
           "input_cost_per_million": 0.15,
-          "output_cost_per_million": 0.15,
-          "capabilities": [
-            "vlm"
-          ]
-        },
-        "mistral/pixtral-large-2411": {
-          "supports_response_schema": true,
-          "input_cost_per_million": 2.0,
-          "output_cost_per_million": 6.0,
-          "intelligence_score": 14.0,
-          "capabilities": [
-            "vlm"
-          ]
-        },
-        "mistral/pixtral-large-latest": {
-          "supports_response_schema": true,
-          "input_cost_per_million": 2.0,
-          "output_cost_per_million": 6.0,
-          "cache_read_cost_per_million": 0.2,
-          "intelligence_score": 14.0,
+          "output_cost_per_million": 0.6,
+          "intelligence_score": 10.2,
           "capabilities": [
             "vlm"
           ]

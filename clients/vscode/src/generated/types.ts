@@ -683,6 +683,10 @@ export interface OwnerQuestion {
   criticality: ("destructive" | "prod" | "public" | "credential" | "new_access" | "spend_past_cap") | "news";
   link?: string | null;
   reason: string;
+  /**
+   * The language it is written in (`spoken`), None when its words do not tell: every word its card adds is in it.
+   */
+  language: ("fr" | "en") | null;
   [k: string]: unknown;
 }
 /**
