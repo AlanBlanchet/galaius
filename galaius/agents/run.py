@@ -373,6 +373,123 @@ def _clearing(first: tuple[reg.LaunchCandidate, ...], role_list: tuple[reg.Launc
     return kept
 
 
+@dataclass(frozen=True)
+class RoleTable:
+    """The rows a start of role `agent` walks under its `rule`, over the programs and keys it may run on. One reading for the call that
+    asks the start (`refuse_model`) and the start itself (`run_agent`): a model refused there is refused here, in the same words."""
+
+    agent: str
+    rule: str
+    weights: str
+    environment: dict[str, str]
+    providers: Sequence[AgentProvider]
+    among: Mapping[str, Sequence[UUID]]
+
+    @functools.cached_property
+    def ranked(self) -> tuple[tuple[reg.LaunchCandidate, ...], tuple[reg.LaunchCandidate, ...]]:
+        """The rows clearing the rule, and the ones under it (`rank_below`). Nothing in either: refused with what the rule says."""
+        refused: ModelUnavailable | None = None
+        try:
+            clearing = rank_candidates(self.rule, self.environment, providers=self.providers, weights=self.weights, role=self.agent, among=self.among)
+        except ModelUnavailable as error:   # nothing clears the rule here: the rows under it, else what it says
+            clearing, refused = (), error
+        under = rank_below(self.rule, self.environment, providers=self.providers, weights=self.weights, among=self.among, above=clearing)
+        if refused is not None and not under:
+            raise refused
+        return clearing, under
+
+    def asked(self, model: str | None, *, by_agent: bool) -> tuple[reg.LaunchCandidate, ...]:
+        """The rows of `model`, asked for by name, () for none; asked by an agent (`by_agent`), only those the rule ranks (`_clearing`)."""
+        if not model or model == self.rule:
+            return ()
+        clearing, under = self.ranked
+        first = rank_candidates(model, self.environment, providers=self.providers, weights=self.weights, role=self.agent, among=self.among)
+        return _clearing(first, clearing or under, agent=self.agent, asked=model) if by_agent else first
+
+    def walked(self, model: str | None, *, by_agent: bool) -> tuple[reg.LaunchCandidate, ...]:
+        """Every row a start walks, in order. An explicit model is honoured while it has usage; its role's own list follows it, so a model
+        with none falls back (the walk passes a cooled candidate over and records it in `skipped`) — owner 2026-11-20 « If fable is not
+        available it should fallback »."""
+        clearing, under = self.ranked
+        rows = {(c.provider, c.model): c for c in (*self.asked(model, by_agent=by_agent), *clearing)}
+        return (*rows.values(), *(row for row in under if (row.provider, row.model) not in rows))
+
+
+def _pin(subscription: RunSubscription | None, holder: reg.AgentRun | None, environment: Mapping[str, str], *, child: bool) -> RunSubscription | None:
+    """What a start is pinned to (`RunSubscription.resolve`), `holder` the run whose subscription holds it. A parent running on a key
+    beside its own login lends its children that login (`AgentRun.lends`), never the key."""
+    return RunSubscription.resolve(subscription, parent=(holder.lends or holder.subscription) if holder is not None else None,
+                                   child=child, environment=environment,
+                                   parent_own=holder.subscription if holder is not None and holder.lends is not None else None)
+
+
+def _pinned_program(pinned: RunSubscription, provider: AgentProvider | None) -> AgentProvider | None:
+    """The program a start pinned to `pinned` runs: its subscription's, refused when `provider` is another; `provider` when it names none."""
+    if pinned.subscription_id is None:
+        return provider
+    held = Subscription.of(pinned.subscription_id)
+    return (held.runs(provider.name) if provider is not None else held).program
+
+
+def _confining(provider: AgentProvider | None) -> AgentProvider:
+    """The CLI a community agent runs on: `provider`, else the first here, that switches off its tools one by one."""
+    if provider is not None and not provider.confines_tools:
+        raise ModelUnavailable(sentence=f"A community agent runs only on a CLI that switches off its tools one by one: {provider.name} cannot switch off its shell, web search and MCP servers")
+    provider = provider or next((cli for cli in program_providers() if cli.confines_tools), None)
+    if provider is None:
+        raise ModelUnavailable(sentence="A community agent runs only on a CLI that switches off its tools one by one, and none is on this PC")
+    return provider
+
+
+def _community_role(community: CommunityAgent, caller: reg.AgentRun) -> tuple[str | None, AgentRevisionRef | None]:
+    """The role and revision a community agent runs as: the role holding its member (`CommunityAgent.holding`), else its caller's."""
+    return (community.role, None) if community.role else (caller.agent, caller.agent_ref)
+
+
+def _drawn_on(provider: AgentProvider | None, pinned: RunSubscription | None, rule: str, *,
+              beside: bool) -> tuple[list[AgentProvider], dict[str, list[RunSubscription]], dict[str, list[UUID]]]:
+    """The programs a start ranks over; his keys it may run on beside its pin (`_held_keys`, asked when `beside`); and the keys each key
+    program may run on: those and its own pin's. A lent run has none, so no vendor is asked with the owner's key."""
+    keys = _held_keys(pinned, rule) if beside and pinned is not None else {}
+    pool = [provider] if provider is not None else list(PROVIDERS.values())
+    pool += [PROVIDERS[name] for name in keys if PROVIDERS[name] not in pool]
+    among = {name: [option.subscription_id for option in options if option.subscription_id is not None] for name, options in keys.items()}
+    if pinned is not None and pinned.subscription_id is not None:
+        among.setdefault(Subscription.of(pinned.subscription_id).program.name, []).append(pinned.subscription_id)
+    return pool, keys, among
+
+
+def refuse_model(model: str | None, *, provider: AgentProvider | None = None, agent: str | None = None, agent_ref: AgentRevisionRef | None = None,
+                 delegate: str | None = None, parent_run_id: str | None = None, community: CommunityAgent | None = None) -> None:
+    """Raise now what `run_agent` would say of `model`, asked by name for this start: its caller hears it before it holds an id, never
+    minutes later from the line (2026-12-21: two spawns answered an id, refused 100 seconds after, « spawned » already told). Only the
+    model is judged: whatever else keeps the start from being ranked is the start's own to say."""
+    if not model:
+        return
+    environment = dict(Caller.environ())
+    parent = parent_run_id or environment.get("GALAIUS_PARENT_RUN_ID") or None
+    parent_run, ancestor = reg.get_run(parent) if parent is not None else None, reg.ancestor_run()
+    try:
+        pinned = _pin(None, ancestor if ancestor is not None and ancestor.subscription is not None else parent_run, environment,
+                      child=parent is not None or ancestor is not None)
+        free = provider is None
+        if pinned is not None:
+            environment, provider = pinned.within(environment), _pinned_program(pinned, provider)
+        if community is not None and parent_run is not None:
+            provider, (agent, agent_ref), delegate = _confining(provider), _community_role(community, parent_run), None
+        policy, role, _ = resolve_role(load_policy(), agent, reference=agent_ref, parent=parent, delegate=delegate)
+        rule = policy.criterion_for(role)
+        if not rule:
+            return
+        pool, _, among = _drawn_on(provider, pinned, rule, beside=free and community is None)
+        table = RoleTable(agent=role, rule=rule, weights=policy.weights_for(role), environment=environment, providers=pool, among=among)
+        table.ranked  # noqa: B018 — read here: a rule nothing clears is not the model's fault
+    except (RuntimeError, OSError, ValueError) as error:
+        log.info("model %r not judged before its start: %s", model, error)
+        return
+    table.asked(model, by_agent=parent is not None or ancestor is not None)
+
+
 def _passed_for_a_limit(candidates: Sequence[reg.LaunchCandidate], skipped: Sequence[reg.SkippedCandidate], chosen: int) -> reg.FellBack | None:
     """The first model ranked above the `chosen` one that a limit kept from this start: what the run says it fell back from, and
     until when. None when a limit passed none over."""
@@ -1781,10 +1898,7 @@ async def run_agent(
     # The run this process descends from holds it to its subscription whatever the environment says.
     ancestor = reg.ancestor_run()
     holder = ancestor if ancestor is not None and ancestor.subscription is not None else parent_run
-    # A parent running on a key beside its own login lends its children that login (`AgentRun.lends`), never the key.
-    pinned = RunSubscription.resolve(subscription, parent=(holder.lends or holder.subscription) if holder is not None else None,
-                                     child=parent is not None or ancestor is not None, environment=environment,
-                                     parent_own=holder.subscription if holder is not None and holder.lends is not None else None)
+    pinned = _pin(subscription, holder, environment, child=parent is not None or ancestor is not None)
     for choice in (choices.subscriptions if choices is not None and not (pinned is not None and pinned.lent) else ()):
         # The caps the server names for each of his subscriptions here, kept for a run taking one beside its login (`_held_keys`).
         with contextlib.suppress(SubscriptionRefused, OSError, ValueError):
@@ -1801,22 +1915,17 @@ async def run_agent(
     ranked_freely = provider is None  # no CLI named by the caller: the rule may reach a key program beside the pin
     if pinned is not None:
         environment = pinned.bound(environment)
-        if pinned.subscription_id is not None:
-            held = Subscription.of(pinned.subscription_id)
-            provider = (held.runs(provider.name) if provider is not None else held).program
+        provider = _pinned_program(pinned, provider)
     if community is not None:
         if parent_run is None or not parent_run.agent:
             raise ModelUnavailable(sentence="A community agent works for the agent run that starts it: start it from an agent run playing a role (one launched with `--delegate ask_<role>` is)")
-        if provider is not None and not provider.confines_tools:
-            raise ModelUnavailable(sentence=f"A community agent runs only on a CLI that switches off its tools one by one: {provider.name} cannot switch off its shell, web search and MCP servers")
-        provider = provider or next((cli for cli in program_providers() if cli.confines_tools), None)
-        if provider is None:
-            raise ModelUnavailable(sentence="A community agent runs only on a CLI that switches off its tools one by one, and none is on this PC")
+        provider = _confining(provider)
         # Less than its caller: its role, revision and permission mode, its denials and ours, no MCP server but its lent tools
         # (`isolated`, `mesh_config`: request_tool, `galaius.agents.lending`), in
         # the community fence (`CommunityAgent.fence`), working in its own folder.
         # A member's holder (`CommunityAgent.holding`) plays the role holding it, the one the gateway serves its tools to.
-        agent, agent_ref, delegate, mesh, name = community.role or parent_run.agent, None if community.role else parent_run.agent_ref, None, True, community.label()
+        agent, agent_ref = _community_role(community, parent_run)
+        delegate, mesh, name = None, True, community.label()
         permission_mode, denied_tools = parent_run.permission_mode, tuple(dict.fromkeys((*parent_run.denied_tools, *denied_tools, *community_agents.DENIED_TOOLS)))
         tools_of(load_policy(), agent, community=True, holding=community.member_tools)   # refused before its folder and the files handed to it are made
         community, fence = community.fence(cwd, pinned, provider)
@@ -1876,36 +1985,15 @@ async def run_agent(
     asked_model, model = model, required_model   # a model asked for by name goes first below, its role's rule behind it
     weights = policy.weights_for(agent)
     # Explicit provider only narrows the pool; every candidate uses the same preflight.
-    pool = [provider] if provider is not None else list(PROVIDERS.values())
     # His keys of the programs its rule names, beside the login it is pinned to (`_held_keys`): each such candidate runs on
     # the first of them under its caps, as a web start's offered subscriptions do.
-    keys = _held_keys(pinned, model) if ranked_freely and pinned is not None and community is None else {}
-    pool += [PROVIDERS[name] for name in keys if PROVIDERS[name] not in pool]
+    pool, keys, among = _drawn_on(provider, pinned, model, beside=ranked_freely and community is None)
     by_name = {p.name: p for p in pool}
-    # The keys this launch may run each key program on: its held keys, a web start's offered ones, its own pin's; a lent
-    # run none, so no vendor is asked with the owner's key.
-    among: dict[str, list[UUID]] = {name: [option.subscription_id for option in options if option.subscription_id is not None] for name, options in keys.items()}
     for choice in (choices.subscriptions if choices is not None and pinned is None else ()):
-        among.setdefault(choice.provider, []).append(choice.subscription_id)
-    if pinned is not None and pinned.subscription_id is not None:
-        among.setdefault(Subscription.of(pinned.subscription_id).program.name, []).append(pinned.subscription_id)
-    refused_rule: ModelUnavailable | None = None
-    try:
-        candidates = rank_candidates(model, environment, providers=pool, weights=weights, role=agent, among=among)
-    except ModelUnavailable as error:   # nothing clears the rule here: the rows under it, else what it says
-        candidates, refused_rule = (), error
-    under = rank_below(model, environment, providers=pool, weights=weights, among=among, above=candidates)
-    if refused_rule is not None and not under:
-        raise refused_rule
-    if asked_model and asked_model != model:
-        # An explicit model is honoured while it has usage; its role's own list follows it, so a model with none falls back
-        # (the walk passes a cooled candidate over and records it in `skipped`) — owner 2026-11-20 « If fable is not available
-        # it should fallback ».
-        first = rank_candidates(asked_model, environment, providers=pool, weights=weights, role=agent, among=among)
-        if parent is not None or ancestor is not None:   # an agent's start: it names a parent (recorded here or not) or descends from a run
-            first = _clearing(first, candidates or under, agent=agent, asked=asked_model)
-        candidates = tuple({(c.provider, c.model): c for c in (*first, *candidates)}.values())
-    candidates = (*candidates, *(row for row in under if (row.provider, row.model) not in {(c.provider, c.model) for c in candidates}))
+        among.setdefault(choice.provider, []).append(choice.subscription_id)   # a web start's offered ones
+    table = RoleTable(agent=agent, rule=model, weights=weights, environment=environment, providers=pool, among=among)
+    # An agent's start: it names a parent (recorded here or not) or descends from a run.
+    candidates = table.walked(asked_model, by_agent=parent is not None or ancestor is not None)
     skipped: list[reg.SkippedCandidate] = []
     #: How many children this run has already handed to the vendor that owns session ids.
     #: The first gets the run id itself, so `claude --resume <run_id>` works; a later one

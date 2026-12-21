@@ -83,7 +83,7 @@ from galaius.agents.catalog.community import CommunityAgent, gist, named
 from galaius.agents.policy import TOOL_PREFIX, Policy, PolicyError
 from galaius.agents.providers import provider_for
 from galaius.agents.catalog.vocabulary import TouchScope
-from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, load_policy, resolve_role, run_agent, tools_of
+from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, load_policy, refuse_model, resolve_role, run_agent, tools_of
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.config.user import UserConfig
@@ -1316,7 +1316,10 @@ class SpawnLine(BaseModel):
     def enter(self, spawn: Spawn) -> Admission:
         """Take a place for `spawn`: `starting` when it may start now (the caller starts it, then `leave`s), else
         `waiting` at its rank in line (`_rank`), held by a waiter started here. Its relation refusing it
-        (`Spawn.relation_refusal`): `RelationRefused`, no place taken."""
+        (`Spawn.relation_refusal`): `RelationRefused`, no place taken; nor is one for a model its role's rule does not rank
+        (`run.refuse_model`: `ModelUnavailable`)."""
+        refuse_model(spawn.model, provider=provider_for(spawn.provider) if spawn.provider is not None else None, agent=spawn.agent,
+                     agent_ref=spawn.agent_ref, delegate=spawn.delegate, parent_run_id=spawn.parent_run_id, community=spawn.community)
         run_id, me = str(uuid.uuid4()), Caller.current().pid  # the caller asking: a client gone frees its place
         resolved, gone = spawn._role(), spawn.taken_over()
         role = resolved[1] if resolved is not None else spawn.agent
