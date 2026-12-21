@@ -29,6 +29,8 @@ from galaius.desktop.screen.desk import ScreenDesk
 from galaius.isolation.fence import FenceTrialUnanswered
 from galaius.machine.programs import AgentPrograms
 from galaius import editor_hook
+from galaius.host import file_lock
+from galaius.prompts import projection
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents import registry as reg
@@ -872,7 +874,7 @@ def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_ses
     to the session by its own hook, in the order sent, once. The same request again keeps nothing more. Closed there, his
     next words open a turn of that same run; its own run's turn holding it is no other process."""
     agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
-    _, editor = _editor(tmp_path, base, base / "project")
+    transcript, editor = _editor(tmp_path, base, base / "project")
     turns = []
     monkeypatch.setattr("galaius.machine.agents.launch_editor_turn", lambda provider, run, text, *, environment: turns.append(text))
     _no_live_claude.append({"pid": 4242, "sessionId": str(editor), "kind": "interactive", "status": "busy"})
@@ -890,6 +892,9 @@ def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_ses
     assert _hook_reads(tmp_path, uuid4()) == ""                                              # another session's hook: not its words
     assert agents._read_messages(kept.run_id) == ()                                         # kept is not read: said read once handed over
     read = _hook_reads(tmp_path, editor)
+    assert agents._read_messages(kept.run_id) == ()                                         # handed by a hook is not read either
+    with transcript.open("a", encoding="utf-8") as handle:                                   # read: the session's own transcript holds it
+        handle.write(json.dumps({"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [read]}}, ensure_ascii=False) + "\n")
     assert agents._read_messages(kept.run_id) == (sent.request_id, again.request_id, request.id)
     assert read == editor_hook.handed(["go", "and this", "a third"]) and _hook_reads(tmp_path, editor, "Stop") == ""
     _no_live_claude.clear()
@@ -928,11 +933,14 @@ def test_a_message_kept_for_his_editor_names_its_picture_and_a_cli_that_cannot_s
 def test_the_hook_that_hands_a_kept_message_is_installed_in_claude_s_settings_beside_what_is_there(
         base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_live_claude: list[dict]) -> None:
     """His editor sessions read Claude's own settings: this installation's one group per event, every other group and
-    setting as found, written once (a second keep, a listing, rewrite nothing), a stale command of its own replaced.
+    setting as found, written once (a second keep, a listing, rewrite nothing), a stale command of its own replaced; a
+    group holding a hook of his beside one of these is his and stays whole (security read 12-21: it was dropped); the
+    hook runs isolated (`-I`: a `json.py` on the PYTHONPATH of the shell his editor started from ran in it).
     Continuing turned off, or settings that cannot be read: nothing kept that no hook would hand over — refused, said."""
     settings, mine = tmp_path / "settings.json", {"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/close-gate.py"}]}
     stale = {"hooks": [{"type": "command", "command": "/old/python -P -m galaius.editor_hook /old/inbox"}]}
-    settings.write_text(json.dumps({"model": "opus", "hooks": {"Stop": [mine, stale], "PreToolUse": [mine]}}))
+    mixed = {"hooks": [mine["hooks"][0], stale["hooks"][0]]}
+    settings.write_text(json.dumps({"model": "opus", "hooks": {"Stop": [mine, stale, mixed], "PreToolUse": [mine]}}))
     off = _agents(base, tmp_path).model_copy(update={"editor_projects": tmp_path / "projects"})
     _, editor = _editor(tmp_path, base, base / "project")
     _no_live_claude.append({"pid": 4242, "sessionId": str(editor)})
@@ -944,20 +952,48 @@ def test_the_hook_that_hands_a_kept_message_is_installed_in_claude_s_settings_be
     _answer(agents, _request("sessions"))                                                      # offered to continue: its sessions hooked from now
     written = json.loads(settings.read_text())
     inbox = tmp_path / "galaius" / "editor-inbox"
-    argv = reg.participant_argv("galaius.editor_hook", str(inbox))
+    argv = [reg.active_interpreter(), "-I", "-m", "galaius.editor_hook", str(inbox)]
     ours, start = ({"hooks": [{"type": "command", "command": editor_hook.command(argv, inbox, always=always)}]} for always in (False, True))
-    assert written["model"] == "opus" and written["hooks"]["PreToolUse"] == [mine] and written["hooks"]["Stop"] == [mine, ours]
+    assert written["model"] == "opus" and written["hooks"]["PreToolUse"] == [mine] and written["hooks"]["Stop"] == [mine, mixed, ours]
     assert written["hooks"]["PostToolUse"] == [{"matcher": "*", **ours}] and written["hooks"]["UserPromptSubmit"] == [ours]
     assert written["hooks"]["SessionStart"] == [start] != [ours]                                # a start says whose words these are
     stamp = settings.stat().st_mtime_ns
     _answer(agents, _request("continue", session_id=str(editor), text="go"))
     _answer(agents, _request("sessions"))
-    assert settings.stat().st_mtime_ns == stamp and not list(tmp_path.glob(".settings.json.*"))
+    assert settings.stat().st_mtime_ns == stamp and not list(tmp_path.glob(".settings.json.galaius-*"))
     settings.write_text("{ not json")
     with pytest.raises(AgentRefused, match="cannot hand it your message") as refused:
         _answer(agents, _request("continue", session_id=str(editor), text="lost?"))
     assert refused.value.refusal.reason == "in_editor" and _hook_reads(tmp_path, editor) == editor_hook.handed(["go"])
     assert _answer(agents, _request("sessions")).sessions                                      # still listed; the fault is logged
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="links and advisory locks as POSIX has them")
+def test_the_hook_install_keeps_a_linked_settings_file_a_link_and_waits_for_the_other_writer(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Security read 12-21: a settings file that is a link became a plain file; and the prompt install, which merges its
+    own hooks into the same file under no shared lock, lost one side's hooks. The link's target is what is written; both
+    writers take the one lock of that file (`file_lock.writing`): while the other holds it, nothing is read or written,
+    and past its patience the install is refused, never forced."""
+    agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
+    real = tmp_path / "dotfiles" / "claude-settings.json"
+    real.parent.mkdir()
+    real.write_text(json.dumps({"model": "opus"}))
+    settings = tmp_path / "settings.json"
+    settings.symlink_to(real)
+    editor = next(kind for kind in EditorConversations.every(agents) if kind.provider.name == "claude")
+    editor.hooked()
+    assert settings.is_symlink() and json.loads(real.read_text())["model"] == "opus" and "Stop" in json.loads(real.read_text())["hooks"]
+    monkeypatch.setattr("galaius.machine.editors.SETTINGS_PATIENCE", 0.2)
+    real.write_text(json.dumps({"model": "opus"}))
+    with file_lock.writing(settings):                                  # the prompt install is merging its hooks
+        with pytest.raises(AgentRefused, match="cannot hand it your message"):
+            editor.hooked()
+        assert json.loads(real.read_text()) == {"model": "opus"}       # nothing written over what it holds
+    editor.hooked()
+    assert "Stop" in json.loads(real.read_text())["hooks"]
+    assert "writing(settings)" in Path(projection.__file__).read_text()  # the other writer takes the same lock
+    assert not list(tmp_path.glob(".settings*")) and not list(real.parent.glob(".*"))   # and nothing is added beside his settings
 
 
 def test_a_message_sent_while_a_continued_conversation_answers_waits_in_its_queue_for_the_next_turn(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

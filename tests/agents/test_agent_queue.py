@@ -12,6 +12,7 @@ import uuid
 from types import SimpleNamespace
 
 import pytest
+from galaius_core import AgentRefused
 from galaius_core import ASKED_BY_MAX, AgentMedia
 
 from galaius import brief_hook
@@ -72,6 +73,7 @@ def test_messages_to_a_continued_editor_conversation_wait_in_its_queue_and_open_
     assert run is not None
     reg.save_run(run.model_copy(update={"agent": None, "provider_session_id": None, "pid": os.getpid()}))  # its first turn still answers, its session id unknown yet
     monkeypatch.setattr(MachineRunner, "load", lambda self: SimpleNamespace(continue_conversations=on))
+    monkeypatch.setattr(MachineRunner, "editors", lambda self, current: ())   # his editor does not hold it open
     launch, environments = agent_run.launch_editor_turn, []
 
     def launched(*args, environment, **options):
@@ -94,6 +96,51 @@ def test_messages_to_a_continued_editor_conversation_wait_in_its_queue_and_open_
     assert all("--continue on" in item.error for item in items) != on
 
 
+@pytest.mark.parametrize("keeps", [True, False], ids=["kept-for-the-editor", "cannot-be-kept"])
+def test_a_queued_message_to_a_conversation_his_editor_holds_open_never_starts_a_turn_beside_it(monkeypatch, keeps):
+    """Security read 2026-12-21: the held check stood only where the web's request arrives; a message queued for the run
+    continuing his session (his own, sent while its turn answered; an agent's, a report) had its dispatcher resume that
+    session beside the open editor. Held, no turn starts whoever wrote: each is kept for the editor's own process under
+    its sender's heading (his words as his, an agent's as that agent's) and settled; where it cannot be kept it fails
+    with why — still no turn."""
+    provider = setup_queue(monkeypatch)
+    run = reg.get_run("r1")
+    assert run is not None
+    session = str(uuid.uuid4())
+    reg.save_run(run.model_copy(update={"agent": None, "session_id": "web-pc", "continues_session": session, "provider_session_id": session, "pid": 999999}))
+    reg.register(run_id="child", pid=None, provider=provider.name, name="app-engineer", task="t", agent="tester", provider_session_id="child", session_id=session)
+    monkeypatch.setattr(MachineRunner, "load", lambda self: SimpleNamespace(continue_conversations=True))
+    asked, kept, cli = [], [], SimpleNamespace(name=provider.name)
+
+    class Held:
+        provider = cli
+
+        def refuse_open(self, session_id, besides=None):
+            asked.append((str(session_id), besides))
+            raise AgentRefused("in_editor", "this conversation is open in your editor on this computer")
+
+        def keep_as(self, run, text, message_id, *, his):
+            if not keeps:
+                raise AgentRefused("in_editor", "this computer cannot hand it your message there")
+            kept.append((text, his))
+
+    monkeypatch.setattr(MachineRunner, "editors", lambda self, current: (Held(),))
+    monkeypatch.setattr(agent_run, "launch_editor_turn", lambda *args, **options: pytest.fail("a turn started beside the editor"))
+    assert messaging.deliver_message("r1", "from the web", sender=reg.PERSON_SENDER, turn=agent_queue.EditorTurn()).state != "error"
+    assert messaging.deliver_message("r1", "shipped", sender="child", turn=agent_queue.MessageTurn(reports=("child",))).state != "error"
+
+    agent_queue.dispatch("r1")
+
+    items = agent_queue.items("r1")
+    assert provider.messages == [] and asked == [(session, None)] * 2
+    assert [item.state for item in items] == (["replied", "replied"] if keeps else ["failed", "failed"])
+    if keeps:
+        assert kept[0] == ("from the web", True) and kept[1][1] is False and kept[1][0].endswith("shipped") and kept[1][0] != "shipped"
+        assert all("kept for the conversation open in the editor" in item.error for item in items)
+    else:
+        assert kept == [] and all("cannot hand it" in item.error for item in items)
+
+
 def test_an_agents_report_to_a_continued_editor_conversation_opens_its_turn_with_its_folders_marks(monkeypatch):
     """2026-12-09: an agent spawned in the editor conversation he then continued from the web could not report to the copy
     (it names no role: a policed turn was refused). Its report opens one of the copy's turns, said by whom; its folder's
@@ -106,6 +153,7 @@ def test_an_agents_report_to_a_continued_editor_conversation_opens_its_turn_with
                  provider_session_id="child", session_id="editor-a")
     monkeypatch.setattr(MachineRunner, "load", lambda self: SimpleNamespace(continue_conversations=True))
     monkeypatch.setattr(MachineRunner, "folder_marks", lambda self, current, folder: {PROJECT_SETTINGS_OFF: "1"})
+    monkeypatch.setattr(MachineRunner, "editors", lambda self, current: ())   # his editor does not hold it open
     launch, environments = agent_run.launch_editor_turn, []
 
     def launched(*args, environment, **options):

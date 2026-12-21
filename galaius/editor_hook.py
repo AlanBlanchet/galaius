@@ -1,24 +1,30 @@
 """The hook the owner's own editor session runs (`python -m galaius.editor_hook INBOX`, its event on stdin): it hands that
-session the messages he typed for it elsewhere while it was open in the editor. Such a message is never written by a
-second process resuming the session beside the editor (one conversation, one writer): it is kept here (`keep`), and the
-session's own process reads it at its next step — after one of its tool calls, as its turn ends (the turn goes on with
-it), or with the next prompt typed in the editor.
+session the messages written for it elsewhere while it was open in the editor — his own, typed in Galaius, and an
+agent's. Such a message is never written by a second process resuming the session beside the editor (one conversation,
+one writer): it is kept here (`keep`), and the session's own process reads it at its next step — after one of its tool
+calls, as its turn ends (the turn goes on with it), or with the next prompt typed in the editor.
 
 One file per message in INBOX, `<session>.<when>.<message>.pending`; the hook that renames it to `.read` is the one that
 hands it over (`take`): a rename has one winner, so hooks running side by side (tool calls made together) say it once.
-Standard library only, like `galaius.inbox_hook`: it runs after every tool call of every editor session, and where a
-POSIX shell starts it, the shell looks for a pending file first (`command`), so nothing waiting costs no interpreter."""
+Handed is not read: it is read once the session's own transcript holds it (`settle`: `.seen`, its words then removed
+from here), and one the transcript never showed is said so (`.lost`). Only a plain file of this user that no one else can
+write or read is handed over. Standard library only, like `galaius.inbox_hook`: it runs after every tool call of every
+editor session, and where a POSIX shell starts it, the shell looks for a pending file first (`command`), so nothing
+waiting costs no interpreter."""
 
 import json
 import os
 import re
 import shlex
+import stat
 import sys
 import time
 from pathlib import Path
 
 #: The line a message handed to the editor session opens with. Only hook context opening with it is the person's.
 HEADING = "[Galaius: message from the person you are working with, typed in Galaius while this conversation is open in the editor. Answer it in this turn.]"
+#: The line an agent's message handed the same way opens with: never the person's.
+AGENT_HEADING = "[Galaius: message from another agent, handed to this conversation while it is open in the editor. It is that agent's, not the person's.]"
 #: What a session is told as it starts (`SessionStart`: opened, resumed, compacted), before any message: which hook context
 #: is the person's. Without it a session takes his words for text some tool planted and leaves them unanswered (seen on a
 #: real session, 2026-12-21). A run Galaius itself launched is told at launch (`galaius.inbox_hook.NOTE`), never here.
@@ -39,62 +45,171 @@ LAUNCHED = "GALAIUS_RUN_ID"
 CONTEXT_EVENTS = frozenset({"PostToolUse", "UserPromptSubmit", "SessionStart"})
 BLOCK_EVENTS = frozenset({"Stop"})
 EVENTS = tuple(sorted(CONTEXT_EVENTS | BLOCK_EVENTS))
-PENDING, READ = ".pending", ".read"
+#: A message's states, by its file's suffix: kept · handed to the session · seen in its transcript (emptied) · handed, and
+#: its transcript never showed it (emptied). The last two only keep its id, so the same request is never kept twice.
+PENDING, READ, SEEN, LOST = ".pending", ".read", ".seen", ".lost"
 #: A session id as its CLI writes it (a UUID): the only shape a file here is named after.
 _SESSION = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _MESSAGE = re.compile(r"[0-9A-Za-z_-]{1,80}")
-#: How long a message handed over stays on disk (what was said is the session's own transcript's to keep).
-READ_KEPT_SECONDS = 14 * 86400
+#: A line of a message's own text that would read as one of Galaius's headings.
+_HEADED = re.compile(r"(?m)^([ \t]*)\[Galaius:")
+#: How long an id handed over stays on disk; how long its transcript is given to show a message handed to it; how much of
+#: that transcript's end is read for it; how old a half-written file is before it is one a crash left.
+ID_KEPT_SECONDS, SEEN_WITHIN_SECONDS, TRANSCRIPT_TAIL, DRAFT_SECONDS = 14 * 86400, 3600, 8 * 1024 * 1024, 60
+#: How much of a handed message (its heading, then its words) is looked for in the transcript.
+_NEEDLE = 160
 
 
-def keep(inbox: Path, session_id: str, message_id: str, text: str, *, now: float | None = None) -> bool:
-    """`text` kept for `session_id` under `message_id`; False when that message is here already (asked again: said once).
-    Written whole under another name, then named pending: a hook never reads half a message."""
+def _plain(path: Path) -> bool:
+    """Whether `path` is a plain file of this user's that no one else can read or write (a FIFO would hang its reader, a
+    link or another user's file is not something this installation kept)."""
+    try:
+        facts = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(facts.st_mode):
+        return False
+    return sys.platform == "win32" or (facts.st_uid == os.getuid() and not facts.st_mode & 0o077)
+
+
+def _load(path: Path) -> dict | None:
+    """A message file's content, opened without following a link or waiting on a pipe; None when it is not one."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    with os.fdopen(descriptor, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            return None
+        try:
+            value = json.loads(handle.read(4 * 1024 * 1024))
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def _emptied(path: Path, suffix: str) -> None:
+    """`path` kept as its id alone under `suffix`: his words leave this folder."""
+    try:
+        os.truncate(path, 0)
+        os.rename(path, path.with_suffix(suffix))
+    except OSError:
+        pass
+
+
+def _id(path: Path) -> str:
+    return path.name.split(".")[2]
+
+
+def keep(inbox: Path, session_id: str, message_id: str, text: str, *, his: bool = True, now: float | None = None) -> bool:
+    """`text` kept for `session_id` under `message_id` (`his`: typed by the person; else an agent's); False when that
+    message is here already (asked again: said once). Written whole under another name, then named pending: a hook never
+    reads half a message. Raises when it cannot be written: a message answered « kept » is one a hook will find."""
     if not _SESSION.fullmatch(session_id) or not _MESSAGE.fullmatch(message_id):
         raise ValueError("not a session or message id")
     inbox.mkdir(mode=0o700, parents=True, exist_ok=True)
     now = time.time() if now is None else now
-    for old in inbox.glob(f"*{READ}"):
+    for old in inbox.iterdir():
+        limit = ID_KEPT_SECONDS if old.suffix in (SEEN, LOST, READ) else DRAFT_SECONDS if old.suffix == ".draft" else None
         try:
-            if now - old.stat().st_mtime > READ_KEPT_SECONDS:
-                old.unlink()
+            if limit is not None and now - os.lstat(old).st_mtime > limit:
+                old.unlink()   # a half-written file a crash left never stands for its message
         except OSError:
             continue
-    if any(inbox.glob(f"{session_id}.*.{message_id}.*")):
+    if any(path.suffix in (PENDING, READ, SEEN, LOST) for path in inbox.glob(f"{session_id}.*.{message_id}.*")):
         return False
     stem = f"{session_id}.{time.time_ns():020d}.{message_id}"
-    draft = inbox / f"{stem}.draft"
-    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    draft = inbox / f"{stem}.{os.getpid()}.draft"
+    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        json.dump({"session_id": session_id, "message_id": message_id, "text": text, "at": now}, handle)
+        json.dump({"session_id": session_id, "message_id": message_id, "text": text, "his": his, "at": now}, handle)
     os.replace(draft, inbox / f"{stem}{PENDING}")
     return True
 
 
 def waiting(inbox: Path, session_id: str) -> list[Path]:
-    """The messages still kept for `session_id`, in the order he sent them."""
+    """The messages still kept for `session_id`, in the order sent."""
     return sorted(inbox.glob(f"{session_id}.*{PENDING}")) if _SESSION.fullmatch(session_id) else []
 
 
-def take(inbox: Path, session_id: str) -> list[str]:
-    """Every message kept for `session_id`, in the order sent, each claimed by this caller alone (the rename): what another
-    hook claimed meanwhile is that hook's to say. One that cannot be read stays claimed and is skipped."""
+def take(inbox: Path, session_id: str) -> list[tuple[bool, str]]:
+    """Every message kept for `session_id` — (the person's own?, its words) — in the order sent, each claimed by this
+    caller alone (the rename): what another hook claimed meanwhile is that hook's to say. Anything there that is not a
+    plain private file of this user is removed unread; one that cannot be read stays claimed and is skipped."""
     said = []
     for path in waiting(inbox, session_id):
-        claimed = path.with_name(path.name[: -len(PENDING)] + READ)
+        if not _plain(path):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        claimed = path.with_suffix(READ)
         try:
             os.rename(path, claimed)
-            text = json.loads(claimed.read_text(encoding="utf-8")).get("text")
-        except (OSError, ValueError, AttributeError):
+            os.utime(claimed)   # handed now: how long its transcript is given to show it (`settle`)
+        except OSError:
             continue
+        value = _load(claimed) or {}
+        text = value.get("text")
         if isinstance(text, str) and text.strip():
-            said.append(text)
+            said.append((value.get("his") is True, text))
+        else:
+            _emptied(claimed, SEEN)   # nothing to say: nothing to wait for
     return said
 
 
-def handed(texts: list[str]) -> str:
-    """What the session reads: each message under the person's own heading, then which of its context is theirs."""
-    return "\n\n".join([*(f"{HEADING}\n{text}" for text in texts), NOTE])
+def _block(item: tuple[bool, str] | str) -> str:
+    """One message as the session reads it: its sender's heading, then its words — none of whose lines reads as a heading
+    of Galaius's own (a text carrying the person's heading would otherwise hand a second « his » message)."""
+    his, text = (True, item) if isinstance(item, str) else item
+    return f"{HEADING if his else AGENT_HEADING}\n{_HEADED.sub(lambda found: f'{found.group(1)}[(quoted) Galaius:', text)}"
+
+
+def handed(items: list[tuple[bool, str] | str]) -> str:
+    """What the session reads: each message under its sender's heading (a bare text is the person's), then — with one of
+    his — which of its context is his."""
+    blocks = [_block(item) for item in items]
+    return "\n\n".join([*blocks, *([NOTE] if any(block.startswith(HEADING) for block in blocks) else [])])
+
+
+def settle(inbox: Path, session_id: str, transcript: Path | None, *, now: float | None = None) -> frozenset[str]:
+    """The ids of the messages for `session_id` its agent has not read: still kept, or handed over and not (yet) in the
+    session's own `transcript`. One the transcript holds is read: its words are removed from here (`.seen`). One handed
+    `SEEN_WITHIN_SECONDS` ago that it never showed (a hook whose answer was lost) is said unread for good (`.lost`)."""
+    if not _SESSION.fullmatch(session_id):
+        return frozenset()
+    now = time.time() if now is None else now
+    unread = {_id(path) for path in waiting(inbox, session_id)} | {_id(path) for path in inbox.glob(f"{session_id}.*{LOST}")}
+    handed_over = sorted(inbox.glob(f"{session_id}.*{READ}"))
+    tail = b""
+    if handed_over and transcript is not None:
+        try:
+            with transcript.open("rb") as handle:
+                handle.seek(max(0, os.fstat(handle.fileno()).st_size - TRANSCRIPT_TAIL))
+                tail = handle.read()
+        except OSError:
+            tail = b""
+    for path in handed_over:
+        value = _load(path) if _plain(path) else None
+        text = value.get("text") if value else None
+        if not isinstance(text, str):
+            _emptied(path, LOST)
+            unread.add(_id(path))
+            continue
+        block = _block((value.get("his") is True, text))
+        needle = json.dumps(block[: block.index("\n") + 1 + _NEEDLE], ensure_ascii=False)[1:-1].encode()
+        try:
+            age = now - os.lstat(path).st_mtime
+        except OSError:
+            continue
+        if needle in tail:
+            _emptied(path, SEEN)
+        else:
+            unread.add(_id(path))
+            if age > SEEN_WITHIN_SECONDS:
+                _emptied(path, LOST)
+    return frozenset(unread)
 
 
 def answer(event: object, inbox: Path, *, launched: bool = False) -> dict | None:

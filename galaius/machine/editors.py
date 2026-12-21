@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+import hashlib
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from galaius.agents.providers import AgentProvider, ClaudeCodeProvider, CodexPro
 from galaius.agents.run import LAUNCH_STAMP
 from galaius import editor_hook
 from galaius.diagnostics.redaction import redact
+from galaius.host.file_lock import writing
 from galaius.machine.web_runs import WebRun
 
 if TYPE_CHECKING:
@@ -39,6 +41,8 @@ logger = logging.getLogger(__name__)
 EDITOR_SESSIONS_DAYS, EDITOR_SESSIONS_MAX = 14, 40
 #: An editor conversation written this recently is open in the editor right now.
 EDITOR_LIVE_SECONDS = 120
+#: How long the hook's install waits for the other writer of Claude's settings (a prompt install) before it is refused.
+SETTINGS_PATIENCE = 30.0
 
 
 class EditorConversations(ABC):
@@ -127,10 +131,14 @@ class ClaudeEditor(EditorConversations):
         upgrade's runtime), every other group and setting left as found. Raises `AgentRefused` when the settings cannot be
         read or written: a message kept with no hook to hand it would never be read."""
         settings = self.agents.editor_projects.parent / "settings.json"
-        argv = reg.participant_argv(editor_hook.__name__, str(self.inbox))
-        with self._lock:
-            try:
-                current = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+        # -I: the hook runs in whatever shell his editor was started from; its PYTHONPATH and folder load nothing here.
+        argv = [reg.active_interpreter(), "-I", "-m", editor_hook.__name__, str(self.inbox)]
+        try:
+            settings.parent.mkdir(parents=True, exist_ok=True)
+            # One writer at a time with the prompt install, which merges its own hooks into the same file.
+            with self._lock, writing(settings, patience=SETTINGS_PATIENCE):
+                target = settings.resolve()   # a settings file that is a link stays one: its target is what is written
+                current = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
                 hooks = current.setdefault("hooks", {}) if isinstance(current, dict) else None
                 if not isinstance(hooks, dict):
                     raise ValueError("Claude's settings are not an object with hooks")
@@ -141,25 +149,24 @@ class ClaudeEditor(EditorConversations):
                     groups = hooks.get(event, [])
                     if not isinstance(groups, list):
                         raise ValueError("Claude's settings hold hooks this cannot read")
-                    kept = [item for item in groups if not self._ours(item)]
                     if [item for item in groups if self._ours(item)] != [group]:
-                        hooks[event], changed = [*kept, group], True
+                        hooks[event], changed = [*(item for item in groups if not self._ours(item)), group], True
                 if changed:
-                    draft = settings.with_name(f".{settings.name}.galaius-{os.getpid()}")
-                    settings.parent.mkdir(parents=True, exist_ok=True)
-                    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    draft = target.with_name(f".{target.name}.galaius-{os.getpid()}")
+                    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
                     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                         handle.write(json.dumps(current, indent=2, sort_keys=True) + "\n")
-                    os.replace(draft, settings)
-            except (OSError, ValueError) as error:
-                raise AgentRefused("in_editor", "this conversation is open in your editor on this computer, and this computer "
-                                                "cannot hand it your message there: write to it there") from error
+                    os.replace(draft, target)
+        except (OSError, ValueError) as error:
+            raise AgentRefused("in_editor", "this conversation is open in your editor on this computer, and this computer "
+                                            "cannot hand it your message there: write to it there") from error
 
     @staticmethod
     def _ours(group: object) -> bool:
-        """Whether a hook group of Claude's settings is this installation's (`hooked`)."""
-        return isinstance(group, dict) and any(isinstance(hook, dict) and editor_hook.__name__ in str(hook.get("command", ""))
-                                               for hook in group.get("hooks", []) if isinstance(group.get("hooks"), list))
+        """Whether a hook group of Claude's settings is this installation's own (`hooked`): its one hook, alone — a group
+        that also holds a hook of his is his, and is left whole."""
+        hooks = group.get("hooks") if isinstance(group, dict) else None
+        return isinstance(hooks, list) and len(hooks) == 1 and isinstance(hooks[0], dict) and editor_hook.__name__ in str(hooks[0].get("command", ""))
 
     async def continued(self, request: AgentContinueRequest) -> MachineAgentAnswer | None:
         return await asyncio.to_thread(self._continued, request)
@@ -352,9 +359,21 @@ class ClaudeEditor(EditorConversations):
             return run
 
     def waiting(self, run: reg.AgentRun) -> frozenset[str]:
+        """Kept, or handed to the session and not in its own transcript (`editor_hook.settle`): never read on a hook's word."""
         if run.provider != self.provider.name or not run.provider_session_id:
             return frozenset()
-        return frozenset(path.name.split(".")[2] for path in editor_hook.waiting(self.inbox, run.provider_session_id))
+        try:
+            transcript = self._file(UUID(run.provider_session_id))
+        except (PermissionError, ValueError):
+            transcript = None
+        return editor_hook.settle(self.inbox, run.provider_session_id, transcript)
+
+    def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, his: bool) -> None:
+        """`text` (whole, as its turn would have read it) kept for the process holding `run`'s session open, under its
+        sender's heading (`his`: the person's own words; else an agent's): the queue's own way in (`EditorTurn`)."""
+        self.hooked()
+        name = message_id if editor_hook._MESSAGE.fullmatch(message_id) else hashlib.sha256(message_id.encode()).hexdigest()
+        editor_hook.keep(self.inbox, str(run.provider_session_id), name, text, his=his)
 
     def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = ()) -> MachineAgentAnswer | None:
         self.hooked()   # first: kept with no hook to hand them over, his words would never be read

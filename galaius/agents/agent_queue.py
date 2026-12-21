@@ -25,6 +25,8 @@ from collections.abc import Callable, Mapping
 from contextlib import nullcontext, suppress
 from pathlib import Path
 from uuid import UUID
+
+from galaius_core import AgentRefused
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
 
 from galaius_core import AGENT_IMAGES_MAX, MEDIA_KEY, OWNER_MAKER, AgentRevisionRef, HandedFile, Refused
@@ -130,6 +132,11 @@ class QueuedTurn(BaseModel, ABC):
     def begin_locked(self, run: reg.AgentRun) -> reg.AgentRun:
         """`run` as a turn of its own starts on it, while the caller holds `record_lock`."""
         return run
+
+    def kept_elsewhere(self, run: reg.AgentRun, prompt: str, message_id: str, sender: str) -> bool:
+        """Whether `prompt` was handed to another process that holds `run`'s conversation, so that no turn of its own may
+        start for it (`EditorTurn`); False: its turn starts here."""
+        return False
 
     def asks(self) -> bool:
         """Whether its sender becomes a run its recipient works for (`registry.note_asker_locked`), its report owed."""
@@ -328,6 +335,31 @@ class EditorTurn(MessageTurn):
             return None
         text = self._inline(run, message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run)))
         return "\n\n".join(part for part in (heading(message, run, mid_turn=mid_turn), text) if part)
+
+    def kept_elsewhere(self, run: reg.AgentRun, prompt: str, message_id: str, sender: str) -> bool:
+        """His editor holds the conversation open (or its CLI cannot say): no turn starts beside it — one conversation,
+        one writer, whoever wrote (2026-12-21: an agent's message to the run continuing his session would have resumed
+        it beside the editor). `prompt` is kept for the editor's own process under its sender's heading (the person's for
+        his own words, an agent's otherwise). Raises what keeping raised: never a turn then either."""
+        # Circular layers: machine imports this module.
+        from galaius.machine.agents import continues_in_place, require_continue
+        from galaius.machine.connection.runner import MachineRunner
+        if not continues_in_place(run):
+            return False   # a copy is its own session: no editor holds it
+        runner = MachineRunner()
+        current = runner.load()
+        require_continue(current.continue_conversations)
+        for editor in runner.editors(current):
+            if editor.provider.name != run.provider:
+                continue
+            try:
+                editor.refuse_open(UUID(run.provider_session_id or run.run_id), besides=run.pid if run.process_running() else None)
+            except AgentRefused as refused:
+                if refused.refusal.reason != "in_editor":
+                    raise
+                editor.keep_as(run, prompt, message_id, his=sender == reg.PERSON_SENDER)
+                return True
+        return False
 
     def launch(self, run: reg.AgentRun, prompt: str, *, raw_index: int) -> ContinuationHandle:
         # Circular layers: machine and run import this module.
@@ -1114,6 +1146,16 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
     return revived
 
 
+def _kept_elsewhere(run: reg.AgentRun, item: QueueItem, prompt: str) -> bool | str:
+    """`QueuedTurn.kept_elsewhere` for the dispatcher: True kept, False its turn starts here, or why it could be neither
+    (the check itself failed: no turn is started on a conversation that may be held)."""
+    try:
+        return item.turn.kept_elsewhere(run, prompt, item.message_id, item.sender)
+    except Exception as error:  # noqa: BLE001 - whatever it raised, starting a turn beside a held conversation is not the answer
+        log.warning("agent queue %s: item %s could not be handed to the process holding its conversation", path(run.run_id), item.id, exc_info=True)
+        return _safe_process_detail(str(error)) or type(error).__name__
+
+
 def ensure_dispatcher(run_id: str, *, cwd: str = ".") -> int:
     with reg.record_lock(run_id):
         return ensure_dispatcher_locked(run_id, cwd=cwd)
@@ -1528,6 +1570,14 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                                 # The table's first unit that can run is another program's: it takes the conversation on (`fallback`).
                                 handoff, item = (item, run, prompt), None
                                 handed_to = (left, step.unit.provider, step.unit.login)
+                            elif (kept := _kept_elsewhere(run, item, prompt)) is not False:
+                                # Another process holds its conversation (his editor): handed to that process, no turn
+                                # started here — or, where that could not be done, failed with the reason; never beside it.
+                                _replace_item_locked(run_id, item.id, state="replied" if kept is True else "failed", finished_at=time.time(),
+                                                     error="kept for the conversation open in the editor" if kept is True else kept,
+                                                     waiting=None, waiting_since=None)
+                                reg.end_resume_locked(run_id)
+                                item = None
                             else:
                                 try:
                                     run = item.turn.begin_locked(run)

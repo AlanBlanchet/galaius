@@ -2,11 +2,13 @@
 it is opened safely — private folder, no link followed — stays the caller's). POSIX `flock`;
 Windows `LockFileEx` on the file's first byte, waiting as long as another holder keeps it."""
 
+import hashlib
 import os
 import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
@@ -169,3 +171,16 @@ class SoleHolder:
         if self.descriptor is not None:
             os.close(self.descriptor)  # closing the last descriptor releases the lock
         self.descriptor, self.held = None, False
+
+
+@contextmanager
+def writing(path: Path, *, patience: float | None = None) -> Iterator[None]:
+    """One writer at a time of `path` among those that take this: two programs that each merge their part into the same
+    file read what the other wrote, never over it. The lock is a file named after `path` in Galaius's own folder: nothing
+    is added to the folder `path` lives in (another program's)."""
+    folder = Path.home() / ".galaius" / "locks"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name = hashlib.sha256(os.fsencode(os.path.abspath(path))).hexdigest()[:32]
+    descriptor = os.open(folder / f"{name}.lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with exclusive(descriptor, patience=patience):
+        yield
