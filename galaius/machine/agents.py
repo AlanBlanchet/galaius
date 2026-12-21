@@ -1774,8 +1774,9 @@ class MachineAgents(BaseModel):
 
 
 def continues_in_place(run: reg.AgentRun) -> bool:
-    """Whether `run` continues his editor's own session (its provider session is not its own id), never a copy of it."""
-    return run.provider_session_id is not None and run.provider_session_id != run.run_id
+    """Whether `run` continues his editor's own session (its provider session IS that conversation), never a copy of it nor
+    a run that took one on under a session of its own."""
+    return run.continues_session is not None and run.provider_session_id == run.continues_session
 
 
 def require_continue(on: bool) -> None:

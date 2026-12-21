@@ -97,6 +97,61 @@ def test_messages_to_a_continued_editor_conversation_wait_in_its_queue_and_open_
     assert all("--continue on" in item.error for item in items) != on
 
 
+def _held_editor(monkeypatch, provider, kept, *, keeps=True, why="this conversation is open in your editor on this computer"):
+    """His editor holds every conversation asked about (or its CLI cannot say: `why`). The slow parts, that CLI and the
+    install of the hook, are asked with the run's record lock free: another writer of that run gets it meanwhile."""
+    def lock_is_free():
+        taken = threading.Event()
+
+        def write():
+            with reg.record_lock("r1"):
+                taken.set()
+        threading.Thread(target=write, daemon=True).start()
+        assert taken.wait(5), "the run's record lock was held while a program was asked"
+
+    class Held:
+        asked = []
+
+        def refuse_open(self, session_id, besides=None):
+            lock_is_free()
+            self.asked.append((str(session_id), besides))
+            raise AgentRefused("in_editor", why)
+
+        def hooked(self):
+            lock_is_free()
+            if not keeps:
+                raise AgentRefused("in_editor", "this computer cannot hand it your message there")
+
+        def keep_as(self, run, text, message_id, *, who):
+            kept.append((text, who))
+
+    editor = Held()
+    editor.provider = SimpleNamespace(name=provider.name)
+    monkeypatch.setattr(MachineRunner, "editors", lambda self, current: (editor,))
+    return editor
+
+
+@pytest.mark.parametrize("why", ["this conversation is open in your editor on this computer", "this computer cannot tell whether your editor has it open"],
+                         ids=["held", "cannot-say"])
+def test_a_queued_turn_that_is_no_message_starts_nothing_beside_the_editor_holding_its_session(monkeypatch, why):
+    """Second security read 2026-12-21: `galaius agents compact` on the run continuing his session resumed that session
+    beside his open editor, only a message was checked. Whatever its kind, a queued turn of a conversation his editor
+    holds (or may hold) starts no process: it fails with why, and nothing of it is kept for the editor."""
+    provider = setup_queue(monkeypatch)
+    provider.compact_prompt, session, kept = "/compact", str(uuid.uuid4()), []
+    reg.save_run(reg.get_run("r1").model_copy(update={"session_id": "web-pc", "continues_session": session, "provider_session_id": session, "pid": 999999}))
+    monkeypatch.setattr(MachineRunner, "load", lambda self: SimpleNamespace(continue_conversations=True))
+    held = _held_editor(monkeypatch, provider, kept, why=why)
+    monkeypatch.setattr(agent_run, "launch_continuation", lambda *args, **options: pytest.fail("a turn started beside the editor"))
+    agent_queue.enqueue("r1", message_id="c1", sender=reg.PERSON_SENDER, turn=agent_queue.CompactionTurn())
+
+    agent_queue.dispatch("r1")
+
+    (item,) = agent_queue.items("r1")
+    assert (item.state, item.error) == ("failed", why) and held.asked == [(session, None)]
+    assert provider.messages == [] and kept == [] and reg.get_run("r1").status != "starting"
+
+
 @pytest.mark.parametrize("keeps", [True, False], ids=["kept-for-the-editor", "cannot-be-kept"])
 def test_a_queued_message_to_a_conversation_his_editor_holds_open_never_starts_a_turn_beside_it(monkeypatch, keeps):
     """Security read 2026-12-21: the held check stood only where the web's request arrives; a message queued for the run
@@ -111,21 +166,8 @@ def test_a_queued_message_to_a_conversation_his_editor_holds_open_never_starts_a
     reg.save_run(run.model_copy(update={"agent": None, "session_id": "web-pc", "continues_session": session, "provider_session_id": session, "pid": 999999}))
     reg.register(run_id="child", pid=None, provider=provider.name, name="app-engineer", task="t", agent="tester", provider_session_id="child", session_id=session)
     monkeypatch.setattr(MachineRunner, "load", lambda self: SimpleNamespace(continue_conversations=True))
-    asked, kept, cli = [], [], SimpleNamespace(name=provider.name)
-
-    class Held:
-        provider = cli
-
-        def refuse_open(self, session_id, besides=None):
-            asked.append((str(session_id), besides))
-            raise AgentRefused("in_editor", "this conversation is open in your editor on this computer")
-
-        def keep_as(self, run, text, message_id, *, who):
-            if not keeps:
-                raise AgentRefused("in_editor", "this computer cannot hand it your message there")
-            kept.append((text, who))
-
-    monkeypatch.setattr(MachineRunner, "editors", lambda self, current: (Held(),))
+    kept = []
+    held = _held_editor(monkeypatch, provider, kept, keeps=keeps)
     monkeypatch.setattr(agent_run, "launch_editor_turn", lambda *args, **options: pytest.fail("a turn started beside the editor"))
     assert messaging.deliver_message("r1", "from the web", sender=reg.PERSON_SENDER, turn=agent_queue.EditorTurn(typed=True)).state != "error"
     assert messaging.deliver_message("r1", "earlier turns, then his words", sender=reg.PERSON_SENDER, turn=agent_queue.EditorTurn()).state != "error"
@@ -134,7 +176,7 @@ def test_a_queued_message_to_a_conversation_his_editor_holds_open_never_starts_a
     agent_queue.dispatch("r1")
 
     items = agent_queue.items("r1")
-    assert provider.messages == [] and asked == [(session, None)] * 3
+    assert provider.messages == [] and held.asked == [(session, None)] * 3
     assert [item.state for item in items] == (["replied"] * 3 if keeps else ["failed"] * 3)
     assert "typed" not in agent_queue.EditorTurn().model_dump() and agent_queue.EditorTurn(typed=True).model_dump()["typed"] is True
     if keeps:

@@ -91,6 +91,15 @@ class EditorConversations(ABC):
         editor, a terminal — or when this CLI cannot say: a turn written beside it would split the conversation in two. A
         CLI whose continued conversation is never his own session (a copy) raises nothing."""
 
+    def hooked(self) -> None:
+        """This CLI's sessions run the hook that hands them what is kept for them; raises `AgentRefused` when they cannot.
+        A CLI with no such hook: `keep_as` refuses."""
+
+    def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, who: str) -> None:
+        """`text` (whole, as its turn would have read it) kept for the process holding `run`'s session open (its hook there:
+        `hooked`), under the heading of `who` wrote it (`editor_hook.HEADINGS`): the queue's own way in (`EditorTurn`)."""
+        raise AgentRefused("in_editor", "this conversation is open in your editor on this computer: write to it there")
+
     def waiting(self, run: reg.AgentRun) -> frozenset[str]:
         """The ids of his messages kept for the process holding `run`'s conversation open (`kept`) that it has not been
         handed yet: sent, not read."""
@@ -371,9 +380,6 @@ class ClaudeEditor(EditorConversations):
         return editor_hook.settle(self.inbox, run.provider_session_id, transcript)
 
     def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, who: str) -> None:
-        """`text` (whole, as its turn would have read it) kept for the process holding `run`'s session open, under the
-        heading of `who` wrote it (`editor_hook.HEADINGS`): the queue's own way in (`EditorTurn`)."""
-        self.hooked()
         name = message_id if editor_hook._MESSAGE.fullmatch(message_id) else hashlib.sha256(message_id.encode()).hexdigest()
         editor_hook.keep(self.inbox, str(run.provider_session_id), name, text, who=who)
 

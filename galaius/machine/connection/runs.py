@@ -142,7 +142,7 @@ class Runs(Events, MachineFile):
 
     def editors(self, current: MachineConfig) -> tuple[EditorConversations, ...]:
         """Each CLI's editor conversations here (`EditorConversations.every`), from the owner's current settings `current`:
-        what a queued turn asks whether his editor holds its conversation open (`EditorTurn.kept_elsewhere`)."""
+        what a queued turn asks whether his editor holds its conversation open (`QueuedTurn.held_elsewhere`)."""
         return EditorConversations.every(self._agents(current))
 
     def _agents(self, current: MachineConfig) -> MachineAgents:

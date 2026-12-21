@@ -897,7 +897,8 @@ def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_ses
         handle.write(json.dumps({"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [read]}}, ensure_ascii=False) + "\n")
     assert agents._read_messages(kept.run_id) == (sent.request_id, again.request_id, request.id)
     # Only what the server's signed request said he typed is his; words it carried along are passed on as information.
-    assert read == editor_hook.handed([(editor_hook.PERSON, "go"), (editor_hook.RELAYED, "and this"), (editor_hook.PERSON, "a third")])
+    assert read == editor_hook.handed([editor_hook.Kept(who, text, str(answer.request_id)) for who, text, answer in (
+        (editor_hook.PERSON, "go", kept), (editor_hook.RELAYED, "and this", again), (editor_hook.PERSON, "a third", sent))])
     assert _hook_reads(tmp_path, editor, "Stop") == ""
     _no_live_claude.clear()
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
@@ -922,14 +923,16 @@ def test_a_message_kept_for_his_editor_names_its_picture_and_a_cli_that_cannot_s
     _no_live_claude.append({"pid": 4242, "sessionId": str(editor)})
     kept = _answer(agents, _request("continue", session_id=str(editor), text="look"))
     assert kept.reads_at == "turn_end"   # at rest in his editor: read when its next turn opens, never said « next step »
-    assert _hook_reads(tmp_path, editor) == editor_hook.handed([(editor_hook.RELAYED, reg.RunMedia.mentioned("look", [reg.RunMedia.path(str(kept.run_id), shot)]))])
+    named = reg.RunMedia.mentioned("look", [reg.RunMedia.path(str(kept.run_id), shot)])
+    assert _hook_reads(tmp_path, editor) == editor_hook.handed([editor_hook.Kept(editor_hook.RELAYED, named, str(kept.request_id))])
 
     def unknown(self):
         raise subprocess.CalledProcessError(1, "claude")
     monkeypatch.setattr(ClaudeCodeProvider, "live_sessions", unknown)
     monkeypatch.setattr(reg.RunMedia, "keep", classmethod(lambda cls, run_id, images: ()))
-    assert _answer(agents, _request("continue", session_id=str(editor), text="still there?")).run_id == kept.run_id
-    assert turns == [] and _hook_reads(tmp_path, editor, "UserPromptSubmit") == editor_hook.handed([(editor_hook.RELAYED, "still there?")])
+    asked = _answer(agents, _request("continue", session_id=str(editor), text="still there?"))
+    assert asked.run_id == kept.run_id and turns == []
+    assert _hook_reads(tmp_path, editor, "UserPromptSubmit") == editor_hook.handed([editor_hook.Kept(editor_hook.RELAYED, "still there?", str(asked.request_id))])
 
 
 def test_the_hook_that_hands_a_kept_message_is_installed_in_claude_s_settings_beside_what_is_there(
@@ -960,13 +963,13 @@ def test_the_hook_that_hands_a_kept_message_is_installed_in_claude_s_settings_be
     assert written["hooks"]["PostToolUse"] == [{"matcher": "*", **ours}] and written["hooks"]["UserPromptSubmit"] == [ours]
     assert written["hooks"]["SessionStart"] == [start] != [ours]                                # a start says whose words these are
     stamp = settings.stat().st_mtime_ns
-    _answer(agents, _request("continue", session_id=str(editor), text="go"))
+    went = _answer(agents, _request("continue", session_id=str(editor), text="go"))
     _answer(agents, _request("sessions"))
     assert settings.stat().st_mtime_ns == stamp and not list(tmp_path.glob(".settings.json.galaius-*"))
     settings.write_text("{ not json")
     with pytest.raises(AgentRefused, match="cannot hand it your message") as refused:
         _answer(agents, _request("continue", session_id=str(editor), text="lost?"))
-    assert refused.value.refusal.reason == "in_editor" and _hook_reads(tmp_path, editor) == editor_hook.handed([(editor_hook.RELAYED, "go")])
+    assert refused.value.refusal.reason == "in_editor" and _hook_reads(tmp_path, editor) == editor_hook.handed([editor_hook.Kept(editor_hook.RELAYED, "go", str(went.request_id))])
     assert _answer(agents, _request("sessions")).sessions                                      # still listed; the fault is logged
 
 
