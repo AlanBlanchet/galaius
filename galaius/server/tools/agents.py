@@ -8,15 +8,19 @@ connected.
 """
 
 import asyncio
+import logging
 import time
 from uuid import UUID
 from pathlib import Path
+
+import httpx
+from galaius.account.workspace import ServerWorkspace
 from galaius.account.caller import Caller
 from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
 from galaius.machine.peer.words import pick, place
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
-from galaius_core import CRITICALITIES, NEWS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption
+from galaius_core import CRITICALITIES, NEWS, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
 from pydantic import ValidationError
 
 from galaius.agents import lending, messaging, registry as reg
@@ -24,6 +28,8 @@ from galaius.machine.peer import overflow
 from galaius.agents import agent_queue
 from galaius.agents.turns import handback
 from galaius.agents.catalog import community as community_agents
+from galaius.agents.catalog import relations
+from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.conversations import ConversationAnswers, ConversationScope
 from galaius.agents.providers import PROVIDERS, available_providers, provider_caveat_note, provider_for
@@ -31,6 +37,7 @@ from galaius.agents.run import load_policy, run_agent
 from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine, StartNew
 from galaius.server.core import instrumented, mcp, offloaded, shown_sites
 
+logger = logging.getLogger(__name__)
 
 #: How long `agent_list` / `agent_events` may take before they answer « no answer, ask again » (`offloaded`): a list of
 #: 5,000 runs reads in ~3 s on an idle computer.
@@ -562,6 +569,32 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
     return f"{said}\n{reply}" if waiting else reply
 
 
+def _read_cold(run_id: str, posted: OwnerQuestion) -> str | None:
+    """Why he could not answer `posted`, read cold by the platform's small model beside what this conversation already put to
+    him; None when he can. A reader out of reach, or slow, refuses nothing: the checks code makes stand alone."""
+    put = [each for _holder, each in reg.questions_put(run_id)][-10:]
+    try:
+        verdict = ServerWorkspace.configured().read_question(
+            QuestionRead(question=posted, earlier=tuple(each.question if isinstance(each, SettledQuestion) else each for each in put)))
+    except (CatalogConnectionError, httpx.HTTPError, OSError, ValueError) as error:
+        logger.info("question %s was not read cold: %s", posted.short, type(error).__name__)
+        return None
+    match verdict.fault:
+        case None:
+            return None
+        case "same":
+            return reg.already_put(put[verdict.same]) if verdict.same is not None and verdict.same < len(put) else None
+        case "not_his":
+            return NOT_HIS
+        case _:
+            return f"read cold, he would not understand it: {verdict.why}. Write it again for someone who knows nothing of your work"
+
+
+#: What a card without an answer means, said to every asker (the tool's text and its reply).
+UNANSWERED = ("A card he does not answer decides nothing, its act stays not done: never run the recommended option on his files, mail, "
+              "money, accounts, prod or anything public.")
+
+
 def _ask(subject: str, question: str, options: list[QuestionOption], recommended: int, criticality: Criticality, reason: str) -> str:
     """`ask_owner`'s posting (a record write): what the asking agent reads back, a refusal included. The asker is the run
     whose process scope the caller lives in (`messaging.asking_run`): no environment variable it could clear moves it."""
@@ -573,21 +606,29 @@ def _ask(subject: str, question: str, options: list[QuestionOption], recommended
         posted = OwnerQuestion(subject=subject, question=question, options=tuple(options), recommended=recommended, criticality=criticality,
                                reason=reason)
         problems = posted.unclear()
+        his = relations.his_language(run_id)
+        if his is not None and posted.language is not None and posted.language != his:
+            problems += (f"language: he writes to you in {'French' if his == 'fr' else 'English'}, the whole card is in it",)
     except ValidationError as error:
         problems = tuple(f"{'.'.join(map(str, problem['loc'])) or 'question'}: {problem['msg']}" for problem in error.errors())
     if problems:
         said = "; ".join(problems)
+        if NOT_HIS in said:
+            return f"ERROR: not asked: {said}."
         return (f"ERROR: not asked: {said}. He must understand it cold, from his phone: name the thing it acts on, what each answer does "
                 f"for him and what it costs, in plain words, no internal ids. Only these reasons reach him: {', '.join(CRITICALITIES)}; "
                 "anything else you decide yourself: take the reversible, conventional option, say it in one line, keep working.")
     try:
+        reg.may_ask(run_id, posted)   # what code can refuse, before a model reads it
+        if fault := _read_cold(run_id, posted):
+            return f"ERROR: not asked: {fault}."
         reg.ask_owner(run_id, posted)
     except reg.QuestionRefused as refused:
         return f"ERROR: not asked: {refused}."
     return (f"Asked the owner: question {posted.short}, a card in his conversation with your options and a notification on his "
             "devices. Do not wait for it: keep working on everything that does not depend on it, and end your turn when that is "
             f"done. His answer arrives later as a message from him opening « [question {posted.short}] »; act on it then. A tapped option is his choice; his own words (« Autre ») "
-            "steer you and approve no irreversible act they do not name.")
+            f"steer you and approve no irreversible act they do not name. {UNANSWERED}")
 
 
 @mcp.tool(category="agents")
@@ -601,15 +642,21 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
     working), and only when the fork is critical — `criticality` one of: destructive (cannot be taken back), prod
     (touches production), public (publishes to an audience he does not control), credential (needs one he holds),
     new_access (opens an access that does not exist yet), spend_past_cap (spends past his cap). Every other fork you
-    decide yourself: the reversible, conventional option, said in one line.
+    decide yourself: the reversible, conventional option, said in one line. Never about your own work (a test, a guard, a copy,
+    a check, a tool): that is yours, and no test ever writes in his files or accounts. Never what this conversation already
+    asked him, answered or not: you get his answer, or his silence, back.
+
+    A card he does not answer decides nothing, its act stays not done: never run the recommended option on his files, mail,
+    money, accounts, prod or anything public.
 
     He reads it cold, maybe on his phone, with none of your context: write in the language he writes to you (French when
     he writes French), plain words, no internal ids (run, commit, question ids), no agent or role names he did not choose.
-    A question missing its subject or an option's cost, not ending with « ? », or carrying an id, is refused.
+    A question missing its subject or an option's cost, not ending with « ? », longer than 30 words, in two languages, or
+    carrying an id, is refused; then it is read cold, and refused with what to change when he could not answer it.
 
     subject: what it is about, named as he knows it: the file, screen, server, account or amount it acts on.
     question: one line ending with « ? ».
-    options: 2 to 4, each {label, consequence: what happens for him if he picks it, cost: what it costs him in time or
+    options: 2 to 4, each {label, consequence: what happens for him if he picks it (shown under the label, one short line), cost: what it costs him in time or
         money, « rien » when nothing}; shown A, B, C, D. His own words (« Autre ») always follow them.
     recommended: the option you would take, 0-based.
     reason: one line, why this cannot be decided without him.

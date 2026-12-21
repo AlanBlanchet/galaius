@@ -328,6 +328,11 @@ def _queue_message(
         if run_id != named and reg.get_run(run_id) is None and turn.policed:
             # Its successor waits in line, no record yet: recorded on the run named, whose dispatcher adds it to that brief.
             run_id = named
+    # His answer to a question of a run handed off since: its successor reads it, the card closes on the run that asked.
+    holder = reg.resolve_run_id(run_id) or run_id
+    answered = reg.question_answered(holder, message_id) if reg.get_run(speaker) is None else None
+    if answered is not None and reg.get_run(taker := relations.live(holder)) is not None:
+        run_id = taker
     turn = agent_queue.EditorTurn.taking(turn, reg.get_run(reg.resolve_run_id(run_id) or run_id))
     run, error = check_deliverable(run_id, sender=None if across_conversations else speaker, policed=turn.policed)
     if error:
@@ -337,7 +342,7 @@ def _queue_message(
     if refused := turn.refusal(message, provider):
         return Delivery(state="error", text=f"ERROR: {refused}", run_id=run.run_id)
     with ExitStack() as locks:
-        for locked_run in sorted({run.run_id, speaker} - ({speaker} if reg.is_session_sender(speaker) else set())):  # a session outside the runs has no record to lock (and `:` is no file name on Windows)
+        for locked_run in sorted({run.run_id, speaker, *((holder,) if answered is not None else ())} - ({speaker} if reg.is_session_sender(speaker) else set())):  # a session outside the runs has no record to lock (and `:` is no file name on Windows)
             locks.enter_context(reg.record_lock(locked_run))
         run = reg.get_run(run.run_id)
         if run is None:
@@ -419,8 +424,8 @@ def _queue_message(
         recorded_id = None if entry is None else reg.record_message_event_locked(
             from_run=speaker, to_run=run.run_id, text=entry, event_id=message_id, for_run=for_run, relation=kind, **turn.event_fields(),
         )
-        if origin is None and recorded_id is not None:
-            reg.question_answered_locked(run.run_id, message_id)  # his answer to a question it put to him: its card closes
+        if answered is not None and recorded_id is not None:
+            reg.settle_question_locked(holder, answered, message)  # his answer to a question it put to him: its card closes
         if entry is not None and recorded_id is None:
             agent_queue.mark_locked(
                 run.run_id, item.id, "failed", error="message transcript entry was not recorded",

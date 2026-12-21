@@ -9,7 +9,7 @@ from urllib.parse import quote, urlencode
 from uuid import UUID, uuid4
 
 import httpx
-from galaius_core import tier_of, CommunityPage, CommunityPrompt, CommunityQuery, CommunitySources, AgentGraph, AgentGraphUpdate, ImageAnswer, ImageRequest, MediaAnswer, MediaRequest, AgentRevision, AgentRevisionRef, AgentStartSpec, AgentTouchScope, ArtifactRef, CompanyProfile, ConfiguredModelRef, MachineRunEvents, MachineSummary, ReasoningLevel, ReleaseInfo, TriggerInvocation, WorkflowEvent, WorkflowRevision, WorkflowRevisionRef, WorkflowRun
+from galaius_core import tier_of, CommunityPage, CommunityPrompt, CommunityQuery, CommunitySources, AgentGraph, AgentGraphUpdate, ImageAnswer, ImageRequest, MediaAnswer, MediaRequest, AgentRevision, AgentRevisionRef, AgentStartSpec, AgentTouchScope, ArtifactRef, CompanyProfile, ConfiguredModelRef, MachineRunEvents, MachineSummary, QuestionRead, QuestionVerdict, ReasoningLevel, ReleaseInfo, TriggerInvocation, WorkflowEvent, WorkflowRevision, WorkflowRevisionRef, WorkflowRun
 from galaius_core.identity.accounts import Bootstrap
 from galaius_core.tools.mcp import McpHolder, McpHolderPick, McpServer
 from galaius_core.tools.mcp_found import McpLinkRead, McpServerFacts
@@ -46,6 +46,8 @@ COMMUNITY_SECONDS = 30.0
 IMAGE_SECONDS = 240.0
 #: Seconds one media job may take (a 3D model is the slowest: minutes on the provider's queue).
 MEDIA_SECONDS = 600.0
+#: Seconds the cold reading of a question may hold the agent asking it.
+QUESTION_SECONDS = 6.0
 
 
 class WorkflowRunUncertain(CatalogConnectionError):
@@ -326,6 +328,17 @@ class ServerWorkspace(ServerPrompts):
         """A media job made by the platform (`POST /media`, `_made`): its quote when `request` names no
         `max_cost_usd`, else what it made, charged to the person this connection acts for."""
         return MediaAnswer.model_validate_json(self._made("media", request.model_dump_json(), idempotency_key, MEDIA_SECONDS, transport=transport))
+
+    def read_question(self, asked: QuestionRead, *, transport=None) -> QuestionVerdict:
+        """A question read cold by the platform's small model before it shows (`POST /questions/read`), once, within
+        `QUESTION_SECONDS`. Any failure raises (`CatalogConnectionError`, `httpx.HTTPError`, a `ValueError` for an answer it
+        cannot read): its caller goes on with the checks code makes."""
+        with self.session(transport=transport) as client:
+            response = client.post(f"{self.workspace_endpoint}/questions/read", content=asked.model_dump_json(), timeout=QUESTION_SECONDS,
+                                   headers={"Content-Type": "application/json", **self.execute_headers(client)})
+            if not response.is_success:
+                raise PlatformRefused(f"the question was not read (HTTP {response.status_code})")
+            return QuestionVerdict.model_validate_json(response.content)
 
     def _made(self, path: str, body: str, idempotency_key: str, timeout: float, *, transport=None) -> bytes:
         """What the platform answers `POST <workspace>/<path>` with `body`. A refusal (a ceiling, paid use off, the
