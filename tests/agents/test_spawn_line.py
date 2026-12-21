@@ -786,6 +786,31 @@ def test_a_spawn_takes_a_place_only_as_its_roles_relation_allows(at_work, starte
         line.enter(spawn)
 
 
+@pytest.mark.parametrize("written, chain, continues, refused", [
+    pytest.param(({"caller": "legal-director"},), ("deployer", "legal-director"), None, True, id="asked-back"),
+    pytest.param(({"caller": "legal-director"},), ("deployer", "tester", "legal-director"), None, True, id="asked-back-further-down"),
+    pytest.param(({"caller": "legal-director"},), ("deployer", "legal-director"), "run0", False, id="taking-that-run-over"),
+    pytest.param(({"caller": "legal-director"},), ("tester", "legal-director"), None, False, id="none-above"),
+    pytest.param(({"caller": "deployer"},), ("tester", "deployer"), None, False, id="a-helper-of-its-own-role"),
+    pytest.param((), ("deployer", "tester"), None, False, id="a-role-naming-no-caller"),
+])
+def test_a_role_naming_its_callers_never_starts_below_a_run_of_its_own(at_work, started, monkeypatch, tmp_path, written, chain, continues, refused):
+    """threat-modeler 2026-12-21: directors naming each other as callers could call back and forth without end (A asks B, B asks
+    a new A): the one above is asked, never a second one below it."""
+    _deployer_policy(monkeypatch, written)
+    _no_record_lock_under_the_line(monkeypatch)
+    for index, role in enumerate(chain):
+        _ended(f"run{index}", agent=role, session_id="s1", parent_run_id=f"run{index - 1}" if index else None, cwd=str(tmp_path))
+    spawn = Spawn(task="ship it", cwd=str(tmp_path), agent="deployer", parent_run_id=f"run{len(chain) - 1}", session_id="s1", continues=continues,
+                  asker=Asker(kind="run", run_id=f"run{len(chain) - 1}", role=chain[-1]))
+    line = SpawnLine(limit=8, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    if not refused:
+        assert line.enter(spawn).ahead is None
+        return
+    with pytest.raises(spawn_line.RelationRefused, match="already works above you .run0"):
+        line.enter(spawn)
+
+
 def test_a_waiting_spawn_of_a_role_keeping_one_run_is_refused_as_it_starts_once_one_works(at_work, started, monkeypatch, tmp_path):
     """code-reviewer r1 M1: the deployer idle, a `fresh` spawn of it waits in line; the idle one takes a task meanwhile.
     Asked again as the waiting place starts (`SpawnLine._turn`), the relation fails that place: never two at work."""
@@ -807,7 +832,7 @@ def test_a_waiting_spawn_of_a_role_keeping_one_run_is_refused_as_it_starts_once_
 #: code-reviewer r1 B1: no variable makes a process the deployer, nor an agent the person. 2026-12-21: an agent CLI he opened
 #: himself (his editor's scope, a terminal's, a login's) asks as the coordinator; one under a daemon or in a run's scope
 #: whose record is gone stays no one.
-EDITOR, TERMINAL, DAEMON = "app-com.microsoft.VSCode-143385.scope", "vte-spawn-0d1f.scope", "galaius-machine.service"
+EDITOR, TERMINAL, LOGIN, DAEMON = "app-com.microsoft.VSCode-143385.scope", "vte-spawn-0d1f.scope", "session-3.scope", "galaius-machine.service"
 RUN_SCOPE = "galaius-run-1a2b3c4d-1111-4222-8333-444455556666-f9d9a0b9.scope"
 REQUIRE_ROWS = [
     pytest.param("deployer", "deployer", None, {}, False, True, id="the-deployer"),
@@ -821,6 +846,10 @@ REQUIRE_ROWS = [
     pytest.param("deployer", None, None, {}, False, True, id="the-person"),
     pytest.param("main", None, EDITOR, {Caller.THREAD[-1]: "conversation"}, False, True, id="his-editors-agent-is-the-coordinator"),
     pytest.param("main", None, TERMINAL, {}, False, True, id="his-terminals-agent-is-the-coordinator"),
+    pytest.param("main", None, LOGIN, {}, False, True, id="his-logins-agent-is-the-coordinator"),
+    *(pytest.param("main", None, unit, {}, False, False, id=f"an-agent-in-{unit.partition('-')[0]}-{index}-scope-is-no-one")
+      for index, unit in enumerate(("galaius-task-0b4986a8e735.scope", "galaius-deploy-20261221T133330Z-queue.scope", "tmux-spawn-9f1c.scope",
+                                    "snap.code.code-1.scope", "docker-0a1b.scope", "run-r1.scope", "session-c3x.scope"))),
     pytest.param("main", None, DAEMON, {Caller.THREAD[-1]: "conversation"}, False, False, id="a-daemons-agent-is-no-one"),
     pytest.param("main", None, RUN_SCOPE, {}, False, False, id="an-agent-in-a-run-scope-is-no-session"),
     pytest.param("main", None, None, {Caller.THREAD[-1]: "conversation"}, False, False, id="a-conversation-variable-alone-is-no-session"),
@@ -855,11 +884,11 @@ def test_an_act_reserved_to_a_role_passes_its_runs_and_the_person_only(monkeypat
     assert refused.value.code == 3 and capsys.readouterr().err.startswith(f"REFUSED: only the {role} does this")
 
 
-def test_without_systemd_an_agent_cli_outside_every_run_is_his_own_session(monkeypatch):
-    """A system with no unit to read (macOS, Windows): what tells a run there is its process tree alone (`reg.ancestor_run`),
-    so an agent CLI above the caller, in no run's tree, is a session he opened."""
+def test_without_systemd_no_agent_cli_is_his_own_session(monkeypatch):
+    """A system with no unit to read (macOS, Windows) cannot tell an agent CLI he opened from one a daemon started: none is his."""
     monkeypatch.setattr(processes, "systemd_booted", lambda: False)
-    assert processes.person_opened(4242)
+    monkeypatch.setattr(processes, "process_unit", lambda pid: EDITOR)
+    assert not processes.person_opened(4242)
 
 
 def _place(run_id: str, **fields) -> dict:

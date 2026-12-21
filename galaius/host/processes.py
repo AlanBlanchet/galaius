@@ -582,15 +582,17 @@ def systemd_booted() -> bool:
     return Path("/run/systemd/system").is_dir()
 
 
+#: The scopes the programs a person opens himself live in: his desktop's (`app-….scope`), his terminal's
+#: (`vte-spawn-….scope`), a login's (`session-N.scope`).
+_PERSON_SCOPE = re.compile(r"(?:app-.+|vte-spawn-.+|session-\d+)\.scope")
+
+
 def person_opened(pid: int) -> bool:
-    """Whether process `pid` runs where the programs a person opens himself run (his editor, his terminal, a login), never
-    under a daemon nor in a run: on systemd, in a scope that is no run's own (`app-….scope`, `vte-spawn-….scope`,
-    `session-N.scope`; a process a service starts stays in that service's cgroup, the PC's own runner and a `systemd-run`
-    unit included). A system without systemd has no unit to read: every process is, there."""
-    if not systemd_booted():
-        return True
-    unit = process_unit(pid)
-    return unit is not None and unit.endswith(".scope") and unit_run(unit) is None
+    """Whether process `pid` runs where the programs a person opens himself run (`_PERSON_SCOPE`): any other unit is not his
+    (a run's scope, a task's, tmux's, a container's, a service and what it starts), and a system without systemd, having no
+    unit to read, never says so."""
+    unit = process_unit(pid) if systemd_booted() else None
+    return unit is not None and _PERSON_SCOPE.fullmatch(unit) is not None and unit_run(unit) is None
 
 
 def run_of_process(pid: int) -> str | None:
