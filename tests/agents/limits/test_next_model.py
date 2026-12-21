@@ -230,6 +230,22 @@ async def test_one_cut_run_has_one_successor_however_many_messages_reach_it(line
     assert states() == ["replied"] * 3
 
 
+async def test_of_several_starts_an_older_galaius_left_for_one_job_one_goes(line) -> None:
+    """Two starts took over from two copies of one cut run: the one its record names goes, the other leaves the line; a third whose
+    job's successor ended goes, nobody else doing it."""
+    ids = {name: str(uuid4()) for name in ("cut", "copy", "ended", "after")}
+    for name in ids:
+        run = register_run(ids[name], pid=999999, agent="tester").model_copy(update={"status": "failed", "finished_at": time.time()})
+        reg.save_run(run.model_copy(update={"relaunched_from": reg.Relaunch.of(reg.get_run(ids["cut"]))}) if name == "copy" else run)
+    over = Hold(cause=quota.Pause(reason="usage_limit", at=time.time(), until=time.time() + 60), provider="claude")   # its login answers again
+    waits = {name: line._defer(str(uuid4()), Spawn.relaunching(reg.get_run(ids[name])), (over,), asker=None).run_id for name in ("cut", "copy", "after")}
+    for before, taker in ((ids["cut"], waits["cut"]), (ids["copy"], waits["copy"]), (ids["after"], ids["ended"])):
+        assert relations.succeed(before, taker)
+    assert line._turn(waits["copy"]) == "gone" and not reg.in_line(waits["copy"])
+    assert line._turn(waits["cut"]).state == "starting"
+    assert line._turn(waits["after"]).state == "starting"
+
+
 async def test_a_message_whose_carrier_never_ran_is_owed_again(line, monkeypatch: pytest.MonkeyPatch) -> None:
     setup_queue(monkeypatch)
     monkeypatch.setattr(run_module, "run_agent", _held_runner(started := []))
