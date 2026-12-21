@@ -831,7 +831,7 @@ dev = [
 
 [[package]]
 name = "galaius-core"
-version = "0.87.0"
+version = "0.88.0"
 source = { git = "https://github.com/AlanBlanchet/galaius-core.git?rev=e2e3f3017cb7afb875ca1ff9b14cfcead568b7cc#e2e3f3017cb7afb875ca1ff9b14cfcead568b7cc" }
 dependencies = [
     { name = "cryptography" },
