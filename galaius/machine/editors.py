@@ -434,7 +434,9 @@ class CodexEditor(EditorConversations):
             raise PermissionError(reason)
         try:
             with agents.staged(request.images) as images:
-                run = await (await agents.sessions.host()).fork(str(request.session_id), request.text, folder, route_id=route, model=None, media=images)
+                # A copy knows nothing of the copies made before it: their turns, sent apart from his words, go ahead of them here.
+                said = "".join((getattr(request, "preface", ""), request.text))
+                run = await (await agents.sessions.host()).fork(str(request.session_id), said, folder, route_id=route, model=None, media=images)
         except ConversationRefused as error:
             raise RuntimeError(str(error)) from error
         await asyncio.to_thread(reg.mark_continues, run.run_id, str(request.session_id))

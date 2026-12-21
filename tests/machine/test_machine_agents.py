@@ -1201,6 +1201,9 @@ def test_codex_conversations_of_the_owner_continue_as_a_session_copy(base: Path,
     started = _answer(agents, _request("continue", session_id=owners, text="- go on"))
     assert forked == [(owners, "- go on", base.resolve() / "project")] and agents.runs.read()[-1].kind == "session"
     assert agents.runs.read()[-1].run_id == started.run_id
+    # The turns of the copies made before it come apart from his words (`AgentContinueRequest.preface`): a copy reads them first.
+    _answer(agents, _request("continue", session_id=owners, text="- and then", origin="typed", preface="Earlier:\n- go on\n\n"))
+    assert forked[-1][1] == "Earlier:\n- go on\n\n- and then"
 
 
 def test_options_for_a_role_ask_the_pc_what_its_rule_picks(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
