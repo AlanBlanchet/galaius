@@ -83,7 +83,7 @@ from galaius.agents.catalog.community import CommunityAgent, gist, named
 from galaius.agents.policy import TOOL_PREFIX, Policy, PolicyError
 from galaius.agents.providers import provider_for
 from galaius.agents.catalog.vocabulary import TouchScope
-from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, load_policy, resolve_role, run_agent, tools_of
+from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, load_policy, refuse_model, resolve_role, run_agent, tools_of
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.config.user import UserConfig
@@ -425,7 +425,8 @@ class Spawn(BaseModel):
     def relation_refusal(self, places: Sequence[Place], gone: frozenset[str] = frozenset()) -> str | None:
         """Why the relation its call runs under (`relation`; owner 2026-11-08 « the deployer is unique, that, uh, only, it
         can only be called once. A bit like a database relationship ») refuses it, the other spawns in line being `places`:
-        its asker's role is not among the role's callers; the role keeps one run (`AgentRelation.keeps_one`) and one is at
+        its asker's role is not among the role's callers; the role names its callers and a run of it is already above its
+        caller (`_asked_back`); the role keeps one run (`AgentRelation.keeps_one`) and one is at
         work or in line, other than the run it takes over; its caller already has `max_live` runs of the role at work or in
         line, `gone` (`taken_over`) aside. Asked where it takes its place (`SpawnLine.enter`) and again when a waiting place
         starts (`SpawnLine._turn`), each time under the line's lock, reading no record under its own lock there
@@ -437,6 +438,8 @@ class Spawn(BaseModel):
             resolved = self._role()
             callers = ", ".join(sorted(relation.caller for relation in resolved[0].relations.get(role, ()))) if resolved else ""
             return f"{self.asker.said()} may not call {role}: its callers are {callers or 'nobody'}; ask one of them to"
+        if (asked_back := self._asked_back(role, relation, gone)) is not None:
+            return asked_back
         lined = [place for place in places if place.spawn is not None and place.state != "failed" and place.role == role]
         if relation.keeps_one:
             here = self._project()
@@ -455,6 +458,17 @@ class Spawn(BaseModel):
                         f"{', '.join(sorted(reg.short_id(run_id) for run_id in mine))} are at work or waiting to start: send one "
                         "of them your task (agent_send) or wait for one to finish")
         return None
+
+    def _asked_back(self, role: str, relation: AgentRelation, gone: frozenset[str]) -> str | None:
+        """Why a role that names its callers is not started below a run of its own: two roles naming each other (directors
+        asking each other) would call back and forth without end, a waiting run giving its place back. Its caller itself
+        may be of that role (a helper); `gone` (`taken_over`) aside. None: none is above."""
+        if relation.caller == AgentRelation.EVERY or self.parent_run_id is None:
+            return None
+        above = next((run_id for run_id in reg.ancestors(self.parent_run_id)[1:]
+                      if run_id not in gone and (run := reg.get_run(run_id)) is not None and run.plays(role)), None)
+        return None if above is None else (f"{role} already works above you ({reg.short_id(above)}): a second is never started below it; "
+                                           "ask that run (agent_send), or say it in your report")
 
     def light(self, resolved: tuple[Policy, str, AgentRevisionRef | None] | None) -> bool:
         """Whether it would run light (`light`), its role `resolved` (`_role`): it then starts without a place. Its provider is
@@ -653,6 +667,11 @@ class Held(BaseModel):
     #: The process holding it and when that process started: an entry whose holder is gone is nobody's.
     holder: int
     holder_started: int | None
+    #: The entry as another build of galaius wrote it, when this one cannot read it: written back untouched (`stored`).
+    raw: dict[str, object] | None = Field(default=None, exclude=True)
+
+    def stored(self) -> dict[str, object]:
+        return self.model_dump(mode="json") if self.raw is None else self.raw
 
     def held(self) -> bool:
         return self.holder_started is not None and process_started(self.holder) == self.holder_started and not process_exited(self.holder)
@@ -686,9 +705,9 @@ def _listed(name: str, kind: type[H]) -> Iterator[list[H]]:
             keep_aside()
             logger.warning("%s unreadable, kept aside and started over: %s", name, error)
             listed = []
-        before = [entry.model_dump(mode="json") for entry in listed]
+        before = [entry.stored() for entry in listed]
         yield listed
-        after = [entry.model_dump(mode="json") for entry in listed]
+        after = [entry.stored() for entry in listed]
         if after != before:
             replace(json.dumps(after, ensure_ascii=False).encode())
 
@@ -768,12 +787,14 @@ class Place(Held):
 
     @classmethod
     def unreadable(cls, raw: object, error: Exception) -> Place | None:
-        """Kept as failed under its run id (None: it has none)."""
+        """Shown as failed under its run id (None: it has none), and written back as it was (`raw`): another build, before or
+        after an update, holds it and reads it (2026-12-21: two spawns lost to waiters of the build before)."""
         run_id = raw.get("run_id") if isinstance(raw, dict) else None
         if not isinstance(run_id, str):
             return None
-        asked = raw.get("asked_at")
-        return cls(run_id=run_id, asked_at=asked if isinstance(asked, (int, float)) else time.time(), state="failed", holder=0, holder_started=None,
+        asked, holder, holder_started = raw.get("asked_at"), raw.get("holder"), raw.get("holder_started")
+        return cls(run_id=run_id, asked_at=asked if isinstance(asked, (int, float)) else time.time(), state="failed", raw=raw,
+                   holder=holder if isinstance(holder, int) else 0, holder_started=holder_started if isinstance(holder_started, int) else None,
                    said=f"its place in line is unreadable by this galaius ({type(error).__name__}); spawn it again")
 
 
@@ -967,6 +988,14 @@ def native_program() -> str | None:
     return str(program) if reg.agents_dir().is_relative_to(Path.home()) else None
 
 
+class TakenOver(RuntimeError):
+    """A run about to be taken over already was, by run `taker` (`SpawnLine._take_over`)."""
+
+    def __init__(self, taker: str) -> None:
+        super().__init__(f"run {taker[:8]} already took over")
+        self.taker = taker
+
+
 class SpawnLine(BaseModel):
     """This computer's line (`registry.shared_state("spawn-line")`)."""
 
@@ -1156,7 +1185,9 @@ class SpawnLine(BaseModel):
         now, kept = time.time(), []
         for place in places:
             if place.state == "failed":
-                if now - place.asked_at < FAILED_KEPT_SECONDS or (place.lost and not place.told and SpawnLine._asker_of(place) is not None):
+                if place.raw is not None and place.held():
+                    kept.append(place)
+                elif now - place.asked_at < FAILED_KEPT_SECONDS or (place.lost and not place.told and SpawnLine._asker_of(place) is not None):
                     kept.append(place)
                 elif reg.get_run(place.run_id) is None:
                     reg.stderr_path(place.run_id).unlink(missing_ok=True)
@@ -1285,7 +1316,10 @@ class SpawnLine(BaseModel):
     def enter(self, spawn: Spawn) -> Admission:
         """Take a place for `spawn`: `starting` when it may start now (the caller starts it, then `leave`s), else
         `waiting` at its rank in line (`_rank`), held by a waiter started here. Its relation refusing it
-        (`Spawn.relation_refusal`): `RelationRefused`, no place taken."""
+        (`Spawn.relation_refusal`): `RelationRefused`, no place taken; nor is one for a model its role's rule does not rank
+        (`run.refuse_model`: `ModelUnavailable`)."""
+        refuse_model(spawn.model, provider=provider_for(spawn.provider) if spawn.provider is not None else None, agent=spawn.agent,
+                     agent_ref=spawn.agent_ref, delegate=spawn.delegate, parent_run_id=spawn.parent_run_id, community=spawn.community)
         run_id, me = str(uuid.uuid4()), Caller.current().pid  # the caller asking: a client gone frees its place
         resolved, gone = spawn._role(), spawn.taken_over()
         role = resolved[1] if resolved is not None else spawn.agent
@@ -1337,28 +1371,50 @@ class SpawnLine(BaseModel):
     async def relaunch(self, run: reg.AgentRun, runner: Callable[..., Awaitable[RunHandle]] | None = None) -> str:
         """`run`'s brief started again as a new run of its role (`Spawn.relaunching`), its plan's limit having refused it
         before its first turn did anything (`registry.relaunch_owed`): in line like any spawn, on any model but the
-        refused one, through `runner` (`run_agent` when None). It takes over `run`'s asks (`relations.succeed`) once it
-        is in line: held while every login it could run on is paused, it starts once one reopens. Its run id."""
-        spawn = Spawn.relaunching(run)
-        admission = self.enter(spawn)
-        launched = admission if admission.ahead is not None else await self.launch(admission, spawn, runner)
-        if isinstance(launched, Admission):
-            relations.succeed(run.run_id, launched.run_id)
-        return launched.run_id
+        refused one, through `runner` (`run_agent` when None): held while every login it could run on is paused, it starts
+        once one reopens. The run that takes `run` over, this one or the one that already had (`_take_over`)."""
+        try:
+            return await self._take_over(run, Spawn.relaunching(run), runner)
+        except TakenOver as taken:
+            return taken.taker
 
     async def hand_on(self, run: reg.AgentRun, task: str, runner: Callable[..., Awaitable[RunHandle]] | None = None,
                       relaunches: reg.Relaunch | None = None) -> str:
         """`run`'s conversation continued as a new run of its role with `task`, on the provider the ranked walk picks (its own
-        passed over, `limits.fallback`): in line like any spawn, taking over `run`'s asks (`relations.succeed`) once it is in
-        line, so what is sent or handed back to `run` reaches it. Asked as `run`'s own parent would ask (`Spawn.relaunching`).
+        passed over, `limits.fallback`): in line like any spawn. Asked as `run`'s own parent would ask (`Spawn.relaunching`).
         `relaunches`: the record each run keeps of the other (`registry.record_relaunch`), none for a hand-off across providers.
-        Its run id."""
-        spawn = Spawn.relaunching(run).model_copy(update={"task": task, "relaunches": relaunches})
+        Its run id; `TakenOver` when another run already has (`task` is not its to carry: its caller gives it, `agent_queue`)."""
+        return await self._take_over(run, Spawn.relaunching(run).model_copy(update={"task": task, "relaunches": relaunches}), runner)
+
+    async def _take_over(self, run: reg.AgentRun, spawn: Spawn, runner: Callable[..., Awaitable[RunHandle]] | None) -> str:
+        """`spawn` started as the ONE run taking over from `run`; its run id, `TakenOver` when another already has. `run` is claimed
+        for it (`relations.succeed`, under `run`'s record lock) before anything starts, so what is sent or handed back to `run` reaches
+        it and two hand-offs never both start; one that could not start lets `run` go again (`relations.release`)."""
         admission = self.enter(spawn)
-        launched = admission if admission.ahead is not None else await self.launch(admission, spawn, runner)
-        if isinstance(launched, Admission):
-            relations.succeed(run.run_id, launched.run_id)
-        return launched.run_id
+        try:
+            if not relations.succeed(run.run_id, admission.run_id) and (taker := relations.live(run.run_id)) != run.run_id:
+                raise TakenOver(taker)
+        except BaseException:
+            self.leave(admission.run_id)
+            raise
+        if admission.ahead is not None:
+            return admission.run_id
+        try:
+            return (await self.launch(admission, spawn, runner)).run_id
+        except BaseException:
+            relations.release(run.run_id, admission.run_id)
+            raise
+
+    def add_to_brief(self, run_id: str, text: str) -> bool:
+        """`text`, sent to a run whose work spawn `run_id` takes over, added to its brief while it still waits in line (it has no
+        record to be messaged on yet); False when it does not wait there."""
+        with self._places() as places:
+            for index, place in enumerate(places):
+                if place.run_id == run_id and place.state == "waiting" and place.spawn is not None:
+                    if text not in place.spawn.task:
+                        places[index] = place.model_copy(update={"spawn": place.spawn.model_copy(update={"task": f"{place.spawn.task}\n\n{text}"})})
+                    return True
+        return False
 
     def _defer(self, run_id: str, spawn: Spawn, holds: tuple[Hold, ...], *, asker: int | None) -> Admission:
         """`run_id`'s place back to `waiting`, behind every spawn waiting, until one of `holds` lifts (`_turn`); its
@@ -1375,9 +1431,50 @@ class SpawnLine(BaseModel):
                                 role=place.role if place is not None else spawn._role_name(),
                                 lineage=place.lineage if place is not None else ()))
             load = self.load(places)
+        # The candidates its walk tried and the vendor refused are no run of its own: a record left behind reads as a cut run, which
+        # is resumed, messaged and handed on beside the place that waits (`reg.in_line`).
+        self._forget_tries(run_id)
         if asker is not None:
             self._hold(run_id, spawn, asker)
         return Admission(run_id=run_id, ahead=ahead, load=load, held=said)
+
+    @staticmethod
+    def _done_elsewhere(run_id: str, spawn: Spawn) -> bool:
+        """Whether another run does the work of the start `run_id` that waits: its own record, left by an older galaius after a refused
+        try (`_defer`), was resumed and handed on; or it takes over (`Spawn.relaunching`) from a run whose recorded successor is another
+        one, waiting or at work. 2026-12-21: one refused brief had left five starts in line, each about to do the whole job again."""
+        if (stale := reg.get_run(run_id)) is not None and stale.successor is not None and relations.exists(stale.successor):
+            return True
+        taker, before, climbed = run_id, spawn.continues if spawn.asked_on is not None else None, set()
+        while before is not None and before not in climbed and (run := reg.get_run(before)) is not None:
+            climbed.add(before)
+            if run.successor not in (None, taker):
+                last = relations.live(run.run_id)
+                if last != run_id and (reg.in_line(last) or ((other := reg.get_run(last)) is not None and other.working())):
+                    return True
+            taker, before = before, run.relaunched_from.run_id if run.relaunched_from is not None else None
+        return False
+
+    def let_through(self) -> list[str]:
+        """Each start held at launch one of whose holds no longer stands (`Hold.holding`: its login answers again, or was only held for
+        one family of its models) waits for its place alone from now on, so its waiter wakes: a lean one reads a usage hold at its named
+        reopening only (`spawn_wait.verdict`). Looked at by the PC's runner (`handback.EndWatch`). 2026-12-21: the deploy owner stood
+        paused for nine hours with six finished fixes behind it, another model of the same login open. The run ids."""
+        if not any(place.holds and place.state == "waiting" and place.spawn is not None for place in self._places_seen()):
+            return []
+        through = []
+        with self._places() as places:
+            for index, place in enumerate(places):
+                if place.holds and place.state == "waiting" and place.spawn is not None and not all(hold.holding(self.memory) for hold in place.holds):
+                    places[index] = place.model_copy(update={"holds": (), "said": ""})
+                    through.append(place.run_id)
+        return through
+
+    @staticmethod
+    def _forget_tries(run_id: str) -> None:
+        """The record spawn `run_id`, which did not start, holds of a candidate the vendor refused, when there is one."""
+        if reg.get_run(run_id) is not None:
+            reg.forget(run_id)
 
     def _hold(self, run_id: str, spawn: Spawn, asker: int) -> None:
         """Start the waiter holding `run_id`'s place (the native one where the active runtime holds it, `_native_waiter`),
@@ -1658,9 +1755,13 @@ class SpawnLine(BaseModel):
         with self._places() as listed:   # the run it takes over, read outside the lock below (`Spawn.taken_over`)
             asked = next((place.spawn for place in listed if place.run_id == run_id), None)
         gone = asked.taken_over() if asked is not None else frozenset()
+        taken = asked is not None and self._done_elsewhere(run_id, asked)
         with self._places() as places:
             place = next((place for place in places if place.run_id == run_id), None)
             if place is None or place.state != "waiting" or place.spawn is None:
+                return "gone"
+            if taken:
+                places.remove(place)
                 return "gone"
             index = places.index(place)
             if place.holder != me:
@@ -1681,19 +1782,22 @@ class SpawnLine(BaseModel):
             places[index] = place = place.model_copy(update={"state": "starting"})
             return place
 
-    def wait(self, run_id: str, *, lean: int | None = None, once: bool = False) -> bool:
+    def wait(self, run_id: str, *, lean: int | None = None, once: bool = False, command: tuple[str, ...] = ()) -> bool:
         """The waiter: once `run_id` may start, start it, then free its place; ends when the place is gone. `lean` (the pid of
         the lean or native waiter this is the child of): True, the place handed back to it, when the run may not start yet and
         `spawn_wait.verdict` says it need not be looked at every `POLL_SECONDS`, or at once when `once` (the native waiter, which
-        judges the head's turn itself)."""
+        judges the head's turn itself). `command`: this process's own arguments, when it is a waiter an update may replace
+        (`_go_on_in_active`)."""
         line = self
         while True:
+            _go_on_in_active(command)
             while (turn := line._turn(run_id)) == "wait":
                 if lean is not None and os.getppid() == lean and (once or verdict(
                         reg.shared_state_seen(LINE_STATE), reg.shared_state_seen(READY_STATE), run_id, now=time.time(), since=time.time()) == "sleep"):
                     if self._hand_back(run_id, lean):
                         return True
                 time.sleep(POLL_SECONDS)
+                _go_on_in_active(command)
                 line = SpawnLine.here() if self.live else self
             if turn == "gone":
                 return False
@@ -1722,6 +1826,28 @@ class SpawnLine(BaseModel):
         return True
 
 
+def _go_on_in_active(command: tuple[str, ...]) -> None:
+    """This waiter, started with `command`, becomes the active version's when an update came since: a start in line is launched by
+    the version installed when its turn comes (2026-12-21: starts in line across an update went out on the exhausted model the
+    version before still offered). In place on POSIX (same pid, still the holder of its place), as a child on Windows. Never one
+    running from a checkout or another store."""
+    if not command:
+        return
+    store, own = RuntimeStore.default(), Runtime.own()
+    if own.path.parent != store.root:
+        return
+    try:
+        active = store.active()
+    except (OSError, ValueError):   # the pointer cannot be read: this version launches it
+        return
+    if active.path == own.path:
+        return
+    successor = [str(active.python), "-P", "-m", "galaius.agents.spawn_line", *command]
+    if sys.platform == "win32":
+        raise SystemExit(subprocess.run(successor, check=False).returncode)
+    os.execv(successor[0], successor)
+
+
 def main() -> None:
     arguments = sys.argv[1:]
     once = arguments[-1:] == ["--once"]
@@ -1731,7 +1857,7 @@ def main() -> None:
         raise SystemExit("usage: python -m galaius.agents.spawn_line RUN_ID [--yields WAITER_PID [--once]]")
     share_malloc_arenas()  # one waiter per spawn in line, 12 threads each: ~120 of its 252 MB sat in their arenas (2026-11-09)
     RuntimeStore.default().register(Runtime.own(), os.getpid())  # its runtime stays until it ends
-    raise SystemExit(YIELDED if SpawnLine.here().wait(arguments[0], lean=lean, once=once) else 0)
+    raise SystemExit(YIELDED if SpawnLine.here().wait(arguments[0], lean=lean, once=once, command=tuple(sys.argv[1:])) else 0)
 
 
 if __name__ == "__main__":

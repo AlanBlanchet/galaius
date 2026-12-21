@@ -24,7 +24,7 @@ from galaius.agents.catalog.entries import AgentCatalog, AgentInstructionSet, Ca
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.agents.policy import TOOL_PREFIX
 from galaius.agents.tool_gateway import AgentToolList, ToolGateway
-from galaius.host.file_lock import exclusive
+from galaius.host.file_lock import exclusive, writing
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.host.windowless import console_python
 
@@ -601,8 +601,12 @@ def install_prompt_projection(
     lock = state_path.with_name(f".{state_path.name}.lock")
     with PinnedDirectory.at(lock.parent) as parent:
         descriptor = parent.file(lock.name, os.O_CREAT | os.O_RDWR, 0o600)
-    with exclusive(descriptor):
-        _install_prompt_projection(projection_root, home, vscode_root, state_path, adoption_path, consumers or ConsumerHomes.of(home))
+    consumers = consumers or ConsumerHomes.of(home)
+    settings = consumers.claude / "settings.json"
+    # Claude's settings have a second writer (the hook that hands an editor session a message kept for it): one at a time,
+    # each merging into what the other wrote.
+    with exclusive(descriptor), writing(settings):
+        _install_prompt_projection(projection_root, home, vscode_root, state_path, adoption_path, consumers)
 
 
 def install_subscription_projections(projection_root: Path, home: Path, vscode_root: Path) -> tuple[Path, ...]:

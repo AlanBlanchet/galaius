@@ -577,6 +577,24 @@ def transient_service(unit: str | None) -> bool:
     return bool(unit) and unit.endswith(".service") and (Path(f"/run/user/{os.getuid()}/systemd/transient") / unit).exists()
 
 
+def systemd_booted() -> bool:
+    """Whether systemd runs this system (sd_booted(3)): its processes then live in units (`process_unit`)."""
+    return Path("/run/systemd/system").is_dir()
+
+
+#: The scopes the programs a person opens himself live in: his desktop's (`app-….scope`), his terminal's
+#: (`vte-spawn-….scope`), a login's (`session-N.scope`).
+_PERSON_SCOPE = re.compile(r"(?:app-.+|vte-spawn-.+|session-\d+)\.scope")
+
+
+def person_opened(pid: int) -> bool:
+    """Whether process `pid` runs where the programs a person opens himself run (`_PERSON_SCOPE`): any other unit is not his
+    (a run's scope, a task's, tmux's, a container's, a service and what it starts), and a system without systemd, having no
+    unit to read, never says so."""
+    unit = process_unit(pid) if systemd_booted() else None
+    return unit is not None and _PERSON_SCOPE.fullmatch(unit) is not None and unit_run(unit) is None
+
+
 def run_of_process(pid: int) -> str | None:
     """The run whose own scope holds `pid` or its nearest ancestor in one (`unit_run`): `env -u`, `setsid` and a scope
     `systemd-run --scope` names leave a process in that scope, or below a process that is."""

@@ -25,9 +25,9 @@ from collections.abc import Callable, Mapping
 from contextlib import nullcontext, suppress
 from pathlib import Path
 from uuid import UUID
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, NamedTuple, Self
 
-from galaius_core import AGENT_IMAGES_MAX, MEDIA_KEY, OWNER_MAKER, AgentRevisionRef, HandedFile, Refused
+from galaius_core import AGENT_IMAGES_MAX, MEDIA_KEY, OWNER_MAKER, AgentRefused, AgentRevisionRef, HandedFile, Refused
 from galaius_core.wire import readable
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,12 +42,14 @@ from galaius.account.caller import RUN_VARIABLES, Caller
 from galaius.agents.transport.events import AgentEvent, MessageFields, RunCut
 from galaius.agents.providers import PROVIDERS, AgentProvider, _safe_process_detail, provider_for
 from galaius.agents.catalog.relations import card, heading
+from galaius import editor_hook
 from galaius.inbox_hook import HEADING, OPERATOR
 from galaius.host.processes import process_started, share_malloc_arenas
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
 
 if TYPE_CHECKING:
     from galaius.agents.run import ContinuationHandle
+    from galaius.machine.editors import EditorConversations
 
 MAX_PENDING = 128
 #: How long a message to an ended run waits before each further try at its turn, when the last one did not start
@@ -83,7 +85,9 @@ class CorruptQueueStateError(RuntimeError):
     """The durable queue cannot be trusted and was left untouched."""
 
 
-QueueState = Literal["pending", "running", "replied", "failed", "cancelled", "uncertain"]
+QueueState = Literal["pending", "running", "handed", "replied", "failed", "cancelled", "uncertain"]
+#: `handed`: carried by the run that took over from its own (`relations.succeed`), whose turn has not read it yet: still owed
+#: (`_settle_handed`), never told as replied (2026-12-21: two messages read « replied » while their carrier waited for hours).
 #: The states of an item waiting or being delivered.
 ACTIVE: frozenset[QueueState] = frozenset({"pending", "running"})
 #: What a queue file holds only while one of its items is still pending (its state, as written), or a message its person
@@ -91,6 +95,16 @@ ACTIVE: frozenset[QueueState] = frozenset({"pending", "running"})
 #: that wrote it delivers it, the inbox hook starts Python after each tool call to find nothing it reads.
 PENDING_MARK = '"pending"'
 AttemptState = Literal["replied", "failed", "uncertain"]
+
+
+class HeldSession(NamedTuple):
+    """What was found about the conversation the next turn of a run would write (`QueuedTurn.held_elsewhere`), for its
+    queue item `item_id`: the `editor` whose process holds it open (or cannot say), and `refused`, why no turn may start
+    beside it; both None: nothing holds it."""
+
+    item_id: str
+    editor: EditorConversations | None = None
+    refused: Exception | None = None
 
 
 class QueuedTurn(BaseModel, ABC):
@@ -130,6 +144,31 @@ class QueuedTurn(BaseModel, ABC):
     def begin_locked(self, run: reg.AgentRun) -> reg.AgentRun:
         """`run` as a turn of its own starts on it, while the caller holds `record_lock`."""
         return run
+
+    def held_elsewhere(self, run: reg.AgentRun) -> tuple[EditorConversations, AgentRefused] | None:
+        """His editor holding open the session `run` continues in place (`machine.agents.continues_in_place`), or whose
+        CLI cannot say, with its refusal; None: nothing does. One conversation, one writer: asked for every kind of turn
+        before it starts, OUTSIDE the run's record lock (it runs a program). Raises what kept it from being known."""
+        # Circular layers: machine imports this module.
+        from galaius.machine.agents import continues_in_place
+        from galaius.machine.connection.runner import MachineRunner
+        if not continues_in_place(run):
+            return None   # a copy is its own session: no editor holds it
+        runner = MachineRunner()
+        for editor in runner.editors(runner.load()):
+            if editor.provider.name != run.provider:
+                continue
+            try:
+                editor.refuse_open(UUID(run.provider_session_id or run.run_id), besides=run.pid if run.process_running() else None)
+            except AgentRefused as refused:
+                return editor, refused
+        return None
+
+    def hand_to(self, editor: EditorConversations, refused: AgentRefused, run: reg.AgentRun, prompt: str, message_id: str, sender: str) -> None:
+        """`prompt` handed to the process of his `editor` that holds the session, in place of a turn of its own. Here it
+        cannot be: raises `refused` — a kind of turn that says nothing else never starts beside his editor (second
+        security read 2026-12-21: a queued compaction resumed his session there)."""
+        raise refused
 
     def asks(self) -> bool:
         """Whether its sender becomes a run its recipient works for (`registry.note_asker_locked`), its report owed."""
@@ -309,6 +348,11 @@ class EditorTurn(MessageTurn):
     #: so a turn in a folder placed from the web carries its own (`PROJECT_SETTINGS_OFF`, `UNTRUSTED_FOLDERS`).
     marks: dict[Annotated[str, Field(max_length=80)], Annotated[str, Field(max_length=32_000)]] = Field(
         default_factory=dict, max_length=8, exclude_if=lambda value: not value)
+    #: The person typed these words himself, as the server's signed request said (`AgentMessageSpec.origin`): kept for his
+    #: editor, only such a message is handed on as his (`hand_to`). Left out when not: an older dispatcher reads it.
+    typed: bool = Field(default=False, exclude_if=lambda value: not value)
+    #: The words of it he wrote himself, when the server put others around them (`AgentMessageSpec.own_words`): as `typed`.
+    own: str = Field(default="", exclude_if=lambda value: not value)
     policed = False
 
     @classmethod
@@ -328,6 +372,22 @@ class EditorTurn(MessageTurn):
             return None
         text = self._inline(run, message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run)))
         return "\n\n".join(part for part in (heading(message, run, mid_turn=mid_turn), text) if part)
+
+    def held_elsewhere(self, run: reg.AgentRun) -> tuple[EditorConversations, AgentRefused] | None:
+        """Its words will be kept for the editor's own process, so that editor's hook is there to hand them over first."""
+        from galaius.machine.agents import continues_in_place, require_continue
+        from galaius.machine.connection.runner import MachineRunner
+        if continues_in_place(run):
+            require_continue(MachineRunner().load().continue_conversations)
+        if (held := super().held_elsewhere(run)) is not None:
+            held[0].hooked()
+        return held
+
+    def hand_to(self, editor: EditorConversations, refused: AgentRefused, run: reg.AgentRun, prompt: str, message_id: str, sender: str) -> None:
+        """Kept for the editor's own process under its sender's heading (the person's only for words the server said he
+        typed, an agent's for an agent's; 2026-12-21: an agent's message would have resumed his session beside the editor)."""
+        who = editor_hook.AGENT if sender != reg.PERSON_SENDER else editor_hook.PERSON if self.typed else editor_hook.RELAYED
+        editor.keep_as(run, prompt, message_id, who=who, own=self.own if who == editor_hook.RELAYED else "")
 
     def launch(self, run: reg.AgentRun, prompt: str, *, raw_index: int) -> ContinuationHandle:
         # Circular layers: machine and run import this module.
@@ -1072,6 +1132,79 @@ def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
     return expired
 
 
+def _carried(run_id: str, item: QueueItem) -> tuple[QueueState, str] | None:
+    """What became of `item`, `handed` to the runs that took over from `run_id`: `replied` once one of them read it, `pending` when
+    the last ended or went without reading it; None while it waits in line or works. Called under no run's lock."""
+    from galaius.agents.catalog import relations   # noqa: PLC0415 — circular: relations reads this module's items
+
+    carriers = relations.chain(run_id)[1:]
+    for carrier in carriers:
+        sent = next((other for other in items_seen(carrier) if other.message_id == item.message_id), None)
+        if sent is not None:   # sent on to a run already on record: its own queue says
+            if sent.state in ("replied", "uncertain"):
+                return "replied", f"read by run {carrier[:8]}, which took over"
+            return None if sent.state in (*ACTIVE, "handed") else (sent.state, sent.error)
+        if reg.raw_events_path(carrier).exists() and reg.model_spoke_in(carrier):
+            return "replied", f"read by run {carrier[:8]}, which took over"
+    if carriers and reg.in_line(carriers[-1]):
+        return None
+    last = reg.get_run(carriers[-1]) if carriers else None
+    if last is not None and (last.working() or reg.self_resuming(last)):
+        return None
+    return "pending", "the run that took over ended before it read it"
+
+
+def _settle_handed(run_id: str) -> None:
+    """Settle each `handed` message of `run_id` whose carrier read it, or ended without (`_carried`): owed again then, at most
+    `LIMIT_FALLBACKS` times, `failed` with the reason past that."""
+    for item in [item for item in items_seen(run_id) if item.state == "handed"]:
+        if (became := _carried(run_id, item)) is None:
+            continue
+        state, said = became
+        with reg.record_lock(run_id):
+            if (now := item_locked(run_id, item.id)) is None or now.state != "handed":
+                continue
+            if state == "pending" and item.fallbacks < LIMIT_FALLBACKS:
+                _replace_item_locked(run_id, item.id, state="pending", started_at=None, finished_at=None, raw_index=None, attempt_token=None,
+                                     fallbacks=item.fallbacks + 1, error="")
+            else:
+                _replace_item_locked(run_id, item.id, state="failed" if state == "pending" else state, finished_at=time.time(), error=said)
+
+
+def _taken_over(run: reg.AgentRun, item: QueueItem) -> bool:
+    """Whether the run that took over from `run` is the one to read `item`: it waits in line, or is on record and `item` is no
+    person's (his message to a run is that run's to answer)."""
+    from galaius.agents.catalog import relations   # noqa: PLC0415 — circular: relations reads this module's items
+
+    taker = relations.live(run.run_id)
+    return taker != run.run_id and (reg.in_line(taker) or (item.sender != reg.PERSON_SENDER and reg.get_run(taker) is not None))
+
+
+def _join_successor(run: reg.AgentRun, item: QueueItem, prompt: str) -> str | None:
+    """`item`, a message `run` cannot take, given to the run that already took over from it, never to one more copy of the same work:
+    added to its brief while it waits in line, else sent on to it from the same sender. That run's id; None when there is none, or it
+    cannot take it either. Called under no run's lock. 2026-12-21: three messages to one cut run had made three copies of it."""
+    from galaius.agents import messaging   # noqa: PLC0415 — circular: messaging and the line import this module
+    from galaius.agents.catalog import relations   # noqa: PLC0415
+    from galaius.agents.spawn_line import SpawnLine   # noqa: PLC0415
+
+    taker = relations.live(run.run_id)
+    if taker == run.run_id:
+        return None
+    if item.sender in reg.SYSTEM_SENDERS and relations.exists(taker):
+        return taker   # this computer's own « go on »: the work goes on there already
+    if SpawnLine.here().add_to_brief(taker, prompt):
+        return taker
+    sent = reg.message_for(run.run_id, item.message_id)
+    if sent is None or reg.get_run(taker) is None:
+        return None
+    delivery = messaging.deliver_message(taker, sent.text, sender=item.sender, message_id=item.message_id, turn=item.turn, across_conversations=True)
+    if delivery.state != "queued":
+        log.warning("agent queue %s: message %s could not join run %s: %s", path(run.run_id), item.message_id, taker[:8], delivery.text[:300])
+        return None
+    return taker
+
+
 def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
     """Hand to a dispatcher again every run whose queue holds a message pending or in flight and whose dispatcher is gone: a
     power-off or a crash took it, and until the next message to that run nothing delivered what waited (2026-11-23: a tester's report
@@ -1086,9 +1219,15 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
     revived: list[str] = []
     for queue_file in sorted(reg.agents_dir().glob(f"*{reg.QUEUE_SUFFIX}")):
         payload = reg._read_private(queue_file)
+        run_id = queue_file.name.removesuffix(reg.QUEUE_SUFFIX)
+        if payload is not None and b'"handed"' in payload:
+            try:
+                _settle_handed(run_id)
+                payload = reg._read_private(queue_file)
+            except (OSError, RuntimeError, ValueError, CorruptQueueStateError):
+                log.warning("agent queue %s: could not settle what its successor carries", queue_file, exc_info=True)
         if payload is None or not any(f'"{state}"'.encode() in payload for state in ACTIVE):
             continue
-        run_id = queue_file.name.removesuffix(reg.QUEUE_SUFFIX)
         try:
             with reg.record_lock(run_id):
                 state = _state(run_id)
@@ -1112,6 +1251,29 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
         except (OSError, RuntimeError, ValueError, CorruptQueueStateError):
             log.warning("agent queue %s: could not hand its waiting message to a dispatcher", queue_file, exc_info=True)
     return revived
+
+
+def _ask_held(run: reg.AgentRun, item: QueueItem) -> HeldSession:
+    """`QueuedTurn.held_elsewhere` for the dispatcher, the run's record lock free (up to a minute on a CLI that does not
+    answer, and that run's other writers go on). A check that failed is a refusal: the session may be held."""
+    try:
+        held = item.turn.held_elsewhere(run)
+    except Exception as error:  # noqa: BLE001 - whatever it raised, starting a turn beside a held conversation is not the answer
+        log.warning("agent queue %s: whether an editor holds the conversation of item %s is unknown", path(run.run_id), item.id, exc_info=True)
+        return HeldSession(item_id=item.id, refused=error)
+    return HeldSession(item_id=item.id) if held is None else HeldSession(item_id=item.id, editor=held[0], refused=held[1])
+
+
+def _hand_over(held: HeldSession, run: reg.AgentRun, item: QueueItem, prompt: str) -> str | None:
+    """`item` handed to the process holding its conversation (`QueuedTurn.hand_to`); None when it was, else why not."""
+    try:
+        if held.editor is None:
+            raise held.refused
+        item.turn.hand_to(held.editor, held.refused, run, prompt, item.message_id, item.sender)
+    except Exception as error:  # noqa: BLE001 - as `_ask_held`
+        log.warning("agent queue %s: item %s starts no turn beside the editor and was not handed to it: %s", path(run.run_id), item.id, error)
+        return _safe_process_detail(str(error)) or type(error).__name__
+    return None
 
 
 def ensure_dispatcher(run_id: str, *, cwd: str = ".") -> int:
@@ -1448,14 +1610,17 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
         if resumed is not None:
             item_id, lifecycle = resumed
             _settled(run_id, next((queued for queued in items(run_id) if queued.id == item_id), None), lifecycle)
+        held: HeldSession | None = None
         while True:
+            known, held = held, None   # what the pass before asked is for this one alone: asked again before any later turn
+            ask: tuple[reg.AgentRun, QueueItem] | None = None   # likewise asked after the lock (`_ask_held`), before the item is claimed
             recover: tuple[QueueItem, reg.AgentRun] | None = None
             handoff: tuple[QueueItem, reg.AgentRun, str] | None = None   # made after the lock (`fallback.hand_on`: the spawn takes it)
             handed_to: tuple["walk.LeftWhy | None", str, UUID | None] = (None, "", None)   # why and where it goes, said once the successor took it
             rests = False   # its turn runs in a process this dispatcher does not wait on: looked at after the lock (`_free_resting`)
             faulted: tuple[QueueItem, reg.AgentRun, str, Exception] | None = None   # likewise (`fallback.relaunch_fresh`)
             pause, only_a_place = _POLL_SECONDS, False
-            if (stopped := reg.get_run(run_id)) is not None and not stopped.working():
+            if known is None and (stopped := reg.get_run(run_id)) is not None and not stopped.working():
                 usage_asks.read_for_resume(stopped)   # outside every lock: it may ask the server and a program
             with reg.record_lock(run_id):
                 state = _state(run_id)
@@ -1490,6 +1655,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                     # Circular layers: spawn_line imports run (its turns' inbox hook) and machine_agents (the web's runs),
                     # both of which import this module.
                     from galaius.agents.spawn_line import POLL_SECONDS, SpawnLine
+                    from galaius.machine.agents import continues_in_place
 
                     # His message is this PC's from now: the run reads at work through its wait for a place or for the
                     # service and every try, until its turn starts or its last try fails.
@@ -1501,20 +1667,29 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                         if run.subscription_id != before.subscription_id:
                             _say_handover_locked(before, left, step.unit.provider, step.unit.login)
                     run = reg.begin_resume_locked(run_id) or run
+                    if step is not None and (fell := walk.fell_from(run, step)) is not None:
+                        reg.note_fell_back_locked(run_id, fell)   # the run says which model a limit kept from this turn
                     # A turn the table moves to another program starts none here: its successor takes a place of its own, and what holds this
                     # run's login (the window that shut it) holds nothing of it (an automatic resume waited on that hold for ever).
-                    moving = step is not None and step.unit.provider != run.provider and run_id not in _HANDOFF_REFUSED and isinstance(pending.turn, MessageTurn)
+                    # Nor does one another run took over from: its work goes on there, never twice (`_join_successor`).
+                    moves = step is not None and step.unit.provider != run.provider and run_id not in _HANDOFF_REFUSED
+                    moving = isinstance(pending.turn, MessageTurn) and (moves or _taken_over(run, pending))
                     # A resumed turn is a run at work like a spawn: it waits for a place on this computer.
                     line = SpawnLine.here()
                     with nullcontext(True) if moving else line.resuming(run) as admitted:
                         pause = _POLL_SECONDS if admitted else POLL_SECONDS
                         only_a_place = not admitted and line.waits_only_for_a_place(run_id)
-                        item = claim_next_locked(run_id) if admitted else None
+                        if admitted and continues_in_place(run) and (known is None or known.item_id != pending.id):
+                            ask = (run, pending)
+                        item = claim_next_locked(run_id) if admitted and ask is None else None
                         if item is not None:
                             prompt = item.turn.prompt(run, item.message_id)
-                            if prompt is not None and isinstance(item.turn, MessageTurn) and (note := withdrawn_note_locked(run_id)):
+                            # Handed to his editor, it is read under its sender's heading: what this run is owed is no word of
+                            # theirs, and waits for its own next turn.
+                            owes = prompt is not None and isinstance(item.turn, MessageTurn) and (known is None or known.refused is None)
+                            if owes and (note := withdrawn_note_locked(run_id)):
                                 prompt = f"{note}\n\n{prompt}"
-                            if prompt is not None and isinstance(item.turn, MessageTurn) and run_id in _FREED:
+                            if owes and run_id in _FREED:
                                 _FREED.discard(run_id)
                                 prompt = f"{FREED_NOTE}\n\n{prompt}"
                             if prompt is None:
@@ -1524,10 +1699,19 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                                 )
                                 reg.end_resume_locked(run_id)
                                 item = None
+                            elif known is not None and known.refused is not None:
+                                # Another process holds its conversation (his editor): handed to that process, no turn
+                                # started here — or, where that could not be done, failed with the reason; never beside it.
+                                why = _hand_over(known, run, item, prompt)
+                                _replace_item_locked(run_id, item.id, state="replied" if why is None else "failed", finished_at=time.time(),
+                                                     error="kept for the conversation open in the editor" if why is None else why,
+                                                     waiting=None, waiting_since=None)
+                                reg.end_resume_locked(run_id)
+                                item = None
                             elif moving:
                                 # The table's first unit that can run is another program's: it takes the conversation on (`fallback`).
                                 handoff, item = (item, run, prompt), None
-                                handed_to = (left, step.unit.provider, step.unit.login)
+                                handed_to = (left, step.unit.provider, step.unit.login) if step is not None else handed_to
                             else:
                                 try:
                                     run = item.turn.begin_locked(run)
@@ -1571,25 +1755,36 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                                         )
                                         reg.fail_turn_locked(run_id, f"resume refused: {detail}")
                                     item = None
+            if ask is not None:
+                held = _ask_held(*ask)
+                continue
             if handoff is not None:
                 handed, stopped, waiting_message = handoff
-                successor = fallback.hand_on(stopped, waiting_message)
+                joined = _join_successor(stopped, handed, waiting_message)
+                # Taken over by a run that cannot be messaged yet (its session is starting): tried again, never one more copy of the work.
+                taken = joined is None and _taken_over(stopped, handed)
+                successor = joined if joined is not None or taken else fallback.hand_on(stopped, waiting_message)
                 with reg.record_lock(run_id):
                     if successor is not None:
-                        _say_handover_locked(stopped, *handed_to)
-                        _replace_item_locked(run_id, handed.id, state="replied", finished_at=time.time(), error=f"continued by run {successor[:8]} on another provider")
+                        if joined is None:
+                            _say_handover_locked(stopped, *handed_to)
+                        _replace_item_locked(run_id, handed.id, state="handed", error=f"carried by run {successor[:8]}, which took over")
+                    elif taken:
+                        if not _again_locked(run_id, handed, "the run that took over from it could not be reached"):
+                            _replace_item_locked(run_id, handed.id, state="failed", finished_at=time.time(), error="the run that took over from it could not be reached")
                     else:
-                        _HANDOFF_REFUSED.add(run_id)   # its turn is asked of its own provider after all: the vendor is the one that knows
+                        if not _taken_over(stopped, handed):   # taken over meanwhile: its next look joins that run
+                            _HANDOFF_REFUSED.add(run_id)   # its turn is asked of its own provider after all: the vendor is the one that knows
                         _replace_item_locked(run_id, handed.id, state="pending", started_at=None, raw_index=None, attempt_token=None, error="")
                     reg.end_resume_locked(run_id)
                 continue
             if faulted is not None:
                 stuck, stuck_run, said, fault = faulted
-                successor = fallback.relaunch_fresh(stuck_run, said, fault)
+                successor = _join_successor(stuck_run, stuck, said) or fallback.relaunch_fresh(stuck_run, said, fault)
                 with reg.record_lock(run_id):
                     if successor is not None:
-                        _replace_item_locked(run_id, stuck.id, state="replied", finished_at=time.time(), waiting=None, waiting_since=None,
-                                             error=f"continued by run {successor[:8]}: its resume raised {type(fault).__name__}")
+                        _replace_item_locked(run_id, stuck.id, state="handed", waiting=None, waiting_since=None,
+                                             error=f"carried by run {successor[:8]}: its resume raised {type(fault).__name__}")
                     else:   # no fresh run could start either: the run reads failed with the reason, its sender told
                         detail = _safe_process_detail(str(fault))
                         _replace_item_locked(run_id, stuck.id, state="failed", finished_at=time.time(), error=detail, waiting=None, waiting_since=None)
@@ -1637,7 +1832,7 @@ async def wait_for_item(run_id: str, item_id: str) -> QueueItem | None:
     recovery_attempted = False
     while True:
         current = item(run_id, item_id)
-        if current is None or current.state in {"replied", "failed", "cancelled", "uncertain"}:
+        if current is None or current.state in {"handed", "replied", "failed", "cancelled", "uncertain"}:
             return current
         try:
             with reg.record_lock(run_id):

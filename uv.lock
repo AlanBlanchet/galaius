@@ -715,7 +715,7 @@ wheels = [
 
 [[package]]
 name = "galaius"
-version = "0.64.3"
+version = "0.66.2"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
@@ -780,7 +780,7 @@ requires-dist = [
     { name = "cyclopts", specifier = ">=3.0" },
     { name = "evdev", marker = "platform_machine != 'x86_64' and sys_platform == 'linux'", specifier = ">=1.9" },
     { name = "evdev-binary", marker = "platform_machine == 'x86_64' and sys_platform == 'linux'", specifier = ">=2.0" },
-    { name = "galaius-core", git = "https://github.com/AlanBlanchet/galaius-core.git?rev=795571f46e2a2927fe05406aaabbea98f0f0dda2" },
+    { name = "galaius-core", git = "https://github.com/AlanBlanchet/galaius-core.git?rev=95a2dbf3db303bb6c331af1bde2b4bb0d7a8df9e" },
     { name = "httpx", specifier = ">=0.28.1" },
     { name = "huggingface-hub", specifier = ">=0.35" },
     { name = "jeepney", marker = "sys_platform == 'linux'", specifier = ">=0.9,<1" },
@@ -831,8 +831,8 @@ dev = [
 
 [[package]]
 name = "galaius-core"
-version = "0.85.0"
-source = { git = "https://github.com/AlanBlanchet/galaius-core.git?rev=795571f46e2a2927fe05406aaabbea98f0f0dda2#795571f46e2a2927fe05406aaabbea98f0f0dda2" }
+version = "0.86.0"
+source = { git = "https://github.com/AlanBlanchet/galaius-core.git?rev=95a2dbf3db303bb6c331af1bde2b4bb0d7a8df9e#95a2dbf3db303bb6c331af1bde2b4bb0d7a8df9e" }
 dependencies = [
     { name = "cryptography" },
     { name = "pydantic" },

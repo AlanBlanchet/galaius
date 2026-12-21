@@ -33,6 +33,8 @@ from galaius.agents.run import (
 from galaius.agents.policy import Policy
 from galaius_core import ModelRelation
 import galaius.agents.run as run_module
+from galaius.agents import spawn_line
+from galaius.machine.peer import overflow
 from galaius.models.registry import Benchmark
 import galaius.server.tools.agents as tools_agents
 from galaius.cli.commands.agents import spawn as cli_spawn
@@ -248,6 +250,45 @@ def test_plain_model_unavailable_for_selected_provider_names_pool(team):
     alpha, beta = team
     with pytest.raises(ModelUnavailable, match="alpha.*b-strong"):
         rank_candidates("b-strong", {}, providers=[alpha])
+
+
+@pytest.mark.parametrize(("asked", "candidates"), [
+    pytest.param("beta/b-strong", [("beta", "b-strong", "vendor-b/b-strong")], id="a-catalogued-model-of-the-named-program"),
+    pytest.param("alpha/not-in-the-catalogue", [("alpha", "not-in-the-catalogue", None)], id="a-model-the-catalogue-lacks"),
+    pytest.param("alpha/alpha/a-mid", [("alpha", "a-mid", "vendor-a/a-mid")], id="the-prefix-twice-as-a-run-card-once-printed-it"),
+    # A prefix naming no program here is an endpoint's or a vendor's own: untouched (`resolve_model`), offered to every CLI as before.
+    pytest.param("ollama/some-model", [("alpha", "ollama/some-model", None), ("beta", "ollama/some-model", None)], id="another-prefix-untouched"),
+    pytest.param("a-mid", [("alpha", "a-mid", "vendor-a/a-mid")], id="the-bare-id-as-before"),
+])
+def test_a_model_named_as_galaius_prints_it_is_its_programs_bare_id(team, asked, candidates):
+    """Every line of galaius names a row `<program>/<model>` (a run card, a refusal: « claude/claude-opus-5-5 »). Asked back in
+    that form it is that program's model, the prefix ours and never the vendor's: 2026-12-20, six starts asked so handed their CLI
+    the whole string, the vendor answered the model may not exist, and that was remembered as its refusal of the login."""
+    found = rank_candidates(asked, {}, providers=list(team))
+    assert [(c.provider, c.model, c.catalog_id) for c in found] == candidates
+
+
+def test_a_model_named_with_a_program_outside_the_pool_is_refused_as_its_bare_id_is(team):
+    alpha, _ = team
+    with pytest.raises(ModelUnavailable, match="alpha.*beta/b-strong"):
+        rank_candidates("beta/b-strong", {}, providers=[alpha])
+
+
+@pytest.mark.parametrize(("asked", "program", "goes_to"), [
+    pytest.param("alpha/a-weak", "alpha", "a-weak", id="asked-with-its-program-the-bare-id-is-what-the-cli-hears"),
+    pytest.param("a-weak", "alpha", "a-weak", id="asked-bare-as-before"),
+    # Named for a program this turn is not on: its role's rule alone, never a resume refused for good (`agent_queue._permanent`).
+    pytest.param("beta/b-strong", "alpha", "a-mid", id="asked-of-another-program-its-roles-rule"),
+])
+def test_a_resumed_turn_asks_the_vendor_the_bare_id_of_a_model_named_with_its_program(team, monkeypatch, asked, program, goes_to):
+    """The guard of 2026-12-20: runs started « --model claude/claude-opus-5-5 » died at each resumed turn, their CLI handed
+    `claude/claude-opus-5-5` (« There's an issue with the selected model »)."""
+    from galaius.agents.limits import walk
+
+    monkeypatch.setattr(walk, "PROVIDERS", run_module.PROVIDERS)
+    policy = run_module.load_policy()
+    run = register_run("named", pid=None, provider=program, agent="tester", model="a-mid", requested_model=asked, requested_criterion=CRITERION)
+    assert run_module.resume_model(run, policy, {}, provider=run_module.PROVIDERS[program])[1] == goes_to
 
 
 @pytest.mark.asyncio
@@ -787,3 +828,70 @@ async def test_an_agents_model_below_its_roles_rule_is_refused_a_persons_is_hono
     typed = await run_agent(None, "t", agent="tester", cwd=str(tmp_path), mesh=False, model="a-weak")
     await asyncio.wait_for(typed.wait(), 30)
     assert reg.get_run(typed.run_id).model == "a-weak"
+
+
+#: Every door an agent asks a start through -> what its caller reads: (exit code or None, stdout / the tool's answer, stderr).
+async def _by_cli(capsys, **asked):
+    try:
+        await asyncio.to_thread(cli_spawn.agents_spawn, "t", session_id="s1", **asked)   # its own loop, as a terminal's
+        code = 0
+    except SystemExit as stopped:
+        code = stopped.code
+    said = capsys.readouterr()
+    return code, said.out, said.err
+
+
+async def _by_tool(capsys, **asked):
+    said = await tools_agents.agent_spawn("t", session_id="s1", **asked)
+    return (2, "", said) if said.startswith("ERROR") else (0, said, "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("door", [_by_cli, _by_tool])
+@pytest.mark.parametrize(("model", "rule", "refused"), [
+    pytest.param("a-weak", TIER_WIDE, "'a-weak' is below the rule of role 'tester', which ranks beta/b-strong, alpha/a-mid first: an agent starts "
+                 "a role only on a model its rule ranks; leave --model out to run its first one", id="below-the-rule"),
+    pytest.param("a-mid", TIER_WIDE, None, id="ranked"),
+    pytest.param(None, TIER_WIDE, None, id="none-asked"),
+    pytest.param("a-mid", "cap.vlm and price.in < 0.01", None, id="a-rule-nothing-clears-is-the-starts-to-say"),
+])
+async def test_a_model_below_the_rule_is_refused_at_the_call_with_every_place_taken(team, tmp_path, monkeypatch, capsys, door, model, rule, refused):
+    """2026-12-21: with no place free, two spawns printed an id and exited 0, then the line refused their `--model` 100 seconds later, their
+    caller having said « spawned ». The call itself refuses, in the words the start says: no id, no place, no record; any other
+    spawn waits in line under its id as before."""
+    use_policy(monkeypatch, run_module, spawn_line, agents={"tester": rule})
+    parent = register_run("parent-run", agent="main", cwd=str(tmp_path), session_id="s1")
+    monkeypatch.setenv("GALAIUS_PARENT_RUN_ID", parent.run_id)
+    monkeypatch.setattr(spawn_line.SpawnLine, "_admits", lambda self, places, parent, first: False)
+    monkeypatch.setattr(spawn_line.SpawnLine, "_hold", lambda self, run_id, spawn, asker: None)
+    monkeypatch.setattr(overflow, "take", lambda line, admission, spawn: (admission, None))
+    monkeypatch.setattr(_Alpha, "valid_definition", lambda self, agent: True)
+    code, out, err = await door(capsys, agent="tester", cwd=str(tmp_path), **({"model": model} if model else {}))
+    places = spawn_line.SpawnLine.here()._places_seen()
+    assert [run.run_id for run in reg.list_runs()] == [parent.run_id]
+    if refused is None:
+        assert code == 0 and [place.spawn.model for place in places] == [model] and places[0].run_id in out
+        return
+    assert (code, out, places) == (2, "", []) and refused in err
+    with pytest.raises(ModelUnavailable) as started:   # word for word what its start says
+        await run_agent(None, "t", agent="tester", cwd=str(tmp_path), mesh=False, model=model, parent_run_id=parent.run_id)
+    assert str(started.value) == refused
+
+
+def test_a_persons_own_model_is_never_judged_at_the_call(team, monkeypatch):
+    use_policy(monkeypatch, agents={"tester": TIER_WIDE})
+    monkeypatch.delenv("GALAIUS_PARENT_RUN_ID", raising=False)
+    run_module.refuse_model("a-weak", agent="tester")
+    with pytest.raises(ModelUnavailable, match="below the rule of role 'tester'"):
+        run_module.refuse_model("a-weak", agent="tester", parent_run_id="no-such-run")
+
+
+def test_a_community_agents_model_is_held_to_its_callers_role(team, tmp_path, monkeypatch):
+    use_policy(monkeypatch, agents={"tester": TIER_WIDE})
+    alpha, _ = team
+    monkeypatch.setattr(_Alpha, "confines_tools", True, raising=False)
+    monkeypatch.setattr(run_module, "program_providers", lambda: [alpha])
+    parent, entry = register_run("parent-run", agent="tester", cwd=str(tmp_path)), SimpleNamespace(role=None)
+    run_module.refuse_model("a-mid", parent_run_id=parent.run_id, community=entry)
+    with pytest.raises(ModelUnavailable, match="'a-weak' is below the rule of role 'tester', which ranks alpha/a-mid first"):
+        run_module.refuse_model("a-weak", parent_run_id=parent.run_id, community=entry)

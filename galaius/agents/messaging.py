@@ -8,12 +8,12 @@ import secrets
 import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict
 
 from galaius.account.caller import Caller
-from galaius.host.processes import process_ancestry, process_program
+from galaius.host.processes import person_opened, process_ancestry, process_program
 from galaius_core import refusal_of, Coded, MachineRefusal, ReadsAt, RetractOutcome, StopActor
 
 from galaius.agents import agent_queue
@@ -320,11 +320,14 @@ def _queue_message(
         with reg.record_lock(recipient := reg.resolve_run_id(run_id) or run_id):
             if (repeat := Delivery.repeat(recipient, message_id)) is not None:
                 return repeat
-    if reg.get_run(speaker) is not None:
+    if reg.get_run(speaker) is not None or reg.is_session_sender(speaker):
         named = reg.resolve_run_id(run_id) or run_id
         run_id = relations.live(named)  # a run handed off: its successor reads it
         if run_id == speaker != named:
             return Delivery(state="error", text=f"ERROR: {named[:8]} handed its work to you: you are the run it would reach.", run_id=named)
+        if run_id != named and reg.get_run(run_id) is None and turn.policed:
+            # Its successor waits in line, no record yet: recorded on the run named, whose dispatcher adds it to that brief.
+            run_id = named
     turn = agent_queue.EditorTurn.taking(turn, reg.get_run(reg.resolve_run_id(run_id) or run_id))
     run, error = check_deliverable(run_id, sender=None if across_conversations else speaker, policed=turn.policed)
     if error:
@@ -459,7 +462,7 @@ def wait_for_start(delivery: Delivery, *, timeout: float = 10.0, interval: float
             return "queued delivery disappeared"
         if item.state in ("failed", "cancelled", "uncertain"):
             return item.error or f"queued delivery {item.state}"
-        if item.state == "replied":
+        if item.state in ("handed", "replied"):
             return None
         run = reg.get_run(delivery.run_id)
         if item.state == "running" and run is not None and run.process_running():
@@ -496,6 +499,9 @@ async def wait_for_reply(delivery: Delivery) -> str:
     if item.state == "cancelled":
         delivery.state = "error"
         return "ERROR: queued delivery was cancelled."
+    if item.state == "handed":
+        delivery.state = "error"
+        return f"ERROR: no reply here: the message is {item.error}; its reply comes from that run."
     if item.state == "failed":
         delivery.state = "error"
         return f"ERROR: queued delivery failed. {item.error}".strip()
@@ -576,26 +582,34 @@ def sender_id(environment: Mapping[str, str] | None = None) -> str:
     if environment is None and Caller.current().unowned():
         raise ValueError(UNOWNED)
     # Read from the process when it is this one's own (`Asker`: an agent CLI among its ancestors), else from the environment named.
-    if (Asker.here().kind == "anonymous") if environment is None else any(environ.get(name) for name in Caller.THREAD):
+    if Asker.here().outside_runs if environment is None else any(environ.get(name) for name in Caller.THREAD):
         return reg.session_sender(next((value for name in Caller.THREAD if (value := environ.get(name))), ""))
     return reg.PERSON_SENDER
 
 
 class Asker(BaseModel):
     """Who asks from this process, read from the process alone, never from a variable it could set or clear: `run` the
-    run whose scope or process tree it lives in (`Caller.scope_run`, `reg.ancestor_run`); else `anonymous` when it is an
-    agent's process outside galaius's runs (an agent CLI among its ancestors, an agent conversation's variable, a
-    `systemd-run` unit, a process working for every run); else `person`, the person at a terminal. The one reading of
-    who calls behind a role's relation (`spawn_line.Spawn.relation_refusal`) and `galaius agents require-role`
+    run whose scope or process tree it lives in (`Caller.scope_run`, `reg.ancestor_run`); else `session` when it is an
+    agent CLI's conversation the person opened himself (`_own_session`: his editor's, his terminal's); else `anonymous`
+    when it is any other agent's process outside galaius's runs (an agent CLI under a daemon, an agent conversation's
+    variable, a `systemd-run` unit, a process working for every run); else `person`, the person at a terminal. The one
+    reading of who calls behind a role's relation (`spawn_line.Spawn.relation_refusal`) and `galaius agents require-role`
     (owner 2026-11-08 « We need to actually control them correctly »). A process of the same user can still leave every
-    tree (`setsid` from an editor's agent): a guardrail, not a boundary."""
+    tree (`setsid` from an editor's agent, then read as the person, whom no relation refuses): a guardrail, not a
+    boundary."""
 
     model_config = ConfigDict(frozen=True)
 
-    kind: Literal["person", "run", "anonymous"]
-    #: The run asking (`run`), and the role it asks as: its own, None for a community entry's run or a run of no role.
+    kind: Literal["person", "run", "session", "anonymous"]
+    #: The run asking (`run`), and the role it asks as: its own, None for a community entry's run or a run of no role;
+    #: a `session`'s is `COORDINATOR`.
     run_id: str | None = None
     role: str | None = None
+
+    #: The role a session the person opened himself asks as: the one heading his conversations, so every role answering
+    #: a coordinator run answers the coordinator he talks to in his editor (owner 2026-12-21 « some of them need to talk to
+    #: each other to know things about the projects »; that day three directors refused the editor session he worked in).
+    COORDINATOR: ClassVar[str] = "main"
 
     @classmethod
     def here(cls) -> Asker:
@@ -606,24 +620,36 @@ class Asker(BaseModel):
         run = reg.get_run(scoped) if scoped is not None else reg.ancestor_run()
         if run is not None:
             return cls(kind="run", run_id=run.run_id, role=run.agent if run.community is None else None)
-        if scoped is not None or caller.in_agent_conversation() or cls._under_an_agent(caller.pid):
+        above = cls._agent_above(caller.pid)
+        if scoped is None and above is not None and person_opened(above):
+            return cls(kind="session", role=cls.COORDINATOR)
+        if scoped is not None or caller.in_agent_conversation() or above is not None:
             return cls(kind="anonymous")
         return cls(kind="person")
 
     @staticmethod
-    def _under_an_agent(pid: int) -> bool:
-        """An agent CLI (`AgentProvider.binary`) among `pid`'s ancestors."""
+    def _agent_above(pid: int) -> int | None:
+        """The nearest agent CLI (`AgentProvider.binary`) among `pid`'s ancestors; None when it has none. In no run's
+        tree and running where his own programs run (`person_opened`), it is a session he opened himself: a run's CLI
+        lives in its run's scope, the PC runner's and a `systemd-run` unit's in a service."""
         binaries = {provider.binary for provider in PROVIDERS.values()}
-        return any(process_program(ancestor) in binaries for ancestor, _ in process_ancestry(pid))
+        return next((ancestor for ancestor, _ in process_ancestry(pid) if process_program(ancestor) in binaries), None)
 
     @property
     def person(self) -> bool:
         return self.kind == "person"
 
+    @property
+    def outside_runs(self) -> bool:
+        """An agent asking from no run of galaius's (`session`, `anonymous`): what it sends is a session's, never the person's."""
+        return self.kind in ("session", "anonymous")
+
     def said(self) -> str:
         """Who it is, in a sentence."""
         if self.run_id is not None:
             return f"run {reg.short_id(self.run_id)}" + (f" ({self.role})" if self.role else "")
+        if self.kind == "session":
+            return f"a session the person opened ({self.role})"
         return "the person" if self.person else "an agent outside galaius's runs"
 
 

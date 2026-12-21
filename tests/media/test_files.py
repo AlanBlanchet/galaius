@@ -271,7 +271,9 @@ def test_keep_file_never_keeps_a_credential_a_link_or_a_person_s_own_session(tmp
     for refused in (".env", "id_rsa", "keys/server.pem", "credentials.json", "link.txt", "../ok.txt", "missing.txt"):
         with pytest.raises((ValueError, PermissionError, OSError)):
             keep(refused)
-    assert keep("ok.txt").key
+    kept = keep("ok.txt")
+    assert kept.story.kept_from == "ok.txt" and reg.RunFiles.entry("maker", kept.key).story.kept_from == "ok.txt", "where it was found stays with it"
+    assert write(FileSpec(path="made.md", content="x"), replace=False).story.kept_from is None, "a file its tool made was found nowhere"
     # A secret under an ordinary name: refused by its name, or by the key it holds.
     (tmp_path / "api_token.txt").write_text("sk-123")
     (tmp_path / "notes.txt").write_text("a\n" + "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nxx\n")

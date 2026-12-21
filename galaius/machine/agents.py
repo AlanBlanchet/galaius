@@ -32,7 +32,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path, PurePosixPath
-from typing import ClassVar, TypeVar
+from typing import ClassVar, Literal, TypeVar
 from uuid import UUID, uuid4
 
 from annotated_types import MaxLen
@@ -60,6 +60,7 @@ from galaius.agents.run import launch_editor_turn, load_policy, rank_candidates,
 from galaius.agents.limits.try_login import try_login
 from galaius.agents.policy import Policy
 from galaius.agents.limits.warm import WarmStart
+from galaius import editor_hook
 from galaius.config.user import UserConfig
 from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered, available
 from galaius.machine.editors import EDITOR_SESSIONS_MAX, EditorConversations
@@ -870,13 +871,16 @@ class MachineAgents(BaseModel):
 
     def _read_messages(self, run_id: UUID) -> tuple[UUID, ...]:
         """The messages from the web (`AgentSendRequest.id`) run `run_id` has read, the latest first:
-        a session's since this runner started; a continued copy's, each opening its own turn; an
-        agent's, handed to its turn (`agent_queue.READ`)."""
+        a session's since this runner started; a continued conversation's, each opening its own turn, or handed to his
+        editor's process holding it open; an agent's, handed to its turn (`agent_queue.READ`)."""
         match self._kind(run_id):
             case "session":
                 return self.sessions.read(str(run_id)) if self.sessions is not None else ()
             case "continued":
-                ids = [event.event_id for event in reversed(reg.read_messages(str(run_id))) if event.from_run == reg.PERSON_SENDER]
+                # One kept for his editor's own process is read once that process was handed it (`EditorConversations.waiting`).
+                run = reg.get_run(str(run_id))
+                kept = frozenset().union(*(editor.waiting(run) for editor in EditorConversations.every(self))) if run is not None else frozenset()
+                ids = [event.event_id for event in reversed(reg.read_messages(str(run_id))) if event.from_run == reg.PERSON_SENDER and event.event_id not in kept]
             case _:
                 ids = agent_queue.read_ids(str(run_id))
         # Only ids the web gave (a request id, as it writes it): a message sent from this computer has its own.
@@ -891,7 +895,8 @@ class MachineAgents(BaseModel):
         run = self._require_run(request.run_id)
         if media_kind(request.name, request.as_file) == "file":
             data, size = self._plain_file(reg.RunFiles.path(run.run_id, request.name), "file", request.offset)
-            return MachineAgentAnswer(request_id=request.id, file=AgentFile.of(data, request.name, request.offset, size))
+            held = reg.RunFiles.entry(run.run_id, request.name) if not request.offset else None
+            return MachineAgentAnswer(request_id=request.id, file=AgentFile.of(data, request.name, request.offset, size).model_copy(update={"story": held and held.story}))
         path = reg.RunMedia.path(run.run_id, request.name)
         if not path.is_file():
             written = self._named_image(run.run_id, request.name)
@@ -1230,7 +1235,7 @@ class MachineAgents(BaseModel):
             raise AgentRefused("in_editor", "an editor conversation runs at the effort its editor sets; only an agent's is set here")
         media = await asyncio.to_thread(reg.RunMedia.keep, run.run_id, request.images)
         if self._kind(request.run_id) == "continued":
-            answer = await asyncio.to_thread(self.continue_turn, run, request.text, request_id=request.id, media=media)
+            answer = await asyncio.to_thread(self.continue_turn, run, request.text, request_id=request.id, media=media, origin=getattr(request, "origin", None), own_words=getattr(request, "own_words", ""))
             return answer.model_copy(update={"failed_messages": await asyncio.to_thread(self._earlier, run, request, {})}) if request.earlier else answer
         if request.text == reg.RESUME_BRIEF:  # his « Continuer »; a message he types waits for the turn it starts
             run.prepare_continue()
@@ -1517,9 +1522,16 @@ class MachineAgents(BaseModel):
         if self._kind(request.run_id) == "session":
             assert self.sessions is not None
             outcome = await self.sessions.retract(str(request.run_id), request.message_id)
+        elif await asyncio.to_thread(self._back_from_editor, str(request.run_id), str(request.message_id)):
+            outcome = "unread"
         else:
             outcome = await asyncio.to_thread(retract, str(request.run_id), str(request.message_id), by=request.by)
         return MachineAgentAnswer(request_id=request.id, run_id=request.run_id, retracted=outcome, detail=f"withdrawn: {outcome}")
+
+    def _back_from_editor(self, run_id: str, message_id: str) -> bool:
+        """A message kept for the process of his editor holding `run_id`'s conversation, taken back before it was handed it."""
+        run = reg.get_run(run_id)
+        return run is not None and continues_in_place(run) and any(editor.taken_back(run, message_id) for editor in EditorConversations.every(self))
 
     def _stop_editor_session(self, request: AgentStopRequest) -> MachineAgentAnswer | None:
         """`request` for one of HIS live editor sessions (no run of the web's): its turn ends at its next tool call
@@ -1701,23 +1713,31 @@ class MachineAgents(BaseModel):
 
     # ---- the owner's own editor conversations ------------------------------------------------
 
-    def continue_turn(self, run: reg.AgentRun, text: str, *, request_id: UUID, first: bool = False, media: tuple[str, ...] = ()) -> MachineAgentAnswer:
+    def continue_turn(self, run: reg.AgentRun, text: str, *, request_id: UUID, first: bool = False, media: tuple[str, ...] = (),
+                      origin: str | None = None, own_words: str = "") -> MachineAgentAnswer:
         """One turn of a continued editor conversation, the opt-in checked on EVERY turn (turning it off stops them too).
         The `first` starts at once, one start per request (under the run's lock); every later one is queued durably under
         the request's id (`EditorTurn`) and started by the run's dispatcher once the turn before it ended, one at a time, in
         the order sent: a message sent while it answers is read after that turn's next tool call where its CLI reads
         mid-turn (`next_step`), else waits for its end (`turn_end`), as a session's does. A run that continues his
-        editor's own session (`continues_in_place`) is refused while another process holds that session open
-        (`EditorConversations.refuse_open`): one conversation, one writer. The images it shows (`media`, the run's own)
-        are named to it by their files."""
+        editor's own session (`continues_in_place`) starts no turn while another process holds that session open
+        (`EditorConversations.refuse_open`): one conversation, one writer — his words are kept for that process
+        (`EditorConversations.kept`), refused only where its CLI cannot hand them over. The images it shows (`media`, the
+        run's own) are named to it by their files. `origin`: who wrote `text`, as the server's signed request says
+        (`AgentMessageSpec.origin`): kept for his editor, only `typed`, and the `own_words` of a carried one, are handed on as his."""
         require_continue(self.continue_conversations)
         if continues_in_place(run):
             for editor in EditorConversations.every(self):
                 if editor.provider.name == run.provider:
-                    editor.refuse_open(UUID(run.provider_session_id or run.run_id), besides=run.pid)
+                    try:
+                        editor.refuse_open(UUID(run.provider_session_id or run.run_id), besides=run.pid)
+                    except AgentRefused as refused:
+                        if refused.refusal.reason != "in_editor" or (kept := editor.kept(run, text, request_id=request_id, media=media, origin=origin, own_words=own_words)) is None:
+                            raise
+                        return kept
         if not first:
             delivery = deliver_message(run.run_id, text, sender=reg.PERSON_SENDER, environment=self.environment_in(Path(run.cwd)),
-                                       message_id=str(request_id), turn=agent_queue.EditorTurn(media=media, marks=self.folder_marks(Path(run.cwd))))
+                                       message_id=str(request_id), turn=agent_queue.EditorTurn(media=media, marks=self.folder_marks(Path(run.cwd)), typed=origin == "typed", own=editor_hook.wrote(origin, own_words)[1]))
             delivery.taken("not delivered")
             return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail=delivery.text, reads_at=delivery.reads_at)
         with _TURN_LOCKS.setdefault(run.run_id, threading.Lock()):
@@ -1733,6 +1753,21 @@ class MachineAgents(BaseModel):
                 raise
         return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="sent", reads_at="now")
 
+    def keep_for_editor(self, run: reg.AgentRun, text: str, *, request_id: UUID, inbox: Path, media: tuple[str, ...] = (),
+                        reads_at: ReadsAt = "turn_end", who: str = editor_hook.RELAYED, own: str = "") -> MachineAgentAnswer:
+        """His words to a conversation his editor holds open, kept in `inbox` for that session's own process
+        (`galaius.editor_hook`, at its next step or the next turn he opens there; `reads_at`: how the server is told so) —
+        never a turn started beside it; `who` wrote them, `own` his part of them (`editor_hook.wrote`). The opt-in is checked as on
+        every turn; `run` (the one continuing that session) records them once per request, so the web shows them where it
+        shows the conversation; the images they show (`media`, the run's own) are named to it by their files."""
+        require_continue(self.continue_conversations)
+        with _TURN_LOCKS.setdefault(run.run_id, threading.Lock()):
+            if reg.message_for(run.run_id, str(request_id)) is None:
+                reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text=text, event_id=str(request_id), media=media)
+            said = reg.RunMedia.mentioned(text, (reg.RunMedia.path(run.run_id, name) for name in media))
+            editor_hook.keep(inbox, str(run.provider_session_id), str(request_id), said, who=who, own=own)
+        return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="kept for the conversation open in your editor", reads_at=reads_at)
+
     # ---- logs ------------------------------------------------------------------------------------
 
     def _logs(self, request: AgentLogsRequest) -> MachineAgentAnswer:
@@ -1746,8 +1781,9 @@ class MachineAgents(BaseModel):
 
 
 def continues_in_place(run: reg.AgentRun) -> bool:
-    """Whether `run` continues his editor's own session (its provider session is not its own id), never a copy of it."""
-    return run.provider_session_id is not None and run.provider_session_id != run.run_id
+    """Whether `run` continues his editor's own session (its provider session IS that conversation), never a copy of it nor
+    a run that took one on under a session of its own."""
+    return run.continues_session is not None and run.provider_session_id == run.continues_session
 
 
 def require_continue(on: bool) -> None:

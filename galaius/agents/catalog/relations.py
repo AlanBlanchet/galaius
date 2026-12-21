@@ -253,20 +253,33 @@ def foreign_project(caller_id: str | None, target_id: str, *, here: Path | None 
 def succeed(predecessor_id: str, successor_id: str, *, cross_project: bool = False) -> bool:
     """Record run `successor_id` as taking over from run `predecessor_id` (a hand-off, a run whose context filled), the
     successor started owing what it inherited (`inherited`): what is handed back or sent to the predecessor reaches the
-    successor (`live`), and the predecessor is never resumed again. False when it had a successor already, or is the
-    same run. `ForeignProject` when the two work for different projects, unless `cross_project` (a person's act)."""
+    successor (`live`), and the predecessor is never resumed again. False when it has a successor already (on record, or in
+    line: `reg.in_line`; one taken out of the line or forgotten is none), or is the same run. `ForeignProject` when the two work for different projects, unless `cross_project` (a person's act)."""
     if predecessor_id == successor_id:
         return False
     if not cross_project and (refused := foreign_project(successor_id, predecessor_id)) is not None:
         raise ForeignProject(refused)
     with reg.record_lock(predecessor_id):
         predecessor = reg.get_run(predecessor_id)
-        if predecessor is None or predecessor.successor is not None:
+        if predecessor is None or predecessor.successor is not None and exists(predecessor.successor):
             return False
         reg._merge_record_locked(predecessor_id, {"successor": successor_id})
     if predecessor.continues_session is not None:   # the conversation it continued stays the successor's
         reg.mark_continues(successor_id, predecessor.continues_session)
     return True
+
+
+def exists(run_id: str) -> bool:
+    """Whether run `run_id` is on record or in this PC's line."""
+    return reg.get_run(run_id) is not None or reg.in_line(run_id)
+
+
+def release(predecessor_id: str, successor_id: str) -> None:
+    """Run `successor_id` never started: `predecessor_id`, claimed for it (`succeed`), may be taken over again."""
+    with reg.record_lock(predecessor_id):
+        predecessor = reg.get_run(predecessor_id)
+        if predecessor is not None and predecessor.successor == successor_id:
+            reg._merge_record_locked(predecessor_id, {"successor": None})
 
 
 @one_read()

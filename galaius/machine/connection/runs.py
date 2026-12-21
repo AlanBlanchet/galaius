@@ -24,6 +24,7 @@ from galaius.machine.connection.store import MachineFile
 from galaius_core.identity.sealing import LoginSeal
 from galaius.machine.agents import MachineAgents
 from galaius.machine.agents import MachineSessions
+from galaius.machine.editors import EditorConversations
 from galaius.machine.projects.workspaces import MachineWorkspaces
 from galaius_core.identity.sealing import SecretsSeal
 from galaius.machine.web_runs import WebRuns
@@ -138,6 +139,11 @@ class Runs(Events, MachineFile):
         """What an agent working in `folder` is told of the web's folders here (`MachineAgents.folder_marks`), from the
         owner's current settings `current`."""
         return self._agents(current).folder_marks(folder)
+
+    def editors(self, current: MachineConfig) -> tuple[EditorConversations, ...]:
+        """Each CLI's editor conversations here (`EditorConversations.every`), from the owner's current settings `current`:
+        what a queued turn asks whether his editor holds its conversation open (`QueuedTurn.held_elsewhere`)."""
+        return EditorConversations.every(self._agents(current))
 
     def _agents(self, current: MachineConfig) -> MachineAgents:
         """What answers the web's agent requests, from the owner's current settings `current`."""

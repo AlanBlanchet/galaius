@@ -18,6 +18,7 @@ SHIPPED = (
     "galaius.agents.spawn_line",
     "galaius.inbox_hook",
     "galaius.brief_hook",
+    "galaius.editor_hook",
 )
 
 

@@ -59,7 +59,8 @@ def test_a_try_reaches_every_program(monkeypatch, tmp_path, name):
         ran.append(argv)
         return 0.5, "", "", "", 0
     for attribute, stand_in in {"available": lambda: True, "authenticated": signed_in, "login": lambda *_: "", "sandbox_refusal": lambda: None}.items():
-        monkeypatch.setattr(provider, attribute, stand_in, raising=False)
+        # On its class: undone on the one shared instance, a patch leaves the old method there, over every later class patch.
+        monkeypatch.setattr(type(provider), attribute, staticmethod(stand_in), raising=False)
     monkeypatch.setattr("galaius.agents.limits.try_login.Policy.load", lambda: Policy())
     monkeypatch.setattr("galaius.agents.limits.try_login.cheapest_models", lambda *_: (None,))
     monkeypatch.setattr("galaius.agents.limits.try_login._run", answered)

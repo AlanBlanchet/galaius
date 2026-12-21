@@ -221,20 +221,33 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
 
     def ranked(rule: str) -> tuple["reg.LaunchCandidate", ...]:
         table = run_module.rank_candidates(rule, dict(environment), providers=providers, weights=policy.weights_for(run.agent), role=run.agent)
+        return joined(table)
+
+    def joined(table: tuple["reg.LaunchCandidate", ...]) -> tuple["reg.LaunchCandidate", ...]:
         # A row two programs can run shares one rank (`run.rank`), side by side: the conversation's own program takes it, its session
         # stays where it is. Only inside such a tie: the table's order (a preferred program's rows first, `_apply_provider_constraint`) stands.
         return tuple(row for _, tied in groupby(table, key=lambda row: row.rank) for row in sorted(tied, key=lambda row: row.provider != run.provider))
 
-    table = ranked(criterion)
+    # Its rule's threshold is its first choice, never a wall: the rows under it stand behind (`run.rank_below`).
+    unmet: run_module.ModelUnavailable | None = None
+    try:
+        table = ranked(criterion)
+    except run_module.ModelUnavailable as error:
+        table, unmet = (), error
+    under = joined(run_module.rank_below(criterion, dict(environment), providers=providers, weights=policy.weights_for(run.agent), above=table))
+    if unmet is not None and not under:
+        raise unmet
     if (asked := run.requested_model) and asked != criterion:
         # What its start asked by name goes first, its role's rule behind it, as `run_agent` walked it: a later turn never falls to the
         # role's rule alone (2026-11-29: runs spawned --model claude-opus-5-5 took every later turn on Sonnet, the rule's first row).
-        first = ranked(asked)
-        if run.parent_run_id is not None:   # an agent's choice narrows its role's list (`_clearing`); one it no longer ranks: the rule alone
-            with suppress(run_module.ModelUnavailable):
-                table = tuple({(row.provider, row.model): row for row in (*run_module._clearing(first, table, agent=run.agent, asked=asked), *table)}.values())
-        else:
+        # A name no program of this turn runs (asked of another program than the one its turn is on): the rule alone, never a resume
+        # refused for good (`agent_queue._permanent`).
+        with suppress(run_module.ModelUnavailable):
+            first = ranked(asked)
+            if run.parent_run_id is not None:   # an agent's choice narrows its role's list (`_clearing`); one it no longer ranks: the rule alone
+                first = run_module._clearing(first, table or under, agent=run.agent, asked=asked)
             table = tuple({(row.provider, row.model): row for row in (*first, *table)}.values())
+    table = (*table, *(row for row in under if (row.provider, row.model) not in {(one.provider, one.model) for one in table}))
     if context_tokens:
         window = lambda row: run_module._context_of(row.model, table)   # noqa: E731
         fits = [row for row in table if (size := window(row)) is None or size >= context_tokens]
@@ -280,10 +293,10 @@ def elsewhere(run: "reg.AgentRun") -> Step | None:
 
 
 #: Why a turn left the login it was on for another of his (`left_why`), the way its conversation's line says it.
-LeftWhy = Literal["login_lost", "limit", "overloaded", "program_off"]
+LeftWhy = Literal["login_lost", "limit", "overloaded", "program_off", "not_served"]
 #: Each reason as the conversation's line words it (French, as `run_folder.FolderRestored`: the reader's language).
 LEFT_WORDS: dict[str, str] = {"login_lost": "connexion expirée", "limit": "limite d’usage atteinte", "overloaded": "service surchargé",
-                              "program_off": "programme désactivé"}
+                              "program_off": "programme désactivé", "not_served": "modèle non proposé à ce compte"}
 #: How that line opens and joins its two sides; the page reads it whole (`HANDOVER_SENDER`).
 HANDOVER_SHAPE = "{source} refusé : {why} — suite sur {target}"
 
@@ -299,7 +312,22 @@ def left_why(run: "reg.AgentRun", step: Step) -> LeftWhy | None:
     own = next((one.shut for one in step.passed if (one.unit.provider, one.unit.login) == (run.provider, run.subscription_id)), None)
     if own is None:
         return None
+    if own.model is not None and quota.shut(run.provider, own.model, subscription=run.subscription_id, usage_only=True) is None \
+            and quota.not_served(run.provider, own.model, subscription=run.subscription_id) is not None:
+        return "not_served"
     return {"login_lost": "login_lost", "overload": "overloaded"}.get(own.reason, "limit")
+
+
+def fell_from(run: "reg.AgentRun", step: Step) -> "reg.FellBack | None":
+    """The model `step` passed over for a limit of it when it takes `run`'s next turn on another model of its login: what the run
+    says it fell back from. None when the model stays, or nothing of a limit moved it."""
+    from galaius.agents import registry as reg   # noqa: PLC0415 — circular: the registry imports this package
+
+    if step.how(run) != "model":
+        return None
+    first = next((one for one in step.passed if one.shut is not None and one.shut.reason != "login_lost" and one.unit.model != step.unit.model
+                  and quota.shut(one.unit.provider, one.unit.model, subscription=one.unit.login, usage_only=True) is not None), None)
+    return None if first is None else reg.FellBack(model=first.unit.model, pool=first.shut.family or None, resets_at=first.shut.until)
 
 
 def login_label(provider: str, login: UUID | None) -> str:

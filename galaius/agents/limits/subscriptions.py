@@ -690,13 +690,18 @@ class RunSubscription(WireRunSubscription):
     def bound(self, environment: Mapping[str, str], provider: str | None = None) -> dict[str, str]:
         """`environment` for one launch or turn on it (of `provider`'s CLI, refused when its subscription is another's
         login): its caps checked (refused at one), the owner's config adopted into its folder (`Subscription.adopt`),
-        every CLI's login variable at its folder or a closed one (`overlay`). A lent run holds no key of this PC's owner:
-        its programs' key variables and every secret-named variable removed (`owner_keys`)."""
+        every CLI's login variable at its folder or a closed one (`within`)."""
         if self.subscription_id is not None and provider is not None:
             Subscription.of(self.subscription_id).runs(provider)
         self.check()
         if self.subscription_id is not None:
             Subscription.of(self.subscription_id).adopt(environment)
+        return self.within(environment)
+
+    def within(self, environment: Mapping[str, str]) -> dict[str, str]:
+        """`environment` as a launch on it reads it, nothing checked or adopted (`bound` does both): every CLI's login variable set
+        (`overlay`). A lent run holds no key of this PC's owner: its programs' key variables and every secret-named variable removed
+        (`owner_keys`)."""
         kept = {name: value for name, value in environment.items() if name not in self.owner_keys(environment)} if self.lent else environment
         return {**kept, **self.overlay()}
 

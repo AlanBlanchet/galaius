@@ -33,7 +33,8 @@ from galaius.agents.tool_gateway import COMMUNITY_TOOLS, CONVERSATION_TOOLS, REP
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import AgentProvider, ClaudeCodeProvider, CodexProvider, UnsupportedToolPolicy
 from unittest.mock import AsyncMock
-from galaius.agents.run import ModelUnavailable, launch_continuation, run_agent
+from galaius.agents.run import ModelUnavailable, launch_continuation, resolve_role, run_agent
+from galaius.agents.spawn_line import Spawn, SpawnLine
 from galaius.config.user import UserConfig
 from galaius.host.private_files import PRIVATE_FILES
 from tests.support.agents import claude_definitions
@@ -1057,6 +1058,28 @@ async def test_a_child_delegates_through_the_capability_its_catalog_declares(adv
                            parent_run_id=parent_id, cwd=str(catalog_home), mesh=False)
     await asyncio.wait_for(bare.wait(), 10)
     assert reg.get_run(bare.run_id).agent_ref == pinned
+
+
+@pytest.mark.parametrize("asked", [{"delegate": "ask_worker"}, {"agent": "fixture-worker"}])
+def test_a_spawns_model_is_judged_on_the_revision_its_parent_pins(advanced_catalogs, historical_http, catalog_home, monkeypatch, asked):
+    """The rule a call's `--model` is held to is the pinned revision's, never the catalog's newest: here each ranks one model."""
+    _, current, worker_ref, lead_ref = advanced_catalogs
+    policy = Policy.from_catalog(current)
+    monkeypatch.setattr("galaius.agents.run.load_policy", lambda: policy)
+    monkeypatch.setattr("galaius.agents.spawn_line.load_policy", lambda: policy)
+    parent = reg.register(run_id=str(uuid4()), pid=None, provider="codex", name="Fixture lead", agent="fixture-lead", agent_ref=lead_ref, cwd=str(catalog_home))
+    pinned, newest = (resolve_role(policy, "fixture-worker", reference=reference, parent=None, delegate=None)[0].criterion_for("fixture-worker")
+                      for reference in (worker_ref, None))
+    ranked = {pinned: "pinned-model", newest: "newest-model"}
+    assert len(ranked) == 2
+    monkeypatch.setattr("galaius.agents.run.rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+        reg.LaunchCandidate(provider=providers[0].name, model=ranked.get(rule, rule), rank=0),))
+    spawn = Spawn(task="t", cwd=str(catalog_home), parent_run_id=parent.run_id, **asked)
+    line = SpawnLine.here()
+    with pytest.raises(ModelUnavailable, match="'newest-model' is below the rule of role 'fixture-worker', which ranks .*pinned-model first"):
+        line.enter(spawn.model_copy(update={"model": "newest-model"}))
+    assert not line._places_seen()
+    assert line.enter(spawn.model_copy(update={"model": "pinned-model"})).ahead is None
 
 
 @pytest.mark.asyncio

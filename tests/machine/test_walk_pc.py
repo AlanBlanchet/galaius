@@ -94,7 +94,8 @@ async def test_member_3_claude_shut_on_every_login_the_conversation_is_continued
     monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
         reg.LaunchCandidate(provider=provider, model=model, rank=index) for index, (provider, model) in enumerate(rows) if provider in {one.name for one in providers}))
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
-    plan(all={str(turn): "week" for turn in range(2, 30)})   # every Claude model, from its second turn on, hits the login's window
+    shut = {str(turn): "week" for turn in range(2, 30)}   # every Claude model, from its second turn on, hits the login's window
+    plan(model_a=shut, model_b=shut)
     first = await launch(walk.PROVIDERS["claude"], "go", agent="tester", cwd=str(tmp_path), quota_window=0.5)
     await first.wait()
     run = reg.get_run(first.run_id)
