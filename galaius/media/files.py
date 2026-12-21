@@ -567,7 +567,8 @@ def keep(path: str, *, sources: Iterable[str] = (), replaces: str | None = None)
         with copied.open("rb") as handle:
             if _PRIVATE_KEY.search(handle.read(SECRET_SCAN_BYTES)):
                 raise ValueError(f"{path}: it holds a private key: never kept")
-        story = story_of(run, sources, replaces, size)
+        # Where it was found stays with it: a card sending it says so, whatever name the agent gives it.
+        story = story_of(run, sources, replaces, size).model_copy(update={"kept_from": path})
         name = PurePosixPath(path).name
         suffix = key_suffix(name)
         key = file_key(reg.file_parts(copied), suffix)

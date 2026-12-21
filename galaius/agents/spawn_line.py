@@ -425,7 +425,8 @@ class Spawn(BaseModel):
     def relation_refusal(self, places: Sequence[Place], gone: frozenset[str] = frozenset()) -> str | None:
         """Why the relation its call runs under (`relation`; owner 2026-11-08 « the deployer is unique, that, uh, only, it
         can only be called once. A bit like a database relationship ») refuses it, the other spawns in line being `places`:
-        its asker's role is not among the role's callers; the role keeps one run (`AgentRelation.keeps_one`) and one is at
+        its asker's role is not among the role's callers; the role names its callers and a run of it is already above its
+        caller (`_asked_back`); the role keeps one run (`AgentRelation.keeps_one`) and one is at
         work or in line, other than the run it takes over; its caller already has `max_live` runs of the role at work or in
         line, `gone` (`taken_over`) aside. Asked where it takes its place (`SpawnLine.enter`) and again when a waiting place
         starts (`SpawnLine._turn`), each time under the line's lock, reading no record under its own lock there
@@ -437,6 +438,8 @@ class Spawn(BaseModel):
             resolved = self._role()
             callers = ", ".join(sorted(relation.caller for relation in resolved[0].relations.get(role, ()))) if resolved else ""
             return f"{self.asker.said()} may not call {role}: its callers are {callers or 'nobody'}; ask one of them to"
+        if (asked_back := self._asked_back(role, relation, gone)) is not None:
+            return asked_back
         lined = [place for place in places if place.spawn is not None and place.state != "failed" and place.role == role]
         if relation.keeps_one:
             here = self._project()
@@ -455,6 +458,17 @@ class Spawn(BaseModel):
                         f"{', '.join(sorted(reg.short_id(run_id) for run_id in mine))} are at work or waiting to start: send one "
                         "of them your task (agent_send) or wait for one to finish")
         return None
+
+    def _asked_back(self, role: str, relation: AgentRelation, gone: frozenset[str]) -> str | None:
+        """Why a role that names its callers is not started below a run of its own: two roles naming each other (directors
+        asking each other) would call back and forth without end, a waiting run giving its place back. Its caller itself
+        may be of that role (a helper); `gone` (`taken_over`) aside. None: none is above."""
+        if relation.caller == AgentRelation.EVERY or self.parent_run_id is None:
+            return None
+        above = next((run_id for run_id in reg.ancestors(self.parent_run_id)[1:]
+                      if run_id not in gone and (run := reg.get_run(run_id)) is not None and run.plays(role)), None)
+        return None if above is None else (f"{role} already works above you ({reg.short_id(above)}): a second is never started below it; "
+                                           "ask that run (agent_send), or say it in your report")
 
     def light(self, resolved: tuple[Policy, str, AgentRevisionRef | None] | None) -> bool:
         """Whether it would run light (`light`), its role `resolved` (`_role`): it then starts without a place. Its provider is

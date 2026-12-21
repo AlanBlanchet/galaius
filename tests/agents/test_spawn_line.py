@@ -28,6 +28,7 @@ from galaius.agents.run import ChildLaunch, TaskNotHanded, run_agent
 from galaius.agents.spawn_line import ASIDE, READY_STATE, STUCK, Admission, Load, Spawn, SpawnLine
 from galaius.cli.commands.agents.runs import agents_require_role
 from galaius.cli.commands.agents.spawn import agents_spawn
+from galaius.host import processes
 from galaius.host.processes import process_parent, process_started
 from galaius.machine.web_runs import WebRun, WebRuns
 from galaius.host.paths import UserPaths
@@ -699,7 +700,8 @@ async def _answer(value):
     return value
 
 
-#: (the role's relations, who asks — a run's role, "person", or None for an agent outside galaius's runs —, runs of the role
+#: (the role's relations, who asks — a run's role, "person", "session" for an agent CLI's conversation he opened himself, or
+#: None for any other agent outside galaius's runs (2026-12-21: three directors refused his editor's coordinator) —, runs of the role
 #: already there as (parent, at work), spawns of it already in line under `lead`, the run it takes over, the refusal's
 #: words or None when it takes a place). Owner 2026-11-08 « the deployer is unique, that, uh, only, it can only be called
 #: once. A bit like a database relationship … one to many, many to one, et cetera, many to many ».
@@ -716,10 +718,14 @@ RELATION_ROWS = [
     pytest.param(({"caller": "main"},), "tester", [], 0, None, r"run lead \(tester\) may not call deployer: its callers are main", id="unnamed-caller-refused"),
     pytest.param(({"caller": "main"},), None, [], 0, None, "an agent outside galaius's runs may not call deployer", id="unnamed-anonymous-refused"),
     pytest.param(({"caller": "main"},), "person", [], 0, None, None, id="unnamed-person-starts"),
+    pytest.param(({"caller": "main"},), "session", [], 0, None, None, id="his-own-session-calls-as-the-coordinator"),
+    pytest.param(({"caller": "tester"},), "session", [], 0, None, r"a session the person opened \(main\) may not call deployer: its callers are tester", id="his-own-session-is-no-other-role"),
 ]
 
 
 def _asker(caller: str | None) -> Asker:
+    if caller == "session":
+        return Asker(kind="session", role=Asker.COORDINATOR)
     return Asker(kind="person") if caller == "person" else Asker(kind="anonymous") if caller is None else Asker(kind="run", run_id="lead", role=caller)
 
 
@@ -763,7 +769,7 @@ def test_a_spawn_takes_a_place_only_as_its_roles_relation_allows(at_work, starte
     (`SpawnLine.enter`, under the line's lock): a refused spawn takes none and says why in one line."""
     _deployer_policy(monkeypatch, written)
     _no_record_lock_under_the_line(monkeypatch)
-    parent = "lead" if caller not in (None, "person") else None
+    parent = "lead" if caller not in (None, "person", "session") else None
     if parent is not None:
         _ended("lead", agent=caller, session_id="s1", parent_run_id=None, cwd=str(tmp_path))
     for index, (above, working) in enumerate(there):
@@ -777,6 +783,31 @@ def test_a_spawn_takes_a_place_only_as_its_roles_relation_allows(at_work, starte
         assert line.enter(spawn).ahead is None   # a place taken, starting now
         return
     with pytest.raises(spawn_line.RelationRefused, match=refused):
+        line.enter(spawn)
+
+
+@pytest.mark.parametrize("written, chain, continues, refused", [
+    pytest.param(({"caller": "legal-director"},), ("deployer", "legal-director"), None, True, id="asked-back"),
+    pytest.param(({"caller": "legal-director"},), ("deployer", "tester", "legal-director"), None, True, id="asked-back-further-down"),
+    pytest.param(({"caller": "legal-director"},), ("deployer", "legal-director"), "run0", False, id="taking-that-run-over"),
+    pytest.param(({"caller": "legal-director"},), ("tester", "legal-director"), None, False, id="none-above"),
+    pytest.param(({"caller": "deployer"},), ("tester", "deployer"), None, False, id="a-helper-of-its-own-role"),
+    pytest.param((), ("deployer", "tester"), None, False, id="a-role-naming-no-caller"),
+])
+def test_a_role_naming_its_callers_never_starts_below_a_run_of_its_own(at_work, started, monkeypatch, tmp_path, written, chain, continues, refused):
+    """threat-modeler 2026-12-21: directors naming each other as callers could call back and forth without end (A asks B, B asks
+    a new A): the one above is asked, never a second one below it."""
+    _deployer_policy(monkeypatch, written)
+    _no_record_lock_under_the_line(monkeypatch)
+    for index, role in enumerate(chain):
+        _ended(f"run{index}", agent=role, session_id="s1", parent_run_id=f"run{index - 1}" if index else None, cwd=str(tmp_path))
+    spawn = Spawn(task="ship it", cwd=str(tmp_path), agent="deployer", parent_run_id=f"run{len(chain) - 1}", session_id="s1", continues=continues,
+                  asker=Asker(kind="run", run_id=f"run{len(chain) - 1}", role=chain[-1]))
+    line = SpawnLine(limit=8, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    if not refused:
+        assert line.enter(spawn).ahead is None
+        return
+    with pytest.raises(spawn_line.RelationRefused, match="already works above you .run0"):
         line.enter(spawn)
 
 
@@ -796,44 +827,68 @@ def test_a_waiting_spawn_of_a_role_keeping_one_run_is_refused_as_it_starts_once_
     assert "keeps one run on this PC" in line.describe(waiting.run_id[:8])
 
 
-#: (the run whose scope the process lives in — its role, "community" for a community entry's run —, an agent CLI among its
-#: ancestors, its environment, a systemd-run unit, allowed). code-reviewer r1 B1: no variable makes a process the deployer,
-#: nor an agent the person.
+#: (the role reserved, the run whose scope the process lives in — its role, "community" for a community entry's run —, the
+#: unit its nearest agent CLI ancestor runs in (None: no agent CLI above it), its environment, a systemd-run unit, allowed).
+#: code-reviewer r1 B1: no variable makes a process the deployer, nor an agent the person. 2026-12-21: an agent CLI he opened
+#: himself (his editor's scope, a terminal's, a login's) asks as the coordinator; one under a daemon or in a run's scope
+#: whose record is gone stays no one.
+EDITOR, TERMINAL, LOGIN, DAEMON = "app-com.microsoft.VSCode-143385.scope", "vte-spawn-0d1f.scope", "session-3.scope", "galaius-machine.service"
+RUN_SCOPE = "galaius-run-1a2b3c4d-1111-4222-8333-444455556666-f9d9a0b9.scope"
 REQUIRE_ROWS = [
-    pytest.param("deployer", False, {}, False, True, id="the-deployer"),
-    pytest.param("backend-engineer", False, {}, False, False, id="another-role"),
-    pytest.param("community", False, {}, False, False, id="a-community-run-as-deployer"),
-    pytest.param(None, False, {"GALAIUS_RUN_ID": "dep", "GALAIUS_PARENT_RUN_ID": "dep"}, False, True, id="the-person-naming-the-deployer-gains-nothing"),
-    pytest.param(None, True, {"GALAIUS_RUN_ID": "dep"}, False, False, id="an-editor-agent-naming-the-deployer"),
-    pytest.param(None, True, {}, False, False, id="an-editor-agent-with-its-conversation-cleared"),
-    pytest.param(None, False, {Caller.THREAD[-1]: "conversation"}, False, False, id="an-agent-conversations-shell"),
-    pytest.param(None, False, {}, True, False, id="a-systemd-run-unit"),
-    pytest.param(None, False, {}, False, True, id="the-person"),
+    pytest.param("deployer", "deployer", None, {}, False, True, id="the-deployer"),
+    pytest.param("deployer", "backend-engineer", None, {}, False, False, id="another-role"),
+    pytest.param("deployer", "community", None, {}, False, False, id="a-community-run-as-deployer"),
+    pytest.param("deployer", None, None, {"GALAIUS_RUN_ID": "dep", "GALAIUS_PARENT_RUN_ID": "dep"}, False, True, id="the-person-naming-the-deployer-gains-nothing"),
+    pytest.param("deployer", None, EDITOR, {"GALAIUS_RUN_ID": "dep"}, False, False, id="an-editor-agent-naming-the-deployer"),
+    pytest.param("deployer", None, EDITOR, {}, False, False, id="an-editor-agent-with-its-conversation-cleared"),
+    pytest.param("deployer", None, None, {Caller.THREAD[-1]: "conversation"}, False, False, id="an-agent-conversations-shell"),
+    pytest.param("deployer", None, None, {}, True, False, id="a-systemd-run-unit"),
+    pytest.param("deployer", None, None, {}, False, True, id="the-person"),
+    pytest.param("main", None, EDITOR, {Caller.THREAD[-1]: "conversation"}, False, True, id="his-editors-agent-is-the-coordinator"),
+    pytest.param("main", None, TERMINAL, {}, False, True, id="his-terminals-agent-is-the-coordinator"),
+    pytest.param("main", None, LOGIN, {}, False, True, id="his-logins-agent-is-the-coordinator"),
+    *(pytest.param("main", None, unit, {}, False, False, id=f"an-agent-in-{unit.partition('-')[0]}-{index}-scope-is-no-one")
+      for index, unit in enumerate(("galaius-task-0b4986a8e735.scope", "galaius-deploy-20261221T133330Z-queue.scope", "tmux-spawn-9f1c.scope",
+                                    "snap.code.code-1.scope", "docker-0a1b.scope", "run-r1.scope", "session-c3x.scope"))),
+    pytest.param("main", None, DAEMON, {Caller.THREAD[-1]: "conversation"}, False, False, id="a-daemons-agent-is-no-one"),
+    pytest.param("main", None, RUN_SCOPE, {}, False, False, id="an-agent-in-a-run-scope-is-no-session"),
+    pytest.param("main", None, None, {Caller.THREAD[-1]: "conversation"}, False, False, id="a-conversation-variable-alone-is-no-session"),
+    pytest.param("main", None, EDITOR, {}, True, False, id="a-systemd-run-unit-under-an-editor-is-no-one"),
+    pytest.param("main", "gone", EDITOR, {}, False, False, id="a-run-scope-without-its-record-is-no-session"),
 ]
 
 
-@pytest.mark.parametrize("scope, under_agent, environment, unowned, allowed", REQUIRE_ROWS)
-def test_an_act_reserved_to_a_role_passes_its_runs_and_the_person_only(monkeypatch, capsys, tmp_path, scope, under_agent, environment, unowned, allowed):
+@pytest.mark.parametrize("role, scope, agent_unit, environment, unowned, allowed", REQUIRE_ROWS)
+def test_an_act_reserved_to_a_role_passes_its_runs_and_the_person_only(monkeypatch, capsys, tmp_path, role, scope, agent_unit, environment, unowned, allowed):
     """`galaius agents require-role deployer`, run first by `deploy.sh` (owner 2026-11-08 « it's only the service for the agent
     that's supposed to deploy that's deploying »), reads who asks from the process (`Asker.here`): refused, it says who
     asks in one line and exits 3."""
     register_run(run_id="dep", agent="deployer")
-    if scope is not None:
+    if scope not in (None, "gone"):
         register_run(run_id="asker", agent="deployer" if scope == "community" else scope,
                      **({"community": CommunityAgent(entry=uuid.UUID(int=7), kind="skill", title="Ship", author="someone/skills",
                                                      instructions="Ship.", digest="0" * 64, nonce="n0nce")} if scope == "community" else {}))
     monkeypatch.setattr(Caller, "scope_run", classmethod(lambda cls, pid: "asker" if scope is not None else None))
     monkeypatch.setattr(spawn_line.messaging.reg, "ancestor_run", lambda: None)
     monkeypatch.setattr(spawn_line.messaging, "process_ancestry", lambda pid: ((4242, 1),))
-    monkeypatch.setattr(spawn_line.messaging, "process_program", lambda pid: "claude" if under_agent else "bash")
+    monkeypatch.setattr(spawn_line.messaging, "process_program", lambda pid: "claude" if agent_unit is not None else "bash")
+    monkeypatch.setattr(processes, "process_unit", lambda pid: agent_unit if pid == 4242 else None)
+    monkeypatch.setattr(processes, "systemd_booted", lambda: True)
     monkeypatch.setattr(Caller, "unowned", lambda self: unowned)
     monkeypatch.setattr(Caller, "current", classmethod(lambda cls: Caller(environment=environment, cwd=tmp_path, pid=os.getpid())))
     if allowed:
-        agents_require_role("deployer")
+        agents_require_role(role)
         return
     with pytest.raises(SystemExit) as refused:
-        agents_require_role("deployer")
-    assert refused.value.code == 3 and capsys.readouterr().err.startswith("REFUSED: only the deployer does this")
+        agents_require_role(role)
+    assert refused.value.code == 3 and capsys.readouterr().err.startswith(f"REFUSED: only the {role} does this")
+
+
+def test_without_systemd_no_agent_cli_is_his_own_session(monkeypatch):
+    """A system with no unit to read (macOS, Windows) cannot tell an agent CLI he opened from one a daemon started: none is his."""
+    monkeypatch.setattr(processes, "systemd_booted", lambda: False)
+    monkeypatch.setattr(processes, "process_unit", lambda pid: EDITOR)
+    assert not processes.person_opened(4242)
 
 
 def _place(run_id: str, **fields) -> dict:

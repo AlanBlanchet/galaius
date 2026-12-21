@@ -524,7 +524,7 @@ def test_a_created_file_is_served_only_from_the_copy_create_file_kept_for_that_r
     for THAT web run (`RunFiles`, keyed on its bytes); a step naming a file (a refused `create_file(path=".env")`, a read
     of his taxes) makes nothing reachable. A file larger than one answer comes in full parts, the last shorter, each
     naming its place in the whole (a video edit_video kept)."""
-    from galaius_core import FILE_CONTENT_TYPES, MACHINE_AGENT_MEDIA, file_key
+    from galaius_core import FILE_CONTENT_TYPES, FileStory, HandedFile, MACHINE_AGENT_MEDIA, file_key
     agents = _agents(base, tmp_path, run_agents=False)
     mine, foreign = str(uuid4()), str(uuid4())
     for run_id in (mine, foreign):
@@ -536,7 +536,8 @@ def test_a_created_file_is_served_only_from_the_copy_create_file_kept_for_that_r
         (base / "project" / "summary.docx").write_bytes(content)
         reg.events_path(mine).write_text(json.dumps({"kind": "tool", "tool": "mcp__galaius__create_file", "tool_input": json.dumps({"path": "summary.docx"})}) + "\n")
     else:
-        assert reg.RunFiles.keep(foreign if case == "kept for another run" else mine, content, ".docx") == key
+        entry = HandedFile(key=key, name="Devis.docx", story=FileStory(maker=mine, kept_from="clients/annexe.docx"))
+        assert reg.RunFiles.keep(foreign if case == "kept for another run" else mine, content, ".docx", entry=entry) == key
     request = _request("media", run_id=mine, name=key)
     if not served:
         with pytest.raises(PermissionError):
@@ -546,6 +547,7 @@ def test_a_created_file_is_served_only_from_the_copy_create_file_kept_for_that_r
     while parts[-1].end < parts[-1].size:
         parts.append(_answer(agents, _request("media", run_id=mine, name=key, offset=parts[-1].end)).file)
     assert [len(part.content) for part in parts] == ([MACHINE_AGENT_MEDIA, MACHINE_AGENT_MEDIA, 4] if len(content) > MACHINE_AGENT_MEDIA else [len(content)])
+    assert [part.story and part.story.kept_from for part in parts] == ["clients/annexe.docx", *[None] * (len(parts) - 1)], "where it was found comes with the first part"
     assert {part.content_type for part in parts} == {FILE_CONTENT_TYPES[".docx"]} and b"".join(part.content for part in parts) == content
     with pytest.raises(PermissionError, match="ends before"):
         _answer(agents, _request("media", run_id=mine, name=key, offset=len(content)))
