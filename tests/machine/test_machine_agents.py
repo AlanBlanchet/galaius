@@ -878,15 +878,15 @@ def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_ses
     turns = []
     monkeypatch.setattr("galaius.machine.agents.launch_editor_turn", lambda provider, run, text, *, environment: turns.append(text))
     _no_live_claude.append({"pid": 4242, "sessionId": str(editor), "kind": "interactive", "status": "busy"})
-    request = _request("continue", session_id=str(editor), text="go")
+    request = _request("continue", session_id=str(editor), text="go", origin="typed")
     kept = _answer(agents, request)
     run = reg.get_run(str(kept.run_id))
     assert turns == [] and kept.reads_at == "next_step" and "editor" in kept.detail
     assert (run.status, run.pid, run.provider_session_id, run.continues_session) == ("done", None, str(editor), str(editor))
     assert [(item.kind, item.source, item.run_id) for item in agents.runs.read()] == [("continued", editor, kept.run_id)]
     assert _answer(agents, request).run_id == kept.run_id                                   # asked again: once
-    again = _answer(agents, _request("continue", session_id=str(editor), text="and this"))   # the run already continuing it
-    sent = _answer(agents, _request("send", run_id=str(kept.run_id), text="a third"))         # written in that run's own pane
+    again = _answer(agents, _request("continue", session_id=str(editor), text="and this", origin="carried"))   # the run already continuing it
+    sent = _answer(agents, _request("send", run_id=str(kept.run_id), text="a third", origin="typed"))         # written in that run's own pane
     assert again.run_id == sent.run_id == kept.run_id and len(agents.runs.read()) == 1 and turns == [] and sent.reads_at == "next_step"
     assert [event.text for event in reg.read_messages(str(kept.run_id))] == ["go", "and this", "a third"]
     assert _hook_reads(tmp_path, uuid4()) == ""                                              # another session's hook: not its words
@@ -896,7 +896,9 @@ def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_ses
     with transcript.open("a", encoding="utf-8") as handle:                                   # read: the session's own transcript holds it
         handle.write(json.dumps({"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [read]}}, ensure_ascii=False) + "\n")
     assert agents._read_messages(kept.run_id) == (sent.request_id, again.request_id, request.id)
-    assert read == editor_hook.handed(["go", "and this", "a third"]) and _hook_reads(tmp_path, editor, "Stop") == ""
+    # Only what the server's signed request said he typed is his; words it carried along are passed on as information.
+    assert read == editor_hook.handed([(editor_hook.PERSON, "go"), (editor_hook.RELAYED, "and this"), (editor_hook.PERSON, "a third")])
+    assert _hook_reads(tmp_path, editor, "Stop") == ""
     _no_live_claude.clear()
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
     later = _answer(agents, _request("continue", session_id=str(editor), text="closed there now"))
@@ -920,14 +922,14 @@ def test_a_message_kept_for_his_editor_names_its_picture_and_a_cli_that_cannot_s
     _no_live_claude.append({"pid": 4242, "sessionId": str(editor)})
     kept = _answer(agents, _request("continue", session_id=str(editor), text="look"))
     assert kept.reads_at == "turn_end"   # at rest in his editor: read when its next turn opens, never said « next step »
-    assert _hook_reads(tmp_path, editor) == editor_hook.handed([reg.RunMedia.mentioned("look", [reg.RunMedia.path(str(kept.run_id), shot)])])
+    assert _hook_reads(tmp_path, editor) == editor_hook.handed([(editor_hook.RELAYED, reg.RunMedia.mentioned("look", [reg.RunMedia.path(str(kept.run_id), shot)]))])
 
     def unknown(self):
         raise subprocess.CalledProcessError(1, "claude")
     monkeypatch.setattr(ClaudeCodeProvider, "live_sessions", unknown)
     monkeypatch.setattr(reg.RunMedia, "keep", classmethod(lambda cls, run_id, images: ()))
     assert _answer(agents, _request("continue", session_id=str(editor), text="still there?")).run_id == kept.run_id
-    assert turns == [] and _hook_reads(tmp_path, editor, "UserPromptSubmit") == editor_hook.handed(["still there?"])
+    assert turns == [] and _hook_reads(tmp_path, editor, "UserPromptSubmit") == editor_hook.handed([(editor_hook.RELAYED, "still there?")])
 
 
 def test_the_hook_that_hands_a_kept_message_is_installed_in_claude_s_settings_beside_what_is_there(
@@ -964,7 +966,7 @@ def test_the_hook_that_hands_a_kept_message_is_installed_in_claude_s_settings_be
     settings.write_text("{ not json")
     with pytest.raises(AgentRefused, match="cannot hand it your message") as refused:
         _answer(agents, _request("continue", session_id=str(editor), text="lost?"))
-    assert refused.value.refusal.reason == "in_editor" and _hook_reads(tmp_path, editor) == editor_hook.handed(["go"])
+    assert refused.value.refusal.reason == "in_editor" and _hook_reads(tmp_path, editor) == editor_hook.handed([(editor_hook.RELAYED, "go")])
     assert _answer(agents, _request("sessions")).sessions                                      # still listed; the fault is logged
 
 

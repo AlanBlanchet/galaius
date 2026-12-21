@@ -44,6 +44,7 @@ from galaius.account.caller import RUN_VARIABLES, Caller
 from galaius.agents.transport.events import AgentEvent, MessageFields, RunCut
 from galaius.agents.providers import PROVIDERS, AgentProvider, _safe_process_detail, provider_for
 from galaius.agents.catalog.relations import card, heading
+from galaius import editor_hook
 from galaius.inbox_hook import HEADING, OPERATOR
 from galaius.host.processes import process_started, share_malloc_arenas
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
@@ -316,6 +317,9 @@ class EditorTurn(MessageTurn):
     #: so a turn in a folder placed from the web carries its own (`PROJECT_SETTINGS_OFF`, `UNTRUSTED_FOLDERS`).
     marks: dict[Annotated[str, Field(max_length=80)], Annotated[str, Field(max_length=32_000)]] = Field(
         default_factory=dict, max_length=8, exclude_if=lambda value: not value)
+    #: The person typed these words himself, as the server's signed request said (`AgentMessageSpec.origin`): kept for his
+    #: editor, only such a message is handed on as his (`kept_elsewhere`). Left out when not: an older dispatcher reads it.
+    typed: bool = Field(default=False, exclude_if=lambda value: not value)
     policed = False
 
     @classmethod
@@ -339,8 +343,8 @@ class EditorTurn(MessageTurn):
     def kept_elsewhere(self, run: reg.AgentRun, prompt: str, message_id: str, sender: str) -> bool:
         """His editor holds the conversation open (or its CLI cannot say): no turn starts beside it — one conversation,
         one writer, whoever wrote (2026-12-21: an agent's message to the run continuing his session would have resumed
-        it beside the editor). `prompt` is kept for the editor's own process under its sender's heading (the person's for
-        his own words, an agent's otherwise). Raises what keeping raised: never a turn then either."""
+        it beside the editor). `prompt` is kept for the editor's own process under its sender's heading (the person's only
+        for words the server said he typed, an agent's for an agent's). Raises what keeping raised: never a turn then either."""
         # Circular layers: machine imports this module.
         from galaius.machine.agents import continues_in_place, require_continue
         from galaius.machine.connection.runner import MachineRunner
@@ -357,7 +361,8 @@ class EditorTurn(MessageTurn):
             except AgentRefused as refused:
                 if refused.refusal.reason != "in_editor":
                     raise
-                editor.keep_as(run, prompt, message_id, his=sender == reg.PERSON_SENDER)
+                who = editor_hook.AGENT if sender != reg.PERSON_SENDER else editor_hook.PERSON if self.typed else editor_hook.RELAYED
+                editor.keep_as(run, prompt, message_id, who=who)
                 return True
         return False
 
