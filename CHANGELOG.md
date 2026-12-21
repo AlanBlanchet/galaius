@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A coordinator's answer is reviewed (reflection, frustration analysis) only for what you wrote, and the review is handed your words as you wrote them. A run that took over from another is never taken for one you started: its brief is the runtime's, not yours. A review's report wakes no one, even when it waited for a place or its coordinator or itself was replaced meanwhile: its open rows are on the coordinator's next turn. (A review's report could open a new coordinator turn, which ended, and was reviewed again: seven coordinators in half an hour, one acting on a message you never wrote.)
+- An agent that had answered is never read as cut because a note came after its answer: only a turn begun since makes it cut.
 - A question an agent puts to you is one you can answer: never about its own tests, guards, copies or checks, never the same thing twice in a conversation (the next run of it gets your answer, or your silence, handed back), one language per card, one short line under each answer saying what happens for you, and read cold by a small model before it shows when your server offers one. A run that takes over inherits the waiting card instead of asking again, and your answer reaches it.
 - `ask_owner` says what silence means: a card you do not answer decides nothing, and its act stays not done.
 - An agent asking for another on a model its role's rule does not rank is refused by the call itself: `galaius agents spawn --model` exits 2 with the reason and prints no id, the `agent_spawn` tool answers the same error, delegations and community agents included. Before, with every place taken, the call printed an id and exited 0, and the line refused the model minutes later.

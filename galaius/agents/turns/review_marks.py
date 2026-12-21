@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from functools import lru_cache
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -52,6 +53,17 @@ class Marks(BaseModel):
 def read() -> Marks:
     with reg.shared_state(STATE) as (raw, _write, _keep):
         return Marks.read(raw)
+
+
+def seen() -> Marks:
+    """The marks as last written, read without their lock, for a reader that never changes them (`relations._open`, asked
+    under a run's own lock)."""
+    return _parsed(reg.shared_state_seen(STATE))
+
+
+@lru_cache(maxsize=1)
+def _parsed(raw: bytes | None) -> Marks:
+    return Marks.read(raw)
 
 
 def update(change: Callable[[Marks], Marks]) -> None:
