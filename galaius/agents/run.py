@@ -167,6 +167,34 @@ def rank_candidates(
     return rank(model, env, providers=providers, weights=weights, role=role, among=among).candidates
 
 
+def rank_below(
+    model: str, env: dict[str, str], *, providers: Sequence[AgentProvider], weights: str = "",
+    among: Mapping[str, Sequence[UUID]] | None = None, above: Sequence[reg.LaunchCandidate] = (),
+) -> tuple[reg.LaunchCandidate, ...]:
+    """The rows a launch walks once none of `above`, the ones clearing the rule `model`, can take it: the rule without its quality
+    floors (`Criteria.below`), best score first, its price caps, capabilities and program clauses kept; () for a rule with none or a
+    plain model id. The floor is the role's first choice, never a wall (owner 2026-11-25 « if top models aren't available, we select
+    the ones under it until we find one »; 2026-12-21: every start asking for the top 7 % waited nine hours for Fable, Opus open).
+    A rule no model of the whole catalogue clears is a mistake in the rule, said as such: nothing stands under it.
+    A list apart: what a role's rule clears is still what the screens count and what an agent's `--model` may name (`_clearing`)."""
+    policy = load_policy() if model.startswith("@") else None
+    rule = policy.rule(model) if policy is not None else model
+    if not is_criterion(rule):
+        return ()
+    try:
+        criteria = Criteria.parse(rule)
+        lower = criteria.below()
+        if lower is None or (not above and not criteria.qualifying(available_only=False)):
+            return ()
+        rows, _ = _ranked_candidates(str(lower), env, providers=providers, weights=weights, policy=policy, among=among, value=None)
+    except (CriteriaError, ModelUnavailable) as error:
+        log.info("no row under %r: %s", rule, error)
+        return ()
+    listed = {(row.provider, row.model) for row in above}
+    after = max((row.rank for row in above), default=-1) + 1
+    return tuple(row.model_copy(update={"rank": row.rank + after}) for row in rows if (row.provider, row.model) not in listed)
+
+
 def rank(
     model: str, env: dict[str, str], *, providers: Sequence[AgentProvider], weights: str = "",
     role: str | None = None, policy: Policy | None = None, among: Mapping[str, Sequence[UUID]] | None = None,
@@ -257,10 +285,10 @@ def _held_keys(pinned: RunSubscription, rule: str) -> dict[str, list[RunSubscrip
 
 
 def _ranked_candidates(
-    model: str, env: dict[str, str], *, providers: Sequence[AgentProvider], weights: str, policy: Policy,
-    among: Mapping[str, Sequence[UUID]] | None = None, value: ValueRule = ValueRule(),
+    model: str, env: dict[str, str], *, providers: Sequence[AgentProvider], weights: str, policy: Policy | None,
+    among: Mapping[str, Sequence[UUID]] | None = None, value: ValueRule | None = ValueRule(),
 ) -> tuple[tuple[reg.LaunchCandidate, ...], tuple[Valued, ...]]:
-    """Candidates in the order `value` (the role's relation) sets over the runnable pool (prices at the one `TokenMix()`), and each
+    """Candidates in the order `value` (the role's relation; None: none, the rule's own order) sets over the runnable pool (prices at the one `TokenMix()`), and each
     valued model's numbers (none for a plain model id or a server-ranked list). `among`: per key program, the subscriptions a launch may run it on (their vendor lists
     bound its ids); None: every key held here (a ranking no launch follows)."""
     if model.startswith("@"):
@@ -345,6 +373,14 @@ def _clearing(first: tuple[reg.LaunchCandidate, ...], role_list: tuple[reg.Launc
     return kept
 
 
+def _passed_for_a_limit(candidates: Sequence[reg.LaunchCandidate], skipped: Sequence[reg.SkippedCandidate], chosen: int) -> reg.FellBack | None:
+    """The first model ranked above the `chosen` one that a limit kept from this start: what the run says it fell back from, and
+    until when. None when a limit passed none over."""
+    limited = {entry.candidate: entry for entry in reversed(skipped) if entry.reason in ("quota_exceeded", "overloaded")}
+    first = next((limited[one] for one in candidates[:chosen] if one in limited and one.model != candidates[chosen].model), None)
+    return None if first is None else reg.FellBack(model=first.candidate.model, resets_at=first.until)
+
+
 def _without_withdrawn(candidates: tuple[reg.LaunchCandidate, ...]) -> tuple[reg.LaunchCandidate, ...]:
     """A criterion's list less every model the vendor said may not exist, while its catalogue entry is the one it said it of
     (`quota.withdrawn`): such a model is no fallback, it only costs a refused start per walk (claude-opus-4-7-20260416,
@@ -397,7 +433,7 @@ def _noted_until(provider: str, model: str, logins: Sequence[UUID | None]) -> fl
     runs on the next: a model noted on the first login was ranked last while the second one served it). Every
     login held: the first's note stands, as it did."""
     open_logins = [login for login in logins if admission.Hold.usage(provider, login) is None] or list(logins[:1])
-    entries = [quota.shut(provider, model, subscription=login) for login in open_logins]
+    entries = [quota.shut(provider, model, subscription=login, usage_only=True) for login in open_logins]
     if not entries or any(entry is None for entry in entries):
         return None
     return min((entry.until for entry in entries if entry is not None and entry.until is not None), default=None)
@@ -1853,15 +1889,23 @@ async def run_agent(
         among.setdefault(choice.provider, []).append(choice.subscription_id)
     if pinned is not None and pinned.subscription_id is not None:
         among.setdefault(Subscription.of(pinned.subscription_id).program.name, []).append(pinned.subscription_id)
-    candidates = rank_candidates(model, environment, providers=pool, weights=weights, role=agent, among=among)
+    refused_rule: ModelUnavailable | None = None
+    try:
+        candidates = rank_candidates(model, environment, providers=pool, weights=weights, role=agent, among=among)
+    except ModelUnavailable as error:   # nothing clears the rule here: the rows under it, else what it says
+        candidates, refused_rule = (), error
+    under = rank_below(model, environment, providers=pool, weights=weights, among=among, above=candidates)
+    if refused_rule is not None and not under:
+        raise refused_rule
     if asked_model and asked_model != model:
         # An explicit model is honoured while it has usage; its role's own list follows it, so a model with none falls back
         # (the walk passes a cooled candidate over and records it in `skipped`) — owner 2026-11-20 « If fable is not available
         # it should fallback ».
         first = rank_candidates(asked_model, environment, providers=pool, weights=weights, role=agent, among=among)
         if parent is not None or ancestor is not None:   # an agent's start: it names a parent (recorded here or not) or descends from a run
-            first = _clearing(first, candidates, agent=agent, asked=asked_model)
+            first = _clearing(first, candidates or under, agent=agent, asked=asked_model)
         candidates = tuple({(c.provider, c.model): c for c in (*first, *candidates)}.values())
+    candidates = (*candidates, *(row for row in under if (row.provider, row.model) not in {(c.provider, c.model) for c in candidates}))
     skipped: list[reg.SkippedCandidate] = []
     #: How many children this run has already handed to the vendor that owns session ids.
     #: The first gets the run id itself, so `claude --resume <run_id>` works; a later one
@@ -1954,10 +1998,15 @@ async def run_agent(
     #: Candidates passed over only because this login was refused them before, or because its check did not complete: asked again,
     #: once, when nothing else started — the same never-a-veto rule as a quota note, at the cost of one refused start.
     remembered: list[int] = []
+    not_served: set[int] = set()   # of them, the models the vendor or the program does not serve this account
     asking_again = False
     while pending or (chosen is None and remembered and not asking_again):
         if not pending:
             asking_again = True
+            if waits:   # a login reopens: what this account is not served is no candidate, never asked again instead of waiting
+                remembered = [index for index in remembered if index not in not_served]
+                if not remembered:
+                    break
             pending.extend(remembered)
             skipped = [entry for entry in skipped if entry.candidate not in (candidates[index] for index in remembered)]
         index = pending.popleft()
@@ -2053,6 +2102,7 @@ async def run_agent(
         if reason is None and not asking_again \
                 and (asked_again := quota.unsupported_until(candidate.provider, candidate.model, login=login)):
             remembered.append(index)
+            not_served.add(index)
             skipped.append(_skip_record(candidate, _skip("model_capability_unsupported", _unsupported_message(
                 candidate, f"remembered; asked again after "
                            f"{datetime.fromtimestamp(asked_again, UTC).isoformat(timespec='seconds')}")), until=asked_again))
@@ -2062,6 +2112,7 @@ async def run_agent(
         if reason is None and not asking_again and not routed and resolved_model \
                 and (served := candidate_provider.served_models(candidate_env)) is not None and resolved_model.rsplit("/", 1)[-1] not in served:
             remembered.append(index)
+            not_served.add(index)
             skipped.append(_skip_record(candidate, _skip("model_capability_unsupported", _unsupported_message(
                 candidate, f"its program lists {', '.join(sorted(served))} for this login"))))
             continue
@@ -2319,6 +2370,9 @@ async def run_agent(
         agent_ref=selected_ref, definition_path=definition_path, fence=fence, subscription=pinned, lends=lends, media=shown,
         login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin,
     )
+    if (passed := _passed_for_a_limit(candidates, skipped, chosen_index)) is not None:
+        with reg.record_lock(run_id):
+            reg.note_fell_back_locked(run_id, passed)
     # This launch takes over its role's earlier ones under the same launcher that its vendor refused before a turn.
     reg.take_over_refused(registered)
     pump = asyncio.create_task(_reap(run_id, process, registered.lifecycle_token))

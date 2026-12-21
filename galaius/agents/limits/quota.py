@@ -140,7 +140,9 @@ WINDOWS: dict[str, float] = {
 #: read as the account's week (`WINDOWS` only gives its length).
 POOLS: dict[str, str] = {"seven_day_opus": "opus", "seven_day_sonnet": "sonnet", "seven_day_overage_included": "fable"}
 POOL_TOKENS = frozenset(POOLS.values())
-_POOL_IN_TEXT = re.compile(rf"reached your ({'|'.join(sorted(POOL_TOKENS))}) limit", re.IGNORECASE)
+#: Both wordings name the pool: « You've reached your Fable limit », and since 2026-12 « You've hit your Fable limit · resets Dec 27,
+#: 8pm ». The second, read as the account's window, held the whole login: no Opus start for days (2026-12-21).
+_POOL_IN_TEXT = re.compile(rf"\b(?:reached|hit) your (?:\w+ )?({'|'.join(sorted(POOL_TOKENS))}) limit", re.IGNORECASE)
 
 #: Where a pool's reading stops new runs on its login, in percent: a weekly default. The
 #: wire carries no pool window, so the account's own thresholds (`SubscriptionPolicy`) cannot hold it; this PC does, for this
@@ -610,10 +612,22 @@ def blocked_until(provider: str, model: str | None, *, subscription: UUID | None
     return max(untils, default=None)
 
 
-def shut(provider: str, model: str | None, *, subscription: UUID | None = None, now: float | None = None) -> ShutEntry | None:
+def not_served(provider: str, model: str | None, *, subscription: UUID | None = None, now: float | None = None) -> float | None:
+    """When a turn asks this login for `model` again, its vendor having refused the model to the account it is signed in as
+    (`record_unsupported`); None when it never did, or when this PC never learned which account that is. The account is read only when
+    the model was refused to one."""
+    moment = time.time() if now is None else now
+    if not any(key.startswith(f"{model or ''}@") for key in _blocks(provider, None, moment)):
+        return None
+    account = noted_login(provider, subscription)
+    return unsupported_until(provider, model, login=account, now=moment) if account else None
+
+
+def shut(provider: str, model: str | None, *, subscription: UUID | None = None, now: float | None = None, usage_only: bool = False) -> ShutEntry | None:
     """What holds `model` back on this login at `now`, or None when it can take a turn: the login's own sign-in lost or usage
-    window shut (every model of it), else the model's own block or its family's pool (`POOLS`) — the one that ends last. The one
-    read the model walk (`agents.limits.walk`) takes a row's state from, never a second reading of the blocks."""
+    window shut (every model of it), else the model's own block or its family's pool (`POOLS`) — the one that ends last — or the
+    model its vendor does not serve this account (`not_served`; left out with `usage_only`). The one read the model walk
+    (`agents.limits.walk`) takes a row's state from, never a second reading of the blocks."""
     moment = time.time() if now is None else now
     login = str(subscription) if subscription is not None else ""
     if (pause := login_pause(provider, subscription=subscription, now=moment)) is not None:
@@ -627,7 +641,8 @@ def shut(provider: str, model: str | None, *, subscription: UUID | None = None, 
     if overloaded:
         held.append((model or "", max(overloaded, key=lambda block: block.until)))
     if not held:
-        return None
+        until = None if usage_only else not_served(provider, model, subscription=subscription, now=moment)
+        return None if until is None else ShutEntry(provider=provider, login=login, reason="limit", until=until, model=model)
     key, block = max(held, key=lambda found: found[1].until)
     return ShutEntry(provider=provider, login=login, reason=block.reason, until=block.until, count=block.count,
                      **({"family": key.removeprefix("~")} if key.startswith("~") else {"model": model}))
@@ -1058,6 +1073,8 @@ class Pause(BaseModel):
         answered after the refusal (`lifted_after`: a vendor reopens before the instant it names)."""
         if self.reason == "login_lost":
             return True
+        if _POOL_IN_TEXT.search(self.said):
+            return False   # one model family's pool, kept by an older galaius as the login's window: its other models answer
         return self.until is not None and now < self.until and lifted_after(provider, self.at, subscription=subscription) is None
 
 

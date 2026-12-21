@@ -320,11 +320,14 @@ def _queue_message(
         with reg.record_lock(recipient := reg.resolve_run_id(run_id) or run_id):
             if (repeat := Delivery.repeat(recipient, message_id)) is not None:
                 return repeat
-    if reg.get_run(speaker) is not None:
+    if reg.get_run(speaker) is not None or reg.is_session_sender(speaker):
         named = reg.resolve_run_id(run_id) or run_id
         run_id = relations.live(named)  # a run handed off: its successor reads it
         if run_id == speaker != named:
             return Delivery(state="error", text=f"ERROR: {named[:8]} handed its work to you: you are the run it would reach.", run_id=named)
+        if run_id != named and reg.get_run(run_id) is None and turn.policed:
+            # Its successor waits in line, no record yet: recorded on the run named, whose dispatcher adds it to that brief.
+            run_id = named
     turn = agent_queue.EditorTurn.taking(turn, reg.get_run(reg.resolve_run_id(run_id) or run_id))
     run, error = check_deliverable(run_id, sender=None if across_conversations else speaker, policed=turn.policed)
     if error:
@@ -459,7 +462,7 @@ def wait_for_start(delivery: Delivery, *, timeout: float = 10.0, interval: float
             return "queued delivery disappeared"
         if item.state in ("failed", "cancelled", "uncertain"):
             return item.error or f"queued delivery {item.state}"
-        if item.state == "replied":
+        if item.state in ("handed", "replied"):
             return None
         run = reg.get_run(delivery.run_id)
         if item.state == "running" and run is not None and run.process_running():
@@ -496,6 +499,9 @@ async def wait_for_reply(delivery: Delivery) -> str:
     if item.state == "cancelled":
         delivery.state = "error"
         return "ERROR: queued delivery was cancelled."
+    if item.state == "handed":
+        delivery.state = "error"
+        return f"ERROR: no reply here: the message is {item.error}; its reply comes from that run."
     if item.state == "failed":
         delivery.state = "error"
         return f"ERROR: queued delivery failed. {item.error}".strip()
