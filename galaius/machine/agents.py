@@ -60,6 +60,7 @@ from galaius.agents.run import launch_editor_turn, load_policy, rank_candidates,
 from galaius.agents.limits.try_login import try_login
 from galaius.agents.policy import Policy
 from galaius.agents.limits.warm import WarmStart
+from galaius import editor_hook
 from galaius.config.user import UserConfig
 from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered, available
 from galaius.machine.editors import EDITOR_SESSIONS_MAX, EditorConversations
@@ -1707,14 +1708,20 @@ class MachineAgents(BaseModel):
         the request's id (`EditorTurn`) and started by the run's dispatcher once the turn before it ended, one at a time, in
         the order sent: a message sent while it answers is read after that turn's next tool call where its CLI reads
         mid-turn (`next_step`), else waits for its end (`turn_end`), as a session's does. A run that continues his
-        editor's own session (`continues_in_place`) is refused while another process holds that session open
-        (`EditorConversations.refuse_open`): one conversation, one writer. The images it shows (`media`, the run's own)
-        are named to it by their files."""
+        editor's own session (`continues_in_place`) starts no turn while another process holds that session open
+        (`EditorConversations.refuse_open`): one conversation, one writer — his words are kept for that process
+        (`EditorConversations.kept`), refused only where its CLI cannot hand them over. The images it shows (`media`, the
+        run's own) are named to it by their files."""
         require_continue(self.continue_conversations)
         if continues_in_place(run):
             for editor in EditorConversations.every(self):
                 if editor.provider.name == run.provider:
-                    editor.refuse_open(UUID(run.provider_session_id or run.run_id), besides=run.pid)
+                    try:
+                        editor.refuse_open(UUID(run.provider_session_id or run.run_id), besides=run.pid)
+                    except AgentRefused as refused:
+                        if refused.refusal.reason != "in_editor" or (kept := editor.kept(run, text, request_id=request_id, media=media)) is None:
+                            raise
+                        return kept
         if not first:
             delivery = deliver_message(run.run_id, text, sender=reg.PERSON_SENDER, environment=self.environment_in(Path(run.cwd)),
                                        message_id=str(request_id), turn=agent_queue.EditorTurn(media=media, marks=self.folder_marks(Path(run.cwd))))
@@ -1732,6 +1739,19 @@ class MachineAgents(BaseModel):
                 reg.finish(run.run_id, exit_code=1, first=reg.raw_line_count(run.run_id))  # never left "running" by a turn that did not start
                 raise
         return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="sent", reads_at="now")
+
+    def keep_for_editor(self, run: reg.AgentRun, text: str, *, request_id: UUID, inbox: Path, media: tuple[str, ...] = ()) -> MachineAgentAnswer:
+        """His words to a conversation his editor holds open, kept in `inbox` for that session's own process
+        (`galaius.editor_hook`: it reads them at its next step) — never a turn started beside it. The opt-in is checked as on
+        every turn; `run` (the one continuing that session) records them once per request, so the web shows them where it
+        shows the conversation; the images they show (`media`, the run's own) are named to it by their files."""
+        require_continue(self.continue_conversations)
+        with _TURN_LOCKS.setdefault(run.run_id, threading.Lock()):
+            if reg.message_for(run.run_id, str(request_id)) is None:
+                reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text=text, event_id=str(request_id), media=media)
+            said = reg.RunMedia.mentioned(text, (reg.RunMedia.path(run.run_id, name) for name in media))
+            editor_hook.keep(inbox, str(run.provider_session_id), str(request_id), said)
+        return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="kept for the conversation open in your editor", reads_at="next_step")
 
     # ---- logs ------------------------------------------------------------------------------------
 

@@ -1,6 +1,7 @@
 """The owner's own editor conversations on this PC, one kind per agent CLI (`EditorConversations`): those the web offers him
 to continue, and one continued here — Claude's: that very session, never a copy beside it (one conversation, one
-coordinator), and never while another process holds it open. `MachineAgents` asks every kind in its program's order
+coordinator), and never written while another process holds it open: his words are then kept for that process, which
+reads them at its next step (`galaius.editor_hook`). `MachineAgents` asks every kind in its program's order
 (`EditorConversations.every`); a CLI with editor conversations is one subclass naming its provider."""
 
 from __future__ import annotations
@@ -9,8 +10,10 @@ import asyncio
 import calendar
 import json
 import logging
+import os
 import stat
 import subprocess
+import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -23,6 +26,7 @@ from galaius.agents import registry as reg
 from galaius.agents.host import ConversationRefused
 from galaius.agents.providers import AgentProvider, ClaudeCodeProvider, CodexProvider, program_providers
 from galaius.agents.run import LAUNCH_STAMP
+from galaius import editor_hook
 from galaius.diagnostics.redaction import redact
 from galaius.machine.web_runs import WebRun
 
@@ -83,15 +87,74 @@ class EditorConversations(ABC):
         editor, a terminal — or when this CLI cannot say: a turn written beside it would split the conversation in two. A
         CLI whose continued conversation is never his own session (a copy) raises nothing."""
 
+    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = ()) -> MachineAgentAnswer | None:
+        """His words to the conversation `run` continues, kept for the process that holds it open (`refuse_open` refused):
+        that process reads them at its next step, nothing is written beside it. None: this CLI has no way to hand them
+        over, and the refusal stands."""
+        return None
+
 
 class ClaudeEditor(EditorConversations):
     """Claude Code's transcript files (`MachineAgents.editor_projects`); one continued here is resumed itself, in the
-    conversation's folder read HERE from its file."""
+    conversation's folder read HERE from its file — or, open in his editor, handed his words by its own process
+    (`kept`): its sessions run the hook this installs in Claude's own settings (`hooked`)."""
 
     provider = ClaudeCodeProvider
+    #: One run made per editor session kept for (`_at_rest`), and one writer of Claude's settings (`hooked`), in this process.
+    _lock: ClassVar[threading.Lock] = threading.Lock()
 
     async def listed(self) -> tuple[MachineAgentSession, ...]:
+        if self.agents.continue_conversations:
+            try:
+                await asyncio.to_thread(self.hooked)   # sessions opened from now on read what he sends them from the web
+            except AgentRefused:
+                logger.warning("editor conversations: the hook that hands them a web message is not installed", exc_info=True)
         return await asyncio.to_thread(self._listed)
+
+    @property
+    def inbox(self) -> Path:
+        """Where his words wait for a session open in the editor: beside the settings whose hook reads it."""
+        return self.agents.editor_projects.parent / "galaius" / "editor-inbox"
+
+    def hooked(self) -> None:
+        """Claude's own settings (beside its conversations) run `galaius.editor_hook` in every session of his, at each
+        event a kept message is handed at — this installation's one group per event, replaced when its command changed (an
+        upgrade's runtime), every other group and setting left as found. Raises `AgentRefused` when the settings cannot be
+        read or written: a message kept with no hook to hand it would never be read."""
+        settings = self.agents.editor_projects.parent / "settings.json"
+        argv = reg.participant_argv(editor_hook.__name__, str(self.inbox))
+        with self._lock:
+            try:
+                current = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+                hooks = current.setdefault("hooks", {}) if isinstance(current, dict) else None
+                if not isinstance(hooks, dict):
+                    raise ValueError("Claude's settings are not an object with hooks")
+                changed = False
+                for event in editor_hook.EVENTS:
+                    command = editor_hook.command(argv, self.inbox, always=event == "SessionStart")   # a start says whose words these are
+                    group = {**({"matcher": "*"} if event == "PostToolUse" else {}), "hooks": [{"type": "command", "command": command}]}
+                    groups = hooks.get(event, [])
+                    if not isinstance(groups, list):
+                        raise ValueError("Claude's settings hold hooks this cannot read")
+                    kept = [item for item in groups if not self._ours(item)]
+                    if [item for item in groups if self._ours(item)] != [group]:
+                        hooks[event], changed = [*kept, group], True
+                if changed:
+                    draft = settings.with_name(f".{settings.name}.galaius-{os.getpid()}")
+                    settings.parent.mkdir(parents=True, exist_ok=True)
+                    descriptor = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                        handle.write(json.dumps(current, indent=2, sort_keys=True) + "\n")
+                    os.replace(draft, settings)
+            except (OSError, ValueError) as error:
+                raise AgentRefused("in_editor", "this conversation is open in your editor on this computer, and this computer "
+                                                "cannot hand it your message there: write to it there") from error
+
+    @staticmethod
+    def _ours(group: object) -> bool:
+        """Whether a hook group of Claude's settings is this installation's (`hooked`)."""
+        return isinstance(group, dict) and any(isinstance(hook, dict) and editor_hook.__name__ in str(hook.get("command", ""))
+                                               for hook in group.get("hooks", []) if isinstance(group.get("hooks"), list))
 
     async def continued(self, request: AgentContinueRequest) -> MachineAgentAnswer | None:
         return await asyncio.to_thread(self._continued, request)
@@ -229,19 +292,26 @@ class ClaudeEditor(EditorConversations):
 
     def _continued(self, request: AgentContinueRequest) -> MachineAgentAnswer | None:
         """His editor conversation continued HERE, itself (Claude's `--resume`, never a fork: one conversation, one
-        coordinator), in the conversation's own folder, only when it lies inside an agent root and no other process holds
-        it open (`refuse_open`, checked by every turn). Asked again, it goes to the run already continuing it."""
+        coordinator), in the conversation's own folder, only when it lies inside an agent root. Asked again, it goes to the
+        run already continuing it. While another process holds it open (his editor: `refuse_open`, checked by every
+        turn), nothing is written beside it: his words are kept for that process (`kept`)."""
         if not (found := self._files(request.session_id)):
             return None
         agents = self.agents
         if (run := self._continuing(request.session_id)) is not None:
             return agents.continue_turn(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images))
+        root, where, first = self._placed(request.session_id, found)
+        try:
+            self.refuse_open(request.session_id)
+        except AgentRefused as refused:
+            if refused.refusal.reason != "in_editor":
+                raise
+            from galaius.machine.agents import require_continue  # noqa: PLC0415 - that module imports this one
+
+            require_continue(agents.continue_conversations)   # before a run is made or a setting written for it
+            run = self._at_rest(request, root, where, first)
+            return self.kept(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images))
         agents.runs.refuse_full(request)
-        cwd, first, _, _ = self._read(self._file(request.session_id, found))
-        root, where = agents.place(cwd)
-        if not root:
-            raise AgentRefused("folder_closed", "this conversation's folder is not one this computer opens to agents")
-        self.refuse_open(request.session_id)
         folder = agents.folder(root, where)
         run = reg.AgentRun(run_id=str(uuid4()), provider=self.provider.name, name="Editor conversation", task=redact(first, agents.secrets)[:500] or request.text[:500],
                            cwd=str(folder), project=reg.project_for(str(folder)), permission_mode=agents.permission, session_id=agents.session,
@@ -250,6 +320,35 @@ class ClaudeEditor(EditorConversations):
         agents.runs.add(WebRun(run_id=UUID(run.run_id), root=root, path=where, kind="continued", source=request.session_id))
         agents.continue_turn(run, request.text, request_id=request.id, first=True, media=reg.RunMedia.keep(run.run_id, request.images))
         return MachineAgentAnswer(request_id=request.id, run_id=UUID(run.run_id))
+
+    def _placed(self, session_id: UUID, found: list[Path]) -> tuple[str, str, str]:
+        """(its agent root, its path there, its first prompt) for a conversation this computer opens to agents; refused
+        when its folder is not one."""
+        cwd, first, _, _ = self._read(self._file(session_id, found))
+        root, where = self.agents.place(cwd)
+        if not root:
+            raise AgentRefused("folder_closed", "this conversation's folder is not one this computer opens to agents")
+        return root, where, first
+
+    def _at_rest(self, request: AgentContinueRequest, root: str, where: str, first: str) -> reg.AgentRun:
+        """The run that continues his session, made at rest (no turn of its own) when there is none: the web has the one
+        conversation to show his kept words in, and his next words find it (`_continuing`)."""
+        agents = self.agents
+        with self._lock:
+            if (run := self._continuing(request.session_id)) is not None:
+                return run
+            folder, now = agents.folder(root, where), time.time()
+            run = reg.AgentRun(run_id=str(uuid4()), provider=self.provider.name, name="Editor conversation", task=redact(first, agents.secrets)[:500] or request.text[:500],
+                               cwd=str(folder), project=reg.project_for(str(folder)), permission_mode=agents.permission, session_id=agents.session,
+                               continues_session=str(request.session_id), provider_session_id=str(request.session_id), started_at=now, finished_at=now,
+                               status="done", exit_code=0)
+            reg.save_run(run)
+            agents.runs.add(WebRun(run_id=UUID(run.run_id), root=root, path=where, kind="continued", source=request.session_id))
+            return run
+
+    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = ()) -> MachineAgentAnswer | None:
+        self.hooked()   # first: kept with no hook to hand them over, his words would never be read
+        return self.agents.keep_for_editor(run, text, request_id=request_id, inbox=self.inbox, media=media)
 
 
 class CodexEditor(EditorConversations):

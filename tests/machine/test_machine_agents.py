@@ -28,6 +28,7 @@ from galaius_core import refusal_of, MACHINE_AGENT_REQUESTS, PcFeature, PcFeatur
 from galaius.desktop.screen.desk import ScreenDesk
 from galaius.isolation.fence import FenceTrialUnanswered
 from galaius.machine.programs import AgentPrograms
+from galaius import editor_hook
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents import registry as reg
@@ -857,35 +858,103 @@ def test_editor_conversations_are_listed_only_inside_agent_roots_and_continue_in
     assert [event.text for event in reg.read_messages(str(started.run_id))] == ["- and the footer", "- and the menu"]
 
 
-def test_an_editor_conversation_open_in_another_process_is_never_written_from_the_web(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                                                       _no_live_claude: list[dict]) -> None:
-    """Open in his editor (a live Claude process holds it), a second writer would split it: refused, nothing started,
-    for its first message and for a later one; its own run's turn holding it is no other process; a CLI that cannot
-    say whether it is open refuses too."""
+def _hook_reads(tmp_path: Path, session: UUID, event: str = "PostToolUse") -> str:
+    """What the editor session `session` is handed by its own hook at `event` (`galaius.editor_hook`), "" when nothing."""
+    said = editor_hook.answer({"hook_event_name": event, "session_id": str(session)}, tmp_path / "galaius" / "editor-inbox")
+    return "" if said is None else said.get("reason") or said["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_web_message_to_a_conversation_open_in_his_editor_is_kept_for_that_session_never_written_beside_it(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_live_claude: list[dict]) -> None:
+    """12-21 « I would like to have both.... Right now i couldn't type my message in galaius »: open in his editor (a live
+    Claude process holds it), a second writer would split it, and the send was refused. Nothing is started beside it and
+    nothing refused: his words are kept, recorded once on the one run continuing that session (made at rest), and handed
+    to the session by its own hook, in the order sent, once. The same request again keeps nothing more. Closed there, his
+    next words open a turn of that same run; its own run's turn holding it is no other process."""
     agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
     _, editor = _editor(tmp_path, base, base / "project")
     turns = []
     monkeypatch.setattr("galaius.machine.agents.launch_editor_turn", lambda provider, run, text, *, environment: turns.append(text))
-    _no_live_claude.append({"pid": 4242, "sessionId": str(editor), "kind": "interactive"})
-    with pytest.raises(AgentRefused, match="open in your editor") as refused:
-        _answer(agents, _request("continue", session_id=str(editor), text="go"))
-    assert refused.value.refusal.reason == "in_editor" and turns == [] and agents.runs.read() == ()
+    _no_live_claude.append({"pid": 4242, "sessionId": str(editor), "kind": "interactive", "status": "busy"})
+    request = _request("continue", session_id=str(editor), text="go")
+    kept = _answer(agents, request)
+    run = reg.get_run(str(kept.run_id))
+    assert turns == [] and kept.reads_at == "next_step" and "editor" in kept.detail
+    assert (run.status, run.pid, run.provider_session_id, run.continues_session) == ("done", None, str(editor), str(editor))
+    assert [(item.kind, item.source, item.run_id) for item in agents.runs.read()] == [("continued", editor, kept.run_id)]
+    assert _answer(agents, request).run_id == kept.run_id                                   # asked again: once
+    again = _answer(agents, _request("continue", session_id=str(editor), text="and this"))   # the run already continuing it
+    sent = _answer(agents, _request("send", run_id=str(kept.run_id), text="a third"))         # written in that run's own pane
+    assert again.run_id == sent.run_id == kept.run_id and len(agents.runs.read()) == 1 and turns == [] and sent.reads_at == "next_step"
+    assert [event.text for event in reg.read_messages(str(kept.run_id))] == ["go", "and this", "a third"]
+    assert _hook_reads(tmp_path, uuid4()) == ""                                              # another session's hook: not its words
+    read = _hook_reads(tmp_path, editor)
+    assert read == editor_hook.handed(["go", "and this", "a third"]) and _hook_reads(tmp_path, editor, "Stop") == ""
     _no_live_claude.clear()
-    started = _answer(agents, _request("continue", session_id=str(editor), text="go"))
-    run = reg.get_run(str(started.run_id))
-    assert run is not None and turns == ["go"]
-    _no_live_claude.append({"pid": 4343, "sessionId": str(editor)})
-    with pytest.raises(AgentRefused, match="open in your editor"):
-        agents.continue_turn(run, "more", request_id=uuid4())
-    _no_live_claude[:] = [{"pid": 4343, "sessionId": str(editor)}]
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
-    agents.continue_turn(run.model_copy(update={"pid": 4343}), "more", request_id=uuid4())  # its own turn's process
+    later = _answer(agents, _request("continue", session_id=str(editor), text="closed there now"))
+    assert later.run_id == kept.run_id and _hook_reads(tmp_path, editor) == ""                 # a turn of its own, not kept
+    assert [event.text for event in reg.read_messages(str(kept.run_id))][-1] == "closed there now"
+    _no_live_claude[:] = [{"pid": 4343, "sessionId": str(editor)}]
+    agents.continue_turn(run.model_copy(update={"pid": 4343}), "more", request_id=uuid4())    # its own turn's process
+    assert _hook_reads(tmp_path, editor) == ""
+
+
+def test_a_message_kept_for_his_editor_names_its_picture_and_a_cli_that_cannot_say_keeps_it_too(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_live_claude: list[dict]) -> None:
+    """A picture sent with it is the run's own file, named to the session that opens it itself. A CLI that cannot say
+    whether the editor holds the conversation starts nothing beside it either: kept, read when that session next runs."""
+    agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
+    _, editor = _editor(tmp_path, base, base / "project")
+    turns = []
+    monkeypatch.setattr("galaius.machine.agents.launch_editor_turn", lambda provider, run, text, *, environment: turns.append(text))
+    shot = "a" * 20 + ".png"
+    monkeypatch.setattr(reg.RunMedia, "keep", classmethod(lambda cls, run_id, images: (shot,)))
+    _no_live_claude.append({"pid": 4242, "sessionId": str(editor)})
+    kept = _answer(agents, _request("continue", session_id=str(editor), text="look"))
+    assert _hook_reads(tmp_path, editor) == editor_hook.handed([reg.RunMedia.mentioned("look", [reg.RunMedia.path(str(kept.run_id), shot)])])
 
     def unknown(self):
         raise subprocess.CalledProcessError(1, "claude")
     monkeypatch.setattr(ClaudeCodeProvider, "live_sessions", unknown)
-    with pytest.raises(AgentRefused, match="cannot tell"):
-        agents.continue_turn(run, "more", request_id=uuid4())
+    monkeypatch.setattr(reg.RunMedia, "keep", classmethod(lambda cls, run_id, images: ()))
+    assert _answer(agents, _request("continue", session_id=str(editor), text="still there?")).run_id == kept.run_id
+    assert turns == [] and _hook_reads(tmp_path, editor, "UserPromptSubmit") == editor_hook.handed(["still there?"])
+
+
+def test_the_hook_that_hands_a_kept_message_is_installed_in_claude_s_settings_beside_what_is_there(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_live_claude: list[dict]) -> None:
+    """His editor sessions read Claude's own settings: this installation's one group per event, every other group and
+    setting as found, written once (a second keep, a listing, rewrite nothing), a stale command of its own replaced.
+    Continuing turned off, or settings that cannot be read: nothing kept that no hook would hand over — refused, said."""
+    settings, mine = tmp_path / "settings.json", {"hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/close-gate.py"}]}
+    stale = {"hooks": [{"type": "command", "command": "/old/python -P -m galaius.editor_hook /old/inbox"}]}
+    settings.write_text(json.dumps({"model": "opus", "hooks": {"Stop": [mine, stale], "PreToolUse": [mine]}}))
+    off = _agents(base, tmp_path).model_copy(update={"editor_projects": tmp_path / "projects"})
+    _, editor = _editor(tmp_path, base, base / "project")
+    _no_live_claude.append({"pid": 4242, "sessionId": str(editor)})
+    before = settings.read_text()
+    with pytest.raises(AgentRefused) as refused:
+        _answer(off, _request("continue", session_id=str(editor), text="go"))
+    assert refused.value.refusal.reason == "continue_off" and settings.read_text() == before and off.runs.read() == ()
+    agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
+    _answer(agents, _request("sessions"))                                                      # offered to continue: its sessions hooked from now
+    written = json.loads(settings.read_text())
+    inbox = tmp_path / "galaius" / "editor-inbox"
+    argv = reg.participant_argv("galaius.editor_hook", str(inbox))
+    ours, start = ({"hooks": [{"type": "command", "command": editor_hook.command(argv, inbox, always=always)}]} for always in (False, True))
+    assert written["model"] == "opus" and written["hooks"]["PreToolUse"] == [mine] and written["hooks"]["Stop"] == [mine, ours]
+    assert written["hooks"]["PostToolUse"] == [{"matcher": "*", **ours}] and written["hooks"]["UserPromptSubmit"] == [ours]
+    assert written["hooks"]["SessionStart"] == [start] != [ours]                                # a start says whose words these are
+    stamp = settings.stat().st_mtime_ns
+    _answer(agents, _request("continue", session_id=str(editor), text="go"))
+    _answer(agents, _request("sessions"))
+    assert settings.stat().st_mtime_ns == stamp and not list(tmp_path.glob(".settings.json.*"))
+    settings.write_text("{ not json")
+    with pytest.raises(AgentRefused, match="cannot hand it your message") as refused:
+        _answer(agents, _request("continue", session_id=str(editor), text="lost?"))
+    assert refused.value.refusal.reason == "in_editor" and _hook_reads(tmp_path, editor) == editor_hook.handed(["go"])
+    assert _answer(agents, _request("sessions")).sessions                                      # still listed; the fault is logged
 
 
 def test_a_message_sent_while_a_continued_conversation_answers_waits_in_its_queue_for_the_next_turn(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
