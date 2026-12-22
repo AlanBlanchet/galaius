@@ -69,6 +69,8 @@ TOOL_PREFIX = PLACE_RULES.tool_prefix
 #: What a catalog-connected PC still reads from ~/.galaius/agents.json's `defaults`: the permission its agents start with,
 #: a ceiling the web never raises (`MachineAgentSettings`). Every rule choosing a model or a program is the catalog's.
 LOCAL_DEFAULTS = frozenset({"touch"})
+#: The key of ~/.galaius/agents.json naming the roles paused on this PC (`Policy.paused_roles`).
+PAUSED_ROLES = "paused_roles"
 #: Beside the agent registry: the ignored keys of ~/.galaius/agents.json this PC already named once (`Policy.ignored_notice`).
 IGNORED_SAID = "ignored-local-rules.json"
 
@@ -82,6 +84,14 @@ def policy_path() -> Path:
     computes the same path on its own (`agentModels.ts`); `tests/config/test_paths.py` holds the two together.
     """
     return UserConfig.PATH.parent / "agents.json"
+
+
+def _paused_roles(raw: Mapping[str, object], path: Path) -> tuple[str, ...]:
+    """The roles `raw` (the policy file at `path`) pauses on this PC (`PAUSED_ROLES`): a list of role names, none when absent."""
+    paused = raw.get(PAUSED_ROLES) or []
+    if not isinstance(paused, list) or not all(isinstance(role, str) for role in paused):
+        raise PolicyError(f"{path}: `{PAUSED_ROLES}` must be a list of role names")
+    return tuple(paused)
 
 
 @dataclass
@@ -101,6 +111,15 @@ class Policy:
     reasoning_models: dict[str, str] = field(default_factory=dict)
     #: Each role's `AgentRevision.relations` (`relation`): who may call it, how many of its runs answer.
     relations: dict[str, tuple[AgentRelation, ...]] = field(default_factory=dict)
+    #: Each role's department as the workspace holds it (`AgentRevision.department`): never read from this PC's file.
+    departments: dict[str, str] = field(default_factory=dict)
+    #: The departments whose roles are checks any role may ask for: on a role of one of them, `*` among its callers names
+    #: every caller for a start (`open_to_all`). On every other role `*` only says how many of its runs answer whoever
+    #: may call it: a maker or a lead is started by a declared delegate's holder or a caller its relations name.
+    open_departments: tuple[str, ...] = ("quality", "research")
+    #: The roles no agent starts on this PC, whatever names them (`paused_roles` in ~/.galaius/agents.json; none by
+    #: default): the person's own terminal still starts them. Removing the key lifts it.
+    paused_roles: tuple[str, ...] = ()
     #: Per-agent providers explicitly ALLOWED to run it under COARSE (sandbox-scope, not per-tool)
     #: enforcement — a machine-local acceptance, same footing as `providers` (a role's own
     #: allowed/denied tool list stays catalog- or file-owned; this only says whether a provider
@@ -153,6 +172,7 @@ class Policy:
             reasoning=dict(raw.get("reasoning") or {}),
             reasoning_models=dict(raw.get("reasoning_models") or {}),
             coarse_tool_policy={k: list(v) for k, v in (raw.get("coarse_tool_policy") or {}).items()},
+            paused_roles=_paused_roles(raw, path),
         )
         policy.validate()
         return policy
@@ -160,7 +180,7 @@ class Policy:
     @classmethod
     def from_catalog(cls, catalog: AgentCatalog) -> "Policy":
         """The workspace's online rules (`catalog`, its last fetched copy offline). Of ~/.galaius/agents.json only what
-        belongs to this PC is read (`LOCAL_DEFAULTS`, the coarse tool-policy acceptances); every
+        belongs to this PC is read (`LOCAL_DEFAULTS`, the coarse tool-policy acceptances, the roles paused here); every
         other key there is listed in `ignored`, never obeyed — owner 2026-11-16 « the rules should be online, not local ! »."""
         policy = cls(catalog=catalog, gateway=ToolGateway.current(online=not catalog.stale), switch=SwitchPolicy.current(online=not catalog.stale))
         try:
@@ -176,8 +196,9 @@ class Policy:
             raise PolicyError(f"{policy_path()}: `defaults` and `coarse_tool_policy` must be objects")
         policy.defaults = {key: str(value) for key, value in defaults.items() if key in LOCAL_DEFAULTS}
         policy.coarse_tool_policy = {role: list(programs) for role, programs in coarse.items()}
+        policy.paused_roles = _paused_roles(raw, policy_path())
         policy.ignored = tuple(sorted(
-            [section for section in raw if section not in ("defaults", "coarse_tool_policy")]
+            [section for section in raw if section not in ("defaults", "coarse_tool_policy", PAUSED_ROLES)]
             + [f"defaults.{key}" for key in defaults if key not in LOCAL_DEFAULTS]))
         policy.providers = {program: False for program in catalog.snapshot.programs_off}
         # An agent the workspace now points at a tier runs under it on every start, a pinned older revision of it included:
@@ -195,6 +216,8 @@ class Policy:
                 policy.agents[agent.role_key] = agent.model.id
             policy.reasoning[agent.role_key] = agent.reasoning
             policy.relations[agent.role_key] = agent.relations
+            if agent.department:
+                policy.departments[agent.role_key] = agent.department
             policy.model_relation[agent.role_key] = agent.relation
             if agent.harness_tools is not None:
                 policy.agent_tools[agent.role_key] = list(agent.harness_tools)
@@ -466,11 +489,25 @@ class Policy:
 
     def callable_by(self, caller: str | None) -> list[str]:
         """The roles whose own relations hold role `caller` among their callers BY NAME (`AgentRelation.caller`): the roles a
-        run of `caller` may start besides its delegates (the checks its charter names, another lead). `*` names nobody: it
-        says how many runs answer whoever may call (`relation`), never who may."""
+        run of `caller` may start besides its delegates (another lead, a role its charter names). `*` names nobody here: it
+        names every caller only on a check (`open_roles`); elsewhere it says how many runs answer whoever may call."""
         if caller is None:
             return []
         return sorted(role for role, relations in self.relations.items() if any(relation.caller == caller for relation in relations))
+
+    def open_roles(self) -> list[str]:
+        """The checks any role may ask for: the roles of an open department (`open_departments`) whose own relations hold
+        `*` among their callers (`AgentRelation.EVERY`), those paused here aside (`paused_roles`). 2026-12-22: read as
+        « anyone » on every role, `*` let any maker start any maker, every maker holding it alone; read as « nobody », no
+        maker could ask for the review its charter names."""
+        return sorted(role for role, relations in self.relations.items()
+                      if self.departments.get(role) in self.open_departments and role not in self.paused_roles
+                      and any(relation.caller == AgentRelation.EVERY for relation in relations))
+
+    def open_to_all(self, role: str, pin: AgentRevisionRef | None) -> bool:
+        """Whether a launch of `role` at `pin` (`launch_pin`) starts a check any role may ask for (`open_roles`) at its
+        head, the revision whose relations and department are read (as `named_caller`: never an earlier one)."""
+        return role in self.open_roles() and self.at_head(role, pin)
 
     def named_caller(self, caller: str | None, role: str, pin: AgentRevisionRef | None) -> bool:
         """Whether a launch of `role` at `pin` (`launch_pin`) starts a role naming `caller` by name (`callable_by`) at its

@@ -116,8 +116,9 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     declares the name, else the catalog's declaration of it.
     --agent-id plus --agent-revision selects an exact server revision directly.
     Asked from an agent run's process (read from the run scope it lives in, never from a variable), it starts what that
-    run's `agent_spawn` tool starts and nothing else: the one rule is `Spawn.reach`'s (declared delegates, roles naming
-    its role among their callers by name, its own role, community agents and skills). Your own terminal starts any.
+    run's `agent_spawn` tool starts and nothing else: the one rule is `Spawn.reach`'s (declared delegates, the checks
+    any role may ask for, roles naming its role among their callers by name, its own role, community agents and
+    skills; never a role paused on this PC). Your own terminal starts any.
     --parent-run-id defaults to the calling agent's recorded run from its environment.
     --session-id records the owning conversation, otherwise inherited from the parent,
     GALAIUS_SESSION_ID, or the CLI harness CODEX_THREAD_ID. Unknown ownership stays unknown.

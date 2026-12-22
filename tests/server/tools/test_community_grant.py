@@ -145,25 +145,29 @@ def test_a_role_holding_the_grant_alone_starts_no_mcp_member_holder(asking, ask,
 
 
 def _agent(role: str, delegates: tuple[str, ...] = (), revision: str = "head", tools: tuple[str, ...] = ("Read",),
-           callers: tuple[str, ...] = ()) -> SimpleNamespace:
-    """A role listing `tools` (Read alone), declaring each of `delegates` as its `ask_<role>` capability, called by every
-    role (`*`) and naming each of `callers` among its callers."""
+           callers: tuple[str, ...] = (), department: str | None = "engineering") -> SimpleNamespace:
+    """A role of `department` listing `tools` (Read alone), declaring each of `delegates` as its `ask_<role>` capability,
+    holding `*` among its callers (as every role of the live company does) and naming each of `callers` among them."""
     capabilities = [SimpleNamespace(kind="delegate", name=f"ask_{each.replace('-', '_')}", agent=_ref(each)) for each in delegates]
     relations = tuple(AgentRelation(caller=each) for each in ("*", *callers))
-    return SimpleNamespace(id=role, revision=revision, role_key=role, harness_tools=tools, capabilities=capabilities, relations=relations)
+    return SimpleNamespace(id=role, revision=revision, role_key=role, harness_tools=tools, capabilities=capabilities, relations=relations,
+                           department=department)
 
 
 def _company() -> SimpleNamespace:
     """A catalog whose director declares two engineers, another lead the deployer (so the catalog declares that name too,
     never the director's revision), an earlier director revision the backend engineer alone, a coordinator whose own
-    list names agent_spawn, and the roles naming their callers: two checks and a researcher their makers, a teacher its
-    manager, the other lead and a reviewer the director; another reviewer names nobody (`*` alone). The coordinator declares
-    both reviewers at their heads and the researcher at an earlier revision (a pin gone stale)."""
-    heads = [_agent("director", ("app-engineer", "backend-engineer")), _agent("ops-lead", ("deployer",), callers=("director",)),
-             _agent("app-engineer"), _agent("backend-engineer"), _agent("deployer"), _agent("main", ("code-reviewer", "visual-critic"), tools=("Read", f"{PREFIX}agent_spawn")),
-             _agent("threat-modeler", callers=("backend-engineer",)), _agent("ux-critic", callers=("app-engineer",)),
-             _agent("web-researcher", callers=("backend-engineer", "app-engineer")), _agent("teacher", callers=("support-manager",)),
-             _agent("support-manager"), _agent("code-reviewer", callers=("director",)), _agent("visual-critic")]
+    list names agent_spawn; every role holds `*`, as on the live company. The checks (department quality: three reviews and
+    a reviewer paused on this PC) and the researcher (department research) are open to any role; a teacher (production)
+    names its manager by name, the other lead the director; an advocate (production) names nobody. The coordinator
+    declares two reviewers at their heads and the researcher at an earlier revision (a pin gone stale)."""
+    lead, check = dict(department="direction"), dict(department="quality")
+    heads = [_agent("director", ("app-engineer", "backend-engineer"), **lead), _agent("ops-lead", ("deployer",), callers=("director",), **lead),
+             _agent("app-engineer", department="visual"), _agent("backend-engineer"), _agent("deployer"),
+             _agent("main", ("code-reviewer", "visual-critic"), tools=("Read", f"{PREFIX}agent_spawn"), department=None),
+             _agent("threat-modeler", **check), _agent("ux-critic", **check), _agent("web-researcher", department="research"),
+             _agent("teacher", callers=("support-manager",), department="production"), _agent("advocate", department="production"),
+             _agent("support-manager", **lead), _agent("code-reviewer", **check), _agent("visual-critic", **check)]
     heads[5].capabilities.append(SimpleNamespace(kind="delegate", name="ask_web_researcher", agent=_ref("web-researcher", "earlier")))
     earlier = (_agent("director", ("backend-engineer",), revision="earlier"), _agent("web-researcher", revision="earlier"))
 
@@ -193,7 +197,9 @@ def _run(role: str, revision: str | None = "head", community: object | None = No
 def launches(monkeypatch: pytest.MonkeyPatch) -> tuple[Policy, dict]:
     """The company's policy, and what a start let through reached its launch with (here, or on another PC)."""
     company, reached = _company(), {}
-    policy = Policy(catalog=company, relations={agent.role_key: agent.relations for agent in company.snapshot.agents})
+    policy = Policy(catalog=company, relations={agent.role_key: agent.relations for agent in company.snapshot.agents},
+                    departments={agent.role_key: agent.department for agent in company.snapshot.agents if agent.department},
+                    paused_roles=("visual-critic",))
 
     def asked(*_provider_and_task, **fields):
         reached.update(fields)
@@ -212,8 +218,9 @@ DIRECTOR = _run("director")
 BACKEND = _run("backend-engineer")
 APP = "ask_app_engineer"
 OWN = "its own delegates (ask_app_engineer, ask_backend_engineer)"
-NAMING_APP = "the roles naming it among their callers by name (ux-critic, web-researcher: agent=<one of them>)"
-NAMING_BACKEND = "the roles naming it among their callers by name (threat-modeler, web-researcher: agent=<one of them>)"
+#: What every refusal offers: the checks any role may ask for (the paused one left out), and for its manager the teacher too.
+CHECKS = "the checks any role may ask for and the roles naming yours among their callers (code-reviewer, threat-modeler, ux-critic, web-researcher: agent=<one of them>)"
+PAUSED = "visual-critic is paused on this PC"
 REVIEW = "ask_code_reviewer"
 ONLY = "community agents and skills only"
 UNREAD = "cannot be read"
@@ -261,44 +268,51 @@ UNREAD = "cannot be read"
     (DIRECTOR, dict(delegate=APP, agent="director"), OWN),
     (BACKEND, dict(agent="threat-modeler"), None),
     (_run("app-engineer"), dict(agent="ux-critic"), None),
-    (_run("app-engineer"), dict(agent="code-reviewer"), NAMING_APP),
+    (_run("app-engineer"), dict(agent="code-reviewer"), None),
     (_run("support-manager"), dict(agent="teacher"), None),
     (BACKEND, dict(agent="web-researcher"), None),
-    (BACKEND, dict(agent="visual-critic"), NAMING_BACKEND),
-    (DIRECTOR, dict(agent="visual-critic"), OWN),
+    (BACKEND, dict(agent="visual-critic"), PAUSED),
+    (DIRECTOR, dict(agent="visual-critic"), PAUSED),
     (DIRECTOR, dict(agent="ops-lead"), None),
     (BACKEND, dict(agent="threat-modeler", for_run="r1"), None),
     (BACKEND, dict(agent_ref=_ref("threat-modeler")), None),
     (BACKEND, dict(agent="threat-modeler", machine="auto", project="p"), None),
     (_run("backend-engineer", "gone"), dict(agent="threat-modeler"), UNREAD),
-    (BACKEND, dict(agent_ref=_ref("threat-modeler", "earlier")), NAMING_BACKEND),
-    (BACKEND, dict(delegate="ask_threat_modeler"), NAMING_BACKEND),
-    (BACKEND, dict(agent="threat-modeler", delegate="ask_threat_modeler"), NAMING_BACKEND),
-    (BACKEND, dict(agent="threat-modeler", agent_ref=_ref("web-researcher")), NAMING_BACKEND),
-    (BACKEND, dict(agent_ref=_ref("threat-modeler"), machine="auto", project="p"), NAMING_BACKEND),
+    (BACKEND, dict(agent_ref=_ref("threat-modeler", "earlier")), CHECKS),
+    (BACKEND, dict(delegate="ask_threat_modeler"), CHECKS),
+    (BACKEND, dict(agent="threat-modeler", delegate="ask_threat_modeler"), CHECKS),
+    (BACKEND, dict(agent="threat-modeler", agent_ref=_ref("web-researcher")), CHECKS),
+    (BACKEND, dict(agent_ref=_ref("threat-modeler"), machine="auto", project="p"), CHECKS),
     (_run("backend-engineer", community=object()), dict(agent="threat-modeler"), ONLY),
     (_run("threat-modeler"), dict(agent="backend-engineer"), ONLY),
     (DIRECTOR, dict(delegate=REVIEW), None),
     (DIRECTOR, dict(delegate=REVIEW, for_run="r1"), None),
     (DIRECTOR, dict(delegate="code-reviewer", agent="code-reviewer", agent_ref=_ref("code-reviewer")), None),
-    (DIRECTOR, dict(delegate="ask_visual_critic"), OWN),
+    (DIRECTOR, dict(delegate="ask_visual_critic"), PAUSED),
     (DIRECTOR, dict(delegate=REVIEW, agent="ops-lead"), OWN),
     (DIRECTOR, dict(delegate=REVIEW, agent_ref=_ref("ops-lead")), OWN),
     (DIRECTOR, dict(delegate=REVIEW, machine="auto", project="p"), OWN),
-    (_run("app-engineer"), dict(delegate=REVIEW), NAMING_APP),
-    (BACKEND, dict(delegate="ask_web_researcher"), NAMING_BACKEND),
-    (BACKEND, dict(agent="web-researcher", parent_run_id="lead"), NAMING_BACKEND),
-    (BACKEND, dict(agent_ref=_ref("web-researcher", "earlier")), NAMING_BACKEND),
+    (_run("app-engineer"), dict(delegate=REVIEW), None),
+    (BACKEND, dict(delegate="ask_web_researcher"), CHECKS),
+    (BACKEND, dict(agent="web-researcher", parent_run_id="lead"), CHECKS),
+    (BACKEND, dict(agent_ref=_ref("web-researcher", "earlier")), CHECKS),
     (DIRECTOR, dict(agent="code-reviewer", parent_run_id="lead"), None),
     (DIRECTOR, dict(agent_ref=_ref("code-reviewer")), None),
-    (BACKEND, dict(agent_ref=_ref("visual-critic")), NAMING_BACKEND),
-    (BACKEND, dict(delegate="ask_visual_critic"), NAMING_BACKEND),
-    (BACKEND, dict(agent="visual-critic", parent_run_id="lead"), NAMING_BACKEND),
-    (DIRECTOR, dict(delegate="ask_visual_critic", parent_run_id="lead"), OWN),
+    (BACKEND, dict(agent_ref=_ref("visual-critic")), PAUSED),
+    (BACKEND, dict(delegate="ask_visual_critic"), PAUSED),
+    (BACKEND, dict(agent="visual-critic", parent_run_id="lead"), PAUSED),
+    (DIRECTOR, dict(delegate="ask_visual_critic", parent_run_id="lead"), PAUSED),
     (_run("app-engineer"), dict(delegate="ask_app_engineer"), None),
     (_run("app-engineer"), dict(agent_ref=_ref("app-engineer")), None),
     (_run("director", "earlier"), dict(agent_ref=_ref("director", "earlier")), None),
     (_run("director", "earlier"), dict(agent="director"), None),
+    (_run("deployer"), dict(agent="web-researcher"), None),
+    (_run("teacher"), dict(agent="web-researcher"), None),
+    (_run("threat-modeler"), dict(agent="code-reviewer"), None),
+    (BACKEND, dict(agent="app-engineer"), ONLY),
+    (_run("support-manager"), dict(agent="advocate"), ONLY),
+    (_run("code-reviewer"), dict(agent="deployer"), ONLY),
+    (_run("ux-critic"), dict(agent="visual-critic"), PAUSED),
 ], [
     "its delegate by name", "its delegate spelled as the role", "its delegate as agent", "its delegate's exact revision",
     "its delegate named three ways", "its delegate on another PC", "an unpinned run reads its role's head",
@@ -313,8 +327,9 @@ UNREAD = "cannot be read"
     "its own role as a helper", "its own role taking over", "its own role", "another role as a helper", "another role taking over",
     "its own role at a revision it does not run", "its own role on another PC", "a community run naming its caller's role",
     "its delegate beside its own role",
-    "a check naming its role", "another check naming its role", "a check naming every caller alone", "a role naming its role that is no check",
-    "a researcher naming its role", "a reviewer naming nobody", "a reviewer naming nobody, asked by a lead", "another lead naming its role",
+    "(1) a check, asked by a maker", "(2) another check, asked by another maker", "a check its lead declares, asked by a maker",
+    "a role naming its role that is no check",
+    "(3) a search", "(5) the paused check", "(5) the paused check, asked by a lead", "another lead naming its role",
     "a check naming its role, for a run it names", "a role naming it, by its head revision", "a role naming it, on another PC",
     "a role naming it while its own revision cannot be read", "a role naming it, at an earlier revision", "a role naming it, by a delegate name nobody declares",
     "a role naming it beside a delegate name nobody declares", "a role naming it beside another's revision", "a role naming it on another PC told no role",
@@ -330,18 +345,24 @@ UNREAD = "cannot be read"
     "a reviewer naming nobody, under a parent declaring it", "a reviewer naming nobody, by its delegate name under a parent declaring it",
     "its own role by its delegate name", "its own role by its head revision", "its own role at the earlier revision it runs",
     "its own role's head while it runs an earlier revision",
+    "(3) a search, asked by a maker naming nobody", "(3) a search, asked by a role of another department", "a check asked by a check",
+    "(4) a maker asked by a maker", "(7) a role of a closed department holding `*` alone, asked by a lead of another",
+    "a maker asked by a check", "(5) the paused check asked by a check",
 ]))
 def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role(asking, ask, launches, entry, record, kwargs, said) -> None:
     """Through each entry itself: a start it lets through reaches the launch (another PC with `machine`) carrying no bare role
     name but one of the asking run's own delegates (what an overflow to another PC would start, `Spawn._role_name`) or its
     own role, and what that launch resolves it to (role and revision, under the parent it names) is one of: a delegate its
     revision declares, the head of a role naming its role, its own role at its revision or head (2026-12-22: a start named
-    by a role naming the caller, under a parent pinning that role earlier, was judged at the head and started the earlier one)."""
+    by a role naming the caller, under a parent pinning that role earlier, was judged at the head and started the earlier one),
+    or the head of a check any role may ask for (a role of an open department holding `*`: 2026-12-22, `*` read as nobody
+    left every maker without the review its charter names, read as anyone it let any maker start any maker). A role paused
+    on this PC is started by no run, however named."""
     asking(record)
     policy, reached = launches
     answer = ask(entry, **kwargs)
     if said is None:
-        own = {record.agent, *policy.callable_by(record.agent)}
+        own = {record.agent, *policy.callable_by(record.agent), *policy.open_roles()}
         if record.agent_ref is None or record.agent_ref.revision != "gone":
             own |= {pin.id for pin in policy.own_delegates(record.agent, record.agent_ref).values()}
         assert answer == ("placed" if "machine" in kwargs else "ERROR: reached the launch")
@@ -350,11 +371,15 @@ def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role
             role, pin = run.launch_pin(policy, reached["agent"], reference=reached.get("agent_ref"),
                                        parent=reached.get("parent_run_id") or "r1", delegate=reached.get("delegate"))
             within = {*policy.own_delegates(record.agent, record.agent_ref).values(), *map(_ref, policy.callable_by(record.agent)),
-                      _ref(record.agent), record.agent_ref}
-            assert (pin or _ref(role)) in within
+                      *map(_ref, policy.open_roles()), _ref(record.agent), record.agent_ref}
+            assert (pin or _ref(role)) in within and role not in policy.paused_roles
+    elif said == PAUSED:
+        assert answer.startswith("ERROR:") and said in answer and "only the person himself" in answer and not reached
     else:
         assert answer.startswith("ERROR:") and said in answer and ONLY in answer and not reached
         assert ("its own delegates" in answer) == ("its own delegates" in said)
+        # every role's refusal offers the checks, the paused one never; a community entry's run is offered none
+        assert ("the checks any role may ask for" in answer) == (record.community is None) and "visual-critic" not in answer
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
@@ -363,6 +388,47 @@ def test_the_person_s_terminal_and_a_role_naming_agent_spawn_start_any_role(aski
     asking(record)
     monkeypatch.setattr(messaging, "asking_run", lambda: caller)
     assert ask(entry, agent="deployer") == "ERROR: reached the launch" and launches[1]["agent"] == "deployer"
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize(("who", "kwargs", "starts"), [
+    ("a role naming agent_spawn", dict(agent="visual-critic"), False),
+    ("a role naming agent_spawn", dict(delegate="ask_visual_critic"), False),
+    ("a role naming agent_spawn", dict(agent_ref=_ref("visual-critic")), False),
+    ("a role naming agent_spawn", dict(agent="code-reviewer"), True),
+    ("an agent's session outside every run", dict(agent="visual-critic"), False),
+    ("an agent's session outside every run", dict(agent="code-reviewer"), True),
+    ("the person", dict(agent="visual-critic"), True),
+], ids=lambda value: value if isinstance(value, str) else None)
+def test_a_role_paused_on_this_pc_is_started_by_the_person_alone(asking, ask, launches, monkeypatch, entry, who, kwargs, starts) -> None:
+    """Owner 2026-12-21 « Don't ask the visual reviewer. »: `paused_roles` holds for every agent, the coordinator whose
+    list names agent_spawn and an agent's session outside galaius's runs included; he starts it himself."""
+    if entry == "run" and not set(kwargs) <= RUN_TAKES:
+        pytest.skip("not an argument of `agents run`")
+    asking(_run("main"))
+    if who != "a role naming agent_spawn":
+        monkeypatch.setattr(messaging, "asking_run", lambda: None)
+        monkeypatch.setattr(messaging.Asker, "here", classmethod(lambda cls: cls(kind="person" if who == "the person" else "session")))
+    answer = ask(entry, **kwargs)
+    assert (answer == "ERROR: reached the launch") is starts and (starts or (PAUSED in answer and not launches[1]))
+
+
+def test_the_roles_paused_here_and_the_open_departments_are_this_pc_s_file_and_the_policy_s_own(tmp_path, monkeypatch) -> None:
+    """`paused_roles` is read from this PC's file and never listed as ignored; a department is the workspace's, never the
+    file's: on a role of a closed one `*` names nobody, whatever the file says."""
+    from galaius.agents import policy as policy_module
+    path = tmp_path / "agents.json"
+    monkeypatch.setattr(policy_module, "policy_path", lambda: path)
+    path.write_text('{"paused_roles": ["visual-critic"], "open_departments": ["engineering"], "toolsets": {}}')
+    read = Policy.load(path)
+    assert read.paused_roles == ("visual-critic",) and read.open_departments == ("quality", "research")
+    company = _company()
+    held = Policy(relations={agent.role_key: agent.relations for agent in company.snapshot.agents},
+                  departments={agent.role_key: agent.department for agent in company.snapshot.agents if agent.department})
+    assert held.open_roles() == ["code-reviewer", "threat-modeler", "ux-critic", "visual-critic", "web-researcher"]
+    path.write_text('{"paused_roles": "visual-critic"}')
+    with pytest.raises(policy_module.PolicyError, match="paused_roles"):
+        Policy.load(path)
 
 
 @pytest.mark.parametrize("entry", ENTRIES)

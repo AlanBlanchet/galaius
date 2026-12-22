@@ -213,8 +213,9 @@ async def agent_spawn(
         never waited on, while the member awaits its approval. Excludes agent, agent_ref, delegate, continues and helper.
         A role whose own tool list does not name agent_spawn starts only what the one rule of this tool and of the terminal
         lets it (`Spawn.reach`, judged on the role and revision the start resolves to): the delegates its own revision
-        declares, the roles naming its role among their callers by name, its own role, and community agents and skills
-        (no holder); a refusal lists them. A community entry starts on this PC only (no machine).
+        declares, the checks any role may ask for (a review, a test, a search), the roles naming its role among their
+        callers by name, its own role, and community agents and skills (no holder); a refusal lists them. A role paused
+        on this PC is started by no agent. A community entry starts on this PC only (no machine).
     read: with community, absolute paths of files to hand it (a brief, a report, a page's screenshot or text): copied
         read-only into its own folder as it starts, where it reads them. Never a folder, a credential store, a hidden
         folder outside galaius's outputs, nor galaius's run records.

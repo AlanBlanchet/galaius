@@ -81,7 +81,7 @@ from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent, gist, named
 from galaius.agents.catalog.connection import CatalogConnectionError
-from galaius.agents.policy import TOOL_PREFIX, Policy, PolicyError
+from galaius.agents.policy import PAUSED_ROLES, TOOL_PREFIX, Policy, PolicyError, policy_path
 from galaius.agents.providers import provider_for
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, launch_pin, load_policy, refuse_model, resolve_role, run_agent, tools_of
@@ -277,28 +277,46 @@ class Spawn(BaseModel):
         launch's own reading: `agent`, `agent_ref` and `delegate` each naming that one start, under the parent it is
         launched under, `parent_run_id` else the run asking), which is one of
         - the delegates its own revision declares (`Policy.among_delegates`: a lead's engineers, at the revision pinned);
+        - a check any role may ask for, at its head (`Policy.open_to_all`: a role of an open department whose own
+          relations hold `*`, `Policy.open_departments`: a review, a test, a search); a community entry's run, which is
+          no role of the company, asks for none;
         - a role whose own relations name its role among their callers by name, at that role's head
-          (`Policy.named_caller`: the checks its charter names; a parent pinning that role at an earlier revision starts
-          the earlier one, refused);
+          (`Policy.named_caller`: another lead; a parent pinning that role at an earlier revision starts the earlier
+          one, refused);
         - its own role at its own revision or its head, on this PC (`_own_role`: a hand-off, a helper).
         A start its launch could not resolve (namings that disagree, an unknown role, a revision the catalog cannot answer
         for) is refused with the launch's own reason. A community entry starts on this PC only (the peer path carries no
         entry), and another PC takes a role by its name alone and starts its own head of it: the role is named there as
         `agent`. An asking run with no record starts nothing (never read as unrestricted), and a unit `systemd-run` started
-        is refused where the asker is read (`Asker.asking`: it is no one). No run asking (the person's terminal, a queue's
-        own unit): any agent. `*` among a role's callers grants no start: it says how many of its runs
-        answer whoever may call it (`relation_refusal`); a start needs a declared delegate or a caller named by name."""
+        is refused where the asker is read (`Asker.asking`: it is no one). The person at his own terminal starts any agent.
+        `*` among the callers of a maker or a lead grants no start: there it says how many of its runs answer whoever may
+        call it (`relation_refusal`); such a role is started by a declared delegate's holder or a caller named by name.
+        A role paused on this PC (`Policy.paused_roles`) is started by no agent at all, whatever names it and whatever its
+        asker may start: only by the person himself (`_paused`)."""
         if community is not None and machine is not None:
             return False, "a community entry starts on this PC only: name no machine with it"
-        if asker.run_id is None:
+        if asker.person:
             return True, None
-        run = reg.get_run(asker.run_id)
-        if run is None:
+        run = reg.get_run(asker.run_id) if asker.run_id is not None else None
+        if asker.run_id is not None and run is None:
             return False, f"the asking run {asker.run_id[:8]} has no record on this PC: it starts no agent"
-        policy = load_policy()
-        if run.community is None and policy.spawns_freely(run.agent, run.agent_ref):
-            return True, None
+        try:
+            policy = load_policy()
+        except PolicyError:
+            if run is None:   # an agent's session outside galaius's runs: its launch reads the policy and says why it cannot
+                return True, None
+            raise
         parent = Spawn._parent(parent_run_id)
+        resolved, said = None, ""
+        if community is None:
+            try:
+                resolved = launch_pin(policy, agent, reference=agent_ref, parent=parent, delegate=delegate)
+            except (ModelUnavailable, ValueError) as error:   # the launch would refuse it the same
+                said = f"this start cannot be resolved ({error}); "
+            if (paused := Spawn._paused(policy, resolved[0] if resolved is not None else agent)) is not None:
+                return False, paused
+        if run is None or (run.community is None and policy.spawns_freely(run.agent, run.agent_ref)):
+            return True, None
         if community is not None:   # it runs as its parent's role, with that run's tools and permission (`run.run_agent`)
             if parent == asker.run_id:
                 return False, None
@@ -306,22 +324,21 @@ class Spawn(BaseModel):
         only = "community agents and skills only: pass community=<id> from community_search"
         elsewhere = "for another role, name it in your report for the agent that started you"
         caller = run.agent if run.community is None else None
-        named = policy.callable_by(caller)
-        calling = f"the roles naming it among their callers by name ({', '.join(named)}: agent=<one of them>)" if named else ""
-        own, unread, said = {}, None, ""
+        named = sorted({*policy.callable_by(caller), *(policy.open_roles() if caller is not None else ())})   # a community entry's run is no role
+        calling = (f"the checks any role may ask for and the roles naming yours among their callers ({', '.join(named)}: "
+                   "agent=<one of them>)") if named else ""
+        own, unread = {}, None
         try:
             own = policy.own_delegates(run.agent, run.agent_ref) if run.community is None else {}
         except CatalogConnectionError as error:
             unread = error
-        try:
-            role, pin = launch_pin(policy, agent, reference=agent_ref, parent=parent, delegate=delegate)
-        except (ModelUnavailable, ValueError) as error:   # the launch would refuse it the same
-            said = f"this start cannot be resolved ({error}); "
-        else:
+        if resolved is not None:
+            role, pin = resolved
             if machine is None and Spawn._own_role(policy, run, role, pin):
                 return False, None
             placed = machine is None or agent is not None   # another PC takes a role by its name alone
-            if placed and (policy.among_delegates(own, role, pin, by_name=machine is not None) or policy.named_caller(caller, role, pin)):
+            if placed and (policy.among_delegates(own, role, pin, by_name=machine is not None) or policy.named_caller(caller, role, pin)
+                           or (caller is not None and policy.open_to_all(role, pin))):
                 return False, None
             if role in named and not policy.at_head(role, pin):
                 said = f"this start resolves to {role} at another revision than its head (the one its parent run or agent_ref pins); "
@@ -332,6 +349,15 @@ class Spawn(BaseModel):
             return False, (f"{said}your role ({run.agent}) starts its own delegates ({', '.join(own)}){f', {calling}' if calling else ''} and {only}, "
                            f"or delegate=<one of them> (with agent or agent_ref, the same one; on another PC, agent=<its role>); {elsewhere}")
         return False, f"{said}your role ({run.agent}) starts {f'{calling} and ' if calling else ''}{only}; {elsewhere}"
+
+    @staticmethod
+    def _paused(policy: Policy, role: str | None) -> str | None:
+        """Why `role`, the one a start resolves to (the one it names when its launch cannot resolve it), is started by no
+        agent on this PC (`Policy.paused_roles`); None when it is not paused."""
+        if role is None or role not in policy.paused_roles:
+            return None
+        return (f"{role} is paused on this PC (`{PAUSED_ROLES}` in {policy_path()}): no agent starts it, only the person himself; "
+                "go on without it and say in your report what you would have asked of it")
 
     @staticmethod
     def holder_refusal(entry: CommunityAgent, free: bool) -> str | None:
