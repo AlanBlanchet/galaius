@@ -272,7 +272,8 @@ class Spawn(BaseModel):
         carries no entry), and another PC takes a role by its name alone: the delegate is named there as `agent`. An
         asking run with no record starts nothing (never read as unrestricted), nor does a unit `systemd-run` started
         (`Caller.unowned`: the variables naming a run there are whatever its starter wrote). No run asking (the person's
-        terminal, a queue's own unit): any agent."""
+        terminal, a queue's own unit): any agent. `*` among a role's callers grants no start: it says how many of its runs
+        answer whoever may call it (`relation_refusal`); a start needs a declared delegate or a caller named by name."""
         if community is not None and machine is not None:
             return False, "a community entry starts on this PC only: name no machine with it"
         if Caller.current().unowned():
@@ -293,7 +294,7 @@ class Spawn(BaseModel):
             return False, None
         caller = run.agent if run.community is None else None
         named = policy.callable_by(caller)
-        calling = f"the roles naming it among their callers ({', '.join(named)}: agent=<one of them>, or its delegate name)" if named else ""
+        calling = f"the roles naming it among their callers by name ({', '.join(named)}: agent=<one of them>)" if named else ""
         own, unread = {}, None
         try:
             own = policy.own_delegates(run.agent, run.agent_ref) if run.community is None else {}

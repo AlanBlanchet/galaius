@@ -205,8 +205,8 @@ DIRECTOR = _run("director")
 BACKEND = _run("backend-engineer")
 APP = "ask_app_engineer"
 OWN = "its own delegates (ask_app_engineer, ask_backend_engineer)"
-NAMING_APP = "the roles naming it among their callers (ux-critic, web-researcher: agent=<one of them>, or its delegate name)"
-NAMING_BACKEND = "the roles naming it among their callers (threat-modeler, web-researcher: agent=<one of them>, or its delegate name)"
+NAMING_APP = "the roles naming it among their callers by name (ux-critic, web-researcher: agent=<one of them>)"
+NAMING_BACKEND = "the roles naming it among their callers by name (threat-modeler, web-researcher: agent=<one of them>)"
 REVIEW = "ask_code_reviewer"
 ONLY = "community agents and skills only"
 UNREAD = "cannot be read"
