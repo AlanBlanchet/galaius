@@ -96,7 +96,7 @@ COLD_TAIL = 48 * 1024
 #: Lines one `tail` answer carries at most (`MachineAgentAnswer.lines`); the cursor stops after the last.
 TAIL_LINES = 4000
 #: How many runs one list answer carries (the contract's cap).
-LISTED_RUNS = next(item.max_length for item in MachineAgentAnswer.model_fields["runs"].metadata if isinstance(item, MaxLen))
+LISTED_RUNS, OLDER_RUNS = (next(item.max_length for item in MachineAgentAnswer.model_fields[field].metadata if isinstance(item, MaxLen)) for field in ("runs", "older"))
 #: A message id as the web gives it (`AgentSendRequest.id`, a UUID in its usual spelling).
 _WEB_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 #: Why an editor conversation does not take the messages sent ahead of one (`AgentSendRequest.earlier`): each is a turn of its own.
@@ -633,12 +633,13 @@ class MachineAgents(BaseModel):
         started = {str(item.run_id): item for item in placed}
         # A run launched inside a fenced run is inside the same fence.
         fenced = {run.run_id for runs in forest.values() for run in runs if run.fence is not None}
-        found, secrets = [], self.secrets
-        for run in listed(forest, LISTED_RUNS):
+        secrets = self.secrets
+
+        def row(run: reg.AgentRun) -> MachineAgentRun:
             placed = started.get(run.run_id)
             root, path = (placed.root, placed.path) if placed else self.place(run.cwd)
             kind = placed.kind if placed else "agent"
-            found.append(MachineAgentRun(
+            return MachineAgentRun(
                 run_id=UUID(run.run_id), name=run.name[:120], role=(run.agent or None) and run.agent[:80], provider=run.provider[:40],
                 model=run.model and run.model[:MODEL_ID_MAX], reasoning=run.reasoning, status=run.status, root=root[:240], path=path[:1024], task=run.task[:8000], media=run.media,
                 last=redact(run.last, secrets)[:400], started_at=run.started_at, finished_at=run.finished_at, cost_usd=run.cost_usd,
@@ -650,8 +651,12 @@ class MachineAgents(BaseModel):
                 subscription=run.subscription, stopped_by=run.stopped_by if run.status == "stopped" else None, replaced_by=run.replaced_by,
                 asked_by=tuple(UUID(asker) for asker in run.asked_by), community=run.community.ref() if run.community else None,
                 **{field: getattr(run, field) for field in ContextGauge.model_fields},
-            ))
-        return MachineAgentAnswer(request_id=request.id, runs=tuple(found), web=self.runs.load(request, forest))
+            )
+
+        shown = listed(forest, LISTED_RUNS)
+        # What the list has no room for goes beside it, a page at a time at this PC's pace (`OlderRuns`), never in it.
+        older = self.runs.older(request.initiator_account).handed(forest, {run.run_id for run in shown}, OLDER_RUNS)
+        return MachineAgentAnswer(request_id=request.id, runs=tuple(map(row, shown)), older=tuple(map(row, older)), web=self.runs.load(request, forest))
 
     @staticmethod
     def compact_refusal(run: reg.AgentRun, kind: AgentRunKind) -> AgentRefused | None:

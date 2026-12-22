@@ -38,9 +38,9 @@ from galaius.agents.host import ConversationRefused
 from galaius.agents.run import ModelUnavailable
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
 from galaius.machine.editors import ClaudeEditor
-from galaius.machine.agents import LISTED_RUNS, NO_REPLAY, LogRing, MachineAgents, MachineSessions, interaction_digest
+from galaius.machine.agents import LISTED_RUNS, NO_REPLAY, OLDER_RUNS, LogRing, MachineAgents, MachineSessions, interaction_digest
 from galaius.machine.editors import EditorConversations
-from galaius.machine.web_runs import WebRun, WebRuns
+from galaius.machine.web_runs import OlderRuns, WebRun, WebRuns
 from galaius.diagnostics.redaction import redact
 from galaius_core import AGENT_PROGRAMS, AgentRefused, GitRemote
 from galaius.config.user import UserConfig
@@ -1853,6 +1853,79 @@ def test_a_conversation_he_uses_stays_listed(base: Path, tmp_path: Path, launche
     assert len(listed) == min(launched + questions + 3, LISTED_RUNS)
     assert [run.started_at for run in listed] == sorted((run.started_at for run in listed), reverse=True)
     assert next(run for run in listed if str(run.run_id) == conversation).provider == "claude"
+
+
+#: What each PC's conversations hold beyond its list: (conversations, agents per conversation, how deep each agent's launchers go).
+PAST_THE_LIST = {"fits": (2, 3, 1), "one_long_conversation": (1, 260, 1), "deep": (1, 260, 6), "under_old_launchers": (1, 260, 3),
+                 "more_conversations_than_the_list": (260, 0, 1), "no_record_of_its_conversation": (1, 260, 1)}
+
+
+@pytest.mark.parametrize("shape", PAST_THE_LIST)
+def test_every_run_of_his_conversations_is_handed_on_past_the_list(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str) -> None:
+    """Owner 2026-11-10 « a conversation is held in galaius, not on the user PC ! »; a PC with far more runs
+    than the list holds — the agents inside his conversations were never brought up, so none had a copy. Each run the
+    list has no room for travels beside it (`older`), never in it: every one of them once per round, newest first, at
+    most `OlderRuns.PAGE` more per `OlderRuns.EVERY` however often and whoever asks, each with the launchers the list
+    lacks (so its conversation can be found), the first page again after the last, the first page at this client's first
+    answer (a PC back on). The list itself is what it was; runs no conversation here has a record for are never handed."""
+    conversations, agents_each, depth = PAST_THE_LIST[shape]
+    agents, folder, clock = _agents(base, tmp_path), str(base / "project"), [1000.0]
+    monkeypatch.setattr(OlderRuns, "clock", staticmethod(lambda: clock[0]))
+    placed: set[str] = set()   # the runs whose conversation has a record here
+    for conversation in range(conversations + (shape == "no_record_of_its_conversation")):
+        root = str(uuid4())
+        agents.runs.add(WebRun(run_id=UUID(root), root="project"))
+        recorded = conversation < conversations
+        if recorded:
+            reg.save_run(reg.AgentRun(run_id=root, provider="claude", name="main", cwd=folder, started_at=1.0 + conversation, finished_at=2.0 + conversation, exit_code=0))
+            placed.add(root)
+        launcher = root
+        for index in range(agents_each if recorded else 40):
+            run = str(uuid4())
+            reg.save_run(reg.AgentRun(run_id=run, provider="claude", name="agent", cwd=folder, parent_run_id=launcher, started_at=10.0 + index, finished_at=11.0 + index, exit_code=0))
+            placed |= {run} if recorded else set()
+            if shape == "under_old_launchers":   # every agent under one chain of launchers that ended long before it
+                launcher = run if index < depth - 1 else launcher
+            else:   # chains of `depth` launchers under the conversation
+                launcher = root if (index + 1) % depth == 0 else run
+    owner, member = uuid4(), uuid4()
+
+    def answer(asker: UUID = owner):
+        return _answer(agents, _request("runs", initiator_account=str(asker)))
+
+    first = answer()
+    listed = {str(run.run_id) for run in first.runs}
+    beyond = placed - listed
+    assert len(first.runs) == min(len(placed) + (40 if shape == "no_record_of_its_conversation" else 0), LISTED_RUNS)
+    if not beyond:
+        assert first.older == () and "older" not in first.model_dump(mode="json")
+        return
+    handed: list[str] = []   # every run handed, in the order it first was
+    heads: list[str] = []   # each page's first run
+    for minute in range(4 * len(beyond)):
+        page = answer()
+        assert [run.run_id for run in page.runs] == [run.run_id for run in first.runs]   # the list is what it was
+        again, others = answer(), answer(member)
+        clock[0] += OlderRuns.EVERY / 2
+        assert [run.run_id for run in answer().older] == [run.run_id for run in again.older] == [run.run_id for run in page.older]   # one page per `EVERY`
+        clock[0] += OlderRuns.EVERY / 2
+        ids = [str(run.run_id) for run in page.older]
+        assert ids and not set(ids) & listed and set(ids) <= placed and len(set(ids)) == len(ids) <= OlderRuns.PAGE <= OLDER_RUNS
+        by_id = {str(run.run_id): run for run in (*page.runs, *page.older)}
+        for run in page.older:   # each one's launchers come with it, up to its conversation
+            top = run
+            while top.parent_run_id is not None:
+                top = by_id[str(top.parent_run_id)]
+            assert agents.runs.entry(top.run_id) is not None
+        if minute == 0:
+            assert [str(run.run_id) for run in others.older] == ids   # another asker starts at the first page too
+        elif ids[0] == heads[0]:   # past the last page: the first again
+            break
+        heads.append(ids[0])
+        handed += [run_id for run_id in ids if run_id not in handed]
+    assert set(handed) == beyond and len(heads) <= -(-len(beyond) // OlderRuns.PAGE) * depth
+    ends = [reg.get_run(run_id).finished_at for run_id in heads]
+    assert ends == sorted(ends, reverse=True)   # newest first
 
 
 def test_the_web_cap_counts_conversations_never_the_agents_they_launched(base: Path, tmp_path: Path) -> None:

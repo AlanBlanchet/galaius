@@ -6,14 +6,16 @@ import json
 import logging
 import math
 import os
-from collections.abc import Callable, Mapping, Sequence
+import threading
+import time
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import ClassVar, Generic, TypeVar
 from uuid import UUID
 
 from galaius_core import AgentRefused, AgentRunKind, AgentTouchScope, FolderState, AgentStartRequest, StopActor, WebFull, WebLimited, WebLoad, listed_role
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from galaius.agents import registry as reg
 from galaius.host.atomic_file import replace_held_open
@@ -46,6 +48,92 @@ def listed(forest: Mapping[str, Sequence[reg.AgentRun]], most: int) -> list[reg.
               *(run.run_id for run in runs if run.status in HELD), *(run.run_id for run in runs))
     kept = set(list(dict.fromkeys(ranked))[:most])
     return [run for run in runs if run.run_id in kept]
+
+
+class OlderRuns(BaseModel):
+    """One asker's place among the runs of a PC's conversations its list has no room for (`listed`): handed on beside the
+    list a page at a time (`handed`), so each one's copy can be taken off this PC — newest first, the next page once
+    `EVERY` passed since this one was first handed, the first again after the last. The pace is this PC's own, however
+    often it is asked: at most `PAGE` runs, launchers included, per `EVERY` (2026-12-22, one PC: 2,609 such runs of
+    405 KB on average made a round of 178 pages, about 3 h at 6 MB read a minute; a round whose copies are all taken
+    reads nothing here)."""
+
+    PAGE: ClassVar[int] = 20
+    EVERY: ClassVar[float] = 60.0
+    clock: ClassVar[Callable[[], float]] = staticmethod(time.monotonic)
+
+    #: The page being handed (each run by its conversation and its id, newest first), since when, and the last run's place
+    #: in the round (`_place`).
+    page: tuple[tuple[str, str], ...] = ()
+    since: float | None = None
+    after: tuple[float, str] | None = None
+    #: Lists are answered on threads: the three fields above move together, under this.
+    _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+
+    @staticmethod
+    def _place(run: reg.AgentRun) -> tuple[float, str]:
+        """Where `run` stands in a round: the end of its last turn, the latest first."""
+        return -(run.finished_at if run.finished_at is not None else run.started_at), run.run_id
+
+    @staticmethod
+    def _with_launchers(run: reg.AgentRun, root: str, tree: Mapping[str, reg.AgentRun], shown: Collection[str], most: int) -> list[reg.AgentRun] | None:
+        """`run` then each run between it and its conversation `root` that `shown` lacks, the nearest first: what its
+        reader needs to find whose it is. None: its launchers do not lead to `root` among `tree`, or are more than `most`."""
+        chain, seen, step = [], {run.run_id}, run
+        while True:
+            if step.run_id not in shown:
+                chain.append(step)
+            if step.run_id == root:
+                return chain if len(chain) <= most else None
+            parent = tree.get(step.parent_run_id) if step.parent_run_id else None
+            if parent is None or parent.run_id in seen:
+                return None
+            seen.add(parent.run_id)
+            step = parent
+
+    def handed(self, forest: Mapping[str, Sequence[reg.AgentRun]], shown: Collection[str], most: int) -> list[reg.AgentRun]:
+        """The runs of `forest` (`WebRuns.forest`) handed beside a list showing `shown`, at most `most` and `PAGE`: this
+        page's, each followed by the launchers `shown` lacks. Never a run of `shown`, nor one whose conversation has no
+        record here (nothing says whose it is). Only a new page reads every run; the answers between two read its own."""
+        most = min(most, self.PAGE)
+
+        def chains(wanted: Mapping[str, Collection[str] | None]) -> dict[tuple[str, str], list[reg.AgentRun]]:
+            """Each run named in `wanted` (by conversation; None: all of that conversation's) that `shown` lacks, with its launchers."""
+            found: dict[tuple[str, str], list[reg.AgentRun]] = {}
+            for root, only in wanted.items():
+                tree = {run.run_id: run for run in forest.get(root, ())}
+                for run_id in (tree if only is None else only) if root in tree else ():
+                    if run_id in tree and run_id not in shown and (chain := self._with_launchers(tree[run_id], root, tree, shown, most)) is not None:
+                        found[root, run_id] = chain
+            return found
+
+        with self._lock:
+            now = self.clock()
+            if self.since is None or now - self.since >= self.EVERY:
+                every = chains(dict.fromkeys(forest))
+                order = sorted(every, key=lambda key: self._place(every[key][0]))
+                ahead = [key for key in order if self.after is None or self._place(every[key][0]) > self.after] or order   # past the last: the first again
+                page: list[tuple[str, str]] = []
+                rows: set[str] = set()
+                for key in ahead:
+                    needed = rows | {step.run_id for step in every[key]}
+                    if len(needed) > most:
+                        break
+                    page.append(key)
+                    rows = needed
+                self.page, self.since = tuple(page), now
+                self.after = self._place(every[page[-1]][0]) if page else None
+            page = self.page
+        wanted: dict[str, list[str]] = {}
+        for root, run_id in page:
+            wanted.setdefault(root, []).append(run_id)
+        own = chains(wanted)
+        found = {step.run_id: step for key in page if key in own for step in own[key]}
+        return list(found.values())[:most]
+
+
+#: Each asker's place among the runs a PC's list has no room for (`WebRuns.older`), per runs file: a `WebRuns` is made anew at every use.
+_OLDER: dict[tuple[Path, UUID], OlderRuns] = {}
 
 
 class SharedRead(Generic[T]):
@@ -184,6 +272,10 @@ class WebRuns(BaseModel):
         every few seconds, and on a loaded PC one scan outlasts the poll."""
         shared = _SNAPSHOTS.setdefault(self.path, SharedRead(lambda: (self.read(), self.forest())))
         return await shared()
+
+    def older(self, asker: UUID) -> OlderRuns:
+        """`asker`'s place among the runs a list here has no room for, kept from one of its lists to the next."""
+        return _OLDER.setdefault((self.path, asker), OlderRuns())
 
     def run(self, run_id: str) -> reg.AgentRun | None:
         """One of these runs or a run it launched, as `runs` lists it (`reg.tree_run`); None: neither."""
