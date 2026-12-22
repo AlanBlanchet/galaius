@@ -16,6 +16,7 @@ from galaius.agents.policy import Policy
 from galaius.agents.tool_gateway import AgentToolList
 from galaius.cli.commands.agents import spawn as terminal
 from galaius.server.tools import agents
+from galaius_core import AgentRelation
 
 PREFIX = "mcp__galaius__"
 PINNED = SimpleNamespace(id="a", revision="old")
@@ -137,18 +138,25 @@ def _ref(role: str, revision: str = "head") -> SimpleNamespace:
     return SimpleNamespace(id=role, revision=revision)
 
 
-def _agent(role: str, delegates: tuple[str, ...] = (), revision: str = "head", tools: tuple[str, ...] = ("Read",)) -> SimpleNamespace:
-    """A role listing `tools` (Read alone), declaring each of `delegates` as its `ask_<role>` capability."""
+def _agent(role: str, delegates: tuple[str, ...] = (), revision: str = "head", tools: tuple[str, ...] = ("Read",),
+           callers: tuple[str, ...] = ()) -> SimpleNamespace:
+    """A role listing `tools` (Read alone), declaring each of `delegates` as its `ask_<role>` capability, called by every
+    role (`*`) and naming each of `callers` among its callers."""
     capabilities = [SimpleNamespace(kind="delegate", name=f"ask_{each.replace('-', '_')}", agent=_ref(each)) for each in delegates]
-    return SimpleNamespace(id=role, revision=revision, role_key=role, harness_tools=tools, capabilities=capabilities)
+    relations = tuple(AgentRelation(caller=each) for each in ("*", *callers))
+    return SimpleNamespace(id=role, revision=revision, role_key=role, harness_tools=tools, capabilities=capabilities, relations=relations)
 
 
 def _company() -> SimpleNamespace:
     """A catalog whose director declares two engineers, another lead the deployer (so the catalog declares that name too,
-    never the director's revision), an earlier director revision the backend engineer alone, and a coordinator whose own
-    list names agent_spawn."""
-    heads = [_agent("director", ("app-engineer", "backend-engineer")), _agent("ops-lead", ("deployer",)),
-             _agent("app-engineer"), _agent("backend-engineer"), _agent("deployer"), _agent("main", tools=("Read", f"{PREFIX}agent_spawn"))]
+    never the director's revision), an earlier director revision the backend engineer alone, a coordinator whose own
+    list names agent_spawn, and the roles naming their callers: two checks and a researcher their makers, a teacher its
+    manager, the other lead the director; two checks name nobody (`*` alone)."""
+    heads = [_agent("director", ("app-engineer", "backend-engineer")), _agent("ops-lead", ("deployer",), callers=("director",)),
+             _agent("app-engineer"), _agent("backend-engineer"), _agent("deployer"), _agent("main", tools=("Read", f"{PREFIX}agent_spawn")),
+             _agent("threat-modeler", callers=("backend-engineer",)), _agent("ux-critic", callers=("app-engineer",)),
+             _agent("web-researcher", callers=("backend-engineer", "app-engineer")), _agent("teacher", callers=("support-manager",)),
+             _agent("support-manager"), _agent("code-reviewer"), _agent("visual-critic")]
     earlier = _agent("director", ("backend-engineer",), revision="earlier")
 
     def role(key: str):
@@ -161,7 +169,7 @@ def _company() -> SimpleNamespace:
         if held is None:
             raise RoleAbsent(sentence="pinned revision absent")
         return held
-    snapshot = SimpleNamespace(agents=heads, role=role)
+    snapshot = SimpleNamespace(agents=heads, role=role, revision=lambda reference: revision(reference) if reference.revision == "head" else role(""))
     snapshot.delegate_name = lambda name: CatalogSnapshot.delegate_name(snapshot, name)
     catalog = SimpleNamespace(snapshot=snapshot, role=role, revision=revision)
     catalog.at_revision = lambda reference: revision(reference) and catalog
@@ -175,7 +183,8 @@ def _run(role: str, revision: str | None = "head", community: object | None = No
 @pytest.fixture
 def launches(monkeypatch: pytest.MonkeyPatch) -> tuple[Policy, dict]:
     """The company's policy, and what a start let through reached its launch with (here, or on another PC)."""
-    policy, reached = Policy(catalog=_company()), {}
+    company, reached = _company(), {}
+    policy = Policy(catalog=company, relations={agent.role_key: agent.relations for agent in company.snapshot.agents})
 
     def asked(*_provider_and_task, **fields):
         reached.update(fields)
@@ -190,8 +199,11 @@ def launches(monkeypatch: pytest.MonkeyPatch) -> tuple[Policy, dict]:
 
 
 DIRECTOR = _run("director")
+BACKEND = _run("backend-engineer")
 APP = "ask_app_engineer"
 OWN = "its own delegates (ask_app_engineer, ask_backend_engineer)"
+NAMING_APP = "the roles naming it among their callers (ux-critic, web-researcher: agent=<one of them>)"
+NAMING_BACKEND = "the roles naming it among their callers (threat-modeler, web-researcher: agent=<one of them>)"
 ONLY = "community agents and skills only"
 UNREAD = "cannot be read"
 
@@ -236,6 +248,25 @@ UNREAD = "cannot be read"
     (_run("app-engineer"), dict(agent="app-engineer", machine="auto", project="p"), ONLY),
     (_run("app-engineer", community=object()), dict(agent="app-engineer"), ONLY),
     (DIRECTOR, dict(delegate=APP, agent="director"), OWN),
+    (BACKEND, dict(agent="threat-modeler"), None),
+    (_run("app-engineer"), dict(agent="ux-critic"), None),
+    (_run("app-engineer"), dict(agent="code-reviewer"), NAMING_APP),
+    (_run("support-manager"), dict(agent="teacher"), None),
+    (BACKEND, dict(agent="web-researcher"), None),
+    (BACKEND, dict(agent="visual-critic"), NAMING_BACKEND),
+    (DIRECTOR, dict(agent="visual-critic"), OWN),
+    (DIRECTOR, dict(agent="ops-lead"), None),
+    (BACKEND, dict(agent="threat-modeler", for_run="r1"), None),
+    (BACKEND, dict(agent_ref=_ref("threat-modeler")), None),
+    (BACKEND, dict(agent="threat-modeler", machine="auto", project="p"), None),
+    (_run("backend-engineer", "gone"), dict(agent="threat-modeler"), None),
+    (BACKEND, dict(agent_ref=_ref("threat-modeler", "earlier")), NAMING_BACKEND),
+    (BACKEND, dict(delegate="ask_threat_modeler"), NAMING_BACKEND),
+    (BACKEND, dict(agent="threat-modeler", delegate="ask_threat_modeler"), NAMING_BACKEND),
+    (BACKEND, dict(agent="threat-modeler", agent_ref=_ref("web-researcher")), NAMING_BACKEND),
+    (BACKEND, dict(agent_ref=_ref("threat-modeler"), machine="auto", project="p"), NAMING_BACKEND),
+    (_run("backend-engineer", community=object()), dict(agent="threat-modeler"), ONLY),
+    (_run("threat-modeler"), dict(agent="backend-engineer"), ONLY),
 ], [
     "its delegate by name", "its delegate spelled as the role", "its delegate as agent", "its delegate's exact revision",
     "its delegate named three ways", "its delegate on another PC", "an unpinned run reads its role's head",
@@ -250,6 +281,12 @@ UNREAD = "cannot be read"
     "its own role as a helper", "its own role taking over", "its own role", "another role as a helper", "another role taking over",
     "its own role at a revision it does not run", "its own role on another PC", "a community run naming its caller's role",
     "its delegate beside its own role",
+    "a check naming its role", "another check naming its role", "a check naming every caller alone", "a role naming its role that is no check",
+    "a researcher naming its role", "a reviewer naming nobody", "a reviewer naming nobody, asked by a lead", "another lead naming its role",
+    "a check naming its role, for a run it names", "a role naming it, by its head revision", "a role naming it, on another PC",
+    "a role naming it while its own revision cannot be read", "a role naming it, at an earlier revision", "a role naming it, asked as a delegate",
+    "a role naming it beside an undeclared delegate", "a role naming it beside another's revision", "a role naming it on another PC told no role",
+    "a community run of a named role", "the role it names asking back",
 ]))
 def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role(asking, ask, launches, entry, record, kwargs, said) -> None:
     """Through each entry itself: a start it lets through reaches the launch (another PC with `machine`) carrying no bare role
@@ -259,12 +296,14 @@ def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role
     policy, reached = launches
     answer = ask(entry, **kwargs)
     if said is None:
-        own = {pin.id for pin in policy.own_delegates(record.agent, record.agent_ref).values()} | {record.agent}
+        own = {record.agent, *policy.callable_by(record.agent)}
+        if record.agent_ref is None or record.agent_ref.revision != "gone":
+            own |= {pin.id for pin in policy.own_delegates(record.agent, record.agent_ref).values()}
         assert answer == ("placed" if "machine" in kwargs else "ERROR: reached the launch")
         assert reached["agent"] in own or (reached["agent"] is None and "machine" not in kwargs)
     else:
         assert answer.startswith("ERROR:") and said in answer and ONLY in answer and not reached
-        assert ("its own delegates" in answer) == (said not in (ONLY, UNREAD))
+        assert ("its own delegates" in answer) == ("its own delegates" in said)
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
