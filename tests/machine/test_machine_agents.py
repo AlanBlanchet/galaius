@@ -40,6 +40,7 @@ from galaius.agents.limits.subscriptions import RunSubscription, Subscription, S
 from galaius.machine.editors import ClaudeEditor
 from galaius.machine.agents import LISTED_RUNS, NO_REPLAY, OLDER_RUNS, LogRing, MachineAgents, MachineSessions, interaction_digest
 from galaius.machine.editors import EditorConversations
+from galaius.machine import web_runs
 from galaius.machine.web_runs import OlderRuns, WebRun, WebRuns
 from galaius.diagnostics.redaction import redact
 from galaius_core import AGENT_PROGRAMS, AgentRefused, GitRemote
@@ -1857,7 +1858,8 @@ def test_a_conversation_he_uses_stays_listed(base: Path, tmp_path: Path, launche
 
 #: What each PC's conversations hold beyond its list: (conversations, agents per conversation, how deep each agent's launchers go).
 PAST_THE_LIST = {"fits": (2, 3, 1), "one_long_conversation": (1, 260, 1), "deep": (1, 260, 6), "under_old_launchers": (1, 260, 3),
-                 "more_conversations_than_the_list": (260, 0, 1), "no_record_of_its_conversation": (1, 260, 1)}
+                 "more_conversations_than_the_list": (260, 0, 1), "no_record_of_its_conversation": (1, 260, 1),
+                 "client_restarted_mid_round": (1, 260, 1)}
 
 
 @pytest.mark.parametrize("shape", PAST_THE_LIST)
@@ -1867,7 +1869,9 @@ def test_every_run_of_his_conversations_is_handed_on_past_the_list(base: Path, t
     list has no room for travels beside it (`older`), never in it: every one of them once per round, newest first, at
     most `OlderRuns.PAGE` more per `OlderRuns.EVERY` however often and whoever asks, each with the launchers the list
     lacks (so its conversation can be found), the first page again after the last, the first page at this client's first
-    answer (a PC back on). The list itself is what it was; runs no conversation here has a record for are never handed."""
+    answer (a PC back on). The list itself is what it was; runs no conversation here has a record for are never handed.
+    Same day: three client releases in two hours, each beginning the round anew, a round taking three — a client that
+    starts again mid-round hands the page it was handing, then goes on to the last."""
     conversations, agents_each, depth = PAST_THE_LIST[shape]
     agents, folder, clock = _agents(base, tmp_path), str(base / "project"), [1000.0]
     monkeypatch.setattr(OlderRuns, "clock", staticmethod(lambda: clock[0]))
@@ -1902,7 +1906,11 @@ def test_every_run_of_his_conversations_is_handed_on_past_the_list(base: Path, t
         return
     handed: list[str] = []   # every run handed, in the order it first was
     heads: list[str] = []   # each page's first run
+    restarts = 0
     for minute in range(4 * len(beyond)):
+        if restarted := shape == "client_restarted_mid_round" and minute % 3 == 2:   # a new process: nothing of the last one's memory
+            monkeypatch.setattr(web_runs, "_OLDER", {})
+            restarts += 1
         page = answer()
         assert [run.run_id for run in page.runs] == [run.run_id for run in first.runs]   # the list is what it was
         again, others = answer(), answer(member)
@@ -1919,11 +1927,15 @@ def test_every_run_of_his_conversations_is_handed_on_past_the_list(base: Path, t
             assert agents.runs.entry(top.run_id) is not None
         if minute == 0:
             assert [str(run.run_id) for run in others.older] == ids   # another asker starts at the first page too
+        elif restarted:   # the page it was handing, again: one handed an instant before its client stopped is not passed by
+            assert ids[0] == heads[-1]
+            continue
         elif ids[0] == heads[0]:   # past the last page: the first again
             break
         heads.append(ids[0])
         handed += [run_id for run_id in ids if run_id not in handed]
     assert set(handed) == beyond and len(heads) <= -(-len(beyond) // OlderRuns.PAGE) * depth
+    assert restarts >= 2 if shape == "client_restarted_mid_round" else not restarts
     ends = [reg.get_run(run_id).finished_at for run_id in heads]
     assert ends == sorted(ends, reverse=True)   # newest first
 

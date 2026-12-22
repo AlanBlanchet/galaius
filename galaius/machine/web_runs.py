@@ -56,7 +56,9 @@ class OlderRuns(BaseModel):
     `EVERY` passed since this one was first handed, the first again after the last. The pace is this PC's own, however
     often it is asked: at most `PAGE` runs, launchers included, per `EVERY` (2026-12-22, one PC: 2,609 such runs of
     405 KB on average made a round of 178 pages, about 3 h at 6 MB read a minute; a round whose copies are all taken
-    reads nothing here)."""
+    reads nothing here). Where its page starts is kept in a file (`kept`): a client that starts again hands that page
+    again, then goes on (same day: three client releases in two hours each began the round anew, its oldest runs never
+    reached)."""
 
     PAGE: ClassVar[int] = 20
     EVERY: ClassVar[float] = 60.0
@@ -67,7 +69,10 @@ class OlderRuns(BaseModel):
     page: tuple[tuple[str, str], ...] = ()
     since: float | None = None
     after: tuple[float, str] | None = None
-    #: Lists are answered on threads: the three fields above move together, under this.
+    #: The file every asker's place is kept in and this asker's name in it (`WebRuns.older`): the place its page being
+    #: handed starts after, absent at a round's first page. None: kept nowhere, a round starts anew with its process.
+    kept: tuple[Path, str] | None = None
+    #: Lists are answered on threads: the fields above move together, under this.
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
 
     @staticmethod
@@ -91,6 +96,35 @@ class OlderRuns(BaseModel):
             seen.add(parent.run_id)
             step = parent
 
+    @staticmethod
+    def _places(file: Path) -> dict[str, tuple[float, str]]:
+        """Each asker's place as `file` keeps it. A file absent, or one that reads as anything else, keeps none: a place
+        only spares a round's beginning, it never refuses a list."""
+        try:
+            raw = json.loads(file.read_text(encoding="utf-8"))
+            return {str(asker): (float(place[0]), str(place[1])) for asker, place in raw.items()}
+        except (OSError, ValueError, TypeError, AttributeError, LookupError):
+            return {}
+
+    def _keep(self, start: tuple[float, str] | None) -> None:
+        """`start` kept as this asker's place (None: none, its round begins). A file that cannot be written is logged and
+        the page handed all the same."""
+        if self.kept is None:
+            return
+        file, asker = self.kept
+        try:
+            with exclusive(os.open(file.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)):   # every asker's place is in this one file
+                places = self._places(file)
+                if places.get(asker) == start:
+                    return
+                places = {name: place for name, place in places.items() if name != asker} | ({asker: start} if start is not None else {})
+                temporary = file.with_suffix(".tmp")
+                with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as stream:
+                    json.dump(places, stream)
+                replace_held_open(temporary, file)
+        except OSError as error:
+            logger.warning("the place among the runs past the list is not kept in %s: %s", file.name, error)
+
     def handed(self, forest: Mapping[str, Sequence[reg.AgentRun]], shown: Collection[str], most: int) -> list[reg.AgentRun]:
         """The runs of `forest` (`WebRuns.forest`) handed beside a list showing `shown`, at most `most` and `PAGE`: this
         page's, each followed by the launchers `shown` lacks. Never a run of `shown`, nor one whose conversation has no
@@ -110,9 +144,13 @@ class OlderRuns(BaseModel):
         with self._lock:
             now = self.clock()
             if self.since is None or now - self.since >= self.EVERY:
+                if self.since is None and self.kept is not None:   # this process's first page: the one its last process was handing
+                    self.after = self._places(self.kept[0]).get(self.kept[1])
                 every = chains(dict.fromkeys(forest))
                 order = sorted(every, key=lambda key: self._place(every[key][0]))
-                ahead = [key for key in order if self.after is None or self._place(every[key][0]) > self.after] or order   # past the last: the first again
+                ahead = [key for key in order if self.after is None or self._place(every[key][0]) > self.after]
+                start = self.after if ahead else None
+                ahead = ahead or order   # past the last: the first again
                 page: list[tuple[str, str]] = []
                 rows: set[str] = set()
                 for key in ahead:
@@ -123,6 +161,7 @@ class OlderRuns(BaseModel):
                     rows = needed
                 self.page, self.since = tuple(page), now
                 self.after = self._place(every[page[-1]][0]) if page else None
+                self._keep(start if page else None)
             page = self.page
         wanted: dict[str, list[str]] = {}
         for root, run_id in page:
@@ -132,7 +171,8 @@ class OlderRuns(BaseModel):
         return list(found.values())[:most]
 
 
-#: Each asker's place among the runs a PC's list has no room for (`WebRuns.older`), per runs file: a `WebRuns` is made anew at every use.
+#: Each asker's place among the runs a PC's list has no room for (`WebRuns.older`), per runs file: a `WebRuns` is made anew
+#: at every use. What a process that starts again goes on from is in the file beside the runs file (`OlderRuns.kept`).
 _OLDER: dict[tuple[Path, UUID], OlderRuns] = {}
 
 
@@ -274,8 +314,11 @@ class WebRuns(BaseModel):
         return await shared()
 
     def older(self, asker: UUID) -> OlderRuns:
-        """`asker`'s place among the runs a list here has no room for, kept from one of its lists to the next."""
-        return _OLDER.setdefault((self.path, asker), OlderRuns())
+        """`asker`'s place among the runs a list here has no room for, kept from one of its lists to the next, and in a
+        0600 file beside this one from one process to the next."""
+        if (place := _OLDER.get(key := (self.path, asker))) is None:
+            place = _OLDER.setdefault(key, OlderRuns(kept=(self.path.with_suffix(".older.json"), str(asker))))
+        return place
 
     def run(self, run_id: str) -> reg.AgentRun | None:
         """One of these runs or a run it launched, as `runs` lists it (`reg.tree_run`); None: neither."""
