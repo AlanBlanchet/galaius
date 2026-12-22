@@ -632,6 +632,21 @@ class Asker(BaseModel):
             return cls(kind="anonymous")
         return cls(kind="person")
 
+    @classmethod
+    def asking(cls) -> Asker:
+        """Who asks a start from this process, read once at the start's edge: the one `spawn_line.Spawn.reach` judges and
+        the spawn keeps for its relation (`Spawn.relation_refusal`). The run `asking_run` names asks as that run: the one
+        `here` reads, and, for a process outside every run's scope and tree, the run `GALAIUS_RUN_ID` names when it has a
+        record (a process its run let go of stays held to what that run starts, never read as the person); a run with no
+        record here asks as no role. No run asking: `here`. A process `systemd-run` started is no one (`ValueError`,
+        `UNOWNED`)."""
+        if Caller.current().unowned():
+            raise ValueError(UNOWNED)
+        if (asking := asking_run()) is None:
+            return cls.here()
+        run = reg.get_run(asking)
+        return cls(kind="run", run_id=asking, role=run.agent if run is not None and run.community is None else None)
+
     @staticmethod
     def _agent_above(pid: int) -> int | None:
         """The nearest agent CLI (`AgentProvider.binary`) among `pid`'s ancestors; None when it has none. In no run's

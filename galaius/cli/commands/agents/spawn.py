@@ -15,6 +15,7 @@ from galaius.agents.catalog import relations
 from galaius.agents.limits.ceiling import leave_for_own_scope
 from galaius.host.processes import Detached
 from galaius.upgrade.store import Runtime, RuntimeStore
+from galaius.agents import messaging
 from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.entries import AgentCatalog
@@ -58,17 +59,19 @@ def _refuse(error: Exception) -> NoReturn:
 
 
 def _reach(community: str | None, machine: str | None, agent: str | None, agent_id: UUID | None, agent_revision: UUID | None,
-           delegate: str | None) -> bool:
-    """Whether the run asking from this terminal may start any agent. A start beyond what it may start is refused here,
-    before anything is read, placed or started: the rule `agent_spawn` asks (`Spawn.reach`), so a run reaches no role by
-    its shell that its tool refuses it."""
+           delegate: str | None, parent_run_id: str | None) -> tuple[messaging.Asker, bool]:
+    """Who asks from this terminal (`messaging.Asker.asking`, read once for the whole start), and whether it may start any
+    agent. A start beyond what it may start is refused here, before anything is read, placed or started: the rule
+    `agent_spawn` asks (`Spawn.reach`), so a run reaches no role by its shell that its tool refuses it."""
     try:
-        free, refused = Spawn.reach(community, machine, agent=agent, agent_ref=AgentCatalog.reference(agent_id, agent_revision), delegate=delegate)
+        asker = messaging.Asker.asking()
+        free, refused = Spawn.reach(asker, community, machine, agent=agent, agent_ref=AgentCatalog.reference(agent_id, agent_revision),
+                                    delegate=delegate, parent_run_id=parent_run_id)
     except (ValueError, RuntimeError) as error:
         _refuse(error)
     if refused is not None:
         _refuse(ValueError(refused))
-    return free
+    return asker, free
 
 
 @agents_app.command(name="spawn")
@@ -151,7 +154,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     """
 
 
-    free = _reach(community, machine, agent, agent_id, agent_revision, delegate)
+    asker, free = _reach(community, machine, agent, agent_id, agent_revision, delegate, parent_run_id)
     # Resolved to its full id: a stored run of this computer is the only one a run can list as its asker, and the
     # short id `agents list` prints names it as everywhere else (`reg.resolve_run_id`).
     if for_run is not None:
@@ -194,7 +197,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
                 task=task, cwd=cwd or os.getcwd(), provider=provider, agent=agent, name=name, model=model,
                 permission_mode=permission_mode, image_paths=tuple(image_paths or ()),
                 agent_ref=AgentCatalog.reference(agent_id, agent_revision), delegate=delegate,
-                parent_run_id=parent_run_id, session_id=owner,
+                parent_run_id=parent_run_id, asker=asker, session_id=owner,
                 denied_tools=tuple(denied_tools or ()), provider_modes=modes_by_provider(provider_modes),
                 quota_window=quota_window,
                 fence=FenceSpec.model_validate_json(fence.read_text()) if fence is not None else None,
@@ -313,7 +316,7 @@ def agents_run(task: str, provider: str | None = None, agent: str | None = None,
     """
 
 
-    _reach(None, None, agent, agent_id, agent_revision, delegate)
+    _reach(None, None, agent, agent_id, agent_revision, delegate, parent_run_id)
 
     async def _go() -> int:
         prov = provider_for(provider) if provider is not None else None

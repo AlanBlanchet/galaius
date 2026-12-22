@@ -1701,11 +1701,9 @@ def effective_permission_mode(asked: str | None, provider_modes: Mapping[str, st
     return asked or (provider_modes or {}).get(provider) or policy.default_touch_intent()
 
 
-def resolve_role(policy: Policy, agent: str | None, *, reference: AgentRevisionRef | None, parent: str | None,
-                 delegate: str | None) -> tuple[Policy, str, AgentRevisionRef | None]:
-    """The policy, role and catalog revision a launch runs as (`Policy.for_launch`), its parent the run
-    `parent`. A ROLE launch under a catalog needs the parent's recorded revision, and says which of the
-    two facts is missing; a launch naming a `delegate` capability resolves it from the catalog itself
+def _parent_pin(policy: Policy, parent: str | None, delegate: str | None) -> AgentRevisionRef | None:
+    """The revision run `parent` delegates from: its record's, else its role's head. A ROLE launch under a catalog needs
+    it, and says which of the two facts is missing; one naming a `delegate` capability resolves from the catalog itself
     (`CatalogSnapshot.delegated`), so an unreadable parent record never costs a run its critic."""
     parent_run = reg.get_run(parent) if parent is not None else None
     parent_ref = parent_run.agent_ref if parent_run is not None else None
@@ -1725,7 +1723,22 @@ def resolve_role(policy: Policy, agent: str | None, *, reference: AgentRevisionR
         if parent_ref is None:
             raise ModelUnavailable(sentence=f"Parent run {parent} ran without a server revision, so a role cannot resolve from it; "
                 "launch with `--delegate ask_<role>` (agent_spawn: `delegate=ask_<role>`), which needs none")
-    policy, role = policy.for_launch(agent, reference=reference, parent=parent_ref, capability=delegate)
+    return parent_ref
+
+
+def launch_pin(policy: Policy, agent: str | None, *, reference: AgentRevisionRef | None, parent: str | None,
+               delegate: str | None) -> tuple[str, AgentRevisionRef | None]:
+    """The role and the exact revision a launch under run `parent` starts (`Policy.launch_pin`; no revision: the role's
+    head), read as `resolve_role` reads them and without building the launch's policy: what a start is judged by before
+    anything starts (`spawn_line.Spawn.reach`)."""
+    return policy.launch_pin(agent, reference=reference, parent=_parent_pin(policy, parent, delegate), capability=delegate)
+
+
+def resolve_role(policy: Policy, agent: str | None, *, reference: AgentRevisionRef | None, parent: str | None,
+                 delegate: str | None) -> tuple[Policy, str, AgentRevisionRef | None]:
+    """The policy, role and catalog revision a launch runs as (`Policy.for_launch`), its parent the run
+    `parent` (`_parent_pin`)."""
+    policy, role = policy.for_launch(agent, reference=reference, parent=_parent_pin(policy, parent, delegate), capability=delegate)
     if not role:
         raise ModelUnavailable(sentence="Choose a named agent role; anonymous delegation bypasses role criteria")
     if policy.catalog is None:

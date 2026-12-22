@@ -211,14 +211,19 @@ async def agent_spawn(
         (`lib:…`, recorded by a community_search of kind "mcp") starts its holder instead: a run of the role holding that
         server (picked once if none does), no shell, no web, that server's tools its only galaius tools; refused at once,
         never waited on, while the member awaits its approval. Excludes agent, agent_ref, delegate, continues and helper.
-        A role whose own tool list does not name agent_spawn starts the delegates its own revision declares (delegate, or
-        agent naming that role; both given name the same one) and community agents and skills only (no holder). A community
-        entry starts on this PC only (no machine).
+        A role whose own tool list does not name agent_spawn starts only what the one rule of this tool and of the terminal
+        lets it (`Spawn.reach`, judged on the role and revision the start resolves to): the delegates its own revision
+        declares, the roles naming its role among their callers by name, its own role, and community agents and skills
+        (no holder); a refusal lists them. A community entry starts on this PC only (no machine).
     read: with community, absolute paths of files to hand it (a brief, a report, a page's screenshot or text): copied
         read-only into its own folder as it starts, where it reads them. Never a folder, a credential store, a hidden
         folder outside galaius's outputs, nor galaius's run records.
     """
-    free, refused = await asyncio.to_thread(Spawn.reach, community, machine, agent=agent, agent_ref=agent_ref, delegate=delegate)
+    try:
+        asker = await asyncio.to_thread(messaging.Asker.asking)   # read once: `reach` judges it, the spawn keeps it for its relation
+    except ValueError as e:
+        return f"ERROR: {e}"
+    free, refused = await asyncio.to_thread(Spawn.reach, asker, community, machine, agent=agent, agent_ref=agent_ref, delegate=delegate)
     if refused is not None:
         return f"ERROR: {refused}"
     if machine is not None:
@@ -280,7 +285,7 @@ async def agent_spawn(
                 task=task, cwd=cwd or str(Caller.current().cwd), provider=provider, agent=agent, name=name, model=model,
                 permission_mode=permission_mode, profile=profile, agent_ref=agent_ref, delegate=delegate,
                 image_paths=tuple(Path(path) for path in (image_paths or ())), denied_tools=tuple(denied_tools or ()),
-                session_id=owner, continues=continues, for_run=for_run, helper=helper, community=started_from, fresh=fresh,
+                session_id=owner, continues=continues, for_run=for_run, helper=helper, community=started_from, fresh=fresh, asker=asker,
             )
             if (refused := spawn.naming_refusal()) is not None:
                 return f"ERROR: {refused}."

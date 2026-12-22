@@ -93,10 +93,29 @@ def test_a_scope_named_for_a_run_counts_only_when_that_run_was_started_in_it(mon
     monkeypatch.setattr(spawn_line, "load_policy", lambda: Policy(agent_tools={"critic": ["Read"]}))
     assert processes.run_of_process(ASKING) == acts_as
     with Caller(environment={"GALAIUS_RUN_ID": RUN} if acts_as is None else {}, cwd=".", pid=ASKING).bound() as asking:
-        free, refused = Spawn.reach(None, None, agent="backend-engineer")
+        try:
+            free, refused = Spawn.reach(messaging.Asker.asking(), None, None, agent="backend-engineer")
+        except ValueError as no_one:
+            free, refused = False, str(no_one)
         assert asking.unowned() == (acts_as is None)
     assert (free, refused is None) == (acts_as == RUN, acts_as == RUN)
     assert acts_as == RUN or ("your role (critic)" if acts_as == OWN else "systemd-run") in refused
+
+
+@pytest.mark.parametrize(("environment", "asks_as"), [({"GALAIUS_RUN_ID": OWN, "GALAIUS_PARENT_RUN_ID": OWN}, (OWN, "critic")), ({}, (None, None))],
+                         ids=["its variable names a recorded run", "no variable"])
+def test_a_process_outside_every_run_asks_a_start_as_the_recorded_run_its_variable_names(monkeypatch, environment, asks_as):
+    """A process its run let go of (in no run's scope or tree) stays held to what that run starts, never read as the person:
+    who asks a start is read once (`Asker.asking`), for what it may start (`Spawn.reach`) and for its relation alike."""
+    monkeypatch.setattr(messaging, "process_ancestry", lambda pid: ())
+    monkeypatch.setattr(reg, "get_run", {OWN: SimpleNamespace(agent="critic", community=None, agent_ref=None)}.get)
+    monkeypatch.setattr(spawn_line, "load_policy", lambda: Policy(agent_tools={"critic": ["Read"]}))
+    with Caller(environment=environment, cwd=".", pid=ASKING).bound():
+        asker = messaging.Asker.asking()
+        free, refused = Spawn.reach(asker, None, None, agent="backend-engineer")
+        spawn = Spawn.asked(task="build it", cwd=".", agent="backend-engineer", asker=asker)
+    assert (asker.run_id, asker.role) == asks_as == (spawn.asker.run_id, spawn.asker.role)
+    assert (free, refused is None) == (asks_as[0] is None,) * 2 and (free or "your role (critic)" in refused)
 
 
 @pytest.mark.parametrize("changed", [{"XDG_RUNTIME_DIR": "/nonexistent"}, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}, {"PATH": "{stub}"}],

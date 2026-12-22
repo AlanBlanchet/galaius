@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from galaius.account.caller import Caller
-from galaius.agents import messaging, registry as reg, spawn_line
+from galaius.agents import messaging, registry as reg, run, spawn_line
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.connection import RoleAbsent
 from galaius.agents.catalog.entries import AgentCatalog, CatalogSnapshot
@@ -64,15 +64,17 @@ def test_the_catalog_s_own_list_at_the_run_s_pinned_revision_decides(head, pinne
     assert Policy(catalog=_catalog(head, pinned)).spawns_freely(agent, PINNED) is free
 
 
-#: What `galaius agents run` takes of a start; the tool and `galaius agents spawn` take every naming.
-RUN_TAKES = {"agent", "agent_ref", "delegate"}
+#: What `galaius agents run` takes of a start, and what the tool does not (its parent is the run asking); `galaius agents
+#: spawn` takes every naming.
+RUN_TAKES = {"agent", "agent_ref", "delegate", "parent_run_id"}
+TOOL_LACKS = {"parent_run_id"}
 ENTRIES = ("tool", "spawn", "run")
 
 
 def _through_each_entry(rows: list[tuple], ids: list[str]) -> list:
     """Each row asked through every entry that takes its arguments (`kwargs` its second member)."""
     return [pytest.param(entry, *row, id=f"{name}, by {entry}") for row, name in zip(rows, ids, strict=True)
-            for entry in ENTRIES if entry != "run" or set(row[1]) <= RUN_TAKES]
+            for entry in ENTRIES if (entry != "run" or set(row[1]) <= RUN_TAKES) and (entry != "tool" or not set(row[1]) & TOOL_LACKS)]
 
 
 @pytest.fixture
@@ -96,7 +98,9 @@ def ask(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
 
 @pytest.fixture
 def asking(monkeypatch: pytest.MonkeyPatch):
+    """Run `r1` asks, its record the one given, and is the parent of what it starts unless it names another run (`LEAD`)."""
     monkeypatch.setattr(messaging, "asking_run", lambda: "r1")
+    monkeypatch.setenv("GALAIUS_PARENT_RUN_ID", "r1")
     monkeypatch.setattr(Caller, "unowned", lambda self: False)
     monkeypatch.setattr(spawn_line, "load_policy", lambda: Policy(agent_tools={"critic": ["Read"], "lead": ["Read", "agent_spawn"]}))
     monkeypatch.setattr(agents, "_peer_spawn", lambda *args: pytest.fail("a refused spawn reached another PC"))
@@ -105,11 +109,14 @@ def asking(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(reg, "resolve_run_id", lambda run_id: run_id)
 
     def run(record) -> None:
-        monkeypatch.setattr(reg, "get_run", lambda run_id: record)
+        monkeypatch.setattr(reg, "get_run", lambda run_id: LEAD if run_id == "lead" else record)
     return run
 
 
+_ref = namedtuple("_ref", ("id", "revision"), defaults=("head",))
 CRITIC = SimpleNamespace(agent="critic", community=None, agent_ref=None)
+#: Another run of the asking run's conversation, the coordinator's: a start may name it as its parent (`--parent-run-id lead`).
+LEAD = SimpleNamespace(agent="main", community=None, agent_ref=_ref("main"))
 
 
 @pytest.mark.parametrize(("entry", "record", "kwargs", "said"), _through_each_entry([
@@ -119,7 +126,9 @@ CRITIC = SimpleNamespace(agent="critic", community=None, agent_ref=None)
     (SimpleNamespace(agent="lead", community=None, agent_ref=None), dict(machine="auto", project="p", community="x"), "on this PC only"),
     (SimpleNamespace(agent="lead", community=object(), agent_ref=None), dict(agent="backend-engineer"), "community agents and skills only"),
     (None, dict(agent="backend-engineer"), "has no record"),
-], ["local", "another PC", "another PC as a community id", "community on another PC for anyone", "a community run", "no record"]))
+    (CRITIC, dict(community="anything", parent_run_id="lead"), "as your own child"),
+], ["local", "another PC", "another PC as a community id", "community on another PC for anyone", "a community run", "no record",
+    "a community entry under another run of its conversation"]))
 def test_a_spawn_beyond_the_grant_is_refused_before_anything_is_read_or_placed(asking, ask, entry, record, kwargs, said) -> None:
     asking(record)
     answer = ask(entry, **kwargs)
@@ -133,9 +142,6 @@ def test_a_role_holding_the_grant_alone_starts_no_mcp_member_holder(asking, ask,
     monkeypatch.setattr(CommunityAgent, "read", classmethod(lambda cls, entry, task: holder))
     answer = ask(entry, community="lib:abc")
     assert answer.startswith("ERROR:") and "MCP server's holder" in answer
-
-
-_ref = namedtuple("_ref", ("id", "revision"), defaults=("head",))
 
 
 def _agent(role: str, delegates: tuple[str, ...] = (), revision: str = "head", tools: tuple[str, ...] = ("Read",),
@@ -159,7 +165,7 @@ def _company() -> SimpleNamespace:
              _agent("web-researcher", callers=("backend-engineer", "app-engineer")), _agent("teacher", callers=("support-manager",)),
              _agent("support-manager"), _agent("code-reviewer", callers=("director",)), _agent("visual-critic")]
     heads[5].capabilities.append(SimpleNamespace(kind="delegate", name="ask_web_researcher", agent=_ref("web-researcher", "earlier")))
-    earlier = _agent("director", ("backend-engineer",), revision="earlier")
+    earlier = (_agent("director", ("backend-engineer",), revision="earlier"), _agent("web-researcher", revision="earlier"))
 
     def role(key: str):
         if (found := next((agent for agent in heads if agent.role_key == key), None)) is None:
@@ -167,7 +173,7 @@ def _company() -> SimpleNamespace:
         return found
 
     def revision(reference):
-        held = next((agent for agent in (*heads, earlier) if (agent.id, agent.revision) == (reference.id, reference.revision)), None)
+        held = next((agent for agent in (*heads, *earlier) if (agent.id, agent.revision) == (reference.id, reference.revision)), None)
         if held is None:
             raise RoleAbsent(sentence="pinned revision absent")
         return held
@@ -193,6 +199,7 @@ def launches(monkeypatch: pytest.MonkeyPatch) -> tuple[Policy, dict]:
         reached.update(fields)
         raise ValueError("reached the launch")
     monkeypatch.setattr(spawn_line, "load_policy", lambda: policy)
+    monkeypatch.setattr(run, "AgentRevisionRef", _ref)   # an unpinned parent resolves from its role's head, named as this company names revisions
     monkeypatch.setattr(agents, "PROVIDERS", {"any": SimpleNamespace(valid_definition=lambda name: True, permission_modes=lambda: ())})
     monkeypatch.setattr(spawn_line.Spawn, "asked", asked)
     monkeypatch.setattr(terminal, "run_agent", asked)
@@ -263,7 +270,7 @@ UNREAD = "cannot be read"
     (BACKEND, dict(agent="threat-modeler", for_run="r1"), None),
     (BACKEND, dict(agent_ref=_ref("threat-modeler")), None),
     (BACKEND, dict(agent="threat-modeler", machine="auto", project="p"), None),
-    (_run("backend-engineer", "gone"), dict(agent="threat-modeler"), None),
+    (_run("backend-engineer", "gone"), dict(agent="threat-modeler"), UNREAD),
     (BACKEND, dict(agent_ref=_ref("threat-modeler", "earlier")), NAMING_BACKEND),
     (BACKEND, dict(delegate="ask_threat_modeler"), NAMING_BACKEND),
     (BACKEND, dict(agent="threat-modeler", delegate="ask_threat_modeler"), NAMING_BACKEND),
@@ -280,6 +287,18 @@ UNREAD = "cannot be read"
     (DIRECTOR, dict(delegate=REVIEW, machine="auto", project="p"), OWN),
     (_run("app-engineer"), dict(delegate=REVIEW), NAMING_APP),
     (BACKEND, dict(delegate="ask_web_researcher"), NAMING_BACKEND),
+    (BACKEND, dict(agent="web-researcher", parent_run_id="lead"), NAMING_BACKEND),
+    (BACKEND, dict(agent_ref=_ref("web-researcher", "earlier")), NAMING_BACKEND),
+    (DIRECTOR, dict(agent="code-reviewer", parent_run_id="lead"), None),
+    (DIRECTOR, dict(agent_ref=_ref("code-reviewer")), None),
+    (BACKEND, dict(agent_ref=_ref("visual-critic")), NAMING_BACKEND),
+    (BACKEND, dict(delegate="ask_visual_critic"), NAMING_BACKEND),
+    (BACKEND, dict(agent="visual-critic", parent_run_id="lead"), NAMING_BACKEND),
+    (DIRECTOR, dict(delegate="ask_visual_critic", parent_run_id="lead"), OWN),
+    (_run("app-engineer"), dict(delegate="ask_app_engineer"), None),
+    (_run("app-engineer"), dict(agent_ref=_ref("app-engineer")), None),
+    (_run("director", "earlier"), dict(agent_ref=_ref("director", "earlier")), None),
+    (_run("director", "earlier"), dict(agent="director"), None),
 ], [
     "its delegate by name", "its delegate spelled as the role", "its delegate as agent", "its delegate's exact revision",
     "its delegate named three ways", "its delegate on another PC", "an unpinned run reads its role's head",
@@ -305,11 +324,19 @@ UNREAD = "cannot be read"
     "a check's delegate name beside another role naming it", "a check's delegate name beside another role's revision",
     "a check's delegate name on another PC told no role", "a check naming another role, by its delegate name",
     "a role naming it, by a delegate name the catalog pins at an earlier revision",
+    "a role naming it, under a parent pinning it at an earlier revision", "a role naming it, by that earlier revision",
+    "a check naming its role, under a parent pinning its head", "a check naming its role, by its head revision",
+    "a reviewer naming nobody, by its head revision", "a reviewer naming nobody, by its delegate name, asked by a maker",
+    "a reviewer naming nobody, under a parent declaring it", "a reviewer naming nobody, by its delegate name under a parent declaring it",
+    "its own role by its delegate name", "its own role by its head revision", "its own role at the earlier revision it runs",
+    "its own role's head while it runs an earlier revision",
 ]))
 def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role(asking, ask, launches, entry, record, kwargs, said) -> None:
     """Through each entry itself: a start it lets through reaches the launch (another PC with `machine`) carrying no bare role
     name but one of the asking run's own delegates (what an overflow to another PC would start, `Spawn._role_name`) or its
-    own role."""
+    own role, and what that launch resolves it to (role and revision, under the parent it names) is one of: a delegate its
+    revision declares, the head of a role naming its role, its own role at its revision or head (2026-12-22: a start named
+    by a role naming the caller, under a parent pinning that role earlier, was judged at the head and started the earlier one)."""
     asking(record)
     policy, reached = launches
     answer = ask(entry, **kwargs)
@@ -319,6 +346,12 @@ def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role
             own |= {pin.id for pin in policy.own_delegates(record.agent, record.agent_ref).values()}
         assert answer == ("placed" if "machine" in kwargs else "ERROR: reached the launch")
         assert reached["agent"] in own or (reached["agent"] is None and "machine" not in kwargs)
+        if "machine" not in kwargs:   # what the launch resolves from what reached it (`Policy.for_launch`'s own reading), never outside the rule
+            role, pin = run.launch_pin(policy, reached["agent"], reference=reached.get("agent_ref"),
+                                       parent=reached.get("parent_run_id") or "r1", delegate=reached.get("delegate"))
+            within = {*policy.own_delegates(record.agent, record.agent_ref).values(), *map(_ref, policy.callable_by(record.agent)),
+                      _ref(record.agent), record.agent_ref}
+            assert (pin or _ref(role)) in within
     else:
         assert answer.startswith("ERROR:") and said in answer and ONLY in answer and not reached
         assert ("its own delegates" in answer) == ("its own delegates" in said)

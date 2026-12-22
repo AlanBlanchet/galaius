@@ -210,13 +210,31 @@ class Policy:
         self, role: str | None, *, reference: AgentRevisionRef | None = None,
         parent: AgentRevisionRef | None = None, capability: str | None = None,
     ) -> tuple["Policy", str]:
-        """Resolve a declared delegation pin before reading any model or instructions."""
+        """Resolve a declared delegation pin (`launch_pin`) before reading any model or instructions."""
+        role, _, pinned = self._launch(role, reference, parent, capability)
+        return (self if pinned is None else self.from_catalog(pinned)), role
+
+    def launch_pin(
+        self, role: str | None, *, reference: AgentRevisionRef | None = None,
+        parent: AgentRevisionRef | None = None, capability: str | None = None,
+    ) -> tuple[str, AgentRevisionRef | None]:
+        """The role and the exact revision a launch starts: the pin its parent's revision (`parent`) declares for the
+        `capability` or the role named, else the catalog's own declaration of `capability`, else `reference`; no revision
+        (None) when nothing pins it: the role's head. Every naming given names that one start, or it raises. The one
+        reading `for_launch` builds a launch's policy from and a start is judged by before anything starts
+        (`spawn_line.Spawn.reach`): what is approved is what starts."""
+        role, pin, _ = self._launch(role, reference, parent, capability)
+        return role, pin
+
+    def _launch(self, role: str | None, reference: AgentRevisionRef | None, parent: AgentRevisionRef | None,
+                capability: str | None) -> tuple[str, AgentRevisionRef | None, AgentCatalog | None]:
+        """`launch_pin`, with the catalog read at its pin (None: no pin) for `for_launch` to build from."""
         if self.catalog is None:
             if reference is not None or parent is not None or capability is not None:
                 raise PolicyError("Exact revision delegation requires a configured server catalog")
             if not role:
                 raise PolicyError("Choose a named agent role; anonymous delegation bypasses role criteria")
-            return self, role
+            return role, None, None
         selected = reference
         matches: list[AgentRevisionRef] = []
         if capability is not None:
@@ -248,11 +266,11 @@ class Policy:
                 raise PolicyError("Pinned agent revision has no launch role key")
             if role is not None and role != agent.role_key:
                 raise PolicyError("Requested role does not match the pinned agent revision")
-            return self.from_catalog(catalog), agent.role_key
+            return agent.role_key, selected, catalog
         if not role:
             raise PolicyError("Choose a named role or an exact agent revision")
         self.catalog.snapshot.role(role)
-        return self, role
+        return role, None, None
 
     def validate(self) -> None:
         """Everything that can be wrong, found now rather than at spawn."""
@@ -420,26 +438,31 @@ class Policy:
         own = self.catalog.at_revision(pinned).revision(pinned) if pinned is not None else self.catalog.role(agent)
         return {capability.name: capability.agent for capability in own.capabilities if capability.kind == "delegate"}
 
-    def among_delegates(self, own: Mapping[str, AgentRevisionRef], *, role: str | None = None,
-                        reference: AgentRevisionRef | None = None, capability: str | None = None) -> bool:
-        """Whether a start asks for one of `own` (`own_delegates`) and for nothing else: EVERY naming it gives names that
-        same delegate — its `capability` (spelled any way, `delegate_name`), its exact `reference` (the pin itself), its
-        `role` (the pin's agent). One naming read alone let `delegate=<its own>` pass beside `agent=<another role>`, which
-        the launch refuses and whoever reads the bare name (`Spawn._role_name`: an overflow to another PC) then starts."""
-        if self.catalog is None or (role is None and reference is None and capability is None):
+    def at_head(self, role: str, pin: AgentRevisionRef | None) -> bool:
+        """Whether a launch of `role` at `pin` (`launch_pin`; None: nothing pins it) starts the role's head: the revision
+        whose relations and tool list the catalog holds now."""
+        if pin is None or self.catalog is None:
+            return pin is None
+        try:
+            head = self.catalog.snapshot.role(role)
+        except CatalogConnectionError:
             return False
-        pins = list(own.values())
-        if capability is not None:
-            pins = [pin for name, pin in own.items() if name == self.catalog.snapshot.delegate_name(capability)]
-        if reference is not None:
-            pins = [pin for pin in pins if pin == reference]
-        if role is not None:
-            try:
-                identity = self.catalog.snapshot.role(role).id
-            except CatalogConnectionError:
-                return False
-            pins = [pin for pin in pins if pin.id == identity]
-        return bool(pins)
+        return (head.id, head.revision) == (pin.id, pin.revision)
+
+    def among_delegates(self, own: Mapping[str, AgentRevisionRef], role: str, pin: AgentRevisionRef | None, *,
+                        by_name: bool = False) -> bool:
+        """Whether a launch of `role` at `pin` (`launch_pin`) starts one of `own` (`own_delegates`): that exact revision,
+        the role's head when nothing pins it. `by_name`: it is started by the role's name alone (another PC, which starts
+        its own head of it): unpinned, a delegate of that role passes at whatever revision `own` pins it."""
+        if pin is not None:
+            return pin in own.values()
+        if self.catalog is None:
+            return False
+        try:
+            head = self.catalog.snapshot.role(role)
+        except CatalogConnectionError:
+            return False
+        return any(each.id == head.id and (by_name or each.revision == head.revision) for each in own.values())
 
     def callable_by(self, caller: str | None) -> list[str]:
         """The roles whose own relations hold role `caller` among their callers BY NAME (`AgentRelation.caller`): the roles a
@@ -449,31 +472,11 @@ class Policy:
             return []
         return sorted(role for role, relations in self.relations.items() if any(relation.caller == caller for relation in relations))
 
-    def named_caller(self, caller: str | None, *, role: str | None = None, reference: AgentRevisionRef | None = None,
-                     capability: str | None = None) -> bool:
-        """Whether a start names one role calling `caller` by name (`callable_by`) and nothing else: the role by `role`; by
-        `reference` only that role's head, the revision whose relations are read (never an earlier one, which may have
-        named other callers and held other tools); by `capability` the delegate name the catalog declares for it
-        (`CatalogSnapshot.delegated`, the pin the launch starts for a run declaring none: that head again). Every one given
-        names the same role."""
-        if role is None and reference is None and capability is None:
-            return False
-        if self.catalog is None:
-            return reference is None and capability is None and role in self.callable_by(caller)
-        try:
-            if capability is not None:
-                declared = self.catalog.snapshot.delegated(capability)
-                if reference not in (None, declared):
-                    return False
-                reference = declared
-            if reference is not None:
-                head = self.catalog.snapshot.revision(reference)
-                if head.role_key is None or role not in (None, head.role_key):
-                    return False
-                role = head.role_key
-        except CatalogConnectionError:
-            return False
-        return role in self.callable_by(caller)
+    def named_caller(self, caller: str | None, role: str, pin: AgentRevisionRef | None) -> bool:
+        """Whether a launch of `role` at `pin` (`launch_pin`) starts a role naming `caller` by name (`callable_by`) at its
+        head, the revision whose relations are read: never an earlier one, which may have named other callers and held
+        other tools, whoever pins it (the asking run names its parent)."""
+        return role in self.callable_by(caller) and self.at_head(role, pin)
 
     def provider_active(self, provider: str) -> bool:
         """Whether galaius drives agents through this vendor.
