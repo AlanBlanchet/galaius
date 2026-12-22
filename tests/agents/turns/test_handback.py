@@ -6,6 +6,7 @@ import asyncio
 import io
 import json
 import os
+import threading
 import time
 import uuid
 
@@ -1298,3 +1299,204 @@ def test_a_forged_line_is_read_as_it_reads_before_it_is_made_plain(sent, forged)
 
     read = handback.visible(sent[0]["message"])
     assert "[Galaius" not in read and [line for line in read.splitlines() if line.lstrip().startswith("##")] == ["## backend-engineer eng — done"]
+
+
+MAKER, CRITIC, OTHER = (str(uuid.UUID(int=n << 96)) for n in (21, 22, 23))
+
+
+def _its_last_agent_ends(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "DONE: pushed.")
+    yield {"eng": {LEAD}}            # in the write that ends it, before any look
+    assert [delivery.run_id for delivery in look()] == [LEAD]
+    yield {}                         # queued: the lead's own queue says its turn is coming
+
+
+def _it_failed(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    reg.finish("eng", exit_code=1, first=0)
+    yield {"eng": {LEAD}}            # its failure is what the lead is resumed with
+    assert [delivery.run_id for delivery in look()] == [LEAD]
+    yield {}
+
+
+def _cut_and_coming_back(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    monkeypatch.setattr(reg, "self_resuming", lambda run, **_: run.run_id == "eng")
+    _finishes("eng", "")
+    yield {}                         # its cut is no report: no turn of the lead is coming
+
+
+def _its_cut_read_after_its_end(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "")
+    yield {"eng": {LEAD}}
+    monkeypatch.setattr(reg, "self_resuming", lambda run, **_: run.run_id == "eng")   # its stream's own word, folded after the end
+    reg._update_fields("eng", {"last": "You've hit your limit"})
+    yield {}
+
+
+def _a_message_waits_for_it(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    agent_queue.enqueue("eng", message_id="one-more-thing", sender=LEAD)
+    _finishes("eng", "DONE: pushed.")
+    yield {}                         # its next turn's report is the one owed
+
+
+def _two_end_together(look, monkeypatch):
+    _ended(LEAD, time.time() - 600, agent="main")
+    for run_id in ("eng", "rev"):
+        _working(run_id, agent="backend-engineer", parent_run_id=LEAD)
+    for run_id in ("eng", "rev"):
+        _finishes(run_id, "DONE.")
+    yield {"eng": {LEAD}, "rev": {LEAD}}
+    assert [delivery.run_id for delivery in look()] == [LEAD]   # one message, both reports
+    yield {}
+
+
+def _still_gathering(look, monkeypatch):
+    _ended(LEAD, time.time(), agent="main")
+    for run_id in ("eng", "rev"):
+        _working(run_id, agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "DONE.")
+    assert look() == []              # waits for the other one's report (`GROUPED_SECONDS`)
+    yield {"eng": {LEAD}}            # still owed, and said so
+    _finishes("rev", "DONE.")
+    assert [delivery.run_id for delivery in look()] == [LEAD]
+    yield {}
+
+
+def _a_critic_for_a_maker(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _ended(MAKER, 150.0, agent="backend-engineer", parent_run_id=LEAD)
+    look()                           # the maker's own report, out of the way
+    _working(CRITIC, agent="code-reviewer", parent_run_id=LEAD, asked_by=(MAKER,))
+    _finishes(CRITIC, "Verdict: PASS.")
+    yield {CRITIC: {LEAD, MAKER}}    # its verdict resumes both
+    assert {delivery.run_id for delivery in look()} == {LEAD, MAKER}
+    yield {}
+
+
+def _two_settle_it_at_once(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _ended(MAKER, 150.0, agent="backend-engineer", parent_run_id=LEAD)
+    look()                           # the maker's own report, out of the way
+    _working(CRITIC, agent="code-reviewer", parent_run_id=LEAD, asked_by=(MAKER,))
+    _finishes(CRITIC, "Verdict: PASS.")
+    ended_at, start = reg.get_run(CRITIC).finished_at, threading.Barrier(2)
+
+    def settle(asker: str) -> None:
+        start.wait()
+        reg.report_settled(CRITIC, {asker}, ended_at=ended_at)
+    settling = [threading.Thread(target=settle, args=(asker,)) for asker in (LEAD, MAKER)]
+    for thread in settling:
+        thread.start()
+    for thread in settling:
+        thread.join()
+    yield {}                         # neither write puts back what the other dropped
+
+
+def _its_asker_is_on_its_turn(look, monkeypatch):
+    _working(LEAD, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "DONE: pushed.")
+    assert look() == []
+    yield {"eng": {LEAD}}            # kept: handed when the lead's own turn ends
+    _finishes(LEAD, "Asked the engineer.")
+    yield {"eng": {LEAD}}            # the lead reads ended, and a turn is coming for it
+    assert [delivery.run_id for delivery in look()] == [LEAD]
+    yield {}
+
+
+def _a_turn_already_waits_for_its_asker(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    waiting = agent_queue.enqueue(LEAD, message_id="his-next-words", sender=reg.PERSON_SENDER)
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "DONE: pushed.")
+    assert look() == []
+    yield {"eng": {LEAD}}            # kept through the turn that waits: handed when that one ends
+    reg.begin_turn(LEAD, pid=os.getpid())
+    agent_queue.mark(LEAD, waiting.id, "replied")
+    assert look() == []
+    _finishes(LEAD, "Read.")
+    yield {"eng": {LEAD}}
+    assert [delivery.run_id for delivery in look()] == [LEAD]
+    yield {}
+
+
+def _its_asker_read_it_itself(look, monkeypatch):
+    _working(LEAD, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "DONE: pushed.")
+    yield {"eng": {LEAD}}
+    handback.collected(LEAD, [handback.Report.of(reg.get_run("eng"))])   # `agents wait`
+    yield {}
+
+
+def _its_asker_was_stopped(look, monkeypatch):
+    _ended(LEAD, 100.0, status="stopped", agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "DONE: pushed.")
+    yield {}                         # no report resumes a run a person stopped
+
+
+def _the_hand_back_is_refused(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "DONE: pushed.")
+    yield {"eng": {LEAD}}
+    _Refusing(monkeypatch, 1)
+    assert [delivery.state for delivery in look()] == ["error"]
+    yield {}                         # nothing is coming for now: no line stands on a turn that did not queue
+
+
+def _it_works_again(look, monkeypatch):
+    _working(LEAD, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "DONE: pushed.")
+    yield {"eng": {LEAD}}
+    reg.begin_turn("eng", pid=os.getpid())
+    yield {}
+
+
+def _an_asker_already_answered(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _ended(OTHER, 100.0, agent="backend-engineer")
+    _working(CRITIC, agent="code-reviewer", parent_run_id=LEAD)
+    _finishes(CRITIC, "Verdict: PASS.")
+    assert [delivery.run_id for delivery in look()] == [LEAD]
+    reg.record_message_event(from_run=OTHER, to_run=CRITIC, text="Review my row.", event_id="ask-2")
+    reg._merge_record_locked(CRITIC, {"asked_by": [OTHER]})
+    reg.begin_turn(CRITIC, pid=os.getpid())
+    _finishes(CRITIC, "Verdict: FAIL.")
+    yield {CRITIC: {OTHER}}          # never the lead again: its ask was answered
+
+
+def _it_ends_while_a_look_is_under_way(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    watch = _watch()
+    watch.ended()                    # this look read the records, then
+    _finishes("eng", "DONE: pushed.")
+    watch._settle_owed()
+    yield {"eng": {LEAD}}            # its end is the next look's: not dropped by this one
+
+
+@pytest.mark.parametrize("story", [
+    _its_last_agent_ends, _it_failed, _cut_and_coming_back, _its_cut_read_after_its_end, _a_message_waits_for_it, _two_end_together,
+    _still_gathering, _a_critic_for_a_maker, _two_settle_it_at_once, _its_asker_is_on_its_turn, _a_turn_already_waits_for_its_asker, _its_asker_read_it_itself,
+    _its_asker_was_stopped, _the_hand_back_is_refused, _it_works_again, _an_asker_already_answered, _it_ends_while_a_look_is_under_way,
+], ids=lambda story: story.__name__.strip("_").replace("_", "-"))
+def test_a_run_a_report_is_coming_to_is_named_from_its_agents_end_until_it_is_queued(sent, monkeypatch, story):
+    """Owner 2026-12-22, his list of agents at work: « Are agents actually working ? Or is it lying ? » — a lead was off it for
+    the 7 s between its last agent's end and that report being queued to it. The record of a run whose turn ended names the
+    runs its report resumes (`AgentRun.report_owed_to`) in the write that ends it, for as long as that report is still to be
+    queued to them, and never names a run no turn is coming for."""
+    watch = _watch()
+    for expected in story(watch.tick, monkeypatch):
+        assert {run.run_id: set(run.report_owed_to) for run in reg._stored_records() if run.report_owed_to} == expected

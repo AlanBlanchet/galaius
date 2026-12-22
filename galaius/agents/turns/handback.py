@@ -12,7 +12,7 @@ import logging
 import math
 import re
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -211,6 +211,28 @@ def _above(run: reg.AgentRun) -> list[str]:
     return list(found)
 
 
+def _never_resumed(asker: reg.AgentRun) -> bool:
+    """Its turn ended on a person's stop or a failure and no stop holds it: no report resumes it (`_resume`)."""
+    return asker.finished_at is not None and asker.status not in _ENDED_ITS_TURN and asker.held_at is None
+
+
+def owed_at_end(run: reg.AgentRun) -> tuple[str, ...]:
+    """The runs a turn is coming for because `run`'s turn ends: each run that turn owes its report (`owed`), through the run
+    that took over from it (`live`), that a hand-back resumes with it (`_resume`; one still on its own turn gets it as that
+    turn ends). None while `run`'s work has not ended, as `_resume` reads it: a message waits for it (its next turn's
+    report is the one owed), or a cut stopped it and it comes back by itself (`registry.self_resuming`); never a run no
+    report resumes (`_never_resumed`). Whether `run` still waits on agents of its own is not read here (it would list every
+    record: 3.5 s and 118 MB in the process ending a turn, measured on 7,800 records): a reader holding the runs at work
+    reads it beside this. Called as that end is written, under `run`'s lock (`registry._merge_record_locked`): `run` is
+    the record being written, and nothing here takes another run's lock."""
+    if not run.askers or reg.self_resuming(run) \
+            or (run.held_at is None and any(item.state == "pending" for item in agent_queue.items_seen(run.run_id))):
+        return ()
+    with one_read((run,)):
+        return tuple(dict.fromkeys(asker for asking in owed(run) if (asker := live(asking)) != run.run_id
+                                   and (resumed := reg.get_run(asker)) is not None and not _never_resumed(resumed)))
+
+
 def owes_reports(asker_id: str, asked: "Asked") -> bool:
     """An agent ended with a report for run `asker_id` no hand-back carried yet: its hand-back is still to come (`_resume`)."""
     since = relations.handback_since()
@@ -333,7 +355,7 @@ def _resume(asker_id: str, *, overdue: bool = False, since: float | None = None)
             return None
         turn_end = reg.raw_events_path(asker.run_id).stat().st_mtime
     # One a stop holds gets them too: queued, read once a person releases it (`registry.AgentRun.held_at`).
-    elif asker.finished_at is None or (asker.status not in _ENDED_ITS_TURN and asker.held_at is None) or _pending(asker):
+    elif asker.finished_at is None or _never_resumed(asker) or _pending(asker):
         return None
     else:
         turn_end = asker.finished_at
@@ -381,7 +403,18 @@ def _resume(asker_id: str, *, overdue: bool = False, since: float | None = None)
         # Queued at an earlier look and ended before any turn took it (expired, cancelled): its id answers so for good and no
         # look sends it again, so its reader's conversation says it, once (`say_undelivered`).
         say_undelivered(reports[-1].run_id, [asker.run_id])
+    if delivery.state != "error":
+        # Handed: its asker's own queue says its turn is coming from here on (`registry.AgentRun.report_owed_to`).
+        _settled(ended, {asker.run_id} | asked.took_over.get(asker.run_id, frozenset()))
     return delivery
+
+
+def _settled(runs: Sequence[reg.AgentRun], askers: Collection[str]) -> None:
+    """Each of `runs` no longer owes the runs `askers` the report of the turn it ended (`registry.report_settled`): only
+    the records that name one are written."""
+    for run in runs:
+        if not askers.isdisjoint(run.report_owed_to):
+            reg.report_settled(run.run_id, askers, ended_at=run.finished_at)
 
 
 #: What the message id of every hand-back opens on (`_resume`): how a queue item is read as one (`tell_undelivered`).
@@ -612,13 +645,20 @@ class EndWatch(BaseModel):
     #: When the queues were last swept for a message no dispatcher holds (`agent_queue.revive_orphans`): reading every queue file costs
     #: seconds at 5,000 runs, so once at the first look (a boot) and then every `QUEUES_SWEPT_SECONDS`, never at each look.
     queues_swept: float = 0.0
+    #: The ended runs whose record named, as this look read it, runs their report is still owed (`AgentRun.report_owed_to`):
+    #: each with that ending and those runs, settled once the look's hand-backs were tried (`_settle_owed`).
+    owing: dict[str, tuple[float, tuple[str, ...]]] = Field(default_factory=dict)
 
     def model_post_init(self, _context) -> None:
         relations.handback_since()   # from its first look on, a report its asker was at work for is carried (`_resume`)
 
     def ended(self) -> list[str]:
-        now, live = time.time(), frozenset(run.run_id for run in reg.running_runs())
-        recorded = {run.run_id for run in reg._stored_records()
+        # The records before the live set: a run read ended here has left that set by then, so its end is this look's or an
+        # earlier one's, never a later one's (`_settle_owed` drops what this look settled, nothing a later look still owes).
+        now, records = time.time(), reg._stored_records()
+        live = frozenset(run.run_id for run in reg.running_runs())
+        self.owing = {run.run_id: (run.finished_at, run.report_owed_to) for run in records if run.report_owed_to and run.finished_at is not None}
+        recorded = {run.run_id for run in records
                     if run.askers and run.finished_at is not None and self.looked <= run.finished_at <= now}
         fresh = (self.live - live) | (recorded - live)
         cut = frozenset(run_id for run_id in (self.held | fresh) - live if (run := reg.get_run(run_id)) is not None and reg.self_resuming(run, now=now))
@@ -646,6 +686,20 @@ class EndWatch(BaseModel):
                 log.exception("telling the conversations run %s reports to that its report was not handed failed", run_id[:8])
         else:
             self.failed[run_id] = failure
+
+    def _settle_owed(self) -> None:
+        """Once this look's hand-backs were tried: a report a record says is owed (`owing`) stays so only to a run whose own
+        turn is under way or queued (its end is a later look's, which hands it) or while its hand-back gathers the reports
+        arriving with it (`grouping`). Every other one this look settled: queued (handed, `_resume` dropped it), not owed
+        after all, or refused and tried again later; so no record keeps naming a run no turn is coming for."""
+        def turn_to_end(asker: str) -> bool:
+            return asker in self.live or asker in self.grouping or any(item.state in agent_queue.ACTIVE for item in agent_queue.items_seen(asker))
+        for run_id, (ended_at, askers) in self.owing.items():
+            try:
+                if run_id not in self.grouping and (settled := [asker for asker in askers if not turn_to_end(asker)]):
+                    reg.report_settled(run_id, settled, ended_at=ended_at)
+            except Exception:  # one record held or unreadable never stops the look; the next one settles it
+                log.exception("settling the report run %s was said to owe failed", run_id[:8])
 
     def tick(self) -> list[messaging.Delivery]:
         """`hand_back` for every run that ended since the last look, each whose hand-back raised or was refused at an earlier
@@ -679,6 +733,7 @@ class EndWatch(BaseModel):
                                 askers=[delivery.run_id for delivery in refused])
             else:
                 self.failed.pop(run_id, None)
+        self._settle_owed()
         try:   # a spawn in line whose holder went away is held again; one that could not be is told to the run that asked it (`SpawnLine`)
             line = SpawnLine.here()
             line.revive()
@@ -776,6 +831,7 @@ def collected(asker: str | None, reports: Sequence[Report]) -> None:
         if reg.message_for(asker, message_id) is None:
             reg.record_message_event(from_run=run.run_id, to_run=asker, text=report.section(), event_id=message_id,
                                      reports=(run.run_id,), fyi=True)
+        _settled([run], {asker})   # read: no turn of `asker` is coming for it
 
 
 def read_inline(run_id: str, shown: Sequence[AgentEvent]) -> str:

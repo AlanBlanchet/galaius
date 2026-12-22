@@ -31,7 +31,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
@@ -546,6 +546,11 @@ class AgentRun(OlderTokens, ContextGauge):
     #: The other runs it works for, first asker first (`note_asker_locked`): each run that sent it work, and each run it
     #: said it works for (`galaius agents work-for`). Never itself nor its parent; kept across turns.
     asked_by: tuple[str, ...] = ()
+    #: The runs its ended turn's report is still to be handed to (`handback.owed_at_end`), written with that end in one
+    #: write (`_merge_record_locked`): every reader of its record knows which runs a turn is coming for from the instant it
+    #: reads ended, before the hand-back's look queues that turn. Emptied for a run once its report was handed, read, or
+    #: found not to come (`report_settled`), and as its own next turn begins.
+    report_owed_to: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     #: The run that took over from it (`relations.succeed`: a hand-off, its context full): what is handed back or sent
     #: to it reaches that run instead (`relations.live`), never resuming this one.
     successor: str | None = None
@@ -2185,8 +2190,47 @@ def _merge_record_locked(run_id: str, updates: dict) -> AgentRun | None:
         validated = AgentRun.model_validate(merged)
     except (TypeError, ValueError, json.JSONDecodeError):
         return None
+    if "report_owed_to" not in updates and (owed := _report_owed_to(raw, validated)) is not None:
+        merged["report_owed_to"] = owed
+        validated = validated.model_copy(update={"report_owed_to": tuple(owed)})
     _replace_private(_record_path(run_id), json.dumps(merged, ensure_ascii=False).encode())
     return validated
+
+
+def _report_owed_to(before: dict, run: AgentRun) -> list[str] | None:
+    """What the write leaving `run` makes of `AgentRun.report_owed_to` (`before`: its record as stored); None: it stands as
+    written. The write that ends its turn names the runs that turn's report resumes (`handback.owed_at_end`), in that
+    same write: between a run reading ended and its report being queued to its asker (the hand-back's next look, seconds
+    later), no reader took that asker for a run nothing is coming to (2026-12-22: a lead off its person's list of agents
+    at work for 7 s, after its last agent ended). None is named once its turn is not ended, nor once it turns out to come
+    back by itself from a cut (`self_resuming`: its stream says so in a later write). Under its record's lock: what is
+    read here takes no other run's lock and lists no records."""
+    named = before.get("report_owed_to")
+    if run.finished_at is None:
+        return [] if named else None
+    ends = before.get("finished_at") is None and bool(run.askers)
+    if not ends and not named:
+        return None
+    try:
+        from galaius.agents.turns import handback   # noqa: PLC0415 — circular: the hand-back reads this module
+        if ends:
+            return list(handback.owed_at_end(run))
+        return [] if self_resuming(run) else None
+    except Exception:  # its end is written whatever this read met: the hand-back's look still carries its report
+        log.exception("the runs run %s owes its report were not read as its turn ended", run.run_id[:8])
+        return [] if named else None
+
+
+def report_settled(run_id: str, askers: Collection[str], *, ended_at: float | None) -> AgentRun | None:
+    """Run `run_id`'s turn that ended at `ended_at` no longer owes the runs `askers` its report (`AgentRun.report_owed_to`):
+    handed (their queue says their turn is coming), read by them, or not coming. Read and written under its lock, so two
+    settling at once drop both; nothing for another ending of it (it worked again since). The record when it changed."""
+    with record_lock(run_id):
+        stored = _read_record(run_id)
+        if stored is None or stored.finished_at != ended_at:
+            return None
+        kept = [asker for asker in stored.report_owed_to if asker not in askers]
+        return _merge_record_locked(run_id, {"report_owed_to": kept}) if len(kept) != len(stored.report_owed_to) else None
 
 
 def _is_run_id(value: str) -> bool:
