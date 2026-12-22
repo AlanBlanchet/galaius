@@ -382,13 +382,17 @@ def _clearing(first: tuple[reg.LaunchCandidate, ...], role_list: tuple[reg.Launc
     return kept
 
 
-def _row_open(row: reg.LaunchCandidate) -> bool:
-    """Whether a login of his can run this row now: nothing this PC remembers shuts its model on one of them (`quota.shut`)."""
-    return any(quota.shut(row.provider, row.model, subscription=login) is None for login in walk.logins_from(row.provider, None))
+def _row_open(row: reg.LaunchCandidate, *, environment: Mapping[str, str], weights: str = "") -> bool:
+    """Whether a start would run this row now, on the login it takes for it: the first signed-in one of his nothing this PC
+    remembers shuts its model on (`quota.shut`), whose program lists the model (`walk.unlisted`)."""
+    for login in walk.logins_from(row.provider, None):
+        if (login is None or Subscription.signed_in(login)) and quota.shut(row.provider, row.model, subscription=login) is None:
+            return not walk.unlisted(row.provider, row.model, walk.served_by(row.provider, login, environment), environment, weights)
+    return False
 
 
 def rule_reach(clearing: tuple[reg.LaunchCandidate, ...], under: tuple[reg.LaunchCandidate, ...], *,
-               opens: Callable[[reg.LaunchCandidate], bool] = _row_open) -> tuple[reg.LaunchCandidate, ...]:
+               opens: Callable[[reg.LaunchCandidate], bool]) -> tuple[reg.LaunchCandidate, ...]:
     """The rows an AGENT may name for its role (`_clearing`): the ones clearing its rule, and, while none of those can run, the rows
     under it down to the one the role's own start takes now — the first a login of his can run (`opens`). ONE ordering for the name
     and the walk: a rule whose first rows are all shut starts the role on a lower row, so a name ranked at or above that row is no step
@@ -436,7 +440,10 @@ class RoleTable:
             return ()
         clearing, under = self.ranked
         first = rank_candidates(model, self.environment, providers=self.providers, weights=self.weights, role=self.agent, among=self.among)
-        return _clearing(first, rule_reach(clearing, under), agent=self.agent, asked=model) if by_agent else first
+        if not by_agent:
+            return first
+        reach = rule_reach(clearing, under, opens=functools.partial(_row_open, environment=self.environment, weights=self.weights))
+        return _clearing(first, reach, agent=self.agent, asked=model)
 
     def walked(self, model: str | None, *, by_agent: bool) -> tuple[reg.LaunchCandidate, ...]:
         """Every row a start walks, in order. An explicit model is honoured while it has usage; its role's own list follows it, so a model

@@ -59,6 +59,7 @@ def field(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(reg, "PROVIDERS", {"alpha": cli})
     monkeypatch.setattr(model_catalog, "_measured", lambda path=None: dict(BOARD))
     monkeypatch.setattr(walk, "logins_from", lambda provider, first: list(LOGINS))
+    monkeypatch.setattr(run_module.Subscription, "signed_in", staticmethod(lambda login: True))
     quota.forget()
 
     def rows(rule: str, effort: str, cost: float = 3.5) -> tuple[tuple[reg.LaunchCandidate, ...], tuple[reg.LaunchCandidate, ...]]:
@@ -157,6 +158,20 @@ def test_an_agent_may_name_any_row_down_to_the_one_its_role_would_start_on(field
             table.asked(named, by_agent=True)
     assert [row.model for row in table.asked(named, by_agent=False)] == [named], "a person's own choice is never second-guessed"
     assert run_module.rule_reach(clearing, under, opens=lambda row: True) == clearing
+
+
+def test_a_row_the_programs_own_list_leaves_out_is_as_closed_to_a_name_as_to_the_walk(field, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-22: the rule's second row was a model the program on the login a start takes does not list; the start passed it over
+    and ran a lower row, while the name check counted it open (on another login, one with no list read) and refused that same
+    lower row « below the rule »."""
+    monkeypatch.setattr(walk, "served_by", lambda provider, login, environment: None if login else frozenset({"strong", "prior", "mid", "small"}))
+    monkeypatch.setattr(run_module, "resolve_model", lambda model, env, *, provider, weights="": ({}, model))
+    monkeypatch.setattr(walk, "PROVIDERS", run_module.PROVIDERS)
+    field(BAR_RULE, "high")
+    table = RoleTable(agent="tester", rule=BAR_RULE, weights="", environment={}, providers=[run_module.PROVIDERS["alpha"]], among={}, effort="high")
+    assert [row.model for row in table.asked("strong", by_agent=True)] == ["strong"]
+    with pytest.raises(ModelUnavailable, match="below the rule"):
+        table.asked("prior", by_agent=True)
 
 
 #: how the family's block was put: whether an answer of one of its models on that login ends it.

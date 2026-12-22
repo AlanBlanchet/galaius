@@ -102,6 +102,16 @@ def not_listed(served: Collection[str] | None, model: str | None) -> bool:
     return served is not None and bool(model) and model.rsplit("/", 1)[-1] not in served
 
 
+def unlisted(provider: str, model: str, served: Collection[str] | None, environment: Mapping[str, str], weights: str = "") -> bool:
+    """Whether the program's own list for a login (`served_by`; None: it keeps none) leaves out the model a turn on `provider` would ask
+    for. A model routed to another endpoint is none that list speaks of."""
+    if served is None:
+        return False
+    from galaius.agents import run as run_module   # noqa: PLC0415 — circular: run imports this module
+    routed, asked = run_module.resolve_model(model, dict(environment), provider=PROVIDERS[provider], weights=weights)
+    return not routed and not_listed(served, asked)
+
+
 def served_by(provider: str, login: UUID | None, environment: Mapping[str, str]) -> Collection[str] | None:
     """What `provider`'s program lists for `login` (None: this PC's own), read as a turn on it would read it; None when it lists nothing."""
     if (program := PROVIDERS.get(provider)) is None:
@@ -227,16 +237,10 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
 
     served = functools.cache(lambda provider, login: served_by(provider, login, environment))
 
-    def unlisted(unit: Unit) -> bool:
-        if (names := served(unit.provider, unit.login)) is None:
-            return False
-        routed, model = run_module.resolve_model(unit.model, dict(environment), provider=PROVIDERS[unit.provider],
-                                                 weights=policy.weights_for(run.agent) if policy is not None and run.agent else "")
-        return not routed and not_listed(names, model)
-
     def gate(unit: Unit) -> ShutEntry | None:
         current = (unit.provider, unit.login) == (run.provider, run.subscription_id)
-        if unlisted(unit):   # a start passes it over (`run_agent`), so no turn moves to it
+        weights = policy.weights_for(run.agent) if policy is not None and run.agent else ""
+        if unlisted(unit.provider, unit.model, served(unit.provider, unit.login), environment, weights):   # a start passes it over (`run_agent`), so no turn moves to it
             return ShutEntry(provider=unit.provider, login="" if unit.login is None else str(unit.login), reason="limit", model=unit.model)
         return switch_shut(unit.provider, unit.login, rule, current=current, kept=run.origin != "pc", leaving=lost)
 
@@ -275,7 +279,9 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
         with suppress(run_module.ModelUnavailable):
             first = ranked(asked)
             if run.parent_run_id is not None:   # an agent's choice narrows its role's list (`_clearing`); one it no longer ranks: the rule alone
-                first = run_module._clearing(first, run_module.rule_reach(table, under), agent=run.agent, asked=asked)
+                reach = run_module.rule_reach(table, under, opens=functools.partial(run_module._row_open, environment=environment,
+                                                                                    weights=policy.weights_for(run.agent)))
+                first = run_module._clearing(first, reach, agent=run.agent, asked=asked)
             table = tuple({(row.provider, row.model): row for row in (*first, *table)}.values())
     table = (*table, *(row for row in under if (row.provider, row.model) not in {(one.provider, one.model) for one in table}))
     if context_tokens:
