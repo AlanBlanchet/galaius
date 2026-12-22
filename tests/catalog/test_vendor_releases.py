@@ -23,7 +23,8 @@ from tests.support.models import catalog_of
 def _row(model_id: str) -> dict:
     return {"id": model_id, "name": model_id, "context_length": 200_000,
             "pricing": {"prompt": "0.000005", "completion": "0.000025"},
-            "architecture": {"input_modalities": ["text", "image"]}, "created": int(time.time()) - 3600}
+            "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text", "image"] if "image" in model_id else ["text"]},
+            "created": int(time.time()) - 3600}
 
 
 def _serve(monkeypatch, *ids: str) -> list[str]:
@@ -74,7 +75,8 @@ def test_a_release_on_the_vendor_list_reaches_every_list_by_itself(board, monkey
 
         # The vendor publishes; the refresher reads its list again, and the registry follows the file with no call to
         # reload it.
-        _serve(monkeypatch, "vendor/measured-one", *new.values(), new["anthropic"] + ":batch", "othervendor/unmeasured-x")
+        _serve(monkeypatch, "vendor/measured-one", *new.values(), new["anthropic"] + ":batch", "othervendor/unmeasured-x",
+               "google/gemini-image-x")
         assert live_sources.refresh_all([live_sources.SOURCES[0]]) == {"model catalog": None}
         listed = {info.id for info in mc.load_catalog().models}
         assert set(new.values()) <= listed, "the catalog every list reads names each release"
@@ -91,6 +93,7 @@ def test_a_release_on_the_vendor_list_reaches_every_list_by_itself(board, monkey
             assert time.time() - model.listed_at < 7200, "and the day the vendor listed it, what a screen calls new"
         assert not any(":" in model_id for model_id in registry), "a reseller variant is never a model of its own"
         assert "unmeasured-x" not in registry, "an unmeasured model of a vendor no program runs stays out"
+        assert "gemini-image-x" not in registry, "an unmeasured image generator is no agent's model"
 
         # A role's ranking shows it after every measured model; a score bar leaves it out until the board measures it.
         ranked = [model.id for model in Criteria.parse("aa.intelligence").qualifying(available_only=False)]

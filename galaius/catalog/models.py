@@ -41,6 +41,8 @@ class ModelInfo:
     input_cost_per_token: float | None = None
     output_cost_per_token: float | None = None
     input_modalities: tuple[str, ...] = ()
+    #: What it answers with as the list states it (`text`, `image`, `audio`); empty: the list does not say.
+    output_modalities: tuple[str, ...] = ()
     #: Artificial Analysis capability score, when the registry knows one. Carried here so a
     #: picker row can show measured competence, not just name.
     intelligence_score: float | None = None
@@ -110,6 +112,7 @@ def _from_openrouter(payload: dict) -> list[ModelInfo]:
             input_cost_per_token=_num(pricing.get("prompt")),
             output_cost_per_token=_num(pricing.get("completion")),
             input_modalities=tuple(arch.get("input_modalities") or ()),
+            output_modalities=tuple(arch.get("output_modalities") or ()),
             created=_num(raw.get("created")),
         ))
     return out
@@ -423,6 +426,7 @@ def _read_cache() -> Catalog | None:
             input_cost_per_token=m.get("input_cost_per_token"),
             output_cost_per_token=m.get("output_cost_per_token"),
             input_modalities=tuple(m.get("input_modalities") or ()),
+            output_modalities=tuple(m.get("output_modalities") or ()),
             created=m.get("created"),
         ) for m in raw["models"]]
     except Exception:
@@ -438,7 +442,8 @@ def _write_cache(catalog: Catalog) -> None:
     CACHE.write({
         "source": catalog.source,
         "fetched_at": catalog.fetched_at,
-        "models": [vars(m) | {"input_modalities": list(m.input_modalities)} for m in catalog.models],
+        "models": [vars(m) | {"input_modalities": list(m.input_modalities), "output_modalities": list(m.output_modalities)}
+                   for m in catalog.models],
     })
 
 

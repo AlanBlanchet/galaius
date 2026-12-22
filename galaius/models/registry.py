@@ -898,8 +898,10 @@ class Model(RegistryMixin, BaseModel):
                 key = bare_model_name(info.id)
                 vendor, _, name = info.id.partition("/")
                 provider = VENDOR_PROVIDERS.get(vendor)
-                # A reseller variant (`:batch`, `:free`) is its model's row, never one of its own.
-                if key in known or (key not in scores and (provider is None or not name or ":" in name)):
+                # A reseller variant (`:batch`, `:free`) is its model's row, never one of its own; an unmeasured image or music
+                # generator (it answers with more than text) is no agent's model.
+                if key in known or (key not in scores and (provider is None or not name or ":" in name
+                                                           or set(info.output_modalities or ("text",)) != {"text"})):
                     continue
                 known.add(key)
                 rows[name or info.id] = {
