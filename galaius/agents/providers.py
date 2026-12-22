@@ -549,6 +549,11 @@ class AgentProvider(ABC):
         when using Codex with a ChatGPT account », a model its own list never named."""
         return None
 
+    def call_began(self, line: dict) -> float | None:
+        """When the tool call began that stream line `line` only says is still running: a line the CLI writes on its own
+        while a call runs, never the agent's. None for any other line, and for a CLI that writes none."""
+        return None
+
     def usage(self, line: dict) -> tuple[UsageWindow, ...]:
         """The usage windows one stream line reports (`AgentEvent.windows`); none for a CLI that reports none."""
         return ()
@@ -1968,6 +1973,16 @@ class ClaudeCodeProvider(AgentProvider):
         if not isinstance(raw, dict):
             return None
         return self.event(raw, UsageLedger() if ledger is None else ledger)
+
+    def call_began(self, line: dict) -> float | None:
+        """`tool_progress` with `heartbeat`: written every 30 s while a tool call runs, saying when (`written_at`) and how long
+        the call has run (`elapsed_time_seconds`)."""
+        if line.get("type") != "tool_progress" or line.get("heartbeat") is not True:
+            return None
+        written, elapsed = instant(line.get("written_at")), line.get("elapsed_time_seconds")
+        if written is None or isinstance(elapsed, bool) or not isinstance(elapsed, (int, float)):
+            return None
+        return written - elapsed
 
     def transcript_event(self, raw: dict) -> AgentEvent | None:
         """A saved session's record reads as its stream line does; `isMeta` records are the harness's own

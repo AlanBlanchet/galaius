@@ -199,6 +199,67 @@ def test_a_waiters_first_child_takes_its_place_and_the_woken_waiter_counts_at_on
         assert line.set_aside() == frozenset()
 
 
+def _beats(run_id: str, began: float, *, every: float = 30.0, until: float | None = None, before: str = '{"type": "assistant"}\n') -> None:
+    """`run_id`'s raw stream as its CLI writes it while a tool call begun at `began` still runs: the agent's own line, then one
+    « still running » line every `every` seconds saying how long the call has run, the file last written at the newest one."""
+    until = time.time() if until is None else until
+    lines, elapsed = [before], every
+    while began + elapsed <= until:
+        at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(began + elapsed)) + f".{int((began + elapsed) % 1 * 1000):03d}Z"
+        lines.append(json.dumps({"type": "tool_progress", "tool_name": "Bash", "elapsed_time_seconds": int(elapsed), "heartbeat": True,
+                                 "written_at": at}) + "\n")
+        elapsed += every
+    path = reg.raw_events_path(run_id)
+    path.write_text("".join(lines))
+    os.utime(path, (began + elapsed - every, began + elapsed - every))
+
+
+@pytest.mark.parametrize(("call_began", "aside"), [
+    (-1.0, True),      # the wait itself, in the foreground: only its CLI's « still running » lines since. 2026-12-22: read as the agent
+                       # writing, every wait meant to give its place back (deploy queue, `agents wait`) kept it after 30 s: 64.7 h that day
+    (40.0, False),     # the wait in the background, the agent started another command 40 s later: at work
+])
+def test_a_run_waiting_stays_aside_through_its_cli_saying_the_call_still_runs(at_work, started, call_began: float, aside: bool):
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("lead", provider="claude")
+    with line.aside("lead"):
+        with line._asides() as asides:   # the wait began 200 s ago
+            asides[:] = [entry.model_copy(update={"since": entry.since - 200, "waiting_since": entry.since - 200}) for entry in asides]
+        _beats("lead", time.time() - 200 + call_began)
+        assert line.set_aside() == (frozenset({"lead"}) if aside else frozenset())
+
+
+def test_a_waiting_run_whose_agent_wrote_after_the_last_still_running_line_is_at_work(at_work, started):
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("lead", provider="claude")
+    with line.aside("lead"):
+        with line._asides() as asides:
+            asides[:] = [entry.model_copy(update={"since": entry.since - 200, "waiting_since": entry.since - 200}) for entry in asides]
+        _beats("lead", time.time() - 201)
+        with reg.raw_events_path("lead").open("a") as stream:
+            stream.write('{"type": "assistant"}\n')
+        assert line.set_aside() == frozenset()
+
+
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="reads /proc")
+def test_a_run_sleeping_gives_its_place_back_though_its_cli_says_the_call_still_runs(started):
+    """2026-12-22: 20.4 h of `sleep 590; …` calls that day kept their place: the « still running » line every 30 s read as the
+    agent writing, so it was never silent for a minute."""
+    line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    cli = subprocess.Popen([sys.executable, "-c", "import subprocess, time; subprocess.Popen(['bash', '-c', 'sleep 60; true']); time.sleep(60)"], start_new_session=True)
+    try:
+        register_run(run_id="sleeper", pid=cli.pid, provider="claude")
+        _beats("sleeper", time.time() - 95)
+        deadline = time.time() + 10
+        while not line.set_aside() and time.time() < deadline:
+            time.sleep(0.1)
+        assert line.set_aside() == frozenset({"sleeper"})
+        _beats("sleeper", time.time() - 31)      # a new call, 31 s old: not a minute yet
+        assert line.set_aside() == frozenset()
+    finally:
+        os.killpg(cli.pid, 9)
+
+
 def test_a_waiter_whose_child_works_frees_no_place_and_says_none(at_work, started):
     """Its child at work takes over the place it shared: none is free, none is said free; one with no child frees one,
     its first child takes a free place ahead of the line, never one past the limit."""

@@ -1019,8 +1019,8 @@ class Aside(Held):
 
     def stands_aside(self, run: reg.AgentRun) -> bool:
         """Still aside: held, and its agent wrote nothing since (past `ASIDE_GRACE_SECONDS`): one that writes waits in the
-        background and is at work."""
-        return self.left_at is None and self.held() and (reg.vendor_said_at(run) or 0.0) <= self.since + ASIDE_GRACE_SECONDS
+        background and is at work. Its CLI saying the call it waits in still runs is not the agent writing (`reg.agent_wrote_at`)."""
+        return self.left_at is None and self.held() and (reg.agent_wrote_at(run) or 0.0) <= self.since + ASIDE_GRACE_SECONDS
 
     def waited(self, now: float) -> float:
         """Seconds its run has waited, back-to-back waits counted as one."""
@@ -1374,12 +1374,13 @@ class SpawnLine(BaseModel):
 
     @staticmethod
     def _resting(runs: list[reg.AgentRun]) -> frozenset[str]:
-        """The runs whose agent wrote nothing for `REST_SECONDS` and whose tool call only sleeps (`sleeps_in_shell`: a poll loop
+        """The runs whose agent wrote nothing for `REST_SECONDS` (`reg.agent_wrote_at`: its CLI saying the call still runs is not
+        the agent writing) and whose tool call only sleeps (`sleeps_in_shell`: a poll loop
         or a timer): their place is free like a run waiting on its agents', and counts again the moment a command runs.
         2026-11-23: 4 of the 8 runs holding the 6 places sat in a `sleep` loop for an hour while 17 starts waited."""
         now = time.time()
         return frozenset(run.run_id for run in runs
-                         if now - (reg.vendor_said_at(run) or run.started_at) >= REST_SECONDS and run.pid and sleeps_in_shell(run.pid))
+                         if now - (reg.agent_wrote_at(run) or run.started_at) >= REST_SECONDS and run.pid and sleeps_in_shell(run.pid))
 
     def set_aside(self) -> frozenset[str]:
         """The runs at work here whose place is free while they wait on their agents (`aside`, `AtWork.giving`)."""

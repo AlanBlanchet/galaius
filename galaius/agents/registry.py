@@ -3476,6 +3476,40 @@ def vendor_said_at(run: AgentRun) -> float | None:
         return run.finished_at
 
 
+#: How much of a raw stream's end is read for the lines its CLI wrote on its own (`agent_wrote_at`): one such line is under
+#: 0.5 kB, so a call that has run for half an hour still fits.
+_WROTE_TAIL = 32 * 1024
+
+
+def agent_wrote_at(run: AgentRun) -> float | None:
+    """When the run's AGENT last wrote: `vendor_said_at`, unless its stream ends on lines its CLI wrote on its own to say a
+    tool call still runs (`AgentProvider.call_began`): then the start of the newest of those calls, the agent having written
+    nothing since. What a place is held on (`SpawnLine`): 2026-12-22 the agent CLI wrote such a line every 30 s, each read as
+    the agent writing, so a run waiting on its agents or on a deploy stopped standing aside after 30 s and a run sleeping never
+    rested: of 239 h of turns that day, 85 h (64.7 h in waits, 20.4 h in sleeps) held a place for nothing, 12 runs in line."""
+    said = vendor_said_at(run)
+    provider = PROVIDERS.get(run.provider)
+    if said is None or provider is None or (stream := _raw_stream(run.run_id)) is None:
+        return said
+    with stream:
+        try:
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, size - _WROTE_TAIL))
+            lines = stream.read().splitlines()[1 if size > _WROTE_TAIL else 0:]   # the first of a cut tail: a line's end
+        except OSError:
+            return said
+    began: list[float] = []
+    for line in reversed(lines):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            break
+        if not isinstance(record, dict) or (at := provider.call_began(record)) is None:
+            break
+        began.append(at)
+    return min(said, max(began)) if began else said
+
+
 def _digest(run: AgentRun) -> StreamDigest:
     """Its stream's digest: the one on its record while the stream is unchanged, else read afresh."""
     # Stat before reading: a line appended meanwhile leaves the digest older than the stream,
