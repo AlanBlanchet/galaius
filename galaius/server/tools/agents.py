@@ -271,14 +271,10 @@ async def agent_spawn(
                 f"from a tool call. Choose one of: {allowed}. To run an agent unrestricted, start "
                 f"it yourself — `galaius agents spawn ... --permission-mode {permission_mode}` — "
                 "so the choice has a person behind it.")
-    if continues is not None:
-        if (predecessor := reg.resolve_run_id(continues)) is None or reg.get_run(predecessor) is None:
-            return f"ERROR: continues names no agent run of this computer (full or unambiguous short id): {continues!r}."
-        continues = predecessor
-    if for_run is not None:
-        if (asker := reg.resolve_run_id(for_run)) is None or reg.get_run(asker) is None:
-            return f"ERROR: for_run names no agent run of this computer (full or unambiguous short id): {for_run!r}."
-        for_run = asker
+    try:
+        continues, for_run = Spawn.named_run("continues", continues), Spawn.named_run("for_run", for_run)
+    except ValueError as e:
+        return f"ERROR: {e}."
     label = name or agent or (prov.name if prov else "agent")
     try:
         with reg.session_context(session_id) as owner:

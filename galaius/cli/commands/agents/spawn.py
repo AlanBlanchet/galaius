@@ -156,22 +156,15 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
 
 
     asker, free = _reach(community, machine, agent, agent_id, agent_revision, delegate, parent_run_id)
-    # Resolved to its full id: a stored run of this computer is the only one a run can list as its asker, and the
-    # short id `agents list` prints names it as everywhere else (`reg.resolve_run_id`).
-    if for_run is not None:
-        asker = None if machine is not None else reg.resolve_run_id(for_run)
-        if asker is None or reg.get_run(asker) is None:
-            print(f"ERROR: --for names an agent run of this computer (full or unambiguous short id): {for_run!r} is none", file=sys.stderr)
-            raise SystemExit(2)
-        for_run = asker
-    if cross_project and (refused := relations.person_override_refusal()) is not None:
-        print(f"ERROR: {refused}", file=sys.stderr)
-        raise SystemExit(2)
-    if continues is not None:
-        if (predecessor := reg.resolve_run_id(continues)) is None or reg.get_run(predecessor) is None:
-            print(f"ERROR: --continues names an agent run of this computer (full or unambiguous short id): {continues!r} is none", file=sys.stderr)
-            raise SystemExit(2)
-        continues = predecessor
+    try:
+        if for_run is not None and machine is not None:
+            raise ValueError("--for names an agent run of this computer: a start on another PC (--machine) takes none")
+        for_run = Spawn.named_run("--for", for_run)
+        if cross_project and (refused := relations.person_override_refusal()) is not None:
+            raise ValueError(refused)
+        continues = Spawn.named_run("--continues", continues)
+    except ValueError as error:
+        _refuse(error)
     if machine is not None:
         _spawn_on_machine(machine, project, folder, task, agent=agent, provider=provider, model=model, permission=permission_mode, here=cwd)
         return

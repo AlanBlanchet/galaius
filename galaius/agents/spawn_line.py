@@ -259,6 +259,20 @@ class Spawn(BaseModel):
         return cls(parent_run_id=parent, asker=asker, **fields)
 
     @staticmethod
+    def named_run(argument: str, named: str | None) -> str | None:
+        """The full id of the run of this computer a start names by `argument` (`for_run`, `continues`; the terminal's
+        `--for`, `--continues`), typed in full or as the short id `agents list` prints (`reg.resolve_run_id`); None when
+        it names none. One naming no stored run is refused (`ValueError`): a stored run of this computer is the only one
+        a run can list as its asker or take over from. Read here for the tool and the terminal alike, so neither keeps a
+        name of its own for the id (2026-12-22: both called it `asker`, the name of the one asking, and every start
+        for a run was refused on its type)."""
+        if named is None:
+            return None
+        if (run_id := reg.resolve_run_id(named)) is None or reg.get_run(run_id) is None:
+            raise ValueError(f"{argument} names no agent run of this computer (full or unambiguous short id): {named!r}")
+        return run_id
+
+    @staticmethod
     def _parent(named: str | None) -> str | None:
         """The run a start is launched under, the one its role and revision resolve from (`run.resolve_role`): the one it
         names, else the run asking (`GALAIUS_PARENT_RUN_ID`, which a run's scope sets: `Caller`)."""

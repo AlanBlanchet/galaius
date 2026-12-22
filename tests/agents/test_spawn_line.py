@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from galaius_core import AgentRelation, AgentRevisionRef, StopActor
@@ -29,6 +30,7 @@ from galaius.agents.spawn_line import ASIDE, READY_STATE, STUCK, Admission, Load
 from galaius.cli.commands.agents.runs import agents_require_role
 from galaius.cli.commands.agents.spawn import agents_spawn
 from galaius.host import processes
+from galaius.server.tools import agents as spawn_tool
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.host.processes import process_parent, process_started
 from galaius.machine.web_runs import WebRun, WebRuns
@@ -504,27 +506,43 @@ def test_a_start_keeps_the_words_of_its_task_the_person_wrote(spawn, own_task) -
     assert seen == [own_task]
 
 
-class _Asked(Exception):
-    """Raised by a stub `Spawn.asked`: the spawn stops once its arguments are resolved."""
+#: The one asking a start in these rows, as its entry reads it once (`Asker.asking`).
+PERSON = Asker(kind="person")
 
 
-@pytest.mark.parametrize(("given", "resolved"), [("full", True), ("short", True), ("unknown", False)])
-def test_spawn_for_takes_the_short_id_agents_list_prints(monkeypatch, given, resolved):
-    """A job queue's wake passes the asker as its operator typed it, often the 8-character id `agents list`
-    prints: refusing it started the worker for nobody."""
-    maker = str(uuid.uuid4())
-    reg.register(run_id=maker, pid=999999, provider="claude", name="maker", task="t", agent="tester")
-    asked = {}
-
-    def stop(**arguments):
-        asked.update(arguments)
-        raise _Asked
-
-    monkeypatch.setattr(Spawn, "asked", stop)
-    named = {"full": maker, "short": maker[:8], "unknown": str(uuid.uuid4())[:8]}[given]
-    with pytest.raises(_Asked if resolved else SystemExit):
-        agents_spawn("ship it", agent="infra-engineer", for_run=named)
-    assert asked.get("for_run") == (maker if resolved else None)
+@pytest.mark.parametrize("given", ["full", "short", "unknown"])
+@pytest.mark.parametrize("named", [
+    dict(agent="infra-engineer", for_run="maker"),
+    dict(agent="infra-engineer", continues="maker"),
+    dict(agent="infra-engineer", helper=True),
+    dict(delegate="ask_infra_engineer", for_run="maker"),
+    dict(agent="infra-engineer", for_run="maker", continues="maker", helper=True),
+], ids=["for a run", "taking over a run", "a helper", "a delegate for a run", "every one at once"])
+@pytest.mark.parametrize("entry", ["tool", "terminal"])
+def test_a_start_naming_a_run_is_built_with_the_one_asking_and_that_run_s_full_id(monkeypatch, capsys, entry, named, given):
+    """Through the tool and the terminal command themselves, up to the spawn they build: it keeps who asks (`Asker`) and
+    the full id of each run it names, typed as `agents list` prints it (8 characters) or in full; an id naming no run is
+    refused naming it, nothing built. 2026-12-22: `agent_spawn(for_run=...)` answered « asker: Input should be a valid
+    dictionary or instance of Asker » (the run's id had taken the asker's place) and no reviewer started for a run; the
+    job queue's wake (`--for`) started its worker for nobody when a short id was refused."""
+    maker, built = str(uuid.uuid4()), []
+    reg.register(run_id=maker, pid=999999, provider="claude", name="maker", task="t", agent="infra-engineer")
+    typed = {"full": maker, "short": maker[:8], "unknown": str(uuid.uuid4())[:8]}[given]
+    names = {key: typed for key, value in named.items() if value == "maker"}
+    monkeypatch.setattr(Asker, "asking", classmethod(lambda cls: PERSON))
+    monkeypatch.setattr(spawn_tool, "PROVIDERS", {"any": SimpleNamespace(valid_definition=lambda name: True, permission_modes=lambda: ())})
+    monkeypatch.setattr(Spawn, "naming_refusal", lambda self: built.append(self) or "built")
+    if entry == "tool":
+        answer = asyncio.run(spawn_tool.agent_spawn(task="ship it", **named | names))
+    else:
+        with pytest.raises(SystemExit):
+            agents_spawn("ship it", **named | names)
+        answer = capsys.readouterr().err
+    if given == "unknown" and names:
+        assert built == [] and answer.startswith("ERROR:") and repr(typed) in answer
+    else:
+        assert [(spawn.asker, spawn.for_run, spawn.continues, spawn.helper) for spawn in built] == [
+            (PERSON, maker if "for_run" in named else None, maker if "continues" in named else None, named.get("helper", False))], answer
 
 
 def test_every_kept_argument_of_a_spawn_is_one_run_agent_takes():
