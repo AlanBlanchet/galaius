@@ -137,7 +137,7 @@ class NativeProgram(BaseModel):
         if built_from == commit:
             return
         trees = self.cache / "trees"
-        environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+        environment = self.git_environment()
         trees.mkdir(parents=True, exist_ok=True)
         if not (trees / ".git").is_dir():
             self.command(("git", "init", "--quiet"), trees, environment)
@@ -183,7 +183,7 @@ class NativeProgram(BaseModel):
     def fetch(self, source: Path, commit: str) -> None:
         """`source` holding exactly `commit`'s tree. No git configuration of this computer applies (a rewritten address or a
         filter), and the checked-out commit is read back."""
-        environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+        environment = self.git_environment()
         source.mkdir(parents=True, exist_ok=True)
         if not (source / ".git").is_dir():
             self.command(("git", "init", "--quiet"), source, environment)
@@ -192,6 +192,11 @@ class NativeProgram(BaseModel):
         self.command(("git", "clean", "-ffdxq"), source, environment)
         if not (head := self.command(("git", "rev-parse", "HEAD"), source, environment)).startswith(commit):
             raise RuntimeError(f"the checkout reads {head[:12]}, not {commit[:12]}")
+
+    @staticmethod
+    def git_environment() -> dict[str, str]:
+        """git as the public repository alone tells it: no configuration of this computer applies (a rewritten address or a filter)."""
+        return {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
 
     def command(self, arguments: tuple[str, ...], folder: Path, environment: dict[str, str]) -> str:
         done = subprocess.run(arguments, cwd=folder, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True,

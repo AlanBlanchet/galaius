@@ -1,0 +1,103 @@
+name: extension
+
+# The VS Code extension as a package, built from public main and attested by GitHub (build provenance: this workflow,
+# this commit). A computer whose editor holds the extension replaces it with this package once its program has updated
+# (`galaius/upgrade/extension.py`): only with that attestation, and only when the commit it names holds the same
+# extension source as the release the computer runs. A commit that writes a version alone starts no run and needs none:
+# the computer writes the release's version into the manifest it unpacks.
+#
+# It cannot go red: every step that could fail continues, and a package that did not build is only missing from the
+# artifacts (the editor then keeps the extension it has, and the computer says so); the summary says which step failed.
+#
+# The job holds `id-token: write`: whatever runs in it can get bytes attested as this workflow's, which computers load
+# into an editor. So it restores no cache (any job of any workflow on main can write one), every action is pinned by
+# commit, and the packages it builds with are the ones `package-lock.json` names (`npm ci`).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "clients/vscode/**"
+      - "galaius/data/models.json"
+      - "galaius/data/benchmarks.json"
+      - "galaius/data/settings.json"
+      - ".github/workflows/extension.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write       # the attestation is signed with this run's identity: no key of ours
+      attestations: write
+    defaults:
+      run:
+        working-directory: clients/vscode
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - id: node
+        continue-on-error: true
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: The packages its lock names
+        id: packages
+        continue-on-error: true
+        run: npm ci
+
+      # The checked-in types are taken as they are (GALAIUS_TYPES): the package then depends on this folder, the three
+      # data files its compile step copies in and this recipe, which is what a computer compares before taking it.
+      - name: Build the package
+        id: build
+        if: steps.packages.outcome == 'success'
+        continue-on-error: true
+        env:
+          GALAIUS_TYPES: checked-in
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          mkdir -p ../../dist
+          npx @vscode/vsce package --out "../../dist/galaius-vscode-$version.vsix"
+
+      - name: Attest it
+        id: attest
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/galaius-vscode-*.vsix
+
+      - name: Its attestation beside it
+        id: bundle
+        if: steps.attest.outcome == 'success'
+        continue-on-error: true
+        working-directory: .
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$(ls dist/galaius-vscode-*.vsix).sigstore.jsonl"
+
+      - name: Upload
+        id: upload
+        if: steps.bundle.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: extension-vscode
+          path: dist/galaius-vscode-*
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: What this run left
+        if: always()
+        working-directory: .
+        env:
+          OUTCOMES: "node=${{ steps.node.outcome }} packages=${{ steps.packages.outcome }} build=${{ steps.build.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }}"
+        run: |
+          if [ "${{ steps.upload.outcome }}" = success ]; then said="extension packaged, attested and uploaded"; else said="NO extension package from this run"; fi
+          printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"

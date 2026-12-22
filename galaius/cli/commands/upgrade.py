@@ -9,6 +9,7 @@ from cyclopts import App
 from galaius.config.user import UserConfig
 from galaius.upgrade.check import UpgradeCheck
 from galaius.upgrade.desktop_app import DesktopApp
+from galaius.upgrade.extension import EditorExtension
 from galaius.upgrade.native import NativeProgram
 from galaius.upgrade.store import Runtime, RuntimeStore
 
@@ -50,6 +51,8 @@ def upgrade_check(background: bool = False) -> None:
     NativeProgram(store=check.store, enabled=check.config.native_build, server=UpgradeCheck.server()).ensure()
     # The desktop app, where there is one: its later version, proven here, set up in the person's own folder.
     DesktopApp(store=check.store, server=UpgradeCheck.server()).ensure()
+    # The editor's extension, where there is one: the active release's, in place of an older one (`galaius upgrade off` stops it).
+    EditorExtension(store=check.store, enabled=check.config.auto_upgrade, server=UpgradeCheck.server()).ensure()
 
 
 @upgrade_app.command(name="desktop")
@@ -59,6 +62,16 @@ def upgrade_desktop() -> None:
     said = DesktopApp(store=check.store, server=UpgradeCheck.server()).ensure()
     print(said or "The desktop app is current here, or this computer has none.")
     if said is not None and " set up in " not in said:
+        sys.exit(1)
+
+
+@upgrade_app.command(name="extension")
+def upgrade_extension() -> None:
+    """Put this release's VS Code extension in place of an older one now, when the server offers one that proves itself."""
+    check = UpgradeCheck.configured()
+    said = EditorExtension(store=check.store, server=UpgradeCheck.server()).ensure()
+    print(said or "The VS Code extension is at this version here, or this computer's editor has none.")
+    if said is not None and " installée dans " not in said:
         sys.exit(1)
 
 

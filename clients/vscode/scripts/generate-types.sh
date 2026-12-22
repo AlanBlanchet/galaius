@@ -4,6 +4,9 @@
 # extension can build without invoking Python.
 set -e
 
+# A packaged build takes the checked-in types as they are: its bytes then depend on this folder alone.
+[ "${GALAIUS_TYPES:-}" = "checked-in" ] && exit 0
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
 EXT_DIR="$(dirname "$HERE")"
 REPO_DIR="$(dirname "$(dirname "$EXT_DIR")")"

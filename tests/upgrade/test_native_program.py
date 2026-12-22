@@ -154,14 +154,17 @@ def test_one_build_at_a_time(tmp_path: Path, computer) -> None:
 def test_only_the_unattended_check_compiles(monkeypatch: pytest.MonkeyPatch, background: bool, built: bool) -> None:
     from galaius.cli.commands import upgrade
     asked: list[bool] = []
-    check = type("Check", (), {"store": None, "config": type("Config", (), {"native_build": True}), "run": lambda self: "up to date"})()
+    check = type("Check", (), {"store": None, "config": type("Config", (), {"native_build": True, "auto_upgrade": True}), "run": lambda self: "up to date"})()
     monkeypatch.setattr(upgrade.UpgradeCheck, "configured", classmethod(lambda _cls: check))
     monkeypatch.setattr(upgrade, "NativeProgram", lambda **_: type("Native", (), {"ensure": lambda self: asked.append(True)})())
     # The desktop app's later version is set up by that same unattended check alone.
     apps: list[bool] = []
     monkeypatch.setattr(upgrade, "DesktopApp", lambda **_: type("App", (), {"ensure": lambda self: apps.append(True)})())
+    # And the editor's extension is brought to the program's version by it alone.
+    extensions: list[bool] = []
+    monkeypatch.setattr(upgrade, "EditorExtension", lambda **_: type("Extension", (), {"ensure": lambda self: extensions.append(True)})())
     upgrade.upgrade_check(background=background)
-    assert bool(asked) is built and bool(apps) is built
+    assert bool(asked) is built and bool(apps) is built and bool(extensions) is built
 
 
 def test_the_window_builds_from_its_own_workspace_with_the_compiler_it_names(tmp_path: Path, computer) -> None:

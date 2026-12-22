@@ -18,6 +18,7 @@ import hashlib
 import json
 import re
 import shutil
+import time
 import zipfile
 from pathlib import Path
 
@@ -250,9 +251,62 @@ def _run(argv: list[str], cwd: Path | None = None) -> tuple[int, str]:
         return 1, str(e)
 
 
+def _identifier() -> str:
+    """`<publisher>.<name>` as the editor writes it: the first half of every installed folder's name."""
+    manifest = _manifest()
+    return f"{manifest.get('publisher') or 'alanblanchet'}.{manifest.get('name') or 'galaius'}".lower()
 
-def _install_vsix(vsix: Path, version: str) -> bool:
-    """Unpack a packaged extension into the extensions directory, in place of `code`.
+
+def _rewritten(path: Path, content: object) -> None:
+    """`content` as JSON in `path`, whole or not at all: written beside it under a dotted name (the editor ignores
+    those in its extensions folder), then renamed over it."""
+    staged = path.with_name(f".{path.name.lstrip('.')}.incoming")
+    staged.write_text(json.dumps(content, separators=(",", ":")), encoding="utf-8")
+    staged.replace(path)
+
+
+def _register(extensions: Path, version: str, folder: str) -> None:
+    """Point the editor's own list of what is installed (`extensions.json`) at `folder`, and hand it the versions it
+    replaces to delete (`.obsolete`).
+
+    VS Code reads that list, not the folders: a version unpacked beside the listed one is never loaded, at any start
+    (read on VS Code 1.151: the listed 0.69.0 kept loading with 0.70.9 unpacked next to it). The entry in place keeps
+    everything it holds but its version and where it points, so whatever the editor recorded about the install stays;
+    an editor that keeps no list still reads the folders, and gets none written. The replaced folders are only marked:
+    a window already open still loads files from one, and the editor deletes what is marked at its own next start.
+    """
+    identifier = _identifier()
+    registry = extensions / "extensions.json"
+    if registry.is_file():
+        listed = json.loads(registry.read_text(encoding="utf-8"))
+        ours = [e for e in listed if str(e.get("identifier", {}).get("id", "")).lower() == identifier]
+        entry = dict(ours[0]) if ours else {"identifier": {"id": identifier}, "metadata": {"source": "vsix", "pinned": True}}
+        before = entry.get("relativeLocation") or ""
+
+        def moved(value: object) -> object:
+            if isinstance(value, dict):
+                return {key: moved(item) for key, item in value.items()}
+            return value.replace(before, folder) if isinstance(value, str) and before else value
+
+        location = entry.get("location")
+        where = "/" + (extensions / folder).as_posix().lstrip("/")
+        entry["location"] = moved(location) if before and location else {"$mid": 1, "path": where, "scheme": "file"}
+        entry |= {"version": version, "relativeLocation": folder}
+        _rewritten(registry, [e for e in listed if e not in ours] + [entry])
+
+    pattern, marks = _dir_re(), extensions / ".obsolete"
+    try:
+        marked = json.loads(marks.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        marked = {}
+    replaced = {child.name: True for child in extensions.iterdir() if pattern.match(child.name) and child.name != folder}
+    wanted = {name: flag for name, flag in {**marked, **replaced}.items() if name != folder}
+    if wanted != marked:
+        _rewritten(marks, wanted)
+
+
+def _install_vsix(vsix: Path, version: str, extensions: Path | None = None) -> bool:
+    """Unpack a packaged extension into the extensions directory as `version`, in place of `code`.
 
     `code --install-extension` asks VS Code to reload its extension hosts, and that reload kills
     whatever session requested it — exiting 0 through the graceful path, so it presents as an
@@ -261,13 +315,19 @@ def _install_vsix(vsix: Path, version: str) -> bool:
     invisible — not hypothetical; it's how a full day of changes once sat on disk unseen.
 
     A .vsix is a zip whose payload lives under `extension/`. Writing those bytes into
-    `<extensions>/alanblanchet.galaius-<version>/` is what the editor would have done anyway,
-    minus the reload signal: a NEW window loads it, running windows keep the frozen snapshot they
-    were always going to keep. Replace rather than merge, so nothing survives from the version
-    being overwritten — a leftover file is one the host will happily load.
+    `<extensions>/<publisher>.<name>-<version>/` and listing that folder (`_register`) is what the
+    editor would have done anyway, minus the reload signal: a NEW start loads it, running windows
+    keep the frozen snapshot they were always going to keep. Replace rather than merge, so nothing
+    survives from the version being overwritten — a leftover file is one the host will happily load.
+    The manifest says `version` whatever the package was built as: one build serves every release
+    whose extension source is the same, and the editor reads the version there.
+    (Run on VS Code 1.151 with a window open: its extension host kept its process, the next start
+    loaded the new folder and deleted the replaced one.)
     """
-    target = _extensions_dir() / f"alanblanchet.galaius-{version}"
-    staging = target.with_name(target.name + ".incoming")
+    extensions = extensions or _extensions_dir()
+    target = extensions / f"{_identifier()}-{version}"
+    # Dotted, as the editor's own unpacking is: it takes any other new folder there for an extension someone added.
+    staging = extensions / f".{target.name}.incoming"
     shutil.rmtree(staging, ignore_errors=True)
     try:
         with zipfile.ZipFile(vsix) as z:
@@ -277,10 +337,17 @@ def _install_vsix(vsix: Path, version: str) -> bool:
                 return False
             for m in members:
                 dest = staging / Path(m).relative_to("extension")
+                if staging.resolve() not in dest.resolve().parents:
+                    raise OSError(f"{m} points outside the extension")
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with z.open(m) as src, open(dest, "wb") as out:
                     shutil.copyfileobj(src, out)
-    except (zipfile.BadZipFile, OSError) as e:
+        manifest = json.loads((staging / "package.json").read_text(encoding="utf-8"))
+        # The editor's own stamp of an install: it deletes a replaced folder at its next start only when the manifest carries one.
+        stamp = {"installedTimestamp": int(time.time() * 1000), "targetPlatform": "undefined",
+                 "size": sum(f.stat().st_size for f in staging.rglob("*") if f.is_file())}
+        (staging / "package.json").write_text(json.dumps(manifest | {"version": version, "__metadata": stamp}, indent=2) + "\n", encoding="utf-8")
+    except (zipfile.BadZipFile, OSError, ValueError) as e:
         shutil.rmtree(staging, ignore_errors=True)  # never leave a half-unpacked extension behind
         print(f"could not unpack {vsix.name}: {e}")
         return False
@@ -288,6 +355,11 @@ def _install_vsix(vsix: Path, version: str) -> bool:
     # Swap only once the payload is complete, so a crash mid-unpack cannot leave a broken install.
     shutil.rmtree(target, ignore_errors=True)
     staging.rename(target)
+    try:
+        _register(extensions, version, target.name)
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        print(f"unpacked {target.name}, but the editor's list of extensions could not be updated: {e}")
+        return False
     return True
 
 
