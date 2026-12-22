@@ -1340,6 +1340,18 @@ def _its_cut_read_after_its_end(look, monkeypatch):
     yield {}
 
 
+def _its_cut_read_while_its_askers_hand_back_gathers(look, monkeypatch):
+    _ended(LEAD, time.time(), agent="main")
+    for run_id in ("eng", "rev"):
+        _working(run_id, agent="backend-engineer", parent_run_id=LEAD)
+    _finishes("eng", "")
+    assert look() == []              # waits for the other one's report (`GROUPED_SECONDS`)
+    yield {"eng": {LEAD}}
+    monkeypatch.setattr(reg, "self_resuming", lambda run, **_: run.run_id == "eng")   # set aside for a place: no record write says so
+    assert look() == []
+    yield {}                         # it comes back by itself: no report from this end
+
+
 def _a_message_waits_for_it(look, monkeypatch):
     _ended(LEAD, 100.0, agent="main")
     _working("eng", agent="backend-engineer", parent_run_id=LEAD)
@@ -1438,7 +1450,7 @@ def _its_own_turns_item_is_still_closing(look, monkeypatch):
     _finishes("eng", "DONE: pushed.")      # its record says ended; its queue closes the turn's item a moment later
     yield {"eng": {LEAD}}
     assert look() == []                  # a look in between: nothing to hand yet
-    yield {"eng": {LEAD}}            # still owed, still said (live 2026-12-22 11:07:10: dropped here, the report queued 92 s later)
+    yield {"eng": {LEAD}}            # still owed, still said
     agent_queue.mark("eng", asked.id, "replied")
     assert [delivery.run_id for delivery in _watch().tick()] == [LEAD]   # the next look hands it without another ending, a restarted watcher's too
     yield {}
@@ -1503,7 +1515,7 @@ def _it_ends_while_a_look_is_under_way(look, monkeypatch):
 
 
 @pytest.mark.parametrize("story", [
-    _its_last_agent_ends, _it_failed, _cut_and_coming_back, _its_cut_read_after_its_end, _a_message_waits_for_it, _two_end_together,
+    _its_last_agent_ends, _it_failed, _cut_and_coming_back, _its_cut_read_after_its_end, _its_cut_read_while_its_askers_hand_back_gathers, _a_message_waits_for_it, _two_end_together,
     _still_gathering, _a_critic_for_a_maker, _two_settle_it_at_once, _its_asker_is_on_its_turn, _a_turn_already_waits_for_its_asker, _its_own_turns_item_is_still_closing, _its_asker_read_it_itself,
     _its_asker_was_stopped, _the_hand_back_is_refused, _it_works_again, _an_asker_already_answered, _it_ends_while_a_look_is_under_way,
 ], ids=lambda story: story.__name__.strip("_").replace("_", "-"))

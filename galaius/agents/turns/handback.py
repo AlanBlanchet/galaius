@@ -651,8 +651,8 @@ class EndWatch(BaseModel):
     owing: dict[str, tuple[float, tuple[str, ...]]] = Field(default_factory=dict)
     #: Of `owing`, those whose own turn's queue item was still open as this look read it: the record says the turn ended, its
     #: dispatcher closes the item a moment later, and until then the report is not ready to hand (`_pending`). Each keeps
-    #: its names (`_settle_owed`) and is looked at again at the next look. 2026-12-22: a look landed in between, the name
-    #: was dropped and the report reached its asker 92 s after the agent's end.
+    #: its names (`_settle_owed`) and is looked at again at the next look. Before, a look landing in between
+    #: dropped the name and nothing looked again until another end.
     closing: frozenset[str] = Field(default_factory=lambda: _Waiting.kept().closing)
 
     def model_post_init(self, _context) -> None:
@@ -708,7 +708,11 @@ class EndWatch(BaseModel):
             try:
                 if run_id in self.closing:
                     continue
-                if run_id not in self.grouping and (settled := [asker for asker in askers if not turn_to_end(asker)]):
+                # Read as cut after its end was written (set aside for a place, its stream's own word): it comes back by
+                # itself, so no report is coming from this end, a hand-back still gathering included.
+                if (ended := reg.get_run(run_id)) is not None and reg.self_resuming(ended):
+                    reg.report_settled(run_id, askers, ended_at=ended_at)
+                elif run_id not in self.grouping and (settled := [asker for asker in askers if not turn_to_end(asker)]):
                     reg.report_settled(run_id, settled, ended_at=ended_at)
             except Exception:  # one record held or unreadable never stops the look; the next one settles it
                 log.exception("settling the report run %s was said to owe failed", run_id[:8])
