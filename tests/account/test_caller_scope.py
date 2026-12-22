@@ -178,8 +178,8 @@ def _launcher(monkeypatch, pid: int) -> None:
         raise Became(argv)
     monkeypatch.setattr(outlive.os, "getpid", lambda: pid)
     monkeypatch.setattr(outlive, "system_program", lambda program: f"/usr/bin/{program}")
+    monkeypatch.setattr(outlive.shutil, "which", lambda program: f"/usr/bin/{program}")
     monkeypatch.setattr(outlive.os, "execv", become)
-    monkeypatch.setattr(outlive.os, "execvp", become)
 
 
 def _gate(pid: int, role: str, environment: dict | None = None) -> int:

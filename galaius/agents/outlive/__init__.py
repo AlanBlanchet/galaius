@@ -17,6 +17,7 @@ and becomes the command.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from typing import ClassVar, NoReturn
 
@@ -78,7 +79,10 @@ class Outlive(BaseModel):
         command. Anything else (started by hand, a scope the user manager does not answer for) starts nothing."""
         if Caller.scope_run(os.getpid()) != run:
             self._refuse(f"its scope is not one run {reg.short_id(run)} announced, or this computer's user manager does not answer for it")
-        os.execvp(self.command[0], list(self.command))
+        program = shutil.which(self.command[0])
+        if program is None:
+            self._refuse("no such program on this computer")
+        os.execv(program, list(self.command))
 
     def _refuse(self, why: str) -> NoReturn:
         print(f"REFUSED: {self.command[0]} is not started to outlive a run's turn: {why}.", file=sys.stderr)
@@ -92,7 +96,3 @@ def main_for(arguments: list[str]) -> NoReturn:
     if landed is None:
         job.start()
     job.land(landed)
-
-
-if __name__ == "__main__":
-    main_for(sys.argv[1:])
