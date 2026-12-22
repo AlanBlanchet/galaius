@@ -80,6 +80,7 @@ from galaius.agents.limits.subscriptions import RunSubscription
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent, gist, named
+from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.agents.policy import TOOL_PREFIX, Policy, PolicyError
 from galaius.agents.providers import provider_for
 from galaius.agents.catalog.vocabulary import TouchScope
@@ -255,6 +256,69 @@ class Spawn(BaseModel):
                              "would start a run outside its tree, its report reaching no one. Spawn it plainly: it reports "
                              f"to {calling.run_id[:8]}.")
         return cls(parent_run_id=parent, asker=messaging.Asker.here(), **fields)
+
+    @staticmethod
+    def reach(community: str | None, machine: str | None, *, agent: str | None = None,
+              agent_ref: AgentRevisionRef | None = None, delegate: str | None = None) -> tuple[bool, str | None]:
+        """Whether the run asking from this process (`messaging.asking_run`: the run scope it lives in, which no variable
+        set or cleared changes) may start any agent, and why this start is refused, None when it is not: the one rule
+        every entry asks before anything is read, placed or started (`agent_spawn`, `galaius agents spawn`, `galaius
+        agents run`). A role holding `agent_spawn` only as granted to every role (`COMMUNITY_TOOLS`) starts the delegates
+        its own revision declares (`Policy.own_delegates`: a lead's engineers), its own role (`_own_role`: a hand-off, a
+        helper) and community agents and skills, no other role: every one of `delegate`, `agent` and `agent_ref` it gives
+        names the same delegate (`Policy.among_delegates`). A community entry starts on this PC only (the peer path
+        carries no entry), and another PC takes a role by its name alone: the delegate is named there as `agent`. An
+        asking run with no record starts nothing (never read as unrestricted), nor does a unit `systemd-run` started
+        (`Caller.unowned`: the variables naming a run there are whatever its starter wrote). No run asking (the person's
+        terminal, a queue's own unit): any agent."""
+        if community is not None and machine is not None:
+            return False, "a community entry starts on this PC only: name no machine with it"
+        if Caller.current().unowned():
+            return False, messaging.UNOWNED
+        if (asking := messaging.asking_run()) is None:
+            return True, None
+        run = reg.get_run(asking)
+        if run is None:
+            return False, f"the asking run {asking[:8]} has no record on this PC: it starts no agent"
+        policy = load_policy()
+        if run.community is None and policy.spawns_freely(run.agent, run.agent_ref):
+            return True, None
+        if community is not None:
+            return False, None
+        only = "community agents and skills only: pass community=<id> from community_search"
+        elsewhere = "for another role, name it in your report for the agent that started you"
+        if machine is None and delegate is None and Spawn._own_role(run, agent, agent_ref):
+            return False, None
+        try:
+            own = policy.own_delegates(run.agent, run.agent_ref) if run.community is None else {}
+        except CatalogConnectionError as unread:
+            return False, (f"the revision your run ({run.agent}) started at cannot be read ({unread}): the delegates it declares are "
+                           f"not known, so it starts {only}; {elsewhere}")
+        if (machine is None or agent is not None) and policy.among_delegates(own, role=agent, reference=agent_ref, capability=delegate):
+            return False, None
+        if own:
+            return False, (f"your role ({run.agent}) starts its own delegates ({', '.join(own)}) and {only}, or delegate=<one of them> "
+                           f"(with agent or agent_ref, the same one; on another PC, agent=<its role>); {elsewhere}")
+        return False, f"your role ({run.agent}) starts {only}; {elsewhere}"
+
+    @staticmethod
+    def holder_refusal(entry: CommunityAgent, free: bool) -> str | None:
+        """Why community `entry` is not its asker's to start: an MCP member's id starts the run holding that server, a role
+        of the company, which only a run starting any agent (`reach`'s `free`) starts. None: an agent or a skill."""
+        if entry.member is None or free:
+            return None
+        return ("is an MCP server's holder: your role starts community agents and skills only; "
+                "name the server and the step needing it in your report for the agent that started you")
+
+    @staticmethod
+    def _own_role(run: reg.AgentRun, agent: str | None, agent_ref: AgentRevisionRef | None) -> bool:
+        """Whether a start names the role of `run`, the run asking, and nothing else: its role by name, its exact pin when
+        one is given (never another revision of the role: an earlier one may list `agent_spawn`). A run of its own role
+        reaches nothing its asker does not (a hand-off once its context filled, `continues` named or not, or a helper:
+        `taking_over`); how many it runs is its relation's (`relation_refusal`). A community entry's run has no role."""
+        if run.community is not None or run.agent is None or agent is None and agent_ref is None:
+            return False
+        return agent in (None, run.agent) and (agent_ref is None or agent_ref == run.agent_ref)
 
     async def start(self, run_id: str, runner: Callable[..., Awaitable[RunHandle]] | None = None) -> RunHandle:
         """Start it as run `run_id` (the id its caller was given) through `runner` (`run_agent` when None), and give

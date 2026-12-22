@@ -1,16 +1,20 @@
-"""Every role with a tool list can search the community library and start its agents and skills, and gains no other spawn."""
+"""Every role with a tool list can search the community library and start its agents and skills, and gains no other spawn:
+one rule (`Spawn.reach`), asked the same by the tool and by the terminal commands a run's shell reaches (2026-12-22: a run
+started any role with `galaius agents spawn`, which never asked it)."""
 
 import asyncio
 from types import SimpleNamespace
 
 import pytest
 
-from galaius.agents import messaging, registry as reg
+from galaius.account.caller import Caller
+from galaius.agents import messaging, registry as reg, spawn_line
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.connection import RoleAbsent
-from galaius.agents.catalog.entries import CatalogSnapshot
+from galaius.agents.catalog.entries import AgentCatalog, CatalogSnapshot
 from galaius.agents.policy import Policy
 from galaius.agents.tool_gateway import AgentToolList
+from galaius.cli.commands.agents import spawn as terminal
 from galaius.server.tools import agents
 
 PREFIX = "mcp__galaius__"
@@ -58,12 +62,45 @@ def test_the_catalog_s_own_list_at_the_run_s_pinned_revision_decides(head, pinne
     assert Policy(catalog=_catalog(head, pinned)).spawns_freely(agent, PINNED) is free
 
 
+#: What `galaius agents run` takes of a start; the tool and `galaius agents spawn` take every naming.
+RUN_TAKES = {"agent", "agent_ref", "delegate"}
+ENTRIES = ("tool", "spawn", "run")
+
+
+def _through_each_entry(rows: list[tuple], ids: list[str]) -> list:
+    """Each row asked through every entry that takes its arguments (`kwargs` its second member)."""
+    return [pytest.param(entry, *row, id=f"{name}, by {entry}") for row, name in zip(rows, ids, strict=True)
+            for entry in ENTRIES if entry != "run" or set(row[1]) <= RUN_TAKES]
+
+
+@pytest.fixture
+def ask(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    """One start asked through an entry, as its caller reads it: the tool's answer, a terminal command's last line."""
+    monkeypatch.setattr(AgentCatalog, "reference", staticmethod(lambda agent_id, revision: agent_id and SimpleNamespace(id=agent_id, revision=revision)))
+
+    def asked(entry: str, **kwargs) -> str:
+        if entry == "tool":
+            return asyncio.run(agents.agent_spawn(task="t", **kwargs))
+        if (reference := kwargs.pop("agent_ref", None)) is not None:
+            kwargs |= dict(agent_id=reference.id, agent_revision=reference.revision)
+        try:
+            (terminal.agents_spawn if entry == "spawn" else terminal.agents_run)(task="t", **kwargs)
+        except SystemExit:
+            pass
+        said = capsys.readouterr()
+        return (said.err.strip().splitlines() or said.out.strip().splitlines() or [""])[-1]
+    return asked
+
+
 @pytest.fixture
 def asking(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(messaging, "asking_run", lambda: "r1")
-    monkeypatch.setattr(agents, "load_policy", lambda: Policy(agent_tools={"critic": ["Read"], "lead": ["Read", "agent_spawn"]}))
+    monkeypatch.setattr(Caller, "unowned", lambda self: False)
+    monkeypatch.setattr(spawn_line, "load_policy", lambda: Policy(agent_tools={"critic": ["Read"], "lead": ["Read", "agent_spawn"]}))
     monkeypatch.setattr(agents, "_peer_spawn", lambda *args: pytest.fail("a refused spawn reached another PC"))
+    monkeypatch.setattr(terminal, "_spawn_on_machine", lambda *args, **named: pytest.fail("a refused spawn reached another PC"))
     monkeypatch.setattr(CommunityAgent, "read", classmethod(lambda cls, entry, task: pytest.fail("a refused spawn read its entry")))
+    monkeypatch.setattr(reg, "resolve_run_id", lambda run_id: run_id)
 
     def run(record) -> None:
         monkeypatch.setattr(reg, "get_run", lambda run_id: record)
@@ -73,25 +110,26 @@ def asking(monkeypatch: pytest.MonkeyPatch):
 CRITIC = SimpleNamespace(agent="critic", community=None, agent_ref=None)
 
 
-@pytest.mark.parametrize(("record", "kwargs", "said"), [
+@pytest.mark.parametrize(("entry", "record", "kwargs", "said"), _through_each_entry([
     (CRITIC, dict(agent="backend-engineer"), "community agents and skills only"),
     (CRITIC, dict(agent="backend-engineer", machine="auto", project="p"), "community agents and skills only"),
     (CRITIC, dict(agent="backend-engineer", machine="auto", project="p", community="anything"), "on this PC only"),
     (SimpleNamespace(agent="lead", community=None, agent_ref=None), dict(machine="auto", project="p", community="x"), "on this PC only"),
     (SimpleNamespace(agent="lead", community=object(), agent_ref=None), dict(agent="backend-engineer"), "community agents and skills only"),
     (None, dict(agent="backend-engineer"), "has no record"),
-], ids=["local", "another PC", "another PC as a community id", "community on another PC for anyone", "a community run", "no record"])
-def test_a_spawn_beyond_the_grant_is_refused_before_anything_is_read_or_placed(asking, record, kwargs, said) -> None:
+], ["local", "another PC", "another PC as a community id", "community on another PC for anyone", "a community run", "no record"]))
+def test_a_spawn_beyond_the_grant_is_refused_before_anything_is_read_or_placed(asking, ask, entry, record, kwargs, said) -> None:
     asking(record)
-    answer = asyncio.run(agents.agent_spawn(task="t", **kwargs))
+    answer = ask(entry, **kwargs)
     assert answer.startswith("ERROR:") and said in answer
 
 
-def test_a_role_holding_the_grant_alone_starts_no_mcp_member_holder(asking, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("entry", ["tool", "spawn"])
+def test_a_role_holding_the_grant_alone_starts_no_mcp_member_holder(asking, ask, entry, monkeypatch: pytest.MonkeyPatch) -> None:
     asking(CRITIC)
     holder = SimpleNamespace(member="lib:abc", handing=lambda files: holder)
     monkeypatch.setattr(CommunityAgent, "read", classmethod(lambda cls, entry, task: holder))
-    answer = asyncio.run(agents.agent_spawn(task="t", community="lib:abc"))
+    answer = ask(entry, community="lib:abc")
     assert answer.startswith("ERROR:") and "MCP server's holder" in answer
 
 
@@ -99,17 +137,18 @@ def _ref(role: str, revision: str = "head") -> SimpleNamespace:
     return SimpleNamespace(id=role, revision=revision)
 
 
-def _agent(role: str, delegates: tuple[str, ...] = (), revision: str = "head") -> SimpleNamespace:
-    """A role listing Read alone, declaring each of `delegates` as its `ask_<role>` capability."""
+def _agent(role: str, delegates: tuple[str, ...] = (), revision: str = "head", tools: tuple[str, ...] = ("Read",)) -> SimpleNamespace:
+    """A role listing `tools` (Read alone), declaring each of `delegates` as its `ask_<role>` capability."""
     capabilities = [SimpleNamespace(kind="delegate", name=f"ask_{each.replace('-', '_')}", agent=_ref(each)) for each in delegates]
-    return SimpleNamespace(id=role, revision=revision, role_key=role, harness_tools=("Read",), capabilities=capabilities)
+    return SimpleNamespace(id=role, revision=revision, role_key=role, harness_tools=tools, capabilities=capabilities)
 
 
 def _company() -> SimpleNamespace:
     """A catalog whose director declares two engineers, another lead the deployer (so the catalog declares that name too,
-    never the director's revision), and an earlier director revision the backend engineer alone."""
+    never the director's revision), an earlier director revision the backend engineer alone, and a coordinator whose own
+    list names agent_spawn."""
     heads = [_agent("director", ("app-engineer", "backend-engineer")), _agent("ops-lead", ("deployer",)),
-             _agent("app-engineer"), _agent("backend-engineer"), _agent("deployer")]
+             _agent("app-engineer"), _agent("backend-engineer"), _agent("deployer"), _agent("main", tools=("Read", f"{PREFIX}agent_spawn"))]
     earlier = _agent("director", ("backend-engineer",), revision="earlier")
 
     def role(key: str):
@@ -133,6 +172,23 @@ def _run(role: str, revision: str | None = "head", community: object | None = No
     return SimpleNamespace(agent=role, community=community, agent_ref=_ref(role, revision) if revision else None)
 
 
+@pytest.fixture
+def launches(monkeypatch: pytest.MonkeyPatch) -> tuple[Policy, dict]:
+    """The company's policy, and what a start let through reached its launch with (here, or on another PC)."""
+    policy, reached = Policy(catalog=_company()), {}
+
+    def asked(*_provider_and_task, **fields):
+        reached.update(fields)
+        raise ValueError("reached the launch")
+    monkeypatch.setattr(spawn_line, "load_policy", lambda: policy)
+    monkeypatch.setattr(agents, "PROVIDERS", {"any": SimpleNamespace(valid_definition=lambda name: True, permission_modes=lambda: ())})
+    monkeypatch.setattr(spawn_line.Spawn, "asked", asked)
+    monkeypatch.setattr(terminal, "run_agent", asked)
+    monkeypatch.setattr(agents, "_peer_spawn", lambda machine, project, task, agent, *rest: reached.update(agent=agent) or "placed")
+    monkeypatch.setattr(terminal, "_spawn_on_machine", lambda *args, agent, **named: reached.update(agent=agent) or print("placed"))
+    return policy, reached
+
+
 DIRECTOR = _run("director")
 APP = "ask_app_engineer"
 OWN = "its own delegates (ask_app_engineer, ask_backend_engineer)"
@@ -140,7 +196,7 @@ ONLY = "community agents and skills only"
 UNREAD = "cannot be read"
 
 
-@pytest.mark.parametrize(("record", "kwargs", "said"), [
+@pytest.mark.parametrize(("entry", "record", "kwargs", "said"), _through_each_entry([
     (DIRECTOR, dict(delegate=APP), None),
     (DIRECTOR, dict(delegate="app-engineer"), None),
     (DIRECTOR, dict(agent="backend-engineer"), None),
@@ -169,7 +225,18 @@ UNREAD = "cannot be read"
     (_run("director", community=object()), dict(delegate=APP), ONLY),
     (_run("app-engineer"), dict(delegate="ask_backend_engineer"), ONLY),
     (_run("app-engineer"), dict(agent="backend-engineer"), ONLY),
-], ids=[
+    (_run("ops-lead"), dict(delegate="ask_deployer", for_run="r1"), None),
+    (_run("app-engineer"), dict(delegate="ask_deployer", for_run="r1"), ONLY),
+    (_run("app-engineer"), dict(agent="app-engineer", helper=True), None),
+    (_run("app-engineer"), dict(agent="app-engineer", continues="r1"), None),
+    (_run("app-engineer"), dict(agent="app-engineer"), None),
+    (_run("app-engineer"), dict(agent="backend-engineer", helper=True), ONLY),
+    (_run("app-engineer"), dict(agent="backend-engineer", continues="r1"), ONLY),
+    (_run("app-engineer"), dict(agent="app-engineer", agent_ref=_ref("app-engineer", "another")), ONLY),
+    (_run("app-engineer"), dict(agent="app-engineer", machine="auto", project="p"), ONLY),
+    (_run("app-engineer", community=object()), dict(agent="app-engineer"), ONLY),
+    (DIRECTOR, dict(delegate=APP, agent="director"), OWN),
+], [
     "its delegate by name", "its delegate spelled as the role", "its delegate as agent", "its delegate's exact revision",
     "its delegate named three ways", "its delegate on another PC", "an unpinned run reads its role's head",
     "the pinned revision's delegate", "a delegate only the head declares", "another lead's delegate",
@@ -179,25 +246,38 @@ UNREAD = "cannot be read"
     "another role as agent beside its delegate's revision", "another PC told no role", "another PC told another role beside its delegate",
     "a pinned revision the catalog cannot answer for", "a role the catalog no longer holds", "a community run",
     "a maker declaring none", "a maker declaring none, by agent",
-])
-def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role(asking, monkeypatch, record, kwargs, said) -> None:
-    """Through the tool itself: a start it lets through reaches the launch (another PC with `machine`) carrying no bare role
-    name but one of the asking run's own delegates (what an overflow to another PC would start, `Spawn._role_name`)."""
+    "a check its revision declares, for a run it names", "a check its revision does not declare, for a run it names",
+    "its own role as a helper", "its own role taking over", "its own role", "another role as a helper", "another role taking over",
+    "its own role at a revision it does not run", "its own role on another PC", "a community run naming its caller's role",
+    "its delegate beside its own role",
+]))
+def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role(asking, ask, launches, entry, record, kwargs, said) -> None:
+    """Through each entry itself: a start it lets through reaches the launch (another PC with `machine`) carrying no bare role
+    name but one of the asking run's own delegates (what an overflow to another PC would start, `Spawn._role_name`) or its
+    own role."""
     asking(record)
-    policy, reached = Policy(catalog=_company()), {}
-
-    def asked(**fields):
-        reached.update(fields)
-        raise ValueError("reached the launch")
-    monkeypatch.setattr(agents, "load_policy", lambda: policy)
-    monkeypatch.setattr(agents, "PROVIDERS", {"any": SimpleNamespace(valid_definition=lambda name: True, permission_modes=lambda: ())})
-    monkeypatch.setattr(agents.Spawn, "asked", asked)
-    monkeypatch.setattr(agents, "_peer_spawn", lambda machine, project, task, agent, *rest: reached.update(agent=agent) or "placed")
-    answer = asyncio.run(agents.agent_spawn(task="t", **kwargs))
+    policy, reached = launches
+    answer = ask(entry, **kwargs)
     if said is None:
-        own = {pin.id for pin in policy.own_delegates(record.agent, record.agent_ref).values()}
+        own = {pin.id for pin in policy.own_delegates(record.agent, record.agent_ref).values()} | {record.agent}
         assert answer == ("placed" if "machine" in kwargs else "ERROR: reached the launch")
         assert reached["agent"] in own or (reached["agent"] is None and "machine" not in kwargs)
     else:
         assert answer.startswith("ERROR:") and said in answer and ONLY in answer and not reached
         assert ("its own delegates" in answer) == (said not in (ONLY, UNREAD))
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize(("caller", "record"), [(None, None), ("r1", _run("main"))], ids=["no run asking", "a role whose list names agent_spawn"])
+def test_the_person_s_terminal_and_a_role_naming_agent_spawn_start_any_role(asking, ask, launches, monkeypatch, entry, caller, record) -> None:
+    asking(record)
+    monkeypatch.setattr(messaging, "asking_run", lambda: caller)
+    assert ask(entry, agent="deployer") == "ERROR: reached the launch" and launches[1]["agent"] == "deployer"
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_unit_systemd_run_started_starts_no_agent_whatever_run_its_variables_name(asking, ask, launches, monkeypatch, entry) -> None:
+    asking(_run("main"))
+    monkeypatch.setattr(Caller, "unowned", lambda self: True)
+    answer = ask(entry, agent="deployer")
+    assert answer.startswith("ERROR:") and "systemd-run" in answer and not launches[1]

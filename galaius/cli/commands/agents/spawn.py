@@ -57,6 +57,20 @@ def _refuse(error: Exception) -> NoReturn:
     raise SystemExit(2) from None
 
 
+def _reach(community: str | None, machine: str | None, agent: str | None, agent_id: UUID | None, agent_revision: UUID | None,
+           delegate: str | None) -> bool:
+    """Whether the run asking from this terminal may start any agent. A start beyond what it may start is refused here,
+    before anything is read, placed or started: the rule `agent_spawn` asks (`Spawn.reach`), so a run reaches no role by
+    its shell that its tool refuses it."""
+    try:
+        free, refused = Spawn.reach(community, machine, agent=agent, agent_ref=AgentCatalog.reference(agent_id, agent_revision), delegate=delegate)
+    except (ValueError, RuntimeError) as error:
+        _refuse(error)
+    if refused is not None:
+        _refuse(ValueError(refused))
+    return free
+
+
 @agents_app.command(name="spawn")
 def agents_spawn(task: str, provider: str | None = None, agent: str | None = None,
                  name: str | None = None, model: str | None = None,
@@ -98,6 +112,9 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     --delegate selects that capability's pinned revision: the parent run's own when its revision
     declares the name, else the catalog's declaration of it.
     --agent-id plus --agent-revision selects an exact server revision directly.
+    Asked from an agent run's process (read from the run scope it lives in, never from a variable), it starts what that
+    run's `agent_spawn` tool starts and nothing else (`Spawn.reach`): the delegates its own revision declares, its own
+    role, community agents and skills, unless its role's own tool list names `agent_spawn`. Your own terminal starts any.
     --parent-run-id defaults to the calling agent's recorded run from its environment.
     --session-id records the owning conversation, otherwise inherited from the parent,
     GALAIUS_SESSION_ID, or the CLI harness CODEX_THREAD_ID. Unknown ownership stays unknown.
@@ -134,6 +151,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     """
 
 
+    free = _reach(community, machine, agent, agent_id, agent_revision, delegate)
     # Resolved to its full id: a stored run of this computer is the only one a run can list as its asker, and the
     # short id `agents list` prints names it as everywhere else (`reg.resolve_run_id`).
     if for_run is not None:
@@ -157,6 +175,8 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
         if read and community is None:
             raise ValueError("--read hands files to a community agent: pass --community too")
         started_from = CommunityAgent.read(community, task).handing(read or ()) if community is not None else None
+        if started_from is not None and (refused := Spawn.holder_refusal(started_from, free)) is not None:
+            raise ValueError(refused)
     except (ValueError, CatalogConnectionError) as error:
         print(f"ERROR: community entry {community!r} cannot start: {error}", file=sys.stderr)
         raise SystemExit(2) from None
@@ -292,6 +312,8 @@ def agents_run(task: str, provider: str | None = None, agent: str | None = None,
     --session-id records the owning caller conversation, shared with `agents list`.
     """
 
+
+    _reach(None, None, agent, agent_id, agent_revision, delegate)
 
     async def _go() -> int:
         prov = provider_for(provider) if provider is not None else None

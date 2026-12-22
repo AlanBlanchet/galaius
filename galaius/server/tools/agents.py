@@ -218,8 +218,7 @@ async def agent_spawn(
         read-only into its own folder as it starts, where it reads them. Never a folder, a credential store, a hidden
         folder outside galaius's outputs, nor galaius's run records.
     """
-    free, refused = await asyncio.to_thread(
-        _spawn_reach, messaging.asking_run(), community, machine, agent=agent, agent_ref=agent_ref, delegate=delegate)
+    free, refused = await asyncio.to_thread(Spawn.reach, community, machine, agent=agent, agent_ref=agent_ref, delegate=delegate)
     if refused is not None:
         return f"ERROR: {refused}"
     if machine is not None:
@@ -234,9 +233,8 @@ async def agent_spawn(
         started_from = (await asyncio.to_thread(CommunityAgent.read, community, task)).handing(read or ()) if community is not None else None
     except (ValueError, OSError, RuntimeError) as e:
         return f"ERROR: community entry {community!r} cannot start: {e}"
-    if started_from is not None and started_from.member is not None and not free:
-        return (f"ERROR: community entry {community!r} is an MCP server's holder: your role starts community agents and skills only; "
-                "name the server and the step needing it in your report for the agent that started you")
+    if started_from is not None and (refused := Spawn.holder_refusal(started_from, free)) is not None:
+        return f"ERROR: community entry {community!r} {refused}"
     # No provider named: the launcher ranks the role's criterion across every installed,
     # switched-on CLI and starts the first candidate this machine can run. The checks below
     # then hold for the set, not one binary.
@@ -335,41 +333,6 @@ async def agent_spawn(
             f"criterion={getattr(handle, 'criterion', None)}{walked}{handover.note()}\n"
             f"{takeover}"
             f"Watch it with agent_list, or agent_events(run_id=\"{handle.run_id}\").{caveat}")
-
-
-def _spawn_reach(asking: str | None, community: str | None, machine: str | None, *, agent: str | None = None,
-                 agent_ref: AgentRevisionRef | None = None, delegate: str | None = None) -> tuple[bool, str | None]:
-    """Whether run `asking` may start any agent, and why this start is refused, None when it is not. A role holding
-    `agent_spawn` only as granted to every role (`COMMUNITY_TOOLS`) starts the delegates its own revision declares
-    (`Policy.own_delegates`: a lead's engineers) and community agents and skills, no other role: every one of `delegate`,
-    `agent` and `agent_ref` it gives names the same delegate (`Policy.among_delegates`). A community entry starts on this PC
-    only (the peer path carries no entry), and another PC takes a role by its name alone (`_peer_spawn`): the delegate is named
-    there as `agent`. An asking run with no record starts nothing (never read as unrestricted)."""
-    if community is not None and machine is not None:
-        return False, "a community entry starts on this PC only: name no machine with it"
-    if asking is None:
-        return True, None
-    run = reg.get_run(asking)
-    if run is None:
-        return False, f"the asking run {asking[:8]} has no record on this PC: it starts no agent"
-    policy = load_policy()
-    if run.community is None and policy.spawns_freely(run.agent, run.agent_ref):
-        return True, None
-    if community is not None:
-        return False, None
-    only = "community agents and skills only: pass community=<id> from community_search"
-    elsewhere = "for another role, name it in your report for the agent that started you"
-    try:
-        own = policy.own_delegates(run.agent, run.agent_ref) if run.community is None else {}
-    except CatalogConnectionError as unread:
-        return False, (f"the revision your run ({run.agent}) started at cannot be read ({unread}): the delegates it declares are "
-                       f"not known, so it starts {only}; {elsewhere}")
-    if (machine is None or agent is not None) and policy.among_delegates(own, role=agent, reference=agent_ref, capability=delegate):
-        return False, None
-    if own:
-        return False, (f"your role ({run.agent}) starts its own delegates ({', '.join(own)}) and {only}, or delegate=<one of them> "
-                       f"(with agent or agent_ref, the same one; on another PC, agent=<its role>); {elsewhere}")
-    return False, f"your role ({run.agent}) starts {only}; {elsewhere}"
 
 
 @mcp.tool(category="agents")
