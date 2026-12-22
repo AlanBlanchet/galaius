@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from galaius.agents.limits import ceiling as ceiling_module
 from galaius.agents.limits.ceiling import SLICE, Ceiling, contained, end_run_scope
+from galaius.config.settings import Config
 
 CEILING = Ceiling(memory_max_percent=45, run_memory_max_percent=20, oomd_pressure_percent=80, cpu_percent=75, cpu_weight=20)
 
@@ -45,7 +46,9 @@ def test_one_run_cannot_exceed_all_agents_together():
 @pytest.mark.parametrize(("run_id", "adjust", "launched"), [
     ("r1", 500, ["/usr/bin/choom", "-n", "500", "--", "claude"]),
     ("r1", 0, ["claude"]),        # off: the launcher's own score
-    (None, 500, ["claude"]),      # a shared server's scope serves every run: never first to go
+    # A scope naming no run starts at the agents' score too, whatever started it: one started by a shared process (score 100)
+    # kept that score for an agent's work. A process every run depends on takes its own (`Ceiling.keep_shared`).
+    (None, 500, ["/usr/bin/choom", "-n", "500", "--", "claude"]),
 ])
 def test_a_run_goes_before_the_desktop_when_the_pc_is_out_of_memory(monkeypatch, run_id, adjust, launched):
     monkeypatch.setattr(ceiling_module.shutil, "which", lambda name: f"/usr/bin/{name}")
@@ -53,6 +56,40 @@ def test_a_run_goes_before_the_desktop_when_the_pc_is_out_of_memory(monkeypatch,
     monkeypatch.setattr(ceiling_module, "_prepare_slice", lambda systemctl, ceiling: None)
     argv = contained(["claude"], CEILING.model_copy(update={"oom_score_adjust": adjust}), run_id=run_id)
     assert argv[argv.index("--") + 1:] == launched
+
+
+@pytest.mark.parametrize(("own", "shared", "switched_on", "kept"), [
+    (500, 100, True, 100),    # 2026-12-21 15:47: started by an agent's relay, the biggest process at the agents' score: killed first
+    (200, 100, True, 100),    # started by the editor or the PC's link
+    (100, 100, True, 100),    # already there
+    (0, 100, True, 0),        # never raised: a score under the shared one stays
+    (500, 0, True, 500),      # 0: the score it was started with
+    (500, 100, False, 500),   # the ceiling switched off: nothing of it applies
+    (None, 100, True, None),  # its score cannot be read or set (no /proc, a refusal): it goes on as it was
+])
+def test_a_process_every_run_depends_on_is_never_the_one_memory_ends(monkeypatch, tmp_path, own, shared, switched_on, kept):
+    """« why vscode extension didn't always work right » (2026-12-21): the agents' memory full, the kernel ended the PC's
+    shared tool server before any agent's own process, and every editor and agent lost its tools."""
+    score = tmp_path / "oom_score_adj"
+    score.mkdir() if own is None else score.write_text(f"{own}\n")
+    monkeypatch.setattr(Ceiling, "OOM_SCORE", score)
+    monkeypatch.setattr(ceiling_module, "settled_config", lambda: Config(agent_shared_oom_score_adjust=shared, agent_ceiling=switched_on))
+    Ceiling.keep_shared()
+    assert (None if own is None else int(score.read_text())) == kept
+
+
+@pytest.mark.parametrize(("run_id", "shared", "preference"), [
+    ("r1", False, "avoid"),    # a run: passed over while anything else in the slice can go
+    (None, False, "avoid"),    # a waiter, an agent's app server
+    (None, True, "omit"),      # the shared tool server, the dispatcher: never ended by systemd-oomd
+])
+def test_systemd_oomd_never_ends_the_scope_of_a_process_every_run_depends_on(monkeypatch, run_id, shared, preference):
+    """Named when the scope is created: changed later, systemd keeps the mark oomd reads as it was (read live 2026-12-22)."""
+    monkeypatch.setattr(ceiling_module.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(ceiling_module.sys, "platform", "linux")
+    monkeypatch.setattr(ceiling_module, "_prepare_slice", lambda systemctl, ceiling: None)
+    argv = contained(["server"], CEILING, run_id=run_id, shared=shared)
+    assert [part for part in argv if part.startswith("--property=ManagedOOMPreference=")] == [f"--property=ManagedOOMPreference={preference}"]
 
 
 @pytest.mark.parametrize("missing", ["systemd-run", "systemctl"])

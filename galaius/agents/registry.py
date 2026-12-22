@@ -827,19 +827,20 @@ def participant_argv(module: str, *arguments: str) -> list[str]:
 
 
 def start_participant(module: str, *arguments: str, cwd: str, environment: Mapping[str, str] | None = None,
-                      contain: bool = False, stderr: int | BinaryIO = subprocess.DEVNULL) -> subprocess.Popen:
+                      contain: bool = False, shared: bool = False, stderr: int | BinaryIO = subprocess.DEVNULL) -> subprocess.Popen:
     """Start `python -m <module> <arguments>` detached to work on runs here (a dispatcher, a spawn's waiter), in
     `environment` (`participant_environment` of this process's own when None), in `cwd` when it is a folder
     (`participant_argv`). `contain`:
-    in a scope of its own in the agents' slice (`ceiling.contained`), so stopping its starter's scope never ends it."""
-    return start_detached(participant_argv(module, *arguments), cwd=cwd, environment=environment, contain=contain, stderr=stderr)
+    in a scope of its own in the agents' slice (`ceiling.contained`), so stopping its starter's scope never ends it;
+    `shared`: that scope is one of a process every run depends on (`ceiling.contained`)."""
+    return start_detached(participant_argv(module, *arguments), cwd=cwd, environment=environment, contain=contain, shared=shared, stderr=stderr)
 
 
 def start_detached(argv: Sequence[str], *, cwd: str, environment: Mapping[str, str] | None = None,
-                   contain: bool = False, stderr: int | BinaryIO = subprocess.DEVNULL) -> subprocess.Popen:
+                   contain: bool = False, shared: bool = False, stderr: int | BinaryIO = subprocess.DEVNULL) -> subprocess.Popen:
     """`argv`, a program working on runs here, started as `start_participant` starts a module of galaius."""
     return subprocess.Popen(
-        contained(argv) if contain else list(argv), cwd=cwd if cwd and Path(cwd).is_dir() else ".",
+        contained(argv, shared=shared) if contain else list(argv), cwd=cwd if cwd and Path(cwd).is_dir() else ".",
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr,
         env=participant_environment(Caller.environ(environment)), **detached_options(),
     )

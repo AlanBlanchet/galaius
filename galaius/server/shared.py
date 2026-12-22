@@ -29,6 +29,7 @@ from mcp.shared.message import SessionMessage
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from galaius.account.caller import Caller
+from galaius.agents.limits.ceiling import Ceiling
 from galaius.config.user import UserConfig
 from galaius.mcp.endpoint import SharedEndpoint
 from galaius.mcp_relay import HELLO, SWITCH, Endpoint
@@ -186,6 +187,7 @@ class SharedServer:
         UserConfig.apply(portable=False)
         share_malloc_arenas()  # tool calls of every client run in worker threads
         Caller.serve_many()
+        Ceiling.keep_shared()  # every editor and agent of the PC holds its tools from this process
         os.chdir(Path.home())
         asyncio.run(cls(Path(argv[0]), SharedServerSettings.from_environment()).run())
 

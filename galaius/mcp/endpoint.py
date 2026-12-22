@@ -31,7 +31,7 @@ class SharedEndpoint:
         runtime_folder = os.environ.get("XDG_RUNTIME_DIR")
         folder = Path(runtime_folder) / "galaius" if runtime_folder else Path.home() / ".galaius" / "run"
         socket = folder / f"mcp-{key}.sock"
-        start = contained([str(runtime.python), "-I", "-m", "galaius.server.shared", str(socket)])
+        start = contained([str(runtime.python), "-I", "-m", "galaius.server.shared", str(socket)], shared=True)
         return Endpoint(socket=str(socket), start=start, log=str(RuntimeStore.default().root / "mcp-server.log"))
 
     @classmethod

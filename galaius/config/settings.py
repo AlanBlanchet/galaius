@@ -496,6 +496,10 @@ class Config(BaseSettings):
     agent_cpu_weight: Annotated[int, Field(ge=1, le=10000)] = 20
     # Each agent run's `oom_score_adj`: the PC out of memory loses an agent's process before a browser tab (300).
     agent_oom_score_adjust: Annotated[int, Field(ge=0, le=1000)] = 500
+    # The `oom_score_adj` a process every run depends on takes for itself (the shared tool server, the message dispatcher;
+    # 0: the one it was started with): under every agent's and under a user service's 200, so memory running out ends an agent's own
+    # process first. 100 is the lowest a user's process may take under systemd (its user manager's own).
+    agent_shared_oom_score_adjust: Annotated[int, Field(ge=0, le=1000)] = 100
     # "local": drives the real session (uinput, system-wide). "nested": isolated Xephyr display
     # (xdotool) — sandbox that never touches the user's real windows or cursor.
     desktop_target: Literal["local", "nested"] = "local"

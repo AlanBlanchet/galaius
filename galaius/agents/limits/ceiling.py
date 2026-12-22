@@ -17,6 +17,13 @@ systemd-oomd stays as the last resort for a slice that truly thrashes, and it pa
 scopes (``ManagedOOMPreference=avoid``) while anything else in the slice — a fixture server, a
 build — can be ended instead.
 
+Which process the kernel ends at a cap is the one with the highest score: its memory plus its
+``oom_score_adj`` share of the cap. Everything started here starts at the agents' score
+(:func:`run_launcher`); a process every run depends on (the shared tool server, the message
+dispatcher) then takes a lower one itself (:meth:`Ceiling.keep_shared`) and is started in a scope
+systemd-oomd never ends (``contained(shared=True)``), so a full slice costs an agent's own process,
+never the one they share.
+
 A PC whose other programs leave the agents less than their cap (a container stack holding the
 compressed swap, the person's browser) may name a soft limit under it (``memory_high_percent``):
 past it the agents, not the person's apps, are reclaimed and slowed. Off by default, for the stall
@@ -36,6 +43,8 @@ import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+
+from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -67,6 +76,10 @@ class Ceiling(BaseModel):
     #: Each run's processes' `oom_score_adj` (0: the launcher's own), so a PC out of memory as a whole loses an agent's
     #: test server or build before the person's browser or editor (`run_launcher`).
     oom_score_adjust: int = Field(default=0, ge=0, le=1000)
+    #: The `oom_score_adj` a process every run depends on takes for itself (0: the one it was started with; `keep_shared`).
+    shared_oom_score_adjust: int = Field(default=0, ge=0, le=1000)
+    #: Where a process reads and sets its own `oom_score_adj`.
+    OOM_SCORE: ClassVar[Path] = Path("/proc/self/oom_score_adj")
 
     @model_validator(mode="after")
     def _run_fits_in_slice(self) -> "Ceiling":
@@ -86,7 +99,27 @@ class Ceiling(BaseModel):
             cpu_percent=config.agent_cpu_percent,
             cpu_weight=config.agent_cpu_weight,
             oom_score_adjust=config.agent_oom_score_adjust,
+            shared_oom_score_adjust=config.agent_shared_oom_score_adjust,
         )
+
+    @classmethod
+    def keep_shared(cls) -> None:
+        """This process is one every run of the PC depends on (the shared tool server, the message dispatcher): from now
+        on memory running out ends an agent's own process, never it. At the agents' cap the kernel ends the process with
+        the highest score, and at the agents' own score the biggest of them was the tool server: every editor and agent
+        lost its tools (2026-12-21 15:47). It takes the shared score (`shared_oom_score_adjust`; never a higher one than it
+        has); its launch says the other half, systemd-oomd leaving its scope alone (`contained(shared=True)`). What it
+        starts inherits the score: a run or a scope started through :func:`contained` goes back to the agents'. Nothing
+        where the ceiling is off; a score that cannot be read or set (no `/proc`, a refusal) stays."""
+        config = settled_config()
+        ceiling = cls.from_config(config)
+        if not config.agent_ceiling or not ceiling.shared_oom_score_adjust:
+            return
+        try:
+            if int(cls.OOM_SCORE.read_text()) > ceiling.shared_oom_score_adjust:
+                cls.OOM_SCORE.write_text(str(ceiling.shared_oom_score_adjust))
+        except (OSError, ValueError) as error:
+            log.warning("this process keeps the memory score it was started with (%s)", error)
 
     def properties(self, cores: int) -> dict[str, str]:
         """systemd resource-control properties for :data:`SLICE`. ``MemoryHigh`` is always named, so no
@@ -101,21 +134,25 @@ class Ceiling(BaseModel):
             "ManagedOOMMemoryPressureLimit": f"{self.oomd_pressure_percent}%",
         }
 
-    def run_properties(self) -> dict[str, str]:
-        """systemd properties for one run's own scope."""
+    def run_properties(self, shared: bool = False) -> dict[str, str]:
+        """systemd properties for one run's own scope; `shared`: for the scope of a process every run depends on, which
+        systemd-oomd never ends (`omit`), where a run's is only passed over while something else can go (`avoid`). Named
+        at the scope's creation: systemd leaves the mark oomd reads as it was when the property changes later."""
         return {
             "MemoryMax": f"{self.run_memory_max_percent}%",
             "OOMPolicy": "continue",
-            "ManagedOOMPreference": "avoid",
+            "ManagedOOMPreference": "omit" if shared else "avoid",
         }
 
 
-def contained(argv: Sequence[str], ceiling: Ceiling | None = None, *, run_id: str | None = None) -> list[str]:
+def contained(argv: Sequence[str], ceiling: Ceiling | None = None, *, run_id: str | None = None, shared: bool = False) -> list[str]:
     """``argv`` run in its own capped scope inside the agent slice, or unchanged where no user
     systemd exists or ``GALAIUS_AGENT_CEILING`` is off. An explicit ``ceiling`` always applies.
     A ``run_id`` names the scope after the run (:func:`run_scope_name`), so :func:`end_run_scope`
     can find it; a process serving several runs (a shared app server) passes none and gets a task scope
-    (:func:`task_scope_name`).
+    (:func:`task_scope_name`). Either starts at the agents' score (:func:`run_launcher`), whatever started it.
+    ``shared``: ``argv`` is a process every run depends on (it calls :meth:`Ceiling.keep_shared` itself): systemd-oomd
+    never ends its scope.
 
     A slice whose limits cannot be applied in time (systemctl timing out under load) still gets the
     run its own scope: unscoped, it would live and die inside its launcher's scope. Any other
@@ -137,10 +174,9 @@ def contained(argv: Sequence[str], ceiling: Ceiling | None = None, *, run_id: st
     except (OSError, subprocess.SubprocessError) as error:
         log.warning("agent runs uncapped: %s could not be prepared (%s)", SLICE, error)
         return list(argv)
-    scope = [f"--property={key}={value}" for key, value in ceiling.run_properties().items()]
+    scope = [f"--property={key}={value}" for key, value in ceiling.run_properties(shared).items()]
     scope.append(f"--unit={run_scope_name(run_id) if run_id is not None else task_scope_name()}")
-    launcher = run_launcher(ceiling) if run_id is not None else []
-    return [systemd_run, "--user", "--scope", "--quiet", "--collect", f"--slice={SLICE}", *scope, "--", *launcher, *argv]
+    return [systemd_run, "--user", "--scope", "--quiet", "--collect", f"--slice={SLICE}", *scope, "--", *run_launcher(ceiling), *argv]
 
 
 def settled_config() -> Config:
@@ -160,9 +196,10 @@ def run_launcher(ceiling: Ceiling) -> list[str]:
     """What execs a run's command at its `oom_score_adj`: the kernel's OOM killer, short of memory for the whole PC,
     takes the process with the highest score, and a browser tab (300) went before an agent's 1.1 GB test fixture (200,
     inherited from the user manager): the person's browser was killed on 2026-11-09 14:24. A scope takes no
-    `OOMScoreAdjust`, so `choom` sets it and execs the command in the same pid; its children inherit it, and no
-    unprivileged child lowers it again. A scope serving several runs (the shared server) keeps the launcher's. No
-    `choom`: none."""
+    `OOMScoreAdjust`, so `choom` sets it and execs the command in the same pid; its children inherit it. A scope naming
+    no run starts at it too: left to its launcher's, a waiter or an agent's app server started by a shared process kept
+    that process's low score, and the shared server started by an agent's relay kept the agents' (`Ceiling.keep_shared`
+    is how it leaves it). No `choom`: none."""
     choom = shutil.which("choom") if ceiling.oom_score_adjust else None
     return [choom, "-n", str(ceiling.oom_score_adjust), "--"] if choom is not None else []
 

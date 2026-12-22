@@ -743,7 +743,7 @@ def test_two_runs_queued_at_once_are_drained_by_one_dispatcher_process(monkeypat
     [(module, verb, token)] = started
     hub = {agent_queue._state(run_id)["dispatcher_pid"] for run_id in ("r1", "r2")}
     assert (module, verb, len(hub)) == ("galaius.agents.agent_queue", "--serve", 1)
-    assert how[0]["contain"] and "GALAIUS_RUN_ID" not in how[0]["environment"]
+    assert how[0]["contain"] and how[0]["shared"] and "GALAIUS_RUN_ID" not in how[0]["environment"]
 
     drained = []
     real_dispatch = agent_queue.dispatch

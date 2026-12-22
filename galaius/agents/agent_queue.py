@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from galaius.agents.limits import walk
 from galaius.agents.limits import fallback, quota, usage_asks
+from galaius.agents.limits.ceiling import Ceiling
 from galaius.agents.turns import parking
 from galaius.agents.catalog.connection import CatalogAuthenticationError, CatalogConnectionError, CatalogOffline
 from galaius.agents import registry as reg
@@ -938,7 +939,7 @@ def ensure_dispatcher_locked(run_id: str, *, cwd: str = ".", environment: Mappin
             interpreter = active_interpreter()
             # In a scope of its own, naming no run: it serves every run of this PC, never the one whose message started it.
             served = {name: value for name, value in (environment or os.environ).items() if name not in RUN_VARIABLES}
-            process = reg.start_participant("galaius.agents.agent_queue", "--serve", token, cwd=cwd, environment=served, contain=True)
+            process = reg.start_participant("galaius.agents.agent_queue", "--serve", token, cwd=cwd, environment=served, contain=True, shared=True)
             hub = Hub(pid=process.pid, started=process_started(process.pid), token=token, interpreter=interpreter)
             hubs = _without_dead(hubs, token)
         handed = hubs.runs.get(hub.token, ())
@@ -1914,6 +1915,7 @@ async def wait_for_item(run_id: str, item_id: str) -> QueueItem | None:
 def main() -> None:
     if len(sys.argv) in {3, 5} and sys.argv[1] == "--serve" and (len(sys.argv) == 3 or sys.argv[3] == "--resume"):
         Caller.serve_none()   # it serves every run of the PC, never as the run whose message started it
+        Ceiling.keep_shared()  # every run's messages and resumed turns go through this process
         RuntimeStore.default().register(Runtime.own(), os.getpid())  # a run can outlive an upgrade: its runtime stays until it ends
         share_malloc_arenas()  # a thread per run: its own arena each would keep every run's peak
         serve(sys.argv[2], _resumed(parking.Kept.model_validate_json(sys.argv[4])) if len(sys.argv) == 5 else None)
