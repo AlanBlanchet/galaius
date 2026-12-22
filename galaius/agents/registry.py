@@ -63,7 +63,7 @@ from galaius.host.file_stamp import FileStamp
 from galaius.host.folder_changes import FolderChanges
 from galaius.host.pinned_directory import DescriptorDirectory, PinnedDirectory
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.host.processes import Detached, RunScopes, detached_options, end_process_tree, platform_signals, process_ancestry, process_started, process_unit, return_free_memory, scope_invocation
+from galaius.host.processes import Detached, RunScope, detached_options, end_process_tree, platform_signals, process_ancestry, process_started, process_unit, return_free_memory
 from galaius.upgrade.store import active_interpreter
 from galaius.mcp.registry import (
     _alive,  # generic pid liveness (Windows-safe, no signal sent)
@@ -401,9 +401,10 @@ class AgentRun(OlderTokens, ContextGauge):
     #: The run's own scope holding `pid` (`own_scope`), recorded with it: the journal says how that unit ended
     #: (out of memory) under its name, never under the pid. None off systemd or until it is known.
     unit: str | None = None
-    #: The InvocationID the user manager started `unit` under, recorded with it (`_own_scope`): what tells the scope this
-    #: run was started in from one another process named like it (`RunScopes`). None until `unit` is known.
-    unit_invocation: str | None = None
+    #: The scopes its turns ran in, each with the InvocationID the user manager started it under, the last `SCOPES_KEPT`
+    #: (`_scopes_started_in`): what tells a scope this run was started in from one another process named like it
+    #: (`RunScope.made_for`); a process an earlier turn left in its scope still acts as this run.
+    scopes: tuple[RunScope, ...] = ()
     #: How its process went away when it ended without saying so (`interrupted`); None otherwise.
     interruption: Interruption | None = None
     lifecycle_token: str | None = Field(
@@ -1518,35 +1519,38 @@ def _run_unit(pid: int | None, run_id: str) -> str | None:
     return unit if is_run_scope(unit, run_id) else None
 
 
-def _own_scope(pid: int | None, run_id: str) -> dict:
-    """A run's own scope as recorded: the unit its process `pid` lives in (`_run_unit`) and the InvocationID the user
-    manager started that unit under; neither until the process is in it."""
-    unit = _run_unit(pid, run_id)
-    return {"unit": unit, "unit_invocation": scope_invocation(unit) if unit is not None else None}
+#: How many of a run's scopes its record keeps (`AgentRun.scopes`).
+SCOPES_KEPT = 16
 
 
-def _recorded_scope(run_id: str) -> tuple[str | None, str | None] | None:
-    """What run `run_id`'s record keeps of its own scope, for `RunScopes`: (unit, InvocationID); None without a record
-    here. A record that holds no InvocationID yet (its process was still in its launcher's unit when it was written; a
-    turn a build before this one started) learns both from the unit its OWN recorded process lives in, never from the
-    unit of whoever asks."""
-    run = _read_record(run_id)
-    if run is None:
+def _scopes_started_in(run_id: str) -> frozenset[str] | None:
+    """The InvocationIDs of the scopes run `run_id` was started in, for `RunScope.made_for`; None without a record here.
+    Read raw: who a process acts as never waits on a catalog, nor fails with it. The one place a record learns a scope:
+    the unit its OWN recorded process lives in now (`_run_unit`: never the unit of whoever asks), when the record holds
+    none of that name yet (a new turn, whichever build started it), with the InvocationID the user manager gives it."""
+    try:
+        raw = json.loads(_read_private(_record_path(run_id)) or "null")
+    except (OSError, ValueError):
         return None
-    if run.unit_invocation is None and run.pid and run.pid_started is not None and process_started(run.pid) == run.pid_started:
-        scope = _own_scope(run.pid, run_id)
-        if scope["unit_invocation"] is not None:
-            _update_fields(run_id, scope, expected={"pid": run.pid})
-            return scope["unit"], scope["unit_invocation"]
-    return run.unit, run.unit_invocation
+    if not isinstance(raw, dict) or raw.get("run_id") != run_id:
+        return None
+    kept = [RunScope(unit=each.get("unit"), invocation=each.get("invocation")) for each in raw.get("scopes") or ()
+            if isinstance(each, dict) and isinstance(each.get("unit"), str) and isinstance(each.get("invocation"), str)]
+    pid, started = raw.get("pid"), raw.get("pid_started")
+    if isinstance(pid, int) and started is not None and process_started(pid) == started:
+        unit = _run_unit(pid, run_id)
+        if unit is not None and all(each.unit != unit for each in kept) and (scope := RunScope.of(unit)).invocation is not None:
+            kept = [*kept, scope][-SCOPES_KEPT:]
+            _update_fields(run_id, {"scopes": [each.model_dump() for each in kept]}, expected={"pid": pid})
+    return frozenset(each.invocation for each in kept)
 
 
-RunScopes.bind(_recorded_scope)
+RunScope.bind(_scopes_started_in)
 
 
 def _process_identity(pid: int | None, run_id: str) -> dict:
     """A run's process as recorded: its pid, when that process started (see `AgentRun.pid_started`), its own scope."""
-    return {"pid": pid, "pid_started": process_started(pid) if pid else None, **_own_scope(pid, run_id)}
+    return {"pid": pid, "pid_started": process_started(pid) if pid else None, "unit": _run_unit(pid, run_id)}
 
 
 def register(*, run_id: str, pid: int | None, provider: str, name: str, task: str = "",
@@ -3629,9 +3633,9 @@ def settle_gone() -> list[AgentRun]:
         if run.status not in ("starting", "running") and not (run.kind == "conversation" and run.status == "waiting"):
             continue
         if _status_for(run) == run.status:
-            if run.unit is None and run.pid and (scope := _own_scope(run.pid, run.run_id))["unit"] is not None:
+            if run.unit is None and run.pid and (unit := _run_unit(run.pid, run.run_id)) is not None:
                 # Its own scope, not on record yet: learn it while the process is still there.
-                _update_fields(run.run_id, scope, expected={"pid": run.pid})
+                _update_fields(run.run_id, {"unit": unit}, expected={"pid": run.pid})
             continue
         healed = _derive(run.model_copy())  # `_derive` heals in place: the cached record stays as read
         if healed.status != run.status:

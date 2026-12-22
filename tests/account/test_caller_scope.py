@@ -59,35 +59,68 @@ OWN_SCOPE = f"galaius-run-{OWN}-0badc0de.scope"
 FORGED = f"galaius-run-{RUN}-f0f0f0f0.scope"
 
 
+EARLIER = f"galaius-run-{RUN}-0ea71e55.scope"
+
+
 @pytest.mark.parametrize(("units", "live", "acts_as"), [
     ([SCOPE], {SCOPE: "a"}, RUN),
+    ([EARLIER], {SCOPE: "a", EARLIER: "e"}, RUN),
     ([FORGED, OWN_SCOPE], {SCOPE: "a", FORGED: "f", OWN_SCOPE: "o"}, OWN),
     ([SCOPE, OWN_SCOPE], {SCOPE: "b", OWN_SCOPE: "o"}, OWN),
     ([FORGED], {SCOPE: "a", FORGED: "f"}, None),
     ([SCOPE], {}, None),
-], ids=["the scope the run was started in", "a scope named for a live run by another run's process", "a finished turn's scope name started again",
-        "a scope named for a live run, its starter gone", "the user manager does not answer"])
+    (["run-u77.scope", FORGED], {SCOPE: "a", FORGED: "f"}, None),
+], ids=["the scope the run was started in", "an earlier turn's scope still alive", "a scope named for a live run by another run's process",
+        "a finished turn's scope name started again", "a scope named for a live run, its starter gone", "the user manager does not answer",
+        "a scope of any name below a forged one"])
 def test_a_scope_named_for_a_run_counts_only_when_that_run_was_started_in_it(monkeypatch, units, live, acts_as):
     """2026-12-22: a process in `systemd-run --user --scope --unit=galaius-run-<a live run's id>-<nonce>.scope` was read as
-    that run and started what its role starts. `units`: the unit of the asking process, then of each ancestor; `live`: the
-    InvocationID the user manager gives each unit now. The run named starts any agent, the asking one its own role's."""
+    that run and started what its role starts; then a scope nobody could vouch for was passed over and its process read as
+    the person. `units`: the unit of the asking process, then of each ancestor; `live`: the InvocationID the user manager
+    gives each unit now. The run named starts any agent, the asking one its own role's, no run's scope nothing."""
     chain = {ASKING + depth: unit for depth, unit in enumerate(units)}
     runs = {RUN: SimpleNamespace(agent=None, community=None, agent_ref=None), OWN: SimpleNamespace(agent="critic", community=None, agent_ref=None)}
     monkeypatch.setattr(processes, "process_unit", chain.get)
     monkeypatch.setattr(processes, "process_ancestry", lambda pid: tuple((other, None) for other in chain if other > pid))
     monkeypatch.setattr(processes, "scope_invocation", live.get)
     monkeypatch.setattr(processes, "_cgroup_inode", lambda pid: None)
-    monkeypatch.setattr(processes.RunScopes, "_recorded", {RUN: (SCOPE, "a"), OWN: (OWN_SCOPE, "o")}.get)
+    monkeypatch.setattr(processes.RunScope, "_started_in", {RUN: frozenset({"e", "a"}), OWN: frozenset({"o"})}.get)
+    monkeypatch.setattr(processes.RunScope, "_unmade", {})
     monkeypatch.setattr(caller_module, "process_unit", chain.get)
     monkeypatch.setattr(caller_module, "run_of_process", processes.run_of_process)
     monkeypatch.setattr(caller_module, "transient_service", lambda unit: False)
     monkeypatch.setattr(reg, "get_run", runs.get)
     monkeypatch.setattr(spawn_line, "load_policy", lambda: Policy(agent_tools={"critic": ["Read"]}))
     assert processes.run_of_process(ASKING) == acts_as
-    if acts_as is not None:
-        with Caller(environment={}, cwd=".", pid=ASKING).bound():
-            free, refused = Spawn.reach(None, None, agent="backend-engineer")
-        assert (free, refused is None) == (acts_as == RUN, acts_as == RUN) and (acts_as == RUN or "your role (critic)" in refused)
+    with Caller(environment={"GALAIUS_RUN_ID": RUN} if acts_as is None else {}, cwd=".", pid=ASKING).bound() as asking:
+        free, refused = Spawn.reach(None, None, agent="backend-engineer")
+        assert asking.unowned() == (acts_as is None)
+    assert (free, refused is None) == (acts_as == RUN, acts_as == RUN)
+    assert acts_as == RUN or ("your role (critic)" if acts_as == OWN else "systemd-run") in refused
+
+
+@pytest.mark.parametrize("changed", [{"XDG_RUNTIME_DIR": "/nonexistent"}, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}, {"PATH": "{stub}"}],
+                         ids=["another runtime folder", "another bus address", "a program named systemctl first on PATH"])
+def test_the_user_manager_is_asked_at_its_own_address_whatever_the_caller_s_variables_say(monkeypatch, tmp_path, changed):
+    """2026-12-22: `XDG_RUNTIME_DIR=/nonexistent` left a run's scope unverified, and a `systemctl` first on PATH would have
+    answered for the manager."""
+    if sys.platform != "linux":
+        pytest.skip("units are a Linux user manager's")
+    stub = tmp_path / "systemctl"
+    stub.write_text("#!/bin/sh\necho forged\n")
+    stub.chmod(0o755)
+    for name, value in changed.items():
+        monkeypatch.setenv(name, value.format(stub=f"{tmp_path}:{processes.os.defpath}"))
+    asked = {}
+
+    def run(argv, **options):
+        asked.update(argv=argv, env=options["env"])
+        return SimpleNamespace(stdout="1f\n")
+    monkeypatch.setattr(processes.subprocess, "run", run)
+    assert processes.scope_invocation(SCOPE) == "1f"
+    runtime = f"/run/user/{processes.os.getuid()}"
+    assert not asked["argv"][0].startswith(str(tmp_path)) and asked["argv"][0].rpartition("/")[0] in processes._SYSTEM_PROGRAMS.split(":")
+    assert asked["env"] == {"XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus", "PATH": processes._SYSTEM_PROGRAMS}
 
 
 def test_the_dispatcher_acts_as_no_run_though_a_run_started_it(monkeypatch):
