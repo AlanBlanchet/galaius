@@ -545,11 +545,12 @@ _WAITING = "handback-waiting"
 
 
 class _Waiting(BaseModel):
-    """What a watcher still has to do for runs that ended before its last look (`EndWatch.failed`, `EndWatch.grouping`), kept
+    """What a watcher still has to do for runs that ended before its last look (`EndWatch.failed`, `EndWatch.grouping`, `EndWatch.closing`), kept
     beside that look: a watcher waiting hours for a login to reopen keeps its look all the same, and a restart loses neither."""
 
     failed: dict[str, HandBackFailure] = Field(default_factory=dict)
     grouping: dict[str, float] = Field(default_factory=dict)
+    closing: frozenset[str] = frozenset()
 
     @classmethod
     def kept(cls) -> Self:
@@ -648,6 +649,11 @@ class EndWatch(BaseModel):
     #: The ended runs whose record named, as this look read it, runs their report is still owed (`AgentRun.report_owed_to`):
     #: each with that ending and those runs, settled once the look's hand-backs were tried (`_settle_owed`).
     owing: dict[str, tuple[float, tuple[str, ...]]] = Field(default_factory=dict)
+    #: Of `owing`, those whose own turn's queue item was still open as this look read it: the record says the turn ended, its
+    #: dispatcher closes the item a moment later, and until then the report is not ready to hand (`_pending`). Each keeps
+    #: its names (`_settle_owed`) and is looked at again at the next look. 2026-12-22: a look landed in between, the name
+    #: was dropped and the report reached its asker 92 s after the agent's end.
+    closing: frozenset[str] = Field(default_factory=lambda: _Waiting.kept().closing)
 
     def model_post_init(self, _context) -> None:
         relations.handback_since()   # from its first look on, a report its asker was at work for is carried (`_resume`)
@@ -660,7 +666,10 @@ class EndWatch(BaseModel):
         self.owing = {run.run_id: (run.finished_at, run.report_owed_to) for run in records if run.report_owed_to and run.finished_at is not None}
         recorded = {run.run_id for run in records
                     if run.askers and run.finished_at is not None and self.looked <= run.finished_at <= now}
-        fresh = (self.live - live) | (recorded - live)
+        again = self.closing & self.owing.keys()   # one whose record names no one any more was handed or works again
+        self.closing = frozenset(run_id for run_id in self.owing if run_id not in live
+                                 and any(item.state == "running" for item in agent_queue.items_seen(run_id)))
+        fresh = (self.live - live) | (recorded - live) | (again - live)
         cut = frozenset(run_id for run_id in (self.held | fresh) - live if (run := reg.get_run(run_id)) is not None and reg.self_resuming(run, now=now))
         ended = sorted(fresh | (self.held - live - cut))
         self.live, self.looked, self.held = live, now, cut
@@ -691,11 +700,14 @@ class EndWatch(BaseModel):
         """Once this look's hand-backs were tried: a report a record says is owed (`owing`) stays so only to a run whose own
         turn is under way or queued (its end is a later look's, which hands it) or while its hand-back gathers the reports
         arriving with it (`grouping`). Every other one this look settled: queued (handed, `_resume` dropped it), not owed
-        after all, or refused and tried again later; so no record keeps naming a run no turn is coming for."""
+        after all, or refused and tried again later; so no record keeps naming a run no turn is coming for. One whose own
+        turn's item was still closing (`closing`) was not ready to hand at this look: its names stay for the next one."""
         def turn_to_end(asker: str) -> bool:
             return asker in self.live or asker in self.grouping or any(item.state in agent_queue.ACTIVE for item in agent_queue.items_seen(asker))
         for run_id, (ended_at, askers) in self.owing.items():
             try:
+                if run_id in self.closing:
+                    continue
                 if run_id not in self.grouping and (settled := [asker for asker in askers if not turn_to_end(asker)]):
                     reg.report_settled(run_id, settled, ended_at=ended_at)
             except Exception:  # one record held or unreadable never stops the look; the next one settles it
@@ -759,7 +771,7 @@ class EndWatch(BaseModel):
                 log.exception("handing the waiting messages to a dispatcher failed; tried again at every look, reported once while it keeps failing")
             self.queues_failed = True
         # What still waits first, then the look: a watcher ending between the two replays that look, and queues nothing twice.
-        waiting = _Waiting(failed=self.failed, grouping=self.grouping).model_dump_json().encode()
+        waiting = _Waiting(failed=self.failed, grouping=self.grouping, closing=self.closing).model_dump_json().encode()
         with reg.shared_state(_WAITING) as (raw, write, _keep):
             if raw != waiting:
                 write(waiting)

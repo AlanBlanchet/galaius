@@ -1429,6 +1429,21 @@ def _a_turn_already_waits_for_its_asker(look, monkeypatch):
     yield {}
 
 
+def _its_own_turns_item_is_still_closing(look, monkeypatch):
+    _ended(LEAD, 100.0, agent="main")
+    _working("eng", agent="backend-engineer", parent_run_id=LEAD)
+    asked = agent_queue.enqueue("eng", message_id="the-ask", sender=LEAD)
+    with reg.record_lock("eng"):
+        agent_queue.claim_locked("eng", asked.id)
+    _finishes("eng", "DONE: pushed.")      # its record says ended; its queue closes the turn's item a moment later
+    yield {"eng": {LEAD}}
+    assert look() == []                  # a look in between: nothing to hand yet
+    yield {"eng": {LEAD}}            # still owed, still said (live 2026-12-22 11:07:10: dropped here, the report queued 92 s later)
+    agent_queue.mark("eng", asked.id, "replied")
+    assert [delivery.run_id for delivery in _watch().tick()] == [LEAD]   # the next look hands it without another ending, a restarted watcher's too
+    yield {}
+
+
 def _its_asker_read_it_itself(look, monkeypatch):
     _working(LEAD, agent="main")
     _working("eng", agent="backend-engineer", parent_run_id=LEAD)
@@ -1489,7 +1504,7 @@ def _it_ends_while_a_look_is_under_way(look, monkeypatch):
 
 @pytest.mark.parametrize("story", [
     _its_last_agent_ends, _it_failed, _cut_and_coming_back, _its_cut_read_after_its_end, _a_message_waits_for_it, _two_end_together,
-    _still_gathering, _a_critic_for_a_maker, _two_settle_it_at_once, _its_asker_is_on_its_turn, _a_turn_already_waits_for_its_asker, _its_asker_read_it_itself,
+    _still_gathering, _a_critic_for_a_maker, _two_settle_it_at_once, _its_asker_is_on_its_turn, _a_turn_already_waits_for_its_asker, _its_own_turns_item_is_still_closing, _its_asker_read_it_itself,
     _its_asker_was_stopped, _the_hand_back_is_refused, _it_works_again, _an_asker_already_answered, _it_ends_while_a_look_is_under_way,
 ], ids=lambda story: story.__name__.strip("_").replace("_", "-"))
 def test_a_run_a_report_is_coming_to_is_named_from_its_agents_end_until_it_is_queued(sent, monkeypatch, story):
