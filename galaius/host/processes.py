@@ -584,6 +584,12 @@ _UNMADE_SECONDS = 5.0
 UnmadeScope = Literal["foreign", "unvouched"]
 
 
+def system_program(name: str) -> str | None:
+    """The system's own program `name` (`_SYSTEM_PROGRAMS`), never one a caller's PATH puts first; None where there is
+    none, or off Linux."""
+    return shutil.which(name, path=_SYSTEM_PROGRAMS) if sys.platform == "linux" else None
+
+
 def scope_invocation(unit: str) -> str | None:
     """The InvocationID the user manager gave live unit `unit`: one per start of a unit, which no process sets and no
     later unit of the same name gets again. Asked of this user's own manager at its fixed address (`/run/user/<uid>`, as
@@ -591,7 +597,7 @@ def scope_invocation(unit: str) -> str | None:
     never choose who answers (2026-12-22: an unreachable address made a run's scope unverified, a program of that name
     first on PATH would have answered for the manager). None where the manager holds no such unit, does not answer in
     time, or there is none."""
-    systemctl = shutil.which("systemctl", path=_SYSTEM_PROGRAMS) if sys.platform == "linux" else None
+    systemctl = system_program("systemctl")
     if systemctl is None:
         return None
     runtime = f"/run/user/{os.getuid()}"
@@ -632,24 +638,37 @@ class RunScope(BaseModel):
         """`unit` as the user manager holds it now; neither without a unit."""
         return cls(unit=unit, invocation=scope_invocation(unit)) if unit is not None else cls()
 
-    #: What a run's record tells of its starts (`RunStarts`); None when this PC's registry holds no record of the run.
-    #: Bound by the registry, the one store of run records, which this module cannot import (`bind`).
+    #: What a run's record tells of its starts (`RunStarts`), the user manager not asked; None when this PC's registry
+    #: holds no record of the run. Bound by the registry, the one store of run records, which this module cannot import (`bind`).
     _started_in: ClassVar[Callable[[str], RunStarts | None] | None] = None
+    #: Has a run's record learn the scopes it does not hold yet, asking the user manager (bound with `_started_in`).
+    _learn: ClassVar[Callable[[str], None] | None] = None
+    #: Until when (clock time) a run's record is not taught again from a process its tree already vouches for (`_teach`).
+    _taught: ClassVar[dict[str, float]] = {}
     #: The (run, unit, cgroup) found to be a run's own in this process, for good: a cgroup is one start of one unit.
     _made: ClassVar[set[tuple[str, str, int]]] = set()
     #: Those found not to be, each with why and until the clock time it is asked again (`_UNMADE_SECONDS`).
     _unmade: ClassVar[dict[tuple[str, str, int | None], tuple[float, UnmadeScope]]] = {}
 
     @classmethod
-    def bind(cls, started_in: Callable[[str], RunStarts | None]) -> None:
-        cls._started_in = started_in
+    def bind(cls, started_in: Callable[[str], RunStarts | None], learn: Callable[[str], None]) -> None:
+        cls._started_in, cls._learn = started_in, learn
+
+    @classmethod
+    def _teach(cls, run: str) -> None:
+        """Run `run`'s record learns its scopes (`_learn`), at most once per `_UNMADE_SECONDS` in this process: asked
+        after the process tree has already answered, a silent user manager costs one wait, never one per reading
+        (2026-12-22: one gate reading asked it 7 times, up to 5 s each)."""
+        if cls._learn is not None and cls._taught.get(run, 0.0) <= time.monotonic():
+            cls._learn(run)
+            cls._taught[run] = time.monotonic() + _UNMADE_SECONDS
 
     @classmethod
     def unmade(cls, run: str, unit: str, pid: int) -> UnmadeScope | None:
         """Why `unit`, a scope named for run `run` holding process `pid`, is not one that run was started in; None when it
         is (2026-12-22: a process in a scope it named `galaius-run-<a live run's id>-<any nonce>.scope` itself was read as
         that run, and started what that run's role starts). It is the run's when `pid` descends from one of the run's
-        processes (`RunStarts.processes`, read from the kernel: no manager asked), else when the user manager gives the scope an InvocationID the
+        processes (`RunStarts.processes`, read from the kernel, before the manager is asked anything), else when the user manager gives the scope an InvocationID the
         run's record keeps: a scope of an earlier turn still alive, a job the run started to outlive its turn. A scope
         anyone else started, under a new name or a finished turn's, is `foreign`; one the manager does not answer for,
         its process tree not leading to the run, is `unvouched`. A run with no record here is named as before (it starts
@@ -663,9 +682,15 @@ class RunScope(BaseModel):
         if why is not None and until > time.monotonic():
             return why
         started = cls._started_in(run)
-        if started is None or not started.processes.isdisjoint(((pid, process_started(pid)), *process_ancestry(pid))):
+        if started is None:
+            return None
+        if not started.processes.isdisjoint(((pid, process_started(pid)), *process_ancestry(pid))):
+            cls._teach(run)     # the tree answered first; the record still learns the scope, for what outlives this tree
             return None
         invocation = scope_invocation(unit)
+        if invocation is not None and invocation not in started.invocations and cls._learn is not None:
+            cls._learn(run)     # the manager answers: a scope the record does not hold yet may be the run's newest
+            started = cls._started_in(run) or started
         if invocation is None or invocation not in started.invocations:
             why = "unvouched" if invocation is None else "foreign"
             cls._unmade[key] = (time.monotonic() + _UNMADE_SECONDS, why)

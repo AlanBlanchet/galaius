@@ -2,6 +2,7 @@
 unit `systemd-run` started, then from one it named like galaius's own): the run a process acts as is read from the run
 scopes of the process and its ancestors, never from its environment or a unit's name."""
 
+import inspect
 import subprocess
 import sys
 import uuid
@@ -102,6 +103,7 @@ def test_a_scope_named_for_a_run_counts_only_when_that_run_was_started_in_it(mon
     monkeypatch.setattr(processes, "scope_invocation", live.get)
     monkeypatch.setattr(processes, "_cgroup_inode", lambda pid: None)
     monkeypatch.setattr(processes.RunScope, "_started_in", starts.get)
+    monkeypatch.setattr(processes.RunScope, "_learn", lambda run: None)
     monkeypatch.setattr(processes.RunScope, "_unmade", {})
     monkeypatch.setattr(caller_module, "process_unit", chain.get)
     monkeypatch.setattr(caller_module, "run_of_process", processes.run_of_process)
@@ -131,10 +133,11 @@ class Processes:
         for module in (processes, reg):
             monkeypatch.setattr(module, "process_started", self.started.get)
         monkeypatch.setattr(processes, "process_ancestry", lambda pid: tuple((each, self.started.get(each)) for each in self.above.get(pid, ())))
-        monkeypatch.setattr(processes, "scope_invocation", self.live.get)
+        self.asked: list[str] = []                                      # each unit the user manager was asked about
+        monkeypatch.setattr(processes, "scope_invocation", lambda unit: self.asked.append(unit) or self.live.get(unit))
         monkeypatch.setattr(processes, "_cgroup_inode", self.cgroup.get)
-        monkeypatch.setattr(processes.RunScope, "_unmade", {})
-        monkeypatch.setattr(processes.RunScope, "_made", set())
+        for memo, empty in (("_unmade", {}), ("_made", set()), ("_taught", {})):
+            monkeypatch.setattr(processes.RunScope, memo, empty)
         monkeypatch.setattr(caller_module, "run_of_process", processes.run_of_process)
         monkeypatch.setattr(caller_module, "transient_service", lambda unit: False)
         monkeypatch.setattr(messaging, "process_ancestry", lambda pid: ())
@@ -150,6 +153,21 @@ class Processes:
             self.above[ancestors] = tuple(each for each in self.above[ancestors] if each != pid)
 
 
+def test_a_run_s_process_is_vouched_for_by_its_tree_before_the_user_manager_is_asked_anything(monkeypatch):
+    """2026-12-22: with the user manager silent and the turn's scope not on the record yet, one reading of who asks waited
+    for the manager 7 times, up to 5 s each, before the process tree answered. The tree answers first; the record is then
+    taught its scope with one ask, not one per reading, and holds it once the manager answers."""
+    world = Processes(monkeypatch)
+    cli = world.start(4000, SCOPE)
+    register_run(run_id=RUN, pid=cli, agent="deployer")
+    asking = world.start(4100, SCOPE, cli)
+    assert (_gate(asking, "deployer"), _gate(asking, "deployer"), world.asked) == (0, 0, [SCOPE]) and not reg.get_run(RUN).scopes
+    world.live[SCOPE] = "a"
+    monkeypatch.setattr(processes.RunScope, "_taught", {})                   # a later command: the manager answers now
+    assert _gate(asking, "deployer") == 0 and [(scope.unit, scope.invocation) for scope in reg.get_run(RUN).scopes] == [(SCOPE, "a")]
+    assert (_gate(asking, "deployer"), world.asked) == (0, [SCOPE, SCOPE])   # held: nothing more is asked
+
+
 class Became(Exception):
     """The program a stand-in launcher process became."""
 
@@ -159,8 +177,7 @@ def _launcher(monkeypatch, pid: int) -> None:
     def become(program, argv):
         raise Became(argv)
     monkeypatch.setattr(outlive.os, "getpid", lambda: pid)
-    monkeypatch.setattr(outlive.shutil, "which", lambda program: f"/usr/bin/{program}")
-    monkeypatch.setattr(outlive.sys, "platform", "linux")
+    monkeypatch.setattr(outlive, "system_program", lambda program: f"/usr/bin/{program}")
     monkeypatch.setattr(outlive.os, "execv", become)
     monkeypatch.setattr(outlive.os, "execvp", become)
 
@@ -240,7 +257,11 @@ def test_a_job_a_run_starts_to_outlive_its_turn_acts_as_that_run_and_a_scope_nam
     with pytest.raises(Became) as became:
         outlive.main_for(["--", "deploy", "pass"])
     assert is_run_scope(next(word.partition("=")[2] for word in became.value.args[0] if word.startswith("--unit=")), OWN)
-    assert not reg.announce_scope(RUN, f"galaius-run-{OWN}-0a0a0a0a.scope", below_its_run)
+    held = reg.get_run(RUN).scopes                                           # a process announces for the run it is: none is named to it
+    assert not inspect.signature(reg.announce_scope).parameters and is_run_scope(reg.announce_scope(), OWN) and reg.get_run(RUN).scopes == held
+    named = f"galaius-run-{RUN}-0a0a0a0a.scope"                              # ... and moved into a scope named for the deployer's run
+    world.unit[below_its_run], world.cgroup[below_its_run], world.live[named] = named, -below_its_run, "g"
+    assert Caller.scope_run(below_its_run) == OWN and _gate(below_its_run, "deployer") == 3
     _launcher(monkeypatch, world.start(4500, "app-gnome-terminal-1.scope"))
     before = reg._run_starts(RUN)
     with pytest.raises(SystemExit) as refused:
@@ -248,7 +269,7 @@ def test_a_job_a_run_starts_to_outlive_its_turn_acts_as_that_run_and_a_scope_nam
     assert refused.value.code == outlive.REFUSED and "REFUSED" in capsys.readouterr().err and reg._run_starts(RUN) == before
     ready = {}
     for there in ("/usr/bin/systemd-run", None):                            # asked first by a script that has another way
-        monkeypatch.setattr(outlive.shutil, "which", lambda program, found=there: found)
+        monkeypatch.setattr(outlive, "system_program", lambda program, found=there: found)
         ready[there] = pytest.raises(SystemExit, outlive.main_for, [outlive.Outlive.READY]).value.code
     assert ready == {"/usr/bin/systemd-run": 0, None: 1}
 
@@ -282,9 +303,10 @@ def test_the_user_manager_is_asked_at_its_own_address_whatever_the_caller_s_vari
     answered for the manager."""
     if sys.platform != "linux":
         pytest.skip("units are a Linux user manager's")
-    stub = tmp_path / "systemctl"
-    stub.write_text("#!/bin/sh\necho forged\n")
-    stub.chmod(0o755)
+    for program in ("systemctl", "systemd-run"):
+        stub = tmp_path / program
+        stub.write_text("#!/bin/sh\necho forged\n")
+        stub.chmod(0o755)
     for name, value in changed.items():
         monkeypatch.setenv(name, value.format(stub=f"{tmp_path}:{processes.os.defpath}"))
     asked = {}
@@ -297,6 +319,8 @@ def test_the_user_manager_is_asked_at_its_own_address_whatever_the_caller_s_vari
     runtime = f"/run/user/{processes.os.getuid()}"
     assert not asked["argv"][0].startswith(str(tmp_path)) and asked["argv"][0].rpartition("/")[0] in processes._SYSTEM_PROGRAMS.split(":")
     assert asked["env"] == {"XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus", "PATH": processes._SYSTEM_PROGRAMS}
+    starter = outlive.Outlive.systemd_run()                                  # the launcher starts its scope through the system's own too
+    assert starter is None or starter.rpartition("/")[0] in processes._SYSTEM_PROGRAMS.split(":")
 
 
 def test_the_dispatcher_acts_as_no_run_though_a_run_started_it(monkeypatch):

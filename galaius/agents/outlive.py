@@ -17,7 +17,6 @@ and becomes the command.
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 from typing import ClassVar, NoReturn
 
@@ -25,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from galaius.account.caller import Caller
 from galaius.agents import registry as reg
-from galaius.agents.limits.ceiling import run_scope_name
+from galaius.host.processes import system_program, unit_run
 
 #: Its exit when who asks is not the run (the role gates' own: `galaius agents require-role`).
 REFUSED = 3
@@ -46,8 +45,9 @@ class Outlive(BaseModel):
 
     @staticmethod
     def systemd_run() -> str | None:
-        """The program that starts a scope here; None where there is none (no Linux, no systemd)."""
-        return shutil.which("systemd-run") if sys.platform == "linux" else None
+        """The program that starts a scope here, the system's own (`processes.system_program`: never one a caller's
+        PATH puts first, as the user manager is asked through the system's `systemctl`); None where there is none."""
+        return system_program("systemd-run")
 
     @classmethod
     def parsed(cls, arguments: list[str]) -> tuple[Outlive, str | None]:
@@ -62,18 +62,16 @@ class Outlive(BaseModel):
         return cls(command=tuple(command), scope=() if landed is not None else tuple(options)), landed
 
     def start(self) -> NoReturn:
-        """Announce one more scope of the run this process is verified as (`Caller.scope_run`: the run scope it lives in,
-        whatever its variables say), then become `systemd-run --scope` starting `land` in it."""
-        me = os.getpid()
-        run = Caller.scope_run(me)
+        """Announce one more scope of the run this process is verified as (`registry.announce_scope`, which reads that run
+        itself: none is named to it), then become `systemd-run --scope` starting `land` in it."""
         systemd_run = self.systemd_run()
-        if run is None or systemd_run is None:
-            self._refuse("it is asked from no run's own scope" if run is None else "this computer has no systemd-run")
-        unit = run_scope_name(run)
-        if not reg.announce_scope(run, unit, me):
-            self._refuse(f"run {reg.short_id(run)} has no record on this computer")
+        if systemd_run is None:
+            self._refuse("this computer has no systemd-run")
+        unit = reg.announce_scope()
+        if unit is None:
+            self._refuse("it is asked from no run's own scope, or that run has no record on this computer")
         os.execv(systemd_run, [systemd_run, "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", *self.scope, "--",
-                               sys.executable, *(("-I",) if sys.flags.isolated else ()), "-m", __spec__.name, self.LANDING, run, "--", *self.command])
+                               sys.executable, *(("-I",) if sys.flags.isolated else ()), "-m", __spec__.name, self.LANDING, unit_run(unit), "--", *self.command])
 
     def land(self, run: str) -> NoReturn:
         """In the scope `start` announced: read as run `run` there (the record learns the scope at this read), become the
