@@ -638,7 +638,7 @@ _LIMITED = _stream({"type": "assistant", "session_id": "vendor", "message": {"mo
 
 def _two_models(monkeypatch):
     """The role's table: two rows of the one program (`queue-model`, then `queue-lower`)."""
-    monkeypatch.setattr(agent_run, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(agent_run, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider="queue-fake", model=name, rank=index) for index, name in enumerate(("queue-model", "queue-lower"))))
 
 

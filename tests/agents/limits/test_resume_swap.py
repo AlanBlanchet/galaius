@@ -54,7 +54,7 @@ def _week_line() -> str:
 def _stopped_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, model: str = "fable-fixture") -> tuple[_Claude, dict[str, Subscription], str]:
     """Run `r1` stopped on login `a`, its session held there; `b` is his other login; two models ranked, the first the run's own."""
     provider = setup_queue(monkeypatch, _Claude())
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: (
         reg.LaunchCandidate(provider="claude", model="fable-fixture", rank=0), reg.LaunchCandidate(provider="claude", model="lower-model", rank=1)))
 
     monkeypatch.setattr(run_module, "resolve_model", lambda model, env, *, provider, weights="": ({}, model))
@@ -185,7 +185,7 @@ class _Other(QueueProvider):
 
 def _table_with_other(monkeypatch: pytest.MonkeyPatch) -> None:
     """The role's table over every program asked: Claude's two rows, then the other program's one (the union the real ranking gives)."""
-    def rank(rule, env, *, providers, weights="", role=None, among=None):
+    def rank(rule, env, *, providers, weights="", role=None, among=None, effort=None):
         rows = [("claude", "fable-fixture"), ("claude", "lower-model"), ("other", "other-model")]
         names = {provider.name for provider in providers}
         return tuple(reg.LaunchCandidate(provider=provider, model=model, rank=index) for index, (provider, model) in enumerate(rows) if provider in names)
@@ -315,7 +315,7 @@ def two_programs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     other = _OtherProgram()
     monkeypatch.setattr(walk, "PROVIDERS", {"claude": provider, "other": other})
     use_policy(monkeypatch, run_module, agents={"tester": "table"}, providers={"claude": True, "other": True})
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider=name, model=model, rank=rank) for rank, (name, model) in enumerate(
             (("claude", "fable-fixture"), ("other", "other-model"), ("claude", "lower-model"))) if name in {one.name for one in providers}))
     monkeypatch.setattr(run_module, "rank_below", lambda *_, **__: ())

@@ -84,7 +84,7 @@ async def test_provider_out_mid_work_on_the_stand_in_the_pc_resumes_the_run_on_t
     monkeypatch.setattr(walk, "PROVIDERS", {"claude": walk.PROVIDERS["claude"], "other": other})
     use_policy(monkeypatch, messaging, run_module, agents={"tester": "queue-model"}, reasoning={"tester": "medium"}, providers={"claude": True, "other": True})
     rows = (("claude", "model-a"), ("claude", "model-b"), ("other", "model-c"))
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider=provider, model=model, rank=index) for index, (provider, model) in enumerate(rows) if provider in {one.name for one in providers}))
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
     reg.cut_resume_since(now=0.0)

@@ -19,8 +19,10 @@ import re
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import get_args
 
 import httpx
+from galaius_core import ReasoningLevel
 
 from galaius.catalog.published import PublishedTable
 from galaius.catalog.ttl_cache import TTL_SECONDS, RefreshFailed, TTLCache, age_of, describe_age
@@ -311,7 +313,10 @@ def ranked_extras() -> dict[str, dict]:
 #: Last board read, keyed by file's path/size/mtime. `live_scores` is now asked once per
 #: CANDIDATE by percentile criteria, so a re-read per model turned one `explain()` into 19
 #: SECONDS. Keyed by file identity so an edited board is picked up next call, not cached for a run.
-_BOARD_MEMO: dict[tuple[str, int, float], dict[str, float]] = {}
+_BOARD_MEMO: dict[tuple[str, int, float], dict[tuple[str, str], float]] = {}
+
+#: The efforts a model is measured and run at, lowest first (core `ReasoningLevel`'s own order).
+EFFORTS: tuple[str, ...] = get_args(ReasoningLevel)
 
 
 #: The published table of Artificial Analysis's model pages (`galaius/data/published_scores.json`): every effort a model
@@ -326,19 +331,8 @@ def _effort(name: str) -> str:
     return found.group(1).strip().lower() if found else ""
 
 
-def live_scores(path: Path | None = None) -> dict[str, float]:
-    """What Artificial Analysis measures, keyed by model name, best effort per model.
-
-    Scores baked into this package are a snapshot that ages the day it ships, and the panel
-    already fetches the real board: ranking on the snapshot while calling the number
-    `aa.intelligence` put two tabs of one window in open disagreement about which model leads.
-    Missing/unreadable board reads as "nothing live", never "nothing scores".
-
-    The board as fetched may list a model at some efforts only (2026-11-16: Fable 5.2 at Medium alone, 56.4, while its
-    page reads 65 at Max): the model pages' table (`INTELLIGENCE_PAGES`) fills the efforts it lacks for a model the board
-    lists, a board row for the same model and effort winning over the page's rounded number. The board stays the
-    population: a page adds no model, and without a board nothing is read ("no board here" keeps its meaning).
-    """
+def _measured(path: Path | None = None) -> dict[tuple[str, str], float]:
+    """Every (model, effort) Artificial Analysis measured, as `live_scores` describes; a row naming no effort is keyed ""."""
     board = path or leaderboard_path()
     if board is None:
         return {}
@@ -371,13 +365,50 @@ def live_scores(path: Path | None = None) -> dict[str, float]:
             row_key = bare_model_name(entry.model_id or _leaderboard_key(entry.model_name))
             if row_key in listed and entry.status == "eligible":
                 measured.setdefault((row_key, (entry.effort or "").lower()), entry.score)
-    best: dict[str, float] = {}
-    for (row_key, _effort_name), value in measured.items():
-        best[row_key] = max(value, best.get(row_key, float("-inf")))
     # One entry: a changed board gets a new key, old one not worth keeping.
     _BOARD_MEMO.clear()
-    _BOARD_MEMO[(str(board), stat.st_size, stat.st_mtime)] = best
+    _BOARD_MEMO[(str(board), stat.st_size, stat.st_mtime)] = measured
+    return measured
+
+
+def live_scores(path: Path | None = None) -> dict[str, float]:
+    """What Artificial Analysis measures, keyed by model name, best effort per model.
+
+    Scores baked into this package are a snapshot that ages the day it ships, and the panel
+    already fetches the real board: ranking on the snapshot while calling the number
+    `aa.intelligence` put two tabs of one window in open disagreement about which model leads.
+    Missing/unreadable board reads as "nothing live", never "nothing scores".
+
+    The board as fetched may list a model at some efforts only (2026-11-16: Fable 5.2 at Medium alone, 56.4, while its
+    page reads 65 at Max): the model pages' table (`INTELLIGENCE_PAGES`) fills the efforts it lacks for a model the board
+    lists, a board row for the same model and effort winning over the page's rounded number. The board stays the
+    population: a page adds no model, and without a board nothing is read ("no board here" keeps its meaning).
+    """
+    best: dict[str, float] = {}
+    for (row_key, _effort_name), value in _measured(path).items():
+        best[row_key] = max(value, best.get(row_key, float("-inf")))
     return best
+
+
+def live_scores_at(effort: str, path: Path | None = None) -> dict[str, float]:
+    """`live_scores` at ONE effort (`EFFORTS`): what each model was measured at when it thinks no harder than `effort` — its
+    best row at that effort or below, and its rows that name no effort (a model with no such setting). A model measured only
+    above `effort` reads its lowest row: the nearest number there is. An effort that is none of `EFFORTS`: the best effort,
+    as `live_scores`.
+
+    A run thinks at one effort, and a model's best number is the one of its highest (2026-12-22: at Max, Sonnet 5.6 59 against
+    Fable 5.2 65 put Sonnet first by one point of value; at High, the effort his conversations run at, 54 against 62)."""
+    if effort not in EFFORTS:
+        return live_scores(path)
+    reach = set(EFFORTS[: EFFORTS.index(effort) + 1])
+    within: dict[str, float] = {}
+    above: dict[str, float] = {}
+    for (row_key, measured_at), value in _measured(path).items():
+        if measured_at in reach or measured_at not in EFFORTS:
+            within[row_key] = max(value, within.get(row_key, float("-inf")))
+        else:
+            above[row_key] = min(value, above.get(row_key, float("inf")))
+    return above | within
 
 
 def context_window_of(model_id: str) -> int | None:

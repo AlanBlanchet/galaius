@@ -881,7 +881,7 @@ def test_a_hand_back_to_a_run_holding_context_resolves_its_model_against_the_rea
 
     monkeypatch.setattr(mc, "load_catalog", lambda **_: Catalog(
         models=[ModelInfo(id="anthropic/claude-haiku-5.5", context_length=200_000)], source="openrouter", fetched_at=time.time()))
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: (
         reg.LaunchCandidate(provider="claude", model="claude-haiku-5-5", rank=0, catalog_id="anthropic/claude-haiku-5-5"),))
     monkeypatch.setattr(run_module, "resolve_model", lambda name, env, *, provider, weights="": ({}, name))
     policy = SimpleNamespace(provider_active=lambda name: True, criterion_for=lambda agent: "crit", weights_for=lambda agent: "",

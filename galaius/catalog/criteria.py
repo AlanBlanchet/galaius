@@ -82,6 +82,13 @@ class Variable:
     #: The range the source scores on, (worst, best) — what "a point" of this measure is when two
     #: models are compared (`ValueRule.edge`). None: no declared scale.
     score_range: tuple[float, float] | None = None
+    #: The same fact at ONE effort a run thinks at, when its source measures a model at several; None: it measures no effort.
+    read_at: Callable[[Model, str], float | None] | None = None
+
+    def at(self, model: Model, effort: str = "") -> float | None:
+        """`model`'s number at `effort` (""`: whatever effort, `read`); `read` too where the source has none for that effort."""
+        measured = self.read_at(model, effort) if effort and self.read_at is not None else None
+        return self.read(model) if measured is None else measured
 
 
 class _Scalar(BaseModel):
@@ -96,6 +103,7 @@ class _Scalar(BaseModel):
     score_range: tuple[float, float] | None = None
     #: A quality measure, rankable when written bare — never a price, which is a cost constraint.
     rankable: bool = False
+    read_at: Callable[[Model, str], float | None] | None = None
 
 
 class Variables:
@@ -109,7 +117,7 @@ class Variables:
         # indexes in the benchmark registry (`aa.coding_index`, `aa.coding_agent_index`).
         "aa.intelligence": _Scalar(attr="intelligence_score", describe="Artificial Analysis capability score",
                                    source="Artificial Analysis", population=lambda: _board_scores(),
-                                   score_range=(0.0, 100.0), rankable=True),
+                                   score_range=(0.0, 100.0), rankable=True, read_at=lambda model, effort: _board_at(model, effort)),
         # A price has no published leaderboard: its population is what galaius can reach — also
         # the honest answer to "cheaper than most of what I could actually run".
         "price.in": _Scalar(attr="input_cost_per_million", describe="input cost, $ per million tokens",
@@ -126,7 +134,7 @@ class Variables:
                 name, scalar.describe, _reader(scalar.attr), source=scalar.source, rankable=scalar.rankable,
                 population=scalar.population,
                 measured=_board_measured if scalar.population is not None else None,
-                score_range=scalar.score_range,
+                score_range=scalar.score_range, read_at=scalar.read_at,
             ))
         for bench in Benchmark.registry():
             out.append(Variable(
@@ -218,6 +226,11 @@ def _bench_reader(bench: Benchmark) -> Callable[[Model], float | None]:
 def _board_scores() -> list[float]:
     """What Artificial Analysis currently publishes, as numbers."""
     return list(model_catalog.live_scores().values())
+
+
+def _board_at(model: Model, effort: str) -> float | None:
+    """What Artificial Analysis measured `model` at when it thinks no harder than `effort` (`model_catalog.live_scores_at`)."""
+    return model_catalog.live_scores_at(effort).get(model_catalog.bare_model_name(model.id))
 
 
 def _board_measured(model: Model) -> bool:
@@ -717,12 +730,14 @@ class Criteria:
         available_only: bool = True,
         runnable: Callable[[Model], bool] | None = None,
         candidates: list[Model] | None = None,
+        effort: str = "",
     ) -> list[Model]:
         """Every model clearing EVERY term, ranked by a bare metric or otherwise by price.
 
-        A bare numeric metric means "best measured value". Hard comparisons and bare capability
-        terms remain filters. With no bare metric, the historical cheapest-clearing behavior
-        remains: known price, then cost, then model id.
+        A bare numeric metric means "best measured value", at `effort` when one is given (`Variable.at`: the effort the run
+        ranked for thinks at). Hard comparisons and bare capability terms remain filters, read at a model's best effort: a bar
+        says what a model can do. With no bare metric, the historical cheapest-clearing behavior remains: known price, then
+        cost, then model id.
         """
         bars = self.against_the_board()
         fit = [m for m in self._pool(available_only, runnable, candidates)
@@ -732,11 +747,11 @@ class Criteria:
             general = Variables.by_name(GENERAL_MEASURE)
 
             def place(model: Model) -> tuple:
-                reads = [variable.read(model) for variable in variables]
+                reads = [variable.at(model, effort) for variable in variables]
                 missing = any(read is None for read in reads)
                 # A model without the ranked number falls back on the general measure, best first, never on price alone
                 # (tester 1ba7dda1 r2: a 2024 Haiku ranked 4th under `aa.coding_agent_index`, Fable 5.2 20th).
-                fallback = general.read(model) if missing and general is not None else None
+                fallback = general.at(model, effort) if missing and general is not None else None
                 return (missing, not self.measured(model),
                         *[0.0 if read is None else read * (-1 if variable.higher_is_better else 1) for read, variable in zip(reads, variables)],
                         fallback is None, -(fallback or 0.0),
@@ -755,9 +770,10 @@ class Criteria:
         variables = [Variables.by_name(term.field) for term in self.terms if term.ranking]
         return [v for v in variables if v is not None] if all(v is not None for v in variables) else []
 
-    def value_score(self, weights: str = "") -> Callable[[Model], tuple[float, ...] | None] | None:
+    def value_score(self, weights: str = "", effort: str = "") -> Callable[[Model], tuple[float, ...] | None] | None:
         """What the cost relation (`ValueRule`) reads as a model's score, in POINTS OUT OF 100 of each measure's
-        declared range: its weighted score when weights are given, else every bare metric it ranks on. None when the
+        declared range: its weighted score when weights are given, else every bare metric it ranks on, at `effort` when one is
+        given (`Variable.at`). None when the
         criterion ranks on no measure (a bar-only rule runs cheapest first: price already orders it) or on one with no
         declared range (a point there has no size to weigh a price against). The callable answers None for a model
         without that number."""
@@ -778,7 +794,7 @@ class Criteria:
         def measured(model: Model) -> tuple[float, ...] | None:
             points: list[float] = []
             for variable in variables:
-                value = variable.read(model)
+                value = variable.at(model, effort)
                 if value is None:
                     return None
                 worst, best = variable.score_range
@@ -788,11 +804,11 @@ class Criteria:
         return measured
 
     def valued(
-        self, value: ValueRule, models: Sequence[Model], weights: str = "", mix: TokenMix = TokenMix(),
+        self, value: ValueRule, models: Sequence[Model], weights: str = "", mix: TokenMix = TokenMix(), effort: str = "",
     ) -> tuple[list[Model], list[Valued]]:
         """`models` ordered by `value` over this criterion's score, prices blended by `mix`; unchanged (and no numbers)
         when the criterion ranks on no measure the relation can read (`value_score`)."""
-        score = self.value_score(weights)
+        score = self.value_score(weights, effort)
         return (list(models), []) if score is None else value.order(models, score, mix)
 
     def frontier(
@@ -803,11 +819,13 @@ class Criteria:
         candidates: list[Model] | None = None,
         value: ValueRule | None = None,
         mix: TokenMix = TokenMix(),
+        effort: str = "",
     ) -> tuple[list[Model], list[Valued]]:
         """The ranking, and each model's numbers under `value` — none unless a `ValueRule` is given: the relation is a
         POLICY choice, read once by its owner (`galaius.agents.run.rank`) and handed here, never a default some
-        callers apply and others do not. No model is ever left out by it."""
-        fit = self.qualifying(available_only, runnable, candidates)
+        callers apply and others do not. No model is ever left out by it. `effort`: the effort the run ranked for thinks at
+        ("": none named, each model's best)."""
+        fit = self.qualifying(available_only, runnable, candidates, effort)
         parsed = _parse_weights(weights)
         if parsed:
             score = self.value_score(weights)
@@ -816,7 +834,7 @@ class Criteria:
             fit.sort(key=lambda model: (id(model) not in scored, -scored.get(id(model), 0.0), model.thrift, model.id))
         if value is None:
             return fit, []
-        return self.valued(value, fit, weights, mix)
+        return self.valued(value, fit, weights, mix, effort)
 
     def ranked(
         self,

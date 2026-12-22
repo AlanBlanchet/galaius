@@ -161,21 +161,22 @@ class Ranking(BaseModel):
 
 def rank_candidates(
     model: str, env: dict[str, str], *, providers: Sequence[AgentProvider], weights: str = "",
-    role: str | None = None, among: Mapping[str, Sequence[UUID]] | None = None,
+    role: str | None = None, among: Mapping[str, Sequence[UUID]] | None = None, effort: str | None = None,
 ) -> tuple[reg.LaunchCandidate, ...]:
     """The ordered (CLI, model) list a launch walks — see :func:`rank`."""
-    return rank(model, env, providers=providers, weights=weights, role=role, among=among).candidates
+    return rank(model, env, providers=providers, weights=weights, role=role, among=among, effort=effort).candidates
 
 
 def rank_below(
     model: str, env: dict[str, str], *, providers: Sequence[AgentProvider], weights: str = "",
-    among: Mapping[str, Sequence[UUID]] | None = None, above: Sequence[reg.LaunchCandidate] = (),
+    among: Mapping[str, Sequence[UUID]] | None = None, above: Sequence[reg.LaunchCandidate] = (), effort: str = "",
 ) -> tuple[reg.LaunchCandidate, ...]:
     """The rows a launch walks once none of `above`, the ones clearing the rule `model`, can take it: the rule without its quality
     floors (`Criteria.below`), best score first, its price caps, capabilities and program clauses kept; () for a rule with none or a
     plain model id. The floor is the role's first choice, never a wall (owner 2026-11-25 « if top models aren't available, we select
     the ones under it until we find one »; 2026-12-21: every start asking for the top 7 % waited nine hours for Fable, Opus open).
     A rule no model of the whole catalogue clears is a mistake in the rule, said as such: nothing stands under it.
+    `effort`: the effort the run thinks at, the one each row's score is read at (`rank`).
     A list apart: what a role's rule clears is still what the screens count and what an agent's `--model` may name (`_clearing`)."""
     policy = load_policy() if model.startswith("@") else None
     rule = policy.rule(model) if policy is not None else model
@@ -186,7 +187,7 @@ def rank_below(
         lower = criteria.below()
         if lower is None or (not above and not criteria.qualifying(available_only=False)):
             return ()
-        rows, _ = _ranked_candidates(str(lower), env, providers=providers, weights=weights, policy=policy, among=among, value=None)
+        rows, _ = _ranked_candidates(str(lower), env, providers=providers, weights=weights, policy=policy, among=among, value=None, effort=effort)
     except (CriteriaError, ModelUnavailable) as error:
         log.info("no row under %r: %s", rule, error)
         return ()
@@ -198,6 +199,7 @@ def rank_below(
 def rank(
     model: str, env: dict[str, str], *, providers: Sequence[AgentProvider], weights: str = "",
     role: str | None = None, policy: Policy | None = None, among: Mapping[str, Sequence[UUID]] | None = None,
+    effort: str | None = None,
 ) -> Ranking:
     """ONE ordered list across every given CLI — "we rank based on all providers, we get the
     first one from the criteria, and if not available we get the next one".
@@ -216,11 +218,18 @@ def rank(
     out by name or by switch (owner 2026-11-16 « no hardcoding / deactivating models »). A plain model id is the
     caller's own choice, never second-guessed.
     `policy` is the one already loaded by a caller ranking many roles; otherwise it is read here.
+
+    Each model's score is read at the effort the run thinks at (`effort`; None: `role`'s own, `Policy.effort_for`; no role:
+    each model's best), never at the model's best one: his conversations run at High, where Fable 5.2 reads 62 and Sonnet 5.6
+    54, while their best efforts (65, 59) put Sonnet first by one point of value (owner 2026-12-22 « why do i have sonnet in
+    the Nadia Martin project ? »).
     """
     policy = policy if policy is not None else load_policy()
+    if effort is None:
+        effort = policy.effort_for(role) if role else ""
     providers = _asked(providers, policy.rule(model) if model.startswith("@") else model)
     candidates, valued = _ranked_candidates(model, env, providers=providers, weights=weights, policy=policy, among=among,
-                                            value=ValueRule(relation=policy.relation_for(role)))
+                                            value=ValueRule(relation=policy.relation_for(role)), effort=effort)
     # The numbers in the order a launch walks them: a model no CLI here runs, or a preferred program reorders, is never
     # shown above the one that runs first (tester 1ba7dda1: Fable printed first while Ministral launched).
     numbers = {item.model.catalog_id: item for item in valued}
@@ -286,7 +295,7 @@ def _held_keys(pinned: RunSubscription, rule: str) -> dict[str, list[RunSubscrip
 
 def _ranked_candidates(
     model: str, env: dict[str, str], *, providers: Sequence[AgentProvider], weights: str, policy: Policy | None,
-    among: Mapping[str, Sequence[UUID]] | None = None, value: ValueRule | None = ValueRule(),
+    among: Mapping[str, Sequence[UUID]] | None = None, value: ValueRule | None = ValueRule(), effort: str = "",
 ) -> tuple[tuple[reg.LaunchCandidate, ...], tuple[Valued, ...]]:
     """Candidates in the order `value` (the role's relation; None: none, the rule's own order) sets over the runnable pool (prices at the one `TokenMix()`), and each
     valued model's numbers (none for a plain model id or a server-ranked list). `among`: per key program, the subscriptions a launch may run it on (their vendor lists
@@ -327,7 +336,7 @@ def _ranked_candidates(
     runs = lambda p, row: p.can_run(row, env) and launched(p, row) is not None  # noqa: E731
     pool = lambda m: any(p.can_run(m, env) for p in universe if p.name in allowed)
     ranked, valued = criteria.frontier(runnable=lambda m: any(p.can_run(m, env) for p in universe), weights=weights,
-                                       value=value)
+                                       value=value, effort=effort)
     if (not ranked or not criteria.measured(ranked[0])) and any(term.source_only or term.ranking for term in criteria.terms) and not live_scores():
         # No board here (it is fetched with its reader's own key), so nothing ranks on a measured score: the server ranked this rule on its
         # own and its order is the launch order, its rows named here even when the bundled catalog
@@ -373,6 +382,26 @@ def _clearing(first: tuple[reg.LaunchCandidate, ...], role_list: tuple[reg.Launc
     return kept
 
 
+def _row_open(row: reg.LaunchCandidate) -> bool:
+    """Whether a login of his can run this row now: nothing this PC remembers shuts its model on one of them (`quota.shut`)."""
+    return any(quota.shut(row.provider, row.model, subscription=login) is None for login in walk.logins_from(row.provider, None))
+
+
+def rule_reach(clearing: tuple[reg.LaunchCandidate, ...], under: tuple[reg.LaunchCandidate, ...], *,
+               opens: Callable[[reg.LaunchCandidate], bool] = _row_open) -> tuple[reg.LaunchCandidate, ...]:
+    """The rows an AGENT may name for its role (`_clearing`): the ones clearing its rule, and, while none of those can run, the rows
+    under it down to the one the role's own start takes now — the first a login of his can run (`opens`). ONE ordering for the name
+    and the walk: a rule whose first rows are all shut starts the role on a lower row, so a name ranked at or above that row is no step
+    down (2026-12-22: `--model claude-opus-5-6` refused « below the rule » while the same rule started Sonnet, ranked under Opus,
+    twice). A rule nothing clears ranks its rows under it alone, as before."""
+    if not clearing:
+        return under
+    if any(opens(row) for row in clearing):
+        return clearing
+    taken = next((index for index, row in enumerate(under) if opens(row)), None)
+    return clearing if taken is None else (*clearing, *under[: taken + 1])
+
+
 @dataclass(frozen=True)
 class RoleTable:
     """The rows a start of role `agent` walks under its `rule`, over the programs and keys it may run on. One reading for the call that
@@ -384,16 +413,19 @@ class RoleTable:
     environment: dict[str, str]
     providers: Sequence[AgentProvider]
     among: Mapping[str, Sequence[UUID]]
+    #: The effort the start thinks at: the one its rows' scores are read at (`rank`).
+    effort: str = ""
 
     @functools.cached_property
     def ranked(self) -> tuple[tuple[reg.LaunchCandidate, ...], tuple[reg.LaunchCandidate, ...]]:
         """The rows clearing the rule, and the ones under it (`rank_below`). Nothing in either: refused with what the rule says."""
         refused: ModelUnavailable | None = None
         try:
-            clearing = rank_candidates(self.rule, self.environment, providers=self.providers, weights=self.weights, role=self.agent, among=self.among)
+            clearing = rank_candidates(self.rule, self.environment, providers=self.providers, weights=self.weights, role=self.agent, among=self.among,
+                                       effort=self.effort)
         except ModelUnavailable as error:   # nothing clears the rule here: the rows under it, else what it says
             clearing, refused = (), error
-        under = rank_below(self.rule, self.environment, providers=self.providers, weights=self.weights, among=self.among, above=clearing)
+        under = rank_below(self.rule, self.environment, providers=self.providers, weights=self.weights, among=self.among, above=clearing, effort=self.effort)
         if refused is not None and not under:
             raise refused
         return clearing, under
@@ -404,7 +436,7 @@ class RoleTable:
             return ()
         clearing, under = self.ranked
         first = rank_candidates(model, self.environment, providers=self.providers, weights=self.weights, role=self.agent, among=self.among)
-        return _clearing(first, clearing or under, agent=self.agent, asked=model) if by_agent else first
+        return _clearing(first, rule_reach(clearing, under), agent=self.agent, asked=model) if by_agent else first
 
     def walked(self, model: str | None, *, by_agent: bool) -> tuple[reg.LaunchCandidate, ...]:
         """Every row a start walks, in order. An explicit model is honoured while it has usage; its role's own list follows it, so a model
@@ -482,7 +514,8 @@ def refuse_model(model: str | None, *, provider: AgentProvider | None = None, ag
         if not rule:
             return
         pool, _, among = _drawn_on(provider, pinned, rule, beside=free and community is None)
-        table = RoleTable(agent=role, rule=rule, weights=policy.weights_for(role), environment=environment, providers=pool, among=among)
+        table = RoleTable(agent=role, rule=rule, weights=policy.weights_for(role), environment=environment, providers=pool, among=among,
+                          effort=policy.effort_for(role))
         table.ranked  # noqa: B018 — read here: a rule nothing clears is not the model's fault
     except (RuntimeError, OSError, ValueError) as error:
         log.info("model %r not judged before its start: %s", model, error)
@@ -2007,7 +2040,8 @@ async def run_agent(
     by_name = {p.name: p for p in pool}
     for choice in (choices.subscriptions if choices is not None and pinned is None else ()):
         among.setdefault(choice.provider, []).append(choice.subscription_id)   # a web start's offered ones
-    table = RoleTable(agent=agent, rule=model, weights=weights, environment=environment, providers=pool, among=among)
+    table = RoleTable(agent=agent, rule=model, weights=weights, environment=environment, providers=pool, among=among,
+                      effort=policy.effort_for(agent, chosen=reasoning))
     # An agent's start: it names a parent (recorded here or not) or descends from a run.
     candidates = table.walked(asked_model, by_agent=parent is not None or ancestor is not None)
     skipped: list[reg.SkippedCandidate] = []

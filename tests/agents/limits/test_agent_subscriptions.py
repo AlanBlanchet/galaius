@@ -162,7 +162,7 @@ async def test_each_candidate_runs_on_its_own_providers_subscription_and_the_run
     monkeypatch.setattr(_Claude, "definition_path", lambda self, agent: definition)
     for provider in (_Codex(), _Claude()):
         install_provider(monkeypatch, provider)
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: (
         reg.LaunchCandidate(provider="claude", model="fixture-model", rank=0),))
     codex, claude = Subscription.create(uuid4(), "codex"), Subscription.create(uuid4(), "claude")
     choice = lambda held, **limits: SubscriptionChoice(provider=held.provider, subscription_id=held.id, limits=SubscriptionLimits(**limits))  # noqa: E731
@@ -227,7 +227,7 @@ async def test_a_held_login_never_hides_his_next_subscription(tmp_path: Path, mo
         rejected = json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "seven_day", "resetsAt": int(time.time()) + 7200}})
         provider.script = f"import os,sys\nif os.environ.get('CLAUDE_CONFIG_DIR') == {str(logins['first'].folder)!r}:\n    print({rejected!r}, flush=True); sys.exit(1)\n" + _Claude.script
     install_provider(monkeypatch, provider)
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: (
         reg.LaunchCandidate(provider="claude", model="fixture-model", rank=0), reg.LaunchCandidate(provider="claude", model="lower-model", rank=1)))
     limits = {"first": SubscriptionLimits(), "second": SubscriptionLimits()}
     for name, state in (("first", first), ("second", second)):
@@ -1095,7 +1095,7 @@ async def test_a_model_one_login_refuses_runs_on_his_next_login_else_the_next_ra
     definition.write_text("---\nname: tester\n---\nTest.\n", encoding="utf-8")
     monkeypatch.setattr(_Claude, "definition_path", lambda self, agent: definition)
     install_provider(monkeypatch, _Claude())
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: (
         reg.LaunchCandidate(provider="claude", model="fable-fixture", rank=0), reg.LaunchCandidate(provider="claude", model="lower-model", rank=1)))
     logins = {"first": Subscription.create(uuid4(), "claude"), "second": Subscription.create(uuid4(), "claude")}
     for name in refused_on:
@@ -1128,7 +1128,7 @@ async def test_a_first_turn_refused_for_a_limit_runs_on_the_next_model_whatever_
     provider.command = lambda task, *, model=None, **kwargs: (  # type: ignore[method-assign]
         asked.append(model), [sys.executable, "-c", f"import sys; print({refusal!r}); sys.exit({exit_code})" if model == "fable-fixture" else ok])[1]
     install_provider(monkeypatch, provider)
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: (
         reg.LaunchCandidate(provider="claude", model="fable-fixture", rank=0), reg.LaunchCandidate(provider="claude", model="lower-model", rank=1)))
     handle = await run_agent(None, "go", agent="tester", cwd=str(tmp_path), environment={"PATH": "/usr/bin:/bin"})
     await asyncio.wait_for(handle.wait(), timeout=30)
@@ -1147,7 +1147,7 @@ async def test_a_model_asked_for_by_name_runs_while_it_has_usage_else_its_roles_
     definition.write_text("---\nname: tester\n---\nTest.\n", encoding="utf-8")
     monkeypatch.setattr(_Claude, "definition_path", lambda self, agent: definition)
     install_provider(monkeypatch, _Claude())
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider="claude", model=name, rank=index)
         for index, name in enumerate(["asked-model"] if rule == "asked-model" else ["fable-fixture", "lower-model"])))
     if cooled:
@@ -1190,7 +1190,7 @@ def test_a_resumed_conversation_is_never_refused_while_a_model_could_answer(
     # the choice depend on the hour the suite ran (2026-11-21 20:2x: red on main).
     noon = datetime(2026, 11, 20, 12, 0, tzinfo=ZoneInfo("Europe/Paris")).timestamp()
     monkeypatch.setattr(quota, "time", SimpleNamespace(time=lambda: noon))
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule_text, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule_text, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider="claude", model=name, rank=index) for index, name in enumerate(rule)))
     monkeypatch.setattr(run_module, "_context_of", lambda name, candidates: _WINDOWS.get(name))
     monkeypatch.setattr(run_module, "resolve_model", lambda name, env, *, provider, weights="": ({}, name))
@@ -1227,7 +1227,7 @@ def test_a_resumed_run_keeps_the_model_it_was_asked_for(monkeypatch: pytest.Monk
     setup_queue(monkeypatch)
     login = uuid4()
     rows = {_ASKED_CRITERION: [_FABLE, _OPUS], _OPUS: [_OPUS], _HAIKU: [_HAIKU], "crit": [_SONNET, _OPUS, _FABLE]}
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule_text, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule_text, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider="claude", model=name, rank=index) for index, name in enumerate(rows[rule_text])))
     monkeypatch.setattr(run_module, "_context_of", lambda name, candidates: _WINDOWS.get(name))
     monkeypatch.setattr(run_module, "resolve_model", lambda name, env, *, provider, weights="": ({}, name))

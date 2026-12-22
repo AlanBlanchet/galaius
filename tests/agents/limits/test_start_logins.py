@@ -37,7 +37,7 @@ def starts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     definition.write_text("---\nname: tester\n---\nTest.\n", encoding="utf-8")
     monkeypatch.setattr(_Claude, "definition_path", lambda self, agent: definition)
     install_provider(monkeypatch, _Claude())
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: (
         reg.LaunchCandidate(provider="claude", model="fixture-model", rank=0),))
     quota.forget()
 
@@ -168,7 +168,7 @@ async def test_a_refusal_past_the_records_places_keeps_every_reason_and_says_it_
     monkeypatch.setattr(Policy, "off_sentence", lambda self, name: f"{name} is switched off in {'/a-long-folder' * 30}/policy.json; switch it on there")
     table = tuple(reg.LaunchCandidate(provider="codex", model=f"model-{index}", rank=index) for index in range(148))
     table += (reg.LaunchCandidate(provider="claude", model="fixture-model", rank=148),)
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: table)
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: table)
     with pytest.raises(ModelUnavailable) as refused:
         await starts(passed_over=(("claude", "fixture-model"),))
     refusal = refused.value.refusal

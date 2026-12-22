@@ -321,7 +321,7 @@ async def test_a_start_moving_to_another_program_reads_its_own_login_first(start
                                                                           codex_used: int | None, runs: bool) -> None:
     install_provider(monkeypatch, _Codex())
     monkeypatch.setattr(_Codex, "definition_path", lambda self, agent: tmp_path / "tester.md")
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: (
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: (
         reg.LaunchCandidate(provider="claude", model="fixture-model", rank=0), reg.LaunchCandidate(provider="codex", model="codex-model", rank=1)))
     read_usage(None, 99)
     if codex_used is not None:

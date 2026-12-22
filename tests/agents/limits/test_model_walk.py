@@ -111,7 +111,7 @@ class _Other(QueueProvider):
 
 
 def _table(monkeypatch: pytest.MonkeyPatch, *rows: tuple[str, str]) -> None:
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider=provider, model=model, rank=index) for index, (provider, model) in enumerate(rows)
         if provider in {one.name for one in providers}))
 
@@ -224,12 +224,12 @@ def test_a_preferred_programs_row_stays_ahead_of_a_better_ranked_one_when_a_conv
     monkeypatch.setattr(walk, "PROVIDERS", {"claude": provider, "other": _Other()})
     use_policy(monkeypatch, run_module, agents={"tester": "table"}, providers={"claude": True, "other": True})
     preferred = (reg.LaunchCandidate(provider="claude", model="fable-fixture", rank=1), reg.LaunchCandidate(provider="other", model="other-model", rank=0))
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: preferred)
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: preferred)
     elsewhere = reg.get_run("r1")
     step = walk.step_of(elsewhere)
     assert step is not None and (step.unit.provider, step.unit.model) == ("claude", "fable-fixture")
     tied = (reg.LaunchCandidate(provider="other", model="same-model", rank=0), reg.LaunchCandidate(provider="claude", model="same-model", rank=0))
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tied)
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tied)
     assert walk.step_of(elsewhere).unit.provider == "claude", "two programs of one row: the conversation's own keeps its session"
 
 

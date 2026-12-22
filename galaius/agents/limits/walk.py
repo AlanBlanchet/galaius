@@ -246,9 +246,11 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
     names = _programs(run, policy, across=across)
     off = run.provider not in names
     providers = [own if name == run.provider and own is not None else PROVIDERS[name] for name in names]
+    # The effort its turns think at (the one he set on the conversation, else its role's): what each row's score is read at.
+    effort = policy.effort_for(run.agent, chosen=run.reasoning_set)
 
     def ranked(rule: str) -> tuple["reg.LaunchCandidate", ...]:
-        table = run_module.rank_candidates(rule, dict(environment), providers=providers, weights=policy.weights_for(run.agent), role=run.agent)
+        table = run_module.rank_candidates(rule, dict(environment), providers=providers, weights=policy.weights_for(run.agent), role=run.agent, effort=effort)
         return joined(table)
 
     def joined(table: tuple["reg.LaunchCandidate", ...]) -> tuple["reg.LaunchCandidate", ...]:
@@ -262,7 +264,7 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
         table = ranked(criterion)
     except run_module.ModelUnavailable as error:
         table, unmet = (), error
-    under = joined(run_module.rank_below(criterion, dict(environment), providers=providers, weights=policy.weights_for(run.agent), above=table))
+    under = joined(run_module.rank_below(criterion, dict(environment), providers=providers, weights=policy.weights_for(run.agent), above=table, effort=effort))
     if unmet is not None and not under:
         raise unmet
     if (asked := run.requested_model) and asked != criterion:
@@ -273,7 +275,7 @@ def of_run(run: "reg.AgentRun", policy: "Policy | None", environment: Mapping[st
         with suppress(run_module.ModelUnavailable):
             first = ranked(asked)
             if run.parent_run_id is not None:   # an agent's choice narrows its role's list (`_clearing`); one it no longer ranks: the rule alone
-                first = run_module._clearing(first, table or under, agent=run.agent, asked=asked)
+                first = run_module._clearing(first, run_module.rule_reach(table, under), agent=run.agent, asked=asked)
             table = tuple({(row.provider, row.model): row for row in (*first, *table)}.values())
     table = (*table, *(row for row in under if (row.provider, row.model) not in {(one.provider, one.model) for one in table}))
     if context_tokens:

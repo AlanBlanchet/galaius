@@ -58,7 +58,7 @@ def launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     quota.forget()
 
     async def start(table: list[tuple[str, str]]) -> reg.AgentRun:
-        monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+        monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
             reg.LaunchCandidate(provider=provider, model=model, rank=index) for index, (provider, model) in enumerate(table)))
         handle = await run_agent(None, "go", agent="tester", cwd=str(tmp_path), quota_window=0.5)
         await handle.wait()
@@ -113,7 +113,7 @@ def test_resume_when_the_table_gains_a_model_while_the_run_is_down_takes_it_if_i
     model between it and the old second one: the resume takes the new one, not the old second."""
     provider, logins, _ = _stopped_run(monkeypatch, tmp_path)
     scores = {"fable-fixture": 90.0, "new-model": 80.0, "lower-model": 50.0}
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider="claude", model=name, rank=index) for index, name in enumerate(scores)))
 
     for login in (*logins.values(), OWN):

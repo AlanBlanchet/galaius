@@ -91,7 +91,7 @@ async def test_member_3_claude_shut_on_every_login_the_conversation_is_continued
     monkeypatch.setattr(walk, "PROVIDERS", {"claude": walk.PROVIDERS["claude"], "other": other})
     use_policy(monkeypatch, messaging, run_module, agents={"tester": "queue-model"}, reasoning={"tester": "medium"}, providers={"claude": True, "other": True})
     rows = (("claude", "model-a"), ("claude", "model-b"), ("other", "model-c"))
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider=provider, model=model, rank=index) for index, (provider, model) in enumerate(rows) if provider in {one.name for one in providers}))
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
     shut = {str(turn): "week" for turn in range(2, 30)}   # every Claude model, from its second turn on, hits the login's window
@@ -126,7 +126,7 @@ async def test_member_6_a_lent_run_steps_down_models_of_its_one_program_on_the_s
     monkeypatch.setattr(walk, "PROVIDERS", {"claude": walk.PROVIDERS["claude"], "other": other})
     use_policy(monkeypatch, messaging, run_module, agents={"tester": "queue-model"}, reasoning={"tester": "medium"}, providers={"claude": True, "other": True})
     rows = (("claude", "model-a"), ("other", "model-c"), ("claude", "model-b"))   # the other program sits between the two Claude rows
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider=provider, model=model, rank=index) for index, (provider, model) in enumerate(rows) if provider in {one.name for one in providers}))
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
     plan(model_a={str(turn): "pool" for turn in range(2, 30)})
@@ -169,7 +169,7 @@ def _table(monkeypatch: pytest.MonkeyPatch, rows: tuple[tuple[str, str], ...], *
     from galaius.agents import messaging
     use_policy(monkeypatch, messaging, run_module, agents={"tester": "queue-model"}, reasoning={"tester": "medium"},
                providers={name: True for name in walk.PROVIDERS})
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider=provider, model=model, rank=index) for index, (provider, model) in enumerate(rows)
         if provider in {one.name for one in providers}))
 

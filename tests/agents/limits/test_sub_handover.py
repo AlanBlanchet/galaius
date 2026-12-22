@@ -92,7 +92,7 @@ def test_its_program_switched_off_hands_the_conversation_to_another_program(monk
     monkeypatch.setattr(walk, "PROVIDERS", {"claude": provider, "other": other})
     monkeypatch.setattr(other, "available", lambda: True, raising=False)
     use_policy(monkeypatch, messaging, run_module, agents={"tester": "rule"}, reasoning={"tester": "medium"}, providers={"claude": False, "other": True})
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider=one.name, model=f"{one.name}-model", rank=index) for index, one in enumerate(providers)))
     run = reg.get_run("r1").model_copy(update={"agent": "tester", "kind": "process"})
     step = walk.of_run(run, run_module.load_policy().for_launch("tester")[0], {})

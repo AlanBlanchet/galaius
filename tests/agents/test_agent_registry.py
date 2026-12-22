@@ -2459,7 +2459,7 @@ def resuming(monkeypatch) -> None:
 
     monkeypatch.setattr(walk, "PROVIDERS", {"claude": PROVIDERS["claude"]})
     # The role's table: two Claude rows, the run's own model first (`walk.of_run` reads it through `run.rank_candidates`).
-    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None: tuple(
+    monkeypatch.setattr(run_module, "rank_candidates", lambda rule, env, *, providers, weights="", role=None, among=None, effort=None: tuple(
         reg.LaunchCandidate(provider="claude", model=name, rank=index) for index, name in enumerate(("claude-opus-5-5", "claude-sonnet-5-5"))))
     use_policy(monkeypatch, run_module, agents={"app-engineer": "table"})
     reg.cut_resume_since(now=0.0)

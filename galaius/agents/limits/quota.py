@@ -913,6 +913,13 @@ def served(provider: str, model: str | None, *, subscription: UUID | None = None
         refused = max((block.at for block in usage.quota_blocks().values() if block.at <= moment), default=None)
         if found is not None and found.at <= moment:
             del usage.blocks[model or ""]
+        # Its family's pool, refused before this answer: the vendor serves the pool again (the block sat under the family's key,
+        # so the model's own key above never ended it). A pool read at his stop (`hold_pool`: no period, no reopening named) is
+        # his rule, not a refusal: an answer on a login still under 100 % never lifts it (`release_pool` does, on a reading).
+        for key in [_family(token) for token in sorted(POOL_TOKENS) if token in (model or "").lower()]:
+            pool = usage.blocks.get(key)
+            if pool is not None and pool.at <= moment and (pool.window or pool.reopens_at is not None):
+                del usage.blocks[key]
         if refused is not None and (usage.lifted_at or 0.0) < refused:
             usage.lifted_at = moment
 
