@@ -3,6 +3,7 @@ one rule (`Spawn.reach`), asked the same by the tool and by the terminal command
 started any role with `galaius agents spawn`, which never asked it)."""
 
 import asyncio
+from collections import namedtuple
 from types import SimpleNamespace
 
 import pytest
@@ -77,7 +78,7 @@ def _through_each_entry(rows: list[tuple], ids: list[str]) -> list:
 @pytest.fixture
 def ask(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
     """One start asked through an entry, as its caller reads it: the tool's answer, a terminal command's last line."""
-    monkeypatch.setattr(AgentCatalog, "reference", staticmethod(lambda agent_id, revision: agent_id and SimpleNamespace(id=agent_id, revision=revision)))
+    monkeypatch.setattr(AgentCatalog, "reference", staticmethod(lambda agent_id, revision: agent_id and _ref(agent_id, revision)))
 
     def asked(entry: str, **kwargs) -> str:
         if entry == "tool":
@@ -134,8 +135,7 @@ def test_a_role_holding_the_grant_alone_starts_no_mcp_member_holder(asking, ask,
     assert answer.startswith("ERROR:") and "MCP server's holder" in answer
 
 
-def _ref(role: str, revision: str = "head") -> SimpleNamespace:
-    return SimpleNamespace(id=role, revision=revision)
+_ref = namedtuple("_ref", ("id", "revision"), defaults=("head",))
 
 
 def _agent(role: str, delegates: tuple[str, ...] = (), revision: str = "head", tools: tuple[str, ...] = ("Read",),
@@ -151,12 +151,14 @@ def _company() -> SimpleNamespace:
     """A catalog whose director declares two engineers, another lead the deployer (so the catalog declares that name too,
     never the director's revision), an earlier director revision the backend engineer alone, a coordinator whose own
     list names agent_spawn, and the roles naming their callers: two checks and a researcher their makers, a teacher its
-    manager, the other lead the director; two checks name nobody (`*` alone)."""
+    manager, the other lead and a reviewer the director; another reviewer names nobody (`*` alone). The coordinator declares
+    both reviewers at their heads and the researcher at an earlier revision (a pin gone stale)."""
     heads = [_agent("director", ("app-engineer", "backend-engineer")), _agent("ops-lead", ("deployer",), callers=("director",)),
-             _agent("app-engineer"), _agent("backend-engineer"), _agent("deployer"), _agent("main", tools=("Read", f"{PREFIX}agent_spawn")),
+             _agent("app-engineer"), _agent("backend-engineer"), _agent("deployer"), _agent("main", ("code-reviewer", "visual-critic"), tools=("Read", f"{PREFIX}agent_spawn")),
              _agent("threat-modeler", callers=("backend-engineer",)), _agent("ux-critic", callers=("app-engineer",)),
              _agent("web-researcher", callers=("backend-engineer", "app-engineer")), _agent("teacher", callers=("support-manager",)),
-             _agent("support-manager"), _agent("code-reviewer"), _agent("visual-critic")]
+             _agent("support-manager"), _agent("code-reviewer", callers=("director",)), _agent("visual-critic")]
+    heads[5].capabilities.append(SimpleNamespace(kind="delegate", name="ask_web_researcher", agent=_ref("web-researcher", "earlier")))
     earlier = _agent("director", ("backend-engineer",), revision="earlier")
 
     def role(key: str):
@@ -171,6 +173,7 @@ def _company() -> SimpleNamespace:
         return held
     snapshot = SimpleNamespace(agents=heads, role=role, revision=lambda reference: revision(reference) if reference.revision == "head" else role(""))
     snapshot.delegate_name = lambda name: CatalogSnapshot.delegate_name(snapshot, name)
+    snapshot.delegated = lambda name: CatalogSnapshot.delegated(snapshot, name)
     catalog = SimpleNamespace(snapshot=snapshot, role=role, revision=revision)
     catalog.at_revision = lambda reference: revision(reference) and catalog
     return catalog
@@ -202,8 +205,9 @@ DIRECTOR = _run("director")
 BACKEND = _run("backend-engineer")
 APP = "ask_app_engineer"
 OWN = "its own delegates (ask_app_engineer, ask_backend_engineer)"
-NAMING_APP = "the roles naming it among their callers (ux-critic, web-researcher: agent=<one of them>)"
-NAMING_BACKEND = "the roles naming it among their callers (threat-modeler, web-researcher: agent=<one of them>)"
+NAMING_APP = "the roles naming it among their callers (ux-critic, web-researcher: agent=<one of them>, or its delegate name)"
+NAMING_BACKEND = "the roles naming it among their callers (threat-modeler, web-researcher: agent=<one of them>, or its delegate name)"
+REVIEW = "ask_code_reviewer"
 ONLY = "community agents and skills only"
 UNREAD = "cannot be read"
 
@@ -267,6 +271,15 @@ UNREAD = "cannot be read"
     (BACKEND, dict(agent_ref=_ref("threat-modeler"), machine="auto", project="p"), NAMING_BACKEND),
     (_run("backend-engineer", community=object()), dict(agent="threat-modeler"), ONLY),
     (_run("threat-modeler"), dict(agent="backend-engineer"), ONLY),
+    (DIRECTOR, dict(delegate=REVIEW), None),
+    (DIRECTOR, dict(delegate=REVIEW, for_run="r1"), None),
+    (DIRECTOR, dict(delegate="code-reviewer", agent="code-reviewer", agent_ref=_ref("code-reviewer")), None),
+    (DIRECTOR, dict(delegate="ask_visual_critic"), OWN),
+    (DIRECTOR, dict(delegate=REVIEW, agent="ops-lead"), OWN),
+    (DIRECTOR, dict(delegate=REVIEW, agent_ref=_ref("ops-lead")), OWN),
+    (DIRECTOR, dict(delegate=REVIEW, machine="auto", project="p"), OWN),
+    (_run("app-engineer"), dict(delegate=REVIEW), NAMING_APP),
+    (BACKEND, dict(delegate="ask_web_researcher"), NAMING_BACKEND),
 ], [
     "its delegate by name", "its delegate spelled as the role", "its delegate as agent", "its delegate's exact revision",
     "its delegate named three ways", "its delegate on another PC", "an unpinned run reads its role's head",
@@ -284,9 +297,14 @@ UNREAD = "cannot be read"
     "a check naming its role", "another check naming its role", "a check naming every caller alone", "a role naming its role that is no check",
     "a researcher naming its role", "a reviewer naming nobody", "a reviewer naming nobody, asked by a lead", "another lead naming its role",
     "a check naming its role, for a run it names", "a role naming it, by its head revision", "a role naming it, on another PC",
-    "a role naming it while its own revision cannot be read", "a role naming it, at an earlier revision", "a role naming it, asked as a delegate",
-    "a role naming it beside an undeclared delegate", "a role naming it beside another's revision", "a role naming it on another PC told no role",
+    "a role naming it while its own revision cannot be read", "a role naming it, at an earlier revision", "a role naming it, by a delegate name nobody declares",
+    "a role naming it beside a delegate name nobody declares", "a role naming it beside another's revision", "a role naming it on another PC told no role",
     "a community run of a named role", "the role it names asking back",
+    "a check naming its role, by the catalog's delegate name", "a check naming its role, by its delegate name for a run it names",
+    "a check naming its role, named three ways", "a reviewer naming nobody, by its delegate name",
+    "a check's delegate name beside another role naming it", "a check's delegate name beside another role's revision",
+    "a check's delegate name on another PC told no role", "a check naming another role, by its delegate name",
+    "a role naming it, by a delegate name the catalog pins at an earlier revision",
 ]))
 def test_a_role_starts_the_delegates_its_own_revision_declares_and_no_other_role(asking, ask, launches, entry, record, kwargs, said) -> None:
     """Through each entry itself: a start it lets through reaches the launch (another PC with `machine`) carrying no bare role

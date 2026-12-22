@@ -265,8 +265,8 @@ class Spawn(BaseModel):
         every entry asks before anything is read, placed or started (`agent_spawn`, `galaius agents spawn`, `galaius
         agents run`). A role holding `agent_spawn` only as granted to every role (`COMMUNITY_TOOLS`) starts the delegates
         its own revision declares (`Policy.own_delegates`: a lead's engineers), the roles whose own relations name it among
-        their callers (`Policy.named_caller`: the checks its charter names, by `agent` or that role's head `agent_ref`,
-        never by `delegate`, which names a declared capability), its own role (`_own_role`: a hand-off, a helper) and
+        their callers (`Policy.named_caller`: the checks its charter names, by `agent`, that role's head `agent_ref` or
+        the delegate name the catalog declares for that head), its own role (`_own_role`: a hand-off, a helper) and
         community agents and skills, no other role: every one of `delegate`, `agent` and `agent_ref` it gives names the
         same one (`Policy.among_delegates`). A community entry starts on this PC only (the peer path
         carries no entry), and another PC takes a role by its name alone: the delegate is named there as `agent`. An
@@ -293,7 +293,7 @@ class Spawn(BaseModel):
             return False, None
         caller = run.agent if run.community is None else None
         named = policy.callable_by(caller)
-        calling = f"the roles naming it among their callers ({', '.join(named)}: agent=<one of them>)" if named else ""
+        calling = f"the roles naming it among their callers ({', '.join(named)}: agent=<one of them>, or its delegate name)" if named else ""
         own, unread = {}, None
         try:
             own = policy.own_delegates(run.agent, run.agent_ref) if run.community is None else {}
@@ -302,7 +302,7 @@ class Spawn(BaseModel):
         placed = machine is None or agent is not None   # another PC takes a role by its name alone
         if placed and policy.among_delegates(own, role=agent, reference=agent_ref, capability=delegate):
             return False, None
-        if placed and delegate is None and policy.named_caller(caller, role=agent, reference=agent_ref):
+        if placed and policy.named_caller(caller, role=agent, reference=agent_ref, capability=delegate):
             return False, None
         if unread is not None:
             return False, (f"the revision your run ({run.agent}) started at cannot be read ({unread}): the delegates it declares are "

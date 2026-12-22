@@ -449,20 +449,30 @@ class Policy:
             return []
         return sorted(role for role, relations in self.relations.items() if any(relation.caller == caller for relation in relations))
 
-    def named_caller(self, caller: str | None, *, role: str | None = None, reference: AgentRevisionRef | None = None) -> bool:
-        """Whether a start names one role calling `caller` by name (`callable_by`) and nothing else: the role by `role`, and
-        by `reference` only that role's head, the revision whose relations are read (never an earlier one, which may have
-        named other callers and held other tools); both given name the same role."""
-        if role is None and reference is None:
+    def named_caller(self, caller: str | None, *, role: str | None = None, reference: AgentRevisionRef | None = None,
+                     capability: str | None = None) -> bool:
+        """Whether a start names one role calling `caller` by name (`callable_by`) and nothing else: the role by `role`; by
+        `reference` only that role's head, the revision whose relations are read (never an earlier one, which may have
+        named other callers and held other tools); by `capability` the delegate name the catalog declares for it
+        (`CatalogSnapshot.delegated`, the pin the launch starts for a run declaring none: that head again). Every one given
+        names the same role."""
+        if role is None and reference is None and capability is None:
             return False
-        if reference is not None:
-            try:
-                head = self.catalog.snapshot.revision(reference) if self.catalog is not None else None
-            except CatalogConnectionError:
-                return False
-            if head is None or head.role_key is None or role not in (None, head.role_key):
-                return False
-            role = head.role_key
+        if self.catalog is None:
+            return reference is None and capability is None and role in self.callable_by(caller)
+        try:
+            if capability is not None:
+                declared = self.catalog.snapshot.delegated(capability)
+                if reference not in (None, declared):
+                    return False
+                reference = declared
+            if reference is not None:
+                head = self.catalog.snapshot.revision(reference)
+                if head.role_key is None or role not in (None, head.role_key):
+                    return False
+                role = head.role_key
+        except CatalogConnectionError:
+            return False
         return role in self.callable_by(caller)
 
     def provider_active(self, provider: str) -> bool:
