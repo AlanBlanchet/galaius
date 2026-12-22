@@ -908,6 +908,9 @@ REQUIRE_ROWS = [
     pytest.param("deployer", "community", None, {}, False, False, id="a-community-run-as-deployer"),
     pytest.param("deployer", None, None, {"GALAIUS_RUN_ID": "dep", "GALAIUS_PARENT_RUN_ID": "dep"}, False, True, id="the-person-naming-the-deployer-gains-nothing"),
     pytest.param("deployer", None, EDITOR, {"GALAIUS_RUN_ID": "dep"}, False, False, id="an-editor-agent-naming-the-deployer"),
+    pytest.param("deployer", None, None, {"GALAIUS_RUN_ID": "other"}, False, False, id="the-person-naming-another-role-is-held-to-it"),
+    pytest.param("backend-engineer", None, None, {"GALAIUS_RUN_ID": "other"}, False, True, id="the-person-naming-a-run-asks-as-its-role"),
+    pytest.param("deployer", None, None, {"GALAIUS_RUN_ID": "dep", Caller.THREAD[-1]: "conversation"}, False, False, id="an-agent-conversations-shell-naming-the-deployer"),
     pytest.param("deployer", None, EDITOR, {}, False, False, id="an-editor-agent-with-its-conversation-cleared"),
     pytest.param("deployer", None, None, {Caller.THREAD[-1]: "conversation"}, False, False, id="an-agent-conversations-shell"),
     pytest.param("deployer", None, None, {}, True, False, id="a-systemd-run-unit"),
@@ -929,9 +932,11 @@ REQUIRE_ROWS = [
 @pytest.mark.parametrize("role, scope, agent_unit, environment, unowned, allowed", REQUIRE_ROWS)
 def test_an_act_reserved_to_a_role_passes_its_runs_and_the_person_only(monkeypatch, capsys, tmp_path, role, scope, agent_unit, environment, unowned, allowed):
     """`galaius agents require-role deployer`, run first by `deploy.sh` (owner 2026-11-08 « it's only the service for the agent
-    that's supposed to deploy that's deploying »), reads who asks from the process (`Asker.here`): refused, it says who
-    asks in one line and exits 3."""
+    that's supposed to deploy that's deploying »), reads who asks as every gate does (`Asker.asking`): the process, and for
+    one outside every run the recorded run its variable names, which holds the person to that run's role and never makes
+    an agent's process that run. Refused, it says who asks in one line and exits 3."""
     register_run(run_id="dep", agent="deployer")
+    register_run(run_id="other", agent="backend-engineer")
     if scope not in (None, "gone"):
         register_run(run_id="asker", agent="deployer" if scope == "community" else scope,
                      **({"community": CommunityAgent(entry=uuid.UUID(int=7), kind="skill", title="Ship", author="someone/skills",

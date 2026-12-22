@@ -248,10 +248,16 @@ def agents_work_for(run_id: str) -> None:
 def agents_require_role(role: str) -> None:
     """Exit 0 when the process asking is a run of ROLE or the person at a terminal; else say who asks in one line and exit 3.
     A script reserving an act to one role runs it first: only the deployer ships (`deploy.sh`; owner 2026-11-08 « it's only
-    the service for the agent that's supposed to deploy that's deploying, right? »). Who asks is read from the process
-    (`messaging.Asker`), never from a variable: an agent outside galaius's runs and a `systemd-run` unit are no person."""
-    asker = messaging.Asker.here()
-    if asker.person or asker.role == role:
+    the service for the agent that's supposed to deploy that's deploying, right? »). Who asks is the one every gate reads
+    (`messaging.Asker.asking`): the run whose scope the process lives in, whatever its variables say; outside every run, the
+    recorded run its variable names, which holds the person's own process to that run's role and never makes an agent's
+    process that run (`Asker.may_do`); an agent outside galaius's runs and a `systemd-run` unit are no person."""
+    try:
+        asker = messaging.Asker.asking()
+    except ValueError as no_one:
+        print(f"REFUSED: only the {role} does this: {no_one}", file=sys.stderr)
+        raise SystemExit(3) from None
+    if asker.may_do(role):
         return
     print(f"REFUSED: only the {role} does this, and {asker.said()} asks; hand it to the {role} instead.", file=sys.stderr)
     raise SystemExit(3)

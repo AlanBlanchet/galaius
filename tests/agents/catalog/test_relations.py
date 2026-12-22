@@ -288,7 +288,7 @@ def test_a_run_never_messages_or_hands_off_to_another_projects_run(two_projects,
         "cleared-variable-send": lambda: _from_an_agents_process(monkeypatch) or _send_cli(capsys),
         "agent-passes-the-override": lambda: _from_an_agents_process(monkeypatch) or _send_cli(capsys, cross_project=True),
         "bogus-run-id-send": lambda: _from_an_agents_process(monkeypatch, "not-a-run") or _send_cli(capsys),
-        "forged-parent-continues": lambda: _from_an_agents_process(monkeypatch) or Spawn(
+        "forged-parent-continues": lambda: _from_an_agents_process(monkeypatch) or Spawn.asked(
             task="t", cwd=".", agent="main", parent_run_id=IDS["coordinator"], continues=IDS["coordinator"]).naming_refusal(),
     }[entry]()
     assert "the person's own act" in said if entry == "agent-passes-the-override" else "project shop" in said and "project site" in said, said
@@ -334,8 +334,8 @@ def test_a_coordinator_never_starts_inside_an_agents_conversation(two_projects, 
     """Owner 2026-10-27 « Why is there another Coordinator in your list of agents ? »: makers probing the product spawned
     `main` in scratch folders as their own children; each joined his conversation's agent list."""
     monkeypatch.setattr(messaging, "asking_run", lambda: asker and IDS[asker])
-    said = Spawn(task="t", cwd=str(two_projects["scratch"]), agent=agent, parent_run_id=IDS[asker or "lead"],
-                 continues=continues and IDS[continues]).naming_refusal()
+    said = Spawn.asked(task="t", cwd=str(two_projects["scratch"]), agent=agent, parent_run_id=IDS[asker or "lead"],
+                       continues=continues and IDS[continues]).naming_refusal()
     assert (said is not None) is refused, said
     assert not refused or "GALAIUS_AGENTS_DIR" in said
 
@@ -359,7 +359,7 @@ def test_a_spawn_never_names_a_parent_outside_the_conversation_of_the_run_asking
     """2026-11-24: `--parent-run-id` of another conversation sent the child's report there and the briefing session heard
     nothing for 93 min (third time: 10-16, 11-20)."""
     monkeypatch.setattr(messaging, "asking_run", lambda: IDS["lead"])
-    said = Spawn(task="t", cwd=".", agent="librarian", parent_run_id=IDS[parent]).naming_refusal()
+    said = Spawn.asked(task="t", cwd=".", agent="librarian", parent_run_id=IDS[parent]).naming_refusal()
     assert (said is not None) is refused
     if refused:
         assert "Spawn it without --parent-run-id" in said

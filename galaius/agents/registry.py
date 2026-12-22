@@ -63,7 +63,7 @@ from galaius.host.file_stamp import FileStamp
 from galaius.host.folder_changes import FolderChanges
 from galaius.host.pinned_directory import DescriptorDirectory, PinnedDirectory
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.host.processes import Detached, RunScope, detached_options, end_process_tree, platform_signals, process_ancestry, process_started, process_unit, return_free_memory
+from galaius.host.processes import Detached, RunScope, RunStarts, detached_options, end_process_tree, platform_signals, process_ancestry, process_started, process_unit, return_free_memory
 from galaius.upgrade.store import active_interpreter
 from galaius.mcp.registry import (
     _alive,  # generic pid liveness (Windows-safe, no signal sent)
@@ -402,8 +402,8 @@ class AgentRun(OlderTokens, ContextGauge):
     #: (out of memory) under its name, never under the pid. None off systemd or until it is known.
     unit: str | None = None
     #: The scopes its turns ran in, each with the InvocationID the user manager started it under, the last `SCOPES_KEPT`
-    #: (`_scopes_started_in`): what tells a scope this run was started in from one another process named like it
-    #: (`RunScope.made_for`); a process an earlier turn left in its scope still acts as this run.
+    #: (`_run_starts`), and of each scope a job of it announced before moving into it (`announce_scope`): what tells a
+    #: scope this run was started in from one another process named like it (`RunScope.unmade`); a process an earlier turn left in its scope still acts as this run.
     scopes: tuple[RunScope, ...] = ()
     #: How its process went away when it ended without saying so (`interrupted`); None otherwise.
     interruption: Interruption | None = None
@@ -1523,29 +1523,82 @@ def _run_unit(pid: int | None, run_id: str) -> str | None:
 SCOPES_KEPT = 16
 
 
-def _scopes_started_in(run_id: str) -> frozenset[str] | None:
-    """The InvocationIDs of the scopes run `run_id` was started in, for `RunScope.made_for`; None without a record here.
-    Read raw: who a process acts as never waits on a catalog, nor fails with it. The one place a record learns a scope:
-    the unit its OWN recorded process lives in now (`_run_unit`: never the unit of whoever asks), when the record holds
-    none of that name yet (a new turn, whichever build started it), with the InvocationID the user manager gives it."""
+def _recorded_scopes(raw: dict) -> list[RunScope]:
+    """The scopes a raw record holds, entries another build wrote otherwise left out."""
+    held = []
+    for each in raw.get("scopes") or ():
+        try:
+            held.append(RunScope.model_validate(each))
+        except ValueError:
+            continue
+    return [scope for scope in held if scope.unit is not None and (scope.invocation is not None or scope.awaited is not None)]
+
+
+def _change_scopes(run_id: str, change: Callable[[list[RunScope]], list[RunScope]]) -> bool:
+    """The scopes on run `run_id`'s record replaced by what `change` makes of them, read and written under its lock (a
+    learner and a job announcing its scope never overwrite each other); False without a record here."""
+    with record_lock(run_id):
+        try:
+            raw = json.loads(_read_private(_record_path(run_id)) or "null")
+        except (OSError, ValueError):
+            return False
+        if not isinstance(raw, dict) or raw.get("run_id") != run_id:
+            return False
+        before = _recorded_scopes(raw)
+        after = change(list(before))
+        if after != before:
+            _merge_record_locked(run_id, {"scopes": [each.model_dump() for each in after]})
+        return True
+
+
+def _run_starts(run_id: str) -> RunStarts | None:
+    """What run `run_id`'s record tells of where it was started, for `RunScope.unmade`; None without a record here.
+    Read raw: who a process acts as never waits on a catalog, nor fails with it. The one place a record learns a scope,
+    with the InvocationID the user manager gives it: the unit its OWN recorded process lives in now (`_run_unit`: never
+    the unit of whoever asks), when the record holds none of that name yet (a new turn, whichever build started it);
+    and the unit a process verified as the run announced before moving into it (`announce_scope`), once that process
+    lives in it. An announced scope whose process is gone before it was learned is forgotten. Its processes: the
+    recorded one and each announcing one, while they live."""
     try:
         raw = json.loads(_read_private(_record_path(run_id)) or "null")
     except (OSError, ValueError):
         return None
     if not isinstance(raw, dict) or raw.get("run_id") != run_id:
         return None
-    kept = [RunScope(unit=each.get("unit"), invocation=each.get("invocation")) for each in raw.get("scopes") or ()
-            if isinstance(each, dict) and isinstance(each.get("unit"), str) and isinstance(each.get("invocation"), str)]
+    kept = _recorded_scopes(raw)
+    known = {each.unit for each in kept if each.invocation is not None}
     pid, started = raw.get("pid"), raw.get("pid_started")
-    if isinstance(pid, int) and started is not None and process_started(pid) == started:
-        unit = _run_unit(pid, run_id)
-        if unit is not None and all(each.unit != unit for each in kept) and (scope := RunScope.of(unit)).invocation is not None:
-            kept = [*kept, scope][-SCOPES_KEPT:]
-            _update_fields(run_id, {"scopes": [each.model_dump() for each in kept]}, expected={"pid": pid})
-    return frozenset(each.invocation for each in kept)
+    process = (pid, started) if isinstance(pid, int) and started is not None and process_started(pid) == started else None
+    arrived = [unit] if process is not None and (unit := _run_unit(pid, run_id)) is not None and unit not in known else []
+    awaited = [each for each in kept if each.invocation is None]
+    arrived += [each.unit for each in awaited if process_started(each.awaited[0]) == each.awaited[1] and process_unit(each.awaited[0]) == each.unit]
+    gone = {each.unit for each in awaited if process_started(each.awaited[0]) != each.awaited[1]}
+    announcing = {each.unit: each.awaited for each in awaited}
+    learned = [scope.model_copy(update={"awaited": announcing.get(unit)}) for unit in arrived if (scope := RunScope.of(unit)).invocation is not None]
+    if learned or gone:
+        def change(held: list[RunScope]) -> list[RunScope]:
+            made = [each for each in held if each.invocation is not None]
+            made += [scope for scope in learned if scope.unit not in {each.unit for each in made}]
+            settled = {each.unit for each in made} | gone
+            return [*made[-SCOPES_KEPT:], *(each for each in held if each.invocation is None and each.unit not in settled)]
+        _change_scopes(run_id, change)
+    alive = {each.awaited for each in kept if each.awaited is not None and process_started(each.awaited[0]) == each.awaited[1]}
+    return RunStarts(invocations=frozenset(each.invocation for each in (*kept, *learned) if each.invocation is not None),
+                     processes=frozenset(alive | ({process} if process is not None else set())))
 
 
-RunScope.bind(_scopes_started_in)
+def announce_scope(run_id: str, unit: str, pid: int) -> bool:
+    """Run `run_id`'s record told that process `pid`, verified as that run by its caller (`galaius.agents.outlive`), is
+    about to move into scope `unit`, named for the run: the record learns that scope once the process lives in it
+    (`_run_starts`), so what runs there after the run's own scope is gone still acts as the run. False without a record
+    here, or for a unit not named for the run."""
+    started = process_started(pid)
+    if started is None or not is_run_scope(unit, run_id):
+        return False
+    return _change_scopes(run_id, lambda held: [*held, RunScope(unit=unit, awaited=(pid, started))])
+
+
+RunScope.bind(_run_starts)
 
 
 def _process_identity(pid: int | None, run_id: str) -> dict:

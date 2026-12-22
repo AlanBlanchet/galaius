@@ -396,7 +396,7 @@ class Spawn(BaseModel):
             return elsewhere
         if self.parent_run_id is None:
             return None
-        asking = messaging.asking_run()
+        asking = self.asker.run_id
         if asking is not None and self.parent_run_id != asking and reg.get_run(self.parent_run_id) is not None \
                 and reg.conversation_of(self.parent_run_id) != reg.conversation_of(asking):
             # Refused, never sent to both: its report wakes the conversation named, and the session that briefed it hears nothing
@@ -424,13 +424,13 @@ class Spawn(BaseModel):
         return None
 
     def _nested_coordinator(self) -> str | None:
-        """Why a coordinator role (`agent_turn_reviews.coordinators`) an agent run asks for (`messaging.asking_run`) may not
+        """Why a coordinator role (`agent_turn_reviews.coordinators`) an agent run asks for (`asker`) may not
         start inside that run's conversation: a coordinator heads a conversation, and one nested in it lists a second
         coordinator among its agents (owner 2026-10-27 « Why is there another Coordinator in your list of agents ? »: 25
         probe runs had joined conversations so). Taking over its own role's work (`taking_over`) and the person's own
         spawn pass; None then."""
         role = self._role_name()
-        if role not in Config().agent_turn_reviews.coordinators or messaging.asking_run() is None or self.taking_over() is not None:
+        if role not in Config().agent_turn_reviews.coordinators or self.asker.run_id is None or self.taking_over() is not None:
             return None
         return (f"{role} heads a conversation of its own, never one inside yours: to try it as the person would, spawn it with "
                 f"{UserPaths.AGENTS_OVERRIDE} set to a probe folder, which keeps it out of the person's runs; to hand your own work "
@@ -448,17 +448,17 @@ class Spawn(BaseModel):
         return parent.run_id
 
     def _asker(self) -> str | None:
-        """The run asking this spawn: the one this process descends from (`messaging.asking_run`, which no flag changes),
-        else its parent when that is a run here; None for the person."""
-        return messaging.asking_run() or (self.parent_run_id if self.parent_run_id and reg.get_run(self.parent_run_id) else None)
+        """The run asking this spawn: the one its entry read (`asker`, which no flag changes), else its parent when that
+        is a run here; None for the person."""
+        return self.asker.run_id or (self.parent_run_id if self.parent_run_id and reg.get_run(self.parent_run_id) else None)
 
     def _foreign(self, run_id: str) -> str | None:
         """Why run `run_id` (its parent, the run it continues) works for another project than the run asking this spawn
-        (`messaging.asking_run`: never the parent it names, which a caller picks), else than its parent, else than its
+        (`asker`: never the parent it names, which a caller picks), else than its parent, else than its
         folder (`relations.foreign_project`); None when one project, or `cross_project` (the person's own act)."""
         if self.cross_project:
             return None
-        return relations.foreign_project(messaging.asking_run() or self.parent_run_id, run_id, here=relations.folder_project(self.cwd))
+        return relations.foreign_project(self.asker.run_id or self.parent_run_id, run_id, here=relations.folder_project(self.cwd))
 
     def _foreign_folder(self) -> str | None:
         """Why its folder (`cwd`) is another project's than its conversation's (`relations.project`): one conversation

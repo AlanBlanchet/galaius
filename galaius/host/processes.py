@@ -16,7 +16,7 @@ import time
 import traceback
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import ClassVar, Self, TypeVar
+from typing import ClassVar, Literal, Self, TypeVar
 
 from pydantic import BaseModel, ConfigDict
 
@@ -579,6 +579,9 @@ _SYSTEM_PROGRAMS = "/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin"
 #: How long « not this run's scope » stands before the manager and the record are asked again (a record learns its scope
 #: a moment after launch; a manager under load answers late).
 _UNMADE_SECONDS = 5.0
+#: Why a scope named for a run is not that run's (`RunScope.unmade`): the user manager started it for someone else, or
+#: does not answer for it while the process in it does not descend from the run's recorded process.
+UnmadeScope = Literal["foreign", "unvouched"]
 
 
 def scope_invocation(unit: str) -> str | None:
@@ -601,56 +604,75 @@ def scope_invocation(unit: str) -> str | None:
     return shown.stdout.strip() or None
 
 
+class RunStarts(BaseModel):
+    """What a run's record tells of where the run was started: the InvocationIDs of the scopes it was started in, turn
+    after turn and job after job (`RunScope`), and its processes (pid, start time) that live: the recorded one, and the
+    one of each job it started to outlive its turn (`RunScope.awaited`), which its caller left at once."""
+
+    model_config = ConfigDict(frozen=True)
+
+    invocations: frozenset[str] = frozenset()
+    processes: frozenset[tuple[int, int]] = frozenset()
+
+
 class RunScope(BaseModel):
     """One start of a run's own scope: its unit and the InvocationID the user manager started it under, read together
-    (`of`) and recorded together (`AgentRun.scopes`)."""
+    (`of`) and recorded together (`AgentRun.scopes`). `awaited`: the process (pid, start time) that announced the scope
+    before it existed, verified as the run and about to move into it (`galaius.agents.outlive`): the scope's
+    InvocationID is learned once that process lives in it, and what descends from that process is the run's job."""
 
     model_config = ConfigDict(frozen=True)
 
     unit: str | None = None
     invocation: str | None = None
+    awaited: tuple[int, int] | None = None
 
     @classmethod
     def of(cls, unit: str | None) -> Self:
         """`unit` as the user manager holds it now; neither without a unit."""
         return cls(unit=unit, invocation=scope_invocation(unit)) if unit is not None else cls()
 
-    #: The InvocationIDs of the scopes a run was started in, turn after turn; None when this PC's registry holds no
-    #: record of the run. Bound by the registry, the one store of run records, which this module cannot import (`bind`).
-    _started_in: ClassVar[Callable[[str], frozenset[str] | None] | None] = None
+    #: What a run's record tells of its starts (`RunStarts`); None when this PC's registry holds no record of the run.
+    #: Bound by the registry, the one store of run records, which this module cannot import (`bind`).
+    _started_in: ClassVar[Callable[[str], RunStarts | None] | None] = None
     #: The (run, unit, cgroup) found to be a run's own in this process, for good: a cgroup is one start of one unit.
     _made: ClassVar[set[tuple[str, str, int]]] = set()
-    #: Those found not to be, each until the clock time it is asked again (`_UNMADE_SECONDS`).
-    _unmade: ClassVar[dict[tuple[str, str, int | None], float]] = {}
+    #: Those found not to be, each with why and until the clock time it is asked again (`_UNMADE_SECONDS`).
+    _unmade: ClassVar[dict[tuple[str, str, int | None], tuple[float, UnmadeScope]]] = {}
 
     @classmethod
-    def bind(cls, started_in: Callable[[str], frozenset[str] | None]) -> None:
+    def bind(cls, started_in: Callable[[str], RunStarts | None]) -> None:
         cls._started_in = started_in
 
     @classmethod
-    def made_for(cls, run: str, unit: str, pid: int) -> bool:
-        """Whether `unit`, a scope named for run `run` holding process `pid`, is one galaius started that run in
-        (2026-12-22: a process in a scope it named `galaius-run-<a live run's id>-<any nonce>.scope` itself was read as
-        that run, and started what that run's role starts): the user manager gives it an InvocationID the run's record
-        keeps. A scope of an earlier turn still alive is one; a scope anyone else started, under a new name or a
-        finished turn's, is none. A run with no record here is named as before (it starts and sends nothing: every gate
-        refuses a run without a record), as is every run in a process that reads no records."""
+    def unmade(cls, run: str, unit: str, pid: int) -> UnmadeScope | None:
+        """Why `unit`, a scope named for run `run` holding process `pid`, is not one that run was started in; None when it
+        is (2026-12-22: a process in a scope it named `galaius-run-<a live run's id>-<any nonce>.scope` itself was read as
+        that run, and started what that run's role starts). It is the run's when `pid` descends from one of the run's
+        processes (`RunStarts.processes`, read from the kernel: no manager asked), else when the user manager gives the scope an InvocationID the
+        run's record keeps: a scope of an earlier turn still alive, a job the run started to outlive its turn. A scope
+        anyone else started, under a new name or a finished turn's, is `foreign`; one the manager does not answer for,
+        its process tree not leading to the run, is `unvouched`. A run with no record here is named as before (it starts
+        and sends nothing: every gate refuses a run without a record), as is every run in a process that reads no records."""
         if cls._started_in is None:
-            return True
+            return None
         key = (run, unit, _cgroup_inode(pid))
         if key in cls._made:
-            return True
-        if cls._unmade.get(key, 0.0) > time.monotonic():
-            return False
-        started_in = cls._started_in(run)
-        if started_in is None:
-            return True
-        if (invocation := scope_invocation(unit)) is None or invocation not in started_in:
-            cls._unmade[key] = time.monotonic() + _UNMADE_SECONDS
-            return False
+            return None
+        until, why = cls._unmade.get(key, (0.0, None))
+        if why is not None and until > time.monotonic():
+            return why
+        started = cls._started_in(run)
+        if started is None or not started.processes.isdisjoint(((pid, process_started(pid)), *process_ancestry(pid))):
+            return None
+        invocation = scope_invocation(unit)
+        if invocation is None or invocation not in started.invocations:
+            why = "unvouched" if invocation is None else "foreign"
+            cls._unmade[key] = (time.monotonic() + _UNMADE_SECONDS, why)
+            return why
         if key[2] is not None:
             cls._made.add(key)
-        return True
+        return None
 
 
 def _cgroup_inode(pid: int) -> int | None:
@@ -688,33 +710,41 @@ def person_opened(pid: int) -> bool:
     return unit is not None and _PERSON_SCOPE.fullmatch(unit) is not None and unit_run(unit) is None
 
 
-def _run_scope_above(pid: int) -> tuple[str | None, bool]:
-    """(the run whose own scope holds `pid` or its nearest ancestor in one, whether a scope named for a run and not made
-    for it (`RunScope.made_for`) was passed over on the way)."""
-    passed = False
-    for candidate in (pid, *(ancestor for ancestor, _started in process_ancestry(pid))):
-        unit = process_unit(candidate)
-        if (run := unit_run(unit)) is None:
-            continue
-        if RunScope.made_for(run, unit, candidate):
-            return run, passed
-        passed = True
-    return None, passed
+class ScopeAbove(BaseModel):
+    """What the run scopes of a process and its ancestors say of who it acts as: `run`, whose own scope holds it or its
+    nearest ancestor in one; `passed`, why a scope named for a run was passed over on the way (`RunScope.unmade`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    run: str | None = None
+    passed: UnmadeScope | None = None
+
+    @classmethod
+    def of(cls, pid: int) -> Self:
+        passed = None
+        for candidate in (pid, *(ancestor for ancestor, _started in process_ancestry(pid))):
+            unit = process_unit(candidate)
+            if (run := unit_run(unit)) is None:
+                continue
+            if (why := RunScope.unmade(run, unit, candidate)) is None:
+                return cls(run=run, passed=passed)
+            passed = passed or why
+        return cls(passed=passed)
 
 
 def run_of_process(pid: int) -> str | None:
     """The run whose own scope holds `pid` or its nearest ancestor in one (`unit_run`, a scope that run was started in:
-    `RunScope.made_for`): `env -u`, `setsid` and a scope `systemd-run --scope` names leave a process in that scope, or
+    `RunScope.unmade`): `env -u`, `setsid` and a scope `systemd-run --scope` names leave a process in that scope, or
     below a process that is; a scope it named for another run is passed over, and the scope above it answers."""
-    return _run_scope_above(pid)[0]
+    return ScopeAbove.of(pid).run
 
 
-def in_unmade_run_scope(pid: int) -> bool:
-    """Whether `pid` lives in or below a scope named for a run that galaius did not start that run in, with no run's own
-    scope above it: a process that named its scope like a run's and left its starter, or one whose scope the user
-    manager does not vouch for. It is no run, and never the person (`Caller.unowned`)."""
-    run, passed = _run_scope_above(pid)
-    return run is None and passed
+def unmade_run_scope(pid: int) -> UnmadeScope | None:
+    """Why `pid` lives in or below a scope named for a run that is not that run's (`RunScope.unmade`), with no run's own
+    scope above it; None when it does not: a process that named its scope like a run's and left its starter, or one
+    whose scope the user manager does not vouch for. It is no run, and never the person (`Caller.unowned`)."""
+    above = ScopeAbove.of(pid)
+    return above.passed if above.run is None else None
 
 
 def process_unit(pid: int) -> str | None:

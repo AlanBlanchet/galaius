@@ -575,6 +575,18 @@ def retract(run_id: str, message_id: str, *, by: StopActor | None) -> RetractOut
 #: Why a process `systemd-run` started may not send or spawn as no run (`Caller.unowned`).
 UNOWNED = ("this command runs in a unit systemd-run started, outside every run: it acts as no run and is not the person. "
            "Run it from your own run, or let the person run it in his terminal.")
+#: Said to a process in a scope named for a run that nothing vouches for just now (`Caller.unvouched`).
+UNVOUCHED = ("this command runs in a scope named for a run, which this computer's user manager did not vouch for in time and "
+             "whose process tree does not lead to that run: it acts as no run and is not the person. Run it again from your own run.")
+
+
+def no_one() -> str | None:
+    """Why the process asking acts as no run and is not the person either (`Caller.unowned`): `UNOWNED`, or `UNVOUCHED`
+    when only an answer is missing; None when it is someone."""
+    caller = Caller.current()
+    if not caller.unowned():
+        return None
+    return UNVOUCHED if caller.unvouched() else UNOWNED
 
 
 def sender_id(environment: Mapping[str, str] | None = None) -> str:
@@ -584,8 +596,8 @@ def sender_id(environment: Mapping[str, str] | None = None) -> str:
     environ = Caller.environ(environment)
     if (run := environ.get("GALAIUS_RUN_ID")) is not None and run:
         return run
-    if environment is None and Caller.current().unowned():
-        raise ValueError(UNOWNED)
+    if environment is None and (refused := no_one()) is not None:
+        raise ValueError(refused)
     # Read from the process when it is this one's own (`Asker`: an agent CLI among its ancestors), else from the environment named.
     if Asker.here().outside_runs if environment is None else any(environ.get(name) for name in Caller.THREAD):
         return reg.session_sender(next((value for name in Caller.THREAD if (value := environ.get(name))), ""))
@@ -597,11 +609,12 @@ class Asker(BaseModel):
     run whose scope or process tree it lives in (`Caller.scope_run`, `reg.ancestor_run`); else `session` when it is an
     agent CLI's conversation the person opened himself (`_own_session`: his editor's, his terminal's); else `anonymous`
     when it is any other agent's process outside galaius's runs (an agent CLI under a daemon, an agent conversation's
-    variable, a `systemd-run` unit, a process working for every run); else `person`, the person at a terminal. The one
-    reading of who calls behind a role's relation (`spawn_line.Spawn.relation_refusal`) and `galaius agents require-role`
-    (owner 2026-11-08 « We need to actually control them correctly »). A process of the same user can still leave every
-    tree (`setsid` from an editor's agent, then read as the person, whom no relation refuses): a guardrail, not a
-    boundary."""
+    variable, a `systemd-run` unit, a process working for every run); else `person`, the person at a terminal (`here`).
+    What a gate judges is `asking`: `here`, and the recorded run a process outside every run names by its variable; the
+    one reading behind what a start may reach, a role's relation (`spawn_line.Spawn.reach`, `relation_refusal`) and
+    `galaius agents require-role` (owner 2026-11-08 « We need to actually control them correctly »). A process of the
+    same user can still leave every tree (`setsid` from an editor's agent, then read as the person, whom no relation
+    refuses): a guardrail, not a boundary."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -610,6 +623,9 @@ class Asker(BaseModel):
     #: a `session`'s is `COORDINATOR`.
     run_id: str | None = None
     role: str | None = None
+    #: What the process alone reads as (`here`), when its run is named only by its variable (`asking`): the variable holds
+    #: it to that run in every gate, and never makes an agent's process that run where being it grants an act (`may_do`).
+    outside: Literal["person", "session", "anonymous"] | None = None
 
     #: The role a session the person opened himself asks as: the one heading his conversations, so every role answering
     #: a coordinator run answers the coordinator he talks to in his editor (owner 2026-12-21 « some of them need to talk to
@@ -634,18 +650,29 @@ class Asker(BaseModel):
 
     @classmethod
     def asking(cls) -> Asker:
-        """Who asks a start from this process, read once at the start's edge: the one `spawn_line.Spawn.reach` judges and
-        the spawn keeps for its relation (`Spawn.relation_refusal`). The run `asking_run` names asks as that run: the one
-        `here` reads, and, for a process outside every run's scope and tree, the run `GALAIUS_RUN_ID` names when it has a
-        record (a process its run let go of stays held to what that run starts, never read as the person); a run with no
-        record here asks as no role. No run asking: `here`. A process `systemd-run` started is no one (`ValueError`,
-        `UNOWNED`)."""
-        if Caller.current().unowned():
-            raise ValueError(UNOWNED)
+        """Who asks a gate from this process, read once at its edge: the one `spawn_line.Spawn.reach` judges and the spawn
+        keeps for its relation (`Spawn.relation_refusal`), and the one `galaius agents require-role` answers for. The run
+        `asking_run` names asks as that run: the one `here` reads, and, for a process outside every run's scope and tree,
+        the run `GALAIUS_RUN_ID` names when it has a record (a process its run let go of stays held to what that run
+        does, never read as the person); a run with no record here asks as no role. No run asking: `here`. A process
+        that is no one (`no_one`: a unit `systemd-run` started, a scope nothing vouches for) is refused (`ValueError`)."""
+        if (refused := no_one()) is not None:
+            raise ValueError(refused)
+        here = cls.here()
         if (asking := asking_run()) is None:
-            return cls.here()
+            return here
         run = reg.get_run(asking)
-        return cls(kind="run", run_id=asking, role=run.agent if run is not None and run.community is None else None)
+        return cls(kind="run", run_id=asking, role=run.agent if run is not None and run.community is None else None,
+                   outside=here.kind if here.kind != "run" else None)
+
+    def may_do(self, role: str) -> bool:
+        """Whether it passes an act reserved to `role` (`galaius agents require-role`): the person, or a run of that role.
+        A run named only by its variable (`outside`) passes as that role where the process itself is the person's (he
+        gains nothing by naming a run, and is held to its role); an agent's process outside galaius's runs never becomes
+        a run by a variable (code-reviewer r1 B1: no variable makes a process the deployer)."""
+        if self.outside is None:
+            return self.person or self.role == role
+        return self.outside == "person" and self.role == role
 
     @staticmethod
     def _agent_above(pid: int) -> int | None:
@@ -667,7 +694,8 @@ class Asker(BaseModel):
     def said(self) -> str:
         """Who it is, in a sentence."""
         if self.run_id is not None:
-            return f"run {reg.short_id(self.run_id)}" + (f" ({self.role})" if self.role else "")
+            run = f"run {reg.short_id(self.run_id)}" + (f" ({self.role})" if self.role else "")
+            return run if self.outside in (None, "person") else f"an agent outside galaius's runs, naming {run} by a variable,"
         if self.kind == "session":
             return f"a session the person opened ({self.role})"
         return "the person" if self.person else "an agent outside galaius's runs"
@@ -692,8 +720,8 @@ def send_refusal(run_id: str, *, cross_project: bool = False) -> str | None:
     """Why this process (`asking_run`) may not message run `run_id`: the run it reaches (`relations.live`) works for
     another project (`relations.foreign_project`). `cross_project` lifts it at the person's terminal only
     (`relations.person_override_refusal`)."""
-    if Caller.current().unowned():
-        return UNOWNED
+    if (refused := no_one()) is not None:
+        return refused
     if cross_project:
         return relations.person_override_refusal()
     target = reg.resolve_run_id(run_id)

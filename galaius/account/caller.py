@@ -21,7 +21,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from galaius.host.processes import in_unmade_run_scope, process_unit, run_of_process, transient_service
+from galaius.host.processes import process_unit, run_of_process, transient_service, unmade_run_scope
 
 #: The variables naming the run a process acts as (its launch sets both to the run's id).
 RUN_VARIABLES = ("GALAIUS_RUN_ID", "GALAIUS_PARENT_RUN_ID")
@@ -82,11 +82,16 @@ class Caller(BaseModel):
 
     def unowned(self) -> bool:
         """Whether its process runs in a service `systemd-run` started (`processes.transient_service`), whatever name it
-        was given, or in a scope named for a run that galaius did not start that run in, no run's own scope above it
-        (`processes.in_unmade_run_scope`): it may act as no run and is not the person either (2026-10-21: an agent sent
+        was given, or in a scope named for a run that is not that run's, no run's own scope above it
+        (`processes.unmade_run_scope`): it may act as no run and is not the person either (2026-10-21: an agent sent
         a message as the person from such a unit, then from one it named like galaius's own; 2026-12-22: a scope the
         user manager could not vouch for was passed over, and its process read as the person)."""
-        return not self._for_no_run and (transient_service(process_unit(self.pid)) or in_unmade_run_scope(self.pid))
+        return not self._for_no_run and (transient_service(process_unit(self.pid)) or unmade_run_scope(self.pid) is not None)
+
+    def unvouched(self) -> bool:
+        """Whether it is no one (`unowned`) only for want of an answer: the user manager did not say whose the scope
+        named for a run is, and its process tree does not lead to that run. Asked again, it may be that run."""
+        return not self._for_no_run and unmade_run_scope(self.pid) == "unvouched"
 
     @classmethod
     def here(cls) -> "Caller":

@@ -584,8 +584,8 @@ UNANSWERED = ("A card he does not answer decides nothing, its act stays not done
 def _ask(subject: str, question: str, options: list[QuestionOption], recommended: int, criticality: Criticality, reason: str) -> str:
     """`ask_owner`'s posting (a record write): what the asking agent reads back, a refusal included. The asker is the run
     whose process scope the caller lives in (`messaging.asking_run`): no environment variable it could clear moves it."""
-    if Caller.current().unowned():
-        return f"ERROR: {messaging.UNOWNED}"
+    if (no_one := messaging.no_one()) is not None:
+        return f"ERROR: {no_one}"
     if (run_id := messaging.asking_run()) is None:
         return "ERROR: this is the owner's own conversation: he reads you here, ask him in your answer."
     try:
@@ -681,8 +681,8 @@ def _telling_run() -> str | None:
 
 def _tell(subject: str, news: str, why: str, link: str | None) -> str:
     """`tell_owner`'s posting: a news item (`OwnerQuestion`, kind `news`) on the asking run's record, beside its questions."""
-    if Caller.current().unowned():
-        return f"ERROR: {messaging.UNOWNED}"
+    if (no_one := messaging.no_one()) is not None:
+        return f"ERROR: {no_one}"
     if (run_id := _telling_run()) is None:
         return ("ERROR: not told: this conversation has no agent run to carry it yet (its news rides on its newest launched agent): "
                 "launch one first, or say it in your answer.")
