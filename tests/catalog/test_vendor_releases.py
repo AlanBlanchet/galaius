@@ -23,7 +23,7 @@ from tests.support.models import catalog_of
 def _row(model_id: str) -> dict:
     return {"id": model_id, "name": model_id, "context_length": 200_000,
             "pricing": {"prompt": "0.000005", "completion": "0.000025"},
-            "architecture": {"input_modalities": ["text", "image"]}}
+            "architecture": {"input_modalities": ["text", "image"]}, "created": int(time.time()) - 3600}
 
 
 def _serve(monkeypatch, *ids: str) -> list[str]:
@@ -88,6 +88,7 @@ def test_a_release_on_the_vendor_list_reaches_every_list_by_itself(board, monkey
             assert model.provider == providers[vendor]
             assert model.intelligence_score is None, "no board measures it yet: no score is invented"
             assert model.input_cost_per_million == 5.0, "the list's own price comes with it"
+            assert time.time() - model.listed_at < 7200, "and the day the vendor listed it, what a screen calls new"
         assert not any(":" in model_id for model_id in registry), "a reseller variant is never a model of its own"
         assert "unmeasured-x" not in registry, "an unmeasured model of a vendor no program runs stays out"
 

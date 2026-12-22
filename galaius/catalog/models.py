@@ -44,6 +44,9 @@ class ModelInfo:
     #: Artificial Analysis capability score, when the registry knows one. Carried here so a
     #: picker row can show measured competence, not just name.
     intelligence_score: float | None = None
+    #: When the vendor list first named it (epoch seconds, OpenRouter's `created`): what makes a release of the week
+    #: "new" on a screen before any board measures it. None: the list does not say.
+    created: float | None = None
 
 
 @dataclass(frozen=True)
@@ -107,6 +110,7 @@ def _from_openrouter(payload: dict) -> list[ModelInfo]:
             input_cost_per_token=_num(pricing.get("prompt")),
             output_cost_per_token=_num(pricing.get("completion")),
             input_modalities=tuple(arch.get("input_modalities") or ()),
+            created=_num(raw.get("created")),
         ))
     return out
 
@@ -419,6 +423,7 @@ def _read_cache() -> Catalog | None:
             input_cost_per_token=m.get("input_cost_per_token"),
             output_cost_per_token=m.get("output_cost_per_token"),
             input_modalities=tuple(m.get("input_modalities") or ()),
+            created=m.get("created"),
         ) for m in raw["models"]]
     except Exception:
         return None  # a truncated or hand-edited cache is not worth a crash

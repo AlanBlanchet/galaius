@@ -67,7 +67,7 @@ class RegistryMixin:
         row = cls.by_id(id) or next((x for x in cls._registry if x.catalog_id == id), None)
         if row is None:
             return ""
-        entry = row.model_dump(mode="json", exclude={"intelligence_score"})
+        entry = row.model_dump(mode="json", exclude={"intelligence_score", "listed_at"})
         entry["capabilities"] = sorted(entry["capabilities"])   # a set's order changes with every process
         return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -152,6 +152,9 @@ class Model(RegistryMixin, BaseModel):
     #: Capability score from the catalog — what best-first ordering sorts on. None for a model
     #: nobody has scored, which sorts LAST rather than first: unknown is not the same as good.
     intelligence_score: float | None = None
+    #: When the live vendor list first named it (epoch seconds; `ModelInfo.created`): a release of the week shows as new
+    #: while no board has measured it yet. None: no list says.
+    listed_at: float | None = None
     supports_structured_output: bool = False
     coord_format: CoordFormat | None = None
 
@@ -890,7 +893,8 @@ class Model(RegistryMixin, BaseModel):
             known = {bare_model_name(model_id) for model_id in rows}
             # No board, nothing to merge: never fetched then, as an offline fetch falls back to litellm's map (~2.5 s at
             # every boot, the MCP server's included).
-            for info in load_catalog().models if scores else ():
+            listed = load_catalog().models if scores else []
+            for info in listed:
                 key = bare_model_name(info.id)
                 vendor, _, name = info.id.partition("/")
                 provider = VENDOR_PROVIDERS.get(vendor)
@@ -906,6 +910,14 @@ class Model(RegistryMixin, BaseModel):
                     "supports_vision": "image" in info.input_modalities,
                 }
             cls.merge_ranked(scores, rows)
+            # Each model's first listing under any reseller's spelling, whichever source registered it.
+            created: dict[str, float] = {}
+            for info in listed:
+                if info.created:
+                    key = bare_model_name(info.id)
+                    created[key] = min(info.created, created.get(key, info.created))
+            for model in cls._registry:
+                model.listed_at = created.get(bare_model_name(model.id))
         except Exception:
             _log.debug("board pricing unavailable; using the bundled catalog", exc_info=True)
         try:
