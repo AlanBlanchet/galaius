@@ -81,6 +81,17 @@ def test_the_bell_is_rung_on_the_file_a_session_was_told_to_watch_and_says_when_
     assert not editor_hook.ring(tmp_path, OTHER)
 
 
+def test_each_bell_changes_the_file_even_when_the_clock_has_not_moved(tmp_path: Path, monkeypatch) -> None:
+    """Windows moves `time_ns` every ~16 ms: two bells in that window still write two different contents."""
+    monkeypatch.setattr(editor_hook.time, "time_ns", lambda: 1_797_896_865_364_271_600)
+    told = editor_hook.watched(tmp_path, SESSION)
+    seen = [told.read_text()]
+    for _ in range(2):
+        assert editor_hook.ring(tmp_path, SESSION)
+        seen.append(told.read_text())
+    assert len(set(seen)) == 3, seen
+
+
 def test_what_an_editor_closed_without_reading_leaves_once_in_order_and_no_hook_hands_it_any_more(tmp_path: Path) -> None:
     """One waiting, and one a hook handed that no transcript shows (a session closed under it), leave together, out of a
     reopened session's reach; a caller that died before opening their turns is given them again; one read never leaves."""

@@ -208,10 +208,12 @@ def wake_file(inbox: Path, session_id: str) -> Path:
     return inbox / f"{session_id}{WAKE}"
 
 
-def _written(path: Path, flags: int) -> None:
+def _written(path: Path, flags: int, after: int = 0) -> None:
+    """`path` now holds a number above `after`: its content changes on every write, even where the clock moves only every
+    ~16 ms (Windows) and two writes read the same `time_ns`."""
     descriptor = os.open(path, os.O_WRONLY | flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(str(time.time_ns()))
+        handle.write(str(max(time.time_ns(), after + 1)))
 
 
 def watched(inbox: Path, session_id: str) -> Path:
@@ -224,8 +226,10 @@ def watched(inbox: Path, session_id: str) -> Path:
 def ring(inbox: Path, session_id: str) -> bool:
     """Wake `session_id`, at rest, for what is kept for it: the file its Claude Code watches is written, which runs this hook
     there (`WAKE_EVENTS`). False: it watches none (opened before this hook was there), and hears nothing."""
+    path = wake_file(inbox, session_id)
     try:
-        _written(wake_file(inbox, session_id), os.O_TRUNC)
+        before = path.read_text(encoding="utf-8")
+        _written(path, os.O_TRUNC, int(before) if before.isdigit() else 0)
     except FileNotFoundError:
         return False
     return True
