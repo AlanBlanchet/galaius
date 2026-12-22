@@ -565,9 +565,71 @@ _RUN_SCOPE = re.compile(re.escape(RUN_SCOPE_PREFIX) + r"([0-9a-f]{8}-[0-9a-f]{4}
 
 
 def unit_run(unit: str | None) -> str | None:
-    """The run whose own scope `unit` is; None for any other unit."""
+    """The run `unit` is named for as its own scope; None for any other unit. A name alone proves nothing: any process of
+    the user starts a scope under any name (`scope_made_for`)."""
     found = _RUN_SCOPE.fullmatch(unit or "")
     return found.group(1) if found else None
+
+
+#: How long the user manager may take to say a unit's InvocationID before the unit is read as unverified.
+_INVOCATION_SECONDS = 5.0
+
+
+def scope_invocation(unit: str) -> str | None:
+    """The InvocationID the user manager gave live unit `unit`: one per start of a unit, which no process sets and no
+    later unit of the same name gets again. None where the manager holds no such unit, does not answer in time, or there
+    is no user manager."""
+    systemctl = shutil.which("systemctl")
+    if systemctl is None:
+        return None
+    try:
+        shown = subprocess.run([systemctl, "--user", "show", "--property=InvocationID", "--value", "--", unit],
+                               capture_output=True, text=True, timeout=_INVOCATION_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return shown.stdout.strip() or None
+
+
+class RunScopes:
+    """Which scopes named for a run are the ones galaius started that run in (2026-12-22: a process in a scope it named
+    `galaius-run-<a live run's id>-<any nonce>.scope` itself was read as that run, and started what that run's role
+    starts). A run's record keeps the InvocationID of the scope its own process lives in; a scope named for it counts only
+    under that id, so one started by anyone else, under a new name or a finished turn's, is no run's scope."""
+
+    #: What a run's record keeps of its own scope, (unit, InvocationID); None when this PC's registry holds no record of
+    #: the run. Bound by the registry, the one store of run records, which this module cannot import (`bind`).
+    _recorded: ClassVar[Callable[[str], tuple[str | None, str | None] | None] | None] = None
+    #: The (run, unit, cgroup) already found to be a run's own in this process: a cgroup is one start of one unit.
+    _made: ClassVar[set[tuple[str, str, int]]] = set()
+
+    @classmethod
+    def bind(cls, recorded: Callable[[str], tuple[str | None, str | None] | None]) -> None:
+        cls._recorded = recorded
+
+    @classmethod
+    def made_for(cls, run: str, unit: str, pid: int) -> bool:
+        """Whether `unit`, a scope named for run `run` holding process `pid`, is the one that run was started in. A run
+        with no record here is named as before (it starts and sends nothing: every gate refuses a run without a record),
+        as is every run in a process that reads no records."""
+        if cls._recorded is None or (recorded := cls._recorded(run)) is None:
+            return True
+        cgroup = _cgroup_inode(pid)
+        if cgroup is not None and (run, unit, cgroup) in cls._made:
+            return True
+        made = recorded[1] is not None and recorded[0] == unit and scope_invocation(unit) == recorded[1]
+        if made and cgroup is not None:
+            cls._made.add((run, unit, cgroup))
+        return made
+
+
+def _cgroup_inode(pid: int) -> int | None:
+    """The inode of the cgroup holding `pid`: one per cgroup ever made, so a unit started again under a name is another."""
+    try:
+        lines = Path(f"/proc/{pid}/cgroup").read_text().splitlines()
+        path = next((line.partition("::")[2] for line in lines if line.startswith("0::")), "")
+        return os.stat(f"/sys/fs/cgroup{path}").st_ino if path else None
+    except OSError:
+        return None
 
 
 def transient_service(unit: str | None) -> bool:
@@ -596,10 +658,12 @@ def person_opened(pid: int) -> bool:
 
 
 def run_of_process(pid: int) -> str | None:
-    """The run whose own scope holds `pid` or its nearest ancestor in one (`unit_run`): `env -u`, `setsid` and a scope
-    `systemd-run --scope` names leave a process in that scope, or below a process that is."""
+    """The run whose own scope holds `pid` or its nearest ancestor in one (`unit_run`, the scope that run was started in:
+    `RunScopes.made_for`): `env -u`, `setsid` and a scope `systemd-run --scope` names leave a process in that scope, or
+    below a process that is; a scope it named for another run is passed over, and the scope above it answers."""
     for candidate in (pid, *(ancestor for ancestor, _started in process_ancestry(pid))):
-        if (run := unit_run(process_unit(candidate))) is not None:
+        unit = process_unit(candidate)
+        if (run := unit_run(unit)) is not None and RunScopes.made_for(run, unit, candidate):
             return run
     return None
 

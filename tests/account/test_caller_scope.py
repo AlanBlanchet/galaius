@@ -5,6 +5,7 @@ scopes of the process and its ancestors, never from its environment or a unit's 
 import subprocess
 import sys
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +13,8 @@ from galaius.account import caller as caller_module
 from galaius.host import processes
 from galaius.agents import messaging
 from galaius.agents import registry as reg
+from galaius.agents import spawn_line
+from galaius.agents.policy import Policy
 from galaius.agents.spawn_line import Spawn
 from galaius.account.caller import Caller
 
@@ -49,6 +52,42 @@ def test_a_process_acts_as_the_run_whose_scope_holds_it_or_an_ancestor(monkeypat
         if sender == RUN:
             assert asking.environment["GALAIUS_PARENT_RUN_ID"] == RUN
             assert Spawn.asked(task="review it", cwd=".", agent="code-reviewer").parent_run_id == RUN   # never outside its tree
+
+
+OWN = str(uuid.UUID(int=12 << 96))
+OWN_SCOPE = f"galaius-run-{OWN}-0badc0de.scope"
+FORGED = f"galaius-run-{RUN}-f0f0f0f0.scope"
+
+
+@pytest.mark.parametrize(("units", "live", "acts_as"), [
+    ([SCOPE], {SCOPE: "a"}, RUN),
+    ([FORGED, OWN_SCOPE], {SCOPE: "a", FORGED: "f", OWN_SCOPE: "o"}, OWN),
+    ([SCOPE, OWN_SCOPE], {SCOPE: "b", OWN_SCOPE: "o"}, OWN),
+    ([FORGED], {SCOPE: "a", FORGED: "f"}, None),
+    ([SCOPE], {}, None),
+], ids=["the scope the run was started in", "a scope named for a live run by another run's process", "a finished turn's scope name started again",
+        "a scope named for a live run, its starter gone", "the user manager does not answer"])
+def test_a_scope_named_for_a_run_counts_only_when_that_run_was_started_in_it(monkeypatch, units, live, acts_as):
+    """2026-12-22: a process in `systemd-run --user --scope --unit=galaius-run-<a live run's id>-<nonce>.scope` was read as
+    that run and started what its role starts. `units`: the unit of the asking process, then of each ancestor; `live`: the
+    InvocationID the user manager gives each unit now. The run named starts any agent, the asking one its own role's."""
+    chain = {ASKING + depth: unit for depth, unit in enumerate(units)}
+    runs = {RUN: SimpleNamespace(agent=None, community=None, agent_ref=None), OWN: SimpleNamespace(agent="critic", community=None, agent_ref=None)}
+    monkeypatch.setattr(processes, "process_unit", chain.get)
+    monkeypatch.setattr(processes, "process_ancestry", lambda pid: tuple((other, None) for other in chain if other > pid))
+    monkeypatch.setattr(processes, "scope_invocation", live.get)
+    monkeypatch.setattr(processes, "_cgroup_inode", lambda pid: None)
+    monkeypatch.setattr(processes.RunScopes, "_recorded", {RUN: (SCOPE, "a"), OWN: (OWN_SCOPE, "o")}.get)
+    monkeypatch.setattr(caller_module, "process_unit", chain.get)
+    monkeypatch.setattr(caller_module, "run_of_process", processes.run_of_process)
+    monkeypatch.setattr(caller_module, "transient_service", lambda unit: False)
+    monkeypatch.setattr(reg, "get_run", runs.get)
+    monkeypatch.setattr(spawn_line, "load_policy", lambda: Policy(agent_tools={"critic": ["Read"]}))
+    assert processes.run_of_process(ASKING) == acts_as
+    if acts_as is not None:
+        with Caller(environment={}, cwd=".", pid=ASKING).bound():
+            free, refused = Spawn.reach(None, None, agent="backend-engineer")
+        assert (free, refused is None) == (acts_as == RUN, acts_as == RUN) and (acts_as == RUN or "your role (critic)" in refused)
 
 
 def test_the_dispatcher_acts_as_no_run_though_a_run_started_it(monkeypatch):
