@@ -19,7 +19,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -117,7 +117,6 @@ class TurnReviewWatch(BaseModel):
         person said in those turns carries; each mark moves to that end. A run another took over from is reviewed with that
         one: the answer he reads last is there, and what he said to either is looked at once."""
         asks, asked = [], handback.Asked.of(records)
-        successors = {run.successor for run in records if run.successor}
         on_record = {run.run_id for run in records}
         replaced = {run.run_id: run.successor for run in records if run.successor and (run.successor in on_record or reg.in_line(run.successor))}
         for run in records:
@@ -128,7 +127,7 @@ class TurnReviewWatch(BaseModel):
             if not owed or not _settled(run, asked):
                 continue
             before = _took_over(run, records, replaced)
-            everything = _said(run, before, successors)
+            everything = _said(run, before)
             for review in owed:
                 key = Marks.key(review.role, run.run_id)
                 since = max([self.started, *(marks.reviewed.get(Marks.key(review.role, link.run_id), 0.0) for link in (run, *before))])
@@ -169,7 +168,7 @@ def _took_over(run: reg.AgentRun, records: Sequence[reg.AgentRun], replaced: Map
     return list(found.values())
 
 
-def _said(run: reg.AgentRun, before: Sequence[reg.AgentRun], successors: Collection[str]) -> list[Said]:
+def _said(run: reg.AgentRun, before: Sequence[reg.AgentRun]) -> list[Said]:
     """What the person said to `run`, to those it took over from (`before`), and to each run whose work one of them
     continues (`relations.lineage`), up to the end of its last turn, oldest first: his messages (never the runtime's
     resume), and the words that started a run when they did (`_launched_by_person`)."""
@@ -179,8 +178,8 @@ def _said(run: reg.AgentRun, before: Sequence[reg.AgentRun], successors: Collect
     for link in links.values():
         said += [Said(at=event.at, text=event.text) for event in reg.read_messages(link.run_id)
                  if event.from_run == reg.PERSON_SENDER and event.to_run == link.run_id and event.at <= until and event.text != reg.RESUME_BRIEF]
-        if _launched_by_person(link, successors) and (link.started_at or 0.0) <= until:
-            said.append(Said(at=link.started_at or 0.0, text=link.task))
+        if _launched_by_person(link) and (link.started_at or 0.0) <= until:
+            said.append(Said(at=link.started_at or 0.0, text=link.own_task))
     return sorted(said, key=lambda words: words.at)
 
 
@@ -199,10 +198,11 @@ def _settled(run: reg.AgentRun, asked: handback.Asked) -> bool:
             and not handback.owes_reports(run.run_id, asked))
 
 
-def _launched_by_person(run: reg.AgentRun, successors: Collection[str]) -> bool:
-    """Whether the person's words started `run`: a root run no other run asked or handed its asks to, and none that took
-    over from another (`successors`): the runtime wrote that one's task (2026-12-21: a review was handed it as his message)."""
-    return run.parent_run_id is None and not run.asked_by and not run.inherited_asks and run.run_id not in successors
+def _launched_by_person(run: reg.AgentRun) -> bool:
+    """Whether the person's words started `run`: a root run no other run asked or handed its asks to, whose start the web
+    said he wrote (`AgentRun.own_task`). 2026-12-21: a successor's brief and a rewrite asked as a workflow step were each
+    reviewed as his message, and a coordinator acted on one he never wrote."""
+    return run.parent_run_id is None and not run.asked_by and not run.inherited_asks and bool(run.own_task)
 
 
 def brief(run: reg.AgentRun, told: Sequence[Said], before: Sequence[reg.AgentRun], review: TurnReview, signal: str, reviews: TurnReviews) -> str:

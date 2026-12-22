@@ -231,6 +231,22 @@ def test_with_the_fence_on_an_agent_writes_its_own_project_folder_only(base: Pat
         _answer(agents, _request("start", root=PROJECTS_ROOT, role="app-engineer", text="tidy"))
 
 
+@pytest.mark.parametrize(("said", "kept"), [
+    ({"origin": "typed"}, "range mes fichiers"),
+    ({"origin": "carried", "own_words": "range"}, "range"),
+    ({"origin": "relayed"}, ""),
+    ({}, ""),                       # a workflow step, a server that does not say: none of his words
+])
+def test_a_start_keeps_the_words_he_wrote_himself(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: dict, kept: str) -> None:
+    """2026-12-21: a rewrite asked as a workflow step started a coordinator here, and its prompt was reviewed as his message."""
+    from tests.support import register_run
+    run_id = uuid4()
+    register_run(str(run_id), agent="main", name="main")
+    _launches(monkeypatch, run_id)
+    _answer(_agents(base, tmp_path), _request("start", root="project", role="main", text="range mes fichiers", **said))
+    assert reg.get_run(str(run_id)).own_task == kept
+
+
 def test_folders_lists_plain_subfolders_only(base: Path, tmp_path: Path) -> None:
     agents = _agents(base, tmp_path)
     assert _answer(agents, _request("folders")).roots == (PROJECTS_ROOT, "project")

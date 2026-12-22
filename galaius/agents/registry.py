@@ -377,6 +377,9 @@ class AgentRun(OlderTokens, ContextGauge):
     kind: RunKind = "process"
     #: None: not recorded (an older galaius, a session found here): it leaves a login only when its vendor refuses it.
     origin: RunOrigin | None = None
+    #: The words of its task the person wrote himself, as the web's signed start said (`AgentStartSpec.origin`: all of a
+    #: `typed` one, the `own_words` of a `carried` one); "" for any other start: a workflow step, an agent's, a successor's.
+    own_task: str = ""
     provider: str
     name: str
     task: str = ""

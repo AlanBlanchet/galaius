@@ -53,16 +53,21 @@ def asked(monkeypatch) -> list[dict[str, str]]:
     return calls
 
 
-@pytest.mark.parametrize("opened", ["his-message", "his-words-started-it", "an-agents-message"])
+@pytest.mark.parametrize("opened", ["his-message", "his-words-started-it", "an-agents-message", "a-step-started-it"])
 def test_a_coordinators_answer_to_the_person_is_reflected_on_once_waking_no_one(asked, opened):
+    """A start opens an answer to him only when the web said he wrote it (2026-12-21: a rewrite asked as a workflow step
+    started a coordinator on the PC, and its prompt was reviewed as his message)."""
     watch = turn_reviews.TurnReviewWatch(started=time.time() - 1)
-    register_run(MAIN, agent="main", name="main", asked_by=(str(uuid.uuid4()),) if opened != "his-words-started-it" else ())
-    if opened != "his-words-started-it":
+    started = opened in ("his-words-started-it", "a-step-started-it")
+    register_run(MAIN, agent="main", name="main", task="You rewrite a draft for the person who will read it.", asked_by=() if started else (str(uuid.uuid4()),))
+    if opened == "his-words-started-it":
+        reg._update_fields(MAIN, {"own_task": "ajoute le mode sombre"})
+    if not started:
         reg.record_message_event(from_run=reg.PERSON_SENDER if opened == "his-message" else str(uuid.uuid4()), to_run=MAIN, text="ajoute le mode sombre")
     _ended(MAIN)
     watch.tick(REFLECTION_ONLY)
     watch.tick(REFLECTION_ONLY)   # the next look: already asked
-    if opened == "an-agents-message":   # no answer to the person
+    if opened in ("an-agents-message", "a-step-started-it"):   # no answer to the person
         assert asked == []
         return
     [spawn] = asked
@@ -224,6 +229,7 @@ def test_a_review_another_run_took_over_wakes_no_one_either(asked) -> None:
     """Its model used up, a review goes on in a new run under the same coordinator: that one's report is a review's too."""
     watch = turn_reviews.TurnReviewWatch(started=time.time() - 1)
     register_run(MAIN, agent="main", name="main")
+    reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=MAIN, text="ajoute le mode sombre")
     _ended(MAIN)
     watch.tick(REFLECTION_ONLY)
     register_run(SECOND, agent="reflection", name="reflection", parent_run_id=MAIN)

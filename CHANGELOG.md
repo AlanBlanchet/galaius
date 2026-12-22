@@ -6,6 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A review of an answer (reflection, frustration analysis) is asked only for words you wrote: a conversation's first message counts when the web says you typed it, never the prompt of a step a workflow ran on your PC (a rewrite of a draft was reviewed as your message).
 - VS Code: the tool server the extension offers the editor's own tool list starts. It runs the galaius installed on this computer (the one an upgrade keeps current), and with none installed the published source through `uvx`. Before, it asked `uvx` for a `v<extension version>` tag the repository never cut, so the install failed at its git step and the server never started.
 - A coordinator's answer is reviewed (reflection, frustration analysis) only for what you wrote, and the review is handed your words as you wrote them. A run that took over from another is never taken for one you started: its brief is the runtime's, not yours. A review's report wakes no one, even when it waited for a place or its coordinator or itself was replaced meanwhile: its open rows are on the coordinator's next turn. (A review's report could open a new coordinator turn, which ended, and was reviewed again: seven coordinators in half an hour, one acting on a message you never wrote.)
 - An agent that had answered is never read as cut because a note came after its answer: only a turn begun since makes it cut.

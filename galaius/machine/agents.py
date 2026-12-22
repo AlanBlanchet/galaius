@@ -1043,6 +1043,8 @@ class MachineAgents(BaseModel):
             if recorded.is_set():
                 return
             recorded.set()
+            if own := self.own_words(request):
+                reg._update_fields(str(started), {"own_task": own})
             if review is not None:
                 self.reviews.attach(review, started)
             self.runs.add(WebRun(run_id=started, root=request.root, path=request.path, fenced=fence is not None, request_id=request.id,
@@ -1102,6 +1104,12 @@ class MachineAgents(BaseModel):
                 raise SubscriptionRefused("lent", LENT_REFUSAL) from error
             raise RuntimeError(self._said(str(error)) or "the agent did not start") from error
         return await self._answered(request, started, fence is not None, refresh, written)
+
+    @staticmethod
+    def own_words(request: AgentStartRequest) -> str:
+        """The words of a start the person wrote himself, as its signed request says (`AgentMessageSpec.origin`): a start
+        saying nothing (a workflow step, a server before it) carries none of his."""
+        return request.text if request.origin == "typed" else request.own_words if request.origin == "carried" else ""
 
     def _prepare_start(self, request: AgentStartRequest, pinned: RunSubscription | None) -> tuple[Path, int, FenceSpec | None, UUID | None]:
         """What a start is checked and prepared with before anything runs: its folder, how many
