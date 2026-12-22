@@ -63,6 +63,10 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
 
   hits="$(printf '%s\n%s\n' "$_local_ref" "$_remote_ref" | private_hits "$terms")"
   [ -n "$hits" ] && { echo "pre-push: private term in a branch name (info/private-terms):" >&2; echo "$hits" >&2; status=1; }
+  # A release carries the digest of its extension's source (the commit hook keeps it): one a rebase left behind would
+  # leave every computer's editor on its old extension, so it is refused here, in a second.
+  if [ "$public" = 1 ] && [ "$_remote_ref" = refs/heads/main ] && git cat-file -e "$local_sha:clients/vscode/scripts/source_digest.py" 2>/dev/null \
+     && ! python3 clients/vscode/scripts/source_digest.py --check "$local_sha" >&2; then status=1; fi
   [ "$public" = 1 ] && [ "$_remote_ref" = refs/heads/main ] && tested="${tested:-} $range"
 done
 # Main's own checks run on three systems at once: the tests this push touches pass here first (.githooks/affected-tests.sh).

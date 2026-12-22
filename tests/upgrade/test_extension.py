@@ -1,13 +1,14 @@
 """The VS Code extension follows the program: once a release is active, the editor's older extension is replaced by that
-release's, taken only when its GitHub attestation names public main's `extension` workflow and these bytes and that build's
-commit holds the release's extension source (the manifest's version apart). It lands as the editor would have installed it:
-its folder, its manifest saying the release's version, the editor's own list pointing at it. Anything else is said and the
-extension in place stays."""
+release's, taken only when its GitHub attestation names public main's `extension` workflow and these bytes and the source
+digest inside the package is the one the release carries (so with no git, no source and no other address than its
+server's). It lands as the editor would have installed it: its folder, its manifest saying the release's version, the
+editor's own list pointing at it. Anything else is said and the extension in place stays."""
 
 import hashlib
 import io
 import json
 import subprocess
+import sys
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,34 +32,18 @@ LISTED = {
 }
 
 
-def git(folder: Path, *arguments: str) -> str:
-    identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false")
-    return subprocess.run(("git", *identity, *arguments), cwd=folder, check=True, capture_output=True, text=True).stdout.strip()
+SOURCE = "a" * 64
 
 
-def public(folder: Path, version: str, source: str = "v1", manifest: dict | None = None, data: str = "models") -> str:
-    """One more commit of the public repository: the extension's source, its manifest at `version`, what its build reads."""
-    if not (folder / ".git").is_dir():
-        folder.mkdir(parents=True)
-        git(folder, "init", "--quiet")
-    said = {"name": "galaius", "publisher": "AlanBlanchet", "version": version, "main": "./out/extension.js"} | (manifest or {})
-    files = {"clients/vscode/package.json": json.dumps(said, indent=2) + "\n", "clients/vscode/src/extension.ts": source,
-             "galaius/data/models.json": data, "galaius/data/benchmarks.json": "benchmarks", "galaius/data/settings.json": "settings",
-             ".github/workflows/extension.yml": "the recipe", "pyproject.toml": version}
-    for path, text in files.items():
-        (folder / path).parent.mkdir(parents=True, exist_ok=True)
-        (folder / path).write_text(text)
-    git(folder, "add", "-A")
-    git(folder, "commit", "--quiet", "--allow-empty", "-m", "commit")
-    return git(folder, "rev-parse", "HEAD")
-
-
-def package(version: str, body: str = "the release's code") -> bytes:
-    """A packaged extension, as the workflow builds it from a commit whose manifest says `version`."""
+def package(version: str, body: str = "the release's code", source: str | None = SOURCE) -> bytes:
+    """A packaged extension, as the workflow builds it from a commit whose manifest says `version`: it says inside the
+    digest of the source it was built from (`source` None: a package that does not)."""
     content = io.BytesIO()
     with zipfile.ZipFile(content, "w") as archive:
         archive.writestr("extension/package.json", json.dumps({"name": "galaius", "publisher": "AlanBlanchet", "version": version}))
         archive.writestr("extension/out/extension.js", body)
+        if source is not None:
+            archive.writestr(EditorExtension.PACKAGED, json.dumps({"source": source}))
         archive.writestr("[Content_Types].xml", "<Types/>")
     return content.getvalue()
 
@@ -79,44 +64,53 @@ def editor(extensions: Path, system: str | None = "linux", version: str = HELD) 
 
 @pytest.fixture
 def pc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """A computer signed in to a server that offers the packaged extension, running the release of commit `released`
-    (set by `updated`); `attested`: the commit the attestation names (None: it refuses)."""
+    """A computer signed in to a server that offers the packaged extension (`body`), running the release `updated` sets;
+    `attested`: whether the attestation proves the offered bytes. It has no git and starts no program at all."""
     store = RuntimeStore(root=tmp_path / "data/runtimes")
     store.root.mkdir(parents=True, mode=0o700)
     extensions = tmp_path / "home/.vscode/extensions"
     extensions.mkdir(parents=True)
-    body = package("0.70.3")
-    state = {"attested": None, "asked": [], "name": "galaius-vscode-0.70.3.vsix", "body": body, "offers": True}
+    state = {"attested": True, "asked": [], "name": "galaius-vscode-0.70.3.vsix", "body": package("0.70.3"), "offers": True, "answers": {}}
 
     def answer(request: httpx.Request) -> httpx.Response:
         asked = request.url.path.removeprefix("/install/native/")
         state["asked"].append(asked)
+        body = state["body"]
         index = {"programs": []} | ({"extension": {"file": state["name"], "sha256": hashlib.sha256(body).hexdigest(), "size": len(body)}} if state["offers"] else {})
-        files = {"index.json": json.dumps(index).encode(), state["name"]: state["body"], f"{state['name']}.sigstore.jsonl": b"{}"}
+        files = {"index.json": json.dumps(index).encode(), state["name"]: body, f"{state['name']}.sigstore.jsonl": b"{}"} | state["answers"]
         return httpx.Response(200, content=files[asked]) if asked in files else httpx.Response(404)
 
     def verify(self, file: str, digest: str) -> str:
         assert self.identity.endswith("/.github/workflows/extension.yml@refs/heads/main")
-        if state["attested"] is None or (file, digest) != (state["name"], hashlib.sha256(body).hexdigest()):
+        if not state["attested"] or (file, digest) != (state["name"], hashlib.sha256(state["body"]).hexdigest()):
             raise AttestationRefused("the statement is not about this file with these bytes")
-        return state["attested"]
+        return "0" * 40
+
+    def no_program(*arguments, **options):
+        raise FileNotFoundError(f"this computer has no git and runs nothing: {arguments}")
 
     monkeypatch.setattr(ReleaseSource, "client", lambda self: httpx.Client(transport=httpx.MockTransport(answer)))
     monkeypatch.setattr(Attestation, "verify", verify)
-    return tmp_path, store, EditorExtension(store=store, repository=str(tmp_path / "public"), server="http://127.0.0.1:8817", extensions=extensions), state
+    monkeypatch.setattr(subprocess, "run", no_program)
+    monkeypatch.setattr(subprocess, "Popen", no_program)
+    monkeypatch.setenv("PATH", str(tmp_path / "no-programs"))
+    return tmp_path, store, EditorExtension(store=store, server="http://127.0.0.1:8817", extensions=extensions), state
 
 
-def updated(tmp_path: Path, store: RuntimeStore, state: dict, origin: str = "server", **released) -> None:
-    """The program just updated to `RELEASED`: the package was built from the commit under the release's own, which
-    writes the version alone unless `released` says what else it changed."""
-    state["attested"] = public(tmp_path / "public", "0.70.3")
-    commit = public(tmp_path / "public", RELEASED, **released)
+def updated(tmp_path: Path, store: RuntimeStore, state: dict, origin: str = "server", source: str | None = SOURCE) -> None:
+    """The program just updated to `RELEASED`, whose own package says the digest of its extension's source (`source`
+    None: a release from before it did)."""
     path = store.root / f"{RELEASED}-test"
     interpreter = Runtime(path=path).python      # where this system keeps a runtime's interpreter
     interpreter.parent.mkdir(parents=True)
     interpreter.touch(mode=0o755)
+    packages = path / "Lib/site-packages" if sys.platform == "win32" else path / "lib/python3.12/site-packages"
+    kept = packages / EditorExtension.RELEASED
+    kept.parent.mkdir(parents=True)
+    if source is not None:
+        kept.write_text(json.dumps({"source": source}) + "\n")
     at = datetime(2026, 12, 22, tzinfo=UTC)
-    receipt = RuntimeReceipt(build=BuildIdentity(version=RELEASED, released_at=at, commit=commit), identity="0" * 64, source=origin, installed_at=at, packages={})
+    receipt = RuntimeReceipt(build=BuildIdentity(version=RELEASED, released_at=at, commit="c" * 40), identity="0" * 64, source=origin, installed_at=at, packages={})
     (path / Runtime.receipt_name).write_text(receipt.model_dump_json())
     store.activate(Runtime(path=path))
 
@@ -168,30 +162,47 @@ def test_a_version_the_editor_had_marked_for_deletion_is_kept_once_it_is_the_one
     assert json.loads((extension.extensions / ".obsolete").read_text()) == {"someone.else-0.9.0": True, FOLDER.format(HELD): True}
 
 
-@pytest.mark.parametrize("released, why", [
-    ({"source": "v2"}, "clients/vscode/src"),                                  # the extension's code changed since that build
-    ({"manifest": {"main": "./out/other.js"}}, "clients/vscode/package.json"),   # its manifest says more than another version
-    ({"data": "other models"}, "galaius/data/models.json"),                    # what its build copies in changed
+@pytest.mark.parametrize("built_from, why", [
+    ("b" * 64, "another source"),             # the extension changed since that build (or the build is an older one)
+    (None, "does not say which source"),      # a package from before packages said it
 ])
-def test_a_package_built_from_other_sources_than_the_release_is_refused_once(pc, released: dict, why: str) -> None:
+def test_a_package_built_from_another_source_than_the_release_is_refused_once(pc, built_from: str | None, why: str) -> None:
     tmp_path, store, extension, state = pc
     editor(extension.extensions)
-    updated(tmp_path, store, state, **released)
+    updated(tmp_path, store, state)
+    state["body"] = package("0.70.3", source=built_from)
     said = extension.ensure()
     assert "non installée" in said and why in said, said
     assert loaded(extension.extensions) == (HELD, HELD) and not (extension.extensions / FOLDER.format(RELEASED)).exists()
-    assert state["name"] not in state["asked"], "the package was fetched before its proof held"
     state["asked"].clear()
     assert extension.ensure() is None and state["asked"] == [], "a refusal is not asked again while this release runs"
 
 
-def test_a_package_no_attestation_proves_is_never_installed(pc) -> None:
+def test_a_package_no_attestation_proves_is_never_fetched_nor_asked_again(pc) -> None:
     tmp_path, store, extension, state = pc
     editor(extension.extensions)
     updated(tmp_path, store, state)
-    state["attested"] = None
+    state["attested"] = False
     assert "non installée" in extension.ensure()
     assert loaded(extension.extensions) == (HELD, HELD) and state["name"] not in state["asked"]
+    state["asked"].clear()
+    assert extension.ensure() is None and state["asked"] == []
+
+
+@pytest.mark.parametrize("damaged", ["index.json", "the proof", "the package"])
+def test_a_damaged_answer_proves_nothing_and_is_asked_again(pc, damaged: str) -> None:
+    """Only a package proven not to be this release's is remembered: an answer cut short on the way is not one."""
+    tmp_path, store, extension, state = pc
+    editor(extension.extensions)
+    updated(tmp_path, store, state)
+    name = {"index.json": "index.json", "the proof": f"{state['name']}.sigstore.jsonl", "the package": state["name"]}[damaged]
+    state["answers"] = {name: b'{"cut sho'}
+    said = extension.ensure()
+    assert said is None or "nouvel essai" in said, said
+    assert loaded(extension.extensions) == (HELD, HELD)
+    state["answers"] = {}
+    assert "installée dans VS Code" in extension.ensure(), "the next check was refused what a damaged answer never proved"
+    assert loaded(extension.extensions) == (RELEASED, RELEASED)
 
 
 def test_a_server_that_carries_no_extension_yet_is_asked_again(pc) -> None:
@@ -204,12 +215,12 @@ def test_a_server_that_carries_no_extension_yet_is_asked_again(pc) -> None:
     assert "installée dans VS Code" in extension.ensure()
 
 
-@pytest.mark.parametrize("case", ["no extension", "same version", "later version", "own build", "turned off", "no server"])
+@pytest.mark.parametrize("case", ["no extension", "same version", "later version", "own build", "turned off", "no server", "release without digest"])
 def test_an_editor_that_needs_nothing_is_left_alone(pc, case: str) -> None:
     tmp_path, store, extension, state = pc
     if case != "no extension":
         editor(extension.extensions, version={"same version": RELEASED, "later version": "0.71.0"}.get(case, HELD))
-    updated(tmp_path, store, state, origin="local" if case == "own build" else "server")
+    updated(tmp_path, store, state, origin="local" if case == "own build" else "server", source=None if case == "release without digest" else SOURCE)
     changed = {"turned off": {"enabled": False}, "no server": {"server": None}}.get(case, {})
     before = sorted(path.name for path in extension.extensions.iterdir())
     assert extension.model_copy(update=changed).ensure() is None

@@ -2,3 +2,5 @@ out/
 node_modules/
 *.vsix
 .vscode-test/
+# The source digest the `extension` workflow writes before packaging (scripts/source_digest.py).
+/source.json

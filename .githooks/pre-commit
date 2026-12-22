@@ -105,3 +105,12 @@ if git diff --cached --name-only | grep -q "^clients/vscode/"; then
         echo "[hook] WARN: node not found (nvm not loadable) — skipping extension typecheck"
     fi
 fi
+
+# 5) The digest of the extension's source, kept in the Python package: a computer replaces its editor's extension only
+#    with a package built from the digest its release carries. Last, on what is staged by then (the steps above stage
+#    files of their own); it moves only when the extension's source did.
+if command -v python3 >/dev/null 2>&1; then
+    python3 clients/vscode/scripts/source_digest.py --write && git add galaius/data/extension.json
+else
+    echo "[hook] WARN: python3 not found: galaius/data/extension.json not refreshed"
+fi

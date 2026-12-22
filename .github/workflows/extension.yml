@@ -2,9 +2,10 @@ name: extension
 
 # The VS Code extension as a package, built from public main and attested by GitHub (build provenance: this workflow,
 # this commit). A computer whose editor holds the extension replaces it with this package once its program has updated
-# (`galaius/upgrade/extension.py`): only with that attestation, and only when the commit it names holds the same
-# extension source as the release the computer runs. A commit that writes a version alone starts no run and needs none:
-# the computer writes the release's version into the manifest it unpacks.
+# (`galaius/upgrade/extension.py`): only with that attestation, and only when the digest of the extension's source this
+# run writes inside the package (`clients/vscode/scripts/source_digest.py`) is the one the computer's release carries, so
+# the computer compares two digests and needs no git. A commit that writes a version alone starts no run and needs none:
+# the digest leaves the manifest's version out, and the computer writes the release's version into the manifest it unpacks.
 #
 # It cannot go red: every step that could fail continues, and a package that did not build is only missing from the
 # artifacts (the editor then keeps the extension it has, and the computer says so); the summary says which step failed.
@@ -63,6 +64,9 @@ jobs:
         run: |
           version=$(node -p 'require("./package.json").version')
           mkdir -p ../../dist
+          # What it is built from, said inside the bytes that get attested (untracked here, so no part of the digest).
+          printf '{"source": "%s"}\n' "$(python3 scripts/source_digest.py "$GITHUB_SHA")" > source.json
+          grep -Eq '^\{"source": "[0-9a-f]{64}"\}$' source.json
           npx @vscode/vsce package --out "../../dist/galaius-vscode-$version.vsix"
 
       - name: Attest it

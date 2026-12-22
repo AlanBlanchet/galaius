@@ -393,3 +393,28 @@ def test_doctor_applies_the_machine_readable_extension_remedy(
 
     assert message in capsys.readouterr().out
     assert deliveries == ["install"] * expected_deliveries
+
+
+def test_a_release_carries_the_digest_of_its_own_extension_source():
+    """A computer replaces its editor's extension only with a package whose source digest is the one its release carries
+    (`galaius/upgrade/extension.py`): the kept one is this commit's (the commit hook writes it), it sits where a runtime
+    reads it, the workflow writes the package's where a computer reads it, and a version alone does not move it."""
+    import importlib.util
+    import subprocess
+
+    from galaius.upgrade.extension import EditorExtension
+    from tests.support.paths import REPO
+
+    spec = importlib.util.spec_from_file_location("source_digest", REPO / "clients/vscode/scripts/source_digest.py")
+    source_digest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(source_digest)
+
+    assert source_digest.KEPT == EditorExtension.RELEASED and (REPO / source_digest.KEPT).is_file()
+    assert source_digest.kept("HEAD") == source_digest.digest("HEAD"), "run: python3 clients/vscode/scripts/source_digest.py --write"
+    workflow = (REPO / ".github/workflows/extension.yml").read_text()
+    assert "scripts/source_digest.py" in workflow and f"> {EditorExtension.PACKAGED.removeprefix('extension/')}" in workflow
+    # The newest commit that wrote a version alone says the same digest as the commit under it.
+    log = subprocess.run(["git", "-C", str(REPO), "log", "-n", "30", "--format=%H %s"], capture_output=True, text=True, check=True).stdout.splitlines()
+    versions = [line.split()[0] for line in log if "via the deploy queue [skip ci]" in line]
+    if versions and subprocess.run(["git", "-C", str(REPO), "cat-file", "-e", f"{versions[0]}~1"], capture_output=True, check=False).returncode == 0:
+        assert source_digest.digest(versions[0]) == source_digest.digest(f"{versions[0]}~1")
