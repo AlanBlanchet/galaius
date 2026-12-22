@@ -445,7 +445,9 @@ class RunLedger:
                             continue
                         if not isinstance(event, dict) or event.get("from_run") != OPERATOR:
                             continue
-                        at, text, target = event.get("at"), event.get("text"), event.get("to_run")
+                        if event.get("by") == "program":   # sent as him by a program (`AgentEvent.by`): no words of his
+                            continue
+                        at, text, target = event.get("at"), event.get("own") or event.get("text"), event.get("to_run")
                         if (not WEB_MESSAGE_ID.match(str(event.get("event_id") or "")) or not isinstance(at, (int, float)) or at < since - REPEAT_LOOKBACK
                                 or not isinstance(text, str) or not isinstance(target, str) or not text.strip() or text.startswith(SYSTEM_MESSAGES)):
                             continue

@@ -569,6 +569,26 @@ def test_a_created_file_is_served_only_from_the_copy_create_file_kept_for_that_r
         _answer(agents, _request("media", run_id=mine, name=key, offset=len(content)))
 
 
+@pytest.mark.parametrize(("said", "by", "own"), [
+    ({"origin": "typed"}, "person", ""),
+    ({"origin": "carried", "own_words": "and the footer"}, "person", "and the footer"),   # the code he selected is around his words
+    ({"origin": "relayed"}, "program", ""),                                               # a prompt his server composed, a meeting's lines
+    ({}, None, ""),                                                                       # a sender that does not say: recorded as before
+], ids=["typed", "carried", "relayed", "unsaid"])
+def test_a_message_from_the_web_records_who_wrote_it(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, said: dict, by: str | None, own: str) -> None:
+    """2026-12-22: wording of a prompt galaius itself sends was read as the person's own, and started the frustration analysis."""
+    agents = _agents(base, tmp_path)
+    run_id = str(uuid4())
+    reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", agent="main", name="r", cwd=str(base / "project"), started_at=1.0, exit_code=0))
+    agents.runs.add(WebRun(run_id=run_id, root="project"))
+    monkeypatch.setattr(messaging, "policy_for_continuation", lambda run, provider, environment: (None, "criterion", "model", "high"))
+    monkeypatch.setattr(reg.subprocess, "Popen", lambda argv, **options: SimpleNamespace(pid=os.getpid()))
+    _answer(agents, _request("send", run_id=run_id, text="<file a.py>\nand the footer", **said))
+    [event] = [event for event in reg.read_messages(run_id) if event.from_run == reg.PERSON_SENDER]
+    assert (event.by, event.own) == (by, own)
+    assert event.his_words == (None if by == "program" else own or event.text)
+
+
 def test_a_message_is_answered_once_durably_queued_and_its_dispatcher_gets_the_machine_environment(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No CLI child and no wait for the resumed turn: the answer leaves as soon as the message is in
     the run's durable queue, and the dispatcher resuming it runs in the scrubbed machine environment."""

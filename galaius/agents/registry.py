@@ -377,8 +377,9 @@ class AgentRun(OlderTokens, ContextGauge):
     kind: RunKind = "process"
     #: None: not recorded (an older galaius, a session found here): it leaves a login only when its vendor refuses it.
     origin: RunOrigin | None = None
-    #: The words of its task the person wrote himself, as the web's signed start said (`AgentStartSpec.origin`: all of a
-    #: `typed` one, the `own_words` of a `carried` one); "" for any other start: a workflow step, an agent's, a successor's.
+    #: The words of its task the person wrote himself: as the web's signed start said (`AgentStartSpec.origin`: all of a
+    #: `typed` one, the `own_words` of a `carried` one), or all of one he asked at his own terminal (`messaging.Asker`); "" for
+    #: any other start: a workflow step, a script's, a test's, an agent's, a successor's.
     own_task: str = ""
     provider: str
     name: str
@@ -1529,12 +1530,12 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
              subscription: RunSubscription | None = None, lends: RunSubscription | None = None, media: tuple[str, ...] = (),
              login: str = "", asked_by: tuple[str, ...] = (),
              inherited_asks: Mapping[str, float] | None = None, community: CommunityAgent | None = None,
-             origin: RunOrigin | None = None) -> AgentRun:
+             origin: RunOrigin | None = None, own_task: str = "") -> AgentRun:
     provider_impl = PROVIDERS.get(provider)
     definition = definition_path
     if definition is None and agent_ref is None:
         definition = provider_impl.definition_path(agent) if (provider_impl and agent) else None
-    run = AgentRun(run_id=run_id, origin=origin, **_process_identity(pid, run_id), provider=provider, name=name, task=task, media=media, cwd=cwd,
+    run = AgentRun(run_id=run_id, origin=origin, **_process_identity(pid, run_id), provider=provider, name=name, task=task, own_task=own_task, media=media, cwd=cwd,
                    project=project_for(cwd), model=model, parent_run_id=parent_run_id,
                    session_id=resolve_session_id(session_id, parent_run_id=parent_run_id),
                    agent=agent, agent_ref=agent_ref, definition_path=str(definition) if definition else None,

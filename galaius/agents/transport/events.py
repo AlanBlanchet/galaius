@@ -129,6 +129,10 @@ _UNSAFE_INTERACTION_KEYS = frozenset({".", "..", "__proto__", "prototype", "cons
 
 #: Who a message from the person (the CLI, the web) is from, on its queue item and message event (`from_run`).
 PERSON_SENDER = "operator"
+#: Who wrote a message sent as the person (`AgentEvent.by`), as his server's signed request says (`AgentMessageSpec.origin`):
+#: `person` he typed it, or it carries words of his; `program` anything else (a prompt his server composed, a meeting's
+#: lines). Only `person` words are read as what he said.
+Author = Literal["person", "program"]
 #: Who a message from an agent CLI's session outside galaius's runs is from (a coordinator in an editor, writing through
 #: `galaius agents send`): `session:<its conversation id>`, never the person (`PERSON_SENDER`). A reader tells it from a run
 #: and from the person by this prefix alone.
@@ -403,6 +407,8 @@ class MessageFields(TypedDict, total=False):
     fyi: bool
     reports: tuple[str, ...]
     relation: Relation | None
+    by: Author | None
+    own: str
 
 
 class AgentEvent(OlderTokens, ContextGauge):
@@ -448,6 +454,12 @@ class AgentEvent(OlderTokens, ContextGauge):
     #: For a "message": what its sender was to its recipient when sent (`relations.relation`), the line its recipient
     #: reads it under (`relations.heading`). Left out when None (the person, the launcher).
     relation: Relation | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: For a "message" sent as the person (`PERSON_SENDER`): who wrote it, where his server said (`Author`). Left out when
+    #: None: sent from his terminal, by a sender that does not say, or recorded before this was kept; read as his.
+    by: Author | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: The words of it he wrote himself when his server put others around them (`AgentMessageSpec.own_words`). Left out
+    #: when empty: all of `text`.
+    own: str = Field(default="", exclude_if=lambda value: not value)
     #: For a "prompt" or a "message": the images it showed, by their name among its run's media (`RunMedia`).
     media: tuple[str, ...] = ()
     #: For a "message": the kept files it handed over by key (`HandedFile`: key, name, story), each now kept for its recipient too.
@@ -488,6 +500,11 @@ class AgentEvent(OlderTokens, ContextGauge):
     #: its `context_tokens` is the size it left.
     compaction: CompactionTrigger | None = None
     compacted_from: int | None = None
+
+    @property
+    def his_words(self) -> str | None:
+        """For a "message" sent as the person: the words of it he wrote himself; None when a program wrote it (`by`)."""
+        return None if self.by == "program" else self.own or self.text
 
     @classmethod
     def _older(cls, data: dict[str, Any]) -> dict[str, Any]:

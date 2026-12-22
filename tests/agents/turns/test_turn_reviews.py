@@ -203,6 +203,24 @@ def test_a_run_that_took_over_is_reviewed_only_for_words_of_his_and_with_them(as
         assert "mets-le aussi sur le telephone" in asked[-1]["--task"] and "still broken" not in asked[-1]["--task"]
 
 
+@pytest.mark.parametrize(("wrote", "reviews"), [
+    ({}, ["reflection", "frustration-analyzer"]),                                    # from his terminal, or a sender that does not say who wrote it
+    ({"by": "person"}, ["reflection", "frustration-analyzer"]),
+    ({"by": "person", "own": "ajoute le mode sombre"}, ["reflection"]),              # the frustration wording is in what his server put around his words
+    ({"by": "program"}, []),                                                         # a prompt his server sends as him: no words of his
+], ids=["unmarked", "he-typed-it", "his-words-carried", "a-program-wrote-it"])
+def test_a_message_sent_as_him_is_read_for_the_words_he_wrote(asked, wrote, reviews) -> None:
+    """2026-12-22: wording quoted from a prompt galaius itself sends read as his frustration, and started the analysts."""
+    watch = turn_reviews.TurnReviewWatch(started=time.time() - 1)
+    register_run(MAIN, agent="main", name="main", asked_by=(str(uuid.uuid4()),))
+    reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=MAIN, text="why is it still broken !!\najoute le mode sombre", **wrote)
+    _ended(MAIN)
+    for _ in range(2):
+        watch.tick(TurnReviews())
+    assert [spawn["--agent"] for spawn in asked] == reviews
+    assert all(("still broken" in spawn["--task"]) is ("own" not in wrote) for spawn in asked)
+
+
 @pytest.mark.parametrize("he_asks_too", [False, True], ids=["the-runtimes-ask-alone", "the-coordinator-asks-it-after"])
 def test_a_review_that_waited_for_a_place_wakes_no_one_either(monkeypatch, he_asks_too: bool) -> None:
     """2026-12-21: with every place taken the review had no record yet when it was asked: read as refused, never marked, and its report

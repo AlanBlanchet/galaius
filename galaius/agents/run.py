@@ -1813,6 +1813,7 @@ async def run_agent(
     registered: Callable[[str], None] | None = None,
     origin: reg.RunOrigin | None = None,
     asked_on: tuple[str, UUID | None] | None = None,
+    own_task: str = "",
 ) -> RunHandle:
     """Spawn an agent run and register it, returning as soon as it is alive. `reasoning`: the effort a person set on this
     conversation, over its role's.
@@ -1912,6 +1913,8 @@ async def run_agent(
                 one.forget_limits()
     origin = "workflow" if any(one is not None and one.origin == "workflow" for one in (ancestor, parent_run)) else \
         origin or (None if asked_on is not None else "web" if choices is not None else "pc")
+    if parent is not None or ancestor is not None:
+        own_task = ""   # a start made from inside a run carries that run's words, never the person's, whatever it says
     ranked_freely = provider is None  # no CLI named by the caller: the rule may reach a key program beside the pin
     if pinned is not None:
         environment = pinned.bound(environment)
@@ -2367,7 +2370,7 @@ async def run_agent(
             provider_session_id=vendor_session if candidate_provider.session_is_run else None,
             agent_ref=selected_ref, definition_path=definition_path, fence=candidate_fence, subscription=candidate_pin,
             lends=pinned if candidate.provider in keys else None, media=shown,
-            login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin,
+            login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task,
         )
         if registered is not None and named:
             registered(run_id)
@@ -2456,7 +2459,7 @@ async def run_agent(
         candidates=candidates, skipped=tuple(skipped), denied_tools=denied_tools, served_tools=served_tools(provider, allowed_tools),
         provider_session_id=provider.session_named(run_id),
         agent_ref=selected_ref, definition_path=definition_path, fence=fence, subscription=pinned, lends=lends, media=shown,
-        login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin,
+        login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task,
     )
     if (passed := _passed_for_a_limit(candidates, skipped, chosen_index)) is not None:
         with reg.record_lock(run_id):

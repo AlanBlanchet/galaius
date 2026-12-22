@@ -1106,9 +1106,9 @@ class MachineAgents(BaseModel):
         return await self._answered(request, started, fence is not None, refresh, written)
 
     @staticmethod
-    def own_words(request: AgentStartRequest) -> str:
-        """The words of a start the person wrote himself, as its signed request says (`AgentMessageSpec.origin`): a start
-        saying nothing (a workflow step, a server before it) carries none of his."""
+    def own_words(request: AgentStartRequest | AgentSendRequest) -> str:
+        """The words of a start or a message the person wrote himself, as its signed request says (`AgentMessageSpec.origin`):
+        one saying nothing (a workflow step, a server before it) carries none of his."""
         return request.text if request.origin == "typed" else request.own_words if request.origin == "carried" else ""
 
     def _prepare_start(self, request: AgentStartRequest, pinned: RunSubscription | None) -> tuple[Path, int, FenceSpec | None, UUID | None]:
@@ -1256,7 +1256,11 @@ class MachineAgents(BaseModel):
         # What he wrote before that never reached the agent goes first, in order (`AgentSendRequest.earlier`).
         missed = await asyncio.to_thread(self._earlier, run, request, environment)
         handed = await asyncio.to_thread(self._attach, run.run_id, request.files)
-        turn = agent_queue.MessageTurn(media=media, handed=handed)
+        # Who wrote it, where his server says: kept on its transcript entry (`AgentEvent.by`), read wherever his words are. One
+        # that does not say (an older server, a sender that does not know) is recorded as before.
+        own = self.own_words(request)
+        wrote = {} if request.origin is None else {"by": "person" if own.strip() else "program", "own": own if request.origin == "carried" else ""}
+        turn = agent_queue.MessageTurn(media=media, handed=handed, **wrote)
         # Set before the message is queued (the turn it starts reads it), back as it was if the message is not.
         if request.reasoning is not None:
             await asyncio.to_thread(reg.reasoning_set, run.run_id, request.reasoning)

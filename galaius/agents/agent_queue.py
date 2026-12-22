@@ -40,7 +40,7 @@ from galaius.agents import registry as reg
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.account.caller import RUN_VARIABLES, Caller
-from galaius.agents.transport.events import AgentEvent, MessageFields, RunCut
+from galaius.agents.transport.events import AgentEvent, Author, MessageFields, RunCut
 from galaius.agents.providers import PROVIDERS, AgentProvider, _safe_process_detail, provider_for
 from galaius.agents.catalog.relations import card, heading
 from galaius import editor_hook
@@ -256,6 +256,10 @@ class MessageTurn(QueuedTurn):
     files: tuple[str, ...] = Field(default=(), exclude=True, max_length=FILES_PER_MESSAGE)
     #: What `hand` kept for the recipient, set when queued.
     handed: tuple[HandedFile, ...] = Field(default=(), exclude=True)
+    #: Who wrote it and his own part of it, as his server's signed request said (`AgentEvent.by`, `own`), kept on its
+    #: transcript entry; as `fyi`, never written to the queue file.
+    by: Author | None = Field(default=None, exclude=True)
+    own: str = Field(default="", exclude=True)
     mid_turn = True
     unaccepted = "resumed turn ended in an error before it replied; resend explicitly"
 
@@ -299,7 +303,7 @@ class MessageTurn(QueuedTurn):
         return self if self.reports else self.model_copy(update={"fyi": True})
 
     def event_fields(self) -> MessageFields:
-        return {"media": self.media, "files": self.handed, "fyi": self.fyi, "reports": self.reports}
+        return {"media": self.media, "files": self.handed, "fyi": self.fyi, "reports": self.reports, "by": self.by, "own": self.own}
 
     def begin_locked(self, run: reg.AgentRun) -> reg.AgentRun:
         if self.agent_ref is None or self.agent_ref == run.agent_ref:

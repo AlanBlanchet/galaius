@@ -486,6 +486,24 @@ def test_a_new_run_started_for_a_run_lists_it_among_its_askers():
     assert reg.get_run(started).asked_by == (maker,)
 
 
+@pytest.mark.parametrize(("spawn", "own_task"), [
+    ({"asker": Asker(kind="person")}, "ship it"),                                         # he asks at his own terminal
+    ({"asker": Asker(kind="anonymous")}, ""),                                             # a script, a test, a probe, a benchmark
+    ({"asker": Asker(kind="session", role=Asker.COORDINATOR)}, ""),                       # the agent of his editor's conversation
+    ({"asker": Asker(kind="run", run_id="lead", role="main")}, ""),
+    ({"asker": Asker(kind="anonymous"), "own_task": "ship"}, "ship"),                     # a relaunch keeps what its run recorded
+], ids=["his-terminal", "a-program", "his-editors-agent", "a-run", "a-relaunch"])
+def test_a_start_keeps_the_words_of_its_task_the_person_wrote(spawn, own_task) -> None:
+    """2026-12-22: every root coordinator nobody asked was reviewed as started by his words, a workflow's text step among them."""
+    seen: list[str] = []
+
+    async def runner(provider, task, *, run_id, **rest):
+        seen.append(rest["own_task"])
+
+    asyncio.run(Spawn(task="ship it", cwd=".", agent="main", **spawn).start(str(uuid.uuid4()), runner))
+    assert seen == [own_task]
+
+
 class _Asked(Exception):
     """Raised by a stub `Spawn.asked`: the spawn stops once its arguments are resolved."""
 

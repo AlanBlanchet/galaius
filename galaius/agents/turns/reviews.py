@@ -176,8 +176,9 @@ def _said(run: reg.AgentRun, before: Sequence[reg.AgentRun]) -> list[Said]:
     said = []
     links = {link.run_id: link for one in (run, *before) for link in relations.lineage(one)}
     for link in links.values():
-        said += [Said(at=event.at, text=event.text) for event in reg.read_messages(link.run_id)
-                 if event.from_run == reg.PERSON_SENDER and event.to_run == link.run_id and event.at <= until and event.text != reg.RESUME_BRIEF]
+        said += [Said(at=event.at, text=his) for event in reg.read_messages(link.run_id)
+                 if event.from_run == reg.PERSON_SENDER and event.to_run == link.run_id and event.at <= until and event.text != reg.RESUME_BRIEF
+                 and (his := event.his_words) is not None]
         if _launched_by_person(link) and (link.started_at or 0.0) <= until:
             said.append(Said(at=link.started_at or 0.0, text=link.own_task))
     return sorted(said, key=lambda words: words.at)

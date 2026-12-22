@@ -192,6 +192,8 @@ class Spawn(BaseModel):
     #: Who asks it (`messaging.Asker`), read once at the spawn's edge (`asked`) and kept while it waits: its relation's
     #: caller. A relaunch calls as the run that started the run it replaces (`_parent_asker`).
     asker: messaging.Asker = Field(default_factory=lambda: messaging.Asker(kind="anonymous"))
+    #: The words of `task` the person wrote himself, when its caller knows (a relaunch keeps its run's: `AgentRun.own_task`).
+    own_task: str = ""
     #: A new run asked even where its relation hands the task to one at work (`galaius agents spawn --fresh`); a role
     #: keeping one run still never gets a second beside a live one (`relation_refusal`).
     fresh: bool = False
@@ -226,7 +228,7 @@ class Spawn(BaseModel):
                    parent_run_id=run.parent_run_id, session_id=run.session_id, denied_tools=tuple(run.denied_tools), fence=run.fence,
                    continues=run.run_id, relaunches=reg.Relaunch.of(run), community=run.community, asker=cls._parent_asker(run),
                    origin=run.origin, subscription=run.subscription if run.subscription is not None and run.subscription.lent else None,
-                   asked_on=(run.provider, run.subscription_id))
+                   asked_on=(run.provider, run.subscription_id), own_task=run.own_task)
 
     @staticmethod
     def _parent_asker(run: reg.AgentRun) -> messaging.Asker:
@@ -266,6 +268,8 @@ class Spawn(BaseModel):
         asked_by = tuple(dict.fromkeys(asker for asker in (self.for_run, *inherited) if asker and asker != self.parent_run_id))
         arguments |= {"name": self.name or self.agent, "provider_modes": self.provider_modes or None,
                       "asked_by": asked_by, "inherited_asks": inherited}
+        if self.asker.kind == "person":
+            arguments["own_task"] = self.task   # he asks himself, at his terminal: a script, a test or an agent asking is no word of his
         if self.relaunches is not None:
             arguments["passed_over"] = self.relaunches.passed_over
         asker = self._asker()   # a critic's round, when it is one (`CriticRounds`): who asks, read while its process is still there
