@@ -68,6 +68,30 @@ def test_a_draft_not_rewritten_comes_back_as_given_with_the_reason(platform, tmp
     assert asyncio.run(tools_media.write(DRAFT, asked="Is it live?")) .startswith("NOT REWRITTEN: ") and DRAFT in asyncio.run(tools_media.write(DRAFT))
 
 
+@pytest.mark.parametrize("said", [{"text": None, "notice": "no writing model is connected"}, {"refusal": "paid use of Mistral is off"}], ids=["no-rewrite", "refused"])
+@pytest.mark.parametrize(("draft", "asked", "told"), [
+    ("The popup fix lands within 3 hours.", "Is it live?", "3 hours"), ("La correction arrive demain.", "C'est en ligne ?", "demain"),
+    ("Your meeting is at 14:00 and the fix comes soon.", "Is it live?", "soon"), ("Ta réunion est à 14h, le menu est prêt ce soir.", "", "ce soir"),
+    ("Your meeting with Martin is at 14:00.", "Is it live?", None), ("Ta réunion avec Martin est à 14h.", "", None),
+    ("The popup fix lands within 3 hours.", "How long for the fix?", None), ("It is not live today.", "Is it live today?", None),
+])
+def test_a_draft_not_rewritten_never_comes_back_with_a_time_he_did_not_ask_for(platform, tmp_path: Path, capsys, said, draft, asked, told):
+    """Owner 2026-12-23 « Stop talking about time also, you don't have a great notion of it »."""
+    platform(**{**said, **({"text": draft} if "text" in said else {})})
+    file = tmp_path / "close.md"
+    file.write_text(draft, encoding="utf-8")
+
+    with pytest.raises(SystemExit) as ended:
+        write_command(file, asked=asked)
+    printed, answer = capsys.readouterr(), asyncio.run(tools_media.write(draft, asked=asked))
+
+    assert ended.value.code == 2 and answer.startswith("NOT REWRITTEN: ")
+    if told is None:
+        assert printed.out == draft + "\n" and answer.endswith(draft)
+    else:
+        assert printed.out == "" and f"« {told} »" in printed.err and f"« {told} »" in answer and draft not in answer
+
+
 def test_the_tool_returns_the_rewrite_alone(platform):
     platform()
     assert asyncio.run(tools_media.write(DRAFT, asked="Is it live?")) == PLAIN
