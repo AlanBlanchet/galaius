@@ -4,14 +4,16 @@ import asyncio
 import json
 import os
 import re
+import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
 from galaius.agents import registry as reg
-from galaius.agents.conversations import TIERS, TYPED, ConversationAnswers, ConversationIndex, ConversationScope
+from galaius.agents.conversations import SCHEMA, TIERS, TYPED, ConversationAnswers, ConversationIndex, ConversationScope
 from galaius.agents.transport.events import AgentEvent, instant
 from galaius.agents.limits.subscriptions import Subscription
 from galaius.agents.limits.subscriptions import RunSubscription
@@ -309,3 +311,54 @@ def test_the_person_typed_it_in_the_web_or_his_editor_never_an_agent_quoting_him
     sought = reg.RESUME_BRIEF.split(".")[0] if who == "web chat continue button" else PHRASE
     line = next(line for line in index.read(index.conversation(made, EVERYWHERE), None, 50) if sought in line.text)
     assert line.tier == (TYPED if typed else TIERS[line.kind])
+
+
+def _sent(text: str | list[str], sent: str | None, **attachment: object) -> dict:
+    """A message queued while a turn ran, as Claude Code saves it where that turn took it in."""
+    prompt = text if isinstance(text, str) else [{"type": "image", "source": {}}, *({"type": "text", "text": part} for part in text)]
+    return {"type": "attachment", "entrypoint": "claude-vscode", "timestamp": "2026-10-11T09:30:00Z",
+            "attachment": {"type": "queued_command", "prompt": prompt, "commandMode": "prompt", "timestamp": sent, **attachment}}
+
+
+def test_what_the_person_sent_mid_turn_is_his_prompt_at_the_time_he_sent_it(world: dict) -> None:
+    human, opened = {"kind": "human"}, "<ide_opened_file>The user opened notes.md</ide_opened_file>"
+    session = str(uuid4())
+    _claude_session(world["claude"], world["project"], session, [
+        _said("claude-vscode", "paint the shed green")[0] | {"timestamp": "2026-10-11T09:20:00Z"},
+        _sent(["the shed door too", "and its hinges"], "2026-10-11T09:20:59Z", origin=human),
+        _sent([opened, "then the fence"], None, origin=human),
+        _sent("<task-notification>build over</task-notification>", "2026-10-11T09:21:00Z", commandMode="task-notification", origin=None),
+        _sent("the kettle is free", "2026-10-11T09:22:00Z", origin={"kind": "peer"}, isMeta=True),
+        _sent("[Cross-session delivery notice] held", "2026-10-11T09:23:00Z", isMeta=True),
+        {"type": "user", "entrypoint": "claude-vscode", "timestamp": "2026-10-11T09:40:00Z",
+         "message": {"role": "user", "content": [{"type": "text", "text": opened}, {"type": "text", "text": "now the gate"}]}},
+    ])
+    index = world["index"]
+    index.refresh(None)
+    lines = index.read(index.conversation(session, EVERYWHERE), None, 50)
+    assert [(line.text, line.at) for line in lines] == [(text, instant(f"2026-10-11T09:{at}Z")) for text, at in (
+        ("paint the shed green", "20:00"), ("the shed door too\nand its hinges", "20:59"), ("then the fence", "30:00"), ("now the gate", "40:00"))]
+    assert {(line.kind, line.tier) for line in lines} == {("prompt", TYPED)}
+
+
+@pytest.mark.parametrize("before", ["read by the schema before", "damaged"])
+def test_a_new_schema_keeps_what_it_need_not_read_again(world: dict, before: str) -> None:
+    index = world["index"]
+    held = sorted(hit.conversation.id for hit in index.search("invoice", EVERYWHERE))
+    older = index.path.with_name(f"conversations.v{SCHEMA - 1}.sqlite3")
+    if before == "damaged":
+        index.path.write_bytes(b"not an index" * 1000)
+    else:  # each line at a moment no file says: one read again is told from one kept
+        with closing(sqlite3.connect(index.path, isolation_level=None)) as db:
+            db.execute("UPDATE lines SET at = 1.0")
+            db.execute(f"PRAGMA user_version={SCHEMA - 1}")
+    index.path.rename(older)
+    with index.connect() as db:
+        carried = {source for source, in db.execute("SELECT DISTINCT source FROM conversations")}
+    assert carried == (set() if before == "damaged" else {"claude", "codex", "galaius"})  # found at once, before anything is read again
+    assert index.refresh(None).pending == 0
+    with index.connect() as db:
+        kept = {source for source, in db.execute("SELECT DISTINCT c.source FROM conversations c JOIN lines l ON l.conversation = c.id WHERE l.at = 1.0")}
+    assert kept == (set() if before == "damaged" else {"codex", "galaius"})
+    assert sorted(hit.conversation.id for hit in index.search("invoice", EVERYWHERE)) == held
+    assert [path.name for path in index.folder.glob(".conversations*")] == []

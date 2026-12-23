@@ -1984,11 +1984,36 @@ class ClaudeCodeProvider(AgentProvider):
             return None
         return written - elapsed
 
+    #: What its editor extension puts in a person's turn beside his words, a text of its own: the file he has open, his selection.
+    _EDITOR_TEXT = re.compile(r"\s*<(ide_\w+)>.*</\1>\s*", re.DOTALL)
+
+    @staticmethod
+    def sent_mid_turn(raw: dict) -> dict | None:
+        """A message the person sent while a turn ran, as the `user` record it is, at the moment he sent it; None for any other
+        record. Claude Code saves it only as an attachment (`queued_command`, origin `human`) where that turn took it in; a
+        background task's notice and another session's message queued the same way are not his."""
+        attachment = raw.get("attachment") if raw.get("type") == "attachment" else None
+        if not isinstance(attachment, dict) or attachment.get("type") != "queued_command" or attachment.get("commandMode", "prompt") != "prompt":
+            return None
+        origin, prompt = attachment.get("origin"), attachment.get("prompt")
+        if not isinstance(origin, dict) or origin.get("kind") != "human" or not isinstance(prompt, (str, list)) or not prompt:
+            return None
+        return {**raw, "type": "user", "origin": origin, "timestamp": attachment.get("timestamp") or raw.get("timestamp"),
+                "message": {"role": "user", "content": prompt}}
+
     def transcript_event(self, raw: dict) -> AgentEvent | None:
         """A saved session's record reads as its stream line does; `isMeta` records are the harness's own
-        notes, `isCompactSummary` ones its summary of the turns before (in the person's turn, not his words)."""
+        notes, `isCompactSummary` ones its summary of the turns before (in the person's turn, not his words). A
+        turn of several texts is read whole, less what the editor put beside his words (`_EDITOR_TEXT`)."""
         if raw.get("isMeta") or raw.get("isCompactSummary"):
             return None
+        raw = self.sent_mid_turn(raw) or raw
+        message = raw.get("message")
+        blocks = message.get("content") if raw.get("type") == "user" and isinstance(message, dict) else None
+        if isinstance(blocks, list) and not any(block.get("type") == "tool_result" for block in blocks):
+            texts = [text for block in blocks if block.get("type") == "text" and not self._EDITOR_TEXT.fullmatch(text := str(block.get("text") or ""))]
+            if texts:
+                raw = {**raw, "message": {**message, "content": "\n".join(texts)}}
         event = self.event(raw, UsageLedger())
         return None if event is None else event.model_copy(update={"at": instant(raw.get("timestamp"))})
 
