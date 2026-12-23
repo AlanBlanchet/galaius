@@ -1944,8 +1944,13 @@ def test_a_conversation_he_uses_stays_listed(base: Path, tmp_path: Path, launche
     assert next(run for run in listed if str(run.run_id) == conversation).provider == "claude"
 
 
-def test_an_ended_runs_row_is_built_again_only_when_something_it_shows_moves(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A page asks for the list every 3 s: 200 rows of ended runs were built anew each time (0.1 s, 2026-12-23)."""
+@pytest.mark.parametrize("fed", [True, False], ids=["changes_told", "no_change_feed"])
+def test_an_ended_runs_row_is_built_again_only_when_something_it_shows_moves(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fed: bool) -> None:
+    """A page asks for the list every 3 s: 200 rows of ended runs were built anew each time (0.1 s, 2026-12-23). The same
+    where the system tells no change (macOS, Windows), each look reading the folder."""
+    if not fed:
+        monkeypatch.setattr(reg.FolderChanges, "watch", classmethod(lambda cls, folders=(), *, parents=(): None))
+    monkeypatch.setattr(reg, "_LISTING", reg._Listing())
     agents, conversation, child = _agents(base, tmp_path), str(uuid4()), str(uuid4())
     done = {"provider": "claude", "cwd": str(base / "project"), "exit_code": 0, "status": "done"}
     reg.save_run(reg.AgentRun(run_id=conversation, name="main", started_at=1.0, finished_at=2.0, **done))

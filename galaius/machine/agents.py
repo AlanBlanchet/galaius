@@ -157,7 +157,7 @@ class ListedRows:
         self._lock = threading.Lock()
 
     def row(self, run: reg.AgentRun, read_with: object, own: object, build: Callable[[], MachineAgentRun]) -> MachineAgentRun:
-        """`run`'s row: the one kept while its record is the same one read again, else `build`'s. `read_with`: what every
+        """`run`'s row: the one kept while its record reads the same, else `build`'s. `read_with`: what every
         row here is read with (another one drops them all); `own`: what this one alone is."""
         if run.status in HELD or run.finished_at is None:
             return build()
@@ -165,7 +165,7 @@ class ListedRows:
             if self._read_with != read_with or len(self._rows) >= self._most:
                 self._read_with, self._rows = read_with, {}
             kept = self._rows.get(run.run_id)
-        if kept is not None and kept[0] is run and kept[1] == own:
+        if kept is not None and (kept[0] is run or kept[0] == run) and kept[1] == own:   # equal: a system without a change feed reads it anew each look
             return kept[2]
         row = build()
         with self._lock:
