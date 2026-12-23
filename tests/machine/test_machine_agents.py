@@ -570,6 +570,39 @@ def test_a_created_file_is_served_only_from_the_copy_create_file_kept_for_that_r
         _answer(agents, _request("media", run_id=mine, name=key, offset=len(content)))
 
 
+@pytest.mark.parametrize(("case", "served"), [
+    ("took over", True), ("launched by the one that took over", True), ("larger than one part", True), ("kept long ago", True),
+    ("on another PC's session", False), ("in an editor conversation", False), ("nothing links it", False), ("conversation let go to another PC", False)])
+def test_a_file_kept_by_the_run_that_took_over_a_web_conversation_is_served(base: Path, tmp_path: Path, case: str, served: bool) -> None:
+    """2026-12-23: a conversation started from the web had gone on in new runs (its context full, another login: `AgentRun.successor`),
+    none of them in this PC's list, so the PC refused both files of a mail the last one wrote. The file of any run of that
+    conversation is served, whole, with where it was found, whatever its size and age; never a run recorded under another
+    session (another PC's, an editor's), nor one no link leads to; and only its files: it is still not stopped by its id."""
+    from galaius_core import FileStory, HandedFile, MACHINE_AGENT_MEDIA, file_key
+    agents = _agents(base, tmp_path, run_agents=False)
+    first, second, last, child = (str(uuid4()) for _ in range(4))
+    session = {"on another PC's session": "web-other", "in an editor conversation": str(uuid4())}.get(case, agents.session)
+    for run_id, after, under, parent in ((first, second, agents.session, None), (second, None if case == "nothing links it" else last, agents.session, None),
+                                         (last, None, session, None), (child, None, session, last)):
+        reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", name="r", cwd=str(base / "project"), session_id=under, parent_run_id=parent, successor=after, started_at=1.0, exit_code=0))
+    agents.runs.add(WebRun(run_id=first, root="project", **({"moved_to": uuid4()} if case == "conversation let go to another PC" else {})))
+    maker = child if case == "launched by the one that took over" else last
+    content = b"%PDF-" + bytes(MACHINE_AGENT_MEDIA + 4 if case == "larger than one part" else 64)
+    key = reg.RunFiles.keep(maker, content, ".pdf", entry=HandedFile(key=file_key(content, ".pdf"), name="Devis.pdf", story=FileStory(maker=maker, kept_from="clients/devis.pdf")))
+    if case == "kept long ago":
+        os.utime(reg.RunFiles.path(maker, key), (1.0, 1.0))
+    if served:
+        parts = [_answer(agents, _request("media", run_id=maker, name=key)).file]
+        while parts[-1].end < parts[-1].size:
+            parts.append(_answer(agents, _request("media", run_id=maker, name=key, offset=parts[-1].end)).file)
+        assert b"".join(part.content for part in parts) == content and parts[0].story.kept_from == "clients/devis.pdf"
+    else:
+        with pytest.raises(PermissionError, match="not started from the web"):
+            _answer(agents, _request("media", run_id=maker, name=key))
+    with pytest.raises(PermissionError, match="not started from the web"):
+        _answer(agents, _request("stop", run_id=maker))
+
+
 @pytest.mark.parametrize(("said", "by", "own"), [
     ({"origin": "typed"}, "person", ""),
     ({"origin": "carried", "own_words": "and the footer"}, "person", "and the footer"),   # the code he selected is around his words

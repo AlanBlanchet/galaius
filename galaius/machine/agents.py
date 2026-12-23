@@ -783,8 +783,10 @@ class MachineAgents(BaseModel):
             reg.leaving(str(request.run_id))
         return MachineAgentAnswer(request_id=request.id, run_id=request.run_id, detail="moved" if request.to is not None else "kept here")
 
-    def _require_run(self, run_id: UUID) -> reg.AgentRun:
-        run = self.runs.run(str(run_id))
+    def _require_run(self, run_id: UUID, *, files: bool = False) -> reg.AgentRun:
+        """Run `run_id`, refused unless the web may read, message or stop it (`WebRuns.run`); `files`: unless it may read its
+        files (`WebRuns.file_holder`)."""
+        run = (self.runs.file_holder if files else self.runs.run)(str(run_id))
         if run is None:
             raise AgentRefused("not_here", "this run was not started from the web on this computer")
         return run
@@ -897,7 +899,7 @@ class MachineAgents(BaseModel):
         non-blocking, checked before any read), at most MACHINE_AGENT_MEDIA bytes, its type proven
         by its first bytes. A path a later step overwrote serves its CURRENT bytes. Or the part from `offset` of one file
         a file tool kept for it (`RunFiles`, by the hash of its bytes): that copy alone, never a path any step names."""
-        run = self._require_run(request.run_id)
+        run = self._require_run(request.run_id, files=True)
         if media_kind(request.name, request.as_file) == "file":
             data, size = self._plain_file(reg.RunFiles.path(run.run_id, request.name), "file", request.offset)
             held = reg.RunFiles.entry(run.run_id, request.name) if not request.offset else None

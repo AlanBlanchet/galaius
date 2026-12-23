@@ -324,6 +324,14 @@ class WebRuns(BaseModel):
         """One of these runs or a run it launched, as `runs` lists it (`reg.tree_run`); None: neither."""
         return reg.tree_run(run_id, frozenset(str(item.run_id) for item in self.here()))
 
+    def file_holder(self, run_id: str) -> reg.AgentRun | None:
+        """The run whose kept files and images the web may read: one of these or a run it launched (`run`), or the same of a
+        run that took over from one (`reg.with_successors`): a conversation started from the web goes on in new runs (its
+        context full, another login), none of them in this file (2026-12-23: both files of a mail it wrote were refused).
+        For files alone: what lists, messages or stops a run reads `run`."""
+        started = frozenset(str(item.run_id) for item in self.here())
+        return reg.tree_run(run_id, started) or reg.tree_run(run_id, reg.with_successors(started))
+
     def runs(self) -> list[reg.AgentRun]:
         """These runs and every run they launched, newest first."""
         return reg.newest_first(self.forest())

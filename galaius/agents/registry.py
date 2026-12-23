@@ -4218,6 +4218,21 @@ def tree_run(run_id: str, root_run_ids: frozenset[str]) -> AgentRun | None:
     return None
 
 
+def with_successors(run_ids: frozenset[str]) -> frozenset[str]:
+    """`run_ids` and each run that took over from one of them, one after the other (`AgentRun.successor`), while it is recorded
+    under the same session: a hand-off to another conversation's run, or to another computer's, is not followed."""
+    found = set(run_ids)
+    for run_id in run_ids:
+        run = _stat_cached_record(_record_path(run_id))
+        while run is not None and run.session_id and run.successor and run.successor not in found:
+            after = _stat_cached_record(_record_path(run.successor))
+            if after is None or after.session_id != run.session_id:
+                break
+            found.add(after.run_id)
+            run = after
+    return frozenset(found)
+
+
 def ancestors(run_id: str) -> list[str]:
     """`run_id` and every run above it, nearest first (`parent_run_id`, else `root_run_id`): its conversation is the
     last."""

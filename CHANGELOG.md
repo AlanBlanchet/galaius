@@ -6,6 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A file or an image an agent made opens from your computer whichever run of its conversation made it. A conversation started from the web goes on in a new run when its context is full or its login changes, and your computer refused the files of those later runs.
 - Each turn of an agent opens naming the language your Galaius app is set to, so the titles and lines it writes for you are in it. The server tells this computer when it connects and when you change it.
 - An agent's report reaches the run that asked it at the next look even when that look fell in the moment between the agent's end and its turn's message being closed: the report is handed at the look after, and the run stays named as owed it meanwhile. Before, nothing looked at it again until another agent's end. An agent read as cut after its end (set aside for a place) stops being named at the next look, a hand-back still gathering included.
 - A run whose agent just ended says so at once: that agent's record names the runs its report is on its way to, in the same write as its end, until the report is queued to them. A list of agents at work can keep such a run's line through those seconds. Before, nothing said a report was coming until this computer's next look, up to 10 s later, and the run read as not at work meanwhile.
