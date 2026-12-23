@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from galaius_core import CREDENTIAL_STORES, PLACE_LEVELS, PROJECTS_ROOT, CredentialStores, MachinePlace, MachinePlaceEntry, PlaceLevel, WorkspaceName
 
+from galaius.account.holdings import AccountHoldings
 from galaius.host.pinned_directory import PinnedDirectory
 
 #: One project folder's name, as the web names them (`WorkspaceName`).
@@ -96,6 +97,8 @@ class PlaceMap(BaseModel):
     levels: dict[str, PlaceLevel] = Field(default_factory=dict)
     #: The runner's own folders (settings, installed runtimes, data): never opened.
     internal: tuple[Path, ...] = ()
+    #: The projects kept for another account of this computer (`AccountHoldings.closed_projects`): as closed, however their name is written.
+    others: frozenset[tuple[int, int]] = frozenset()
     #: The projects folder (`UserPaths.projects`, `~/.galaius/projects`; `ConnectionConfig.projects_root`: a plain folder,
     #: resolved). The ONE place inside galaius's hidden folder whose projects stay reachable when the working directory is the
     #: home folder: a project and what is beneath it is exempt from the hidden-name and runner-folder rules, every other
@@ -141,7 +144,7 @@ class PlaceMap(BaseModel):
         """Whether `target` is in one of the runner's own folders (`encloses`: or holds one). Galaius's hidden folder, for a
         project beneath `projects`, is not one: the folders inside it that are stay closed."""
         exempt = self.below_projects(target) is not None
-        return any((target == folder or target.is_relative_to(folder) or (encloses and folder.is_relative_to(target)))
+        return AccountHoldings.within(target, self.others) or any((target == folder or target.is_relative_to(folder) or (encloses and folder.is_relative_to(target)))
                    for folder in self.internal if not (exempt and self.projects is not None and folder in self.projects.parents))
 
     @staticmethod

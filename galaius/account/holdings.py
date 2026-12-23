@@ -13,18 +13,26 @@ jobs that made them, the writes waiting for its review. They are folders a progr
 Dropped (`DROPPED`), each made or asked again when next needed: the screen's switch (on with no passkey kept, the next
 account's first one would be trusted), the link's seal, the keys of placed runs, the tools and catalog its company served, the
 app's language, the error reports waiting for its yes.
-Stopped: its web runs at work, whose tools would act for the next account; those a cut stopped never resume for another
-(`runs_for`). A file receipt (`RunFiles.hand_over`) names the computer's id: it counts for every id this computer had for the
-same account (`linked_as`), for no other's.
+Stopped: its web runs at work, whose tools would act for the next account, and the spawns they left waiting in line. Whatever
+one of its web runs still waits for (a message, its agents' reports, a resume after a cut) starts no turn while another account
+is here (`others`, asked where every turn, waiting spawn and new run starts); the conversation search finds none of them.
+Taken back: what its web runs wrote to an editor session that had not read it. A file receipt (`RunFiles.hand_over`) names the
+computer's id: it counts for every id this computer had for the same account (`linked_as`), for no other's.
 Kept, granting no account anything: the server's address, this computer's own screen key, its owner's local refusals (paused,
-placed runs off), the logs read on this computer only, the run records (a web request reaches them through the list above)."""
+placed runs off), the logs read on this computer only, the run records and their queues (a web request reaches them through the
+list above), the instructions installed for the coding agents (the next account's replace them) and those agents' own sign-in,
+which is this computer's user's.
 
+The line this draws is between accounts on the web. Whoever uses this computer as the same system user, an agent running unfenced
+included, reads that user's files, these with them: two people are kept apart on one computer by two system users."""
+
+import logging
 import os
 import shutil
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,6 +41,13 @@ from galaius.host.file_lock import exclusive
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 
+if TYPE_CHECKING:
+    from galaius.machine.connection.config import MachineConfig
+
+logger = logging.getLogger(__name__)
+
+#: How the session a web run is recorded under starts; the id this computer was enrolled as then follows (`MachineAgents.web_session`).
+WEB_SESSION = "web-"
 #: What stays in place, closed to every other account: how `KeptAccount.closed` names it is `<kind>/<name>`.
 Closed = Literal["subscriptions", "projects", "reviews", "jobs"]
 
@@ -52,7 +67,7 @@ class KeptAccount(BaseModel):
     closed: tuple[str, ...] = ()
 
     def same(self, server: str, workspace_id: UUID, approved_by: str | None) -> bool:
-        return (self.approved_by is not None and approved_by is not None and self.approved_by.casefold() == approved_by.casefold()
+        return (bool(self.approved_by) and bool(approved_by) and self.approved_by.casefold() == approved_by.casefold()
                 and (self.server, self.workspace_id) == (server, workspace_id))
 
 
@@ -61,13 +76,19 @@ class AccountRecord(BaseModel):
     #: The account this computer works for; None: signed out.
     current: UUID | None = None
     accounts: tuple[KeptAccount, ...] = ()
+    #: The current account is being left: nothing of it starts from here on, though it is not all put away yet.
+    leaving: bool = False
 
     @property
     def held(self) -> KeptAccount | None:
         return next((account for account in self.accounts if account.id == self.current), None)
 
-    def including(self, account: KeptAccount, *, current: bool) -> "AccountRecord":
-        return AccountRecord(current=account.id if current else None, accounts=(*(kept for kept in self.accounts if kept.id != account.id), account))
+    def claims(self, machine_id: str) -> bool:
+        """Whether an account on record was enrolled here as `machine_id`."""
+        return any(machine_id == str(known) for account in self.accounts for known in account.machines)
+
+    def including(self, account: KeptAccount, *, current: bool, leaving: bool = False) -> "AccountRecord":
+        return AccountRecord(current=account.id if current else None, leaving=leaving, accounts=(*(kept for kept in self.accounts if kept.id != account.id), account))
 
 
 class AccountHoldings:
@@ -92,6 +113,8 @@ class AccountHoldings:
             return AccountRecord.model_validate_json(PRIVATE_FILES.read_text(self.path))
         except FileNotFoundError:
             return None
+        except ValueError as error:
+            raise ValueError(f"the record of the accounts this computer worked for cannot be read ({self.path})") from error
 
     def closed(self, kind: Closed) -> frozenset[str]:
         """The names of `kind` here kept for another account than the current one."""
@@ -104,21 +127,72 @@ class AccountHoldings:
         held = (self.read() or AccountRecord()).held
         return held.machines if held is not None and machine_id in held.machines else (machine_id,)
 
-    def runs_for(self, machine_id: str) -> bool:
-        """Whether a run started from the web while this computer was enrolled as `machine_id` is the current account's."""
+    def closed_projects(self) -> frozenset[tuple[int, int]]:
+        """The project folders kept for another account, each by what the file system knows it as, however its name is written."""
+        return frozenset(known for name in self.closed("projects") if (known := self._identity(UserPaths.projects() / name)) is not None)
+
+    @classmethod
+    def within(cls, folder: Path, closed: frozenset[tuple[int, int]]) -> bool:
+        """Whether `folder` is one of `closed` (`closed_projects`) or lies in one."""
+        return bool(closed) and any(cls._identity(each) in closed for each in (folder, *folder.parents))
+
+    @staticmethod
+    def _identity(folder: Path) -> tuple[int, int] | None:
+        try:
+            found = os.stat(folder)
+        except OSError:
+            return None
+        return found.st_dev, found.st_ino
+
+    def others(self, session_id: str | None) -> bool:
+        """Whether session `session_id` is one of the web's (`WEB_SESSION`) for another account than the one this computer works
+        for: nothing recorded under it starts, resumes or is found here. A record that does not read says so of every one."""
+        if not (session_id or "").startswith(WEB_SESSION):
+            return False
+        machine_id = session_id.removeprefix(WEB_SESSION)
+        try:
+            if (record := self.read()) is None:
+                return False
+        except (OSError, ValueError) as error:
+            logger.warning("web run held: %s", error)
+            return True
+        if record.leaving:
+            return True
+        if record.held is not None and machine_id in map(str, record.held.machines):
+            return False
+        # An older galaius signed this computer in since, and wrote no record: its machine file says for whom it works.
+        return record.claims(machine_id) or machine_id != self._enrolled_as()
+
+    def _enrolled_as(self) -> str | None:
+        machine = self._machine()
+        return None if machine is None else str(machine.machine_id)
+
+    def _machine(self) -> "MachineConfig | None":
+        """What the machine file says; None: there is none, or one an older or another user's galaius wrote."""
+        from galaius.machine.connection.store import MachineFile   # circular: it joins here
+        try:
+            return MachineFile.read(self.folder / "machine.json")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def shared(self) -> bool:
+        """Whether something here may be another account's: not on a computer that only ever worked for the one it is signed in to."""
         record = self.read()
-        return record is None or (record.held is not None and machine_id in map(str, record.held.machines))
+        return record is not None and (record.leaving or record.held is None or len(record.accounts) > 1)
 
     # ---- signing in and out ----------------------------------------------------------------
 
     def join(self, server: str, workspace_id: UUID, machine_id: UUID, approved_by: str | None = None) -> None:
         """This computer enrolled as `machine_id` for that account, called before its machine file is written: what another
-        account had here is left (`leave`), what this one left before is given back. OSError: something of the other account
-        could not be put out of reach, so this computer must not be signed in."""
-        server = server.rstrip("/")
+        account had here is left (`leave`), what this one left before is given back. The id alone says it is the same account
+        only when no approver is named and the server and workspace are the same (this enrollment written again): the server
+        chooses the id. OSError, ValueError: something of the other account could not be put out of reach, or the record does
+        not read, so this computer must not be signed in."""
+        server, approved_by = server.rstrip("/"), approved_by or None
         with self._writing():
             held = self._held()
-            if held is not None and machine_id not in held.machines and not held.same(server, workspace_id, approved_by):
+            again = held is not None and approved_by is None and machine_id in held.machines and (held.server, held.workspace_id) == (server, workspace_id)
+            if held is not None and not again and not held.same(server, workspace_id, approved_by):
                 self._leave(held)
                 held = None
             record = self.read() or AccountRecord()
@@ -130,13 +204,28 @@ class AccountHoldings:
                 if (kept := self._aside(account) / name).exists() and not (self.folder / name).exists():
                     PRIVATE_FILES.replace(kept, self.folder / name)
 
+    def moved(self, server: str) -> None:
+        """The account's server answers at `server` from now on: the same account, everything of it stays."""
+        with self._writing():
+            if (held := self._held()) is not None:
+                self._write((self.read() or AccountRecord()).including(held.model_copy(update={"server": server.rstrip("/")}), current=True))
+
+    def release(self, name: str) -> None:
+        """Project folder `name` was just made here for the account signed in: one of that name kept for another account was
+        gone, and what it was closed by goes with it."""
+        with self._writing():
+            if (record := self.read()) is None or f"projects/{name}" not in {closed for account in record.accounts for closed in account.closed}:
+                return
+            self._write(record.model_copy(update={"accounts": tuple(
+                account.model_copy(update={"closed": tuple(closed for closed in account.closed if closed != f"projects/{name}")}) for account in record.accounts)}))
+
     def leave(self, approved_by: str | None = None) -> None:
         """This computer signed out: every member put out of the next account's reach. `approved_by`: the account's approver,
         when the server names it and the record does not. OSError: a member could not be; the account then stays the current
         one and the next sign-in as another starts by leaving it."""
         with self._writing():
             if (held := self._held()) is not None:
-                self._leave(held if held.approved_by is not None else held.model_copy(update={"approved_by": approved_by}))
+                self._leave(held if held.approved_by is not None else held.model_copy(update={"approved_by": approved_by or None}))
 
     def _held(self) -> KeptAccount | None:
         """The account whose members are here: the current one; else, with no record, the machine file's; else a nameless one
@@ -144,25 +233,44 @@ class AccountHoldings:
         record = self.read()
         if record is not None and record.held is not None:
             return record.held
-        if record is None:
-            from galaius.machine.connection.store import MachineFile   # circular: it joins here
-            try:
-                machine = MachineFile.read(self.folder / "machine.json")
-                return KeptAccount(server=machine.server_url, workspace_id=machine.workspace_id, machines=(machine.machine_id,))
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):   # none, or one an older or another user's galaius wrote
-                pass
+        if record is None and (machine := self._machine()) is not None:
+            return KeptAccount(server=machine.server_url.rstrip("/"), workspace_id=machine.workspace_id,
+                               machines=tuple(dict.fromkeys((machine.machine_id, *self._unclaimed()))))
         elsewhere = {name for account in (record or AccountRecord()).accounts for name in account.closed}
         traces = any((self.folder / name).exists() for name in self.TRACES if name != "machine-workspaces.json" or record is None)
-        return KeptAccount() if traces or any(name.startswith("subscriptions/") and name not in elsewhere for name in self._closable()) else None
+        left = traces or any(name.startswith("subscriptions/") and name not in elsewhere for name in self._closable())
+        return KeptAccount(machines=self._unclaimed()) if left else None
+
+    def _unclaimed(self) -> tuple[UUID, ...]:
+        """The ids the web runs here were started under that no account on record had: the list that shows them is the account's
+        whose members are here."""
+        from galaius.agents import registry as reg   # circular: it asks `others`
+        record, found = self.read() or AccountRecord(), set()
+        for run in reg.list_runs():
+            named = (run.session_id or "").removeprefix(WEB_SESSION)
+            if named != run.session_id and not record.claims(named):
+                with suppress(ValueError):
+                    found.add(UUID(named))
+        return tuple(sorted(found))
 
     def _leave(self, account: KeptAccount) -> None:
+        from galaius import editor_hook
+        from galaius.agents import registry as reg                        # circular: it asks `others`
         from galaius.agents.catalog.connection import CatalogConnection   # circular: its agents' modules read `closed`
+        from galaius.agents.spawn_line import SpawnLine                   # circular, the same
+        from galaius.machine.editors import claude_projects, inbox_beside   # circular, the same
         from galaius.machine.web_runs import WebRuns                      # circular, the same
-        WebRuns.in_folder(self.folder).stop_live()
+        # Nothing of it starts from here on, then what had started is stopped: a run starting meanwhile is either on record by
+        # now, and stopped, or refused as it is recorded (`registry.register`).
+        self._write((self.read() or AccountRecord()).including(account, current=True, leaving=True))
+        SpawnLine.here().withdraw_closed()
+        if alive := WebRuns.in_folder(self.folder).stop_every(WEB_SESSION):
+            raise OSError(f"still at work, though asked to stop: {', '.join(run_id[:8] for run_id in alive)}")
+        editor_hook.forget(inbox_beside(claude_projects()), lambda run_id: (run := reg.get_run(run_id) if run_id else None) is None or self.others(run.session_id))
         record = self.read() or AccountRecord()
         elsewhere = {name for other in record.accounts if other.id != account.id for name in other.closed}
         account = account.model_copy(update={"closed": tuple(name for name in self._closable() if name not in elsewhere)})
-        self._write(record.including(account, current=True))   # before anything moves: cut short, it is left again from here
+        self._write(record.including(account, current=True, leaving=True))   # before anything moves: cut short, it is left again from here
         aside = PRIVATE_FILES.directory(self._aside(account))
         for name in self.SET_ASIDE:
             if (self.folder / name).exists():

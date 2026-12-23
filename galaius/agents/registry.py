@@ -50,6 +50,7 @@ from galaius.agents.transport.events import (
 )
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.account.caller import Caller
+from galaius.account.holdings import AccountHoldings
 from galaius.agents.limits.ceiling import contained, end_run_scope, is_run_scope, run_scope_name
 from galaius.agents.providers import PROVIDERS, AgentProvider, DeniedTool, held_environment
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
@@ -1687,6 +1688,9 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
                    lifecycle_token=secrets.token_hex(16),
                    started_at=time.time())
     _write(run)
+    if AccountHoldings().others(run.session_id):   # asked once it is on record: a sign-out either finds it there and stops it, or is seen here
+        stop(run_id, by=StopActor(kind="pc_switch"))
+        raise PermissionError("this computer no longer works for the account that started this run")
     try:
         descriptor = _open_private(
             raw_events_path(run_id), os.O_APPEND | os.O_WRONLY, create=False
@@ -1962,6 +1966,13 @@ def _answer_stands(run: AgentRun, answered: int) -> bool:
     """`_cuts_nothing` for a run whose process is gone, its queue read without its lock."""
     from galaius.agents import agent_queue
     return _cuts_nothing(answered, agent_queue.items_seen(run.run_id))
+
+
+def held(run: AgentRun) -> bool:
+    """Whether no turn of `run` may start now, what is queued for it waiting: a stop holds it (`AgentRun.held_at`), or it is a
+    web run of another account than the one this computer works for (`AccountHoldings.others`), whose tools and logins it
+    would act with."""
+    return run.held_at is not None or AccountHoldings().others(run.session_id)
 
 
 def holds(by: StopActor | None) -> bool:

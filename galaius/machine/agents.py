@@ -45,7 +45,7 @@ from galaius_core import (
     AgentAllowanceRequest, AgentMoveRequest, AgentExportRequest, AgentImportRequest, AgentReleaseRequest, AgentProgramInstallRequest, AgentProgramsRequest, AgentToolInstallRequest, AgentToolsRequest, AgentProviderState, AgentSignInCodeRequest, AgentSignOutRequest, AgentHeldTakeRequest, AgentHeldPutRequest, AgentTryRequest, AgentRetractRequest, RetractOutcome, SubscriptionAllowance, Lent, AgentRunKind, AgentRunsRequest, AgentSettingsRequest, ToolRoleModels, AgentSendRequest, AgentSessionsRequest, AgentStartRequest, AgentStopRequest, AgentTailRequest, AgentTouchScope,
     WorkspaceFailure, WorkspaceUpload, FailedMessage, MachineAgentAnswer, MachineAgentModel, MachineAgentRequest, MachineAgentRun, PassedOverCandidate, ReadsAt, media_key, media_paths, MachineFileEntry, WorkspaceCreateRequest, WorkspacePack, WorkspacePackRequest, WorkspacePrepareRequest, WorkspaceRefresh, WorkspacesRequest, ProjectFilesBase, ProjectFilePart,
 )
-from galaius.account.holdings import AccountHoldings
+from galaius.account.holdings import WEB_SESSION, AccountHoldings
 from galaius.agents import agent_queue
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
@@ -343,7 +343,7 @@ class MachineAgents(BaseModel):
     #: The launcher session every web-started run is recorded under (one per machine, `web_session`).
     session: str
     #: How a web launcher session's id starts.
-    web_prefix: ClassVar[str] = "web-"
+    web_prefix: ClassVar[str] = WEB_SESSION
     #: The starts launching in this process now, by request id (`_start`): a repeat joins its first, whichever answerer it reaches.
     _starting: ClassVar[dict[UUID, asyncio.Future[MachineAgentAnswer]]] = {}
 
@@ -582,7 +582,7 @@ class MachineAgents(BaseModel):
         parts = [part for part in path.split("/") if part]
         if any(part in {".", ".."} or part.startswith(".") or "\\" in part for part in parts):
             raise AgentRefused("folder_closed", "agent folders never include hidden or relative names")
-        if root == PROJECTS_ROOT and parts and parts[0] in AccountHoldings().closed("projects"):
+        if root == PROJECTS_ROOT and parts and AccountHoldings.within(base / parts[0], AccountHoldings().closed_projects()):
             raise AgentRefused("folder_closed", f"{root}/{path} does not exist")   # another account's: said as a folder that is not there
         for index in range(len(parts) + 1):
             current = base.joinpath(*parts[:index])
@@ -600,11 +600,11 @@ class MachineAgents(BaseModel):
             return MachineAgentAnswer(request_id=request.id, roots=roots, permission=permission, roles=self.roles())
         target = self.folder(request.root, request.path)
         origin = MachineWorkspaces.remote_of(target)
-        closed = AccountHoldings().closed("projects") if self.roots.get(PROJECTS_ROOT) == target else frozenset()
+        closed = AccountHoldings().closed_projects() if self.roots.get(PROJECTS_ROOT) == target else frozenset()
         names = []
         with os.scandir(target) as entries:
             for entry in entries:
-                if not entry.name.startswith(".") and entry.name not in closed and entry.is_dir(follow_symlinks=False):
+                if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False) and not AccountHoldings.within(Path(entry.path), closed):
                     names.append(entry.name)
         names.sort(key=str.lower)
         folders = tuple(MachineFileEntry(name=name, kind="folder") for name in names[:500])
@@ -676,10 +676,13 @@ class MachineAgents(BaseModel):
         return None if refused is None else AgentRefused("cannot_compact", refused)
 
     def place(self, cwd: str) -> tuple[str, str]:
-        """(agent root, path beneath it) of a folder a launched child works in; ("", "") elsewhere."""
+        """(agent root, path beneath it) of a folder a launched child works in; ("", "") elsewhere, another account's project
+        included."""
         try:
             folder = Path(cwd).resolve()
         except OSError:
+            return "", ""
+        if AccountHoldings.within(folder, AccountHoldings().closed_projects()):
             return "", ""
         for name, root in self.roots.items():
             if folder == root or root in folder.parents:
@@ -1404,7 +1407,7 @@ class MachineAgents(BaseModel):
         resolves: dict[str, bool] = {}   # per provider, asked once a pass
         holdings = AccountHoldings()
         for run, cut in await asyncio.to_thread(reg.schedule_resumes):
-            if self.is_web_session(run.session_id) and not holdings.runs_for((run.session_id or "").removeprefix(self.web_prefix)):
+            if holdings.others(run.session_id):
                 continue   # started for the account this computer worked for before: it would go on as the current one
             if cut.cause == "network_lost" and run.provider in PROVIDERS:
                 if run.provider not in resolves:

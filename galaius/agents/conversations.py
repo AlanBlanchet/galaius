@@ -16,6 +16,7 @@ answer from it as it stands and say how much is still being read. Its schema is 
 two galaius versions running at once each keep their own index, neither rebuilds the other's.
 """
 
+import functools
 import hashlib
 import json
 import logging
@@ -35,6 +36,7 @@ from typing import ClassVar, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field
 
 from galaius.account.caller import Caller
+from galaius.account.holdings import AccountHoldings
 from galaius.agents import registry as reg
 from galaius.agents.transport.events import AgentEvent, instant
 from galaius.agents.providers import PROVIDERS, AgentProvider
@@ -286,11 +288,13 @@ class ConversationScope(BaseModel):
         raise PermissionError(f"{cwd or 'this folder'} is in no project folder to search in")
 
     def where(self) -> tuple[str, tuple[str | int, ...]]:
-        """The SQL condition on `c.cwd` keeping this scope, and its parameters: the one place it is decided."""
+        """The SQL condition on a conversation `c` keeping this scope, and its parameters: the one place it is decided. Never one
+        another account of this computer had on the web (`ConversationIndex._others`)."""
+        own = "NOT others(c.id)" if AccountHoldings().shared() else "1"
         if not self.root:
-            return "1", ()
+            return own, ()
         inside = self.root.rstrip(os.sep) + os.sep
-        return "(c.cwd = ? OR substr(c.cwd, 1, ?) = ?)", (self.root, len(inside), inside)
+        return f"((c.cwd = ? OR substr(c.cwd, 1, ?) = ?) AND {own})", (self.root, len(inside), inside)
 
 
 class ConversationIndex(BaseModel):
@@ -324,7 +328,17 @@ class ConversationIndex(BaseModel):
             if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA:
                 db.executescript(_TABLES)  # IF NOT EXISTS throughout: two first openers make it once
                 db.execute(f"PRAGMA user_version={SCHEMA}")
+            db.create_function("others", 1, functools.cache(self._others))
             yield db
+
+    @staticmethod
+    def _others(conversation: str) -> bool:
+        """Whether `conversation` is a run another account of this computer started from the web (`AccountHoldings.others`)."""
+        try:
+            run = reg.get_run(conversation)
+        except ValueError:   # an editor's or a terminal's session: no run of galaius
+            return False
+        return run is not None and AccountHoldings().others(run.session_id)
 
     @property
     def secrets(self) -> tuple[str, ...]:

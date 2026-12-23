@@ -65,6 +65,7 @@ from typing import ClassVar, Literal, Self, TypeVar
 from uuid import UUID
 
 from galaius.account.caller import Caller
+from galaius.account.holdings import AccountHoldings
 from galaius_core import AgentCallees, AgentRelation, AgentRevisionRef
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -393,6 +394,11 @@ class Spawn(BaseModel):
             return False
         return pin == run.agent_ref or policy.at_head(role, pin)
 
+    def closed(self) -> bool:
+        """Whether it would run for another account than the one this computer works for (`AccountHoldings.others`)."""
+        parent = reg.get_run(self.parent_run_id) if self.session_id is None and self.parent_run_id is not None else None
+        return AccountHoldings().others(self.session_id if parent is None else parent.session_id)
+
     async def start(self, run_id: str, runner: Callable[..., Awaitable[RunHandle]] | None = None) -> RunHandle:
         """Start it as run `run_id` (the id its caller was given) through `runner` (`run_agent` when None), and give
         the child a moment to be alive before a caller about to exit lets go of it."""
@@ -643,7 +649,7 @@ class Spawn(BaseModel):
         policy overrides, at a start as at a continuation. Nor its role's revision: the turn handed to it runs on the
         spawn's (`agent_queue.MessageTurn.agent_ref`), within the permissions the run was started with.
         `queue_message(only_if_idle=True)` re-reads "is working" under the run's lock."""
-        if run.held_at is not None:
+        if reg.held(run):
             return "was stopped: only a person starts it again"
         busy = self._busy(run)
         if not busy and run.status not in relations.REUSABLE:
@@ -1193,6 +1199,7 @@ class SpawnLine(BaseModel):
         service restarted, a killed waiter), so it starts when a place frees: a queued spawn is never lost to a restart
         (2026-11-21: six vanished at a reboot, no run record left). Called at every look of the machine service (`EndWatch`).
         A waiter that cannot start (its folder gone) leaves the spawn failed and lost, its asker told (`report_lost`). The run ids held."""
+        self.withdraw_closed()
         me = os.getpid()
         with self._places() as places:   # claimed under the lock, so a second look finds them held and starts no second waiter
             orphans = [(place.run_id, place.spawn) for place in places if place.state == "waiting" and place.spawn is not None and place.holder_started is None]
@@ -1216,6 +1223,12 @@ class SpawnLine(BaseModel):
                     places[:] = [place.model_copy(update={"holder": 0, "holder_started": None})
                                  if place.run_id in pending and place.state == "waiting" and place.holder == me else place for place in places]
         return revived
+
+    def withdraw_closed(self) -> list[str]:
+        """Every spawn waiting for an account this computer no longer works for (`Spawn.closed`) out of the line, as its web
+        runs were stopped with it: no place starts it for the next one. Their run ids."""
+        closed = [place.run_id for place in self._places_seen() if place.state == "waiting" and place.spawn is not None and place.spawn.closed()]
+        return [run_id for run_id in closed if self.cancel(run_id) is not None]
 
     def report_lost(self) -> list[messaging.Delivery]:
         """Tell the run that asked each spawn whose holder went away (`Place.lost`) that it will not start, once: its parent
@@ -1897,7 +1910,7 @@ class SpawnLine(BaseModel):
         with self._places() as listed:   # the run it takes over, read outside the lock below (`Spawn.taken_over`)
             asked = next((place.spawn for place in listed if place.run_id == run_id), None)
         gone = asked.taken_over() if asked is not None else frozenset()
-        taken = asked is not None and self._done_elsewhere(run_id, asked)
+        taken = asked is not None and (asked.closed() or self._done_elsewhere(run_id, asked))
         with self._places() as places:
             place = next((place for place in places if place.run_id == run_id), None)
             if place is None or place.state != "waiting" or place.spawn is None:

@@ -589,10 +589,10 @@ def _due(item: QueueItem, now: float | None = None) -> bool:
 
 
 def held_locked(run_id: str) -> bool:
-    """Whether a stop holds `run_id` (`registry.AgentRun.held_at`), while the caller owns its lock: what is queued for it
-    waits, no turn of it starts."""
+    """Whether `run_id` is held (`registry.held`), while the caller owns its lock: what is queued for it waits, no turn of
+    it starts."""
     run = reg.get_run(run_id)
-    return run is not None and run.held_at is not None
+    return run is not None and reg.held(run)
 
 
 def claim_next_locked(run_id: str) -> QueueItem | None:
@@ -1237,8 +1237,8 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
             with reg.record_lock(run_id):
                 state = _state(run_id)
                 run = reg.get_run(run_id)
-                if run is None or run.held_at is not None or not any(item.state in ACTIVE for item in _items(state)):
-                    continue   # a person's stop holds it (its process may still end): what waits goes once he releases it (`dispatch`)
+                if run is None or reg.held(run) or not any(item.state in ACTIVE for item in _items(state)):
+                    continue   # held (its process may still end): what waits goes once it is held no more (`dispatch`)
                 if _dispatcher_matches(state):
                     # Alive, yet it never brought the run's gone process back within the bound: its message expires all the same, or
                     # the run reads « coming back » (`resuming`) for as long as that dispatcher lives, never settled, resumed nor
@@ -1602,7 +1602,7 @@ def _free_resting(run_id: str) -> bool:
     when a message waits that no step of a turn will read there, so that message opens the next turn now instead of when
     those background commands end; that turn is told (`FREED_NOTE`). True when it ended one. Outside the run's lock."""
     run = reg.get_run(run_id)
-    if run is None or run.held_at is not None or not any(item.state == "pending" and _due(item) for item in items_seen(run_id)):
+    if run is None or reg.held(run) or not any(item.state == "pending" and _due(item) for item in items_seen(run_id)):
         return False
     if not (reg.resting(run) and reg.end_resting(run)):
         return False
@@ -1662,9 +1662,9 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                 if run is None:
                     cancel_pending_locked(run_id)
                     return
-                if run.held_at is not None and running is None and not run.working():
+                if running is None and not run.working() and reg.held(run):
                     # A stop holds it: what waits is delivered once a person releases it (`messaging`), by the
-                    # dispatcher his message hands it to.
+                    # dispatcher his message hands it to. Another account's: once that account is back (`revive_orphans`).
                     _drained_locked(run_id, dispatcher_token)
                     return
                 if run.working():

@@ -45,7 +45,7 @@ class MachineFile(Shared):
             if config.settings_revision == before.settings_revision and config.agent_settings()[0] != before.agent_settings()[0]:
                 config = config.model_copy(update={"settings_revision": before.settings_revision + 1})
             if config.server_url != before.server_url:   # its server moved, its account with it
-                AccountHoldings(self.config_path.parent).join(config.server_url, config.workspace_id, config.machine_id)
+                AccountHoldings(self.config_path.parent).moved(config.server_url)
             self._save(config)
             return config
 

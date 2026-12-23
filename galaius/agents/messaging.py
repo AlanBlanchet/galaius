@@ -217,6 +217,8 @@ def start_dispatcher(run_id: str, environment: Mapping[str, str]) -> str | None:
     try:
         with reg.record_lock(run_id):
             run = reg.get_run(run_id)
+            if run is not None and reg.held(run):
+                return None   # nothing to deliver now: whatever holds it hands it on once it no longer does
             agent_queue.ensure_dispatcher_locked(run_id, cwd=(run.cwd if run is not None else None) or ".", environment=dict(environment))
     except (OSError, RuntimeError, ValueError) as error:
         return f"could not start {run.name if run is not None else run_id}'s dispatcher — {error}"

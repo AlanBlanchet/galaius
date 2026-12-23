@@ -70,8 +70,9 @@ class MachineConfig(MachineAgentSettings):
 
     def place_map(self) -> PlaceMap:
         """The owner's levels as every reader here applies them (the runner's own folders never open)."""
-        others = (UserPaths.projects() / name for name in AccountHoldings().closed("projects"))   # another account's: as closed as the runner's own
-        return PlaceMap(working_directory=self.working_directory, levels=self.places, internal=(*self._internal(), *others), projects=self.projects_root())
+        others = AccountHoldings()   # another account's projects: as closed as the runner's own folders
+        return PlaceMap(working_directory=self.working_directory, levels=self.places, others=others.closed_projects(), projects=self.projects_root(),
+                        internal=(*self._internal(), *(UserPaths.projects() / name for name in others.closed("projects"))))
 
     def writable_folders(self) -> tuple[Path, ...]:
         """The folders a workflow step or an agent writes in (any level from `write_on_review` on)."""

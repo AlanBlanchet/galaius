@@ -21,6 +21,7 @@ import shlex
 import stat
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -286,6 +287,15 @@ def take_back(inbox: Path, session_id: str, message_id: str) -> bool:
             _emptied(gone, LOST)
             return True
     return False
+
+
+def forget(inbox: Path, gone: Callable[[str], bool]) -> None:
+    """Every message still kept here whose run `gone` says is no longer this computer's, taken back before a hook hands it over
+    (`take_back`): its account was signed out, its words are not the next one's."""
+    for path in sorted(inbox.glob(f"*{PENDING}")):
+        run = (_load(path) or {}).get("run")
+        if gone(run if isinstance(run, str) else "") and (claimed := _claim(path, LOST)) is not None:
+            _emptied(claimed, LOST)
 
 
 def waiting(inbox: Path, session_id: str) -> list[Path]:

@@ -155,9 +155,9 @@ class Report(BaseModel):
 
 def _pending(run: reg.AgentRun) -> bool:
     """Still to end: its process is on a turn (or starting one), or a message waits for it that it reads (a run a stop
-    holds reads none until a person releases it: `registry.AgentRun.held_at`)."""
+    holds, or another account's, reads none: `registry.held`)."""
     return (run.status in PLACE_RULES.at_work and run.process_running()) \
-        or (run.held_at is None and any(item.state in {"pending", "running"} for item in agent_queue.items_seen(run.run_id)))   # a look, never a wait on its lock
+        or (any(item.state in {"pending", "running"} for item in agent_queue.items_seen(run.run_id)) and not reg.held(run))   # a look, never a wait on its lock
 
 
 class Later(BaseModel):
@@ -226,7 +226,7 @@ def owed_at_end(run: reg.AgentRun) -> tuple[str, ...]:
     reads it beside this. Called as that end is written, under `run`'s lock (`registry._merge_record_locked`): `run` is
     the record being written, and nothing here takes another run's lock."""
     if not run.askers or reg.self_resuming(run) \
-            or (run.held_at is None and any(item.state == "pending" for item in agent_queue.items_seen(run.run_id))):
+            or (any(item.state == "pending" for item in agent_queue.items_seen(run.run_id)) and not reg.held(run)):
         return ()
     with one_read((run,)):
         return tuple(dict.fromkeys(asker for asking in owed(run) if (asker := live(asking)) != run.run_id

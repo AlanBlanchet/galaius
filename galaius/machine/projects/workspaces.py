@@ -229,6 +229,8 @@ class MachineWorkspaces(BaseModel):
             for candidate in WorkspaceSpec.candidates(name):
                 try:
                     place(folder, candidate)
+                    if root == PROJECTS_ROOT:
+                        AccountHoldings().release(candidate)
                     return candidate
                 except FileExistsError:
                     continue
@@ -324,11 +326,11 @@ class MachineWorkspaces(BaseModel):
         """The first folder, shallow-first, whose `.git/config` names `origin` as its origin remote
         (read as a file: no git runs inside a repository it does not know)."""
         places = [*self.roots.values(), *([self.working_directory] if self.working_directory is not None else [])]
-        closed = {UserPaths.projects() / name for name in AccountHoldings().closed("projects")}   # another account's checkouts
+        closed = AccountHoldings().closed_projects()   # another account's checkouts
         queue, seen = deque((place.resolve(), 0) for place in places if place.is_dir()), set()
         while queue and len(seen) < self.SCAN_LIMIT:
             folder, depth = queue.popleft()
-            if folder in seen or folder in closed:
+            if folder in seen or AccountHoldings.within(folder, closed):
                 continue
             seen.add(folder)
             if (folder / ".git").exists():

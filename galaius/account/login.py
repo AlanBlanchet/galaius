@@ -191,15 +191,15 @@ class AccountLogin(ServerAddress):
     def save(self, issued: DeviceLoginIssued) -> None:
         """The key for the CLI and the machine credential (private files, sealed at rest where the
         system can: `PRIVATE_FILES`), and the CLI's connection."""
-        PRIVATE_FILES.write_secret(self.key_path, issued.api_key.secret.get_secret_value())
         config = MachineConfig(
             server_url=self.server, workspace_id=issued.workspace.id, machine_id=issued.machine.id, token=issued.machine_token,
             permission_ceiling="read_only", working_directory=Path.home(), script_roots=(), run_agents=False,
         )
         try:
             MachineRunner().save(config, approved_by=issued.approved_by)
-        except OSError as error:
+        except (OSError, ValueError) as error:
             raise LoginError(f"not signed in: what this computer keeps for another account could not be put away ({error}); close what uses it, then run `galaius login` again") from None
+        PRIVATE_FILES.write_secret(self.key_path, issued.api_key.secret.get_secret_value())
         CatalogConnection(endpoint=self.server, workspace_id=issued.workspace.id, auth_mode="machine").save()
 
     #: How long `galaius login` waits for the server to see this computer online (its service
@@ -825,7 +825,9 @@ def logout() -> None:
     except (OSError, ValueError) as kept:
         print(f"The hook that hands an editor session your Galaius messages stays in your Claude Code settings ({kept}).", file=sys.stderr)
     try:
-        AccountHoldings().leave(approved_by=revoked.get("approved_by"))
+        # The key may be another account's than the enrollment's (one linked by hand over it): its name counts for this computer's own alone.
+        named = revoked.get("approved_by") if machine is not None and revoked.get("machine") == str(machine.machine_id) else None
+        AccountHoldings().leave(approved_by=named if isinstance(named, str) else None)
     except (OSError, ValueError) as kept:
         # The next sign-in as another account starts by trying again, and does not go through while it cannot.
         print(f"Something this computer keeps for the account could not be put away ({kept}); another account cannot sign in here until it is.", file=sys.stderr)

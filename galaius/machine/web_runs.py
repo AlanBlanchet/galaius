@@ -247,6 +247,8 @@ class WebRuns(BaseModel):
     model_config = ConfigDict(frozen=True)
     path: Path
     KEEP: ClassVar[int] = 500
+    #: A program told to stop closes its own tools first: this long, together, before a sign-out says one is still at work.
+    STOPPED_WITHIN: ClassVar[float] = 15.0
 
     @classmethod
     def in_folder(cls, folder: Path) -> "WebRuns":
@@ -383,3 +385,37 @@ class WebRuns(BaseModel):
                 failed += 1
                 logger.warning("could not stop run %s: %s", run.run_id[:8], error)
         return stopped, failed
+
+    def stop_every(self, session: str) -> tuple[str, ...]:
+        """This computer leaves the account that started them: every run recorded under a session starting with `session`, on this
+        list or not, and those of the runs it lists, stopped when it works or a message is about to start it. The ids of
+        those still working `STOPPED_WITHIN` seconds after they were asked to stop."""
+        from galaius.agents import agent_queue   # circular: its dispatcher's line reads this list
+        try:
+            listed = {run.run_id for tree in reg.forest(reg.with_successors(frozenset(str(item.run_id) for item in self.here()))).values() for run in tree}
+        except (OSError, ValueError) as error:   # the list alone does not read: its runs are found by their session
+            logger.warning("the web's list of runs does not read: %s", error)
+            listed = set()
+        alive = []
+        for known in reg.list_runs():
+            if known.run_id not in listed and not (known.session_id or "").startswith(session):
+                continue
+            if known.status not in HELD and not any(item.state in agent_queue.ACTIVE for item in agent_queue.items_seen(known.run_id)):
+                continue
+            try:
+                with reg.record_lock(known.run_id):   # a turn being started holds it until the run reads at work
+                    run = reg.get_run(known.run_id)
+                if run is not None and run.status in HELD:
+                    reg.stop(run.run_id, by=StopActor(kind="pc_switch"))
+                    run = reg.get_run(run.run_id)
+                if run is not None:
+                    alive.append(run.run_id)
+            except (OSError, RuntimeError, ValueError) as error:
+                logger.warning("could not stop run %s: %s", known.run_id[:8], error)
+                alive.append(known.run_id)
+        until = time.monotonic() + self.STOPPED_WITHIN
+        while alive := [run_id for run_id in alive if (run := reg.get_run(run_id)) is not None and run.process_running()]:
+            if time.monotonic() > until:
+                break
+            time.sleep(0.1)
+        return tuple(alive)

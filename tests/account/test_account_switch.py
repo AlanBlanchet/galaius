@@ -16,10 +16,15 @@ from galaius_core import MACHINE_AGENT_REQUESTS, PROJECTS_ROOT, AgentRefused, Ma
 from pydantic import SecretStr
 
 from galaius.account import login as account_login
-from galaius.account.holdings import AccountHoldings
+from galaius import editor_hook
+from galaius.account.holdings import WEB_SESSION, AccountHoldings
+from galaius.agents import agent_queue, messaging
 from galaius.agents import registry as reg
 from galaius.agents.catalog.connection import CatalogConnection
+from galaius.agents.conversations import ConversationAnswers
 from galaius.agents.limits.subscriptions import Subscription
+from galaius.agents.spawn_line import Place, Spawn, SpawnLine
+from galaius.agents.turns import handback
 from galaius.agents.turns.followup import FollowUps
 from galaius.diagnostics.error_reports import MachineErrorReports
 from galaius.desktop.screen.switch import ScreenSwitch
@@ -30,6 +35,7 @@ from galaius.machine.agents import MachineAgents
 from galaius.machine.connection import problems
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.runner import MachineRunner
+from galaius.machine.editors import claude_projects, inbox_beside
 from galaius.machine.places.place_reviews import PlaceReviews
 from galaius.machine.service import MACHINE_SERVICE
 from galaius.machine.web_runs import WebRun, WebRuns
@@ -43,11 +49,12 @@ class Computer:
     """A computer whose server lets in whoever `sign_in` names, and answers its sign-out as `names_him` says."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.approver, self.company, self.names_him, self.holds = "", COMPANY, False, True
+        self.approver, self.company, self.names_him, self.holds, self.machine = "", COMPANY, False, True, None
+        self.signs_out: dict | None = None   # what the server answers a sign-out, when not what an honest one does
         for name, value in {"skew": lambda _self, http: None, "start": lambda _self, http, runs, replaces=None: SimpleNamespace(
                                 verification_uri_complete="https://x/link", user_code="ABCD-EFGH", expires_in=600, match="47"),
                             "wait": lambda _self, http, started, current=None: self.issued(), "online": lambda _self, http, machine, key: True,
-                            "revoke": lambda _self, http, key: {"machine": True} | ({"approved_by": self.approver} if self.names_him else {}),
+                            "revoke": lambda _self, http, key: self.signs_out or {"machine": str(self.machine)} | ({"approved_by": self.approver} if self.names_him else {}),
                             "holds": lambda _self, machine: self.holds, "opened": staticmethod(lambda url: False)}.items():
             monkeypatch.setattr(account_login.AccountLogin, name, value)
         monkeypatch.setattr(account_login.AccountLogin, "synced", staticmethod(lambda connection: ""))
@@ -63,7 +70,9 @@ class Computer:
     def sign_in(self, approver: str, company: UUID = COMPANY) -> MachineConfig:
         self.approver, self.company = approver, company
         account_login.login(SERVER, allow_runs=False, open_browser=False, agents=True)
-        return MachineRunner().load()
+        config = MachineRunner().load()
+        self.machine = config.machine_id
+        return config
 
 
 @pytest.fixture
@@ -250,3 +259,218 @@ def test_a_first_sign_in_puts_nothing_away_and_a_moved_server_keeps_the_account(
     everything = left.reached(before)
     moved = MachineRunner().update(lambda current: current.model_copy(update={"server_url": "https://moved.example.org"}))
     assert left.reached(moved) == everything and AccountHoldings().read().held.server == "https://moved.example.org"
+
+
+def _web_run(config: MachineConfig, sleeper: subprocess.Popen | None = None, **more) -> reg.AgentRun:
+    """A run this computer started from the web while signed in as `config`: at work when it has a process, else ended."""
+    state = {"finished_at": time.time() - 50, "exit_code": 0, "status": "done"} if sleeper is None else {
+        "pid": sleeper.pid, "process_started": process_started(sleeper.pid), "status": "running"}
+    run = reg.AgentRun(**({"run_id": str(uuid4()), "provider": "claude", "name": "r", "agent": "tester", "definition_path": "x", "cwd": str(Path.home() / "dev"),
+                           "provider_session_id": str(uuid4()), "session_id": MachineAgents.web_session(str(config.machine_id)),
+                           "started_at": time.time() - 100, "lifecycle_token": uuid4().hex} | state | more))
+    reg.save_run(run)
+    return run
+
+
+def _wait_for(run: reg.AgentRun) -> str:
+    """A message queued for `run`, not delivered yet."""
+    with reg.record_lock(run.run_id):
+        return agent_queue.enqueue_locked(run.run_id, message_id=str(uuid4()), sender=reg.PERSON_SENDER, turn=agent_queue.MessageTurn()).id
+
+
+def _reported(run: reg.AgentRun) -> None:
+    watch = handback.EndWatch()
+    watch.tick()
+    watch.grouping = dict.fromkeys(watch.grouping, 0)
+    watch.tick()
+
+
+def _launched(run: reg.AgentRun) -> bool:
+    """One more run recorded for `run`'s conversation, as its launch does once its program runs."""
+    try:
+        reg.register(run_id=str(uuid4()), pid=None, provider="claude", name="r", session_id=run.session_id)
+        return True
+    except PermissionError:
+        return False
+
+
+#: Everything that starts a turn, or a run, with nobody asking: what it does for `run`, whether that starts something.
+STARTS = {
+    "its agent's report wakes it": lambda run, started: _reported(run),
+    "a message that waited": lambda run, started: agent_queue.revive_orphans(),
+    "its dispatcher handed it again": lambda run, started: messaging.start_dispatcher(run.run_id, {}),
+    "a dispatcher already on it": lambda run, started: started.extend(["claimed"] if _claims(run) else []),
+    "a launch under way": lambda run, started: started.extend(["launched"] if _launched(run) else []),
+}
+
+
+def _claims(run: reg.AgentRun) -> bool:
+    with reg.record_lock(run.run_id):
+        return agent_queue.claim_next_locked(run.run_id) is not None
+
+
+@pytest.mark.parametrize("how", STARTS)
+@pytest.mark.parametrize("then, starts", [("her", True), ("him", False), (None, False)], ids=["she is back", "he is here", "nobody is"])
+def test_nothing_of_an_account_starts_by_itself_while_it_is_away(computer: Computer, monkeypatch: pytest.MonkeyPatch, sleeper: subprocess.Popen, how: str,
+                                                                 then: str | None, starts: bool) -> None:
+    before = computer.sign_in("her")
+    run = _web_run(before, agent="tech-lead")
+    _web_run(before, sleeper, parent_run_id=run.run_id, asked_by=(run.run_id,))
+    started: list[str] = []
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda run_id, **_: started.append(run_id) or 1)
+    monkeypatch.setattr(messaging, "check_deliverable", lambda run_id, **_: (reg.get_run(run_id), None))   # its role is in the catalog, no server asked
+    monkeypatch.setattr(messaging, "policy_for_continuation", lambda *_, **__: ("tech-lead", None, "m", None))
+    handback.EndWatch().tick()
+    if how != "its agent's report wakes it":
+        _wait_for(run)
+    account_login.logout()
+    if then is not None:
+        computer.sign_in(then)
+    STARTS[how](run, started)
+    assert bool(started) == starts, "what waited is lost" if starts else f"started for another account: {started}"
+
+
+def test_an_agent_dispatcher_already_running_leaves_her_message_waiting(computer: Computer) -> None:
+    run = _web_run(computer.sign_in("her"))
+    item = _wait_for(run)
+    account_login.logout()
+    computer.sign_in("him")
+    agent_queue.dispatch(run.run_id)   # returns: it holds nothing of hers, and waits on nothing
+    assert [(kept.id, kept.state) for kept in agent_queue.items_seen(run.run_id)] == [(item, "pending")] and reg.get_run(run.run_id).status == "done"
+
+
+@pytest.mark.parametrize("when", ["waiting as she leaves", "put in line as she left"])
+def test_a_spawn_waiting_in_line_leaves_it_with_its_account(computer: Computer, monkeypatch: pytest.MonkeyPatch, when: str) -> None:
+    run = _web_run(computer.sign_in("her"))
+    held: list[str] = []
+    monkeypatch.setattr(SpawnLine, "_hold", lambda _self, run_id, spawn, asker: held.append(run_id))
+
+    def queue() -> str:
+        with SpawnLine.here()._places() as places:   # as its parent asked it: under its conversation, or under its parent alone
+            places.append(Place(run_id=(run_id := str(uuid4())), asked_at=time.time(), state="waiting", parent_run_id=run.run_id, holder=0, holder_started=None,
+                                spawn=Spawn(task="her brief", agent="tester", cwd=str(Path.home() / "dev"), parent_run_id=run.run_id)))
+        return run_id
+    waiting = queue() if when == "waiting as she leaves" else None
+    account_login.logout()
+    if waiting is not None:
+        assert not SpawnLine.here()._places_seen()
+    computer.sign_in("him")
+    late = queue()
+    assert SpawnLine.here()._turn(late) == "gone"   # its waiter looks
+    queue()
+    SpawnLine.here().revive()
+    assert not held and not SpawnLine.here()._places_seen()
+
+
+def test_her_run_on_no_list_is_stopped_and_one_that_cannot_be_keeps_another_account_out(
+        computer: Computer, monkeypatch: pytest.MonkeyPatch, sleeper: subprocess.Popen, capsys: pytest.CaptureFixture[str]) -> None:
+    run = _web_run(computer.sign_in("her"), sleeper)
+    monkeypatch.setattr(WebRuns, "STOPPED_WITHIN", 0.2)
+    with monkeypatch.context() as broken:
+        broken.setattr(reg, "stop", lambda *_, **__: False)
+        account_login.logout()
+        assert f"still at work, though asked to stop: {run.run_id[:8]}" in capsys.readouterr().err
+        with pytest.raises(account_login.LoginError, match="not signed in"):
+            computer.sign_in("him")
+        assert not MachineRunner.default_config_path().exists() and sleeper.poll() is None
+    monkeypatch.undo()
+
+
+def test_the_conversation_search_finds_only_the_web_conversations_of_the_account_here(computer: Computer, sleeper: subprocess.Popen) -> None:
+    def talk(config: MachineConfig, word: str) -> reg.AgentRun:
+        run = _web_run(config, task=f"zebra {word}")
+        (reg.agents_dir() / f"{run.run_id}.jsonl").write_text(json.dumps({"kind": "text", "text": f"zebra answer {word}", "at": time.time()}) + "\n")
+        return run
+
+    def found(config: MachineConfig, *runs: reg.AgentRun) -> list[bool]:
+        """Whether an agent of the account here (then this computer's user himself) finds and reads each."""
+        asking = _web_run(config, sleeper)
+        seen = []
+        for environment in ({"GALAIUS_PARENT_RUN_ID": asking.run_id}, {}):
+            answers = ConversationAnswers(environment=environment, cwd=str(Path.home() / "dev"))
+            search = answers.search("zebra", every_project=not environment)
+            for run in runs:
+                read = run.run_id[:8] in search
+                assert ("no conversation" not in answers.read(run.run_id)) == read
+                seen.append(read)
+        assert seen[:len(runs)] == seen[len(runs):]
+        return seen[:len(runs)]
+    hers = talk(before := computer.sign_in("her"), "hers")
+    assert found(before, hers) == [True]
+    account_login.logout()
+    his = talk(after := computer.sign_in("him"), "his")
+    assert found(after, hers, his) == [False, True]
+    account_login.logout()
+    assert found(computer.sign_in("her"), hers, his) == [True, False]
+
+
+@pytest.mark.parametrize("change, approver, kept", [
+    ({}, None, True), ({}, "her", True), ({}, "him", False), ({"server_url": "https://other.example.org"}, None, False), ({"workspace_id": uuid4()}, None, False)],
+    ids=["written again", "hers again", "another approver", "another server", "another company"])
+def test_the_computers_id_alone_makes_no_account_the_same(computer: Computer, change: dict, approver: str | None, kept: bool) -> None:
+    run = _web_run(before := computer.sign_in("her"))
+    (runs := WebRuns.in_folder(UserPaths.config())).add(WebRun(run_id=UUID(run.run_id), root="dev"))
+    MachineRunner().save(before.model_copy(update=change), approved_by=approver)
+    assert [str(entry.run_id) for entry in runs.read()] == ([run.run_id] if kept else [])
+
+
+@pytest.mark.parametrize("answer, known", [
+    ({"approved_by": "her"}, True), ({"approved_by": ""}, False), ({"approved_by": {"x": 1}}, False), ({"approved_by": "her", "machine": str(uuid4())}, False),
+    ({"approved_by": "her", "machine": None}, False)], ids=["hers", "empty", "not a name", "another computer's key", "no computer"])
+def test_a_sign_out_names_its_account_only_for_this_very_computer(computer: Computer, answer: dict, known: bool) -> None:
+    run = _web_run(before := computer.sign_in("her"))
+    WebRuns.in_folder(UserPaths.config()).add(WebRun(run_id=UUID(run.run_id), root="dev"))
+    AccountHoldings().path.unlink()   # enrolled by an older galaius
+    computer.signs_out = {"machine": str(before.machine_id)} | answer
+    account_login.logout()
+    computer.sign_in("her")
+    assert bool(WebRuns.in_folder(UserPaths.config()).read()) == known
+
+
+def test_a_record_that_does_not_read_opens_nothing(computer: Computer) -> None:
+    run = _web_run(computer.sign_in("her"))
+    AccountHoldings().path.write_text("{")
+    assert AccountHoldings().others(run.session_id) and not AccountHoldings().others(str(uuid4()))
+    computer.holds = False
+    with pytest.raises(account_login.LoginError, match="record of the accounts .* cannot be read"):
+        computer.sign_in("him")
+
+
+def test_every_id_an_older_galaius_had_for_her_stays_hers_and_one_it_gives_him_later_is_his(computer: Computer) -> None:
+    before = computer.sign_in("her")
+    AccountHoldings().path.unlink()   # an older galaius keeps no record, and had signed her in once before under another id
+    older = _web_run(before, session_id=f"{WEB_SESSION}{uuid4()}").session_id
+    computer.names_him, session = True, MachineAgents.web_session(str(before.machine_id))
+    account_login.logout()
+    his = computer.sign_in("him")
+    assert AccountHoldings().others(session) and AccountHoldings().others(older)
+    relinked = his.model_copy(update={"machine_id": uuid4()})
+    MachineRunner()._save(relinked)   # as an older galaius put back here signs him in
+    assert not AccountHoldings().others(MachineAgents.web_session(str(relinked.machine_id)))
+    account_login.logout()
+    computer.sign_in("her")
+    assert not AccountHoldings().others(session) and not AccountHoldings().others(older)
+
+
+def test_a_closed_project_is_known_by_its_folder_until_one_is_made_anew(computer: Computer, sleeper: subprocess.Popen) -> None:
+    left = Left(computer.sign_in("her"), sleeper)
+    account_login.logout()
+    agents = _agents(after := computer.sign_in("him"))
+    (alias := Path.home() / "OFFERS").symlink_to(left.project)   # its name written otherwise, as a file system that ignores case takes it
+    closed = AccountHoldings().closed_projects()
+    assert AccountHoldings.within(alias, closed) and AccountHoldings.within(alias / "price.txt", closed) and not AccountHoldings.within(UserPaths.projects(), closed)
+    assert agents.place(str(left.project)) == agents.place(str(left.project / "deep")) == ("", ""), "her editor conversations there are not listed"
+    left.project.rename(Path.home() / "gone")
+    agents._workspaces()._placed(PROJECTS_ROOT, "offers", lambda folder, name: left.project.mkdir())
+    assert agents.place(str(left.project)) == (PROJECTS_ROOT, "offers") and [entry.name for entry in _ask(after, "folders", root=PROJECTS_ROOT).entries] == ["offers"]
+    account_login.logout()
+    assert "project" not in left.reached(computer.sign_in("her")), "his, made after hers was gone"
+
+
+def test_what_she_wrote_to_an_editor_session_is_taken_back(computer: Computer) -> None:
+    run, session = _web_run(computer.sign_in("her")), str(uuid4())
+    inbox = inbox_beside(claude_projects())
+    inbox.parent.mkdir(parents=True, exist_ok=True)
+    editor_hook.keep(inbox, session, str(uuid4()), "her words", who=editor_hook.PERSON, run=run.run_id)
+    account_login.logout()
+    assert not editor_hook.waiting(inbox, session) and not editor_hook.take(inbox, session)
