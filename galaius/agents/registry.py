@@ -705,6 +705,13 @@ class AgentRun(OlderTokens, ContextGauge):
             self.pid_started is None or process_started(self.pid) == self.pid_started
         )
 
+    def process_gone(self) -> bool:
+        """Its recorded process ended for good: a pid and its start name one process, so no later look finds it again. False where
+        the record or the system cannot tell the two apart (no start on record, a start that cannot be read now)."""
+        if not self.pid or self.pid_started is None:
+            return False
+        return not _alive(self.pid) or (started := process_started(self.pid)) is not None and started != self.pid_started
+
     def handoff_header(self) -> str:
         """Registry-owned origin for an agent message or returned report."""
         identity = self.model_dump(mode="json", include={
@@ -3765,7 +3772,13 @@ def running_runs() -> list[AgentRun]:
 
     `list_runs` derives every run from its transcript; a caller polling for live work must not
     pay for the whole history on each tick."""
-    return [run for run in _stored_records() if _may_run(run) and _status_for(run) == "running"]
+    running = []
+    for run in _stored_records(may_run=True):
+        if _status_for(run) == "running":
+            running.append(run)
+        elif run.kind == "process" and run.process_gone():
+            _LISTING.rule_out(run)
+    return running
 
 
 def _may_run(run: AgentRun) -> bool:
@@ -4172,7 +4185,7 @@ def _links(run: AgentRun) -> tuple[str, ...]:
     return tuple(filter(None, (run.parent_run_id, run.root_run_id)))
 
 
-def _tree_of(records: Sequence[AgentRun], root_run_ids: frozenset[str]) -> dict[str, str]:
+def _tree_of(records: Iterable[AgentRun], root_run_ids: frozenset[str]) -> dict[str, str]:
     """Each run of `records` under one of `root_run_ids` (parent links, or a provider child's recorded root),
     mapped to that root: walked down from the roots, each record read once (passing over every record again until
     none joined took ~100 ms for 99 trees in 4,900 records, at each heartbeat and each look of the web's run list)."""
@@ -4193,23 +4206,44 @@ def _tree_of(records: Sequence[AgentRun], root_run_ids: frozenset[str]) -> dict[
 def stored_tree(root_run_id: str) -> list[AgentRun]:
     """`root_run_id` and every run it launched, as stored, newest first: never writes, so a caller holding a record
     lock may read it (`forest` re-derives a stale status, which takes the lock)."""
-    records = _stored_records()
-    tree_of = _tree_of(records, frozenset({root_run_id}))
-    return sorted((run for run in records if run.run_id in tree_of), key=lambda run: run.started_at, reverse=True)
+    with _listed() as listing:
+        if listing is None:
+            return []
+        return [listing.records[name] for name, _run_id, _root in listing.tree_of(frozenset({root_run_id}))]
 
 
 def forest(root_run_ids: frozenset[str]) -> dict[str, list[AgentRun]]:
     """Each of `root_run_ids` with every run it launched, at any depth (parent links, or a provider child's
-    recorded root), newest first, status re-checked from the record and pid alone (never the stream): a
-    poller watching a few trees pays one `stat()` per record."""
+    recorded root), newest first, status re-checked from the record and pid alone (never the stream): a poller
+    judges again only the runs at work and those a file moved for (`_Listing.settled`), the rest as it last read them."""
     if not root_run_ids:
         return {}
-    records = _stored_records()
-    tree_of = _tree_of(records, root_run_ids)
     grouped: dict[str, list[AgentRun]] = {run_id: [] for run_id in root_run_ids}
-    for run in sorted((_current(run) for run in records if run.run_id in tree_of), key=lambda run: run.started_at, reverse=True):
-        grouped[tree_of[run.run_id]].append(run)
+    with _listed() as listing:
+        if listing is None:
+            return grouped
+        looked, settled = listing.moves, listing.settled
+        runs = [(run_id, root, settled.get(run_id) or listing.records[name], run_id in settled) for name, run_id, root in listing.tree_of(root_run_ids)]
+    now, ended = time.time(), {}
+    for run_id, root, run, kept in runs:   # outside the lock: reading one that ended unsaid may read its stream
+        reads = run if kept else _current(run)
+        if not kept and _ended_for_good(run, now=now):
+            ended[run_id] = reads
+        grouped[root].append(reads)
+    with _LISTING_LOCK:
+        if _LISTING.moves == looked:   # a file that moved since may be one of these: they are read again
+            _LISTING.settled.update(ended)
     return grouped
+
+
+def _ended_for_good(run: AgentRun, *, now: float) -> bool:
+    """Whether `_current` reads `run` alike at every look until a file of its own moves: it ended on record, past the moment a message
+    may still bring it back (`_resuming`), and no process can be found under its pid again."""
+    if run.status not in TERMINAL_STATUSES:
+        return False
+    if run.kind == "process" and (run.finished_at is None or now - run.finished_at < SETTLE_GAP_SECONDS):
+        return False
+    return run.kind in ("provider_child", "conversation") or run.exit_code is not None or run.pid_started is None or not run.pid or run.process_gone()
 
 
 #: run id -> (its record as `_stored_records` cached it, its `_stream_source`, what `_derive` made of them) for an ended
@@ -4362,30 +4396,54 @@ def _stat_cached_record(path: Path | os.DirEntry) -> AgentRun | None:
     return run
 
 
-#: How long a kept listing takes the kernel's word on what changed (`_Listing`) before every record is looked at again.
-RECORDS_RELIST_SECONDS = 60.0
+#: How long a kept listing takes the kernel's word on what changed (`_Listing`) before every record is looked at again: what a feed
+#: cannot see (a write through a link kept elsewhere). A change it missed is said by the feed itself, and looked at at once.
+RECORDS_RELIST_SECONDS = 300.0
 
 
 class _Listing:
     """The registry's records as last listed, by file name: a poller's next listing looks only at the files the kernel
     names as changed (`FolderChanges`). Listing a folder of 38,000 files and checking 5,700 records took 0.1 to 0.2 s of CPU each
     time, several times every 5 s with nothing moving (2026-11-26). Watched from the second listing on, so a one-shot
-    command takes no watch; where none can be had, every listing reads the folder."""
+    command takes no watch; where none can be had, every listing reads the folder.
+
+    What the pollers ask of the whole history is kept beside it, each part judged again only for a record that moved: the ones that may
+    be running (`may_run`), who hangs under whom (`tree_of`), what an ended run reads as (`settled`). 2026-12-23: 7,900 records, nearly all
+    ended, were each judged again at every look, a tenth of a core."""
 
     def __init__(self) -> None:
         self.folder: Path | None = None
         self.changes: FolderChanges | None = None
         self.records: dict[str, AgentRun] = {}
+        self.names: list[str] | None = None
         self.ordered: list[AgentRun] | None = None
         self.listed_at: float | None = None
+        #: File name -> the record, for those `_may_run` takes but the ones ruled out since (`rule_out`).
+        self.may_run: dict[str, AgentRun] = {}
+        #: The trees last asked, by their roots (`tree_of`): each file name in them, its run and that run's root, newest first; emptied
+        #: when a record comes, goes, hangs elsewhere or starts at another time.
+        self.trees: dict[frozenset[str], list[tuple[str, str, str]]] = {}
+        #: Run id -> how an ended run reads (`_current`), while no file of its own moves; `moves` counts the looks that found one moved.
+        self.settled: dict[str, AgentRun] = {}
+        self.moves = 0
 
     def forget(self) -> None:
         if self.changes is not None:
             self.changes.close()
+        moves = self.moves
         self.__init__()
+        self.moves = moves + 1
 
-    def read(self, folder: Path) -> list[AgentRun]:
-        """Every readable record of `folder`, by file name."""
+    def every(self) -> list[AgentRun]:
+        """Every readable record as last looked at, by file name."""
+        if self.ordered is None:
+            if self.names is None:
+                self.names = sorted(self.records)
+            self.ordered = [self.records[name] for name in self.names]
+        return list(self.ordered)
+
+    def look(self, folder: Path) -> None:
+        """Brings what is kept of `folder` up to now."""
         if folder != self.folder:
             self.forget()
             self.folder = folder
@@ -4394,21 +4452,14 @@ class _Listing:
             changed = self.changes.take()
         if changed is None:
             self._list(folder)
-        else:
-            for path in changed:
-                if not self._holds_a_record(path.name):
-                    continue
-                run = _stat_cached_record(path)
-                if run is self.records.get(path.name):
-                    continue
-                if run is None:
-                    del self.records[path.name]
-                else:
-                    self.records[path.name] = run
-                self.ordered = None
-        if self.ordered is None:
-            self.ordered = [self.records[name] for name in sorted(self.records)]
-        return list(self.ordered)
+            return
+        if changed:
+            self.moves += 1
+        for path in changed:
+            if self.settled:
+                self._moved(path.name)
+            if self._holds_a_record(path.name):
+                self._put(path.name, _stat_cached_record(path))
 
     def _list(self, folder: Path) -> None:
         if self.listed_at is not None and (self.changes is None or not self.changes.usable):
@@ -4416,16 +4467,65 @@ class _Listing:
         elif self.changes is not None:
             self.changes.take()   # this listing covers what it held
         listed_at = time.monotonic()
+        self.settled.clear()
+        self.moves += 1
         with os.scandir(folder) as scan:
-            self.records = {entry.name: run for entry in scan
-                            if self._holds_a_record(entry.name) and (run := _stat_cached_record(entry)) is not None}
-        self.listed_at, self.ordered = listed_at, None
+            found = {entry.name: run for entry in scan
+                     if self._holds_a_record(entry.name) and (run := _stat_cached_record(entry)) is not None}
+        for name in self.records.keys() - found.keys():
+            self._put(name, None)
+        for name, run in found.items():
+            self._put(name, run)
+        self.listed_at = listed_at
+
+    def _put(self, name: str, run: AgentRun | None) -> None:
+        """The record `name` as it is now; None: gone."""
+        before = self.records.get(name)
+        if run is before:
+            return
+        if run is None:
+            del self.records[name]
+        else:
+            self.records[name] = run
+        if run is not None and _may_run(run):
+            self.may_run[name] = run
+        else:
+            self.may_run.pop(name, None)
+        if before is None or run is None:
+            self.names = None
+        if before is None or run is None or _links(before) != _links(run) or before.started_at != run.started_at:
+            self.trees.clear()
+        self.ordered = None
+
+    def _moved(self, name: str) -> None:
+        """A file of a run (`<run id>.<what>`) moved: how it reads is judged again. An id may hold a dot, so every start of the name is one."""
+        while "." in name:
+            name = name.rpartition(".")[0]
+            self.settled.pop(name, None)
+
+    def rule_out(self, run: AgentRun) -> None:
+        """`run`, as read, runs no more whatever the next look finds, until its record moves (its process is gone for good)."""
+        with _LISTING_LOCK:
+            if self.may_run.get(name := f"{run.run_id}.json") is run:
+                del self.may_run[name]
+
+    def tree_of(self, root_run_ids: frozenset[str]) -> list[tuple[str, str, str]]:
+        """Each record under one of `root_run_ids` (`_tree_of`) as last looked at: (its file name, its run, that run's root), newest first."""
+        if (tree := self.trees.get(root_run_ids)) is None:
+            if len(self.trees) >= TREES_KEPT:
+                self.trees.clear()
+            root_of, named = _tree_of(self.every(), root_run_ids), sorted(self.records.items())
+            under = sorted(((name, run) for name, run in named if run.run_id in root_of), key=lambda one: one[1].started_at, reverse=True)
+            tree = self.trees[root_run_ids] = [(name, run.run_id, root_of[run.run_id]) for name, run in under]
+        return tree
 
     @staticmethod
     def _holds_a_record(name: str) -> bool:
         return name.endswith(".json") and not name.endswith(QUEUE_SUFFIX) and not name.startswith(".")
 
 
+#: How many sets of roots a listing keeps the trees of (`_Listing.tree_of`): the web's own, and the few a look asks beside it.
+TREES_KEPT = 8
 _LISTING = _Listing()
 #: `_LISTING` is one for the process; its listers (a runner's threads) take turns.
 _LISTING_LOCK = threading.RLock()
@@ -4443,8 +4543,9 @@ if hasattr(os, "register_at_fork"):   # held across a fork, so none ever starts 
     Detached.fork_safe.add("record-cache-trim")
 
 
-def _stored_records() -> list[AgentRun]:
-    """Every readable run record, by file name, each re-read only when its file moved (`_Listing`). Each listing marks
+@contextmanager
+def _listed() -> Iterator[_Listing | None]:
+    """The registry's listing, brought up to now, for the block to read under its lock; None: no registry folder. Each listing marks
     the cache read (`_trim_idle_record_cache`): one run's own record read every 100 ms by its dispatcher does not."""
     global _cache_read_at, _cache_trimmer
     _cache_read_at = time.monotonic()
@@ -4453,11 +4554,21 @@ def _stored_records() -> list[AgentRun]:
         _cache_trimmer.start()
     folder = agents_dir()
     if not folder.is_dir():
-        return []
+        yield None
+        return
     with _LISTING_LOCK, _pinned_registry():   # the folder checked once, not once per record (~a quarter of a listing, 2026-11-16)
-        records = _LISTING.read(folder)
+        _LISTING.look(folder)
+        yield _LISTING
     _cache_read_at = time.monotonic()   # a cold listing takes seconds: idle counts from its end
-    return records
+
+
+def _stored_records(*, may_run: bool = False) -> list[AgentRun]:
+    """Every readable run record, by file name, each re-read only when its file moved (`_Listing`); `may_run`: only those `_status_for`
+    can read « running » (`_may_run`) and no look ruled out since."""
+    with _listed() as listing:
+        if listing is None:
+            return []
+        return [listing.may_run[name] for name in sorted(listing.may_run)] if may_run else listing.every()
 
 
 def forget(run_id: str) -> bool:

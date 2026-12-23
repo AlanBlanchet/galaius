@@ -105,7 +105,8 @@ class TurnReviewWatch(BaseModel):
         records = reg._stored_records()
         marks = turn_review_marks.read()
         before = marks.model_copy(deep=True)
-        asks = [*self._answers(records, reviews, marks), *self._durable(records, reviews, marks)]
+        with relations.one_read(records):   # each successor's chain was read from disk: 2,272 records a look, 2.2 s of CPU a minute (2026-12-23)
+            asks = [*self._answers(records, reviews, marks), *self._durable(records, reviews, marks)]
         if marks != before:
             turn_review_marks.update(lambda stored: stored.with_(marks))   # merged with a look made meanwhile
         for ask in asks:
@@ -146,9 +147,9 @@ class TurnReviewWatch(BaseModel):
         rows in its report; its mark moves to that end."""
         asks = []
         for run in records:
-            coordinator = reg.get_run(run.parent_run_id) if reviews.of(run.agent) is not None and run.parent_run_id else None
-            if (coordinator is None or run.run_id not in marks.asked or run.finished_at is None
-                    or run.finished_at <= marks.forwarded.get(run.run_id, self.started) or handback._pending(run)):
+            if (run.run_id not in marks.asked or run.finished_at is None or run.finished_at <= marks.forwarded.get(run.run_id, self.started)
+                    or reviews.of(run.agent) is None or not run.parent_run_id or handback._pending(run)
+                    or (coordinator := reg.get_run(run.parent_run_id)) is None):
                 continue
             marks.forwarded[run.run_id] = run.finished_at
             if rows := report_section(report_of(run.run_id), "DURABLE CHANGE"):
