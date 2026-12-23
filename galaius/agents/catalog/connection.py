@@ -287,6 +287,11 @@ class CatalogConnection(BaseModel):
         self._tidy(folder)
         return folder / name
 
+    def forget_cache(self) -> None:
+        """Everything kept for this connection gone: another account of the same company is never answered from it."""
+        shutil.rmtree(self._folder(), ignore_errors=True)
+        self._recent.clear()
+
     def _tidy(self, folder: Path) -> None:
         """At most once a day per process and folder: this connection's files an older galaius kept at the top of its folder
         moved into `folder`, which is marked used now (a read alone writes nothing, so an offline PC still keeps its

@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict
 
 from galaius_core import MachinePlaceReview, MachineReviewFile
 
+from galaius.account.holdings import AccountHoldings
 from galaius.agents import registry as reg
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.isolation.fence import STEERING
@@ -189,8 +190,10 @@ class PlaceReviews(BaseModel):
     def _metas(self) -> list[dict]:
         if not self.root.is_dir():
             return []
-        found = []
+        found, closed = [], AccountHoldings().closed("reviews")
         for folder in sorted(self.root.iterdir()):
+            if folder.name in closed:
+                continue
             try:
                 found.append(json.loads((folder / "meta.json").read_text()))
             except (OSError, ValueError):
@@ -199,6 +202,8 @@ class PlaceReviews(BaseModel):
 
     def _meta(self, review_id: UUID) -> dict:
         try:
+            if str(review_id) in AccountHoldings().closed("reviews"):
+                raise FileNotFoundError(review_id)
             return json.loads((self.root / str(review_id) / "meta.json").read_text())
         except (OSError, ValueError):
             raise PermissionError("no such review on this PC (already accepted or discarded)") from None

@@ -9,6 +9,7 @@ import httpx
 from pydantic import ConfigDict, Field, SecretStr, TypeAdapter, ValidationError, field_validator, model_validator
 from galaius_core import PROJECTS_ROOT, MachineAgentSettings, MachineAgentSettingsState, MachineAgentSettingsUpdate, PlaceLevel, PlacePath
 from galaius import USER_AGENT
+from galaius.account.holdings import AccountHoldings
 from galaius.workflows.functions import PermissionLevel
 from galaius.host.paths import UserPaths
 from galaius.upgrade.store import RuntimeStore
@@ -69,7 +70,8 @@ class MachineConfig(MachineAgentSettings):
 
     def place_map(self) -> PlaceMap:
         """The owner's levels as every reader here applies them (the runner's own folders never open)."""
-        return PlaceMap(working_directory=self.working_directory, levels=self.places, internal=self._internal(), projects=self.projects_root())
+        others = (UserPaths.projects() / name for name in AccountHoldings().closed("projects"))   # another account's: as closed as the runner's own
+        return PlaceMap(working_directory=self.working_directory, levels=self.places, internal=(*self._internal(), *others), projects=self.projects_root())
 
     def writable_folders(self) -> tuple[Path, ...]:
         """The folders a workflow step or an agent writes in (any level from `write_on_review` on)."""

@@ -365,16 +365,17 @@ class WebRuns(BaseModel):
         return any(run.status in WORKING for runs in forest.values() for run in runs)
 
     def stop_live(self) -> tuple[int, int]:
-        """Stops every one still working (agents switched off here): (how many stopped, how many
-        could not be - each failure logged, never stopping the rest)."""
+        """Stops every one still working, and those of the runs that took over from one (`reg.with_successors`): agents
+        switched off here, or this computer signed out. (how many stopped, how many could not be - each failure logged,
+        never stopping the rest)."""
         stopped = failed = 0
         try:
-            runs = self.runs()
+            runs = reg.newest_first(reg.forest(reg.with_successors(frozenset(str(item.run_id) for item in self.here()))))
         except (OSError, ValueError) as error:
             logger.warning("web runs unreadable; none stopped: %s", error)
             return 0, 1
         for run in runs:
-            if run.status not in {"running", "waiting"}:
+            if run.status not in HELD:
                 continue
             try:
                 stopped += bool(reg.stop(run.run_id, by=StopActor(kind="pc_switch")))

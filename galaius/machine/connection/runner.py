@@ -373,7 +373,9 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                     if self._stop.is_set():
                         return
             except EnrollmentChanged:
-                config = self.load()
+                before, config = config, self.load()
+                if config.machine_id != before.machine_id:   # signed in anew: what was logged for the account before is not this one's to read
+                    self._log_ring.lines.clear()
                 logger.warning("machine file changed its enrollment; reconnecting with it", extra={"machine_id": config.machine_id})
                 continue
             except Paused:

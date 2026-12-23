@@ -39,6 +39,7 @@ from galaius_core import (
     FOLDER_REPOS_MAX, PROJECTS_ROOT, WORKSPACE_COPY_MAX_BYTES, WORKSPACE_COPY_MAX_FILES, GitRemote, MachineWorkspaceJob, WorkspaceArchive, WorkspaceCreateRequest, WorkspaceFailure, WorkspacePack, WorkspacePackRequest,
     WorkspacePrepareRequest, WorkspaceRefresh, WorkspaceSpec, WorkspaceUpload,
 )
+from galaius.account.holdings import AccountHoldings
 from galaius.host.file_lock import exclusive
 from galaius.host.paths import UserPaths
 from galaius.host.pinned_directory import PinnedDirectory
@@ -323,10 +324,11 @@ class MachineWorkspaces(BaseModel):
         """The first folder, shallow-first, whose `.git/config` names `origin` as its origin remote
         (read as a file: no git runs inside a repository it does not know)."""
         places = [*self.roots.values(), *([self.working_directory] if self.working_directory is not None else [])]
+        closed = {UserPaths.projects() / name for name in AccountHoldings().closed("projects")}   # another account's checkouts
         queue, seen = deque((place.resolve(), 0) for place in places if place.is_dir()), set()
         while queue and len(seen) < self.SCAN_LIMIT:
             folder, depth = queue.popleft()
-            if folder in seen:
+            if folder in seen or folder in closed:
                 continue
             seen.add(folder)
             if (folder / ".git").exists():

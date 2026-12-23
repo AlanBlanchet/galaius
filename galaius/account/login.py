@@ -46,7 +46,7 @@ from galaius.machine.connection import problems, transport
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.runner import MachineRunner
 from galaius.account.address import ServerAddress, ServerAddressError
-from galaius.account.app_language import AppLanguage
+from galaius.account.holdings import AccountHoldings
 from galaius.machine.projects.workspaces import unusable
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
@@ -192,10 +192,14 @@ class AccountLogin(ServerAddress):
         """The key for the CLI and the machine credential (private files, sealed at rest where the
         system can: `PRIVATE_FILES`), and the CLI's connection."""
         PRIVATE_FILES.write_secret(self.key_path, issued.api_key.secret.get_secret_value())
-        MachineRunner().save(MachineConfig(
+        config = MachineConfig(
             server_url=self.server, workspace_id=issued.workspace.id, machine_id=issued.machine.id, token=issued.machine_token,
             permission_ceiling="read_only", working_directory=Path.home(), script_roots=(), run_agents=False,
-        ))
+        )
+        try:
+            MachineRunner().save(config, approved_by=issued.approved_by)
+        except OSError as error:
+            raise LoginError(f"not signed in: what this computer keeps for another account could not be put away ({error}); close what uses it, then run `galaius login` again") from None
         CatalogConnection(endpoint=self.server, workspace_id=issued.workspace.id, auth_mode="machine").save()
 
     #: How long `galaius login` waits for the server to see this computer online (its service
@@ -820,8 +824,12 @@ def logout() -> None:
         ClaudeEditor.unhook(claude_projects().parent / "settings.json")
     except (OSError, ValueError) as kept:
         print(f"The hook that hands an editor session your Galaius messages stays in your Claude Code settings ({kept}).", file=sys.stderr)
+    try:
+        AccountHoldings().leave(approved_by=revoked.get("approved_by"))
+    except (OSError, ValueError) as kept:
+        # The next sign-in as another account starts by trying again, and does not go through while it cannot.
+        print(f"Something this computer keeps for the account could not be put away ({kept}); another account cannot sign in here until it is.", file=sys.stderr)
     MachineRunner.default_config_path().unlink(missing_ok=True)
     account.key_path.unlink(missing_ok=True)
     CatalogConnection.path().unlink(missing_ok=True)
-    AppLanguage.default().forget()
     print(f"Signed out: this computer left {account.server}" + (" and was removed from its machines." if revoked.get("machine") else "."))

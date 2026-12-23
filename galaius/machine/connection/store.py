@@ -7,6 +7,7 @@ from pathlib import Path
 from galaius.host.file_lock import exclusive
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
+from galaius.account.holdings import AccountHoldings
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import EnrollmentChanged
 from galaius.machine.connection.logs import audit
@@ -28,8 +29,11 @@ class MachineFile(Shared):
         PRIVATE_FILES.directory(self.config_path.parent)
         return exclusive(os.open(self.config_path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600))
 
-    def save(self, config: MachineConfig) -> None:
+    def save(self, config: MachineConfig, approved_by: str | None = None) -> None:
+        """This computer enrolled as `config` says, `approved_by` the account that let it in (None: not said). What it kept
+        for another account is out of reach before the new enrollment exists (`AccountHoldings.join`)."""
         with self._config_lock():
+            AccountHoldings(self.config_path.parent).join(config.server_url, config.workspace_id, config.machine_id, approved_by)
             self._save(config)
 
     def update(self, change: Callable[[MachineConfig], MachineConfig]) -> MachineConfig:
@@ -40,6 +44,8 @@ class MachineFile(Shared):
             config = MachineConfig.model_validate(change(before).model_dump())
             if config.settings_revision == before.settings_revision and config.agent_settings()[0] != before.agent_settings()[0]:
                 config = config.model_copy(update={"settings_revision": before.settings_revision + 1})
+            if config.server_url != before.server_url:   # its server moved, its account with it
+                AccountHoldings(self.config_path.parent).join(config.server_url, config.workspace_id, config.machine_id)
             self._save(config)
             return config
 

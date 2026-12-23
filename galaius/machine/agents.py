@@ -45,6 +45,7 @@ from galaius_core import (
     AgentAllowanceRequest, AgentMoveRequest, AgentExportRequest, AgentImportRequest, AgentReleaseRequest, AgentProgramInstallRequest, AgentProgramsRequest, AgentToolInstallRequest, AgentToolsRequest, AgentProviderState, AgentSignInCodeRequest, AgentSignOutRequest, AgentHeldTakeRequest, AgentHeldPutRequest, AgentTryRequest, AgentRetractRequest, RetractOutcome, SubscriptionAllowance, Lent, AgentRunKind, AgentRunsRequest, AgentSettingsRequest, ToolRoleModels, AgentSendRequest, AgentSessionsRequest, AgentStartRequest, AgentStopRequest, AgentTailRequest, AgentTouchScope,
     WorkspaceFailure, WorkspaceUpload, FailedMessage, MachineAgentAnswer, MachineAgentModel, MachineAgentRequest, MachineAgentRun, PassedOverCandidate, ReadsAt, media_key, media_paths, MachineFileEntry, WorkspaceCreateRequest, WorkspacePack, WorkspacePackRequest, WorkspacePrepareRequest, WorkspaceRefresh, WorkspacesRequest, ProjectFilesBase, ProjectFilePart,
 )
+from galaius.account.holdings import AccountHoldings
 from galaius.agents import agent_queue
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
@@ -465,7 +466,8 @@ class MachineAgents(BaseModel):
                 pack = await asyncio.to_thread(self._pack, request)
                 return MachineAgentAnswer(request_id=request.id, pack=pack, detail="sending" if request.transfer else "measured")
             case WorkspacesRequest():
-                return MachineAgentAnswer(request_id=request.id, workspaces=self._workspaces().jobs.read()[:50])
+                closed = AccountHoldings().closed("jobs")
+                return MachineAgentAnswer(request_id=request.id, workspaces=tuple(job for job in self._workspaces().jobs.read() if str(job.id) not in closed)[:50])
             case AgentProgramsRequest():
                 return MachineAgentAnswer(request_id=request.id, providers=await asyncio.to_thread(self._programs().states))
             case AgentProgramInstallRequest():
@@ -580,6 +582,8 @@ class MachineAgents(BaseModel):
         parts = [part for part in path.split("/") if part]
         if any(part in {".", ".."} or part.startswith(".") or "\\" in part for part in parts):
             raise AgentRefused("folder_closed", "agent folders never include hidden or relative names")
+        if root == PROJECTS_ROOT and parts and parts[0] in AccountHoldings().closed("projects"):
+            raise AgentRefused("folder_closed", f"{root}/{path} does not exist")   # another account's: said as a folder that is not there
         for index in range(len(parts) + 1):
             current = base.joinpath(*parts[:index])
             try:
@@ -596,10 +600,11 @@ class MachineAgents(BaseModel):
             return MachineAgentAnswer(request_id=request.id, roots=roots, permission=permission, roles=self.roles())
         target = self.folder(request.root, request.path)
         origin = MachineWorkspaces.remote_of(target)
+        closed = AccountHoldings().closed("projects") if self.roots.get(PROJECTS_ROOT) == target else frozenset()
         names = []
         with os.scandir(target) as entries:
             for entry in entries:
-                if not entry.name.startswith(".") and entry.is_dir(follow_symlinks=False):
+                if not entry.name.startswith(".") and entry.name not in closed and entry.is_dir(follow_symlinks=False):
                     names.append(entry.name)
         names.sort(key=str.lower)
         folders = tuple(MachineFileEntry(name=name, kind="folder") for name in names[:500])
@@ -901,7 +906,8 @@ class MachineAgents(BaseModel):
         a file tool kept for it (`RunFiles`, by the hash of its bytes): that copy alone, never a path any step names; of a run
         started here by any other way, a file that run handed to the web itself (`RunFiles.handed_over`), and nothing else."""
         kept = media_kind(request.name, request.as_file) == "file"
-        run = reg.get_run(str(request.run_id)) if kept and reg.RunFiles.handed_over(str(request.run_id), request.name, request.machine.id) else None
+        linked_as = AccountHoldings().linked_as(request.machine.id)
+        run = reg.get_run(str(request.run_id)) if kept and any(reg.RunFiles.handed_over(str(request.run_id), request.name, machine) for machine in linked_as) else None
         run = run or self._require_run(request.run_id, files=True)
         if kept:
             data, size = self._plain_file(reg.RunFiles.path(run.run_id, request.name), "file", request.offset)
@@ -1396,7 +1402,10 @@ class MachineAgents(BaseModel):
                 await asyncio.to_thread(quota.login_back, login[0], subscription=login[1])
         relaunching: list[reg.AgentRun] = []
         resolves: dict[str, bool] = {}   # per provider, asked once a pass
+        holdings = AccountHoldings()
         for run, cut in await asyncio.to_thread(reg.schedule_resumes):
+            if self.is_web_session(run.session_id) and not holdings.runs_for((run.session_id or "").removeprefix(self.web_prefix)):
+                continue   # started for the account this computer worked for before: it would go on as the current one
             if cut.cause == "network_lost" and run.provider in PROVIDERS:
                 if run.provider not in resolves:
                     resolves[run.provider] = await asyncio.to_thread(PROVIDERS[run.provider].api_resolves)

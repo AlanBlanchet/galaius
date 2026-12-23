@@ -22,6 +22,7 @@ from galaius_core import AgentProvider as ProviderName, RunSubscription as WireR
 from galaius_core import CapReached, LoginIdentity, Refused, SubscriptionChoice, SubscriptionRefusals, SubscriptionUsage, SubscriptionUsageReport, UsageWindow
 from pydantic import BaseModel, ConfigDict
 
+from galaius.account.holdings import AccountHoldings
 from galaius.agents.limits import held, quota
 from galaius.agents.providers import MODEL_API_KEY, PROVIDERS, AgentProvider
 from galaius.host.atomic_file import replace_held_open
@@ -138,6 +139,8 @@ class Subscription(BaseModel):
     def of(cls, subscription_id: UUID) -> Self:
         path = cls.root() / str(subscription_id) / cls.STATE
         try:
+            if str(subscription_id) in AccountHoldings().closed("subscriptions"):
+                raise FileNotFoundError(path)
             state = SubscriptionState.model_validate_json(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             raise SubscriptionRefused("not_signed_in", f"subscription {subscription_id} is not signed in on this PC; sign it in here from its page on the web") from None
@@ -145,7 +148,13 @@ class Subscription(BaseModel):
 
     @classmethod
     def folders(cls) -> tuple[Path, ...]:
-        """Every subscription folder here (named by a UUID), whatever its state file says."""
+        """Every subscription folder of the account this PC works for (named by a UUID), whatever its state file says."""
+        closed = AccountHoldings().closed("subscriptions")
+        return tuple(folder for folder in cls._every_folder() if folder.name not in closed)
+
+    @classmethod
+    def _every_folder(cls) -> tuple[Path, ...]:
+        """`folders`, and those kept closed for another account (`AccountHoldings`)."""
         if not cls.root().is_dir():
             return ()
         return tuple(folder for folder in sorted(cls.root().iterdir()) if folder.is_dir() and cls._uuid(folder.name) is not None)
@@ -171,9 +180,9 @@ class Subscription(BaseModel):
 
     @classmethod
     def tokens(cls) -> tuple[str, ...]:
-        """The tokens kept in every subscription folder (`credentials`), whatever its state file says,
+        """The tokens kept in every subscription folder (`credentials`), whatever its state file says and whichever account's,
         longest first (a token inside another stays masked)."""
-        return tuple(sorted({value for folder in cls.folders() for value in cls.credentials_in(folder)}, key=len, reverse=True))
+        return tuple(sorted({value for folder in cls._every_folder() for value in cls.credentials_in(folder)}, key=len, reverse=True))
 
     @classmethod
     def closed_overlay(cls) -> dict[str, str]:
