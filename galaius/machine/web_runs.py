@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 from galaius.agents import registry as reg
 from galaius.host.atomic_file import replace_held_open
 from galaius.host.file_lock import exclusive
+from galaius.host.processes import end_process_tree
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -418,14 +419,16 @@ class WebRuns(BaseModel):
 
     def stop_every(self, session: str) -> tuple[str, ...]:
         """This computer leaves the account that started them: every run recorded under a session starting with `session`, on this
-        list or not, and those of the runs it lists, stopped when it works or a message is about to start it. The ids of
-        those still working `STOPPED_WITHIN` seconds after they were asked to stop."""
+        list or not, and those of the runs it lists, stopped when it works, when a message is about to start it, or when its
+        process lives on (told to stop at an earlier try, or resting on what its last turn left running). The ids of those
+        still working `STOPPED_WITHIN` seconds after they were asked to stop."""
         from galaius.agents import agent_queue   # circular: its dispatcher's line reads this list
         listed, alive = {run.run_id for run in self._kin()}, []
         for known in reg.list_runs():
             if known.run_id not in listed and not (known.session_id or "").startswith(session):
                 continue
-            if known.status not in HELD and not any(item.state in agent_queue.ACTIVE for item in agent_queue.items_seen(known.run_id)):
+            if known.status not in HELD and not known.process_running() and not any(
+                    item.state in agent_queue.ACTIVE for item in agent_queue.items_seen(known.run_id)):
                 continue
             try:
                 with reg.record_lock(known.run_id):   # a turn being started holds it until the run reads at work
@@ -433,6 +436,8 @@ class WebRuns(BaseModel):
                 if run is not None and run.status in HELD:
                     reg.stop(run.run_id, by=StopActor(kind="pc_switch"))
                     run = reg.get_run(run.run_id)
+                elif run is not None and run.process_running():
+                    end_process_tree(run.pid)
                 if run is not None:
                     alive.append(run.run_id)
             except (OSError, RuntimeError, ValueError) as error:

@@ -112,7 +112,7 @@ class Left:
     def __init__(self, config: MachineConfig, sleeper: subprocess.Popen) -> None:
         session = MachineAgents.web_session(str(config.machine_id))
         self.first, self.next, self.editor = (str(uuid4()) for _ in range(3))
-        working = {"pid": sleeper.pid, "process_started": process_started(sleeper.pid), "lifecycle_token": uuid4().hex}
+        working = {"pid": sleeper.pid, "pid_started": process_started(sleeper.pid), "lifecycle_token": uuid4().hex}
         for run_id, under, more in ((self.first, session, {"successor": self.next, "exit_code": 0}), (self.next, session, working), (self.editor, str(uuid4()), {"exit_code": 0})):
             reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", name="r", cwd=str(Path.home() / "dev"), session_id=under, started_at=time.time(), **more))
         self.runs = WebRuns.in_folder(UserPaths.config())
@@ -266,7 +266,7 @@ def test_a_first_sign_in_puts_nothing_away_and_a_moved_server_keeps_the_account(
 def _web_run(config: MachineConfig, sleeper: subprocess.Popen | None = None, **more) -> reg.AgentRun:
     """A run this computer started from the web while signed in as `config`: at work when it has a process, else ended."""
     state = {"finished_at": time.time() - 50, "exit_code": 0, "status": "done"} if sleeper is None else {
-        "pid": sleeper.pid, "process_started": process_started(sleeper.pid), "status": "running"}
+        "pid": sleeper.pid, "pid_started": process_started(sleeper.pid), "status": "running"}
     run = reg.AgentRun(**({"run_id": str(uuid4()), "provider": "claude", "name": "r", "agent": "tester", "definition_path": "x", "cwd": str(Path.home() / "dev"),
                            "provider_session_id": str(uuid4()), "session_id": MachineAgents.web_session(str(config.machine_id)),
                            "started_at": time.time() - 100, "lifecycle_token": uuid4().hex} | state | more))
@@ -380,6 +380,33 @@ def test_her_run_on_no_list_is_stopped_and_one_that_cannot_be_keeps_another_acco
         with pytest.raises(account_login.LoginError, match="not signed in"):
             computer.sign_in("him")
         assert not MachineRunner.default_config_path().exists() and sleeper.poll() is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a forced end there: no process outlives its stop")
+def test_an_agent_that_ignores_its_stop_keeps_him_out_at_every_try(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    before = computer.sign_in("her")
+    deaf = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(1, flush=True); time.sleep(600)"],
+                            start_new_session=True, stdout=subprocess.PIPE)
+    try:
+        deaf.stdout.read(1)
+        run = _web_run(before, deaf)
+        monkeypatch.setattr(WebRuns, "STOPPED_WITHIN", 0.2)
+        account_login.logout()
+        for _ in range(2):   # the first try left it recorded as stopped, its process alive
+            with pytest.raises(account_login.LoginError, match=f"still at work, though asked to stop: {run.run_id[:8]}"):
+                computer.sign_in("him")
+    finally:
+        deaf.kill()
+        deaf.wait()
+        deaf.stdout.close()
+    computer.sign_in("him")
+
+
+def test_what_her_ended_turn_left_running_is_stopped(computer: Computer, sleeper: subprocess.Popen) -> None:
+    _web_run(computer.sign_in("her"), sleeper, status="done", finished_at=time.time())
+    account_login.logout()
+    computer.sign_in("him")
+    assert sleeper.wait(timeout=5) is not None
 
 
 def test_a_refused_switch_leaves_the_account_here_at_work(computer: Computer, monkeypatch: pytest.MonkeyPatch, sleeper: subprocess.Popen) -> None:
