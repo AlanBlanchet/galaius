@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,6 +112,39 @@ def _launches(monkeypatch: pytest.MonkeyPatch, run_id: UUID | None = None) -> li
 
     monkeypatch.setattr("galaius.machine.agents.run_agent", launch)
     return seen
+
+
+@pytest.mark.parametrize("fenced", [False, True])
+def test_a_start_carrying_files_names_each_where_its_run_reads_it_and_a_refused_start_keeps_none(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fenced: bool) -> None:
+    """A run that reads this computer's files is told where each is before its first turn, whatever tools its role lists; a fenced one,
+    which sees none of galaius's own folder, is told the key `open_file` takes. A start that never got a run leaves no file behind."""
+    seen = _launches(monkeypatch)
+    body, bodies = b"%PDF-1.7 what he dropped", []
+    key = file_key(body, ".pdf")
+    monkeypatch.setattr(WorkspaceTransfers, "pull_file", lambda self, asked, target: target.write_bytes(body))
+    if fenced:
+        monkeypatch.setattr(MachineAgents, "_prepare_start", lambda self, request, pinned: (base / "project", 0, SimpleNamespace(), None))
+    agents = _agents(base, tmp_path)
+
+    def start():
+        return _answer(agents, _request("start", root="project", role="reviewer", text="read it", files=[{"key": key, "name": "Devis.pdf"}]))
+
+    with suppress(AgentRefused):   # no record behind this stand-in's answer
+        start()
+    run_id, task = seen[0]["run_id"], seen[0]["task"]
+    assert task.startswith("read it") and key in task and "Devis.pdf" in task
+    assert reg.RunFiles.path(run_id, key).read_bytes() == body
+    assert [Path(found).read_bytes() for found in re.findall(r"here: (\S+)", task)] == ([] if fenced else [body])
+
+    async def refused(*_args, **_options):
+        raise ValueError("no model answers")
+
+    monkeypatch.setattr("galaius.machine.agents.run_agent", refused)
+    before = {path.name for path in reg.agents_dir().glob("*.file.*")}
+    with pytest.raises(RuntimeError, match="no model answers"):
+        start()
+    assert {path.name for path in reg.agents_dir().glob("*.file.*")} == before
 
 
 @pytest.mark.parametrize(("roots", "usable", "refused"), [

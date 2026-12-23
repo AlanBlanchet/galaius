@@ -41,7 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from galaius_core import (
     FolderState,
     MODEL_ID_MAX,
-    PROJECTS_ROOT, AGENT_TOUCH_SCOPES, AgentCompactRequest, ContextGauge, MACHINE_AGENT_MEDIA, MACHINE_AGENT_READ, MACHINE_AGENT_TAIL, AgentAnswerRequest, AgentMedia, AgentMediaRequest, AgentFile, AttachedFile, FileStory, HandedFile, OWNER_MAKER, media_kind, image_type, AgentContinueRequest, AgentFoldersRequest, AgentInteraction, AgentLogsRequest, AgentOptionsRequest,
+    PROJECTS_ROOT, AGENT_TOUCH_SCOPES, AgentCompactRequest, ContextGauge, MACHINE_AGENT_MEDIA, MACHINE_AGENT_READ, MACHINE_AGENT_TAIL, AgentAnswerRequest, AgentMedia, AgentMediaRequest, AgentFile, AttachedFile, HandedFile, media_kind, image_type, AgentContinueRequest, AgentFoldersRequest, AgentInteraction, AgentLogsRequest, AgentOptionsRequest,
     AgentAllowanceRequest, AgentMoveRequest, AgentExportRequest, AgentImportRequest, AgentReleaseRequest, AgentProgramInstallRequest, AgentProgramsRequest, AgentToolInstallRequest, AgentToolsRequest, AgentProviderState, AgentSignInCodeRequest, AgentSignOutRequest, AgentHeldTakeRequest, AgentHeldPutRequest, AgentTryRequest, AgentRetractRequest, RetractOutcome, SubscriptionAllowance, Lent, AgentRunKind, AgentRunsRequest, AgentSettingsRequest, ToolRoleModels, AgentSendRequest, AgentSessionsRequest, AgentStartRequest, AgentStopRequest, AgentTailRequest, AgentTouchScope,
     WorkspaceFailure, WorkspaceUpload, FailedMessage, MachineAgentAnswer, MachineAgentModel, MachineAgentRequest, MachineAgentRun, PassedOverCandidate, ReadsAt, media_key, media_paths, MachineFileEntry, WorkspaceCreateRequest, WorkspacePack, WorkspacePackRequest, WorkspacePrepareRequest, WorkspaceRefresh, WorkspacesRequest, ProjectFilesBase, ProjectFilePart,
 )
@@ -1121,7 +1121,9 @@ class MachineAgents(BaseModel):
             try:
                 async with AsyncExitStack() as stack:
                     pulled = await asyncio.to_thread(stack.enter_context, self._pulled(request.files)) if request.files else ()
-                    brief = request.text + agent_queue.handed_lines(tuple(HandedFile(key=file.key, name=file.name, story=FileStory(maker=OWNER_MAKER, at=time.time())) for file, _path in pulled))
+                    # Kept under the id the run will have, before it starts: its brief names where each is.
+                    kept = await asyncio.to_thread(reg.RunFiles.attach, str(run_id), pulled) if pulled else ()
+                    brief = request.text + await asyncio.to_thread(agent_queue.handed_lines, kept, None if fence is not None else str(run_id))
                     with reg.session_context(self.session, environment=environment), self.staged(request.images) as images:
                         # The launcher's supervisor window (not the terminal's 20 s): the run shows at
                         # once; a quota refusal after it is that run's failure, in the list.
@@ -1131,9 +1133,6 @@ class MachineAgents(BaseModel):
                             quota_window=4.0, fence=fence, environment=environment, warm=self.warm, subscription=pinned, choices=request,
                             reasoning=request.reasoning, run_id=str(run_id), registered=registered,
                         )
-                    # Kept for the run the moment it exists (its agent's first call to open one comes after a model turn, never before).
-                    if pulled:
-                        await asyncio.to_thread(reg.RunFiles.attach, handle.run_id, pulled)
             except BaseException as error:
                 if shown.done() and isinstance(error, Exception):
                     reason = self._said(str(error)) or "the agent did not start"
@@ -1142,6 +1141,8 @@ class MachineAgents(BaseModel):
                     return run_id
                 if review is not None:
                     self.reviews.discard(review)
+                if request.files:
+                    reg.RunFiles.drop(str(run_id))
                 raise
             if self.followups is not None:
                 self.followups.follow(handle.run_id, handle.process, environment=environment)

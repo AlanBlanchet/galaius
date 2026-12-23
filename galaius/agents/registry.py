@@ -1253,6 +1253,12 @@ class RunFiles:
             _replace_private(cls.entry_path(run_id, key), entry.model_dump_json().encode())
         return key
 
+    @staticmethod
+    def drop(run_id: str) -> None:
+        """Every file kept for `run_id`, whose start failed before it had a record, gone."""
+        for path in agents_dir().glob(f"{_safe_run_id(run_id)}.file.*"):
+            path.unlink(missing_ok=True)
+
     @classmethod
     def attach(cls, run_id: str, pulled: Iterable[tuple[AttachedFile, Path]]) -> tuple[HandedFile, ...]:
         """Each file a person attached, already on this computer (`WorkspaceTransfers.pulled`), kept for run `run_id` under its key as
