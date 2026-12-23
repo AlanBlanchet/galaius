@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import re
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Callable, ClassVar, Literal, Sequence
 
@@ -127,39 +129,52 @@ class Variables:
     }
 
     @classmethod
-    def all(cls) -> list[Variable]:
-        out: list[Variable] = []
+    def _named(cls) -> Iterator[tuple[str, Callable[[], Variable]]]:
+        """Every variable's name, and how to build it."""
         for name, scalar in cls._SCALARS.items():
-            out.append(Variable(
-                name, scalar.describe, _reader(scalar.attr), source=scalar.source, rankable=scalar.rankable,
-                population=scalar.population,
-                measured=_board_measured if scalar.population is not None else None,
-                score_range=scalar.score_range, read_at=scalar.read_at,
-            ))
+            yield name, partial(cls._of_scalar, name, scalar)
         for bench in Benchmark.registry():
-            out.append(Variable(
-                bench.variable, f"{bench.name} — {bench.source or 'published'}",
-                _bench_reader(bench), source=bench.source or "published",
-                rankable=True,
-                higher_is_better=bench.higher_is_better is not False,
-                population=_bench_population(bench),
-                measured=_bench_measured(bench),
-                score_range=bench.score_range if bench.score_range and bench.score_range[0] < bench.score_range[1] else None,
-            ))
+            yield bench.variable, partial(cls._of_bench, bench)
         for cap in ModelCapability:
-            out.append(Variable(
-                f"cap.{cap.value}", f"the model can do {cap.value}",
-                _cap_reader(cap), flag=True,
-            ))
-        return out
+            yield f"cap.{cap.value}", partial(cls._of_capability, cap)
+
+    @staticmethod
+    def _of_scalar(name: str, scalar: _Scalar) -> Variable:
+        return Variable(
+            name, scalar.describe, _reader(scalar.attr), source=scalar.source, rankable=scalar.rankable,
+            population=scalar.population,
+            measured=_board_measured if scalar.population is not None else None,
+            score_range=scalar.score_range, read_at=scalar.read_at,
+        )
+
+    @staticmethod
+    def _of_bench(bench: Benchmark) -> Variable:
+        return Variable(
+            bench.variable, f"{bench.name} — {bench.source or 'published'}",
+            _bench_reader(bench), source=bench.source or "published",
+            rankable=True,
+            higher_is_better=bench.higher_is_better is not False,
+            population=_bench_population(bench),
+            measured=_bench_measured(bench),
+            score_range=bench.score_range if bench.score_range and bench.score_range[0] < bench.score_range[1] else None,
+        )
+
+    @staticmethod
+    def _of_capability(cap: ModelCapability) -> Variable:
+        return Variable(f"cap.{cap.value}", f"the model can do {cap.value}", _cap_reader(cap), flag=True)
+
+    @classmethod
+    def all(cls) -> list[Variable]:
+        return [build() for _, build in cls._named()]
 
     @classmethod
     def by_name(cls, name: str) -> Variable | None:
-        return next((v for v in cls.all() if v.name == name), None)
+        """The variable called `name`, the only one built: a ranking asks once per model and term."""
+        return next((build() for named, build in cls._named() if named == name), None)
 
     @classmethod
     def names(cls) -> list[str]:
-        return sorted(v.name for v in cls.all())
+        return sorted(name for name, _ in cls._named())
 
 
 def _reader(attr: str) -> Callable[[Model], float | None]:

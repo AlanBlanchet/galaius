@@ -285,3 +285,22 @@ def test_context_window_of_reads_the_catalog_row_and_never_raises(monkeypatch, a
         models=[mc.ModelInfo(id="anthropic/claude-haiku-5.5", context_length=200_000),
                 mc.ModelInfo(id="anthropic/claude-windowless-1")], source="openrouter", fetched_at=time.time()))
     assert mc.context_window_of(asked) == window
+
+
+def test_the_cached_list_is_parsed_once_until_its_file_moves(monkeypatch, tmp_path):
+    """A turn waiting in line asked one window per candidate and parsed half a megabyte for each (0.5 s every 3 s, 2026-12-23)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cache = mc.TTLCache("model_catalog.json", mc.TTL_SECONDS, refresh_seconds=mc.CATALOG_REFRESH_SECONDS)
+    monkeypatch.setattr(mc, "CACHE", cache)
+    parsed, real = [], mc._stored
+    monkeypatch.setattr(mc, "_stored", stored := (lambda raw: parsed.append(1) or real(raw)))
+
+    def put(window: int) -> None:
+        cache.write({"source": "openrouter", "fetched_at": time.time(), "models": [
+            {"id": "openrouter/vendor/one-1.0", "context_length": window}, {"id": "vendor/one-1-0", "context_length": 7}]})
+
+    put(100)
+    assert [mc.context_window_of(asked) for asked in ("openrouter/vendor/one-1.0", "vendor/one-1-0", "one-1.0", "two")] == [100, 7, 100, None]
+    assert parsed == [1] and mc._stored is stored
+    put(200)
+    assert mc.context_window_of("one-1.0") == 200 and parsed == [1, 1]

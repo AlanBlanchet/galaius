@@ -145,6 +145,38 @@ def interaction_digest(interaction: dict) -> str:
     return hashlib.sha256(json.dumps(unsigned, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+class ListedRows:
+    """The rows of ended runs the list last answered: an ended run's row reads the same until its record moves or what it
+    is read with does (the roots, the hidden values, another account's projects, its place in the web's own file), and a page asks for them every few
+    seconds. A row of a run at work or waiting is never kept: what it waits for is read from its stream."""
+
+    def __init__(self, most: int) -> None:
+        self._most = most
+        self._read_with: object = None
+        self._rows: dict[str, tuple[reg.AgentRun, object, MachineAgentRun]] = {}
+        self._lock = threading.Lock()
+
+    def row(self, run: reg.AgentRun, read_with: object, own: object, build: Callable[[], MachineAgentRun]) -> MachineAgentRun:
+        """`run`'s row: the one kept while its record is the same one read again, else `build`'s. `read_with`: what every
+        row here is read with (another one drops them all); `own`: what this one alone is."""
+        if run.status in HELD or run.finished_at is None:
+            return build()
+        with self._lock:
+            if self._read_with != read_with or len(self._rows) >= self._most:
+                self._read_with, self._rows = read_with, {}
+            kept = self._rows.get(run.run_id)
+        if kept is not None and kept[0] is run and kept[1] == own:
+            return kept[2]
+        row = build()
+        with self._lock:
+            if self._read_with == read_with:
+                self._rows[run.run_id] = run, own, row
+        return row
+
+
+_LISTED_ROWS = ListedRows(most=4 * (LISTED_RUNS + OLDER_RUNS))
+
+
 class AgentSpawns:
     """The event loop web-started agents are launched on: its own thread, for this process's
     lifetime. A launch reads policy and ranks models before its child exists (blocking work that
@@ -640,8 +672,13 @@ class MachineAgents(BaseModel):
         fenced = {run.run_id for runs in forest.values() for run in runs if run.fence is not None}
         secrets = self.secrets
 
+        read_with = dict(self.roots), secrets, AccountHoldings().closed_projects()   # what `place` and a row's own words are read with
+
         def row(run: reg.AgentRun) -> MachineAgentRun:
-            placed = started.get(run.run_id)
+            placed, inside = started.get(run.run_id), bool({run.run_id, run.root_run_id, run.parent_run_id} & fenced)
+            return _LISTED_ROWS.row(run, read_with, (placed and (placed.root, placed.path, placed.kind), inside), lambda: built(run, placed, inside))
+
+        def built(run: reg.AgentRun, placed: WebRun | None, inside: bool) -> MachineAgentRun:
             root, path = (placed.root, placed.path) if placed else self.place(run.cwd)
             kind = placed.kind if placed else "agent"
             return MachineAgentRun(
@@ -650,7 +687,7 @@ class MachineAgents(BaseModel):
                 last=redact(run.last, secrets)[:400], started_at=run.started_at, finished_at=run.finished_at, cost_usd=run.cost_usd,
                 parent_run_id=UUID(run.parent_run_id) if run.parent_run_id and run.run_id not in started else None,
                 kind=kind, pending=self.pending(run.run_id) if kind == "session" and run.status == "waiting" else (),
-                fenced=bool({run.run_id, run.root_run_id, run.parent_run_id} & fenced), compacts=self.compact_refusal(run, kind) is None,
+                fenced=inside, compacts=self.compact_refusal(run, kind) is None,
                 passed_over=tuple(PassedOverCandidate(provider=item.candidate.provider, model=item.candidate.model[:MODEL_ID_MAX], reason=item.reason, until=item.until)
                                   for item in run.skipped[:16]),
                 subscription=run.subscription, stopped_by=run.stopped_by if run.status == "stopped" else None, replaced_by=run.replaced_by,

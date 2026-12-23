@@ -1944,6 +1944,31 @@ def test_a_conversation_he_uses_stays_listed(base: Path, tmp_path: Path, launche
     assert next(run for run in listed if str(run.run_id) == conversation).provider == "claude"
 
 
+def test_an_ended_runs_row_is_built_again_only_when_something_it_shows_moves(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page asks for the list every 3 s: 200 rows of ended runs were built anew each time (0.1 s, 2026-12-23)."""
+    agents, conversation, child = _agents(base, tmp_path), str(uuid4()), str(uuid4())
+    done = {"provider": "claude", "cwd": str(base / "project"), "exit_code": 0, "status": "done"}
+    reg.save_run(reg.AgentRun(run_id=conversation, name="main", started_at=1.0, finished_at=2.0, **done))
+    reg.save_run(reg.AgentRun(run_id=child, name="child", parent_run_id=conversation, started_at=3.0, finished_at=4.0, last="said tok-123456789", **done))
+    agents.runs.add(WebRun(run_id=UUID(conversation), root="project"))
+    placed: list[str] = []
+    real = MachineAgents.place
+    monkeypatch.setattr(MachineAgents, "place", lambda self, cwd: placed.append(cwd) or real(self, cwd))
+
+    def rows(of: MachineAgents = agents) -> dict[str, tuple[str, str, str]]:
+        return {str(row.run_id): (row.name, row.last, row.root) for row in _answer(of, _request("runs")).runs}
+
+    rows()   # the first reading settles the records it finds
+    before, _ = rows(), placed.clear()
+    assert before[child] == ("child", "said tok-123456789", "project")
+    assert rows() == before and placed == [], "nothing moved: no row built again"
+    reg.save_run(reg.get_run(child).model_copy(update={"name": "renamed"}))
+    assert rows()[child][0] == "renamed" and len(placed) == 1
+    hidden = agents.model_copy(update={"environment": {**agents.environment, "SOME_API_KEY": "tok-123456789"}})
+    assert "tok-123456789" not in rows(hidden)[child][1], "a value hidden since is hidden in a row already built"
+    assert rows(agents.model_copy(update={"roots": {}}))[child][2] == ""
+
+
 #: What each PC's conversations hold beyond its list: (conversations, agents per conversation, how deep each agent's launchers go).
 PAST_THE_LIST = {"fits": (2, 3, 1), "one_long_conversation": (1, 260, 1), "deep": (1, 260, 6), "under_old_launchers": (1, 260, 3),
                  "more_conversations_than_the_list": (260, 0, 1), "no_record_of_its_conversation": (1, 260, 1),

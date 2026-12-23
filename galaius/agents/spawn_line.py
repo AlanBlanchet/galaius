@@ -1432,11 +1432,21 @@ class SpawnLine(BaseModel):
     def _fits(self, at_work: AtWork, parent: str | None, *, first: bool) -> bool:
         return at_work.shares(parent) or ((first or parent in at_work.giving()) and not at_work.load(self.limit).full)
 
-    def _publish(self, places: list[Place]) -> None:
-        """The head's look, for the lean waiters (`spawn_wait`) of the runs behind it: which of them start ahead of the line
-        (`_admits` with `first` False). Written when it changes, and every few seconds while it does not (their `READY_TTL`)."""
-        at_work = self._at_work(places)
-        ids = [] if self._memory_hold() is not None else [
+    def _judged(self, places: list[Place], parent: str | None, *, first: bool) -> bool:
+        """`_admits`, for the run whose place this is: at the head and not starting, it says from the same look which of the
+        runs behind it may (`_publish`)."""
+        at_work = None if self._memory_hold() is not None else self._at_work(places)
+        if at_work is not None and self._fits(at_work, parent, first=first):
+            return True
+        if first:
+            self._publish(places, at_work)
+        return False
+
+    def _publish(self, places: list[Place], at_work: AtWork | None) -> None:
+        """The head's look (`at_work`; None: past the soft memory limit, nothing starts), for the lean waiters (`spawn_wait`)
+        of the runs behind it: which of them start ahead of the line (`_admits` with `first` False). Written when it changes,
+        and every few seconds while it does not (their `READY_TTL`)."""
+        ids = [] if at_work is None else [
             place.run_id for place in places if place.queued() and self._fits(at_work, place.parent_run_id, first=False)]
         now = time.time()
         with reg.shared_state(READY_STATE) as (raw, replace, _):
@@ -1665,6 +1675,17 @@ class SpawnLine(BaseModel):
         """The command a dispatcher parked with `kept` becomes (`rust/front`, `hub park`)."""
         return [program, "hub", "park", kept.model_dump_json(), self.gates().model_dump_json(), active_interpreter()]
 
+    def still_waits(self, run_id: str) -> bool:
+        """Whether `run_id`'s resumed turn, found waiting only for a place (`waits_only_for_a_place`), waits for one still: the
+        line's own look, without what the turn would run on (`agent_queue.dispatch` asks that whole again before any start).
+        False as well when its place is no longer that: the whole look says what it is. At the head it publishes, as `resuming`."""
+        with reg.pinned_registry(), self._places() as places:
+            place = next((place for place in places if place.run_id == run_id), None)
+            if place is None or place.spawn is not None or not place.queued():
+                return False
+            head = next(other for other in places if other.queued())
+            return not self._judged(places, place.parent_run_id, first=head is place)
+
     def waits_only_for_a_place(self, run_id: str) -> bool:
         """Whether `run_id`'s resumed turn waits in line for a place and nothing else: the line's gates alone decide it."""
         place = next((place for place in self._places_seen() if place.run_id == run_id), None)
@@ -1743,7 +1764,7 @@ class SpawnLine(BaseModel):
             yield True
             return
         me = os.getpid()
-        with self._places() as places:
+        with reg.pinned_registry(), self._places() as places:
             # One never held for a place still never spends a login at his share (his own turn asks all the same), nor starts
             # past the memory's soft limit.
             hold = (self._turn_hold(run, places) if not exempt else self._rule_hold(run) if not self._probe(run, places) else None) \
@@ -1761,14 +1782,12 @@ class SpawnLine(BaseModel):
             if place.state == "waiting" and place.said != said:
                 places[index] = place = place.model_copy(update={"said": said})
             head = next((other for other in places if other.queued()), None)
-            admitted = hold is None and place.state == "waiting" and (exempt or self._admits(places, run.parent_run_id, first=head is place))
+            # At the head, it publishes as a full waiter does: with a resumed turn first in line and silent, every lean
+            # waiter read the line as headless and started its 300 MB full waiter every 30 s (2026-11-26, ten of them
+            # held two cores).
+            admitted = hold is None and place.state == "waiting" and (exempt or self._judged(places, run.parent_run_id, first=head is place))
             if admitted:
                 places[index] = place.model_copy(update={"state": "starting", "holder": me, "holder_started": process_started(me)})
-            elif head is place:
-                # At the head, it publishes as a full waiter does: with a resumed turn first in line and silent, every lean
-                # waiter read the line as headless and started its 300 MB full waiter every 30 s (2026-11-26, ten of them
-                # held two cores).
-                self._publish(places)
         try:
             yield admitted
         finally:
@@ -1934,9 +1953,7 @@ class SpawnLine(BaseModel):
                     return "wait"
                 places[index] = place = place.model_copy(update={"holds": (), "said": ""})
             head = next(other for other in places if other.queued())
-            if place.role not in self.unqueued_roles and not self._admits(places, place.parent_run_id, first=head.run_id == run_id):
-                if head.run_id == run_id:
-                    self._publish(places)
+            if place.role not in self.unqueued_roles and not self._judged(places, place.parent_run_id, first=head.run_id == run_id):
                 return "wait"
             # Its relation asked again as it starts: a run of a role keeping one may have started meanwhile.
             if (refused := place.spawn.relation_refusal([other for other in places if other.run_id != run_id], gone)) is not None:

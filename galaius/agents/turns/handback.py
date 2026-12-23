@@ -665,7 +665,7 @@ class EndWatch(BaseModel):
         live = frozenset(run.run_id for run in reg.running_runs())
         self.owing = {run.run_id: (run.finished_at, run.report_owed_to) for run in records if run.report_owed_to and run.finished_at is not None}
         recorded = {run.run_id for run in records
-                    if run.askers and run.finished_at is not None and self.looked <= run.finished_at <= now}
+                    if run.finished_at is not None and self.looked <= run.finished_at <= now and run.askers}
         again = self.closing & self.owing.keys()   # one whose record names no one any more was handed or works again
         self.closing = frozenset(run_id for run_id in self.owing if run_id not in live
                                  and any(item.state == "running" for item in agent_queue.items_seen(run_id)))

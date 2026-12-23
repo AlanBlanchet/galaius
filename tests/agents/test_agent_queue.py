@@ -1222,6 +1222,37 @@ def test_a_resume_stopped_in_its_pause_ends_there_and_never_reads_at_work(monkey
     assert _listed("r1") in ("done", "stopped")
 
 
+@pytest.mark.parametrize(("moves", "waits", "looks"), [
+    pytest.param(None, [True, True, False], 3, id="its-place-came"),
+    pytest.param("queue", [True] * 9, 1, id="a-message-was-cancelled-or-came"),
+    pytest.param("record", [True] * 9, 1, id="a-stop-was-written"),
+    pytest.param("time", [True] * 9, 0, id="every-so-often-all-the-same"),
+])
+def test_a_turn_in_line_rests_until_something_it_waits_on_moves(monkeypatch, moves, waits, looks):
+    """The whole look (the model table, the logins) cost half a second every 3 s for each waiting turn (2026-12-23)."""
+    setup_queue(monkeypatch)
+    messaging.deliver_message("r1", "wake up", sender="operator")
+    read, asked, rests = agent_queue._files_as_read("r1"), [], []
+
+    class Line:
+        def still_waits(self, run_id: str) -> bool:
+            asked.append(run_id)
+            return waits[len(asked) - 1]
+
+    def rest(run_id: str, seconds: float) -> None:
+        rests.append(seconds)
+        if moves == "queue" and len(rests) == 2:
+            agent_queue.cancel_pending_locked("r1")
+        if moves == "record" and len(rests) == 2:
+            reg.save_run(reg.get_run("r1").model_copy(update={"name": "renamed"}))
+
+    monkeypatch.setattr(agent_queue.parking.PARKING, "rest", rest)
+    if moves == "time":
+        monkeypatch.setattr(agent_queue, "WHOLE_LOOK_SECONDS", 0.0)
+    agent_queue._rest_in_line("r1", Line(), read, 3.0)
+    assert len(asked) == looks and set(rests) == {3.0}
+
+
 def _wrapped(cause: Exception) -> Exception:
     """As `policy_for_continuation` raises a catalog or policy error: a `ModelUnavailable` caused by it."""
     error = agent_run.ModelUnavailable(sentence=str(cause))

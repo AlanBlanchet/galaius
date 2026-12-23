@@ -969,7 +969,7 @@ def test_a_waiting_spawn_of_a_role_keeping_one_run_is_refused_as_it_starts_once_
     waiting = line.enter(Spawn(task="ship it", cwd=str(tmp_path), agent="deployer", session_id="s1", fresh=True, asker=_asker("person")))
     assert waiting.ahead == 0
     at_work("dep1", agent="deployer", session_id="s1", parent_run_id=None, cwd=str(tmp_path))   # the deployer at work again
-    monkeypatch.setattr(SpawnLine, "_admits", lambda self, places, parent, first: True)
+    monkeypatch.setattr(SpawnLine, "_judged", lambda self, places, parent, first: True)
     assert line._turn(waiting.run_id) == "gone"
     assert "keeps one run on this PC" in line.describe(waiting.run_id[:8])
 
@@ -1327,6 +1327,25 @@ def test_the_memory_pause_holds_a_resumed_turn_as_it_holds_a_spawn(at_work, star
         assert admitted
 
 
+def test_a_turn_waiting_for_a_place_alone_is_looked_at_by_the_line_alone(at_work, started):
+    """Between two whole looks (`agent_queue.dispatch`) the line says whether its place came, and at the head it still tells
+    the runs behind which of them start; out of the line, or held by something else, the whole look decides."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    busy = at_work("busy")
+    stopped = register_run(run_id="stopped", pid=None)
+    assert not line.still_waits("stopped"), "not in line: nothing says it waits"
+    with line.resuming(stopped) as admitted:
+        assert not admitted
+    reg.shared_state_path(READY_STATE).unlink()
+    assert line.still_waits("stopped") and json.loads(reg.shared_state_path(READY_STATE).read_text())["ids"] == []
+    behind = line.enter(_urgent())
+    assert not line.still_waits(behind.run_id), "a spawn has its own waiter"
+    _free(busy)
+    assert not line.still_waits("stopped")
+    with line.resuming(stopped) as admitted:
+        assert admitted
+
+
 def test_the_place_that_frees_goes_to_the_spawn_first_in_line_whoever_looks_first(at_work, started):
     """One place frees: the child of an ended run and a resumed turn, both queued after it, look before the head does and
     neither takes it; the head's publication names neither to start ahead of the line."""
@@ -1344,7 +1363,7 @@ def test_the_place_that_frees_goes_to_the_spawn_first_in_line_whoever_looks_firs
     with line.resuming(stopped) as admitted:
         assert not admitted
     with line._places() as places:
-        line._publish(places)
+        line._publish(places, line._at_work(places))
     assert json.loads(reg.shared_state_path(READY_STATE).read_text())["ids"] == []
     assert line._turn(urgent.run_id).state == "starting"
 
