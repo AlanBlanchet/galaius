@@ -265,6 +265,8 @@ def test_a_first_sign_in_puts_nothing_away_and_a_moved_server_keeps_the_account(
 
 def _web_run(config: MachineConfig, sleeper: subprocess.Popen | None = None, **more) -> reg.AgentRun:
     """A run this computer started from the web while signed in as `config`: at work when it has a process, else ended."""
+    if sleeper is not None:
+        sleeper.poll()   # one an earlier sign-out ended is taken off the process table: macOS gives it a pid and no start
     state = {"finished_at": time.time() - 50, "exit_code": 0, "status": "done"} if sleeper is None else {
         "pid": sleeper.pid, "pid_started": process_started(sleeper.pid), "status": "running"}
     run = reg.AgentRun(**({"run_id": str(uuid4()), "provider": "claude", "name": "r", "agent": "tester", "definition_path": "x", "cwd": str(Path.home() / "dev"),
