@@ -19,9 +19,9 @@ from galaius.agents.catalog.connection import CatalogConnectionError
 from tests.support import ScriptedProvider, install_provider, register_run, use_policy
 
 SUBJECT = "base de données preprod (serveur galaius)"
-OPTIONS = [{"label": "Supprimer", "consequence": "la base preprod repart vide", "cost": "1 min de coupure"},
+OPTIONS = [{"label": "Supprimer", "consequence": "la base preprod repart vide", "cost": "tu te reconnectes"},
            {"label": "Garder", "consequence": "rien ne change, la migration attend", "cost": "rien"}]
-PLAIN = [{"label": "Oui", "consequence": "c'est fait dans la minute", "cost": "rien"}, {"label": "Non", "consequence": "rien ne change", "cost": "rien"}]
+PLAIN = [{"label": "Oui", "consequence": "c'est fait", "cost": "rien"}, {"label": "Non", "consequence": "rien ne change", "cost": "rien"}]
 #: Owner 2026-12-21 « these quetions just make no sens for a user »: one card of five in two hours (names changed).
 OURS = {"subject": "Dossier Martin dans ton Drive pro", "question": "Je fais un test d'écriture dans ton Drive pro et j'archive le devis MARTIN-01 ?",
         "options": [{"label": "Oui, test et archivage", "consequence": "Le garde est essayé sur le vrai Drive.", "cost": "rien"},
@@ -113,6 +113,7 @@ async def test_a_question_without_a_critical_reason_is_refused(monkeypatch, crit
     pytest.param({"question": "Relancer 0c62da1e sur galaius ?"}, id="internal-id"),
     pytest.param({"subject": "renommage"}, id="one-word-subject"),
     pytest.param({"question": "Le backend-engineer peut-il redémarrer le serveur ?"}, id="agent-talk"),
+    pytest.param({"options": [{**OPTIONS[0], "cost": "2 min de coupure"}, OPTIONS[1]]}, id="time-estimate"),
 ])
 async def test_a_question_he_could_not_understand_cold_is_refused(monkeypatch, unclear):
     register_run("main-1", name="main")
@@ -171,6 +172,23 @@ async def test_his_editor_coordinators_news_rides_on_its_sessions_newest_root(mo
 
     assert said.startswith("Told the owner")
     assert [item.question for item in reg.get_run("root-new").asking] == ["Il double."] and not reg.get_run("root-old").asking
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("news", "refused"), [
+    pytest.param("The popup fix is live by tomorrow", "« by tomorrow »", id="estimate"),
+    pytest.param("La correction est en ligne depuis 18h30", "« 18h30 »", id="hour"),
+    pytest.param("Ta réunion avec Martin est à 14h", None, id="his-meeting"),
+])
+async def test_news_telling_a_time_is_refused_with_its_words(monkeypatch, news, refused):
+    # Owner 2026-12-23 « Stop talking about time also, you don't have a great notion of it »
+    register_run("main-1", name="main")
+    _asking(monkeypatch, "main-1")
+
+    said = await tools_agents.tell_owner("agenda pro" if refused is None else "popup windows", news, "OK")
+
+    assert said.startswith("Told the owner") if refused is None else said.startswith("ERROR: not told") and refused in said
+    assert len(reg.get_run("main-1").asking) == (refused is None)
 
 
 @pytest.mark.asyncio
