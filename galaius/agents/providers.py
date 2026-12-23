@@ -359,6 +359,10 @@ class AgentProvider(ABC):
     #: Its user config below the home folder that can register galaius as an MCP server already (`meshed`); None: a
     #: run's mesh is always its own (Codex lays it over its entry as `-c mcp_servers.galaius.*`).
     mcp_config: ClassVar[str | None] = None
+    #: What switches off, in each run, the connectors the person's account holds at this CLI's vendor (his mailbox, his drive:
+    #: tools no galaius list names and no Galaius server decides). His own sessions keep them. Here, the variables set over
+    #: any the run's environment holds; a CLI told on its command line or in its config says it there.
+    vendor_connectors_off: ClassVar[Mapping[str, str]] = {}
     #: Globs, inside a login folder, of what this CLI keeps there that informs a run beyond its config: the notes it remembers of a
     #: folder it worked in, the skills its account syncs. `Subscription.adopt` takes the owner's default login's into a subscription's,
     #: so a run there starts as informed as one on the default login.
@@ -527,14 +531,14 @@ class AgentProvider(ABC):
         """`environment` as this CLI's agent runs with it: every model API key gone but its own login's
         (`MODEL_API_KEY`), its turn waiting up to `mcp_wait_seconds` for its MCP servers, galaius's tools among them
         (`mcp_wait_variable`), and a server still starting kept until `mcp_connect_seconds` (`mcp_connect_variable`; 0:
-        the CLI's own limit); a value the caller set stands. galaius's own commands it runs read their keys from this
+        the CLI's own limit), a value the caller set standing; none of its vendor's connectors (`vendor_connectors_off`). galaius's own commands it runs read their keys from this
         computer's settings."""
         own = self.login_keys(environment)
         kept = {name: value for name, value in held_environment(environment).items() if name in own or not MODEL_API_KEY.fullmatch(name)}
         for variable, seconds in ((self.mcp_wait_variable, mcp_wait_seconds), (self.mcp_connect_variable, mcp_connect_seconds)):
             if variable is not None and seconds > 0:
                 kept.setdefault(variable, str(round(seconds * 1000)))
-        return kept
+        return {**kept, **self.vendor_connectors_off}
 
     def auth_home(self, environment: Mapping[str, str]) -> Path:
         """The folder this CLI keeps its login in, in `environment`: its `auth_home_env` value
@@ -1262,6 +1266,8 @@ class ClaudeCodeProvider(AgentProvider):
     mcp_wait_variable = "CLAUDE_CODE_MCP_STARTUP_WAIT_MS"
     # Its documented `MCP_TIMEOUT`, 30 s unset (2.1.336 logs « Starting connection with timeout of 30000ms »).
     mcp_connect_variable = "MCP_TIMEOUT"
+    # 2.1.351, start lists compared: every `claude.ai …` server gone, the person's own MCP servers and galaius's still there.
+    vendor_connectors_off = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
     # 2.1.288 says its status (`api_error_status`); before it, only « Failed to authenticate: OAuth session expired and
     # could not be refreshed », « …: OAuth token revoked » (another account signed in), its docs « Login expired · Please run /login ».
     cut_words = {RunCut.login_lost: re.compile(r"OAuth session expired|OAuth token (?:has expired|revoked)|Login expired|Please run /login|Not logged in", re.IGNORECASE),
@@ -2548,6 +2554,8 @@ class CodexProvider(AgentProvider):
     native_delegation_flags = (
         "-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false",
     )
+    #: No app of the ChatGPT account (`AgentProvider.vendor_connectors_off`): Codex 0.155 reads its features off its command line.
+    vendor_connectors_flags = ("-c", "features.apps=false")
     #: `codex exec` refuses a folder that is neither a Git repository nor marked trusted in
     #: `~/.codex/config.toml`. Galaius already decided where the agent runs (the folder the
     #: computer allows, under the sandbox above); a user never edits codex's trust list for it.
@@ -2857,7 +2865,7 @@ class CodexProvider(AgentProvider):
         if fence_decides:
             sandbox[1] = "danger-full-access"
         confinement = self._confinement(sandbox[1], mcp_config)
-        argv = [self.binary, "exec", "--json", *self.exec_flags, *self.native_delegation_flags, *self.platform_flags(), *self._setting_sources(environment)]
+        argv = [self.binary, "exec", "--json", *self.exec_flags, *self.native_delegation_flags, *self.vendor_connectors_flags, *self.platform_flags(), *self._setting_sources(environment)]
         argv += self.mesh_arguments(mcp_config, relayed=confinement is not None,
                                     read_only=not fence_decides and self.touch_of(permission_mode) is TouchScope.READ_ONLY)
         argv += self._mcp_tool_scope_arguments(allowed_tools or [], denied_tools)
@@ -2918,7 +2926,7 @@ class CodexProvider(AgentProvider):
         )
         native = "danger-full-access" if fence_decides else self.provider_permission_mode(permission_mode) if permission_mode is not None else None
         confinement = self._confinement(native if native is not None else mapping.sandbox_mode, mcp_config)
-        argv = [self.binary, "exec", "resume", "--json", *self.exec_flags, *self.native_delegation_flags, *self.platform_flags(), *self._setting_sources()]
+        argv = [self.binary, "exec", "resume", "--json", *self.exec_flags, *self.native_delegation_flags, *self.vendor_connectors_flags, *self.platform_flags(), *self._setting_sources()]
         argv += self.mesh_arguments(mcp_config, relayed=confinement is not None,
                                     read_only=not fence_decides and self.touch_of(permission_mode) is TouchScope.READ_ONLY)
         argv += self._mcp_tool_scope_arguments(allowed_tools or [], denied_tools)
@@ -3226,8 +3234,8 @@ class KeyProgramProvider(AgentProvider):
 
     def config(self, *, model: str, mcp_config: str | None, refused: list[str], reasoning: str | None) -> str:
         """The run's `config.toml`: the row's API on the held key, `model` (thinking at `reasoning`), galaius's MCP server
-        (`mcp_config`, Claude Code's JSON shape), `refused` tools never run, and nothing of Vibe's own calls home."""
-        lines = [f"active_model = {_toml(model)}", *(f"{name} = false" for name in ("enable_update_checks", "enable_auto_update", "enable_telemetry", "enable_notifications", "include_commit_signature")),
+        (`mcp_config`, Claude Code's JSON shape), `refused` tools never run, nothing of Vibe's own calls home, and no connector of the Mistral account."""
+        lines = [f"active_model = {_toml(model)}", *(f"{name} = false" for name in ("enable_update_checks", "enable_auto_update", "enable_telemetry", "enable_notifications", "include_commit_signature", "enable_connectors")),
                  "", "[[providers]]", f"name = {_toml(self.row.id)}", f"api_base = {_toml(self.row.api.chat_base())}", f"api_key_env_var = {_toml(self.held.variable)}",
                  'api_style = "openai"', 'backend = "generic"', "", "[[models]]", f"name = {_toml(model)}", f"provider = {_toml(self.row.id)}", f"alias = {_toml(model)}"]
         if reasoning is not None:

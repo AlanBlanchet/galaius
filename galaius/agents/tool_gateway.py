@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
+from galaius.agents.run_pass import PassRefused, RunPasses
 from galaius.mcp.announcement import GatewayServed, GatewayToolName, GatewayToolWire, McpAnnouncement
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.isolation.fence import sign_in_values, without_secrets
@@ -208,22 +209,32 @@ class ToolGateway(BaseModel):
     def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None, holder: bool = False) -> str:
         """Run gateway tool `name` on the server; its text answer. GatewayCallFailed says why not.
         `budget`: the seconds the server lists for that tool. `holder`: a member's holder run calls (a stranger member's
-        tool answers no other)."""
+        tool answers no other). A run calls on its own pass (`RunPasses`), never on this PC's token; one the server knows no
+        more is asked anew, once."""
         body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id, **({"holder": True} if holder else {})}
         timeout = max(self.call_timeout, (budget or 0.0) + self.call_margin)
-        try:
-            with self.connection.connect() as client:
-                response = client.post("/v1/machines/agent-tools/call", json=body, timeout=timeout)
-        except httpx.TimeoutException as error:
-            raise GatewayCallFailed(f"the Galaius server did not answer within {timeout:.0f} s", passing=True) from error
-        except (httpx.HTTPError, CatalogConnectionError) as error:
-            raise GatewayCallFailed(f"the Galaius server cannot be reached from this PC right now ({error})", passing=True) from error
-        try:
-            answer = response.json()
-        except ValueError:
-            answer = {}
-        if not isinstance(answer, dict):
-            answer = {}
+        passes = RunPasses(connection=self.connection)
+        for renewed in (False, True):
+            try:
+                held = passes.of(run_id)
+                with self.connection.connect() as client:
+                    response = client.post("/v1/machines/agent-tools/call", json=body, timeout=timeout,
+                                           headers={} if held is None else {"Authorization": f"Bearer {held}"})
+            except PassRefused as error:
+                raise GatewayCallFailed(str(error), passing=error.passing) from error
+            except httpx.TimeoutException as error:
+                raise GatewayCallFailed(f"the Galaius server did not answer within {timeout:.0f} s", passing=True) from error
+            except (httpx.HTTPError, CatalogConnectionError) as error:
+                raise GatewayCallFailed(f"the Galaius server cannot be reached from this PC right now ({error})", passing=True) from error
+            try:
+                answer = response.json()
+            except ValueError:
+                answer = {}
+            if not isinstance(answer, dict):
+                answer = {}
+            if held is None or renewed or response.status_code != 401 or answer.get("code") != RunPasses.UNKNOWN:
+                break
+            passes.forget(run_id)
         if response.status_code != 200:
             words = answer.get("error") if isinstance(answer, dict) else None
             raise GatewayCallFailed(str(words or f"the Galaius server refused the call (HTTP {response.status_code})"), passing=response.status_code == 429 or response.status_code >= 500)
@@ -281,6 +292,10 @@ class ServedGateway(BaseModel):
         gateway = ToolGateway.linked()
         if gateway is None:
             raise ToolError("this PC is not linked to a Galaius server (run `galaius login`): its external tools are unavailable")
+        # A process outside every run's scope that names a run by a variable is not that run, and calls with no pass of its.
+        from galaius.agents.messaging import no_one   # noqa: PLC0415 — circular, as in `hand_over_files`
+        if (refused := await anyio.to_thread.run_sync(no_one)) is not None:
+            raise ToolError(refused)
         # The run this server serves and the role it plays: `serves` routed only that role's tools here.
         caller = Caller.environ()
         role, run_id = GatewayServed.role(), caller.get("GALAIUS_RUN_ID") or caller.get("GALAIUS_PARENT_RUN_ID")

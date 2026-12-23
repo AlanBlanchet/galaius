@@ -10,6 +10,7 @@ stores or forwards a credential — the CLI authenticates itself with the user's
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -1383,6 +1384,22 @@ def test_a_failed_turn_says_its_cut_by_its_api_status_else_its_words(status, sai
 def test_a_turn_waits_for_its_mcp_servers(provider, given, wait, expected):
     child = PROVIDERS[provider].child_environment({"PATH": "/usr/bin", **given}, mcp_wait_seconds=wait)
     assert child.get("CLAUDE_CODE_MCP_STARTUP_WAIT_MS") == expected
+
+
+def test_no_run_loads_the_connectors_of_the_persons_vendor_account():
+    """Owner 2026-12-23 « We should have a way to isolate these things »: his mailbox or drive connected at an agent CLI's own
+    vendor reaches no run galaius starts, at its first turn or a resumed one, whatever the environment it starts from says.
+    Members: every CLI galaius runs (Claude's variable, Codex's flag, a key program's config)."""
+    codex = PROVIDERS["codex"]
+    for name, provider in PROVIDERS.items():
+        if name == "claude":
+            child = provider.child_environment({"PATH": os.defpath, "ENABLE_CLAUDEAI_MCP_SERVERS": "true"}, mcp_wait_seconds=0)
+            assert child["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+        elif name == "codex":
+            for command in (codex.command("Read", cwd="/tmp", model="m", mcp_config=None, run_id="r"), codex.resume_command("s", "Go on", model="m")):
+                assert command[command.index("features.apps=false") - 1] == "-c"
+        else:
+            assert tomllib.loads(provider.config(model="m", mcp_config=None, refused=[], reasoning=None))["enable_connectors"] is False, name
 
 
 @pytest.mark.parametrize(("provider", "given", "connect", "expected"), [

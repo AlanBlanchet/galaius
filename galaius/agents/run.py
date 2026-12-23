@@ -43,6 +43,7 @@ from galaius.agents.limits import usage_asks, walk
 from galaius.agents.limits import quota
 from galaius.agents.catalog import relations
 from galaius.agents import run_folder
+from galaius.agents.run_pass import RunPasses
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.catalog.connection import RoleAbsent
 from galaius.agents.catalog import community as community_agents
@@ -2436,6 +2437,7 @@ async def run_agent(
             lends=pinned if candidate.provider in keys else None, media=shown,
             login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task,
         )
+        RunPasses.ahead(run_id)
         if registered is not None and named:
             registered(run_id)
         # A model coming off a block is the re-check: it gets long enough to say "still refused"
