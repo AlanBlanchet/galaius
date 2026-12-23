@@ -172,8 +172,8 @@ def rank_below(
     among: Mapping[str, Sequence[UUID]] | None = None, above: Sequence[reg.LaunchCandidate] = (), effort: str = "",
 ) -> tuple[reg.LaunchCandidate, ...]:
     """The rows a launch walks once none of `above`, the ones clearing the rule `model`, can take it: the rule without its quality
-    floors (`Criteria.below`), best score first, its price caps, capabilities and program clauses kept; () for a rule with none or a
-    plain model id. The floor is the role's first choice, never a wall (owner 2026-11-25 « if top models aren't available, we select
+    floors, best score first, its price caps, capabilities and program clauses kept, then without its price floor, step by step
+    (`Criteria.fallbacks`); () for a rule with none or a plain model id. The floor is the role's first choice, never a wall (owner 2026-11-25 « if top models aren't available, we select
     the ones under it until we find one »; 2026-12-21: every start asking for the top 7 % waited nine hours for Fable, Opus open).
     A rule no model of the whole catalogue clears is a mistake in the rule, said as such: nothing stands under it.
     `effort`: the effort the run thinks at, the one each row's score is read at (`rank`).
@@ -184,16 +184,26 @@ def rank_below(
         return ()
     try:
         criteria = Criteria.parse(rule)
-        lower = criteria.below()
-        if lower is None or (not above and not criteria.qualifying(available_only=False)):
+        steps = criteria.fallbacks()
+        if not steps or (not above and not criteria.qualifying(available_only=False)):
             return ()
-        rows, _ = _ranked_candidates(str(lower), env, providers=providers, weights=weights, policy=policy, among=among, value=None, effort=effort)
-    except (CriteriaError, ModelUnavailable) as error:
+    except CriteriaError as error:
         log.info("no row under %r: %s", rule, error)
         return ()
     listed = {(row.provider, row.model) for row in above}
     after = max((row.rank for row in above), default=-1) + 1
-    return tuple(row.model_copy(update={"rank": row.rank + after}) for row in rows if (row.provider, row.model) not in listed)
+    found: list[reg.LaunchCandidate] = []
+    for lower in steps:
+        try:
+            rows, _ = _ranked_candidates(str(lower), env, providers=providers, weights=weights, policy=policy, among=among, value=None, effort=effort)
+        except (CriteriaError, ModelUnavailable) as error:   # this step holds none: the next one may
+            log.info("no row under %r at %r: %s", rule, str(lower), error)
+            continue
+        fresh = [row.model_copy(update={"rank": row.rank + after}) for row in rows if (row.provider, row.model) not in listed]
+        found.extend(fresh)
+        listed |= {(row.provider, row.model) for row in fresh}
+        after = max((row.rank for row in fresh), default=after - 1) + 1
+    return tuple(found)
 
 
 def rank(

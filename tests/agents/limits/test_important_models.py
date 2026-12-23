@@ -222,9 +222,10 @@ READ_BOARD: dict[tuple[str, str], float] = {
     **{(OPUS_BEFORE, effort): score for effort, score in {"low": 35, "medium": 48, "high": 52, "xhigh": 57, "max": 55}.items()},
     (SONNET, "low"): 46, (SONNET, "max"): 59,
 }
-#: Its price ($ per million tokens) and the score its catalogue row carries.
-READ_ROWS = {FABLE: (16.0, 65), OPUS: (8.0, 59), OPUS_BEFORE: (8.0, 57), SONNET: (4.0, 59), "claude-opus-4-7": (10.0, 57.3)}
-RULES = {"conversation": OPEN_RULE, "maker": BAR_RULE}
+#: Its price ($ per million tokens, in and out: 16, 8, 8, 4 and 10 blended) and the score its catalogue row carries.
+READ_ROWS = {FABLE: ((8.0, 40.0), 65), OPUS: ((4.0, 20.0), 59), OPUS_BEFORE: ((4.0, 20.0), 57), SONNET: ((2.0, 10.0), 59), "claude-opus-4-7": ((5.0, 25.0), 57.3)}
+#: The rules those roles hold: a price floor names the tier they run on, the cheaper ones standing last (`Criteria.fallbacks`).
+RULES = {"conversation": "aa.intelligence and price.in >= 4", "maker": "aa.intelligence >= 93% and price.in >= 4 and provider ~ alpha"}
 #: what he meets: ({model: logins it is shut on}, models the catalogue lacks, the unit owed by kind of run, or by kind and effort). A
 #: conversation takes the best of the two strong tiers by his formula (2026-10-05 « intelligence vs costs ») at its effort: the newest
 #: Opus ahead of an open Fable, but at « max », where Fable's points are worth their price.
@@ -236,10 +237,6 @@ STATES = {
     "nothing shut": ({}, (), {"maker": (FABLE, None), "conversation": (OPUS, None), ("conversation", "max"): (FABLE, None)}),
 }
 CELLS = [(kind, effort, state) for state in STATES for kind in RULES for effort in ("low", "medium", "high", "xhigh", "max")]
-#: The cells that still break « never the cheaper tier » on 2026-12-23, left out of the first check until the ranking is fixed: at « max »
-#: the cheaper tier is level with the stronger one, and with no Opus 5.6 listed the row under it is not Opus 5.5. A fix empties this set.
-NOT_YET = {*((kind, "max", state) for kind in RULES for state in STATES if (kind, state) not in {("maker", "nothing shut"), ("maker", "fable open on one login")}),
-           *(("conversation", effort, "fable shut, no opus 5.6 listed") for effort in ("low", "medium", "high")), ("maker", "low", "fable shut, no opus 5.6 listed")}
 
 
 @pytest.fixture
@@ -252,8 +249,8 @@ def read_field(field, monkeypatch: pytest.MonkeyPatch):
         for name, logins in shut.items():
             _shut(name, logins)
         rule = RULES[kind]
-        with catalog_of(*(model(id=name, provider="vendor-a", score=score, input_cost=price, output_cost=price)
-                          for name, (price, score) in READ_ROWS.items() if name not in absent)):
+        with catalog_of(*(model(id=name, provider="vendor-a", score=score, input_cost=cost_in, output_cost=cost_out)
+                          for name, ((cost_in, cost_out), score) in READ_ROWS.items() if name not in absent)):
             field(rule, effort)
             read = RoleTable(agent="tester", rule=rule, weights="", environment={}, providers=[run_module.PROVIDERS["alpha"]], among={}, effort=effort)
             read.ranked  # noqa: B018 — read while this catalogue stands
@@ -261,12 +258,23 @@ def read_field(field, monkeypatch: pytest.MonkeyPatch):
     return table
 
 
-@pytest.mark.parametrize(("kind", "effort", "state"), [cell for cell in CELLS if cell not in NOT_YET])
+@pytest.mark.parametrize(("kind", "effort", "state"), CELLS)
 def test_never_the_cheaper_tier_unless_named_and_the_unit_owed(read_field, kind: str, effort: str, state: str) -> None:
     unit = _unit(read_field(kind, effort, state).ranked)
     assert "sonnet" not in unit[0], "a stronger model is open"
     owed = STATES[state][2]
     assert unit == owed.get((kind, effort), owed[kind])
+
+
+@pytest.mark.parametrize("effort", ("low", "medium", "high", "xhigh", "max"))
+@pytest.mark.parametrize("kind", RULES)
+def test_the_cheaper_tier_stands_last_and_still_runs_once_nothing_dearer_can(read_field, kind: str, effort: str) -> None:
+    """Owner 2026-11-20 « The harness should never dissalow if i have any form of usage »: the floor is an order, never a wall."""
+    for name in READ_ROWS:
+        if name != SONNET:
+            _shut(name, LOGINS)
+    clearing, under = read_field(kind, effort, "nothing shut").ranked
+    assert [row.model for row in (*clearing, *under)][-1] == SONNET and _unit((clearing, under)) == (SONNET, None)
 
 
 @pytest.mark.parametrize(("kind", "effort", "state"), CELLS)

@@ -86,9 +86,9 @@ class Variable:
     read_at: Callable[[Model, str], float | None] | None = None
 
     def at(self, model: Model, effort: str = "") -> float | None:
-        """`model`'s number at `effort` (""`: whatever effort, `read`); `read` too where the source has none for that effort."""
-        measured = self.read_at(model, effort) if effort and self.read_at is not None else None
-        return self.read(model) if measured is None else measured
+        """`model`'s number at `effort` ("": whatever effort, `read`; so is a source that keeps no number per effort). None when
+        the source has no number for the model."""
+        return self.read_at(model, effort) if effort and self.read_at is not None else self.read(model)
 
 
 class _Scalar(BaseModel):
@@ -229,8 +229,11 @@ def _board_scores() -> list[float]:
 
 
 def _board_at(model: Model, effort: str) -> float | None:
-    """What Artificial Analysis measured `model` at when it thinks no harder than `effort` (`model_catalog.live_scores_at`)."""
-    return model_catalog.live_scores_at(effort).get(model_catalog.bare_model_name(model.id))
+    """What Artificial Analysis measured `model` at when it thinks no harder than `effort` (`model_catalog.live_scores_at`); None for
+    a model it does not list. The number galaius shipped for that one is its best effort's, on the board of the day it shipped: set
+    beside today's figures it put an earlier Opus (57.3) ahead of a later one (52) (2026-12-23). No board at all: that number."""
+    board = model_catalog.live_scores_at(effort)
+    return board.get(model_catalog.bare_model_name(model.id)) if board else model.intelligence_score
 
 
 def _board_measured(model: Model) -> bool:
@@ -570,6 +573,8 @@ def relation_errors(relation: ModelRelation) -> list[str]:
             if (variable := Variables.by_name(criterion.name)) is None or not variable.rankable or variable.score_range is None]
 
 
+#: What a model costs: a floor on one names the tier a rule runs on (`Criteria.below`).
+PRICE_FIELDS = frozenset({"price.in", "price.out"})
 #: The measure a model without a ranking's own number is placed by, among the others lacking it.
 GENERAL_MEASURE = "aa.intelligence"
 
@@ -705,16 +710,32 @@ class Criteria:
 
     def below(self) -> "Criteria | None":
         """This requirement without its quality floors, each floor's measure ranked on instead (best first): what stands under it once
-        nothing that clears it can run. Its other terms stay (a price cap, a capability, a quality ceiling, a program). None when it
-        has no floor."""
+        nothing that clears it can run. Its other terms stay (a price cap, a capability, a quality ceiling, a program). A rule with no
+        quality floor (left) but a price floor (`price.in >= 4`: the tier of models it runs on) drops that one: the cheaper tiers
+        stand last, never ahead of a dearer model that can run (owner 2026-11-29 « Most agents run on Sonnet 5.5... They should be
+        running on opus »). None when it has neither."""
         def floor(term: Term) -> bool:
             variable = Variables.by_name(term.field)
             return bool(term.op) and variable is not None and variable.rankable and (">" in term.op) == variable.higher_is_better
 
-        if not any(floor(term) for term in self.terms):
+        def tier(term: Term) -> bool:
+            return term.field in PRICE_FIELDS and ">" in term.op and term.value > 0
+
+        if any(floor(term) for term in self.terms):
+            kept = [Term(term.field, ranking=True) if floor(term) else term for term in self.terms]
+        elif any(tier(term) for term in self.terms) and any(term.ranking for term in self.terms):
+            kept = [term for term in self.terms if not tier(term)]
+        else:
             return None
-        terms = {str(one): one for one in (Term(term.field, ranking=True) if floor(term) else term for term in self.terms)}
-        return Criteria.parse(" and ".join((*terms, *(str(one) for one in self.providers))))
+        return Criteria.parse(" and ".join((*dict.fromkeys(str(term) for term in kept), *(str(one) for one in self.providers))))
+
+    def fallbacks(self) -> "tuple[Criteria, ...]":
+        """What stands under this requirement, step by step (`below`): the order a launch goes down in once nothing above can run."""
+        steps, one = [], self.below()
+        while one is not None:
+            steps.append(one)
+            one = one.below()
+        return tuple(steps)
 
     def against_the_board(self) -> tuple[Term, ...]:
         """Terms with every board-relative bar turned into today's number — read ONCE, so every
@@ -751,7 +772,9 @@ class Criteria:
                 missing = any(read is None for read in reads)
                 # A model without the ranked number falls back on the general measure, best first, never on price alone
                 # (tester 1ba7dda1 r2: a 2024 Haiku ranked 4th under `aa.coding_agent_index`, Fable 5.2 20th).
-                fallback = general.at(model, effort) if missing and general is not None else None
+                fallback = None
+                if missing and general is not None:
+                    fallback = general.read(model) if (at_effort := general.at(model, effort)) is None else at_effort
                 return (missing, not self.measured(model),
                         *[0.0 if read is None else read * (-1 if variable.higher_is_better else 1) for read, variable in zip(reads, variables)],
                         fallback is None, -(fallback or 0.0),
