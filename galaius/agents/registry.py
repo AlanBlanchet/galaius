@@ -42,7 +42,7 @@ from pydantic import ConfigDict, BaseModel, Field, PrivateAttr, ValidationInfo, 
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.usage_dialects import CountedTokens, OlderTokens
-from galaius_core import SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts
+from galaius_core import SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts
 
 from galaius.agents.transport.events import (
     CONTEXT_FIELDS, PERSON_SENDER, AgentEvent, SESSION_SENDER_PREFIX, is_session_sender, session_sender, MessageFields, RunCut, UsageLedger, WakeReply, answered_line, its_work, model_spoke,
@@ -1180,6 +1180,24 @@ class RunFiles:
         # `.kept` last: no reader of `*.json` records ever takes a kept JSON file for a run.
         return agents_dir() / f"{_safe_run_id(run_id)}.file.{key}.kept"
 
+    #: How a message names a file to an agent reading it from disk: a conversation of the person's editor, which has no `open_file`.
+    MENTION: ClassVar[str] = "[Fichier joint « {name} » : {path}]"
+
+    @classmethod
+    def opened(cls, run_id: str, key: str) -> Path:
+        """A copy of the file run `run_id` holds under `key`, under a name ending as the file's does: a reader told a path picks how to
+        read it by that ending (a PDF, a picture). A copy, so what is written to it never changes what the run keeps."""
+        ending = PurePosixPath(key).suffix
+        copy = agents_dir() / f"{_safe_run_id(run_id)}.file.{key}.open{'.txt' if ending == '.json' else ending}"   # never `*.json`: a run's record is
+        if not copy.is_file():
+            _replace_private(copy, file_parts(cls.path(run_id, key)))
+        return copy
+
+    @classmethod
+    def mentioned(cls, text: str, run_id: str, files: Iterable[HandedFile]) -> str:
+        """`text`, then one line naming each file run `run_id` holds and where it is (`opened`)."""
+        return "\n".join([*([text] if text.strip() else []), *(cls.MENTION.format(name=file.name, path=cls.opened(run_id, file.key)) for file in files)])
+
     @staticmethod
     def entry_path(run_id: str, key: str) -> Path:
         if not re.fullmatch(FILE_KEY, key):
@@ -1234,6 +1252,19 @@ class RunFiles:
         if entry is not None and not cls.entry_path(run_id, key).is_file():
             _replace_private(cls.entry_path(run_id, key), entry.model_dump_json().encode())
         return key
+
+    @classmethod
+    def attach(cls, run_id: str, pulled: Iterable[tuple[AttachedFile, Path]]) -> tuple[HandedFile, ...]:
+        """Each file a person attached, already on this computer (`WorkspaceTransfers.pulled`), kept for run `run_id` under its key as
+        made by him (`OWNER_MAKER`): what its message names."""
+        kept = []
+        for file, path in pulled:
+            held = cls.entry(run_id, file.key) if cls.holds(run_id, file.key) else None
+            if held is None:
+                held = HandedFile(key=file.key, name=file.name, story=file.story or FileStory(maker=OWNER_MAKER, at=time.time(), size=path.stat().st_size))
+                cls.keep(run_id, path, PurePosixPath(file.key).suffix, file.key, held)
+            kept.append(held.model_copy(update={"name": file.name}))
+        return tuple(kept)
 
     @classmethod
     def hand(cls, sender_id: str, recipient_id: str, key: str) -> HandedFile:

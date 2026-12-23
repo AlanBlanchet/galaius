@@ -380,7 +380,7 @@ class EditorTurn(MessageTurn):
         message = reg.message_for(run.run_id, message_id)
         if message is None:
             return None
-        text = self._inline(run, message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run)))
+        text = self._inline(run, reg.RunFiles.mentioned(message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run)), run.run_id, message.files))
         return "\n\n".join(part for part in (heading(message, run, mid_turn=mid_turn), text) if part)
 
     def held_elsewhere(self, run: reg.AgentRun) -> tuple[EditorConversations, AgentRefused] | None:

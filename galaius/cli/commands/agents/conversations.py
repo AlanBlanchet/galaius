@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Annotated, TextIO
 from cyclopts import Parameter
-from galaius_core import MachineRefusal, RefusedLine, refusal_of, IMAGE_TYPES, Coded
+from galaius_core import AgentRefused, AttachedFile, HandedFile, MachineRefusal, RefusedLine, refusal_of, IMAGE_TYPES, Coded
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
@@ -58,6 +58,7 @@ def agents_retract(run_id: str, message_id: str) -> None:
 def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(name="--fyi")] = False,
                 cross_project: Annotated[bool, Parameter(name="--cross-project")] = False,
                 image_paths: Annotated[list[Path] | None, Parameter(name="--image")] = None,
+                attached: Annotated[list[str] | None, Parameter(name="--attached")] = None,
                 message_id: Annotated[str | None, Parameter(name="--message-id")] = None) -> None:
     """Send a message to a running agent — it answers with its full context intact.
 
@@ -70,6 +71,8 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
     for another project than the sending run's is sent to anyway (`relations.foreign_project` refuses it otherwise).
     --image PATH (repeatable): an image the message shows, kept with the run it reaches; the agent sees it (an image
     input when its CLI takes one, else a line naming its file). MESSAGE may then be "".
+    --attached KEY=NAME (repeatable): a file its person dropped in the run's conversation on the web, shown as NAME: pulled from
+    the server by its key and kept with the run, which opens it by that key. MESSAGE may then be "".
     --message-id ID: the one id the message keeps end to end (the sender's own, e.g. a web outbox row): its transcript
     entry is recorded under it, and the same id sent again records and enqueues nothing.
     """
@@ -90,10 +93,15 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
         print(f"ERROR: --image takes an image file ({', '.join(kind.removeprefix('image/').upper() for _, kind, _ in IMAGE_TYPES)}): {error}")
         raise SystemExit(1)
     try:
+        handed = _attached(relations.live(target), attached) if attached and (target := reg.resolve_run_id(run_id)) else ()
+    except (OSError, ValueError, AgentRefused) as error:
+        print(f"ERROR: --attached: {error}")
+        raise SystemExit(1)
+    try:
         # A person's send waits a bounded time for the run (`messaging.PERSON_PATIENCE`) and watches its turn start without
         # its lock: the web runs this command and gives it 60 s, past which it tells him « send timed out » with no reason
         # (a run's record lock had been wedged for hours).
-        delivery = messaging.deliver_message(run_id, message, message_id=message_id, turn=agent_queue.MessageTurn(fyi=fyi, media=media))
+        delivery = messaging.deliver_message(run_id, message, message_id=message_id, turn=agent_queue.MessageTurn(fyi=fyi, media=media, handed=handed))
         refused = messaging.wait_for_start(delivery)
     except reg.RecordBusy as busy:
         print(f"ERROR: {busy}; the message was not recorded, send it again.")
@@ -106,6 +114,17 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
         _said_refused(delivery.text, delivery.refusal)
         raise SystemExit(1)
     print(f"{delivery.text} Its turn: {waiting}" if waiting else delivery.text)
+
+
+def _attached(run_id: str, named: list[str]) -> tuple[HandedFile, ...]:
+    """Each `KEY=NAME` kept for run `run_id`, pulled under this computer's own link to the server."""
+    from galaius.machine.connection.runner import MachineRunner  # noqa: PLC0415 - only a send that names a file needs the link
+    from galaius.machine.projects.workspace_copy import WorkspaceTransfers  # noqa: PLC0415
+
+    files = tuple(AttachedFile(key=key, name=name) for key, _, name in (one.partition("=") for one in named))
+    link = MachineRunner.read(MachineRunner.default_config_path())
+    with WorkspaceTransfers(endpoint=link.endpoint, headers=link.authorization).pulled(files) as pulled:
+        return reg.RunFiles.attach(run_id, pulled)
 
 
 @agents_app.command(name="compact")

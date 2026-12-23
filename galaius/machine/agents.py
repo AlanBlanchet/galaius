@@ -30,8 +30,8 @@ import threading
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
-from contextlib import AsyncExitStack, contextmanager
-from pathlib import Path, PurePosixPath
+from contextlib import AbstractContextManager, AsyncExitStack, contextmanager, nullcontext
+from pathlib import Path
 from typing import ClassVar, Literal, TypeVar
 from uuid import UUID, uuid4
 
@@ -1133,7 +1133,7 @@ class MachineAgents(BaseModel):
                         )
                     # Kept for the run the moment it exists (its agent's first call to open one comes after a model turn, never before).
                     if pulled:
-                        await asyncio.to_thread(self._keep_attached, handle.run_id, pulled)
+                        await asyncio.to_thread(reg.RunFiles.attach, handle.run_id, pulled)
             except BaseException as error:
                 if shown.done() and isinstance(error, Exception):
                     reason = self._said(str(error)) or "the agent did not start"
@@ -1249,57 +1249,26 @@ class MachineAgents(BaseModel):
                 self.reviews.discard(review)
             raise
 
-    @contextmanager
-    def _pulled(self, files: tuple[AttachedFile, ...]) -> Iterator[tuple[tuple[AttachedFile, Path], ...]]:
-        """Each file a message names (`AttachedFile`) pulled from the server's relay into a scratch file of this PC, gone when the block ends:
-        (file, scratch) each. AgentRefused `not_here`: the relay holds none of that key, or it cannot be reached."""
-        scratch = UserPaths.data() / "transfers"
-        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
-        made: list[Path] = []
-        try:
-            pulled = []
-            for file in files:
-                target = scratch / f"{uuid4()}.file"
-                made.append(target)
-                try:
-                    self._workspaces().transfers.pull_file(file.key, target)
-                except WorkspaceRefused as refusal:
-                    raise AgentRefused("not_here", f"{file.name}: {refusal}") from refusal
-                pulled.append((file, target))
-            yield tuple(pulled)
-        finally:
-            for target in made:
-                target.unlink(missing_ok=True)
+    def _pulled(self, files: tuple[AttachedFile, ...]) -> AbstractContextManager[tuple[tuple[AttachedFile, Path], ...]]:
+        """`WorkspaceTransfers.pulled`; no file, nothing asked of the server nor of this PC's link."""
+        return self._workspaces().transfers.pulled(files) if files else nullcontext(())
 
     def _attach(self, run_id: str, files: tuple[AttachedFile, ...]) -> tuple[HandedFile, ...]:
-        """`files` pulled and kept for run `run_id` (`_pulled`, `_keep_attached`): none, nothing asked of the server."""
+        """`files` pulled and kept for run `run_id` (`_pulled`, `RunFiles.attach`): none, nothing asked of the server."""
         if not files:
             return ()
         with self._pulled(files) as pulled:
-            return self._keep_attached(run_id, pulled)
-
-    @staticmethod
-    def _keep_attached(run_id: str, pulled: tuple[tuple[AttachedFile, Path], ...]) -> tuple[HandedFile, ...]:
-        """Each pulled file kept for run `run_id` under its key, made by the person who attached it (`OWNER_MAKER`): what its message names."""
-        kept = []
-        for file, path in pulled:
-            held = reg.RunFiles.entry(run_id, file.key) if reg.RunFiles.holds(run_id, file.key) else None
-            if held is None:
-                held = HandedFile(key=file.key, name=file.name, story=file.story or FileStory(maker=OWNER_MAKER, at=time.time(), size=path.stat().st_size))
-                reg.RunFiles.keep(run_id, path, PurePosixPath(file.key).suffix, file.key, held)
-            kept.append(held.model_copy(update={"name": file.name}))
-        return tuple(kept)
+            return reg.RunFiles.attach(run_id, pulled)
 
     async def _send(self, request: AgentSendRequest) -> MachineAgentAnswer:
         run = await asyncio.to_thread(self._pinned_run, request)
         run = await asyncio.to_thread(self.rescoped, run)   # before its turn is queued: the turn it starts reads it
-        if request.files and self._kind(request.run_id) != "agent":
-            raise AgentRefused("in_editor", "a file attached to a message reaches an agent started here, not an editor's conversation")
         if request.reasoning is not None and self._kind(request.run_id) != "agent":
             raise AgentRefused("in_editor", "an editor conversation runs at the effort its editor sets; only an agent's is set here")
         media = await asyncio.to_thread(reg.RunMedia.keep, run.run_id, request.images)
         if self._kind(request.run_id) == "continued":
-            answer = await asyncio.to_thread(self.continue_turn, run, request.text, request_id=request.id, media=media, origin=getattr(request, "origin", None), own_words=getattr(request, "own_words", ""))
+            files = await asyncio.to_thread(self._attach, run.run_id, request.files)
+            answer = await asyncio.to_thread(self.continue_turn, run, request.text, request_id=request.id, media=media, files=files, origin=getattr(request, "origin", None), own_words=getattr(request, "own_words", ""))
             return answer.model_copy(update={"failed_messages": await asyncio.to_thread(self._earlier, run, request, {})}) if request.earlier else answer
         if request.text == reg.RESUME_BRIEF:  # his « Continuer »; a message he types waits for the turn it starts
             run.prepare_continue()
@@ -1738,8 +1707,11 @@ class MachineAgents(BaseModel):
             raise AgentRefused("not_here", f"{request.model} is no longer a model sessions can use here")
         refresh = await asyncio.to_thread(self._refresh, folder)
         try:
+            # Kept under the request's own id: the session has no name before it starts, and no tool to open one by its key.
+            files = await asyncio.to_thread(self._attach, str(request.id), request.files)
+            said = await asyncio.to_thread(reg.RunFiles.mentioned, request.text, str(request.id), files)
             with self.staged(request.images) as images:
-                run = await (await self.sessions.host()).start(request.text, folder, route_id=route, model=request.model, media=images)
+                run = await (await self.sessions.host()).start(said, folder, route_id=route, model=request.model, media=images)
         except ConversationRefused as error:
             raise RuntimeError(str(error)) from error
         await asyncio.to_thread(self.runs.add, WebRun(run_id=UUID(run.run_id), root=request.root, path=request.path, kind="session"))
@@ -1755,7 +1727,9 @@ class MachineAgents(BaseModel):
                 case AgentSendRequest():
                     self.default_login_only(request)
                     media = await asyncio.to_thread(reg.RunMedia.keep, run.run_id, request.images)
-                    detail = await self.sessions.send(run.run_id, request.text, request.id, tuple(reg.RunMedia.path(run.run_id, name) for name in media))
+                    files = await asyncio.to_thread(self._attach, run.run_id, request.files)
+                    said = await asyncio.to_thread(reg.RunFiles.mentioned, request.text, run.run_id, files)
+                    detail = await self.sessions.send(run.run_id, said, request.id, tuple(reg.RunMedia.path(run.run_id, name) for name in media))
                     # A session reads nothing mid-turn: a message to one on its turn waits for that turn's end.
                     reads_at = "now" if detail == "sent" else "turn_end"
                 case AgentStopRequest():
@@ -1784,7 +1758,7 @@ class MachineAgents(BaseModel):
 
     # ---- the owner's own editor conversations ------------------------------------------------
 
-    def continue_turn(self, run: reg.AgentRun, text: str, *, request_id: UUID, first: bool = False, media: tuple[str, ...] = (),
+    def continue_turn(self, run: reg.AgentRun, text: str, *, request_id: UUID, first: bool = False, media: tuple[str, ...] = (), files: tuple[HandedFile, ...] = (),
                       origin: str | None = None, own_words: str = "") -> MachineAgentAnswer:
         """One turn of a continued editor conversation, the opt-in checked on EVERY turn (turning it off stops them too).
         The `first` starts at once, one start per request (under the run's lock); every later one is queued durably under
@@ -1794,7 +1768,7 @@ class MachineAgents(BaseModel):
         editor's own session (`continues_in_place`) starts no turn while another process holds that session open
         (`EditorConversations.refuse_open`): one conversation, one writer — his words are kept for that process
         (`EditorConversations.kept`), refused only where its CLI cannot hand them over. The images it shows (`media`, the
-        run's own) are named to it by their files. `origin`: who wrote `text`, as the server's signed request says
+        run's own) and the `files` handed with it (kept for the run) are named to it by their paths. `origin`: who wrote `text`, as the server's signed request says
         (`AgentMessageSpec.origin`): kept for his editor, only `typed`, and the `own_words` of a carried one, are handed on as his."""
         require_continue(self.continue_conversations)
         if continues_in_place(run):
@@ -1803,21 +1777,21 @@ class MachineAgents(BaseModel):
                     try:
                         editor.refuse_open(UUID(run.provider_session_id or run.run_id), besides=run.pid)
                     except AgentRefused as refused:
-                        if refused.refusal.reason != "in_editor" or (kept := editor.kept(run, text, request_id=request_id, media=media, origin=origin, own_words=own_words)) is None:
+                        if refused.refusal.reason != "in_editor" or (kept := editor.kept(run, text, request_id=request_id, media=media, files=files, origin=origin, own_words=own_words)) is None:
                             raise
                         return kept
                     editor.go_on(run)   # closed since: what still waited for it goes ahead of these words
         if not first:
             delivery = deliver_message(run.run_id, text, sender=reg.PERSON_SENDER, environment=self.environment_in(Path(run.cwd)),
-                                       message_id=str(request_id), turn=agent_queue.EditorTurn(media=media, marks=self.folder_marks(Path(run.cwd)), typed=origin == "typed", own=editor_hook.wrote(origin, own_words)[1]))
+                                       message_id=str(request_id), turn=agent_queue.EditorTurn(media=media, handed=files, marks=self.folder_marks(Path(run.cwd)), typed=origin == "typed", own=editor_hook.wrote(origin, own_words)[1]))
             delivery.taken("not delivered")
             return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail=delivery.text, reads_at=delivery.reads_at)
         with _TURN_LOCKS.setdefault(run.run_id, threading.Lock()):
             if reg.message_for(run.run_id, str(request_id)) is not None:  # the same request again: its turn opened already
                 return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="sent", reads_at="now")
             current = reg.get_run(run.run_id) or run
-            reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text=text, event_id=str(request_id), media=media)
-            said = reg.RunMedia.mentioned(text, (reg.RunMedia.path(run.run_id, name) for name in media))
+            reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text=text, event_id=str(request_id), media=media, files=files)
+            said = reg.RunFiles.mentioned(reg.RunMedia.mentioned(text, (reg.RunMedia.path(run.run_id, name) for name in media)), run.run_id, files)
             try:
                 launch_editor_turn(PROVIDERS[current.provider], current, said, environment=self.environment_in(Path(current.cwd)))
             except BaseException:
@@ -1825,18 +1799,18 @@ class MachineAgents(BaseModel):
                 raise
         return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="sent", reads_at="now")
 
-    def keep_for_editor(self, run: reg.AgentRun, text: str, *, request_id: UUID, inbox: Path, media: tuple[str, ...] = (),
+    def keep_for_editor(self, run: reg.AgentRun, text: str, *, request_id: UUID, inbox: Path, media: tuple[str, ...] = (), files: tuple[HandedFile, ...] = (),
                         reads_at: ReadsAt = "turn_end", who: str = editor_hook.RELAYED, own: str = "") -> MachineAgentAnswer:
         """His words to a conversation his editor holds open, kept in `inbox` for that session's own process
         (`galaius.editor_hook`, at its next step or the next turn he opens there; `reads_at`: how the server is told so) —
         never a turn started beside it; `who` wrote them, `own` his part of them (`editor_hook.wrote`). The opt-in is checked as on
         every turn; `run` (the one continuing that session) records them once per request, so the web shows them where it
-        shows the conversation; the images they show (`media`, the run's own) are named to it by their files."""
+        shows the conversation; the images they show (`media`, the run's own) and the `files` handed with them are named to it by their paths."""
         require_continue(self.continue_conversations)
         with _TURN_LOCKS.setdefault(run.run_id, threading.Lock()):
             if reg.message_for(run.run_id, str(request_id)) is None:
-                reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text=text, event_id=str(request_id), media=media)
-            said = reg.RunMedia.mentioned(text, (reg.RunMedia.path(run.run_id, name) for name in media))
+                reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text=text, event_id=str(request_id), media=media, files=files)
+            said = reg.RunFiles.mentioned(reg.RunMedia.mentioned(text, (reg.RunMedia.path(run.run_id, name) for name in media)), run.run_id, files)
             editor_hook.keep(inbox, str(run.provider_session_id), str(request_id), said, who=who, own=own, run=run.run_id)
         return MachineAgentAnswer(request_id=request_id, run_id=UUID(run.run_id), detail="kept for the conversation open in your editor", reads_at=reads_at)
 
