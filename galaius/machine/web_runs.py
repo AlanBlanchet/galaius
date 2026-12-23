@@ -386,30 +386,42 @@ class WebRuns(BaseModel):
                 logger.warning("could not stop run %s: %s", run.run_id[:8], error)
         return stopped, failed
 
-    def _trees(self) -> list[reg.AgentRun]:
-        """Every run of the conversations listed here, those that took over included; none when the list does not read."""
+    def _kin(self) -> list[reg.AgentRun]:
+        """Every run of the conversations listed here, one moved to another PC since included: what each launched, and what took
+        over from one under the same session or none. When the list does not read, every run recorded under no session: which of
+        them were its own is not known, and it is being put away."""
+        records = reg._stored_records()
+        by_id = {run.run_id: run for run in records}
         try:
-            return [run for tree in reg.forest(reg.with_successors(frozenset(str(item.run_id) for item in self.here()))).values() for run in tree]
+            found = {str(item.run_id) for item in self.read()}
         except (OSError, ValueError) as error:
             logger.warning("the web's list of runs does not read: %s", error)
-            return []
+            found = {run.run_id for run in records if run.session_id is None}
+        fresh = found
+        while fresh:
+            after = {last.run_id for run_id in fresh if (run := by_id.get(run_id)) is not None and run.successor is not None
+                     and (last := by_id.get(run.successor)) is not None and last.session_id in (None, run.session_id)}
+            fresh = (after | {run.run_id for run in records if run.parent_run_id in fresh or run.root_run_id in fresh}) - found
+            found |= fresh
+        return [run for run in records if run.run_id in found]
 
-    def name_session(self, session: str) -> None:
-        """Every run of the conversations listed here recorded under no session (one an older galaius took from another PC, and
-        what it launched) recorded under `session`: whose it is stays known once this list is put away. Looked at until none is
-        left: a run one of them launches meanwhile takes its launcher's."""
+    def name_session(self, session: str) -> bool:
+        """Every run of the conversations listed here (`_kin`) recorded under no session (one an older galaius took from another
+        PC, and what followed it) recorded under `session`: whose it is stays known once this list is put away. Looked at until
+        none is left: a run one of them launches meanwhile takes its launcher's. Whether there was any."""
         named: set[str] = set()
-        while bare := [run.run_id for run in self._trees() if run.session_id is None and run.run_id not in named]:
+        while bare := [run.run_id for run in self._kin() if run.session_id is None and run.run_id not in named]:
             for run_id in bare:
                 reg.name_session(run_id, session)
             named.update(bare)
+        return bool(named)
 
     def stop_every(self, session: str) -> tuple[str, ...]:
         """This computer leaves the account that started them: every run recorded under a session starting with `session`, on this
         list or not, and those of the runs it lists, stopped when it works or a message is about to start it. The ids of
         those still working `STOPPED_WITHIN` seconds after they were asked to stop."""
         from galaius.agents import agent_queue   # circular: its dispatcher's line reads this list
-        listed, alive = {run.run_id for run in self._trees()}, []
+        listed, alive = {run.run_id for run in self._kin()}, []
         for known in reg.list_runs():
             if known.run_id not in listed and not (known.session_id or "").startswith(session):
                 continue

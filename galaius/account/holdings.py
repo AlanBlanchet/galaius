@@ -295,9 +295,18 @@ class AccountHoldings:
             account = account.model_copy(update={"unrecorded": (known := (uuid4(),))})
         self._write((self.read() or AccountRecord()).including(account, current=True, leaving=True))
         runs = WebRuns.in_folder(self.folder)
-        runs.name_session(f"{WEB_SESSION}{known[0]}")
-        SpawnLine.here().withdraw_closed()
-        if alive := runs.stop_every(WEB_SESSION):
+        def withdrawn() -> bool:
+            """Its runs all named, and their spawns out of the line; whether one had no name yet."""
+            unnamed = runs.name_session(f"{WEB_SESSION}{known[0]}")
+            SpawnLine.here().withdraw_closed()
+            return unnamed
+        try:
+            withdrawn()
+        finally:   # one that cannot be named never leaves the others at work
+            alive = runs.stop_every(WEB_SESSION)
+        if withdrawn():   # recorded meanwhile, its launch begun before
+            alive = runs.stop_every(WEB_SESSION)
+        if alive:
             raise OSError(f"still at work, though asked to stop: {', '.join(run_id[:8] for run_id in alive)}")
         editor_hook.forget(inbox_beside(claude_projects()), lambda run_id: (run := reg.get_run(run_id) if run_id else None) is None or self.others(run.session_id))
         record = self.read() or AccountRecord()

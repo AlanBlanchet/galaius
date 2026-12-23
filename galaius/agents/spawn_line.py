@@ -65,7 +65,7 @@ from typing import ClassVar, Literal, Self, TypeVar
 from uuid import UUID
 
 from galaius.account.caller import Caller
-from galaius.account.holdings import AccountHoldings
+from galaius.account.holdings import WEB_SESSION, AccountHoldings
 from galaius_core import AgentCallees, AgentRelation, AgentRevisionRef
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -396,8 +396,16 @@ class Spawn(BaseModel):
 
     def closed(self) -> bool:
         """Whether it would run for another account than the one this computer works for (`AccountHoldings.others`)."""
-        parent = reg.get_run(self.parent_run_id) if self.session_id is None and self.parent_run_id is not None else None
-        return AccountHoldings().others(self.session_id if parent is None else parent.session_id)
+        before = [run.session_id for run_id in (self.parent_run_id, self.continues) if run_id is not None and (run := reg.get_run(run_id)) is not None]
+        return any(map(AccountHoldings().others, (self.session_id, *before)))
+
+    def _session(self) -> str | None:
+        """The conversation its run is recorded under. One taking over from a run of the web that nobody above it names (an older
+        galaius recorded that run under none, and named it since) is the web's as well."""
+        if self.session_id is None and self.parent_run_id is None and self.continues is not None \
+                and (before := reg.get_run(self.continues)) is not None and (before.session_id or "").startswith(WEB_SESSION):
+            return before.session_id
+        return self.session_id
 
     async def start(self, run_id: str, runner: Callable[..., Awaitable[RunHandle]] | None = None) -> RunHandle:
         """Start it as run `run_id` (the id its caller was given) through `runner` (`run_agent` when None), and give
@@ -419,7 +427,7 @@ class Spawn(BaseModel):
         role, turn, maker = self._role_name(), turn_of(asker), self._maker()
         rounds = CriticRounds.here()
         panel = rounds.open_panel(role, maker, asker=asker, turn=turn)   # read before it starts: it is at work once started
-        with reg.session_context(self.session_id, parent_run_id=self.parent_run_id):
+        with reg.session_context(self._session(), parent_run_id=self.parent_run_id):
             handle = await (runner or run_agent)(provider_for(self.provider) if self.provider is not None else None, self.task, run_id=run_id, **arguments)
         rounds.note(role, maker, run_id, asker=asker, turn=turn, panel=panel)
         if predecessor is not None:

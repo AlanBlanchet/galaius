@@ -537,3 +537,48 @@ def test_a_file_handed_over_under_an_id_nobody_recorded_is_given_to_nobody(compu
     with pytest.raises(AgentRefused):
         _ask(again := computer.sign_in("him"), "media", run_id=run.run_id, name=name)
     assert hers not in AccountHoldings().linked_as(again.machine_id)
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["", "a record held meanwhile"])
+@pytest.mark.parametrize("listed", [True, False], ids=["its list read", "its list unreadable"])
+@pytest.mark.parametrize("how", ["moved on to another computer", "handed on, at work", "handed on, a message waiting", "handed on by one an account names", "handed on, waiting in line"])
+def test_what_followed_a_run_recorded_under_no_session_is_closed_with_it(computer: Computer, monkeypatch: pytest.MonkeyPatch, sleeper: subprocess.Popen,
+                                                                         how: str, listed: bool, fails: bool) -> None:
+    """What an older galaius took from another computer names no session, and neither does the run that took over from it."""
+    before = computer.sign_in("her")
+    after = str(uuid4())
+    moved = how.startswith("moved")
+    first = _web_run(before, **({} if "names" in how else {"session_id": None}), successor=None if moved else after, task="zebra hers")
+    runs = WebRuns.in_folder(UserPaths.config())
+    runs.add(WebRun(run_id=UUID(first.run_id), root="dev", carried_from="pc2", **({"moved_to": uuid4(), "moved_at": time.time()} if moved else {})))
+    monkeypatch.setattr(SpawnLine, "_hold", lambda _self, run_id, spawn, asker: started.append(run_id))
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda run_id, **_: started.append(run_id) or 1)
+    started: list[str] = []
+    last = first
+    if how == "handed on, waiting in line":
+        with SpawnLine.here()._places() as places:
+            places.append(Place(run_id=after, asked_at=time.time(), state="waiting", holder=0, holder_started=None, spawn=Spawn.relaunching(first)))
+    elif not moved:
+        last = _web_run(before, sleeper if "at work" in how else None, run_id=after, session_id=None, task="zebra hers")
+    if "at work" not in how:
+        _wait_for(last)
+    if not listed:
+        runs.path.write_text("{")
+    with monkeypatch.context() as broken:
+        if fails:
+            broken.setattr(reg, "name_session", lambda *_: (_ for _ in ()).throw(OSError("record held")))
+        account_login.logout()
+        assert reg.get_run(last.run_id).status != "running"
+        if fails:
+            with pytest.raises(account_login.LoginError, match="record held"):
+                computer.sign_in("him")
+    computer.sign_in("him")
+    started.clear()
+    agent_queue.revive_orphans()
+    messaging.start_dispatcher(last.run_id, {})
+    SpawnLine.here().revive()
+    assert not started and not SpawnLine.here()._places_seen() and not _claims(last)
+    assert Spawn.relaunching(reg.get_run(first.run_id)).closed() and Spawn(task="t", cwd=".", continues=first.run_id)._session() == reg.get_run(first.run_id).session_id
+    listing, *told = asyncio.run(_tools(first, last))
+    assert last.run_id[:8] not in listing and all("no agent run" in said for said in told)
+    assert "no conversation" in ConversationAnswers(environment={}, cwd=str(Path.home() / "dev")).read(last.run_id)
