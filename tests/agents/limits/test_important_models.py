@@ -225,13 +225,15 @@ READ_BOARD: dict[tuple[str, str], float] = {
 #: Its price ($ per million tokens) and the score its catalogue row carries.
 READ_ROWS = {FABLE: (16.0, 65), OPUS: (8.0, 59), OPUS_BEFORE: (8.0, 57), SONNET: (4.0, 59), "claude-opus-4-7": (10.0, 57.3)}
 RULES = {"conversation": OPEN_RULE, "maker": BAR_RULE}
-#: what he meets: ({model: logins it is shut on}, models the catalogue lacks, the unit owed by kind of run).
+#: what he meets: ({model: logins it is shut on}, models the catalogue lacks, the unit owed by kind of run, or by kind and effort). A
+#: conversation takes the best of the two strong tiers by his formula (2026-10-05 « intelligence vs costs ») at its effort: the newest
+#: Opus ahead of an open Fable, but at « max », where Fable's points are worth their price.
 STATES = {
-    "fable open on one login": ({FABLE: (None, A)}, (), {"maker": (FABLE, B)}),
+    "fable open on one login": ({FABLE: (None, A)}, (), {"maker": (FABLE, B), "conversation": (OPUS, None), ("conversation", "max"): (FABLE, B)}),
     "fable shut everywhere": ({FABLE: LOGINS}, (), {"maker": (OPUS, None), "conversation": (OPUS, None)}),
     "fable shut, opus open on one login": ({FABLE: LOGINS, OPUS: (None, A)}, (), {"maker": (OPUS, B), "conversation": (OPUS, B)}),
     "fable shut, no opus 5.6 listed": ({FABLE: LOGINS}, (OPUS,), {"maker": (OPUS_BEFORE, None), "conversation": (OPUS_BEFORE, None)}),
-    "nothing shut": ({}, (), {"maker": (FABLE, None)}),
+    "nothing shut": ({}, (), {"maker": (FABLE, None), "conversation": (OPUS, None), ("conversation", "max"): (FABLE, None)}),
 }
 CELLS = [(kind, effort, state) for state in STATES for kind in RULES for effort in ("low", "medium", "high", "xhigh", "max")]
 #: The cells that still break « never the cheaper tier » on 2026-12-23, left out of the first check until the ranking is fixed: at « max »
@@ -263,7 +265,8 @@ def read_field(field, monkeypatch: pytest.MonkeyPatch):
 def test_never_the_cheaper_tier_unless_named_and_the_unit_owed(read_field, kind: str, effort: str, state: str) -> None:
     unit = _unit(read_field(kind, effort, state).ranked)
     assert "sonnet" not in unit[0], "a stronger model is open"
-    assert unit == STATES[state][2].get(kind, unit)
+    owed = STATES[state][2]
+    assert unit == owed.get((kind, effort), owed[kind])
 
 
 @pytest.mark.parametrize(("kind", "effort", "state"), CELLS)
