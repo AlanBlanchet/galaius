@@ -391,10 +391,7 @@ def live_scores(path: Path | None = None) -> dict[str, float]:
     lists, a board row for the same model and effort winning over the page's rounded number. The board stays the
     population: a page adds no model, and without a board nothing is read ("no board here" keeps its meaning).
     """
-    best: dict[str, float] = {}
-    for (row_key, _effort_name), value in _measured(path).items():
-        best[row_key] = max(value, best.get(row_key, float("-inf")))
-    return best
+    return _best(_measured(path), "")
 
 
 def live_scores_at(effort: str, path: Path | None = None) -> dict[str, float]:
@@ -405,12 +402,30 @@ def live_scores_at(effort: str, path: Path | None = None) -> dict[str, float]:
 
     A run thinks at one effort, and a model's best number is the one of its highest (2026-12-22: at Max, Sonnet 5.6 59 against
     Fable 5.2 65 put Sonnet first by one point of value; at High, the effort his conversations run at, 54 against 62)."""
-    if effort not in EFFORTS:
-        return live_scores(path)
+    return _best(_measured(path), effort if effort in EFFORTS else "")
+
+
+#: Per effort asked ("": the best), the board it was read off (`_measured`, one value per state of it) and what it says: a ranking asks per model.
+_BEST: dict[str, tuple[dict[tuple[str, str], float], dict[str, float]]] = {}
+
+
+def _best(measured: dict[tuple[str, str], float], effort: str) -> dict[str, float]:
+    """One number per model off `measured`, as `live_scores_at` describes ("": as `live_scores`). Shared by its readers: never mutate it."""
+    if (held := _BEST.get(effort)) is None or held[0] is not measured:
+        held = _BEST[effort] = measured, _read_best(measured, effort)
+    return held[1]
+
+
+def _read_best(measured: dict[tuple[str, str], float], effort: str) -> dict[str, float]:
+    if not effort:
+        best: dict[str, float] = {}
+        for (row_key, _effort_name), value in measured.items():
+            best[row_key] = max(value, best.get(row_key, float("-inf")))
+        return best
     reach = set(EFFORTS[: EFFORTS.index(effort) + 1])
     within: dict[str, float] = {}
     above: dict[str, float] = {}
-    for (row_key, measured_at), value in _measured(path).items():
+    for (row_key, measured_at), value in measured.items():
         if measured_at in reach or measured_at not in EFFORTS:
             within[row_key] = max(value, within.get(row_key, float("-inf")))
         else:
@@ -509,6 +524,15 @@ def _read_cache() -> Catalog | None:
     if held is None or held[0] is not stored or held[1] != scores:
         held = _scored = stored, scores, replace(stored, models=[replace(m, intelligence_score=scores.get(m.id)) for m in stored.models])
     return held[2]
+
+
+def _write_cache(catalog: Catalog) -> None:
+    CACHE.write({
+        "source": catalog.source,
+        "fetched_at": catalog.fetched_at,
+        "models": [vars(m) | {"input_modalities": list(m.input_modalities), "output_modalities": list(m.output_modalities)}
+                   for m in catalog.models],
+    })
 
 
 def load_catalog(*, refresh: bool = False) -> Catalog:
