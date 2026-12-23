@@ -148,15 +148,17 @@ class Runs(Events, MachineFile):
     def _agents(self, current: MachineConfig) -> MachineAgents:
         """What answers the web's agent requests, from the owner's current settings `current`."""
         self._sessions = self._sessions or MachineSessions(current.working_directory)
-        return MachineAgents(roots=current.agent_roots_by_name(), permission=current.agent_permission, run_agents=current.run_agents,
+        places, environment = current.place_map(), inventory.safe_environment()
+        roots = current.agent_roots_by_name(places)
+        return MachineAgents(roots=roots, permission=current.agent_permission, run_agents=current.run_agents,
                              continue_conversations=current.continue_conversations, answer_approvals=current.answer_approvals, session=MachineAgents.web_session(current.machine_id),
-                             runs=self.web_runs, environment=inventory.safe_environment(),
+                             runs=self.web_runs, environment=environment,
                              sessions=self._sessions, logs=self._log_ring, seal=SecretsSeal.for_token(current.token.get_secret_value()), login_seal=LoginSeal.for_token(current.token.get_secret_value()),
-                             workspaces=MachineWorkspaces(machine_id=current.machine_id, roots=current.agent_roots_by_name(), origins=current.clone_origins, jobs=self._workspace_jobs,
+                             workspaces=MachineWorkspaces(machine_id=current.machine_id, roots=roots, origins=current.clone_origins, jobs=self._workspace_jobs,
                                                           working_directory=current.working_directory, register_root=self._register_agent_root,
                                                           transfers=WorkspaceTransfers(endpoint=current.endpoint, headers=current.authorization),
-                                                          environment={**inventory.safe_environment(), **{key: os.environ[key] for key in ("SSH_AUTH_SOCK",) if key in os.environ}}),
-                             places=current.place_map(), fence_agents=current.fence_agents, reviews=self.reviews,
+                                                          environment={**environment, **{key: os.environ[key] for key in ("SSH_AUTH_SOCK",) if key in os.environ}}),
+                             places=places, fence_agents=current.fence_agents, reviews=self.reviews,
                              levels_file=self.config_path, egress=(urlsplit(current.server_url).hostname or "",), warm=self.warm, followups=self.followups, audit=self.audit,
                              programs=self.programs)
 

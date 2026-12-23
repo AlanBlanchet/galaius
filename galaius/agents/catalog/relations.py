@@ -82,7 +82,7 @@ def one_read(records: Iterable[reg.AgentRun] = ()) -> Iterator[None]:
     """Read each run record once for what runs inside (a decision, a card): one run's relations climb the same records
     hundreds of times (2026-10-17: 656 reads for one card); `records` already read count as read (`registry._stored_records`:
     a hand-back reads every record, then thousands one by one, 2026-11-09). The registry folder is checked once for all
-    of them (`registry._pinned_registry`), never once per file."""
+    of them (`registry.pinned_registry`), never once per file."""
     if _READ.get() is not None:
         yield
         return
@@ -91,7 +91,7 @@ def one_read(records: Iterable[reg.AgentRun] = ()) -> Iterator[None]:
         read.setdefault(record.run_id, record)
     token, turns, messages = _READ.set(read), _TURNS_READ.set({}), _MESSAGES_READ.set({})
     try:
-        with reg._pinned_registry():
+        with reg.pinned_registry():
             yield
     finally:
         _MESSAGES_READ.reset(messages)

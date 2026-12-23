@@ -74,20 +74,22 @@ class MachineConfig(MachineAgentSettings):
         return PlaceMap(working_directory=self.working_directory, levels=self.places, others=others.closed_projects(), projects=self.projects_root(),
                         internal=(*self._internal(), *(UserPaths.projects() / name for name in others.closed("projects"))))
 
-    def writable_folders(self) -> tuple[Path, ...]:
+    def writable_folders(self, places: PlaceMap | None = None) -> tuple[Path, ...]:
         """The folders a workflow step or an agent writes in (any level from `write_on_review` on)."""
-        return tuple(folder for folder, _ in self.place_map().in_force("write_on_review").values())
+        return tuple(folder for folder, _ in (places or self.place_map()).in_force("write_on_review").values())
 
-    def usable_script_roots(self) -> tuple[tuple[Path, ...], tuple[str, ...]]:
+    def usable_script_roots(self, places: PlaceMap | None = None) -> tuple[tuple[Path, ...], tuple[str, ...]]:
         """(the script roots safe to use, resolved; the names refused): a file root's rules, and
         never overlapping a folder anything writes in (inside it, around it, or the same folder)."""
-        return self._apart(self._usable_roots(self.script_roots), self.writable_folders())
+        places = places or self.place_map()
+        return self._apart(self._usable_roots(self.script_roots, places.internal), self.writable_folders(places))
 
-    def usable_agent_roots(self) -> tuple[tuple[Path, ...], tuple[str, ...]]:
+    def usable_agent_roots(self, places: PlaceMap | None = None) -> tuple[tuple[Path, ...], tuple[str, ...]]:
         """(the agent roots safe to use, resolved; the names refused): a file root's rules, never
         overlapping a sandbox or a usable script root (inside it, around it, or the same folder)."""
-        sandboxes = tuple(folder for folder, level in self.place_map().in_force("sandbox").values() if level == "sandbox")
-        return self._apart(self._usable_roots(self.agent_roots), (*sandboxes, *self.usable_script_roots()[0]))
+        places = places or self.place_map()   # read once for the whole answer: each reading walks every folder it names
+        sandboxes = tuple(folder for folder, level in places.in_force("sandbox").values() if level == "sandbox")
+        return self._apart(self._usable_roots(self.agent_roots, places.internal), (*sandboxes, *self.usable_script_roots(places)[0]))
 
     def with_place(self, path: str, level: PlaceLevel) -> Self:
         """This configuration with `level` on `path`.
@@ -110,12 +112,12 @@ class MachineConfig(MachineAgentSettings):
         overlapping = [root for root in usable if any(root == other or other in root.parents or root in other.parents for other in taken)]
         return tuple(root for root in usable if root not in overlapping), (*refused, *(root.relative_to(base).as_posix() for root in overlapping))
 
-    def agent_roots_by_name(self) -> dict[str, Path]:
+    def agent_roots_by_name(self, places: PlaceMap | None = None) -> dict[str, Path]:
         """The usable agent roots, by the name the web shows (relative to the working directory), and
         the projects folder under `PROJECTS_ROOT` while it is safe (`projects_root`)."""
-        base = self.working_directory.resolve()
-        named = {root.relative_to(base).as_posix(): root for root in self.usable_agent_roots()[0]}
-        return named | ({PROJECTS_ROOT: projects} if (projects := self.projects_root()) is not None else {})
+        base, places = self.working_directory.resolve(), places or self.place_map()
+        named = {root.relative_to(base).as_posix(): root for root in self.usable_agent_roots(places)[0]}
+        return named | ({PROJECTS_ROOT: places.projects} if places.projects is not None else {})
 
     def projects_root(self) -> Path | None:
         """`UserPaths.projects`, holding the projects put here from the web (`PROJECTS_ROOT` on the wire; made
@@ -142,12 +144,12 @@ class MachineConfig(MachineAgentSettings):
         return (base / ".galaius", UserPaths.config().resolve(), UserPaths.data().resolve(), RuntimeStore.default().root.resolve(),
                 UserPaths.agents().resolve(), UserPaths.subscriptions().resolve())
 
-    def _usable_roots(self, names: tuple[str, ...]) -> tuple[tuple[Path, ...], tuple[str, ...]]:
+    def _usable_roots(self, names: tuple[str, ...], internal: tuple[Path, ...] | None = None) -> tuple[tuple[Path, ...], tuple[str, ...]]:
         """A usable root is strictly below the working directory, never the home folder or above
         it, never a symlink, never holding or inside the runner's own folders, never under a
         hidden name."""
         base, home = self.working_directory.resolve(), Path.home().resolve()
-        internal = self._internal()
+        internal = self._internal() if internal is None else internal
         usable, refused = [], []
         for name in names:
             declared = base / name

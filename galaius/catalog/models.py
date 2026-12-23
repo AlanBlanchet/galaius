@@ -18,6 +18,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import get_args
 
@@ -186,6 +187,12 @@ def bare_model_name(model_id: str) -> str:
     name = model_id.rsplit("/", 1)[-1].lower()
     if name in VERSION_OF:
         return VERSION_OF[name]
+    return _bare(name)
+
+
+@lru_cache(maxsize=8192)
+def _bare(name: str) -> str:
+    """`name` without what a reseller, a date or a maturity label adds to it (`bare_model_name`)."""
     name = re.sub(r"\s*\[[^\]]*\]\s*$", "", name)             # context variant: [1m]
     name = re.sub(r"^[a-z]{2,6}\.(?=[a-z])", "", name)          # region: us. eu. apac. global.
     vendorless = re.sub(r"^[a-z0-9_-]+\.(?=[a-z])", "", name)   # vendor: anthropic. meta.
@@ -411,16 +418,21 @@ def live_scores_at(effort: str, path: Path | None = None) -> dict[str, float]:
     return above | within
 
 
+#: The rows `context_window_of` last read, and what they state (`_windows`): a turn waiting in line asks it of every candidate at each look.
+_windows_held: tuple[list[ModelInfo], dict[str, int], dict[str, int]] | None = None
+
+
 def context_window_of(model_id: str) -> int | None:
     """The context window the catalog states for `model_id` (the registry's spelling, `provider/id` or bare): the row that
     carries that exact id, else the first row of the same model under another reseller's spelling (`bare_model_name`) that
     states one. None when the catalog does not know the model or states no window for it: a missing fact, never an error."""
+    global _windows_held
     models = load_catalog().models
-    exact = next((info.context_length for info in models if info.id == model_id and info.context_length), None)
-    if exact is not None:
-        return exact
-    bare = bare_model_name(model_id)
-    return next((info.context_length for info in models if info.context_length and bare_model_name(info.id) == bare), None)
+    held = _windows_held
+    if held is None or held[0] is not models:
+        held = _windows_held = models, *_windows(models)
+    _, exact, bare = held
+    return exact.get(model_id) or bare.get(bare_model_name(model_id))
 
 
 def reads_images(model_id: str) -> bool | None:
@@ -437,17 +449,32 @@ def reads_images(model_id: str) -> bool | None:
     return any("image" in inputs for inputs in stated) if stated else None
 
 
+def _windows(models: list[ModelInfo]) -> tuple[dict[str, int], dict[str, int]]:
+    """The window each row states: by its exact id, and by its model's own name (its first row stating one)."""
+    exact: dict[str, int] = {}
+    bare: dict[str, int] = {}
+    for info in models:
+        if info.context_length:
+            exact.setdefault(info.id, info.context_length)
+            bare.setdefault(bare_model_name(info.id), info.context_length)
+    return exact, bare
+
+
 def _with_scores(models: list[ModelInfo]) -> list[ModelInfo]:
     """Same models, each carrying its capability score from the model registry (None if
     nobody measured it). Registry is the one place a score lives; catalog only ferries it."""
-    from galaius.models.registry import Model
-
-    by_id = {m.id: m.intelligence_score for m in Model.catalog()}
+    by_id = _scores()
     return [replace(m, intelligence_score=by_id.get(m.id)) for m in models]
 
 
-def _read_cache() -> Catalog | None:
-    raw = CACHE.read()
+def _scores() -> dict[str, float | None]:
+    from galaius.models.registry import Model
+
+    return {m.id: m.intelligence_score for m in Model.catalog()}
+
+
+def _stored(raw: dict | None) -> Catalog | None:
+    """The cached list as its file states it, its models without a score."""
     if raw is None:
         return None
     try:
@@ -464,18 +491,24 @@ def _read_cache() -> Catalog | None:
         return None  # a truncated or hand-edited cache is not worth a crash
     if not models:
         return None
+    return Catalog(models=models, source=raw.get("source", "openrouter"), fetched_at=float(raw.get("fetched_at", 0)))
+
+
+#: The list last read, the scores it was given, and the two together.
+_scored: tuple[Catalog, dict[str, float | None], Catalog] | None = None
+
+
+def _read_cache() -> Catalog | None:
+    """The cached list, scored; the same value until its file or a score moves (never mutate it)."""
+    global _scored
+    stored = CACHE.derived(_stored)[1]
+    if stored is None:
+        return None
     # Scored on READ too: cache written before registry knew a score still shows it.
-    return Catalog(models=_with_scores(models), source=raw.get("source", "openrouter"),
-                   fetched_at=float(raw.get("fetched_at", 0)))
-
-
-def _write_cache(catalog: Catalog) -> None:
-    CACHE.write({
-        "source": catalog.source,
-        "fetched_at": catalog.fetched_at,
-        "models": [vars(m) | {"input_modalities": list(m.input_modalities), "output_modalities": list(m.output_modalities)}
-                   for m in catalog.models],
-    })
+    scores, held = _scores(), _scored
+    if held is None or held[0] is not stored or held[1] != scores:
+        held = _scored = stored, scores, replace(stored, models=[replace(m, intelligence_score=scores.get(m.id)) for m in stored.models])
+    return held[2]
 
 
 def load_catalog(*, refresh: bool = False) -> Catalog:

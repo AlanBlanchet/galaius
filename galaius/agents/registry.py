@@ -898,13 +898,13 @@ def _keep_private(directory: Path) -> None:
         PRIVATE_FILES.restrict(directory)
 
 
-#: The registry folder a listing pinned once for all its reads (`_pinned_registry`).
+#: The registry folder a listing pinned once for all its reads (`pinned_registry`).
 _PINNED_REGISTRY: ContextVar[tuple[Path, PinnedDirectory] | None] = ContextVar("pinned_registry", default=None)
 
 
 @contextmanager
-def _pinned_registry():
-    """Check, repair and pin the registry folder once for a listing's thousands of reads instead
+def pinned_registry() -> Iterator[None]:
+    """Check, repair and pin the registry folder once for a block's reads (a listing's thousands, a look at the line) instead
     of once per file (~3 s at three thousand records). The reads go through that one open folder
     descriptor; each leaf is still opened without following a link. A backend pinning by path
     (Windows) re-checks the chain per file: holding it would leave a swapped folder unseen."""
@@ -3749,7 +3749,7 @@ def list_runs(*, include_foreign: bool = False, session_id: str | None = None) -
     runs: list[AgentRun] = []
     known: set[str] = set()
     if d.exists():
-        with _pinned_registry():
+        with pinned_registry():
             for run in _stored_records():
                 if run.run_id in known or (session_id is not None and run.session_id != session_id):
                     continue  # an aliased record must not hide every other run
@@ -4042,11 +4042,11 @@ def _cut_owed(run: AgentRun, *, now: float | None = None) -> CutOwed | None:
     resumed for it already, a process or back-off cut (`WINDOWED_CUTS`), a lost login, or a usage limit whose resume fell due more than `CUT_RESUME_WINDOW` ago (a weekend longer than that resumes by his « Continuer »), or cut again by the same
     cause within `RESUME_GRACE` of its last automatic resume (it did not come back) — a cut that times its own resume (`SELF_TIMED_CUTS`) counts its own retries instead."""
     cause = cut_cause(run)
-    if cause is None or run.finished_at is None or run.finished_at < _cut_since():
+    if cause is None or run.finished_at is None:
         return None
     moment = time.time() if now is None else now
     aged = moment - run.finished_at > CUT_RESUME_WINDOW
-    if aged and cause in WINDOWED_CUTS:
+    if (aged and cause in WINDOWED_CUTS) or run.finished_at < _cut_since():
         return None
     if relaunch_owed(run, now=now):
         return CutOwed(cause, "relaunch", run.finished_at)
@@ -4177,7 +4177,8 @@ def recently_cut(*, now: float | None = None) -> list[AgentRun]:
 def deepest_first(runs: Sequence[AgentRun]) -> list[AgentRun]:
     """`runs`, each run below its launchers (`ancestors`): resumed in this order, an agent is at work again before
     the run that launched it reads where its agents stand."""
-    return sorted(runs, key=lambda run: -len(ancestors(run.run_id)))
+    by_id = {run.run_id: run for run in _stored_records()} if len(runs) > 1 else {}
+    return sorted(runs, key=lambda run: -len(_ancestors_among(by_id, run.run_id)))
 
 
 def _links(run: AgentRun) -> tuple[str, ...]:
@@ -4311,7 +4312,10 @@ def with_successors(run_ids: frozenset[str]) -> frozenset[str]:
 def ancestors(run_id: str) -> list[str]:
     """`run_id` and every run above it, nearest first (`parent_run_id`, else `root_run_id`): its conversation is the
     last."""
-    by_id = {run.run_id: run for run in _stored_records()}
+    return _ancestors_among({run.run_id: run for run in _stored_records()}, run_id)
+
+
+def _ancestors_among(by_id: Mapping[str, AgentRun], run_id: str) -> list[str]:
     chain = [run_id]
     while (run := by_id.get(chain[-1])) is not None and (up := run.parent_run_id or run.root_run_id) and up not in chain:
         chain.append(up)
@@ -4556,7 +4560,7 @@ def _listed() -> Iterator[_Listing | None]:
     if not folder.is_dir():
         yield None
         return
-    with _LISTING_LOCK, _pinned_registry():   # the folder checked once, not once per record (~a quarter of a listing, 2026-11-16)
+    with _LISTING_LOCK, pinned_registry():   # the folder checked once, not once per record (~a quarter of a listing, 2026-11-16)
         _LISTING.look(folder)
         yield _LISTING
     _cache_read_at = time.monotonic()   # a cold listing takes seconds: idle counts from its end

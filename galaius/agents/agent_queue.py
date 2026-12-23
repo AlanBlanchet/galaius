@@ -39,17 +39,20 @@ from galaius.agents.catalog.connection import CatalogAuthenticationError, Catalo
 from galaius.agents import registry as reg
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
+from galaius.config.user import UserConfig
 from galaius.account.caller import RUN_VARIABLES, Caller
 from galaius.agents.transport.events import AgentEvent, Author, MessageFields, RunCut
 from galaius.agents.providers import PROVIDERS, AgentProvider, _safe_process_detail, provider_for
 from galaius.agents.catalog.relations import card, heading
 from galaius import editor_hook
 from galaius.inbox_hook import HEADING, OPERATOR
+from galaius.host.file_stamp import FileStamp
 from galaius.host.processes import process_started, share_malloc_arenas
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
 
 if TYPE_CHECKING:
     from galaius.agents.run import ContinuationHandle
+    from galaius.agents.spawn_line import SpawnLine
     from galaius.machine.editors import EditorConversations
 
 MAX_PENDING = 128
@@ -62,6 +65,8 @@ RESUME_BACKOFF: tuple[float, ...] = (5.0, 20.0)
 #: (the table's next unit, `walk`): a loop guard, the walk itself ends it as soon as no unit can run.
 LIMIT_FALLBACKS = 6
 _POLL_SECONDS = 0.1
+#: How long a turn waiting for a place alone goes without a whole look (`_rest_in_line`).
+WHOLE_LOOK_SECONDS = 30.0
 #: How often a dispatcher looks at a run at work, where it only waits for the turn to end (what is sent meanwhile reaches
 #: the turn by its hook): one thread per such run reading its queue and record ten times a second held half a core
 #: (2026-11-26, 14 threads).
@@ -1611,6 +1616,23 @@ def _free_resting(run_id: str) -> bool:
     return True
 
 
+def _files_as_read(run_id: str) -> tuple[FileStamp | None, ...]:
+    """What a whole look at `run_id`'s next turn reads that another process writes: its queue, its record, the settings."""
+    return tuple(FileStamp.at(file) for file in (path(run_id), reg._record_path(run_id), UserConfig.PATH))
+
+
+def _rest_in_line(run_id: str, line: "SpawnLine", read: tuple[FileStamp | None, ...], seconds: float) -> None:
+    """`run_id`'s turn, held for a place alone, asleep until it is worth a whole look again (`dispatch`: the model table it walks,
+    the logins, its record): once `line` says its place came (`SpawnLine.still_waits`, asked every `seconds`) or one of its files is
+    no longer the one that look `read` (`_files_as_read`), and every `WHOLE_LOOK_SECONDS` all the same. 2026-12-23: the whole look
+    every `seconds` held an eighth of a core per waiting turn, for as long as it waited."""
+    until = time.monotonic() + WHOLE_LOOK_SECONDS
+    while True:
+        parking.PARKING.rest(run_id, seconds)
+        if time.monotonic() >= until or _files_as_read(run_id) != read or not line.still_waits(run_id):
+            return
+
+
 def _settled(run_id: str, claimed: QueueItem | None, lifecycle: ContinuationHandle) -> None:
     """Wait for the turn `lifecycle` runs for item `claimed`, parkable meanwhile (`parking`), then settle it; None: its
     item left the queue while this process was parked, so only the run's resume ends."""
@@ -1647,7 +1669,8 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
             handed_to: tuple["walk.LeftWhy | None", str, UUID | None] = (None, "", None)   # why and where it goes, said once the successor took it
             rests = False   # its turn runs in a process this dispatcher does not wait on: looked at after the lock (`_free_resting`)
             faulted: tuple[QueueItem, reg.AgentRun, str, Exception] | None = None   # likewise (`fallback.relaunch_fresh`)
-            pause, only_a_place = _POLL_SECONDS, False
+            pause = _POLL_SECONDS
+            in_line: Callable[[], None] | None = None   # how it sleeps while a place is all it waits for (`_rest_in_line`)
             if known is None and (stopped := reg.get_run(run_id)) is not None and not stopped.working():
                 usage_asks.read_for_resume(stopped)   # outside every lock: it may ask the server and a program
             with reg.record_lock(run_id):
@@ -1706,7 +1729,8 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                     line = SpawnLine.here()
                     with nullcontext(True) if moving else line.resuming(run) as admitted:
                         pause = _POLL_SECONDS if admitted else POLL_SECONDS
-                        only_a_place = not admitted and line.waits_only_for_a_place(run_id)
+                        if not admitted and line.waits_only_for_a_place(run_id):
+                            in_line = functools.partial(_rest_in_line, run_id, line, _files_as_read(run_id), pause)
                         if admitted and continues_in_place(run) and (known is None or known.item_id != pending.id):
                             ask = (run, pending)
                         item = claim_next_locked(run_id) if admitted and ask is None else None
@@ -1841,8 +1865,8 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                     if _free_resting(run_id):
                         pause = _POLL_SECONDS
             if item is None:
-                if only_a_place:
-                    parking.PARKING.rest(run_id, pause)
+                if in_line is not None:
+                    in_line()
                 else:
                     time.sleep(pause)
                 continue

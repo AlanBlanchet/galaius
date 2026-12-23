@@ -2251,6 +2251,47 @@ def test_polling_live_runs_rereads_only_records_written_since(monkeypatch):
     assert reads == ["live"]
 
 
+def test_a_run_whose_process_is_gone_is_looked_at_once_until_its_record_moves(monkeypatch):
+    """An interrupted run's process never comes back under its pid: 3,600 such records asked the system about theirs at every
+    look (40 ms each time, every few seconds). Its record written again is looked at again."""
+    import os
+
+    gone = {"provider": "claude", "name": "r", "cwd": str(Path.cwd()), "started_at": 1.0, "status": "interrupted"}
+    reg.save_run(reg.AgentRun(run_id="gone", pid=os.getpid(), pid_started=1.0, **gone))
+    reg.save_run(reg.AgentRun(run_id="undated", pid=999_999, status="running", **{k: v for k, v in gone.items() if k != "status"}))
+    looked: list[str] = []
+    real = reg._status_for
+    monkeypatch.setattr(reg, "_status_for", lambda run: looked.append(run.run_id) or real(run))
+    assert reg.running_runs() == [] and set(looked) == {"gone", "undated"}
+    looked.clear()
+    assert reg.running_runs() == [] and looked == ["undated"], "a pid with no start on record could name a later process"
+    reg.save_run(reg.get_run("gone").model_copy(update={"pid_started": reg.process_started(os.getpid())}))
+    assert [run.run_id for run in reg.running_runs()] == ["gone"], "resumed: its record moved"
+
+
+def test_the_forest_follows_a_run_that_joins_leaves_or_moves_in_a_tree():
+    """The trees kept between two readings are the ones a fresh reading finds."""
+    def put(run_id: str, at: float, **fields) -> None:
+        reg.save_run(reg.AgentRun(**{"run_id": run_id, "provider": "claude", "name": "r", "cwd": str(Path.cwd()), "started_at": at,
+                                     "exit_code": 0, "status": "done", **fields}))
+
+    def listed() -> dict[str, list[tuple[str, str]]]:
+        return {root: [(run.run_id, run.name) for run in runs] for root, runs in reg.forest(frozenset({"a", "b"})).items()}
+
+    put("a", 1.0)
+    put("b", 2.0)
+    put("child", 3.0, parent_run_id="a")
+    assert listed() == {"a": [("child", "r"), ("a", "r")], "b": [("b", "r")]}
+    put("late", 4.0, parent_run_id="child")
+    assert listed()["a"] == [("late", "r"), ("child", "r"), ("a", "r")]
+    put("child", 3.0, parent_run_id="a", name="renamed")
+    assert listed()["a"][1] == ("child", "renamed")
+    put("child", 3.0, parent_run_id="b", name="renamed")
+    assert listed() == {"a": [("a", "r")], "b": [("late", "r"), ("child", "renamed"), ("b", "r")]}
+    reg._record_path("late").unlink()
+    assert listed()["b"] == [("child", "renamed"), ("b", "r")]
+
+
 def test_a_pid_given_to_another_process_is_neither_the_run_nor_stopped_with_it():
     """A run's pid names its process only with the start time recorded beside it: once the system
     gives that pid to another program (Windows reuses pids within minutes), the run reads crashed
