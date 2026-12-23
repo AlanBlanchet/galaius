@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
+from galaius.account.app_language import NAMES, AppLanguage
 from galaius.agents.turns import record_recall
 from galaius.agents.turns import facts as turn_facts
 from galaius.agents.turns import review_marks as turn_review_marks
@@ -711,7 +712,8 @@ def report_to(run: reg.AgentRun, name: Callable[[str], str] | None = None) -> st
 @one_read()
 def card(run: reg.AgentRun, *, mid_turn: bool = False) -> str:
     """Where `run` stands as a turn of it starts: whom it works for and on what, its agents and the conversation's still at
-    work, the idle ones of a role it can hand a task to, and where its final message goes."""
+    work, the idle ones of a role it can hand a task to, the language of the app its words are read in (`AppLanguage`), and
+    where its final message goes."""
     first, asked = _working_for(run)
     projects: dict[str, str] = {}
 
@@ -749,6 +751,8 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False) -> str:
             lines.append(recalled)
         if not mid_turn and (facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id)):   # read once, as the turn starts
             lines.append(facts)
+    if (language := AppLanguage.default().held()) is not None:
+        lines.append(f"App language: {NAMES[language]}.")
     goes_to = report_to(run, placed)
     lines.append(f"When this turn ends your final message goes to {goes_to} by itself: never send it, never ack a report." if goes_to
                  else "Every ask of you is answered: when this turn ends your final message goes to nobody; never ack a report.")

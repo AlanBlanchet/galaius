@@ -14,6 +14,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
+from galaius.account.app_language import AppLanguage
 from galaius.account import login as account_login
 from galaius.account.login import AccountLogin, LoginError
 from galaius_core import DeviceLoginStarted
@@ -223,9 +224,10 @@ def test_logout_finishes_where_the_service_cannot_be_removed(connected: Path, mo
         raise account_login.ServiceUnavailable("Failed to connect to bus: No such file or directory")
     monkeypatch.setattr(type(MACHINE_SERVICE), "remove", refused)
     monkeypatch.setattr(AccountLogin, "revoke", lambda self, http, key: {"machine": True})
+    AppLanguage.default().keep("fr")
     account_login.logout()
     said = capsys.readouterr()
-    assert not MachineRunner.default_config_path().exists() and CatalogConnection.load() is None
+    assert not MachineRunner.default_config_path().exists() and CatalogConnection.load() is None and AppLanguage.default().held() is None
     assert "Failed to connect to bus" in said.err and "Signed out" in said.out
 
 

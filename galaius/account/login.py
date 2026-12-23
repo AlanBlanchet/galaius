@@ -46,6 +46,7 @@ from galaius.machine.connection import problems, transport
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.runner import MachineRunner
 from galaius.account.address import ServerAddress, ServerAddressError
+from galaius.account.app_language import AppLanguage
 from galaius.machine.projects.workspaces import unusable
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
@@ -822,4 +823,5 @@ def logout() -> None:
     MachineRunner.default_config_path().unlink(missing_ok=True)
     account.key_path.unlink(missing_ok=True)
     CatalogConnection.path().unlink(missing_ok=True)
+    AppLanguage.default().forget()
     print(f"Signed out: this computer left {account.server}" + (" and was removed from its machines." if revoked.get("machine") else "."))

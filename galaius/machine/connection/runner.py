@@ -23,6 +23,7 @@ from galaius.agents.limits.subscription_watch import SubscriptionWatch
 from galaius.host.processes import share_malloc_arenas, shell_path
 from galaius.host.suspend import SuspendClock
 from galaius.account.address import ServerAddress
+from galaius.account.app_language import AppLanguage
 from galaius.machine.agents import AgentSpawns, LogRing
 from galaius.machine.presence import PresenceFiles, PresenceWatch
 from galaius.machine.programs import AgentPrograms
@@ -152,6 +153,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         #: its CLI and MCP server ask through (`galaius.machine.peer`).
         self.peer_link = PeerLink()
         self.peer_seal = PeerSeal(self.config_path.with_name("peer-seal"))
+        self.app_language = AppLanguage(path=self.config_path.with_name("app-language"))
         self.peer_broker = PeerBroker(self.peer_link, PeerBroker.socket_path(self.config_path))
         #: The agent programs the owner installs from the web, and their sign-in (`AgentPrograms`).
         self.programs = AgentPrograms(environment=inventory.system_environment(), log_path=self.config_path.with_name("agent-programs.log"),
@@ -363,7 +365,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                     # Said at once, from what is already in memory: the server counts this PC from its hello, and every probe below (a bwrap trial run,
                     # nvidia-smi, the CLIs' versions) can take tens of seconds under load. Their answers follow as heartbeats on the live link.
                     with Beats(config) as beats:
-                        await socket.send(json.dumps({"type": "hello", "features": self.features(), "peer": self.peer_seal.hello(), "beat": beats.said()}))
+                        await socket.send(json.dumps({"type": "hello", "features": self.features(), "peer": self.peer_seal.hello(), "beat": beats.said(),
+                                                      "app_language": self.app_language.held()}))
                         if await self._serve(socket, config):
                             self.presence.link = "refused"
                             return
@@ -578,6 +581,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                 self.take_token_swap(config, swap)
             elif response.get("type") == "peer_sealed":
                 self.peer_seal.keep(response)
+            elif response.get("type") == "app_language":
+                self.app_language.keep(response.get("language"))
             elif response.get("type") == "peer_switch":
                 PeerSwitch.on(True) if response.get("peer_runs") is True else PeerSwitch.off()
             elif response.get("type") == "peer_reply":
