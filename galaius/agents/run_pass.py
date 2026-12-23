@@ -145,7 +145,7 @@ class RunPasses(BaseModel):
         if response.status_code in (404, 405):
             self._absent[self.connection.endpoint] = time.monotonic() + self.ABSENT_SECONDS
             return None
-        if response.status_code not in (200, 201):
+        if not response.is_success:
             raise PassRefused(f"the Galaius server gave this run no pass (HTTP {response.status_code}): its connectors stay closed to it",
                               passing=response.status_code == 429 or response.status_code >= 500)
         os.replace(pending, path)
