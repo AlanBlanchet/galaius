@@ -694,7 +694,8 @@ def test_a_turn_replayed_by_a_fork_counts_once_the_editor_s_state_is_not_his_wor
     monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(folder))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
     long = "Please show the closed asks in the asks view, with the guard that closed each one"
-    _claude_session(home, "-work-galaius", "aaaaaaaa-0000-4000-8000-000000000011", [(_iso(900), "user", long), (_iso(800), "user", "continue"),
+    short = (_iso(800), "user", "continue")
+    _claude_session(home, "-work-galaius", "aaaaaaaa-0000-4000-8000-000000000011", [(_iso(900), "user", long), short, short,   # one record the file holds twice
                                                                                  (_iso(700), "user", "[Request interrupted by user for tool use]")], entrypoint="claude-vscode")
     replay_at = _iso(900)
     _claude_session(home, "-work-galaius", "bbbbbbbb-0000-4000-8000-000000000012", [(replay_at, "user", long), (_iso(200), "user", "continue")], entrypoint="claude-vscode")   # a fork copying its history

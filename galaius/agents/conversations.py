@@ -83,8 +83,11 @@ TYPED = 0
 TIERS: dict[LineKind, int] = {"prompt": 1, "text": 1, "message": 1, "tool": 2}
 #: Wider than any full-text rank (bm25, a few units): a line of a better tier always ranks first.
 _TIER_SPAN = 1e6
-#: Bumped whenever what the index holds changes meaning (the masking, the kinds): a new file is built.
-SCHEMA = 6
+#: Bumped whenever what the index holds changes meaning (the masking, the kinds, which records are read): a new file is built.
+SCHEMA = 7
+#: The sources whose files read otherwise since the schema before: a new index starts as a copy of that one, every other file
+#: kept as read, and what it holds of these stays until each is read again (all of it anew: 19 GB here, tens of minutes).
+REREAD: tuple[str, ...] = ("claude",)
 
 #: A line's text lives apart from its place (`lines`): a search ranks thousands of matches through
 #: their narrow rows, never through pages of text (seconds on a cold disk cache, not tenths).
@@ -321,6 +324,7 @@ class ConversationIndex(BaseModel):
     def connect(self) -> Iterator[sqlite3.Connection]:
         if not self.path.exists():
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._carry(self.folder / f"conversations.v{SCHEMA - 1}.sqlite3")
             os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600))
         with closing(sqlite3.connect(self.path, timeout=10, isolation_level=None)) as db:
             db.execute("PRAGMA journal_mode=WAL")
@@ -339,6 +343,26 @@ class ConversationIndex(BaseModel):
         except ValueError:   # an editor's or a terminal's session: no run of galaius
             return False
         return run is not None and AccountHoldings().others(run.session_id)
+
+    def _carry(self, before: Path) -> None:
+        """Start this index from `before`, the one of the schema before, its `REREAD` files to be read again; from nothing when
+        there is none or it cannot be read. Made whole under another name: of two first openers, one's is kept."""
+        if not before.is_file():
+            return
+        draft = self.path.with_name(f".{self.path.name}.{os.getpid()}.{threading.get_ident()}")
+        try:
+            os.close(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            with closing(sqlite3.connect(before, timeout=10)) as held, closing(sqlite3.connect(draft, isolation_level=None)) as db:
+                held.backup(db)
+                db.execute(f"UPDATE files SET size = -1, offset = 0 WHERE NOT skipped AND conversation IN (SELECT id FROM conversations WHERE source IN ({', '.join('?' * len(REREAD))}))", REREAD)
+                db.execute(f"PRAGMA user_version={SCHEMA}")
+            os.link(draft, self.path)  # refused when another opener's stands already
+        except FileExistsError:
+            pass
+        except (OSError, sqlite3.Error) as error:
+            logger.warning("the conversation index is built anew, %s not carried over: %s", before.name, error)
+        finally:
+            draft.unlink(missing_ok=True)
 
     @property
     def secrets(self) -> tuple[str, ...]:

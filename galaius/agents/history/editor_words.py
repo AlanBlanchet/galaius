@@ -199,7 +199,7 @@ def read(folder: Path, since: float, *, cards: bool = True) -> Reading:
     long: dict[tuple[str, str], list[Typed]] = {}
     typed_turns = [Typed(at=float(at), conversation=str(conversation), to_run="", role="you", text=his_words(raw), source=str(source), project=str(project or ""))
                    for at, conversation, raw, source, project in rows if isinstance(raw, str) and not raw.lstrip().startswith(NOT_HIS)]
-    for typed in sorted([*typed_turns, *(card_answers(folder, since) if cards else ())]):
+    for typed in sorted({*typed_turns, *(card_answers(folder, since) if cards else ())}):   # a session file holding one record twice says it once, however short
         text = typed.text
         if not text.strip():
             continue
