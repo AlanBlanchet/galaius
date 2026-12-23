@@ -106,6 +106,7 @@ def test_a_conversation_moved_to_another_pc_is_the_same_one_there(pcs) -> None:
     taken = b.answer("agent_import", run_id=run_id, root="shared", path="kite", archive=archive, run=_carried(run_id))
     assert taken.detail == "taken from PC-A: done"
     run, cwd_b = reg.get_run(run_id), b.base / "shared" / "kite"
+    assert run.session_id == b.agents.session, "a web run of the computer that took it: closed with its account (`AccountHoldings.others`)"
     assert (run.cwd, run.provider_session_id, run.agent, run.permission_mode, run.last, run.cost_usd, run.status, run.pid) == (
         str(cwd_b), run_id, "main", b.agents.scope(None), "La lampe bleue à 20 €", 0.42, "done", None)
     landed = CLAUDE.project_folder(b.home, cwd_b)

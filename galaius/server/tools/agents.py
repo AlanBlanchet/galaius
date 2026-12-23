@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 from galaius.account.workspace import ServerWorkspace
 from galaius.account.caller import Caller
+from galaius.account.holdings import AccountHoldings
 from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
 from galaius.machine.peer.words import pick, place
 from galaius.host.paths import UserPaths
@@ -448,6 +449,8 @@ def agent_events(run_id: str, limit: int = 20, machine: str | None = None) -> st
     if fenced is not None and resolved not in (team := fenced[1]):
         waiting = SpawnLine.here().describe(run_id, within=team)  # its own child, not started yet
         return f"{run_id[:8]}: {waiting}" if waiting is not None else f"ERROR: {fenced[0]} reads only its own team's runs."
+    if (run := reg.get_run(resolved)) is not None and AccountHoldings().others(run.session_id):
+        return f"ERROR: no agent run {run_id!r}. Use agent_list to see the run ids."
     events = reg.read_events(resolved)
     if not events:
         if (waiting := SpawnLine.here().describe(run_id)) is not None:

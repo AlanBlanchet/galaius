@@ -1466,6 +1466,13 @@ def mark_continues(run_id: str, session_id: str) -> None:
             _merge_record_locked(run_id, {"continues_session": _safe_run_id(session_id)})
 
 
+def name_session(run_id: str, session_id: str) -> None:
+    """Record run `run_id` under conversation `session_id` when its record names none."""
+    with record_lock(run_id):
+        if (run := get_run(run_id)) is not None and run.session_id is None:
+            _merge_record_locked(run_id, {"session_id": _safe_run_id(session_id)})
+
+
 def same_conversation(one: AgentRun, other: AgentRun) -> bool:
     """`one` and `other` are runs of one conversation of the person: either's session is among the other's
     `conversation_ids`. Unknown on either side (no session recorded) is never a mismatch. 2026-12-09: an editor
@@ -1521,16 +1528,18 @@ def session_context(
 
 
 def session_runs(*, session_id: str | None = None, all_sessions: bool = False, include_foreign: bool = False):
-    """Launched runs in one conversation; machine-wide inventory requires explicit opt-in."""
+    """Launched runs in one conversation; machine-wide inventory requires explicit opt-in. Never a web run of another account
+    of this computer (`AccountHoldings.others`)."""
+    holdings = AccountHoldings()
     if all_sessions:
         if session_id is not None:
             raise ValueError("Choose session_id or all_sessions, not both")
-        return list_runs(include_foreign=include_foreign)
+        return [run for run in list_runs(include_foreign=include_foreign) if not holdings.others(run.session_id)]
     identity = resolve_session_id(session_id)
     if identity is None:
         raise ValueError("Session identity required: pass session_id / --session-id or set GALAIUS_SESSION_ID; use all_sessions / --all-sessions explicitly for all runs")
     # Filter before deriving status: viewing one session must not refresh unrelated histories.
-    return list_runs(session_id=identity)
+    return [] if holdings.others(identity) else list_runs(session_id=identity)
 
 
 def _run_unit(pid: int | None, run_id: str) -> str | None:

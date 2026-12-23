@@ -386,17 +386,30 @@ class WebRuns(BaseModel):
                 logger.warning("could not stop run %s: %s", run.run_id[:8], error)
         return stopped, failed
 
+    def _trees(self) -> list[reg.AgentRun]:
+        """Every run of the conversations listed here, those that took over included; none when the list does not read."""
+        try:
+            return [run for tree in reg.forest(reg.with_successors(frozenset(str(item.run_id) for item in self.here()))).values() for run in tree]
+        except (OSError, ValueError) as error:
+            logger.warning("the web's list of runs does not read: %s", error)
+            return []
+
+    def name_session(self, session: str) -> None:
+        """Every run of the conversations listed here recorded under no session (one an older galaius took from another PC, and
+        what it launched) recorded under `session`: whose it is stays known once this list is put away. Looked at until none is
+        left: a run one of them launches meanwhile takes its launcher's."""
+        named: set[str] = set()
+        while bare := [run.run_id for run in self._trees() if run.session_id is None and run.run_id not in named]:
+            for run_id in bare:
+                reg.name_session(run_id, session)
+            named.update(bare)
+
     def stop_every(self, session: str) -> tuple[str, ...]:
         """This computer leaves the account that started them: every run recorded under a session starting with `session`, on this
         list or not, and those of the runs it lists, stopped when it works or a message is about to start it. The ids of
         those still working `STOPPED_WITHIN` seconds after they were asked to stop."""
         from galaius.agents import agent_queue   # circular: its dispatcher's line reads this list
-        try:
-            listed = {run.run_id for tree in reg.forest(reg.with_successors(frozenset(str(item.run_id) for item in self.here()))).values() for run in tree}
-        except (OSError, ValueError) as error:   # the list alone does not read: its runs are found by their session
-            logger.warning("the web's list of runs does not read: %s", error)
-            listed = set()
-        alive = []
+        listed, alive = {run.run_id for run in self._trees()}, []
         for known in reg.list_runs():
             if known.run_id not in listed and not (known.session_id or "").startswith(session):
                 continue

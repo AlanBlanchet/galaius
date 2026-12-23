@@ -123,6 +123,8 @@ class MachineWorkspaces(BaseModel):
     transfers: WorkspaceTransfers
     #: Makes a folder (relative to the working directory) an agent root on this PC; whether it is usable.
     register_root: Callable[[str], bool] | None = None
+    #: What this PC is enrolled as on the link asking: whose a project folder made here is (`AccountHoldings.made`).
+    machine_id: UUID | None = None
     #: How deep below each place an existing checkout is looked for, and how many folders at most.
     SCAN_DEPTH: ClassVar[int] = 3
     SCAN_LIMIT: ClassVar[int] = 20000
@@ -229,8 +231,8 @@ class MachineWorkspaces(BaseModel):
             for candidate in WorkspaceSpec.candidates(name):
                 try:
                     place(folder, candidate)
-                    if root == PROJECTS_ROOT:
-                        AccountHoldings().release(candidate)
+                    if root == PROJECTS_ROOT and self.machine_id is not None:
+                        AccountHoldings().made(candidate, self.machine_id)
                     return candidate
                 except FileExistsError:
                     continue

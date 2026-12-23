@@ -5,6 +5,7 @@ import asyncio
 import json
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,6 +40,7 @@ from galaius.machine.editors import claude_projects, inbox_beside
 from galaius.machine.places.place_reviews import PlaceReviews
 from galaius.machine.service import MACHINE_SERVICE
 from galaius.machine.web_runs import WebRun, WebRuns
+from galaius.server.tools import agents as agents_tools
 from galaius.workflows.functions import FunctionEntry, FunctionRegistry
 
 SERVER = "https://galaius.example.org"
@@ -309,13 +311,16 @@ def _claims(run: reg.AgentRun) -> bool:
         return agent_queue.claim_next_locked(run.run_id) is not None
 
 
+@pytest.mark.parametrize("taken", [False, True], ids=["started here", "an older galaius took it from another computer"])
 @pytest.mark.parametrize("how", STARTS)
 @pytest.mark.parametrize("then, starts", [("her", True), ("him", False), (None, False)], ids=["she is back", "he is here", "nobody is"])
 def test_nothing_of_an_account_starts_by_itself_while_it_is_away(computer: Computer, monkeypatch: pytest.MonkeyPatch, sleeper: subprocess.Popen, how: str,
-                                                                 then: str | None, starts: bool) -> None:
+                                                                 then: str | None, starts: bool, taken: bool) -> None:
     before = computer.sign_in("her")
-    run = _web_run(before, agent="tech-lead")
-    _web_run(before, sleeper, parent_run_id=run.run_id, asked_by=(run.run_id,))
+    under = {"session_id": None} if taken else {}   # its record named no session, nor its agent's
+    run = _web_run(before, agent="tech-lead", **under)
+    child = _web_run(before, sleeper, parent_run_id=run.run_id, asked_by=(run.run_id,), **under)
+    WebRuns.in_folder(UserPaths.config()).add(WebRun(run_id=UUID(run.run_id), root="dev", carried_from="pc2" if taken else None))
     started: list[str] = []
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda run_id, **_: started.append(run_id) or 1)
     monkeypatch.setattr(messaging, "check_deliverable", lambda run_id, **_: (reg.get_run(run_id), None))   # its role is in the catalog, no server asked
@@ -324,9 +329,11 @@ def test_nothing_of_an_account_starts_by_itself_while_it_is_away(computer: Compu
     if how != "its agent's report wakes it":
         _wait_for(run)
     account_login.logout()
+    assert reg.get_run(child.run_id).status == "stopped"
     if then is not None:
         computer.sign_in(then)
-    STARTS[how](run, started)
+    started.clear()
+    STARTS[how](reg.get_run(run.run_id), started)
     assert bool(started) == starts, "what waited is lost" if starts else f"started for another account: {started}"
 
 
@@ -373,7 +380,23 @@ def test_her_run_on_no_list_is_stopped_and_one_that_cannot_be_keeps_another_acco
         with pytest.raises(account_login.LoginError, match="not signed in"):
             computer.sign_in("him")
         assert not MachineRunner.default_config_path().exists() and sleeper.poll() is None
-    monkeypatch.undo()
+
+
+def test_a_refused_switch_leaves_the_account_here_at_work(computer: Computer, monkeypatch: pytest.MonkeyPatch, sleeper: subprocess.Popen) -> None:
+    left = Left(before := computer.sign_in("her"), sleeper)
+    everything, computer.holds = left.reached(before), False   # removed on the web, never signed out here
+    with monkeypatch.context() as broken:
+        broken.setattr(WebRuns, "stop_every", lambda *_: ("still-at-work",))
+        with pytest.raises(account_login.LoginError, match="still-at"):
+            computer.sign_in("him")
+    assert MachineRunner().load().machine_id == before.machine_id and not AccountHoldings().others(MachineAgents.web_session(str(before.machine_id)))
+    assert left.reached(before) == everything
+    assert left.reached(computer.sign_in("him")) == set()
+
+
+async def _tools(*runs: reg.AgentRun) -> list[str]:
+    """What an agent's tools answer: this computer's agents, then each of `runs`' events."""
+    return [await agents_tools.agent_list(all_sessions=True), *[await agents_tools.agent_events(run.run_id) for run in runs]]
 
 
 def test_the_conversation_search_finds_only_the_web_conversations_of_the_account_here(computer: Computer, sleeper: subprocess.Popen) -> None:
@@ -383,9 +406,12 @@ def test_the_conversation_search_finds_only_the_web_conversations_of_the_account
         return run
 
     def found(config: MachineConfig, *runs: reg.AgentRun) -> list[bool]:
-        """Whether an agent of the account here (then this computer's user himself) finds and reads each."""
+        """Whether an agent of the account here (then this computer's user himself) finds and reads each, and lists it."""
         asking = _web_run(config, sleeper)
         seen = []
+        listed, *told = asyncio.run(_tools(*runs))
+        assert [run.run_id[:8] in listed for run in runs] == ["no agent run" not in said for said in told]
+        seen_listed = [run.run_id[:8] in listed for run in runs]
         for environment in ({"GALAIUS_PARENT_RUN_ID": asking.run_id}, {}):
             answers = ConversationAnswers(environment=environment, cwd=str(Path.home() / "dev"))
             search = answers.search("zebra", every_project=not environment)
@@ -393,7 +419,7 @@ def test_the_conversation_search_finds_only_the_web_conversations_of_the_account
                 read = run.run_id[:8] in search
                 assert ("no conversation" not in answers.read(run.run_id)) == read
                 seen.append(read)
-        assert seen[:len(runs)] == seen[len(runs):]
+        assert seen[:len(runs)] == seen[len(runs):] == seen_listed
         return seen[:len(runs)]
     hers = talk(before := computer.sign_in("her"), "hers")
     assert found(before, hers) == [True]
@@ -461,6 +487,7 @@ def test_a_closed_project_is_known_by_its_folder_until_one_is_made_anew(computer
     assert AccountHoldings.within(alias, closed) and AccountHoldings.within(alias / "price.txt", closed) and not AccountHoldings.within(UserPaths.projects(), closed)
     assert agents.place(str(left.project)) == agents.place(str(left.project / "deep")) == ("", ""), "her editor conversations there are not listed"
     left.project.rename(Path.home() / "gone")
+    assert agents.place(str(left.project)) == ("", ""), "her editor conversations there stay unlisted once it is gone"
     agents._workspaces()._placed(PROJECTS_ROOT, "offers", lambda folder, name: left.project.mkdir())
     assert agents.place(str(left.project)) == (PROJECTS_ROOT, "offers") and [entry.name for entry in _ask(after, "folders", root=PROJECTS_ROOT).entries] == ["offers"]
     account_login.logout()
@@ -474,3 +501,39 @@ def test_what_she_wrote_to_an_editor_session_is_taken_back(computer: Computer) -
     editor_hook.keep(inbox, session, str(uuid4()), "her words", who=editor_hook.PERSON, run=run.run_id)
     account_login.logout()
     assert not editor_hook.waiting(inbox, session) and not editor_hook.take(inbox, session)
+
+
+@pytest.mark.parametrize("when", ["as she leaves", "once she has left"])
+def test_a_project_her_link_still_makes_is_closed_to_him(computer: Computer, monkeypatch: pytest.MonkeyPatch, when: str) -> None:
+    link = _agents(computer.sign_in("her"))._workspaces()   # kept: a link left running in a terminal
+    UserPaths.projects().mkdir(parents=True)
+
+    def make() -> None:
+        link._placed(PROJECTS_ROOT, "late", lambda folder, name: (UserPaths.projects() / name).mkdir())
+    making, stop = threading.Thread(target=make), WebRuns.stop_every
+    if when == "as she leaves":   # her folder is there while her runs are stopped, its maker waiting for the sign-out to end
+        monkeypatch.setattr(WebRuns, "stop_every", lambda self, session: (making.start(), time.sleep(0.5), stop(self, session))[-1])
+    account_login.logout()
+    monkeypatch.setattr(WebRuns, "stop_every", stop)
+    if when == "once she has left":
+        making.start()
+    making.join(30)
+    his = _ask(computer.sign_in("him"), "folders", root=PROJECTS_ROOT).entries
+    assert not his and (UserPaths.projects() / "late").is_dir()
+    account_login.logout()
+    assert [entry.name for entry in _ask(computer.sign_in("her"), "folders", root=PROJECTS_ROOT).entries] == ["late"]
+
+
+def test_a_file_handed_over_under_an_id_nobody_recorded_is_given_to_nobody(computer: Computer) -> None:
+    """An older galaius switched this computer from her to him: her receipt names an id only her runs still show."""
+    his = computer.sign_in("him")
+    AccountHoldings().path.unlink()
+    hers = uuid4()
+    run = _web_run(his, session_id=MachineAgents.web_session(str(hers)))
+    name = reg.RunFiles.keep(run.run_id, b"%PDF- hers", ".pdf")
+    reg.RunFiles.hand_over(run.run_id, name, hers)
+    computer.names_him = True
+    account_login.logout()
+    with pytest.raises(AgentRefused):
+        _ask(again := computer.sign_in("him"), "media", run_id=run.run_id, name=name)
+    assert hers not in AccountHoldings().linked_as(again.machine_id)

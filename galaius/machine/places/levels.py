@@ -98,7 +98,7 @@ class PlaceMap(BaseModel):
     #: The runner's own folders (settings, installed runtimes, data): never opened.
     internal: tuple[Path, ...] = ()
     #: The projects kept for another account of this computer (`AccountHoldings.closed_projects`): as closed, however their name is written.
-    others: frozenset[tuple[int, int]] = frozenset()
+    others: frozenset[tuple[int, int] | Path] = frozenset()
     #: The projects folder (`UserPaths.projects`, `~/.galaius/projects`; `ConnectionConfig.projects_root`: a plain folder,
     #: resolved). The ONE place inside galaius's hidden folder whose projects stay reachable when the working directory is the
     #: home folder: a project and what is beneath it is exempt from the hidden-name and runner-folder rules, every other
