@@ -638,7 +638,7 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
     He reads it cold, maybe on his phone, with none of your context: write in the language he writes to you (French when
     he writes French), plain words, no internal ids (run, commit, question ids), no agent or role names he did not choose.
     A question missing its subject or an option's cost, not ending with « ? », longer than 30 words, in two languages,
-    carrying an id, or telling a time estimate, a day (« tomorrow ») or an hour (his own meeting's aside), is refused; then it is read cold, and refused with what to change when he could not answer it.
+    carrying an id, or telling a time estimate, a day (« tomorrow », « by Monday ») or an hour (his own meeting's aside), is refused; then it is read cold, and refused with what to change when he could not answer it.
 
     subject: what it is about, named as he knows it: the file, screen, server, account or amount it acts on.
     question: one line ending with « ? ».
