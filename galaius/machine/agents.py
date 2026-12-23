@@ -898,9 +898,12 @@ class MachineAgents(BaseModel):
         wrote: only a path that run's own stream names); only a plain file (never a link, a FIFO or a device: opened
         non-blocking, checked before any read), at most MACHINE_AGENT_MEDIA bytes, its type proven
         by its first bytes. A path a later step overwrote serves its CURRENT bytes. Or the part from `offset` of one file
-        a file tool kept for it (`RunFiles`, by the hash of its bytes): that copy alone, never a path any step names."""
-        run = self._require_run(request.run_id, files=True)
-        if media_kind(request.name, request.as_file) == "file":
+        a file tool kept for it (`RunFiles`, by the hash of its bytes): that copy alone, never a path any step names; of a run
+        started here by any other way, a file that run handed to the web itself (`RunFiles.handed_over`), and nothing else."""
+        kept = media_kind(request.name, request.as_file) == "file"
+        run = reg.get_run(str(request.run_id)) if kept and reg.RunFiles.handed_over(str(request.run_id), request.name, request.machine.id) else None
+        run = run or self._require_run(request.run_id, files=True)
+        if kept:
             data, size = self._plain_file(reg.RunFiles.path(run.run_id, request.name), "file", request.offset)
             held = reg.RunFiles.entry(run.run_id, request.name) if not request.offset else None
             return MachineAgentAnswer(request_id=request.id, file=AgentFile.of(data, request.name, request.offset, size).model_copy(update={"story": held and held.story}))

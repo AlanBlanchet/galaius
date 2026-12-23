@@ -1183,6 +1183,27 @@ class RunFiles:
         """Whether run `run_id` holds the file kept under `key`: it made it, or it was handed it (`hand`)."""
         return bool(re.fullmatch(FILE_KEY, key)) and cls.path(run_id, key).is_file()
 
+    @staticmethod
+    def receipt_path(run_id: str, key: str, machine_id: UUID) -> Path:
+        if not re.fullmatch(FILE_KEY, key):
+            raise ValueError("not a kept file's name")
+        return agents_dir() / f"{_safe_run_id(run_id)}.file.{key}.to.{machine_id}"
+
+    @classmethod
+    def handed_over(cls, run_id: str, key: str, machine_id: UUID) -> bool:
+        """Whether run `run_id` itself handed the file it holds under `key` to the web while this computer was linked as
+        `machine_id` (`hand_over`): the web may then read that file, whatever started the run."""
+        return cls.holds(run_id, key) and cls.receipt_path(run_id, key, machine_id).is_file()
+
+    @classmethod
+    def hand_over(cls, run_id: str, key: str, machine_id: UUID) -> bool:
+        """Records that run `run_id` hands the file it holds under `key` to the web, this computer linked as `machine_id`: a
+        computer linked anew has another id, so the next account it serves reads none of them. False: it holds no such file."""
+        if not cls.holds(run_id, key):
+            return False
+        _replace_private(cls.receipt_path(run_id, key, machine_id), b"")
+        return True
+
     @classmethod
     def entry(cls, run_id: str, key: str) -> HandedFile | None:
         """The name and story run `run_id` holds for `key`; None for a file it holds with none (kept before stories), or none at all."""

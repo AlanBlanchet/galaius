@@ -15,7 +15,7 @@ and a start read it with no network, and a server that does not answer leaves th
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Self
 
@@ -233,6 +233,31 @@ class ToolGateway(BaseModel):
 Sender = Callable[[ToolGateway, GatewayTool, dict[str, Any], str | None, str | None], str]
 
 
+#: The platform's own tool keeping a draft for the person, whose `files` name files the run kept, by key.
+DRAFT_TOOL = "ext__galaius__draft_save"
+
+
+def hand_over_files(name: str, arguments: Mapping[str, Any], run_id: str | None) -> None:
+    """Before a draft leaves for the web (`DRAFT_TOOL`), records each file it names that the run calling holds as handed to the
+    web (`RunFiles.hand_over`): the card's file is then read here whatever started that run. Only for the run this process
+    belongs to (`asking_run`), never one its environment alone names. A record that cannot be written stops no draft."""
+    from galaius.agents import registry as reg   # noqa: PLC0415 — circular: the launcher imports this module
+    from galaius.agents.messaging import asking_run   # noqa: PLC0415
+    from galaius.machine.connection.store import MachineFile   # noqa: PLC0415
+
+    files = arguments.get("files")
+    if name != DRAFT_TOOL or not isinstance(files, list) or not files or run_id is None:
+        return
+    try:
+        if asking_run() != run_id:
+            return
+        machine_id = MachineFile.read(MachineFile.default_config_path()).machine_id
+        for key in (file["key"] for file in files if isinstance(file, Mapping) and isinstance(file.get("key"), str)):
+            reg.RunFiles.hand_over(run_id, key, machine_id)
+    except (OSError, ValueError) as error:
+        logger.warning("run %s: its draft's files are not recorded as handed to the web: %s", run_id[:8], error)
+
+
 class ServedGateway(BaseModel):
     """The gateway tools galaius's MCP server serves in this process: the cached listing at start
     (written by the sync or start that launched this run), read again every `interval` seconds."""
@@ -270,6 +295,7 @@ class ServedGateway(BaseModel):
             except (GatewayCallFailed, OSError, ValueError) as error:
                 raise ToolError(str(error)) from error
             return [types.TextContent(type="text", text=text)]
+        await anyio.to_thread.run_sync(hand_over_files, name, arguments, run_id)
         try:
             text = await anyio.to_thread.run_sync(lambda: gateway.call(name, arguments, role=role, run_id=run_id, budget=listed.timeout if listed else None))
         except GatewayCallFailed as error:

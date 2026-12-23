@@ -603,6 +603,61 @@ def test_a_file_kept_by_the_run_that_took_over_a_web_conversation_is_served(base
         _answer(agents, _request("stop", run_id=maker))
 
 
+@pytest.mark.parametrize(("case", "served"), [
+    ("handed", True), ("handed, larger than one part", True), ("kept, never handed", False), ("this computer linked anew since", False),
+    ("not a file the run holds", False), ("named by another run's process", False), ("handed to another tool", False), ("the server refused the draft", True)])
+def test_a_file_a_run_of_any_start_joined_to_a_draft_is_served_and_nothing_else_of_it(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, served: bool) -> None:
+    """A run started in his editor or terminal joins a file to a mail: the card reads it here, through the receipt this computer
+    writes as the draft leaves (`tool_gateway.hand_over_files`). Threat-modeler 6f47debb: that file alone, only from the run that
+    handed it, only while this computer is linked as it was; nothing else of such a run is read, listed, messaged or stopped."""
+    from galaius.agents.tool_gateway import DRAFT_TOOL, AgentToolList, GatewayCallFailed, ServedGateway, ToolGateway
+    from galaius.host.paths import UserPaths
+    from mcp.server.fastmcp.exceptions import ToolError
+    from galaius_core import AgentMedia, MACHINE_AGENT_MEDIA, file_key
+    config, agents = _config(base), _agents(base, tmp_path, run_agents=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    MachineRunner(config_path=UserPaths.config() / "machine.json").save(config)
+    mine, other = str(uuid4()), str(uuid4())
+    for run_id in (mine, other):
+        reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", name="r", cwd=str(base / "project"), session_id=str(uuid4()), started_at=1.0, exit_code=0))
+    content = b"%PDF-" + bytes(MACHINE_AGENT_MEDIA + 4 if case == "handed, larger than one part" else 64)
+    key = file_key(content, ".pdf") if case == "not a file the run holds" else reg.RunFiles.keep(mine, content, ".pdf")
+    unhanded = reg.RunFiles.keep(mine, b"%PDF- another", ".pdf")
+    left: list[dict] = []
+
+    def call(_name, arguments, **_options) -> str:
+        left.append(arguments)
+        if case == "the server refused the draft":
+            raise GatewayCallFailed("refused")
+        return "kept"
+
+    monkeypatch.setattr(ToolGateway, "linked", classmethod(lambda cls: SimpleNamespace(call=call)))
+    monkeypatch.setattr(messaging, "asking_run", lambda: other if case == "named by another run's process" else mine)
+    monkeypatch.setenv("GALAIUS_RUN_ID", mine)
+    joined = {"title": "Devis", "files": [{"key": unhanded if case == "kept, never handed" else key, "name": "Devis.pdf"}, {"name": "no key"}, "no file"]}
+    calling = ServedGateway(listing=AgentToolList()).call("ext__other__draft_save" if case == "handed to another tool" else DRAFT_TOOL, joined)
+    if case == "the server refused the draft":
+        with pytest.raises(ToolError):
+            asyncio.run(calling)
+    else:
+        asyncio.run(calling)
+    assert left == [joined], "the draft leaves whatever is recorded here"
+    asked = _config(base) if case == "this computer linked anew since" else config
+    if served:
+        parts = [_answer(agents, _request("media", asked, run_id=mine, name=key)).file]
+        while parts[-1].end < parts[-1].size:
+            parts.append(_answer(agents, _request("media", asked, run_id=mine, name=key, offset=parts[-1].end)).file)
+        assert b"".join(part.content for part in parts) == content
+    else:
+        with pytest.raises(PermissionError, match="not started from the web"):
+            _answer(agents, _request("media", asked, run_id=mine, name=key))
+    image = reg.RunMedia.keep(mine, (AgentMedia(content_type="image/png", data=base64.b64encode(PNG).decode()),))[0]
+    for op, fields in (("media", {"name": image}), ("tail", {}), ("stop", {}), ("send", {"text": "go on"})):
+        with pytest.raises(PermissionError):
+            _answer(agents, _request(op, asked, run_id=mine, **fields))
+    assert not _answer(agents, _request("runs", asked)).runs
+
+
 @pytest.mark.parametrize(("said", "by", "own"), [
     ({"origin": "typed"}, "person", ""),
     ({"origin": "carried", "own_words": "and the footer"}, "person", "and the footer"),   # the code he selected is around his words
