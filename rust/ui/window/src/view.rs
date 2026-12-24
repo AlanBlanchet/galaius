@@ -3,7 +3,6 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,12 +24,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use web_time::Instant;
 
+use crate::bench::{self, Bench};
 use crate::board::{Board, Card, Leads, Press, Tone};
 use crate::brand;
 use crate::files::{Attachment, Picture};
 use crate::kit::Drawn;
 use crate::launch::Launch;
-use crate::meter::Meter;
 use crate::room::{self, Room};
 use crate::shown::{self, Row};
 use crate::step::{self, Fields};
@@ -108,13 +107,24 @@ impl Render for EdgeDrag {
     }
 }
 
-/// The list drawn as a view of its own: its last frame is reused while nothing it shows changed (`Galaius::list_changed`),
-/// so the stream scrolling or streaming redraws the conversation alone.
-struct ListPane(WeakEntity<Galaius>);
+/// A part of the window drawn as a view of its own: its last frame is reused while nothing it shows changed. The list is
+/// told (`Galaius::list_changed`); the stream follows every change of the window. So the list scrolled or pointed at, a
+/// caret blinking, his words typed draw nothing of the conversation, and the conversation scrolled nothing of the list.
+struct Pane {
+    of: WeakEntity<Galaius>,
+    draw: fn(&mut Galaius, &mut Window, &mut Context<Galaius>) -> AnyElement,
+}
 
-impl Render for ListPane {
+impl Pane {
+    fn cached(pane: &Entity<Self>, style: StyleRefinement) -> impl IntoElement {
+        AnyView::from(pane.clone()).cached(style)
+    }
+}
+
+impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.0.update(cx, |view, cx| view.sidebar(window, cx).into_any_element()).unwrap_or_else(|_| Empty.into_any_element())
+        let draw = self.draw;
+        self.of.update(cx, |view, cx| draw(view, window, cx)).unwrap_or_else(|_| Empty.into_any_element())
     }
 }
 
@@ -128,32 +138,6 @@ pub type HisReads = Reads<Here, Timer>;
 impl Clock for Timer {
     fn rest(&self, time: Duration) -> Pending<()> {
         Box::pin(self.0.timer(time))
-    }
-}
-
-/// `GALAIUS_WINDOW_BENCH=<file>`: once a conversation is open, the stream scrolls up and down on every frame for
-/// `Bench::LENGTH`; then, for as long, its last steps' drawer opens and closes and its content comes in again every
-/// `Bench::TICK`, the gaps between the frames drawn while one of those plays measured apart. Both are written there (and
-/// to stderr).
-pub struct Bench {
-    out: PathBuf,
-    meter: Meter,
-    render: Vec<Duration>,
-    started: Option<Instant>,
-    done: bool,
-    /// The transitions played, the last one's start, and the gaps between the frames drawn while one played.
-    played: usize,
-    playing: Option<Instant>,
-    motion: Vec<Duration>,
-    motion_last: Option<Instant>,
-}
-
-impl Bench {
-    const LENGTH: Duration = Duration::from_secs(6);
-    const TICK: Duration = Duration::from_millis(500);
-
-    pub fn new(out: PathBuf) -> Self {
-        Self { out, meter: Meter::default(), render: Vec::new(), started: None, done: false, played: 0, playing: None, motion: Vec::new(), motion_last: None }
     }
 }
 
@@ -199,7 +183,7 @@ pub struct Galaius {
     listed_after: Option<Duration>,
     /// When the open conversation was chosen, until its lines are read: its log line says how long the read took.
     chosen_at: Option<Instant>,
-    bench: Option<Bench>,
+    pub(crate) bench: Option<Bench>,
     sign_in_page: Option<String>,
     /// When the sign-in page's address was last copied.
     copied_at: Option<Instant>,
@@ -249,7 +233,8 @@ pub struct Galaius {
     arrived_from: usize,
     search: Entity<InputState>,
     query: String,
-    list_pane: Entity<ListPane>,
+    list_pane: Entity<Pane>,
+    stream_pane: Entity<Pane>,
     /// His message to the open conversation, being written.
     pub(crate) composer: Entity<TextareaState>,
     /// A message is on its way.
@@ -291,14 +276,14 @@ impl Galaius {
         cx.subscribe_in(&composer, window, |view, _, event: &InputEvent, window, cx| {
             match event {
                 InputEvent::PressEnter { shift: false, .. } => view.send(window, cx),
-                // « Envoyer » says whether there is something to send.
-                InputEvent::Change => cx.notify(),
                 _ => {}
             }
         })
         .detach();
         let me = cx.weak_entity();
-        let list_pane = cx.new(|_| ListPane(me));
+        let list_pane = cx.new(|_| Pane { of: me.clone(), draw: |view, window, cx| view.sidebar(window, cx).into_any_element() });
+        let stream_pane = cx.new(|_| Pane { of: me, draw: |view, window, cx| view.stream(window, cx).into_any_element() });
+        cx.observe_self(|view, cx| view.stream_pane.update(cx, |_, cx| cx.notify())).detach();
         let focus = cx.focus_handle();
         // The open row's ring says whether the keys walk the list: drawn again when the keyboard comes or goes.
         cx.on_focus(&focus, window, |view, _, cx| view.list_changed(cx)).detach();
@@ -373,6 +358,7 @@ impl Galaius {
             search,
             query: String::new(),
             list_pane,
+            stream_pane,
             composer,
             sending: false,
             pictures: HashMap::new(),
@@ -386,6 +372,9 @@ impl Galaius {
         };
         view.rows_changed(true);
         view.sign_in(false, cx);
+        if view.bench.is_some() {
+            bench::play(cx.weak_entity(), window);
+        }
         view
     }
 
@@ -1499,9 +1488,7 @@ impl Galaius {
         let Some(item) = self.state.lines.get(index) else { return div().into_any_element() };
         let mine = item.kind == ItemKind::Sent;
         let (left, right) = self.column();
-        // A faint ground under the pointer, the whole row's width: the line he points at (and right-clicks to copy).
-        let pointed = Rgba { a: colour.hover.a * 0.5, ..colour.hover };
-        let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4).hover(move |style| style.bg(pointed));
+        let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
         let block = self.speaker(index, block);
         let body = match item.kind {
             ItemKind::Sent => div()
@@ -1579,7 +1566,7 @@ impl Galaius {
     fn conversations(&mut self, body: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = self.theme.clone();
         body
-            .child(AnyView::from(self.list_pane.clone()).cached(StyleRefinement::default().w(self.sidebar_width).h_full().flex_none()))
+            .child(Pane::cached(&self.list_pane, StyleRefinement::default().w(self.sidebar_width).h_full().flex_none()))
             // The list's edge: dragged, it sets the list's width.
             .child(
                 div()
@@ -1604,8 +1591,6 @@ impl Galaius {
             self.unseen = 0;
         }
         let (theme, colour) = (self.theme.clone(), self.theme.colour);
-        // Its content coming in, rising as it fades (on the view's clock: a slow frame never skips it).
-        let entering = ease_out_cubic(self.progress(self.entered_since, ENTER));
         if let (None, Some(project)) = (&self.state.selected, self.state.project.clone()) {
             return self.starting(&project.name, window, cx);
         }
@@ -1625,15 +1610,6 @@ impl Galaius {
         let place = open.machine_name.clone().map(|name| format!(" · {name}")).unwrap_or_default();
         let asked = whole_ask(&open.title, &self.state.lines);
         let title = open.title.clone();
-        let unseen = self.unseen;
-        let opening = self.state.live == Live::Opening;
-        let empty = self.state.lines.is_empty();
-        // Its lines unread (stopped, or tried again meanwhile): said, never an empty pane (visual-critic 7595fe80).
-        let unread = match &self.state.live {
-            Live::Stopped(why) | Live::Retrying(why) if empty => Some(unread_words(&open, why, self.language)),
-            _ => None,
-        };
-        let history = self.state.history.clone();
         // The pane's share: the reading column, and the drawer beside it (its rows measured again when the column moves).
         let pane = f32::from(self.pane_width);
         let room = self.shown_room(pane, window);
@@ -1716,99 +1692,7 @@ impl Galaius {
             // it stopped 60 px above it, over the box's band).
             .child(
                 div().relative().flex_1().min_h_0().w_full().flex().flex_col().child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .w_full()
-                    .on_drop(cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx)))
-                    .overflow_hidden()
-                    .child(
-                        // Its content comes in rising as it fades in (keyed by each coming in: it plays once; visual-critic
-                        // 7595fe80: keyed by the conversation, it had played out before lines read later arrived).
-                        div()
-                            .size_full()
-                            .opacity(entering).top(px(TRAVEL * (1.0 - entering)))
-                            .child(
-                                list(
-                                    self.lines.clone(),
-                                    cx.processor(|view, index: usize, _window, cx| {
-                                        let Some(row) = view.rows_shown.get(index).copied() else { return Empty.into_any_element() };
-                                        let first = match row {
-                                            Row::Line(at) | Row::Steps { first: at, .. } => at,
-                                        };
-                                        // Near its first line read, the page above is asked.
-                                        if first < PAGE_AHEAD {
-                                            let older = view.state.want_older();
-                                            view.run(older, cx);
-                                        }
-                                        if let Row::Line(at) = row {
-                                            view.read_pictures(at, cx);
-                                        }
-                                        match row {
-                                            Row::Line(at) => view.line(at, cx),
-                                            Row::Steps { first, end } => view.steps(first, end, cx),
-                                        }
-                                    }),
-                                )
-                                .size_full()
-                                .py(theme.size.s12),
-                            ),
-                    )
-                    .child(Scrollbar::vertical(&self.lines))
-                    // Opening with nothing kept: its lines' places drawn at once, pulsing until they come (the header's chip
-                    // says « Ouverture… »), never a blank pane.
-                    .when(opening && empty, |pane| pane.child(self.skeleton()))
-                    // Its lines could not be read: said, with a way to try again (never an empty pane without words).
-                    .when_some(unread, |pane, why| {
-                        let run = open.run_id.clone();
-                        pane.child(
-                            div().absolute().top_0().bottom_0().w_full().flex().flex_col().items_center().justify_center().gap(theme.size.s12)
-                                .child(div().max_w(px(520.0)).text_color(colour.text).child(why))
-                                .child(self.button("read-again", self.language.retry(), false).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                                    view.state.live = Live::Opening;
-                                    view.run(Effect::Follow(run.clone()), cx);
-                                    cx.notify();
-                                }))),
-                        )
-                    })
-                    // Its older lines: on their way, or their read failed (a press asks again).
-                    .when(matches!(history, History::Reading(_)), |pane| {
-                        pane.child(div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(self.arriving("pill-older", self.pill(self.language.reading_older()))))
-                    })
-                    .when(matches!(history, History::Failed(..)), |pane| {
-                        pane.child(
-                            div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(
-                                self.pill(self.language.older_unread()).id("older-again").cursor_pointer().on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                                    let older = view.state.want_older();
-                                    view.run(older, cx);
-                                    cx.notify();
-                                })),
-                            ),
-                        )
-                    })
-                    .when(unseen > 0, |pane| {
-                        pane.child(
-                            div().absolute().bottom(theme.size.s16).w_full().flex().justify_center().child(
-                                div()
-                                    .id("unseen")
-                                    .px(theme.size.s12)
-                                    .py(theme.size.s4)
-                                    .rounded_full()
-                                    .bg(colour.primary)
-                                    .text_color(colour.on_primary)
-                                    .text_size(theme.size.caption)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .cursor_pointer()
-                                    .child(self.language.counted(unseen, self.language.one_new(), self.language.new()))
-                                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                                        view.lines.scroll_to_end();
-                                        view.lines.set_follow_mode(FollowMode::Tail);
-                                        view.unseen = 0;
-                                        cx.notify();
-                                    })),
-                            ),
-                        )
-                    })
+                    Pane::cached(&self.stream_pane, StyleRefinement::default().flex_1().w_full().min_h_0()),
                 )
                 .children(self.pending_bubble())
                 .child(self.composer_bar(cx))
@@ -1816,6 +1700,115 @@ impl Galaius {
                 .children(drawer),
             )
             .into_any_element()
+    }
+
+    /// The open conversation's lines, and what is said over them.
+    fn stream(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.glide_on(window);
+        let (theme, colour) = (self.theme.clone(), self.theme.colour);
+        // Its content coming in, rising as it fades (on the view's clock: a slow frame never skips it).
+        let entering = ease_out_cubic(self.progress(self.entered_since, ENTER));
+        let unseen = self.unseen;
+        let opening = self.state.live == Live::Opening;
+        let empty = self.state.lines.is_empty();
+        // Its lines unread (stopped, or tried again meanwhile): said, never an empty pane (visual-critic 7595fe80).
+        let unread = match (&self.state.live, self.state.selected_conversation()) {
+            (Live::Stopped(why) | Live::Retrying(why), Some(open)) if empty => Some((open.run_id.clone(), unread_words(open, why, self.language))),
+            _ => None,
+        };
+        let history = self.state.history.clone();
+        div()
+            .relative()
+            .flex_1()
+            .w_full()
+            .on_drop(cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx)))
+            .overflow_hidden()
+            .child(
+                // Its content comes in rising as it fades in (keyed by each coming in: it plays once; visual-critic
+                // 7595fe80: keyed by the conversation, it had played out before lines read later arrived).
+                div()
+                    .size_full()
+                    .opacity(entering).top(px(TRAVEL * (1.0 - entering)))
+                    .child(
+                        list(
+                            self.lines.clone(),
+                            cx.processor(|view, index: usize, _window, cx| {
+                                let Some(row) = view.rows_shown.get(index).copied() else { return Empty.into_any_element() };
+                                let first = match row {
+                                    Row::Line(at) | Row::Steps { first: at, .. } => at,
+                                };
+                                // Near its first line read, the page above is asked.
+                                if first < PAGE_AHEAD {
+                                    let older = view.state.want_older();
+                                    view.run(older, cx);
+                                }
+                                if let Row::Line(at) = row {
+                                    view.read_pictures(at, cx);
+                                }
+                                match row {
+                                    Row::Line(at) => view.line(at, cx),
+                                    Row::Steps { first, end } => view.steps(first, end, cx),
+                                }
+                            }),
+                        )
+                        .size_full()
+                        .py(theme.size.s12),
+                    ),
+            )
+            .child(Scrollbar::vertical(&self.lines))
+            // Opening with nothing kept: its lines' places drawn at once, pulsing until they come (the header's chip
+            // says « Ouverture… »), never a blank pane.
+            .when(opening && empty, |pane| pane.child(self.skeleton()))
+            // Its lines could not be read: said, with a way to try again (never an empty pane without words).
+            .when_some(unread, |pane, (run, why)| {
+                                pane.child(
+                    div().absolute().top_0().bottom_0().w_full().flex().flex_col().items_center().justify_center().gap(theme.size.s12)
+                        .child(div().max_w(px(520.0)).text_color(colour.text).child(why))
+                        .child(self.button("read-again", self.language.retry(), false).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                            view.state.live = Live::Opening;
+                            view.run(Effect::Follow(run.clone()), cx);
+                            cx.notify();
+                        }))),
+                )
+            })
+            // Its older lines: on their way, or their read failed (a press asks again).
+            .when(matches!(history, History::Reading(_)), |pane| {
+                pane.child(div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(self.arriving("pill-older", self.pill(self.language.reading_older()))))
+            })
+            .when(matches!(history, History::Failed(..)), |pane| {
+                pane.child(
+                    div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(
+                        self.pill(self.language.older_unread()).id("older-again").cursor_pointer().on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                            let older = view.state.want_older();
+                            view.run(older, cx);
+                            cx.notify();
+                        })),
+                    ),
+                )
+            })
+            .when(unseen > 0, |pane| {
+                pane.child(
+                    div().absolute().bottom(theme.size.s16).w_full().flex().justify_center().child(
+                        div()
+                            .id("unseen")
+                            .px(theme.size.s12)
+                            .py(theme.size.s4)
+                            .rounded_full()
+                            .bg(colour.primary)
+                            .text_color(colour.on_primary)
+                            .text_size(theme.size.caption)
+                            .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .child(self.language.counted(unseen, self.language.one_new(), self.language.new()))
+                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                view.lines.scroll_to_end();
+                                view.lines.set_follow_mode(FollowMode::Tail);
+                                view.unseen = 0;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
     }
 
     /// The box he writes to the open conversation in, under its stream: open once its stream answered (its channel known).
@@ -1985,91 +1978,25 @@ impl Galaius {
             .into_any_element()
     }
 
-    /// The bench's frame: scrolls, asks for the next frame, and writes the times once it is over.
-    fn bench_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ready = self.state.live == Live::Following && self.state.lines.len() > 20;
-        let Some(bench) = self.bench.as_mut().filter(|bench| !bench.done) else { return };
-        if !ready {
-            return;
+    /// Whether the open conversation is long and read: the bench plays on it.
+    pub(crate) fn settled(&self) -> bool {
+        self.state.live == Live::Following && self.state.lines.len() > 20
+    }
+
+    /// The middle of the conversation's lines in the window.
+    pub(crate) fn pane_middle(&self, window: &Window) -> Point<Pixels> {
+        point(px(RAIL_WIDTH) + self.sidebar_width + self.pane_width / 2.0, window.viewport_size().height / 2.0)
+    }
+
+    /// The last work of the conversation opened, or closed when it is open.
+    pub(crate) fn play_work(&mut self, cx: &mut Context<Self>) {
+        let last = self.rows_shown.iter().rev().find_map(|row| match *row {
+            Row::Steps { first, end } => Some((first, end)),
+            Row::Line(_) => None,
+        });
+        if let Some((first, end)) = last {
+            self.toggle_drawer(first, end, cx);
         }
-        let now = Instant::now();
-        let started = *bench.started.get_or_insert(now);
-        let elapsed = now - started;
-        if elapsed < Bench::LENGTH {
-            bench.meter.frame(now);
-            let up = (elapsed.as_millis() / 1500) % 2 == 0;
-            self.lines.scroll_by(px(if up { -24.0 } else { 24.0 }));
-            window.request_animation_frame();
-            return;
-        }
-        if elapsed < Bench::LENGTH * 2 {
-            // A frame drawn while a transition plays: its gap counted.
-            if bench.playing.is_some_and(|at| now - at <= ENTER) {
-                if let Some(last) = bench.motion_last.replace(now) {
-                    bench.motion.push(now - last);
-                }
-            }
-            let tick = ((elapsed - Bench::LENGTH).as_millis() / Bench::TICK.as_millis()) as usize;
-            if tick >= bench.played {
-                (bench.played, bench.playing, bench.motion_last) = (tick + 1, Some(now), Some(now));
-                // In, out, in, out, … the newest steps' drawer; every other opening, the content comes in again with it.
-                let group = self.rows_shown.iter().rev().find_map(|row| match *row {
-                    Row::Steps { first, end } => Some((first, end)),
-                    Row::Line(_) => None,
-                });
-                match (group, tick % 2) {
-                    (Some((first, end)), 0) => {
-                        if tick % 4 == 0 {
-                            self.motions += 1;
-                            self.entered = self.motions;
-                    self.entered_since = self.clock;
-                        }
-                        self.toggle_drawer(first, end, cx);
-                    }
-                    (Some(_), _) => self.close_drawer(cx),
-                    (None, _) => {
-                        self.motions += 1;
-                        self.entered = self.motions;
-                    self.entered_since = self.clock;
-                    }
-                }
-            }
-            window.request_animation_frame();
-            return;
-        }
-        bench.done = true;
-        let mut render: Vec<f64> = bench.render.iter().map(|cost| cost.as_secs_f64() * 1000.0).collect();
-        render.sort_by(f64::total_cmp);
-        let render_p95 = render.get((render.len() * 95 / 100).min(render.len().saturating_sub(1))).copied().unwrap_or(0.0);
-        let report = match bench.meter.summary() {
-            Some(summary) => format!(
-                "frames {} over {:.1} s scrolling {} lines: frame gap p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms; view build p95 {:.3} ms; drawing thread per frame on CPU p50 {:.2} p95 {:.2} ms, waiting for a CPU p95 {:.2} max {:.2} ms; first list {} ms\n",
-                summary.frames,
-                Bench::LENGTH.as_secs_f64(),
-                self.state.lines.len(),
-                summary.p50_ms,
-                summary.p95_ms,
-                summary.p99_ms,
-                summary.max_ms,
-                render_p95,
-                crate::meter::percentile(&bench.meter.on_cpu, 0.5),
-                crate::meter::percentile(&bench.meter.on_cpu, 0.95),
-                crate::meter::percentile(&bench.meter.queued, 0.95),
-                crate::meter::percentile(&bench.meter.queued, 1.0),
-                self.listed_after.map_or(-1, |after| after.as_millis() as i64)
-            ),
-            None => "no frames measured\n".into(),
-        };
-        let report = format!(
-            "{report}transitions {} (steps drawer in and out, content coming in every other opening): {} frames drawn while one played, gap p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms\n",
-            bench.played,
-            bench.motion.len(),
-            crate::meter::percentile(&bench.motion, 0.5),
-            crate::meter::percentile(&bench.motion, 0.95),
-            crate::meter::percentile(&bench.motion, 1.0),
-        );
-        log::info!("bench: {report}");
-        let _ = std::fs::write(&bench.out, report);
     }
 }
 
@@ -2081,7 +2008,9 @@ impl Drawn for Galaius {
 
 impl Render for Galaius {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let built = Instant::now();
+        if let Some(bench) = self.bench.as_mut() {
+            bench.begin();
+        }
         let since = self.here.since_start().as_millis();
         if !std::mem::replace(&mut self.drawn, true) {
             log::info!("first frame {since} ms after the program started (the window's shell)");
@@ -2100,12 +2029,10 @@ impl Render for Galaius {
         if self.drawer.as_ref().is_some_and(|drawer| drawer.closing && self.progress(drawer.since, EXIT) >= 1.0) {
             self.drawer = None;
         }
-        self.glide_on(window);
         let drawer_moving = self.drawer.as_ref().is_some_and(|drawer| self.progress(drawer.since, if drawer.closing { EXIT } else { ENTER }) < 1.0);
         if drawer_moving || self.progress(self.entered_since, ENTER) < 1.0 {
             window.request_animation_frame();
         }
-        self.bench_frame(window, cx);
         self.pane_width = window.viewport_size().width - self.sidebar_width - px(RAIL_WIDTH);
         // His language, once he is known.
         if let Some(language) = language_of(&self.state).filter(|language| *language != self.language) {
@@ -2134,9 +2061,6 @@ impl Render for Galaius {
             Phase::SigningIn => self.notice(self.language.signing_in(), self.language.allow().into(), None, cx),
             Phase::Failed(why) => self.notice(self.language.not_signed_in(), error_words(&why, true, self.language), Some(why), cx),
         };
-        if let Some(bench) = self.bench.as_mut().filter(|bench| bench.started.is_some_and(|started| started.elapsed() < Bench::LENGTH)) {
-            bench.render.push(built.elapsed());
-        }
         div()
             .size_full()
             .key_context("GalaiusWindow")
@@ -2176,6 +2100,11 @@ impl Render for Galaius {
             .text_size(theme.size.small)
             .line_height(theme.size.small_line)
             .child(body)
+            .when(self.bench.is_some(), |window| {
+                // Painted last: the frame's work is done.
+                let view = cx.entity();
+                window.child(canvas(|_, _, _| {}, move |_, _, _, cx| view.update(cx, |view, _| view.bench.iter_mut().for_each(Bench::end))).absolute().size_0())
+            })
             .into_any_element()
     }
 }

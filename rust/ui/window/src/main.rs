@@ -5,6 +5,7 @@
 // Opened from the Start menu, the program shows its window alone: no console beside it (its log then goes nowhere).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod bench;
 mod board;
 mod brand;
 mod files;
@@ -35,7 +36,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    let bench = here.setting("window_bench").map(|out| view::Bench::new(out.into()));
+    let bench = here.setting("window_bench").map(|out| bench::Bench::new(out.into()));
     application().with_assets(brand::Icons).run(move |cx: &mut App| {
         gpui_kit::init(cx);
         brand::load_faces(cx);
