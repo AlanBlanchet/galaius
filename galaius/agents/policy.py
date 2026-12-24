@@ -34,7 +34,7 @@ from galaius_core import AgentRelation, AgentRevisionRef, ReasoningLevel, tier_o
 
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.catalog.connection import CatalogConnectionError
-from galaius.agents.tool_gateway import SPAWN_TOOL, AgentToolList, ToolGateway
+from galaius.agents.gateway.tool_gateway import SPAWN_TOOL, AgentToolList, ToolGateway
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.config.place_rules import PLACE_RULES
@@ -135,7 +135,7 @@ class Policy:
     ignored: tuple[str, ...] = ()
     catalog: AgentCatalog | None = None
     #: The external tools the server connects each role to, served on this PC by galaius's MCP
-    #: server (`galaius.agents.tool_gateway`): read with the catalog, added to each role's tools.
+    #: server (`galaius.agents.gateway.tool_gateway`): read with the catalog, added to each role's tools.
     gateway: AgentToolList = field(default_factory=AgentToolList)
     #: His switch between logins as his server holds it (`SwitchPolicy`), read with the catalog: what every start and resume
     #: that may leave a login reads.

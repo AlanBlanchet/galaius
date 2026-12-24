@@ -14,7 +14,7 @@ from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.connection import RoleAbsent
 from galaius.agents.catalog.entries import AgentCatalog, CatalogSnapshot
 from galaius.agents.policy import Policy
-from galaius.agents.tool_gateway import AgentToolList
+from galaius.agents.gateway.tool_gateway import AgentToolList
 from galaius.cli.commands.agents import spawn as terminal
 from galaius.server.tools import agents
 from galaius_core import AgentRelation

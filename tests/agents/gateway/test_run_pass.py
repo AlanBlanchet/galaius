@@ -13,10 +13,10 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 from galaius.agents import registry as reg
-from galaius.agents import tool_gateway
+from galaius.agents.gateway import tool_gateway
 from galaius.agents.catalog.connection import CatalogConnection
-from galaius.agents.run_pass import RunPasses
-from galaius.agents.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
+from galaius.agents.gateway.run_pass import RunPasses
+from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
 from galaius.mcp.announcement import GatewayServed
 
 PC_TOKEN = "iwm_this-pc"

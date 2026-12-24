@@ -41,7 +41,7 @@ from galaius.agents import registry as reg
 from galaius.agents.transport.events import AgentEvent, instant
 from galaius.agents.providers import PROVIDERS, AgentProvider
 from galaius.agents.limits.subscriptions import Subscription
-from galaius.agents.tool_gateway import CONVERSATION_TOOLS, FILE_READERS
+from galaius.agents.gateway.tool_gateway import CONVERSATION_TOOLS, FILE_READERS
 from galaius.host.file_lock import FILE_LOCK
 from galaius.machine.agents import MachineAgents
 from galaius.diagnostics.redaction import redact, secret_values

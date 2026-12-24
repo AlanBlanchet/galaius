@@ -43,7 +43,7 @@ from galaius.agents.limits import usage_asks, walk
 from galaius.agents.limits import quota
 from galaius.agents.catalog import relations
 from galaius.agents import run_folder
-from galaius.agents.run_pass import RunPasses
+from galaius.agents.gateway.run_pass import RunPasses
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.catalog.connection import RoleAbsent
 from galaius.agents.catalog import community as community_agents

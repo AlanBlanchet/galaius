@@ -46,7 +46,7 @@ from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.host.paths import UserPaths
 from galaius.machine.software import Inventory
 from galaius.agents.catalog import holders
-from galaius.agents.tool_gateway import ToolGateway
+from galaius.agents.gateway.tool_gateway import ToolGateway
 
 if TYPE_CHECKING:
     from galaius.agents.registry import AgentRun   # the registry imports this module (`AgentRun.community`)

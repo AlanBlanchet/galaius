@@ -13,7 +13,7 @@ import pytest
 
 from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection
-from galaius.agents.tool_gateway import GatewayTool, ToolGateway
+from galaius.agents.gateway.tool_gateway import GatewayTool, ToolGateway
 from galaius.media import sending
 from galaius.media.sending import FileSending, SentTree
 

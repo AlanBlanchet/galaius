@@ -23,7 +23,7 @@ from galaius.agents.limits.subscriptions import Subscription
 from galaius.agents.catalog.entries import AgentCatalog, AgentInstructionSet, CatalogSnapshot, role_identifier, skill_file
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.agents.policy import TOOL_PREFIX
-from galaius.agents.tool_gateway import AgentToolList, ToolGateway
+from galaius.agents.gateway.tool_gateway import AgentToolList, ToolGateway
 from galaius.host.file_lock import exclusive, writing
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.host.windowless import console_python

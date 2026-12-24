@@ -19,9 +19,9 @@ from galaius.agents.catalog import assessment, community, holders
 from galaius.agents.catalog.community import DENIED_TOOLS, CommunityAgent
 from galaius.agents.policy import TOOL_PREFIX
 from galaius.agents.providers import ClaudeCodeProvider
-from galaius.agents.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
+from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
 from tests.agents.catalog.test_community_find import HOSTED, NPM, entry
-from tests.agents.test_tool_gateway import FakeServer
+from tests.agents.gateway.test_tool_gateway import FakeServer
 
 ID = HOSTED.member_id
 #: Stand-in sign-in values, made at run time (a literal reads as a secret to the commit scan).

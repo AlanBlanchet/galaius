@@ -22,7 +22,7 @@ from galaius.agents.catalog.connection import CatalogAuthenticationError, Catalo
 from galaius.agents.providers import PROVIDERS
 from galaius.agents.run import _role_prompt
 from galaius.host.pinned_directory import PathDirectory
-from galaius.agents.tool_gateway import COMMUNITY_TOOLS, CONVERSATION_TOOLS, HANDED_TOOLS, REPORT_TOOLS, AgentToolList, GatewayTool
+from galaius.agents.gateway.tool_gateway import COMMUNITY_TOOLS, CONVERSATION_TOOLS, HANDED_TOOLS, REPORT_TOOLS, AgentToolList, GatewayTool
 from galaius.prompts.projection import (
     MANIFEST_NAME, PROJECTION_STATE, ConsumerHomes, _server_destination, _server_outputs, compile_server_prompt_projection,
     install_prompt_projection, install_server_prompt_projection, unloaded_rules,

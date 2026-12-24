@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from galaius.account.caller import Caller
 from galaius.agents import registry as reg
 from galaius.agents.catalog.connection import CatalogConnectionError
-from galaius.agents.tool_gateway import GatewayCallFailed, GatewayTool, ToolGateway
+from galaius.agents.gateway.tool_gateway import GatewayCallFailed, GatewayTool, ToolGateway
 from galaius.config.user import UserConfig
 from galaius.host.paths import UserPaths
 from galaius.host.pinned_directory import PinnedDirectory

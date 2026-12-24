@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from galaius.agents import messaging
-from galaius.agents.tool_gateway import AgentToolList
+from galaius.agents.gateway.tool_gateway import AgentToolList
 from galaius.server.tools import agents
 
 RUN = "3c4d5e6f-1111-4222-8333-444455556666"

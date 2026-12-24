@@ -13,7 +13,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.mcp.announcement import GatewayServed
-from galaius.agents.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
+from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
 
 
 class FakeServer:

@@ -646,7 +646,7 @@ def test_a_file_a_run_of_any_start_joined_to_a_draft_is_served_and_nothing_else_
     """A run started in his editor or terminal joins a file to a mail: the card reads it here, through the receipt this computer
     writes as the draft leaves (`tool_gateway.hand_over_files`). Threat-modeler 6f47debb: that file alone, only from the run that
     handed it, only while this computer is linked as it was; nothing else of such a run is read, listed, messaged or stopped."""
-    from galaius.agents.tool_gateway import DRAFT_TOOL, AgentToolList, GatewayCallFailed, ServedGateway, ToolGateway
+    from galaius.agents.gateway.tool_gateway import DRAFT_TOOL, AgentToolList, GatewayCallFailed, ServedGateway, ToolGateway
     from galaius.host.paths import UserPaths
     from mcp.server.fastmcp.exceptions import ToolError
     from galaius_core import AgentMedia, MACHINE_AGENT_MEDIA, file_key

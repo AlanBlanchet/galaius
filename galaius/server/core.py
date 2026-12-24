@@ -29,7 +29,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 
 from galaius import __version__
-from galaius.agents.tool_gateway import ServedGateway
+from galaius.agents.gateway.tool_gateway import ServedGateway
 from galaius.media.sending import FileSending
 from galaius.browser.manager import SessionRegistry, session_name
 from galaius.account.caller import Caller
@@ -410,7 +410,7 @@ def undispatchable_tools(names) -> list[str]:
 
     known = dispatchable_tools()
     # A gateway tool (`ext__…`) is served from the server's list at this server's start
-    # (`galaius.agents.tool_gateway`), never registered at import: its name is the server's word.
+    # (`galaius.agents.gateway.tool_gateway`), never registered at import: its name is the server's word.
     return [n for n in names if n.startswith(TOOL_PREFIX) and not n[len(TOOL_PREFIX):].startswith(GATEWAY_PREFIX) and n[len(TOOL_PREFIX):] not in known]
 
 
@@ -574,7 +574,7 @@ class _SessionScopedMCP(FastMCP):
             if p.default == _AUTO_SESSION
         ]
 
-    #: External tools an agent here calls through the Galaius server (`galaius.agents.tool_gateway`).
+    #: External tools an agent here calls through the Galaius server (`galaius.agents.gateway.tool_gateway`).
     gateway = ServedGateway(sender=FileSending.sent)
 
     async def list_tools(self):

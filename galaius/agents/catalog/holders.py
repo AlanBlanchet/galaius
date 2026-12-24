@@ -92,7 +92,7 @@ def holder(workspace: ServerWorkspace, member: McpServer) -> McpHolder:
                 raise
             held = workspace.mcp_holder(member.id, McpHolderPick())   # the server refused (b): a new expert holds it
     from galaius.agents.catalog.entries import AgentCatalog
-    from galaius.agents.tool_gateway import ToolGateway
+    from galaius.agents.gateway.tool_gateway import ToolGateway
 
     with CatalogConnection.renewing():
         AgentCatalog.active()
