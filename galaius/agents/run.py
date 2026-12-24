@@ -233,7 +233,7 @@ def rank(
     Each model's score is read at the effort the run thinks at (`effort`; None: `role`'s own, `Policy.effort_for`; no role:
     each model's best), never at the model's best one: his conversations run at High, where Fable 5.2 reads 62 and Sonnet 5.6
     54, while their best efforts (65, 59) put Sonnet first by one point of value (owner 2026-12-22 « why do i have sonnet in
-    the Nadia Martin project ? »).
+    <one of his projects> ? »).
     """
     policy = policy if policy is not None else load_policy()
     if effort is None:

@@ -132,7 +132,7 @@ def test_a_conversation_released_to_none_goes_on_where_it_was(pcs) -> None:
 
 def test_a_conversation_whose_transcript_its_pc_lost_continues_on_another_pc(pcs) -> None:
     """A switch from one PC to another refused « ne la détient plus »: a sign-out had deleted
-    the Claude transcript on desk-one. Its copy travels without it, its stream with it; the PC taking it writes the
+    the Claude transcript on the first. Its copy travels without it, its stream with it; the PC taking it writes the
     transcript from that stream at its next turn — the same conversation, its first ask in it."""
     a, b, server = pcs
     run_id, _ = _conversation(a)
