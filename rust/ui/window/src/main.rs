@@ -12,6 +12,7 @@ mod files;
 mod kit;
 mod launch;
 mod meter;
+mod opened;
 mod room;
 mod shell;
 mod shown;

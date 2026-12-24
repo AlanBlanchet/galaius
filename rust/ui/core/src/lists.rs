@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::client::{encode, Ask, Body, Error};
 use crate::platform::Reply;
@@ -73,6 +73,16 @@ pub struct Named {
 pub struct Choice {
     pub key: String,
     pub label: String,
+    /// What taking it does, as its agent wrote it.
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// A file an item comes with, and the address it is read at.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Joined {
+    pub name: String,
+    pub url: String,
 }
 
 /// Where an item stands in its conversation.
@@ -112,6 +122,48 @@ pub struct Waiting {
     pub link: Option<String>,
     #[serde(default)]
     pub link_label: Option<String>,
+    /// What a question is about, and its agent's whole message.
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub asked: Option<String>,
+    /// How far a yes goes (an access asked for).
+    #[serde(default)]
+    pub reach: Option<String>,
+    /// The page a news links to, and the files it comes with.
+    #[serde(default)]
+    pub opens: Option<String>,
+    #[serde(default)]
+    pub files: Vec<Joined>,
+    /// His own words answer it too.
+    #[serde(default)]
+    pub own_words: bool,
+    /// What answers it: `act` (he does something), `choice`, `words`.
+    #[serde(default)]
+    pub expects: String,
+}
+
+impl Waiting {
+    /// What its line says: what it asks him to do, else what it is about, else its first line.
+    pub fn name(&self) -> &str {
+        let first = self.text.lines().find(|line| !line.trim().is_empty()).unwrap_or(&self.text);
+        self.act.as_deref().or(self.title.as_deref()).filter(|words| !words.trim().is_empty()).unwrap_or(first)
+    }
+
+    /// What it is about, where its words do not begin with it.
+    pub fn about(&self) -> Option<&str> {
+        Some(self.about.as_str()).filter(|about| !about.trim().is_empty()).or(self.title.as_deref()).filter(|about| *about != self.text)
+    }
+
+    /// Whether he chooses among its answers here: a mail and a signature are answered on their own card.
+    pub fn choices(&self) -> bool {
+        self.waits() && !self.answers.is_empty() && !matches!(self.what.as_str(), "mail" | "signature")
+    }
+
+    /// One thing to do, one key: its press does it at once.
+    pub fn direct(&self) -> bool {
+        self.choices() && self.expects == "act" && self.answers.len() == 1
+    }
 }
 
 page!(WaitingPage { items } of Waiting);
@@ -130,11 +182,14 @@ impl Listed for Waiting {
     }
 }
 
-/// His answer to an item, one press (`POST /v1/news/answer`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// His answer to an item: the one he took (`key`), his own words (`text`), or both (`POST /v1/news/answer`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Answered {
     pub id: String,
-    pub key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     pub workspace: String,
 }
 
@@ -146,7 +201,7 @@ impl Ask for Answered {
     }
 
     fn body(&self) -> Option<Body> {
-        Some(Body::Json(serde_json::json!({ "id": self.id, "key": self.key, "workspace": self.workspace })))
+        Some(Body::Json(serde_json::json!(self)))
     }
 
     fn read(_: Reply) -> Result<(), Error> {
@@ -184,10 +239,15 @@ impl Listed for Project {
 /// One kind of action of a connector, and how far agents may take it (`allowed`, `tap`: he is asked first, `off`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Reach {
+    #[serde(default)]
+    pub kind: String,
     pub label: String,
     #[serde(default)]
     pub label_fr: Option<String>,
     pub level: String,
+    /// The levels he may give it.
+    #[serde(default)]
+    pub choices: Vec<String>,
 }
 
 /// A service his agents may use (`GET /v1/workspaces/{w}/connector-permissions`).
@@ -217,6 +277,31 @@ impl Listed for Connector {
     }
 }
 
+/// How far agents may take one kind of action of a connector, as he sets it (`PUT …/connector-permissions/{id}`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Allow {
+    pub workspace: String,
+    pub connector: String,
+    pub kind: String,
+    pub level: String,
+}
+
+impl Ask for Allow {
+    type Answer = ();
+
+    fn path(&self) -> String {
+        format!("/workspaces/{}/{}/{}", encode(&self.workspace), Connector::PATH, encode(&self.connector))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Put(serde_json::json!({ "kind": self.kind, "level": self.level })))
+    }
+
+    fn read(_: Reply) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -243,7 +328,7 @@ mod tests {
 
     #[test]
     fn an_answer_names_its_item_its_key_and_the_workspace() {
-        let answer = Answered { id: "a".into(), key: "0".into(), workspace: "w".into() };
+        let answer = Answered { id: "a".into(), key: Some("0".into()), text: None, workspace: "w".into() };
         assert_eq!((answer.path().as_str(), answer.body()), ("/news/answer", Some(Body::Json(serde_json::json!({"id": "a", "key": "0", "workspace": "w"})))));
     }
 }

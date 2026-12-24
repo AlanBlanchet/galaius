@@ -107,6 +107,15 @@ impl Server {
         self.0[after_scheme..].find('/').map_or(&self.0, |end| &self.0[..after_scheme + end])
     }
 
+    /// The page at `place`: an address of its own, or one of this server's (`/x`, `#x`).
+    pub fn page(&self, place: &str) -> String {
+        match place.chars().next() {
+            Some('/') => format!("{}{place}", self.origin()),
+            Some('#') => format!("{}/{place}", self.0),
+            _ => place.to_owned(),
+        }
+    }
+
     /// The host part, as a file name.
     pub fn file_name(&self) -> String {
         self.origin().split("://").nth(1).unwrap_or("server").replace([':', '/'], "_")
@@ -194,6 +203,8 @@ struct Renewal {
 pub enum Body {
     /// Posted.
     Json(serde_json::Value),
+    /// Put: it takes the place of what was there.
+    Put(serde_json::Value),
     /// A file's own bytes, put as they are.
     File(Vec<u8>),
     /// Posted with nothing to say.
@@ -205,6 +216,7 @@ impl Body {
     fn sent(self) -> (&'static str, Option<&'static str>, Vec<u8>) {
         match self {
             Self::Json(value) => ("POST", Some("application/json"), value.to_string().into_bytes()),
+            Self::Put(value) => ("PUT", Some("application/json"), value.to_string().into_bytes()),
             Self::File(bytes) => ("PUT", Some("application/octet-stream"), bytes),
             Self::Empty => ("POST", None, Vec::new()),
         }
@@ -347,6 +359,7 @@ mod tests {
         let public = Server::from("https://galaius.example/plateform/");
         assert_eq!((public.as_str(), public.origin(), public.file_name().as_str()), ("https://galaius.example/plateform", "https://galaius.example", "galaius.example"));
         let local = Server::from("http://127.0.0.1:8817");
+        assert_eq!(["/x?y", "#connectors/z", "https://example.com/a"].map(|place| public.page(place)), ["https://galaius.example/x?y", "https://galaius.example/plateform/#connectors/z", "https://example.com/a"]);
         assert_eq!((local.origin(), local.file_name().as_str()), ("http://127.0.0.1:8817", "127.0.0.1_8817"));
     }
 }

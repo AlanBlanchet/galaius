@@ -30,6 +30,7 @@ use crate::brand;
 use crate::files::{Attachment, Picture};
 use crate::kit::Drawn;
 use crate::launch::Launch;
+use crate::opened::{Did, Opened};
 use crate::room::{self, Room};
 use crate::shown::{self, Row};
 use crate::step::{self, Fields};
@@ -155,6 +156,8 @@ pub enum Screen {
 pub struct Galaius {
     screen: Screen,
     for_you: Entity<Board<Waiting>>,
+    /// The one of them he reads, in the conversation's place.
+    read: Option<Entity<Opened>>,
     projects: Entity<Board<Project>>,
     connectors: Entity<Board<Connector>>,
     pub(crate) state: State,
@@ -314,9 +317,10 @@ impl Galaius {
         .detach();
         let mut view = Self {
             screen: Screen::Conversations,
-            for_you: Self::board(here, &theme, language, cx),
-            projects: Self::board(here, &theme, language, cx),
-            connectors: Self::board(here, &theme, language, cx),
+            for_you: Self::board(here, &theme, language, window, cx),
+            read: None,
+            projects: Self::board(here, &theme, language, window, cx),
+            connectors: Self::board(here, &theme, language, window, cx),
             state,
             mark: brand::mark(theme.mode),
             theme,
@@ -387,21 +391,40 @@ impl Galaius {
     }
 
     /// A screen of every `T`, where its presses lead.
-    fn board<T: Card>(here: Here, theme: &Theme, language: Language, cx: &mut Context<Self>) -> Entity<Board<T>> {
+    fn board<T: Card>(here: Here, theme: &Theme, language: Language, window: &mut Window, cx: &mut Context<Self>) -> Entity<Board<T>> {
         let board = cx.new(|_| Board::new(here, theme.clone(), language));
-        cx.subscribe(&board, |view, _, leads: &Leads, cx| match leads {
-            Leads::To(press, title) => view.lead(press.clone(), title.clone(), cx),
-            Leads::SignedOut => view.sign_in(true, cx),
-        })
-        .detach();
+        cx.subscribe_in(&board, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
         // The rail counts what waits.
         cx.observe(&board, |_, _, cx| cx.notify()).detach();
         board
     }
 
+    fn led(&mut self, leads: &Leads, window: &mut Window, cx: &mut Context<Self>) {
+        match leads {
+            Leads::To(press, title) => self.lead(press.clone(), title.clone(), window, cx),
+            Leads::SignedOut => self.sign_in(true, cx),
+        }
+    }
+
     /// Where a press on another screen leads: its conversation, or its project's.
-    fn lead(&mut self, press: Press, title: String, cx: &mut Context<Self>) {
+    fn lead(&mut self, press: Press, title: String, window: &mut Window, cx: &mut Context<Self>) {
         match press {
+            Press::Read(item) => {
+                let Some(reads) = self.reads.clone() else { return };
+                let (here, theme, language) = (self.here, self.theme.clone(), self.language);
+                let opened = cx.new(|cx| Opened::new(*item, here, theme, language, reads, window, cx));
+                cx.subscribe_in(&opened, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
+                cx.subscribe(&opened, |view, _, did: &Did, cx| {
+                    view.read = None;
+                    if let Did::Settled(id) = did {
+                        view.for_you.update(cx, |board, cx| board.settled(id, cx));
+                    }
+                    cx.notify();
+                })
+                .detach();
+                self.read = Some(opened);
+                cx.notify();
+            }
             Press::Conversation(run) => {
                 let opened = self.state.visit(run, title);
                 self.show(Screen::Conversations, cx);
@@ -411,7 +434,7 @@ impl Galaius {
                 self.show(Screen::Conversations, cx);
                 self.list_of(Some(Named { id, name }), cx);
             }
-            Press::Answer(_) | Press::Page(_) => {}
+            Press::Allow(_) | Press::Page(_) => {}
         }
     }
 
@@ -1664,6 +1687,16 @@ impl Galaius {
             }))
     }
 
+    /// What waits on him, and the one he reads beside it, in the conversation's place.
+    fn waiting_beside(&self, body: Div) -> Div {
+        let colour = self.theme.colour;
+        let read = match &self.read {
+            Some(opened) => opened.clone().into_any_element(),
+            None => div().size_full().flex().items_center().justify_center().text_color(colour.text_weak).child(self.language.choose_item()).into_any_element(),
+        };
+        body.child(div().flex_none().w(self.sidebar_width).h_full().flex().bg(colour.panel).border_r_1().border_color(colour.border_weak).child(self.for_you.clone())).child(div().flex_1().min_w_0().h_full().child(read))
+    }
+
     fn conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.lines.is_following_tail() {
             self.unseen = 0;
@@ -2130,7 +2163,7 @@ impl Render for Galaius {
                 .child(self.rail(cx))
                 .map(|body| match self.screen {
                     Screen::Conversations => self.conversations(body, window, cx),
-                    Screen::ForYou => body.child(self.for_you.clone()),
+                    Screen::ForYou => self.waiting_beside(body),
                     Screen::Projects => body.child(self.projects.clone()),
                     Screen::Connectors => body.child(self.connectors.clone()),
                 })
@@ -2149,6 +2182,9 @@ impl Render for Galaius {
                 // A step's floated input closes first; then the drawer; then the search.
                 if !view.open_steps.is_empty() {
                     view.open_steps.clear();
+                    return cx.notify();
+                }
+                if view.screen == Screen::ForYou && view.read.take().is_some() {
                     return cx.notify();
                 }
                 // The drawer next (its ✕ says « Fermer (Échap) »: visual-critic 02b78485), then the search.
@@ -2350,7 +2386,7 @@ fn check_words(text: &str, language: Language) -> String {
 
 /// Markdown whose every written line break stays one (as the platform's page draws it): a line followed by another of the
 /// same paragraph ends in a hard break; fenced code is left as written.
-fn faithful(text: &str) -> String {
+pub fn faithful(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut fenced = false;
     let mut out = String::with_capacity(text.len() + lines.len() * 2);
