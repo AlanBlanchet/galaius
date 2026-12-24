@@ -2,15 +2,25 @@
 # case-insensitive ERE per line, `#` comments) lives in <git-common-dir>/info/private-terms, a file
 # git never tracks, so the list itself never reaches the public repository.
 
-# The denylist as one alternation; empty (with a warning) when this checkout has no list.
+# The denylist as one alternation; empty (with a warning) when this checkout has no list. Fails when the list is there and
+# cannot be read (a link to a file that is gone, a line that is no pattern): nothing would be checked.
 private_terms() {
-    local file
+    local file terms
     file="$(git rev-parse --path-format=absolute --git-common-dir)/info/private-terms"
-    if [ ! -f "$file" ]; then
+    if [ ! -e "$file" ] && [ ! -L "$file" ]; then
         echo "[hook] WARN: $file is missing; private-term scan skipped" >&2
         return 0
     fi
-    grep -Ev '^[[:space:]]*(#|$)' "$file" | paste -sd '|' -
+    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+        echo "[hook] FAIL: $file cannot be read; nothing was checked against it" >&2
+        return 1
+    fi
+    terms="$(grep -aEv '^[[:space:]]*(#|$)' "$file" | paste -sd '|' -)" || true
+    if [ "$(printf 'x\n' | grep -aciE "$terms" 2>/dev/null)" = "" ]; then
+        echo "[hook] FAIL: $file holds a line that is no pattern; nothing was checked against it" >&2
+        return 1
+    fi
+    printf '%s\n' "$terms"
 }
 
 # The lines of stdin matching the denylist (nothing when the list is empty).

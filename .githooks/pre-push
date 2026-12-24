@@ -5,7 +5,7 @@
 #    base64 included, .githooks/encoded.py), a commit message or the pushed ref's name.
 set -uo pipefail
 . "$(dirname "$0")/private-terms.sh"
-terms="$(private_terms)"
+terms="$(private_terms)" || exit 1
 
 # A release is built from main's tip: while one is being signed, a push would move main under it. Whoever signs it writes
 # <git-common-dir>/info/push-hold (« PID WHY »); its process gone, nothing is held.

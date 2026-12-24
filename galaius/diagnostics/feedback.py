@@ -8,11 +8,12 @@ public issue (``public=True``) reaches the public tracker: a GitHub issue via `g
 authed; otherwise save locally and return a prefilled new-issue link the user may explicitly open.
 galaius's version + platform append automatically (safe, useful triage context). The tracker is
 public: a public report naming anything listed in the user's untracked private-terms file (one
-case-insensitive regex per line) is refused before it leaves.
+case-insensitive regex per line), or that such a list could not be read for, is refused before it leaves.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -30,12 +31,12 @@ PRIVATE_TERMS = UserPaths.config() / "private-terms"
 
 
 def _private_matches(text: str) -> list[str]:
-    """The distinct strings in ``text`` matching a line of ``PRIVATE_TERMS`` (none when the file is
-    absent). A line that is not a valid regex is matched literally, so a typo never lets it pass."""
-    try:
-        lines = PRIVATE_TERMS.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    """The distinct strings in ``text`` matching a line of ``PRIVATE_TERMS`` (none when there is no such
+    file). A line that is not a valid regex is matched literally, so a typo never lets it pass. Raises when
+    the list is there and cannot be read (a link to a file that is gone too): nothing was checked."""
+    if not os.path.lexists(PRIVATE_TERMS):
         return []
+    lines = PRIVATE_TERMS.read_text(encoding="utf-8").splitlines()
     found: dict[str, None] = {}
     for line in (entry.strip() for entry in lines):
         if not line or line.startswith("#"):
@@ -156,8 +157,6 @@ def _open_browser(url: str) -> bool:
         cmd = ["open", url]
     elif sys.platform.startswith("win"):
         try:
-            import os
-
             os.startfile(url)  # ShellExecute — detached by construction, no pipes
             return True
         except OSError:
@@ -205,7 +204,13 @@ def report(title: str, body: str, kind: str = "bug", public: bool = False) -> st
             f"Recorded privately on this computer: {path}. Not sent to any public tracker. Publish it "
             f"only if the person asks for a public issue: call again with public=True."
         )
-    private = _private_matches(f"{title}\n{full}")
+    try:
+        private = _private_matches(f"{title}\n{full}")
+    except (OSError, UnicodeDecodeError):
+        return (
+            f"Not reported: the tracker is public and your list of private words ({PRIVATE_TERMS}) cannot be read, so this "
+            f"report could not be checked against it. Repair or remove that file, or leave `public` out to keep the report on this computer."
+        )
     if private:
         return (
             f"Not reported: galaius's issue tracker is public and this report names private material "

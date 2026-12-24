@@ -106,6 +106,35 @@ def test_push_reads_a_line_holding_a_byte_that_is_no_text(work: Path) -> None:
     assert result.returncode != 0 and "private term in a diff" in result.stderr
 
 
+@pytest.mark.parametrize("state", ["dead-link", "folder", "no-pattern", "no-list"])
+def test_nothing_leaves_when_the_list_is_there_and_cannot_be_read(work: Path, state: str) -> None:
+    """A list that could not be read checked nothing. No list at all is an ordinary clone: it says so and goes on."""
+    terms = work / ".git" / "info" / "private-terms"
+    terms.unlink()
+    if state == "dead-link":
+        try:
+            terms.symlink_to(work / "gone")
+        except OSError:
+            pytest.skip("this account may not create links")
+    elif state == "folder":
+        terms.mkdir()
+    elif state == "no-pattern":
+        terms.write_text(f"{TERM}\n(unclosed\n")
+    commit_unchecked(work, "clean\n", "clean")
+    message = work / ".git" / "COMMIT_EDITMSG"
+    message.write_text("clean\n")
+    said = git(work, "hook", "run", "commit-msg", "--", str(message))
+    pushed = git(work, "push", "origin", "HEAD:refs/heads/main")
+    if state == "no-list":
+        assert said.returncode == pushed.returncode == 0 and "scan skipped" in pushed.stderr
+        return
+    assert said.returncode != 0 and pushed.returncode != 0 and "nothing was checked" in pushed.stderr
+    assert git(work, "ls-remote", "origin").stdout == ""
+    (work / "file.txt").write_text("clean too\n")
+    git(work, "add", "file.txt")
+    assert "nothing was checked" in git(work, "commit", "-m", "clean").stderr
+
+
 def test_push_lets_encoded_bytes_that_are_no_text_through(work: Path) -> None:
     """A picture in a page, a lock file's digests, a text without a term: each is read, none is refused."""
     picture = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 400).decode()
