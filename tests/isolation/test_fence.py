@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -827,6 +828,62 @@ def test_an_agent_in_the_fence_reads_the_image_its_message_names(home: Path, tmp
     assert json.loads(done.stdout) == [True, [photo.name]]
     hidden = subprocess.run(fenced([sys.executable, "-c", probe, str(photo)], spec, claude), cwd=spec.build().cwd, capture_output=True, text=True, timeout=60)
     assert hidden.returncode != 0   # without the bind the folder is not there: what the agent met
+
+
+#: Printed by the reader inside: the first page's words of the PDF, what the zip holds, what writing beside them or over one answers.
+JOINED_PROBE = """
+import json, os, re, sys, zipfile
+def attempt(path, mode):
+    try:
+        with open(path, mode) as stream:
+            stream.write(b"x")
+        return "ok"
+    except OSError as error:
+        return error.strerror
+pdf, packed = sys.argv[1:]
+with zipfile.ZipFile(packed) as archive:
+    inside = {name: archive.read(name).decode() for name in archive.namelist()}
+print(json.dumps([re.search(rb"\\((.*?)\\) Tj", open(pdf, "rb").read())[1].decode(), inside, attempt(pdf, "ab"), attempt(os.path.join(os.path.dirname(pdf), "new"), "wb"), sorted(os.listdir(os.path.dirname(pdf)))]))
+"""
+
+
+@live
+@bubblewrap
+@pytest.mark.parametrize("reading", ["its_folder", "its_places", "writes"])
+def test_a_fenced_run_reads_the_files_joined_to_its_message_and_changes_none(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reading: str) -> None:
+    """Real bubblewrap: a PDF the person joined and a zip an agent handed over open where the message names them, in a read-only run's
+    fence of either kind and in one that writes, and nothing else kept for a run is beside them. Before, the message named keys
+    alone, whose tool a read-only run is not served and which finds no kept file inside any fence (2026-12-24)."""
+    import io
+    import re
+    import zipfile
+
+    from galaius_core import OWNER_MAKER, FileStory, HandedFile, file_key
+
+    from galaius.agents import registry as reg
+    from galaius.agents.agent_queue import MessageTurn
+    from tests.support.agents import register_run
+
+    monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(home / ".galaius" / "out" / "agents"))
+    spec = (FenceSpec.reading((PROVIDERS["claude"],), home / "docs", scratch=tmp_path / "scratch", state=tmp_path / "own-state") if reading == "its_folder"
+            else _spec(home, tmp_path).touched(reading == "its_places"))
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as archive:
+        archive.writestr("plans/readme.txt", "CASTOR-268")
+    bodies = {"Devis été.pdf": (b"%PDF-1.4\nBT (GIRAFE-417) Tj ET\n%%EOF", OWNER_MAKER), "plans.zip": (packed.getvalue(), str(uuid4()))}
+    run = register_run(run_id=str(uuid4()), fence=spec)
+    files = []
+    for name, (body, maker) in bodies.items():
+        key = file_key(body, Path(name).suffix)
+        files.append(HandedFile(key=key, name=name, story=FileStory(maker=maker, at=1.0, size=len(body))))
+        reg.RunFiles.keep(run.run_id, body, Path(name).suffix, key, files[-1])
+    reg.record_message_event(from_run=reg.PERSON_SENDER, to_run=run.run_id, text="read both", event_id="m1", files=tuple(files))
+    said = MessageTurn(handed=tuple(files)).prompt(run, "m1")
+    named = re.findall(r"here: (\S+)", said)
+    assert "open_file" not in said and [Path(path).name for path in named] == [file.key for file in files]
+    done = subprocess.run(fenced([sys.executable, "-c", JOINED_PROBE, *named], spec, _Installed("claude", Path(sys.executable))), cwd=spec.start, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == ["GIRAFE-417", {"plans/readme.txt": "CASTOR-268"}, "Read-only file system", "Read-only file system", sorted(file.key for file in files)]
 
 
 def test_a_turn_whose_cli_is_installed_nowhere_is_refused_naming_it(home: Path, tmp_path: Path) -> None:
