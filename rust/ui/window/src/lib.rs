@@ -1,0 +1,71 @@
+//! galaius drawn on the GPU (GPUI): one window, built for a computer or for a browser tab. `run` is the whole program:
+//! `galaius-window` is it alone; the installed app starts itself again as it (`galaius_ui_core::host`).
+
+mod board;
+mod brand;
+mod files;
+mod kit;
+mod launch;
+mod meter;
+#[cfg(not(target_family = "wasm"))]
+mod place;
+mod room;
+mod shell;
+mod shown;
+mod step;
+mod theme;
+mod view;
+mod words;
+
+use galaius_ui_core::platform::{self, Platform};
+use galaius_ui_core::tokens::Tokens;
+use gpui_kit::*;
+
+use crate::shell::Shell;
+
+/// Opens the window and draws until it closes.
+pub fn run() -> std::process::ExitCode {
+    let here = platform::Here::default();
+    shell::Here::begin();
+    let theme = match theme::Theme::read(&Tokens::built_in(), here.theme()) {
+        Ok(theme) => theme,
+        Err(missing) => {
+            log::error!("{missing}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let bench = here.setting("window_bench").map(|out| view::Bench::new(out.into()));
+    application().with_assets(brand::Icons).run(move |cx: &mut App| {
+        gpui_kit::init(cx);
+        brand::load_faces(cx);
+        theme.apply(cx);
+        view::bind_keys(cx);
+        let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some("Galaius".into()), ..Default::default() }),
+            app_id: Some("galaius".into()),
+            // The platform's mark on its tile, for the taskbar and the window switcher (visual-critic 3b65b9a3 #15).
+            icon: shell::Here::icon(),
+            // Below this the conversation pane has no room for a line (visual-critic 3b65b9a3 #2).
+            window_min_size: Some(size(px(720.0), px(480.0))),
+            ..Default::default()
+        };
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| view::Galaius::new(window, cx, here, theme, bench)));
+        cx.spawn(async move |cx| {
+            if let Err(error) = opened.await {
+                log::error!("the window did not open: {error}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+    std::process::ExitCode::SUCCESS
+}

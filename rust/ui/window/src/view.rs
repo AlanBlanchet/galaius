@@ -385,6 +385,8 @@ impl Galaius {
             tried_at: None,
         };
         view.rows_changed(true);
+        #[cfg(not(target_family = "wasm"))]
+        view.attend(window, cx);
         view.sign_in(false, cx);
         view
     }

@@ -10,7 +10,7 @@ use futures_util::FutureExt;
 
 use super::{Call, Pending, Platform, Reply, Store, Transport};
 use crate::client::{config_dir, write_private, Error, Server, Session, CALL_LIMIT};
-use crate::signin;
+use crate::{host, signin};
 use crate::tokens::Theme;
 use crate::words::Language;
 
@@ -107,8 +107,17 @@ impl Platform for Native {
         STARTED.get().map_or(Duration::ZERO, Instant::elapsed)
     }
 
+    fn keeps_session(&self) -> bool {
+        host::app().is_none()
+    }
+
     fn sign_in(&self, server: &Server, theme: Theme, shown: impl Fn(&str) + Send + 'static) -> Pending<Result<Session, Error>> {
-        let server = server.clone();
+        let (here, server) = (*self, server.clone());
+        // Opened by the app: the app signs him in, and the session it keeps is his.
+        if let Some(app) = host::app() {
+            let signed = app.sign_in();
+            return async move { signed.await.and_then(|()| here.session(&server).ok_or(Error::SignedOut)) }.boxed_local();
+        }
         aside(move || {
             signin::sign_in(&server, theme, |url| {
                 shown(url);
@@ -129,6 +138,10 @@ impl Platform for Native {
     }
 
     fn open(&self, url: &str) {
+        // The platform's own page: the app has it, signed in.
+        if let Some((app, place)) = host::app().zip(host::place_at(&self.server(), url)) {
+            return app.say(&host::Said::Elsewhere { place });
+        }
         let _ = signin::open_browser(url);
     }
 }
