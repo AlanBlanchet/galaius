@@ -2551,7 +2551,7 @@ def may_ask(run_id: str, question: OwnerQuestion) -> AgentRun:
     """The record of run `run_id`, which may put `question` to the owner. Raises QuestionRefused for a run that is not its
     conversation's coordinator (another run launched it: it asks its coordinator instead), for the same thing already put in its
     conversation by any run of it, waiting, answered or withdrawn (owner 2026-12-21: one question put five times in two hours by
-    five runs) unless it is a news bringing a file that one did not have, or for one already holding `OPEN_MAX` unanswered questions."""
+    five runs) unless it is a news bringing a file or an explanation that one did not have, or for one already holding `OPEN_MAX` unanswered questions."""
     run = get_run(run_id)
     if run is None:
         raise QuestionRefused(f"no agent run {run_id!r}")
@@ -2569,7 +2569,7 @@ def may_ask(run_id: str, question: OwnerQuestion) -> AgentRun:
 
 def ask_owner(run_id: str, question: OwnerQuestion) -> AgentRun:
     """Post `question` on run `run_id` for the owner, never waiting on it; QuestionRefused when it may not (`may_ask`). A news told
-    again with a file it did not have takes the place of the one still waiting, whichever run of the conversation holds it."""
+    again with a file or an explanation it did not have takes the place of the one still waiting, whichever run of the conversation holds it."""
     with record_lock(run_id):   # two calls at once never post the same thing twice
         run = may_ask(run_id, question)
         held = [item for item in run.asking if not question.same_thing(item)]
@@ -2579,7 +2579,7 @@ def ask_owner(run_id: str, question: OwnerQuestion) -> AgentRun:
         posted = _merge_record_locked(run_id, {"asking": [*(item.model_dump(mode="json") for item in held), question.model_dump(mode="json")]})
     if posted is None:
         raise QuestionRefused(f"run {run_id!r}'s record could not be written")
-    for holder, put in questions_put(run_id) if question.files else ():
+    for holder, put in questions_put(run_id) if question.news else ():
         if holder.run_id != run_id and isinstance(put, OwnerQuestion) and question.same_thing(put):
             with record_lock(holder.run_id):
                 settle_question_locked(holder.run_id, put, None)

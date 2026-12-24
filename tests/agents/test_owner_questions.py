@@ -208,7 +208,7 @@ def folder(tmp_path, monkeypatch) -> Path:
     """The telling run's working folder, on a computer linked to an account."""
     register_run("main-1", name="main")
     _asking(monkeypatch, "main-1")
-    monkeypatch.setattr(MachineFile, "read", staticmethod(lambda _path: SimpleNamespace(machine_id=MACHINE)))
+    monkeypatch.setattr(MachineFile, "read", staticmethod(lambda _path: SimpleNamespace(machine_id=MACHINE, server_url="https://app.example")))
     (own := tmp_path / "own").mkdir()
     monkeypatch.chdir(own)
     return own
@@ -245,13 +245,17 @@ async def test_an_editor_coordinators_files_ride_with_its_news(tmp_path, monkeyp
     session = "0b9d2c4e-7a51-4f3e-9c2a-5e8f1d6a3b70"
     register_run("root", session_id=session)
     _asking(monkeypatch, None)
-    (tmp_path / "chart.pdf").write_bytes(b"%PDF chart")
-    with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=tmp_path, pid=os.getpid()).bound():
-        said = await tools_agents.tell_owner(*CHARTS, files=[str(tmp_path / "chart.pdf")])
+    (project := tmp_path / "project").mkdir()
+    (project / "chart.pdf").write_bytes(b"%PDF chart")
+    with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=project, pid=os.getpid()).bound():
+        said = await tools_agents.tell_owner(*CHARTS, files=[str(project / "chart.pdf")])
     assert said.startswith("Told the owner") and reg.RunFiles.holds("root", reg.get_run("root").asking[0].files[0].key)
     with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=Path("/"), pid=os.getpid()).bound():
-        said = await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", files=[str(tmp_path / "chart.pdf")])
+        said = await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", files=[str(project / "chart.pdf")])
     assert said.startswith("ERROR: not told") and "working folder" in said, "a session with no folder of its own sends none"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=tmp_path, pid=os.getpid()).bound():
+        assert "working folder" in await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", files=["project/chart.pdf"]), "nor one opened on the whole home"
 
 
 @pytest.mark.asyncio
@@ -267,6 +271,8 @@ async def test_an_editor_coordinators_files_ride_with_its_news(tmp_path, monkeyp
     pytest.param("gone.pdf", "no such file", id="gone"),
     pytest.param("charts", "", id="a-folder"),
     pytest.param("heavy.pdf", "100 MiB", id="too-heavy"),
+    pytest.param("pgp.txt", "private key", id="holds-a-pgp-key"),
+    pytest.param("report\u202efdp.exe", "nobody sees", id="a-name-that-reads-backwards"),
 ])
 async def test_a_file_it_may_not_send_stops_the_whole_news(folder, path, why):
     """All or nothing: the news is not told, and no file of it, the good one included, is kept."""
@@ -274,6 +280,8 @@ async def test_a_file_it_may_not_send_stops_the_whole_news(folder, path, why):
     for file in (outside, folder / "good.pdf", folder / ".env", folder / "credentials.json", folder / "api_token.txt"):
         file.write_text("x")
     (folder / "notes.txt").write_text("a\n-----BEGIN OPENSSH " + "PRIVATE KEY-----\n")
+    (folder / "pgp.txt").write_text("-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n")
+    (folder / "report\u202efdp.exe").write_text("x")
     (folder / "link.pdf").symlink_to(outside)
     (folder / "linked").symlink_to(folder.parent)
     (folder / "charts").mkdir()
@@ -284,6 +292,42 @@ async def test_a_file_it_may_not_send_stops_the_whole_news(folder, path, why):
 
     assert said.startswith("ERROR: not told") and why in said and "good.pdf" not in said
     assert not reg.get_run("main-1").asking and not _kept()
+
+
+def test_a_file_that_grows_as_it_is_copied_never_passes_the_limit(folder, monkeypatch):
+    """threat-modeler dd251143: weighed once, a log still being written was copied whole, 158 MiB for 100."""
+    import galaius.media.files as files
+    (folder / "log.txt").write_bytes(b"x" * 2048)
+    monkeypatch.setattr(files.os, "fstat", lambda descriptor, real=os.fstat: SimpleNamespace(st_mode=real(descriptor).st_mode, st_size=10))
+    with pytest.raises(ValueError, match="weighs more"):
+        files.copy_working("log.txt", folder / "copy", 1024)
+
+
+@pytest.mark.asyncio
+async def test_a_long_name_keeps_the_ending_that_says_how_it_opens(folder):
+    (folder / (name := "a" * 240 + ".pdf")).write_text("%PDF")
+    assert (await tools_agents.tell_owner(*CHARTS, files=[name])).startswith("Told the owner")
+    (file,) = reg.get_run("main-1").asking[0].files
+    assert len(file.name) == 200 and file.name.endswith("a.pdf") and reg.RunFiles.entry("main-1", file.key).name == file.name
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("link", "told"), [
+    ("https://app.example", False), ("https://app.example/", False), ("https://app.example/plateform/", False),
+    ("https://app.example/plateform/#chat?run=1", True), ("https://app.example/da/", True), ("https://other.example/", True)])
+async def test_a_link_to_the_bare_app_is_refused(folder, link, told):
+    """Owner 2026-12-24 « I don't know why it's showing an HTML file for this news »: the link was the app itself."""
+    said = await tools_agents.tell_owner(*CHARTS, link=link)
+    assert said.startswith("Told the owner") if told else said.startswith("ERROR: not told: link")
+
+
+@pytest.mark.asyncio
+async def test_a_news_is_explained_at_length_beside_its_line(folder):
+    await tools_agents.tell_owner(*CHARTS)
+    said = await tools_agents.tell_owner(*CHARTS, explanation="Ten looks for your site.\n\nYou open them and answer with one number.")
+    (news,) = reg.get_run("main-1").asking
+    assert said.startswith("Told the owner") and news.explanation.count("\n\n") == 1 and news.question == CHARTS[1]
+    assert "already told" in await tools_agents.tell_owner(*CHARTS, explanation="The same, in other words.")
 
 
 @pytest.mark.asyncio
