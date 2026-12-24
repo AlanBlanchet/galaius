@@ -298,7 +298,12 @@ def test_a_file_that_grows_as_it_is_copied_never_passes_the_limit(folder, monkey
     """threat-modeler dd251143: weighed once, a log still being written was copied whole, 158 MiB for 100."""
     import galaius.media.files as files
     (folder / "log.txt").write_bytes(b"x" * 2048)
-    monkeypatch.setattr(files.os, "fstat", lambda descriptor, real=os.fstat: SimpleNamespace(st_mode=real(descriptor).st_mode, st_size=10))
+
+    def light(descriptor, real=os.fstat):  # its size alone is faked: what else is read of a file differs by system
+        record = real(descriptor)
+        return SimpleNamespace(**{key: getattr(record, key) for key in dir(record) if key.startswith("st_")} | {"st_size": 10})
+
+    monkeypatch.setattr(files.os, "fstat", light)
     with pytest.raises(ValueError, match="weighs more"):
         files.copy_working("log.txt", folder / "copy", 1024)
 
