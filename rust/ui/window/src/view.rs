@@ -2361,7 +2361,7 @@ struct Words(String, Pixels);
 impl Render for Words {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = gpui_kit::component::theme::Theme::global(cx);
-        div().pt(self.1).child(div().max_w(px(420.0)).px(px(8.0)).py(px(4.0)).rounded(px(6.0)).bg(theme.colors.popover).border_1().border_color(theme.colors.border).text_color(theme.colors.popover_foreground).text_size(px(12.0)).child(self.0.clone()))
+        div().pt(self.1).child(div().max_w(px(420.0)).px(px(8.0)).py(px(4.0)).rounded(px(6.0)).bg(theme.colors.popover).border_1().border_color(theme.colors.border).text_color(theme.colors.popover_foreground).font_family(theme.font_family.clone()).text_size(px(12.0)).child(self.0.clone()))
     }
 }
 
