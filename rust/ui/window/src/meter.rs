@@ -1,6 +1,8 @@
 //! Frame times: the gap between two frames the window presented, while it draws every frame (`GALAIUS_WINDOW_BENCH`).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 #[derive(Debug, Default, Clone)]
 pub struct Meter {

@@ -25,7 +25,7 @@ use wry::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, 
 #[cfg(target_os = "linux")]
 use crate::dropped;
 use crate::rules::{self, Goes, Said};
-use crate::words::Language;
+use crate::words::{Language, Words as _};
 use crate::{instance, pages, update};
 
 /// The header the app enters with: the session its sign-in gave it. A page cannot put a header on a navigation, so no

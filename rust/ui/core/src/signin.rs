@@ -11,7 +11,9 @@ use base64::Engine;
 use sha2::{Digest, Sha256};
 
 use crate::api::WindowSession;
+pub use crate::client::random;
 use crate::client::{Error, Server, Session};
+use crate::platform::{Here, Kept};
 use crate::tokens::{Theme, Tokens};
 
 /// How long the window waits for the browser's answer.
@@ -53,13 +55,6 @@ impl Default for Pkce {
 /// window `galaius window` started.
 pub fn installed_app() -> bool {
     std::env::current_exe().ok().is_some_and(|path| path.file_stem().is_some_and(|stem| stem == "galaius-desktop"))
-}
-
-/// `bytes` random bytes as base64url: a sign-in's secrets, a message's idempotency key.
-pub fn random(bytes: usize) -> String {
-    let mut buffer = vec![0u8; bytes];
-    getrandom::fill(&mut buffer).expect("the system's random source");
-    URL_SAFE_NO_PAD.encode(buffer)
 }
 
 /// What the browser brought to the port: the code, when its `state` is this sign-in's.
@@ -140,21 +135,13 @@ pub fn sign_in(server: &Server, theme: Theme, open: impl FnOnce(&str) -> std::io
     }
     let granted = granted?;
     let session = Session { server: server.clone(), cookie: granted.cookie, token: granted.token, csrf_token: granted.csrf_token, expires_at: granted.session_expires_at };
-    let _ = session.save();
+    let _ = session.save(&Here::default(), server);
     Ok(session)
 }
 
 fn exchange(server: &Server, code: &str, verifier: &str) -> Result<WindowSession, Error> {
     let body = format!("{{\"code\":{},\"verifier\":{}}}", serde_json::Value::from(code), serde_json::Value::from(verifier));
     Ok(ureq::post(&format!("{}/v1/auth/window/token", server.as_str())).header("content-type", "application/json").send(body.as_bytes())?.body_mut().read_json()?)
-}
-
-/// The session kept from an earlier start, else a new sign-in.
-pub fn session(server: &Server, theme: Theme, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Session, Error> {
-    match Session::load(server) {
-        Some(session) => Ok(session),
-        None => sign_in(server, theme, open),
-    }
 }
 
 /// The system browser on `url`.

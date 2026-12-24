@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use galaius_ui_core::tokens::{Theme, Tokens};
 
-use crate::words::Language;
+use crate::words::{Language, Words as _};
 
 /// The faces the tokens name, built in (OFL): a computer without them draws the same letters.
 const BODY: &[u8] = include_bytes!("../../window/brand/fonts/geologica/regular.ttf");

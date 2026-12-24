@@ -1,0 +1,125 @@
+//! What the state asks for (`Effect`), read to its end and said back as events. Whoever draws runs `run` as a task and
+//! drops the task to end it: nothing here holds a thread, on a computer or in a tab.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use web_time::Instant;
+
+use crate::ahead::{Ahead, Read};
+use crate::api::{Before, Counting, Listing};
+use crate::client::{Ask, Client, Error};
+use crate::platform::{Clock, Pending, Platform};
+use crate::state::{Effect, Event};
+use crate::stream;
+
+/// How often the list is read again (the open conversation is live; the list follows at this pace; a send reads it at
+/// once). Every 5 s with its count, it doubled the server's answer to an open (visual-critic 02b78485: 490-750 ms with the
+/// window running, 186-277 ms without).
+const LIST_EVERY: Duration = Duration::from_secs(15);
+/// The count read again at least this often, else only when the list's top row moved.
+const COUNT_EVERY: Duration = Duration::from_secs(60);
+/// The longest a list read waits for an open's read still out, and how often it looks.
+const LIST_HOLD: Duration = Duration::from_secs(4);
+const LIST_LOOK: Duration = Duration::from_millis(100);
+/// How long the search's words rest before the server is asked (each key press asks nothing).
+const SEARCH_REST: Duration = Duration::from_millis(250);
+
+/// The reads of one signed-in person's workspace.
+#[derive(Clone)]
+pub struct Reads<P, C> {
+    client: Client<P>,
+    clock: C,
+    workspace: String,
+    /// The project whose conversations are listed; None: every one.
+    project: Option<String>,
+    ahead: Rc<Ahead>,
+}
+
+impl<P: Platform, C: Clock> Reads<P, C> {
+    pub fn new(client: Client<P>, clock: C, workspace: String) -> Self {
+        Self { client, clock, workspace, project: None, ahead: Rc::default() }
+    }
+
+    pub fn workspace(&self) -> &str {
+        &self.workspace
+    }
+
+    /// The same reads, their lists those of one project (None: of every one).
+    pub fn within(self, project: Option<String>) -> Self {
+        Self { project, ..self }
+    }
+
+    /// `ask`'s answer; asked now, whenever it is awaited.
+    pub fn ask<A: Ask + 'static>(&self, ask: A) -> Pending<Result<A::Answer, Error>> {
+        self.client.ask(ask)
+    }
+
+    /// `run`'s first page asked ahead of its open: the read to run (None: a fresh one is there or out).
+    pub fn ahead(&self, run: &str, machine: Option<String>) -> Option<Read> {
+        let page = || self.client.clone().first_page(self.workspace.clone(), run.to_owned(), machine);
+        self.ahead.start(run, || {
+            let page = page();
+            async move { page.await.ok() }
+        })
+    }
+
+    /// What `effect` asks, until it is all read (or `say` answers false: nobody listens). `machine`: the PC a followed run
+    /// ran on, as its row says.
+    pub async fn run(self, effect: Effect, machine: Option<String>, say: impl Fn(Event) -> bool) {
+        let list = |query: &str, before| Listing { workspace: self.workspace.clone(), project: self.project.clone(), query: query.to_owned(), before };
+        match effect {
+            Effect::None | Effect::SignIn => {}
+            Effect::List { .. } => self.list(say).await,
+            Effect::ListMore(before) => drop(say(Event::ListedMore(self.ask(list("", Some(before))).await))),
+            Effect::Search(query) => {
+                // He may type on: this task then ends here.
+                self.clock.rest(SEARCH_REST).await;
+                // Asked together (the server answers each in 1-4 s): the rows never wait for the count.
+                let (rows, count) = (self.ask(list(&query, None)), self.count(&query));
+                say(Event::Found { query: query.clone(), rows: rows.await, total: None });
+                if let Ok(counted) = count.await {
+                    say(Event::FoundTotal { query, total: counted.count });
+                }
+            }
+            Effect::Follow(run) => {
+                let first = self.ahead.take(&run).await;
+                stream::follow(self.client, self.clock, self.workspace, run, machine, first, |update| say(Event::Stream(update))).await;
+            }
+            Effect::Older { run, channel, before } => {
+                let page = self.ask(Before { workspace: self.workspace.clone(), channel, run: run.clone(), before }).await;
+                say(Event::Older { run, page });
+            }
+        }
+    }
+
+    fn count(&self, query: &str) -> Pending<Result<<Counting as Ask>::Answer, Error>> {
+        self.ask(Counting { workspace: self.workspace.clone(), project: self.project.clone(), query: query.to_owned() })
+    }
+
+    /// The list's top page, again and again.
+    async fn list(&self, say: impl Fn(Event) -> bool) {
+        let (mut top, mut counted) = (None, None::<Instant>);
+        loop {
+            // An open's read goes first (bounded).
+            let held = Instant::now();
+            while self.ahead.out() && held.elapsed() < LIST_HOLD {
+                self.clock.rest(LIST_LOOK).await;
+            }
+            let read = self.ask(Listing { workspace: self.workspace.clone(), project: self.project.clone(), query: String::new(), before: None }).await;
+            let signed_out = matches!(read, Err(Error::SignedOut));
+            let now_top = read.as_ref().ok().and_then(|rows| rows.first()).map(|row| (row.run_id.clone(), row.updated_at));
+            if !say(Event::Listed(read)) || signed_out {
+                return;
+            }
+            // The count after the rows (the rows draw first): when the top row moved, or once in a while.
+            if std::mem::replace(&mut top, now_top.clone()) != now_top || counted.is_none_or(|at| at.elapsed() >= COUNT_EVERY) {
+                if let Ok(total) = self.count("").await {
+                    say(Event::Counted(total.count));
+                    counted = Some(Instant::now());
+                }
+            }
+            self.clock.rest(LIST_EVERY).await;
+        }
+    }
+}

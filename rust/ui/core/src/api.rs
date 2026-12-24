@@ -5,12 +5,25 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::client::{encode, Ask, Error, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
+use crate::platform::Reply;
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Account {
     pub account_id: String,
     pub email: String,
     #[serde(default)]
     pub display_name: Option<String>,
+    /// The language they read Galaius in.
+    #[serde(default)]
+    pub locale: Option<String>,
+}
+
+impl Account {
+    /// Their name, else their address.
+    pub fn name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.email)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -185,6 +198,122 @@ impl From<Option<String>> for Channel {
     }
 }
 
+impl Channel {
+    /// Where `run` is read and written to on it.
+    fn path(&self, workspace: &str, run: &str) -> String {
+        match self {
+            Self::Pc(machine) => format!("/workspaces/{}/machines/{}/agents/{}", encode(workspace), encode(machine), encode(run)),
+            Self::Mirror => format!("/agent-runs/{}", encode(run)),
+        }
+    }
+}
+
+/// The questions a UI asks: each a struct of what it needs, its path and the type of its answer.
+macro_rules! asks {
+    ($($(#[$doc:meta])* $name:ident { $($field:ident: $type:ty),* $(,)? } -> $answer:ty = |$ask:ident| $path:expr;)*) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct $name { $(pub $field: $type),* }
+
+        impl Ask for $name {
+            type Answer = $answer;
+
+            fn path(&self) -> String {
+                let $ask = self;
+                $path
+            }
+        }
+    )*};
+}
+
+/// `GET /v1/bootstrap`: who signed in.
+#[derive(Debug, Clone, Copy)]
+pub struct Boot;
+
+impl Ask for Boot {
+    type Answer = Bootstrap;
+
+    fn path(&self) -> String {
+        "/bootstrap".into()
+    }
+}
+
+asks! {
+    /// His conversations as his « Tous » list says them, latest activity first: the page at or past `before` (the last
+    /// row's `updated_at`; None: the top), only the ones holding every word of `query` (the server searches every one), of
+    /// one `project` or of all.
+    Listing { workspace: String, project: Option<String>, query: String, before: Option<DateTime<Utc>> } -> Vec<Conversation>
+        = |ask| format!("{}?{}", list_path(&ask.workspace, ask.project.as_deref()), list_query(&ask.query, ask.before, Some(LIST_PAGE)));
+    /// How many rows that list holds in all.
+    Counting { workspace: String, project: Option<String>, query: String } -> ConversationCount
+        = |ask| format!("{}/count?{}", list_path(&ask.workspace, ask.project.as_deref()), list_query(&ask.query, None, None));
+    /// A conversation's newest page, found by its id.
+    FirstPage { workspace: String, run: String } -> StreamPage
+        = |ask| format!("/workspaces/{}/project-conversations/{}/events?page={FIRST_PAGE}", encode(&ask.workspace), encode(&ask.run));
+    /// The same on its PC's own route, for a run the by-id read no longer finds.
+    OldPage { workspace: String, machine: String, run: String } -> StreamWindow
+        = |ask| format!("{}/events?wait=0", Channel::Pc(ask.machine.clone()).path(&ask.workspace, &ask.run));
+    /// The lines past `cursor`, the server holding the read until there are some (or `HOLD_SECONDS`).
+    Next { workspace: String, channel: Channel, run: String, cursor: i64, seen: Option<String> } -> StreamWindow
+        = |ask| {
+            let seen = ask.seen.as_deref().filter(|seen| !seen.is_empty()).map(|seen| format!("&seen={}", encode(seen))).unwrap_or_default();
+            format!("{}/events?cursor={}&wait={HOLD_SECONDS}{seen}", ask.channel.path(&ask.workspace, &ask.run), ask.cursor)
+        };
+    /// The lines of `run` just older than byte `before` (its cold window's `older`, then each page's own), on the channel
+    /// that answered its first window.
+    Before { workspace: String, channel: Channel, run: String, before: i64 } -> TranscriptPage
+        = |ask| {
+            let size = if ask.channel == Channel::Mirror { format!("&limit={FIRST_PAGE}") } else { String::new() };
+            format!("{}/transcript?before={}{size}", ask.channel.path(&ask.workspace, &ask.run), ask.before)
+        };
+}
+
+/// His message to `run` on the channel its stream is read on: the server keeps it (202) and the run's stream then shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub workspace: String,
+    pub channel: Channel,
+    pub run: String,
+    pub text: String,
+    pub key: String,
+}
+
+impl Ask for Message {
+    type Answer = ();
+
+    fn path(&self) -> String {
+        format!("{}/messages", self.channel.path(&self.workspace, &self.run))
+    }
+
+    fn body(&self) -> Option<serde_json::Value> {
+        Some(serde_json::json!({ "text": self.text }))
+    }
+
+    fn key(&self) -> Option<&str> {
+        Some(&self.key)
+    }
+
+    fn read(_: Reply) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// Where a workspace's conversations are listed: all of them, or one project's.
+fn list_path(workspace: &str, project: Option<&str>) -> String {
+    match project {
+        Some(project) => format!("/workspaces/{}/projects/{}/conversations", encode(workspace), encode(project)),
+        None => format!("/workspaces/{}/project-conversations", encode(workspace)),
+    }
+}
+
+/// A list read's query: its words, its page's cursor, its size.
+fn list_query(query: &str, before: Option<DateTime<Utc>>, limit: Option<u32>) -> String {
+    let before = before.map(|before| before.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+    let words = Some(query.trim()).filter(|words| !words.is_empty());
+    let parts = [limit.map(|limit| format!("limit={limit}")), before.map(|before| format!("before={}", encode(&before))), words.map(|words| format!("q={}", encode(words)))];
+    parts.into_iter().flatten().collect::<Vec<_>>().join("&")
+}
+
 /// `POST /v1/auth/window/token`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct WindowSession {
@@ -197,6 +326,26 @@ pub struct WindowSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_read_carries_its_words_cursor_and_size() {
+        use chrono::TimeZone;
+        let at = Utc.with_ymd_and_hms(2026, 12, 2, 4, 10, 0).unwrap() + chrono::Duration::microseconds(5);
+        assert_eq!(list_query("", None, Some(200)), "limit=200");
+        assert_eq!(list_query("  déploie  logs ", Some(at), Some(200)), "limit=200&before=2026-12-02T04%3A10%3A00.000005Z&q=d%C3%A9ploie++logs");
+        assert_eq!(list_query("x", None, None), "q=x");
+        let counting = |project: Option<&str>| Counting { workspace: "w".into(), project: project.map(str::to_owned), query: "x".into() }.path();
+        assert_eq!((counting(None).as_str(), counting(Some("p")).as_str()), ("/workspaces/w/project-conversations/count?q=x", "/workspaces/w/projects/p/conversations/count?q=x"));
+    }
+
+    #[test]
+    fn a_question_is_asked_on_the_channel_its_conversation_answered_on() {
+        let next = |channel| Next { workspace: "w".into(), channel, run: "r".into(), cursor: 7, seen: Some("a b".into()) }.path();
+        assert_eq!(next(Channel::Pc("m".into())), "/workspaces/w/machines/m/agents/r/events?cursor=7&wait=25&seen=a+b");
+        assert_eq!(next(Channel::Mirror), "/agent-runs/r/events?cursor=7&wait=25&seen=a+b");
+        let sent = Message { workspace: "w".into(), channel: Channel::Mirror, run: "r".into(), text: "ok".into(), key: "k".into() };
+        assert_eq!((sent.path().as_str(), sent.body(), sent.key()), ("/agent-runs/r/messages", Some(serde_json::json!({"text": "ok"})), Some("k")));
+    }
 
     #[test]
     fn a_conversation_row_reads_with_unknown_fields_and_a_new_state_word() {

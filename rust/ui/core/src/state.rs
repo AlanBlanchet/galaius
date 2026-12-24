@@ -6,9 +6,11 @@ use std::collections::VecDeque;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Account, Bootstrap, Channel, Conversation, TranscriptItem, TranscriptPage};
-use crate::client::{write_private, Error, Server, LIST_PAGE};
+use crate::api::{Account, Bootstrap, Channel, Conversation, RunState, TranscriptItem, TranscriptPage};
+use crate::client::{Error, LIST_PAGE};
+use crate::lists::Named;
 use crate::merge;
+use crate::platform::Kept;
 use crate::stream::Update;
 
 /// The conversations opened lately whose lines are kept: opened again, they show at once while the stream is read.
@@ -76,21 +78,10 @@ pub struct Snapshot {
     pub held: Vec<Held>,
 }
 
-impl Snapshot {
-    /// Where this computer keeps it for `server`: beside the session it was shown with (readable by its user alone), so it
-    /// is never shown under another settings folder's session, and goes with it (`Session::forget`).
-    pub fn path(server: &Server) -> Option<std::path::PathBuf> {
-        Some(crate::client::Session::path(server)?.with_extension("shown.json"))
-    }
-
-    pub fn load(server: &Server) -> Option<Self> {
-        serde_json::from_slice(&std::fs::read(Self::path(server)?).ok()?).ok()
-    }
-
-    pub fn save(&self, server: &Server) -> std::io::Result<()> {
-        let path = Self::path(server).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no cache folder"))?;
-        write_private(&path, &serde_json::to_vec(self).map_err(std::io::Error::other)?)
-    }
+/// Kept beside the session it was shown with (readable by its user alone), so it is never shown under another settings
+/// folder's session, and goes with it (`Session::end`).
+impl Kept for Snapshot {
+    const SUFFIX: &'static str = ".shown.json";
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +91,10 @@ pub struct State {
     pub workspace: Option<String>,
     /// His list as read so far: its top page (read again and again) and the pages under it read as he scrolls.
     pub conversations: Vec<Conversation>,
+    /// The project whose conversations the list holds; None: all of his.
+    pub project: Option<Named>,
+    /// The open conversation when no list row says it (opened from another screen): its name, as that screen says it.
+    pub visiting: Option<Conversation>,
     /// How many rows his list holds in all (`/count`).
     pub total: Option<u64>,
     /// The list's last page is read.
@@ -148,7 +143,7 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     None,
-    /// Read the list's top page and its count (now, and on from there), and follow this run when it says one.
+    /// Read the list's top page and its count (now, and on from there); whoever runs it also follows this run, when it says one.
     List { follow: Option<String> },
     /// Read the page past this row's time.
     ListMore(DateTime<Utc>),
@@ -162,6 +157,27 @@ pub enum Effect {
     SignIn,
 }
 
+/// The place an effect's reads run in: a new one there ends the one before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Lane {
+    List,
+    Follow,
+    Search,
+    /// Reads that run beside every other one.
+    Beside,
+}
+
+impl Effect {
+    pub fn lane(&self) -> Lane {
+        match self {
+            Self::List { .. } => Lane::List,
+            Self::Follow(_) => Lane::Follow,
+            Self::Search(_) => Lane::Search,
+            Self::None | Self::SignIn | Self::ListMore(_) | Self::Older { .. } => Lane::Beside,
+        }
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -169,6 +185,8 @@ impl Default for State {
             account: None,
             workspace: None,
             conversations: Vec::new(),
+            project: None,
+            visiting: None,
             total: None,
             list_end: false,
             reading_more: false,
@@ -216,6 +234,26 @@ impl State {
             selected: self.selected.clone(),
             held,
         }
+    }
+
+    /// The list becomes the one of `project` (None: all of his): its rows are read anew, the open conversation stays.
+    pub fn list_of(&mut self, project: Option<Named>) -> Effect {
+        // A row the new list may not hold still names the open conversation.
+        self.visiting = self.selected_conversation().cloned();
+        self.project = project;
+        self.conversations.clear();
+        (self.total, self.found, self.list_end, self.reading_more, self.list_error) = (None, None, false, false, None);
+        self.query.clear();
+        Effect::List { follow: None }
+    }
+
+    /// `run` opened from another screen, which names it `title`.
+    pub fn visit(&mut self, run: String, title: String) -> Event {
+        let now = Utc::now();
+        if self.conversation(&run).is_none() {
+            self.visiting = Some(Conversation { run_id: run.clone(), title, state: RunState::Other, started_at: now, updated_at: now, last: String::new(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: None });
+        }
+        Event::Selected(run)
     }
 
     pub fn apply(&mut self, event: Event) -> Effect {
@@ -450,10 +488,14 @@ impl State {
         shown.get(next).map(|row| row.run_id.clone())
     }
 
-    pub fn selected_conversation(&self) -> Option<&Conversation> {
-        let run = self.selected.as_deref()?;
+    /// The row of `run`, read in the list, found by a search or named by the screen it was opened from.
+    pub fn conversation(&self, run: &str) -> Option<&Conversation> {
         let found = self.found.iter().flat_map(|(_, rows, _)| rows.iter());
-        self.conversations.iter().chain(found).find(|conversation| conversation.run_id == run)
+        self.conversations.iter().chain(found).chain(&self.visiting).find(|conversation| conversation.run_id == run)
+    }
+
+    pub fn selected_conversation(&self) -> Option<&Conversation> {
+        self.conversation(self.selected.as_deref()?)
     }
 
     /// A line's own key for the view (its place counted from the lines the conversation opened on): an older page put
@@ -526,7 +568,7 @@ pub fn folded(words: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{ItemKind, RunState};
+    use crate::api::ItemKind;
     use chrono::{TimeZone, Utc};
 
     fn row(run: &str, state: RunState, minute: u32) -> Conversation {
@@ -641,6 +683,19 @@ mod tests {
     }
 
     #[test]
+    fn a_projects_list_replaces_the_rows_and_keeps_the_open_conversation() {
+        let mut state = State::default();
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Done, 2)])));
+        assert_eq!(state.list_of(Some(Named { id: "p".into(), name: "Site".into() })), Effect::List { follow: None });
+        assert_eq!((state.conversations.len(), state.selected.as_deref(), state.selected_conversation().map(|row| row.title.as_str())), (0, Some("a"), Some("a")));
+        state.apply(Event::Listed(Ok(vec![row("c", RunState::Done, 1)])));
+        assert_eq!((ids(&state.shown()), state.selected.as_deref()), (vec!["c".to_owned()], Some("a")));
+        // Opened from another screen: named as that screen says it, until a list holds its row.
+        let opened = state.visit("far".into(), "A question".into());
+        assert_eq!((state.apply(opened), state.selected_conversation().map(|row| row.title.as_str())), (Effect::Follow("far".into()), Some("A question")));
+    }
+
+    #[test]
     fn an_empty_list_opens_nothing() {
         let mut state = State::default();
         assert_eq!(state.apply(Event::Listed(Ok(vec![]))), Effect::None);
@@ -711,7 +766,7 @@ mod tests {
         assert_eq!((state.phase.clone(), state.conversations.len(), texts(&state), state.history.clone()), (Phase::Ready, 2, vec!["hello"], History::From(42)));
         assert_eq!(state.live, Live::Opening);
         let bootstrap = |workspace: &str| Bootstrap {
-            account: Account { account_id: "x".into(), email: "x@example.com".into(), display_name: None },
+            account: Account { account_id: "x".into(), email: "x@example.com".into(), display_name: None, locale: None },
             workspaces: vec![],
             current_workspace_id: workspace.into(),
             csrf_token: String::new(),

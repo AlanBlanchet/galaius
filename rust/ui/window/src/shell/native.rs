@@ -1,0 +1,57 @@
+//! A computer's window: its log on stderr, and its icon (the mark on its light tile, readable on any taskbar).
+
+use std::sync::Arc;
+
+use galaius_ui_core::platform::{Here, Platform};
+
+use super::Shell;
+
+const ICON: &[u8] = include_bytes!("../../brand/icon.svg");
+/// The icon's side in px: what window managers scale from.
+const ICON_SIDE: u32 = 128;
+
+/// The window's log on stderr: its own words, the warnings and errors of every part, and the renderer's on the GPU it
+/// picked (visual-critic 6d12db26: the log never named it).
+struct Said;
+
+impl log::Log for Said {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        let named = ["galaius", "gpui_wgpu"].iter().any(|part| metadata.target().starts_with(part));
+        metadata.level() <= if named { log::Level::Info } else { log::Level::Warn }
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("galaius-window: {} ms [{} {}] {}", Here::default().since_start().as_millis(), record.level(), record.target(), record.args());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+pub struct Desktop;
+
+impl Shell for Desktop {
+    fn begin() {
+        if log::set_logger(&Said).is_ok() {
+            log::set_max_level(log::LevelFilter::Info);
+        }
+    }
+
+    fn icon() -> Option<Arc<image::RgbaImage>> {
+        use resvg::{tiny_skia, usvg};
+        let tree = usvg::Tree::from_data(ICON, &usvg::Options::default()).ok()?;
+        let mut pixmap = tiny_skia::Pixmap::new(ICON_SIDE, ICON_SIDE)?;
+        let scale = ICON_SIDE as f32 / tree.size().width();
+        resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+        let pixels = pixmap.pixels().iter().flat_map(|pixel| {
+            let straight = pixel.demultiply();
+            [straight.red(), straight.green(), straight.blue(), straight.alpha()]
+        });
+        image::RgbaImage::from_raw(ICON_SIDE, ICON_SIDE, pixels.collect()).map(Arc::new)
+    }
+}
+
+#[cfg(test)]
+#[path = "native_test.rs"]
+mod tests;
