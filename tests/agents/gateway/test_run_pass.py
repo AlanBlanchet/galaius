@@ -17,6 +17,7 @@ from galaius.agents.gateway import tool_gateway
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.agents.gateway.run_pass import RunPasses
 from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
+from galaius.host.private_files import PRIVATE_FILES
 from galaius.mcp.announcement import GatewayServed
 
 PC_TOKEN = "iwm_this-pc"
@@ -119,7 +120,7 @@ def test_a_pass_is_kept_private_and_out_of_the_runs_environment(server, monkeypa
     run_id = started()
     called(run_id, monkeypatch)
     path = RunPasses(connection=CatalogConnection.linked())._path(run_id)
-    kept = path.read_text().strip()
+    kept = PRIVATE_FILES.read_secret(path)
     assert kept == server.calls[0]
     assert os.name == "nt" or path.stat().st_mode & 0o077 == 0
     assert kept not in json.dumps(dict(os.environ))
@@ -153,7 +154,7 @@ def test_a_pass_refused_for_now_is_asked_again_with_the_same_secret(server, monk
     with pytest.raises(tool_gateway.GatewayCallFailed) as refused:
         ToolGateway(connection=CatalogConnection.linked()).call(TOOL, {}, role="researcher", run_id=run_id)
     assert refused.value.passing
-    pending = RunPasses(connection=CatalogConnection.linked())._path(run_id).with_suffix(".asked").read_text().strip()
+    pending = PRIVATE_FILES.read_secret(RunPasses(connection=CatalogConnection.linked())._path(run_id).with_suffix(".asked"))
     server.refusing = None
     assert called(run_id, monkeypatch) == f"called as {run_id}"
     assert server.calls == [pending], "an answer lost on the way never leaves the run bound to a pass nobody holds"
