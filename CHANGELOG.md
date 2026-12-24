@@ -417,7 +417,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   `launch_app` now detects a Flutter Linux bundle and adds `--enable-software-rendering` (Skia CPU
   raster, no GL), so the bar renders and is tappable. Verified launching the real bundle.
 - **Capture/input prefer the rendered window** (#28, #1). When a title matches several top-levels —
-  a Flutter app exposes both its app-id window (`com.example.kite`) and the titled one (`kite`),
+  a Flutter app exposes both its app-id window (`com.example.notes`) and the titled one (`notes`),
   one of which can be a transient black helper — window resolution now ranks a rendered window
   above a black one, so capture and clicks never land on the unrendered helper.
 
@@ -572,7 +572,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   display has no usable hardware GL, so a GPU app that tries hardware EGL hit
   `DRI2: failed to create any config` and rendered black — agents had to know to prefix
   `env LIBGL_ALWAYS_SOFTWARE=1`. The sandbox now sets that itself (overridable), so
-  `launch_app("<binary>")` renders out of the box. Verified driving kite with a bare command.
+  `launch_app("<binary>")` renders out of the box. Verified driving a Flutter app with a bare command.
 
 ## [0.2.2] — 2026-06-13
 
@@ -596,7 +596,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   X — the whole frame, or its blurred `BottomNavigationBar`, comes back solid black, hiding (and
   making untappable) the nav. `launch_app` now nudges each new window once (a 2px resize) to force a
   full repaint, which then persists; and capture self-heals — a frame that looks unrendered triggers
-  one repaint + recapture. Verified live driving kite's GPU UI in the sandbox
+  one repaint + recapture. Verified live driving a Flutter app's GPU UI in the sandbox
   ([#7](https://github.com/AlanBlanchet/galaius/issues/7),
   [#8](https://github.com/AlanBlanchet/galaius/issues/8)). A genuinely pure-black/OLED UI (where
   the repaint changes nothing) is nudged at most once, then left alone, so its scroll isn't reset on
@@ -637,8 +637,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 ### Changed
 
 - **Window targeting prefers an exact title** and refuses to silently guess: several partial
-  matches with no exact one return the candidate list so the agent can disambiguate (`"kite"` vs
-  `"kite - Visual Studio Code"`) ([#1](https://github.com/AlanBlanchet/galaius/issues/1)).
+  matches with no exact one return the candidate list so the agent can disambiguate (`"notes"` vs
+  `"notes - Visual Studio Code"`) ([#1](https://github.com/AlanBlanchet/galaius/issues/1)).
 - **`list_desktop_windows` offers connector-name screen targets** (`screen:DP-1`) — stable across
   sessions, unlike indices that reorder on display-manager restart ([#1](https://github.com/AlanBlanchet/galaius/issues/1)).
 
@@ -660,7 +660,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 - **Sandbox targeting picks the real window.** `target="nested:<title>"` now selects the largest
   visible window of that title — toolkits (Flutter/GTK) map a hidden same-titled helper window, and
   the phantom would win; `list_windows` also reports a just-mapped window so `launch_app`'s poll
-  detects an app mid-startup. Verified driving kite's GPU UI in the sandbox.
+  detects an app mid-startup. Verified driving a Flutter app's GPU UI in the sandbox.
 - **A moved or backgrounded window is now interactable.** Capture/record raise + activate the
   target window first, so it yields its own pixels instead of whatever buries it — the gap that
   drove a consumer to run `xdotool windowactivate` by hand ([#1](https://github.com/AlanBlanchet/galaius/issues/1)).
