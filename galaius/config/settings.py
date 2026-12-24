@@ -106,10 +106,10 @@ _TIER_SOVEREIGN_DEFAULT_CRITERIA = "cap.vlm"
 
 
 class CriticCap(BaseModel):
-    """The roles that judge another run's work and how many rounds one of them may take on one maker's work (the maker
-    and the runs it handed off to): a critic loop past three rounds finds nothing new and spends the subscription (274
-    visual-critic runs in 71 subjects reviewed again and again over a week). A round older than `kept_days` no longer
-    counts: work reviewed again weeks later is new work."""
+    """The roles that judge another run's work and how many rounds one of them may take on one slice: the branch its maker
+    works on, whoever makes it; where no branch is known, the maker and the runs it handed off to. A critic loop past three
+    rounds finds nothing new and spends the subscription (274 visual-critic runs in 71 subjects reviewed again and again
+    over a week). A round older than `kept_days` no longer counts: work reviewed again weeks later is new work."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -458,7 +458,7 @@ class Config(BaseSettings):
     # Tool calls that are process bookkeeping rather than the task, beyond the built-in ones (`galaius.agents.run_slowness.BOOKKEEPING`):
     # label to a regular expression matched against the call's input. `galaius conversation slow` and `doctor` count them per run.
     bookkeeping_calls: dict[str, str] = Field(default_factory=dict)
-    # How many rounds a critic role may take on one maker's work before an agent asking for another is refused
+    # How many rounds a critic role may take on one slice before an agent asking for another is refused
     # (`galaius.agents.turns.critic_rounds`). The person is never refused.
     agent_critic_cap: CriticCap = Field(default_factory=lambda: CriticCap())
     # The reviews asked after a coordinator answered the person (`galaius.agents.turns.reviews`).

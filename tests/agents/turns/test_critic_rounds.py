@@ -1,5 +1,5 @@
-"""A critic role takes at most `Config.agent_critic_rounds_max` rounds on one maker's work, counted across fresh
-instances and hand-offs; an agent asking for one more is refused in one line, the person never is
+"""A critic role takes at most `Config.agent_critic_cap` rounds on one slice (its maker's branch), counted across fresh
+instances, fresh makers and hand-offs; an agent asking for one more is refused in one line, the person never is
 (`galaius.agents.turns.critic_rounds`). A week to 2026-10-20: 274 visual-critic runs in 71 subjects reviewed again and again."""
 
 import asyncio
@@ -168,10 +168,22 @@ def test_a_round_whose_run_ended_with_no_verdict_is_not_counted():
     assert _ask("visual-critic", parent="lead", for_run="eng") is None
 
 
-@pytest.mark.parametrize("said", ["PASS: every row holds.", "FAIL: row 2 overflows.", "PARTIAL: 2 of 3 rows checked."])
+@pytest.mark.parametrize("said", [
+    "PASS: every row holds.", "FAIL: row 2 overflows.", "PARTIAL: 2 of 3 rows checked.", "ACCEPTED", "REJECTED: row 1.",
+    "**GO WITH 2 fixes, both small.** Rows 1 and 3 are closed.", "Verdict: **GO WITH R1 to R3**. Judged on fakes.", "VERDICT: GO, nothing left.",
+    "**GO**", "NO-GO: an outsider reads the file.", "**NO.** Condition 1 misses some conversations.",
+    "Row 1 of 2: ÉCHEC, a file still gets round it.", "RÉUSSITE, 3 small fixes."])
 def test_a_round_whose_run_ended_with_a_verdict_is_counted(said):
+    """2026-12-24: three security reviews that answered « GO WITH … » were counted as ended with no verdict, a fourth refused."""
     _rounds(("p1", said, "done"))
     assert [entry.run_id for entry in CriticRounds.here().spent("visual-critic", IDS["eng"])] == [IDS["p1"]]
+
+
+@pytest.mark.parametrize("said", ["The plan is not written yet: three proposals are queued.", "OK", "NO verdict: the venue never answered.",
+                                  "The owner's GO of Monday covers it; nothing judged yet.", "BLOCKED: waiting for a GO."])
+def test_a_report_with_no_verdict_word_is_no_round_spent(said):
+    _rounds(("p1", said, "done"))
+    assert CriticRounds.here().spent("visual-critic", IDS["eng"]) == []
 
 
 def test_three_verdict_rounds_refuse_a_fourth_and_the_refusal_counts_verdicts():
@@ -216,13 +228,28 @@ def _on_branch(name: str, folder) -> None:
     path.write_text("".join(json.dumps({"type": "user", "cwd": str(place)}) + "\n" for place in (folder, Path(run.cwd))))
 
 
-def _worktree(tmp_path, branch: str):
-    """A linked git worktree of a fresh repository, on `branch`."""
+def _git(folder, *arguments: str) -> None:
+    subprocess.run(("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", "-C", str(folder), *arguments), check=True)
+
+
+def _commit(folder, *files: str) -> None:
+    for name in files:
+        (folder / name).write_text(name)
+        _git(folder, "add", name)
+        _git(folder, "commit", "-q", "-m", name)
+
+
+def _worktree(tmp_path, branch: str, start: str = "line"):
+    """A linked git worktree of one repository (made with its first branch), on new branch `branch` cut from `start`. That
+    repository's main checkout sits on « line », ahead of a « main » nobody moves any more."""
     repository = tmp_path / "repository"
-    git = ("git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main")
-    subprocess.run((*git, "init", "-q", str(repository)), check=True)
-    subprocess.run((*git, "-C", str(repository), "commit", "-q", "--allow-empty", "-m", "start"), check=True)
-    subprocess.run((*git, "-C", str(repository), "worktree", "add", "-q", "-b", branch, str(tmp_path / branch)), check=True)
+    if not repository.exists():
+        repository.mkdir()
+        _git(repository, "init", "-q")
+        _commit(repository, "start")
+        _git(repository, "checkout", "-q", "-b", "line")
+        _commit(repository, "ahead")
+    _git(repository, "worktree", "add", "-q", "-b", branch, str(tmp_path / branch), start)
     return tmp_path / branch
 
 
@@ -250,15 +277,74 @@ def test_a_fourth_round_after_three_verdicts_is_refused_however_the_maker_asks(m
     assert refused is not None and "visual-critic already took 3 rounds with a verdict" in refused
 
 
-def test_a_maker_on_another_branch_starts_its_own_count(tmp_path):
+@pytest.mark.parametrize("asker", ["eng", "its-hand-off", "another-maker"])
+@pytest.mark.parametrize("member, inherits", [
+    ("the-judged-branch", True),
+    ("a-new-branch-from-the-main-line", False),
+    ("the-judged-branch-renamed", True),
+    ("a-new-branch-on-the-judged-commits", True),
+    ("a-new-branch-on-part-of-the-judged-commits", True),
+    ("a-new-branch-once-the-judged-one-is-merged", False),
+    ("a-new-branch-once-the-judged-one-is-on-the-remotes-main", False),
+])
+def test_a_slice_inherits_the_rounds_of_its_own_branch_only(member, inherits, asker, tmp_path):
+    """2026-12-24: a maker whose first slice took three rounds was refused a critic on its next slice, on another branch. The
+    branch alone decides, whoever makes it; one carrying judged commits the main line does not hold yet is the judged slice under
+    another name."""
+    judged = _worktree(tmp_path, "slice")
+    _commit(judged, "one", "two")
     _run("lead")
     _run("eng", parent="lead")
-    _run("eng2", parent="lead")
-    _on_branch("eng", _worktree(tmp_path, "slice"))
-    subprocess.run(("git", "-C", str(tmp_path / "repository"), "worktree", "add", "-q", "-b", "other", str(tmp_path / "other")), check=True)
-    _on_branch("eng2", tmp_path / "other")
+    _on_branch("eng", judged)
     for index, name in enumerate(("p1", "p2", "p3")):
         _spawned(name, parent="eng", for_run=None)
         _ends(name, f"FAIL: round {index + 1}.")
-    assert CriticRounds.here().spent("visual-critic", IDS["eng2"]) == []
-    assert Spawn(task="review it", cwd=".", agent="visual-critic", parent_run_id=IDS["eng2"]).naming_refusal() is None
+    maker = "eng"
+    if asker != "eng":
+        maker = "eng2"
+        _run("eng2", parent="lead")
+        assert asker == "another-maker" or relations.succeed(IDS["eng"], IDS["eng2"])
+    match member:
+        case "the-judged-branch":
+            folder = judged
+        case "a-new-branch-from-the-main-line":
+            folder = _worktree(tmp_path, "next")
+            _commit(folder, "other")
+        case "the-judged-branch-renamed":
+            _git(judged, "branch", "-m", "next")
+            _commit(judged, "three")
+            folder = judged
+        case "a-new-branch-on-the-judged-commits":
+            folder = _worktree(tmp_path, "next", "slice")
+        case "a-new-branch-on-part-of-the-judged-commits":
+            folder = _worktree(tmp_path, "next", "slice~1")
+            _commit(folder, "other")
+        case "a-new-branch-once-the-judged-one-is-merged":
+            _git(tmp_path / "repository", "merge", "-q", "--no-ff", "-m", "land it", "slice")
+            folder = _worktree(tmp_path, "next", "slice")
+            _commit(folder, "other")
+        case "a-new-branch-once-the-judged-one-is-on-the-remotes-main":
+            _git(tmp_path / "repository", "update-ref", "refs/remotes/origin/main", "slice")   # fetched, not followed here
+            folder = _worktree(tmp_path, "next", "slice")
+            _commit(folder, "other")
+    _on_branch(maker, folder)
+    refused = Spawn(task="review it", cwd=".", agent="visual-critic", parent_run_id=IDS[maker]).naming_refusal()
+    assert len(CriticRounds.here().spent("visual-critic", IDS[maker])) == (3 if inherits else 0)
+    branch = "slice" if member == "the-judged-branch" else "next"
+    assert f"'s work on branch {branch} (runs " in refused if inherits else refused is None
+
+
+@pytest.mark.parametrize("unknown", ["the-makers-branch", "the-rounds-branch"])
+def test_a_branch_nobody_can_name_falls_back_on_the_makers_hand_offs(unknown, tmp_path):
+    """No branch known on either side: the maker and the runs it handed off to are what one slice is."""
+    folder = _worktree(tmp_path, "slice")
+    _run("lead")
+    _run("eng", parent="lead")
+    _run("eng2", parent="lead")
+    _on_branch("eng", folder) if unknown == "the-makers-branch" else None
+    _spawned("p1", parent="eng", for_run=None)
+    _ends("p1", "FAIL: row 2.")
+    _git(tmp_path / "repository", "worktree", "remove", str(folder)) if unknown == "the-makers-branch" else _on_branch("eng", folder)
+    rounds = CriticRounds.here()
+    assert len(rounds.spent("visual-critic", IDS["eng"])) == 1 and rounds.spent("visual-critic", IDS["eng2"]) == []
+    assert relations.succeed(IDS["eng"], IDS["eng2"]) and len(rounds.spent("visual-critic", IDS["eng2"])) == 1
