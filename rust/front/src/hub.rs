@@ -3,11 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::os::fd::RawFd;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-
-use serde::Deserialize;
 
 use crate::decider::{Answer, Ask, Decide, Deciders, Heard, Matter, Said};
 use crate::folder::Stamp;
@@ -15,7 +12,7 @@ use crate::resident::{json, Resident};
 use crate::rest::{Lined, Moment, Now, Told, Turning, Waits, Working};
 use crate::rules::RULES;
 use crate::shared::{Hubs, Shared};
-use crate::turn::{Child, Turn};
+use crate::turn::Child;
 use crate::watch::{now, Gates, Watch};
 
 /// `hub serve TOKEN GATES PYTHON [OOM_SCORE]`.
@@ -46,62 +43,12 @@ impl Resident for Serve {
         if let Some(score) = self.oom_score {
             keep_shared(score);
         }
-        serve(self.gates, self.python, &self.token, |_| {})
+        serve(self.gates, self.python, &self.token)
     }
 }
 
-/// A turn as the Python dispatcher this process was keeps it (galaius up to 0.75: `parking.Turn`).
-#[derive(Debug, Deserialize)]
-struct KeptTurn {
-    #[serde(flatten)]
-    turn: Turn,
-    stderr_fd: RawFd,
-}
-
-/// What that dispatcher handed over (`parking.Kept`).
-#[derive(Debug, Deserialize)]
-struct Kept {
-    token: String,
-    turns: Vec<KeptTurn>,
-    /// Runs whose next turn waits for a place here.
-    queued: Vec<String>,
-}
-
-/// `hub park KEPT GATES PYTHON`: a Python dispatcher begun before its computer had this one, with nothing to do but wait,
-/// becomes it in its own process: same pid, same children.
-#[derive(Debug)]
-pub struct Park {
-    kept: Kept,
-    gates: Gates,
-    python: OsString,
-}
-
-impl Resident for Park {
-    const CALL: [&'static str; 2] = ["hub", "park"];
-    const TAKES: &'static str = "KEPT GATES PYTHON";
-
-    fn read(words: &[OsString]) -> Result<Self, String> {
-        let [kept, gates, python] = words else { return Err(Self::usage()) };
-        Ok(Self { kept: json(kept, "state")?, gates: json(gates, "gates")?, python: python.clone() })
-    }
-
-    fn run(self) -> ExitCode {
-        let Kept { token, turns, queued } = self.kept;
-        serve(self.gates, self.python, &token, |runs| {
-            for KeptTurn { turn, stderr_fd } in turns {
-                let child = Child::adopted(turn.pid, stderr_fd);
-                runs.insert(turn.run_id.clone(), Run::waiting(Turning::new(turn, child)));
-            }
-            for run_id in queued {
-                let lined = Lined::new(&run_id, now());
-                runs.insert(run_id, Run { line: Some(lined), ..Run::default() });
-            }
-        })
-    }
-}
-
-/// Serves dispatcher `token`'s runs, those `kept` puts there first, until none is left.
-fn serve(gates: Gates, python: OsString, token: &str, kept: impl FnOnce(&mut HashMap<String, Run>)) -> ExitCode {
+/// Serves dispatcher `token`'s runs until none is left.
+fn serve(gates: Gates, python: OsString, token: &str) -> ExitCode {
     let watch = match Watch::open(gates) {
         Ok(watch) => watch,
         Err(why) => {
@@ -110,7 +57,6 @@ fn serve(gates: Gates, python: OsString, token: &str, kept: impl FnOnce(&mut Has
         }
     };
     let mut hub = Hub::new(token, watch, Deciders::of(python));
-    kept(&mut hub.runs);
     while !hub.turn(Duration::from_secs_f64(RULES.hub.poll_seconds)) {}
     ExitCode::SUCCESS
 }
@@ -138,10 +84,6 @@ struct Run {
 }
 
 impl Run {
-    fn waiting(rest: impl Waits + 'static) -> Self {
-        Self { rest: Some(Box::new(rest)), ..Self::default() }
-    }
-
     fn now(&mut self, run_id: &str, moment: &mut Moment<'_>) -> Now {
         match (&mut self.rest, &mut self.line) {
             _ if self.asked => Now::Wait,
@@ -287,7 +229,8 @@ impl<D: Decide> Hub<D> {
         if !idle && known && Hubs::seen(&self.watch.folder).is_ok_and(|hubs| hubs.current.is_some_and(|hub| hub.token == self.token)) {
             return false;
         }
-        let left = Hubs::change(&self.watch.folder, |hubs| hubs.leave(&self.token, idle)).unwrap_or(false);
+        // A state it cannot change any more (its registry removed) hands it no run either.
+        let left = Hubs::change(&self.watch.folder, |hubs| hubs.leave(&self.token, idle)).unwrap_or(idle);
         if !left {
             self.seen = None;
         }

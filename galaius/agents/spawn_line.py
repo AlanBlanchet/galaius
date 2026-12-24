@@ -71,6 +71,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.agents import messaging
 from galaius.agents import agent_queue
+from galaius.agents.turns import parking
 from galaius.agents.turns.deciding import Host
 from galaius.agents.spawn_wait import POLL_SECONDS, YIELDED, published, verdict
 from galaius.agents.catalog import relations
@@ -1670,6 +1671,10 @@ class SpawnLine(BaseModel):
         line's gates itself and starts the full waiter only once they let the run start. None without the program."""
         program = native_program()
         return None if program is None else [program, "line", "wait", run_id, self.gates().model_dump_json(), active_interpreter()]
+
+    def keeper(self, program: str, kept: parking.Kept) -> list[str]:
+        """The command a dispatcher parked with `kept` becomes (`rust/front`, `hub park`)."""
+        return [program, "hub", "park", kept.model_dump_json(), self.gates().model_dump_json(), active_interpreter()]
 
     def still_waits(self, run_id: str) -> bool:
         """Whether `run_id`'s resumed turn, found waiting only for a place (`waits_only_for_a_place`), waits for one still: the

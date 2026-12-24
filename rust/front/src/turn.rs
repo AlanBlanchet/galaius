@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -40,7 +39,7 @@ pub struct Start {
 #[derive(Debug)]
 pub struct Child {
     pub pid: i32,
-    errors: Option<File>,
+    errors: File,
 }
 
 /// How a child ended.
@@ -74,19 +73,7 @@ impl Child {
             std::thread::spawn(move || pipe.write_all(text.as_bytes()));
         }
         let pid = i32::try_from(child.id()).map_err(io::Error::other)?;
-        Ok(Self { pid, errors: Some(errors) }) // collected through its pid, like one started before (`adopted`)
-    }
-
-    /// Child `pid`, started by the Python this process was before, its error output on descriptor `errors`.
-    pub fn adopted(pid: i32, errors: RawFd) -> Self {
-        let errors = (errors > 2).then(|| {
-            // SAFETY: the Python that became this process (`exec`) left `errors` open for it alone and named it once in what
-            // it handed over; nothing else here opened or closes it.  Safe Rust cannot take a descriptor by its number.
-            let errors = unsafe { OwnedFd::from_raw_fd(errors) };
-            let _ = rustix::io::fcntl_setfd(&errors, rustix::io::FdFlags::CLOEXEC); // no turn started from now on holds it
-            File::from(errors)
-        });
-        Self { pid, errors }
+        Ok(Self { pid, errors })
     }
 
     /// How it ended, collected; None while it runs.
@@ -96,7 +83,7 @@ impl Child {
             Some(Ok(Some(status))) => status.exit_status().or_else(|| status.terminating_signal().map(|signal| -signal)),
             Some(Err(_)) | None => None,
         };
-        let errors = self.errors.as_ref().and_then(|file| tail(file).ok()).unwrap_or_default();
+        let errors = tail(&self.errors).unwrap_or_default();
         Some(Ended { code, errors })
     }
 }

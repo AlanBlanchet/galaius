@@ -10,8 +10,8 @@
 //! - `agents wait`: only the WAITING (a wait lives up to 10 minutes).  The moment the wait may be over, Python takes the
 //!   same process over, in this runtime, and says the result (`wait`).
 //! - galaius's own command lines, never typed (`resident`): `line wait` / `line gate`, the waiter holding a queued spawn's
-//!   place, which starts the Python full waiter only once its gates let the run start (`waiter`); `hub serve` / `hub park`,
-//!   this computer's dispatcher (`hub`).
+//!   place, which starts the Python full waiter only once its gates let the run start (`waiter`); `hub serve`, this
+//!   computer's dispatcher (`hub`); `hub park`, the Python one while it only waits (`park`).
 
 mod runtime;
 
@@ -29,6 +29,8 @@ mod hub;
 mod line;
 #[cfg(target_os = "linux")]
 mod memory;
+#[cfg(target_os = "linux")]
+mod park;
 #[cfg(target_os = "linux")]
 mod places;
 #[cfg(target_os = "linux")]
@@ -62,7 +64,7 @@ fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Started by galaius from the active runtime: these need no Python CLI beside the program.
     #[cfg(target_os = "linux")]
-    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, hub::Serve, hub::Park) {
+    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, hub::Serve, park::Park) {
         return code;
     }
     let runtime = match Runtime::here() {

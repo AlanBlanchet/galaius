@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict
 
 from galaius.agents.limits import admission
 from galaius.agents import agent_queue
-from galaius.agents.turns import deciding
+from galaius.agents.turns import deciding, parking
 from galaius.agents import registry as reg
 from galaius.agents.limits import usage_asks, walk
 from galaius.agents.limits import quota
@@ -1447,28 +1447,30 @@ def _reap_continuation(lifecycle: ContinuationHandle) -> None:
     process = lifecycle.process
     stderr_file = lifecycle.stderr_file
     code: int | None = None
-    try:
-        code = process.wait()
-        if code:
-            record_turn_stderr(run_id, stderr_file)
-        # Its stream's mirror is the run-mirror holder's (`_mirror_pass` settles a run leaving the live set): a reaper
-        # reads only its own turn.
-        with suppress(Exception):
-            reg.finish(
-                run_id, exit_code=code, first=lifecycle.raw_index, expected_pid=process.pid,
-                expected_lifecycle_token=lifecycle.lifecycle_token,
-            )
-    except Exception:
-        with suppress(Exception):
-            reg.finish(
-                run_id, exit_code=None, first=lifecycle.raw_index, expected_pid=process.pid,
-                expected_lifecycle_token=lifecycle.lifecycle_token,
-            )
-    finally:
-        with suppress(Exception):
-            stderr_file.close()
-        lifecycle.exit_code = code
-        lifecycle.completed.set()
+    # A dispatcher is never parked between its child's collection and its record (`parking`).
+    with parking.PARKING.reaping(process.pid):
+        try:
+            code = process.wait()
+            if code:
+                record_turn_stderr(run_id, stderr_file)
+            # Its stream's mirror is the run-mirror holder's (`_mirror_pass` settles a run leaving the live set): a reaper
+            # reads only its own turn.
+            with suppress(Exception):
+                reg.finish(
+                    run_id, exit_code=code, first=lifecycle.raw_index, expected_pid=process.pid,
+                    expected_lifecycle_token=lifecycle.lifecycle_token,
+                )
+        except Exception:
+            with suppress(Exception):
+                reg.finish(
+                    run_id, exit_code=None, first=lifecycle.raw_index, expected_pid=process.pid,
+                    expected_lifecycle_token=lifecycle.lifecycle_token,
+                )
+        finally:
+            with suppress(Exception):
+                stderr_file.close()
+            lifecycle.exit_code = code
+            lifecycle.completed.set()
 
 
 def _reaped(lifecycle: ContinuationHandle) -> ContinuationHandle:
@@ -1479,6 +1481,26 @@ def _reaped(lifecycle: ContinuationHandle) -> ContinuationHandle:
                                         name=f"galaius-agent-reaper-{lifecycle.run_id[:8]}", daemon=True)
     lifecycle.reaper.start()
     return lifecycle
+
+
+class Adopted:
+    """A turn's child this process started before it was parked (`parking`): still its child, waited on again."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid, self.returncode = pid, None
+
+    def wait(self) -> int:
+        """Its exit code as `Popen` says it (negative: the signal that ended it)."""
+        if self.returncode is None:
+            _, status = os.waitpid(self.pid, 0)
+            self.returncode = os.waitstatus_to_exitcode(status)
+        return self.returncode
+
+
+def adopt_continuation(turn: parking.Turn) -> ContinuationHandle:
+    """The lifecycle of a turn this process kept while parked, its reaper started again."""
+    os.set_inheritable(turn.stderr_fd, False)
+    return _reaped(ContinuationHandle(turn.run_id, Adopted(turn.pid), turn.raw_index, os.fdopen(turn.stderr_fd, "r+b"), turn.lifecycle_token))
 
 
 def ended_continuation(turn: deciding.Turn, code: int | None, stderr: str) -> ContinuationHandle:

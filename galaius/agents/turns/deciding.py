@@ -30,6 +30,9 @@ from galaius.host.processes import process_exited, process_started
 
 log = logging.getLogger(__name__)
 
+#: A dispatcher's program: `rust/front`'s `hub serve`, or `agent_queue.serve`.
+Kind = Literal["native", "python"]
+
 #: How long the native program may take to say whether it dispatches (`serves`).
 PROBE_SECONDS = 20.0
 
@@ -203,12 +206,12 @@ def native_command(program: str, token: str, gates: str, interpreter: str, oom_s
     return [program, "hub", "serve", token, gates, interpreter, *([] if oom_score is None else [str(oom_score)])]
 
 
-def native(pid: int) -> bool:
-    """Whether process `pid` is a native dispatcher, by its own command line (one an older galaius's became included)."""
+def kind(pid: int) -> Kind:
+    """Which dispatcher process `pid` is, by its own command line: true once it has become it, not while it starts."""
     try:
-        return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[1:3] in ([b"hub", b"serve"], [b"hub", b"park"])
+        return "native" if Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[1:3] == [b"hub", b"serve"] else "python"
     except OSError:
-        return False
+        return "python"
 
 
 def serving_token(arguments: Sequence[bytes]) -> str | None:

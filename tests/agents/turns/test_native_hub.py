@@ -1,8 +1,9 @@
-"""The native dispatcher (`rust/front`, `hub serve` and `hub park`) with a decider that says what each test scripts: it
+"""The native dispatcher (`rust/front`, `hub serve`) with a decider that says what each test scripts: it
 starts a turn, collects it, asks again when what a run waits for changed, and keeps no decider meanwhile."""
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -11,8 +12,11 @@ from pathlib import Path
 
 import pytest
 
+from galaius.agents import agent_queue
 from galaius.agents.turns import deciding
 from galaius.config.place_rules import PLACE_RULES
+from galaius.config.settings import Config
+from galaius.config.user import UserConfig
 
 ROOT = Path(__file__).resolve().parents[3]
 FRONT = Path(os.environ.get("GALAIUS_FRONT_BIN") or ROOT / "rust" / "target" / "release" / "galaius-front")
@@ -119,22 +123,24 @@ def test_an_ask_lost_with_its_decider_is_asked_again(scene):
     assert again["at"] - first["at"] >= PLACE_RULES.hub.decider_retry_seconds - 1
 
 
-def test_a_python_dispatcher_begun_before_it_becomes_it_with_its_children(scene):
-    """An older galaius's dispatcher, parking: the same process, its turn's child still its own."""
-    scene.hand("r")
-    scene.decides("rest = drained(ask.run_id)")
-    launcher = textwrap.dedent(f"""\
-        import json, os, subprocess, sys, tempfile
-        errors = tempfile.TemporaryFile()
-        child = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.stderr.write('boom'); sys.stderr.flush(); time.sleep(2); sys.exit(3)"], stderr=errors)
-        os.set_inheritable(errors.fileno(), True)
-        kept = {{"token": "token", "turns": [{{"run_id": "r", "item_id": "i", "pid": child.pid, "raw_index": 0, "lifecycle_token": "t", "stderr_fd": errors.fileno()}}], "queued": []}}
-        os.execv({str(FRONT)!r}, [{str(FRONT)!r}, "hub", "park", json.dumps(kept), {scene.gates!r}, {str(scene.python)!r}])
-        """)
-    process = subprocess.Popen([sys.executable, "-c", launcher], env={**os.environ, "HOME": str(scene.home)})
-    assert process.wait(timeout=60) == 0
-    [ended] = scene.asks()
-    assert (ended["kind"], ended["code"], ended["stderr"]) == ("ended", 3, "boom"), "asked once, when its turn ended"
+@pytest.mark.parametrize("said, here, wanted", [(None, "false", False), ("true", "false", True), ("false", "true", False), (None, "true", True)])
+def test_the_config_file_says_which_dispatcher_starts(said, here, wanted, monkeypatch, tmp_path):
+    """Every process of the computer starts the same kind, whatever an older one still holds in its environment."""
+    config = tmp_path / "config.env"
+    config.write_text("" if said is None else f"GALAIUS_AGENT_NATIVE_DISPATCHER={said}\n")
+    monkeypatch.setattr(UserConfig, "PATH", config)
+    monkeypatch.setenv("GALAIUS_AGENT_NATIVE_DISPATCHER", here)
+    assert agent_queue.native_wanted() is wanted
+    assert Config.model_fields["agent_native_dispatcher"].default is False
+
+
+def test_it_ends_with_its_registry(scene):
+    scene.hand(current=True)
+    scene.decides("rest = None")
+    hub = scene.start()
+    time.sleep(1)
+    shutil.rmtree(scene.agents)
+    assert hub.wait(timeout=PLACE_RULES.hub.idle_seconds + 20) == 0
 
 
 def test_no_decider_stays_while_a_turn_works(scene):
@@ -143,12 +149,12 @@ def test_no_decider_stays_while_a_turn_works(scene):
         rest = turn(ask, "import time; time.sleep(600)") if nth == 1 else drained(ask.run_id)
         """)
     hub = scene.start()
-    assert deciding.native(hub.pid) and not deciding.native(os.getpid())
     children = Path(f"/proc/{hub.pid}/task/{hub.pid}/children")
     try:
         until = time.time() + 30
         while not scene.asks() and time.time() < until:
             time.sleep(0.2)
+        assert (deciding.kind(hub.pid), deciding.kind(os.getpid())) == ("native", "python")
         time.sleep(PLACE_RULES.hub.decider_idle_seconds + 5)
         [child] = children.read_text().split()   # the turn alone
         kept = next(line for line in Path(f"/proc/{hub.pid}/status").read_text().splitlines() if line.startswith("RssAnon"))

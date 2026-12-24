@@ -414,6 +414,11 @@ class Config(BaseSettings):
     # Compile the native program (`rust/front`) on this computer for the active release, from the public commit it names, at
     # the lowest priority; Linux with cargo and a C compiler only (`galaius.upgrade.native`). Off: the Python path.
     native_build: bool = True
+    # The process every message to an agent goes through is the native program (`galaius-front hub serve`), where the active
+    # runtime holds it; off: the Python one (`agent_queue.serve`). Read when a dispatcher starts: one already running keeps its
+    # runs to their end, and new ones go to a dispatcher of the kind asked for. The config file's word wins over a variable's
+    # (`agent_queue.native_wanted`): every galaius process of the computer has to read the same one.
+    agent_native_dispatcher: bool = False
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
     vlm_min_dim: int = VLM_MIN_DIM_DEFAULT
     detection_max_retries: int = 3  # judge-driven re-detection passes to recover missed elements
