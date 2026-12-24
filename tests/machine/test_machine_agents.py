@@ -613,7 +613,9 @@ def test_a_file_kept_by_the_run_that_took_over_a_web_conversation_is_served(base
     """2026-12-23: a conversation started from the web had gone on in new runs (its context full, another login: `AgentRun.successor`),
     none of them in this PC's list, so the PC refused both files of a mail the last one wrote. The file of any run of that
     conversation is served, whole, with where it was found, whatever its size and age; never a run recorded under another
-    session (another PC's, an editor's), nor one no link leads to; and only its files: it is still not stopped by its id."""
+    session (another PC's, an editor's), nor one no link leads to; and it is read
+    and stopped by the same rule as its files (2026-12-24: an agent listed at work, launched by the run that took over, opened
+    on « not started from the web on this computer »)."""
     from galaius_core import FileStory, HandedFile, MACHINE_AGENT_MEDIA, file_key
     agents = _agents(base, tmp_path, run_agents=False)
     first, second, last, child = (str(uuid4()) for _ in range(4))
@@ -635,8 +637,12 @@ def test_a_file_kept_by_the_run_that_took_over_a_web_conversation_is_served(base
     else:
         with pytest.raises(PermissionError, match="not started from the web"):
             _answer(agents, _request("media", run_id=maker, name=key))
-    with pytest.raises(PermissionError, match="not started from the web"):
-        _answer(agents, _request("stop", run_id=maker))
+    for act in ("tail", "logs", "stop"):
+        if served:
+            assert _answer(agents, _request(act, run_id=maker)) is not None
+        else:
+            with pytest.raises(PermissionError, match="not started from the web"):
+                _answer(agents, _request(act, run_id=maker))
 
 
 @pytest.mark.parametrize(("case", "served"), [

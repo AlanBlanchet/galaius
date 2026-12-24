@@ -828,10 +828,9 @@ class MachineAgents(BaseModel):
             reg.leaving(str(request.run_id))
         return MachineAgentAnswer(request_id=request.id, run_id=request.run_id, detail="moved" if request.to is not None else "kept here")
 
-    def _require_run(self, run_id: UUID, *, files: bool = False) -> reg.AgentRun:
-        """Run `run_id`, refused unless the web may read, message or stop it (`WebRuns.run`); `files`: unless it may read its
-        files (`WebRuns.file_holder`)."""
-        run = (self.runs.file_holder if files else self.runs.run)(str(run_id))
+    def _require_run(self, run_id: UUID) -> reg.AgentRun:
+        """Run `run_id`, refused unless the web may read, message or stop it (`WebRuns.run`)."""
+        run = self.runs.run(str(run_id))
         if run is None:
             raise AgentRefused("not_here", "this run was not started from the web on this computer")
         return run
@@ -948,7 +947,7 @@ class MachineAgents(BaseModel):
         kept = media_kind(request.name, request.as_file) == "file"
         linked_as = AccountHoldings().linked_as(request.machine.id)
         run = reg.get_run(str(request.run_id)) if kept and any(reg.RunFiles.handed_over(str(request.run_id), request.name, machine) for machine in linked_as) else None
-        run = run or self._require_run(request.run_id, files=True)
+        run = run or self._require_run(request.run_id)
         if kept:
             data, size = self._plain_file(reg.RunFiles.path(run.run_id, request.name), "file", request.offset)
             held = reg.RunFiles.entry(run.run_id, request.name) if not request.offset else None
