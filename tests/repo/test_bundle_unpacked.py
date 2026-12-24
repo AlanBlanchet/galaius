@@ -64,6 +64,6 @@ def test_an_archives_bytes_before_our_own_files_are_the_last_releases(tmp_path: 
         with tarfile.open(path) as archive:
             names = [member.name for member in archive]
             assert set(names[-4:]) == {
-                str(site / name) for name in (f"galaius-{version}.dist-info", f"galaius-{version}.dist-info/METADATA", "galaius", "galaius/a.py")}
-            assert archive.extractfile(str(site / "galaius/a.py")).read() == version.encode() * 7000
+                (site / name).as_posix() for name in (f"galaius-{version}.dist-info", f"galaius-{version}.dist-info/METADATA", "galaius", "galaius/a.py")}
+            assert archive.extractfile((site / "galaius/a.py").as_posix()).read() == version.encode() * 7000
     assert heads[0] == heads[1] and len(heads[0]) > 100 and wholes[0] != wholes[1]

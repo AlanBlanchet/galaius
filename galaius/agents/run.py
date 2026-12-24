@@ -1889,6 +1889,7 @@ async def run_agent(
     origin: reg.RunOrigin | None = None,
     asked_on: tuple[str, UUID | None] | None = None,
     own_task: str = "",
+    project_id: UUID | None = None,
 ) -> RunHandle:
     """Spawn an agent run and register it, returning as soon as it is alive. `reasoning`: the effort a person set on this
     conversation, over its role's.
@@ -1906,6 +1907,9 @@ async def run_agent(
     (`_quota_probe`) is looked through: a caller that has the run to show answers there, and what follows (a refused candidate
     giving way to the next ranked one, the end of the walk, a start that fails) is the run's own, read on its record. Called under
     the caller's own `run_id` only (`named`): a child started ahead brings an id of its own, so no id is promised before the walk ends.
+
+    ``project_id`` is the project the start names (`AgentStartSpec.project`): its team is on the first card (`relations.card`),
+    drawn before the server hears of the run.
 
     ``profile`` names one of the OPERATOR's own profiles (``GALAIUS_PROFILE_*`` in config),
     deciding what this agent runs on — so the critic can sit on a local model while the reviewer
@@ -2354,7 +2358,7 @@ async def run_agent(
             child = reg.AgentRun(run_id=child_id, provider=candidate_provider.name, name=label, agent=agent, task=task,
                                  parent_run_id=parent, asked_by=asked_by, inherited_asks=dict(inherited_asks or {}),
                                  started_at=time.time())
-            return f"{brief}{relations.card(child)}\n\n{task}"
+            return f"{brief}{relations.card(child, project_id=project_id)}\n\n{task}"
         # argv built AFTER the model is decided: used to build first with raw text, so a criterion,
         # a `@profile` or a routed `ollama/x` id reached the binary unresolved while the resolved
         # name went only into the env and run record.
