@@ -18,7 +18,7 @@ struct Said;
 
 impl log::Log for Said {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        let named = ["galaius", "gpui_wgpu"].iter().any(|part| metadata.target().starts_with(part));
+        let named = ["galaius", "gpui_renderer_wgpu"].iter().any(|part| metadata.target().starts_with(part));
         metadata.level() <= if named { log::Level::Info } else { log::Level::Warn }
     }
 

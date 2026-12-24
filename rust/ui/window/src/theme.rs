@@ -102,7 +102,7 @@ impl Theme {
                 selection = primary_ground, ring = primary_border, caret = text_strong, popover = panel, popover_foreground = text,
                 danger = danger, success = success, warning = warning, info = info, list = panel, list_hover = hover,
                 list_active = primary_ground, scrollbar = page, scrollbar_thumb = border_weak, scrollbar_thumb_hover = border,
-                sidebar = panel, sidebar_border = border_weak, sidebar_foreground = text, title_bar = panel, title_bar_border = border_weak,
+                table_head = raised, table_head_foreground = text_strong, sidebar = panel, sidebar_border = border_weak, sidebar_foreground = text, title_bar = panel, title_bar_border = border_weak,
             }
             kit.font_family = body.into();
             kit.mono_font_family = code.into();
