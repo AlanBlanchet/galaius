@@ -5,6 +5,8 @@
 // Opened from the Start menu, the program shows its window alone: no console beside it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(target_os = "linux")]
+mod dropped;
 mod instance;
 mod pages;
 mod rules;

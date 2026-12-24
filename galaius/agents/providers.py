@@ -133,7 +133,11 @@ def _summarise_input(value) -> str:
         return _clip(str(value), 300)
     lead = ("command", "file_path", "path", "pattern", "url", "query", "prompt")
     keys = [k for k in lead if k in value] + [k for k in value if k not in lead]
-    return _clip(" ".join(f"{k}={value[k]!r}" for k in keys[:4]), 300)
+    line = " ".join(f"{k}={value[k]!r}" for k in keys[:4])
+    # The sentence its agent wrote for the call is what a person reads of it: a long command never cuts it off.
+    if len(line) > 300 and value.get("description"):
+        line = " ".join(f"{k}={value[k]!r}" for k in ["description", *(k for k in keys if k != "description")][:4])
+    return _clip(line, 300)
 
 
 @dataclass(frozen=True)
