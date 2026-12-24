@@ -1123,7 +1123,7 @@ class MachineAgents(BaseModel):
                     pulled = await asyncio.to_thread(stack.enter_context, self._pulled(request.files)) if request.files else ()
                     # Kept under the id the run will have, before it starts: its brief names where each is.
                     kept = await asyncio.to_thread(reg.RunFiles.attach, str(run_id), pulled) if pulled else ()
-                    brief = request.text + await asyncio.to_thread(agent_queue.handed_lines, kept, None if fence is not None else str(run_id))
+                    brief = request.text + await asyncio.to_thread(agent_queue.handed_lines, kept, str(run_id), fence)
                     with reg.session_context(self.session, environment=environment), self.staged(request.images) as images:
                         # The launcher's supervisor window (not the terminal's 20 s): the run shows at
                         # once; a quota refusal after it is that run's failure, in the list.
@@ -1143,6 +1143,8 @@ class MachineAgents(BaseModel):
                     self.reviews.discard(review)
                 if request.files:
                     reg.RunFiles.drop(str(run_id))
+                    if fence is not None:
+                        shutil.rmtree(fence.joined, ignore_errors=True)
                 raise
             if self.followups is not None:
                 self.followups.follow(handle.run_id, handle.process, environment=environment)

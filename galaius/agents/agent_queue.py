@@ -51,6 +51,7 @@ from galaius.host.processes import process_started, share_malloc_arenas
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
 
 if TYPE_CHECKING:
+    from galaius.isolation.fence import FenceSpec
     from galaius.agents.run import ContinuationHandle
     from galaius.agents.spawn_line import SpawnLine
     from galaius.machine.editors import EditorConversations
@@ -214,18 +215,20 @@ FILED_OPENING = 2_000
 FILES_PER_MESSAGE = 10
 
 
-def handed_lines(files: tuple[HandedFile, ...], reader: str | None = None) -> str:
+def handed_lines(files: tuple[HandedFile, ...], reader: str | None = None, fence: FenceSpec | None = None) -> str:
     """The lines a message ends with for the kept files it hands over: each key, its name, who made it and from what; none: nothing.
-    `reader`: the run they are kept for when it reads this computer's own files (no fence): a file the person joined is named where it
-    is too (`RunFiles.opened`), so any role reads it at once, galaius's tools still starting or not among its own."""
+    `reader`: the run they are kept for: a file the person joined is named where it is too (`RunFiles.opened`), so any role reads it at
+    once, galaius's tools still starting or not among its own. `fence`: the one that run is in. Its galaius server sees none of the
+    kept files, so no `open_file` writes one there: every file is named where the fence shows it, whoever made it."""
     if not files:
         return ""
-    lines = ["", "", "Files handed to you, each kept for you under its key (write one into your folder with open_file(key, path)):"]
+    lines = ["", "", "Files handed to you, each kept for you under its key "
+             f"({'write one into your folder with open_file(key, path)' if fence is None else 'read each where it is, read-only'}):"]
     for file in files:
         made = "the person" if file.story.maker == OWNER_MAKER else f"run {file.story.maker[:8]}"
         origin = f", from {', '.join(file.story.sources)}" if file.story.sources else ""
         replaced = f", replacing {file.story.replaces}" if file.story.replaces else ""
-        place = f"  here: {reg.RunFiles.opened(reader, file.key)}" if reader is not None and file.story.maker == OWNER_MAKER else ""
+        place = f"  here: {reg.RunFiles.opened(reader, file.key, fence)}" if reader is not None and (fence is not None or file.story.maker == OWNER_MAKER) else ""
         lines.append(f"- {file.key}  {file.name}  (made by {made}{origin}{replaced}){place}")
     return "\n".join(lines)
 
@@ -288,7 +291,7 @@ class MessageTurn(QueuedTurn):
         message = reg.message_for(run.run_id, message_id)
         if message is None:
             return None
-        text = (message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run))) + handed_lines(message.files, None if run.fence is not None else run.run_id)
+        text = (message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run))) + handed_lines(message.files, run.run_id, run.fence)
         return "\n\n".join(part for part in (None if mid_turn else card(run), heading(message, run, mid_turn=mid_turn), self._inline(run, text)) if part)
 
     def _inline(self, run: reg.AgentRun, text: str) -> str:
@@ -383,7 +386,7 @@ class EditorTurn(MessageTurn):
         message = reg.message_for(run.run_id, message_id)
         if message is None:
             return None
-        text = self._inline(run, reg.RunFiles.mentioned(message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run)), run.run_id, message.files))
+        text = self._inline(run, reg.RunFiles.mentioned(message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run)), run.run_id, message.files, run.fence))
         return "\n\n".join(part for part in (heading(message, run, mid_turn=mid_turn), text) if part)
 
     def held_elsewhere(self, run: reg.AgentRun) -> tuple[EditorConversations, AgentRefused] | None:

@@ -424,6 +424,12 @@ class FenceSpec(BaseModel):
     #: their levels say — the PC switch's « Les agents ne modifient aucun fichier, même dans les dossiers « Modifier » ».
     reads_only: bool = False
 
+    @property
+    def joined(self) -> Path:
+        """The runner-owned folder of the files handed to this run (`RunFiles.opened`), its own alone: bound read-only at its own
+        path, the folder and not each file, so one handed while a turn runs is there too."""
+        return self.state / "joined"
+
     def places(self) -> PlaceMap:
         levels = self.levels
         if self.levels_file is not None:
@@ -486,6 +492,7 @@ class FenceSpec(BaseModel):
         if self.scratch is not None:
             binds.append(FenceBind(source=_private(self.scratch), target=self.scratch, writable=True))
         binds += self._tool_state(home)
+        binds.append(FenceBind(source=_private(self.joined), target=self.joined, writable=False))
         binds += [FenceBind(source=found, target=found, writable=False) for found in dict.fromkeys(Path(path) for path in shown)
                   if found.is_file() and not found.is_symlink() and not any(bind.target == found for bind in binds)]
         # Read-only: a run's galaius server launches the browsers this PC installed, never installs one (no egress, no write).

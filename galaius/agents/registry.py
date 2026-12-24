@@ -1184,9 +1184,17 @@ class RunFiles:
     MENTION: ClassVar[str] = "[Fichier joint « {name} » : {path}]"
 
     @classmethod
-    def opened(cls, run_id: str, key: str) -> Path:
+    def opened(cls, run_id: str, key: str, fence: FenceSpec | None = None) -> Path:
         """A copy of the file run `run_id` holds under `key`, under a name ending as the file's does: a reader told a path picks how to
-        read it by that ending (a PDF, a picture). A copy, so what is written to it never changes what the run keeps."""
+        read it by that ending (a PDF, a picture). A copy, so what is written to it never changes what the run keeps. `fence`: the
+        one that run is in, which hides this folder: the copy is then in the folder it shows (`FenceSpec.joined`)."""
+        if fence is not None:
+            kept, copy = cls.path(run_id, key), fence.joined / key
+            if not copy.is_file():
+                fence.joined.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with PinnedDirectory.open(fence.joined) as folder:
+                    _replace_in(folder, copy.name, file_parts(kept))
+            return copy
         ending = PurePosixPath(key).suffix
         copy = agents_dir() / f"{_safe_run_id(run_id)}.file.{key}.open{'.txt' if ending == '.json' else ending}"   # never `*.json`: a run's record is
         if not copy.is_file():
@@ -1194,9 +1202,9 @@ class RunFiles:
         return copy
 
     @classmethod
-    def mentioned(cls, text: str, run_id: str, files: Iterable[HandedFile]) -> str:
-        """`text`, then one line naming each file run `run_id` holds and where it is (`opened`)."""
-        return "\n".join([*([text] if text.strip() else []), *(cls.MENTION.format(name=file.name, path=cls.opened(run_id, file.key)) for file in files)])
+    def mentioned(cls, text: str, run_id: str, files: Iterable[HandedFile], fence: FenceSpec | None = None) -> str:
+        """`text`, then one line naming each file run `run_id` holds and where it is (`opened`, in its `fence` if it has one)."""
+        return "\n".join([*([text] if text.strip() else []), *(cls.MENTION.format(name=file.name, path=cls.opened(run_id, file.key, fence)) for file in files)])
 
     @staticmethod
     def entry_path(run_id: str, key: str) -> Path:

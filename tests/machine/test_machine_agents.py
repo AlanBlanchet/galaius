@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from galaius_core import refusal_of, MACHINE_AGENT_REQUESTS, PcFeature, PcFeatures, PROJECTS_ROOT, AgentDeclined, AgentProviderState, MachineAgentAnswer, WebFull, MachineAgentModel, MachineAgentRequest, MachineAgentSettingsUpdate, MachineWorkspaceJob, SubscriptionLimits, WebLoad, MachineRef, ScreenAssertion, ScreenOpenRequest, ScreenReadiness, ScreenStatusRequest
 from galaius.desktop.screen.desk import ScreenDesk
-from galaius.isolation.fence import FenceTrialUnanswered
+from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered
 from galaius.machine.programs import AgentPrograms
 from galaius import editor_hook
 from galaius.host import file_lock
@@ -117,14 +117,15 @@ def _launches(monkeypatch: pytest.MonkeyPatch, run_id: UUID | None = None) -> li
 @pytest.mark.parametrize("fenced", [False, True])
 def test_a_start_carrying_files_names_each_where_its_run_reads_it_and_a_refused_start_keeps_none(
         base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fenced: bool) -> None:
-    """A run that reads this computer's files is told where each is before its first turn, whatever tools its role lists; a fenced one,
-    which sees none of galaius's own folder, is told the key `open_file` takes. A start that never got a run leaves no file behind."""
+    """A run is told where each file is before its first turn, whatever tools its role lists: beside its record, or for a fenced one,
+    which sees none of galaius's own folder, in the one folder its fence shows. A start that never got a run leaves no file behind."""
+    fence = FenceSpec(working_directory=tmp_path, start=tmp_path, state=tmp_path / "fence-state") if fenced else None
     seen = _launches(monkeypatch)
     body, bodies = b"%PDF-1.7 what he dropped", []
     key = file_key(body, ".pdf")
     monkeypatch.setattr(WorkspaceTransfers, "pull_file", lambda self, asked, target: target.write_bytes(body))
     if fenced:
-        monkeypatch.setattr(MachineAgents, "_prepare_start", lambda self, request, pinned: (base / "project", 0, SimpleNamespace(), None))
+        monkeypatch.setattr(MachineAgents, "_prepare_start", lambda self, request, pinned: (base / "project", 0, fence, None))
     agents = _agents(base, tmp_path)
 
     def start():
@@ -135,7 +136,8 @@ def test_a_start_carrying_files_names_each_where_its_run_reads_it_and_a_refused_
     run_id, task = seen[0]["run_id"], seen[0]["task"]
     assert task.startswith("read it") and key in task and "Devis.pdf" in task
     assert reg.RunFiles.path(run_id, key).read_bytes() == body
-    assert [Path(found).read_bytes() for found in re.findall(r"here: (\S+)", task)] == ([] if fenced else [body])
+    (named,) = map(Path, re.findall(r"here: (\S+)", task))
+    assert named.read_bytes() == body and named.suffix == ".pdf" and named.parent == (fence.joined if fenced else reg.agents_dir()) and ("open_file" in task) is not fenced
 
     async def refused(*_args, **_options):
         raise ValueError("no model answers")
@@ -144,7 +146,7 @@ def test_a_start_carrying_files_names_each_where_its_run_reads_it_and_a_refused_
     before = {path.name for path in reg.agents_dir().glob("*.file.*")}
     with pytest.raises(RuntimeError, match="no model answers"):
         start()
-    assert {path.name for path in reg.agents_dir().glob("*.file.*")} == before
+    assert {path.name for path in reg.agents_dir().glob("*.file.*")} == before and not (fenced and fence.joined.exists())
 
 
 @pytest.mark.parametrize(("roots", "usable", "refused"), [
