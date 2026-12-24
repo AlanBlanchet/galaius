@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use super::turn::{Child, Ended, Turn};
 use crate::folder::{AgentsFolder, Stamp};
 use crate::line::{Place, Verdict};
 use crate::records::{Kept, Queue, RunRecord};
 use crate::rules::RULES;
-use crate::turn::{Child, Ended, Turn};
 use crate::watch::{Vigil, Watch};
 
 /// `deciding.Rest`, as a decider says it.

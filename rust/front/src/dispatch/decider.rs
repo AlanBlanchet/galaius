@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::rest::Told;
+use super::rest::Told;
+use super::turn::{Start, Turn};
 use crate::rules::RULES;
-use crate::turn::{Start, Turn};
 
 /// What is asked of a run (`deciding.Ask.kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

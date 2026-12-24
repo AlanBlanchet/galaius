@@ -38,7 +38,7 @@ same children and settles them. A message handed to a parked dispatcher therefor
 
 On, `hub serve`, for as long as runs are handed to it. It starts each turn's child, keeps the end of its error output,
 collects it, and waits: for the turn's end, for a place in line, for a run at work elsewhere, for an instant
-(`rest::Waits`). What a run needs next is asked of a decider (`decider::Decide`), a Python process that answers one ask at a
+(`dispatch::rest::Waits`). What a run needs next is asked of a decider (`dispatch::decider::Decide`), a Python process that answers one ask at a
 time (`galaius.agents.turns.deciding`), four at most, gone `decider_idle_seconds` after its last one. A decider that dies is
 replaced and asked again, each time later.
 
