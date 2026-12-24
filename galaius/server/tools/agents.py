@@ -21,7 +21,7 @@ from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
 from galaius.machine.peer.words import pick, place
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
-from galaius_core import CRITICALITIES, NEWS, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
+from galaius_core import CRITICALITIES, NEWS, NEWS_FILES_MAX, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
 from pydantic import ValidationError
 
 from galaius.agents import lending, messaging, registry as reg
@@ -36,6 +36,7 @@ from galaius.agents.conversations import ConversationAnswers, ConversationScope
 from galaius.agents.providers import PROVIDERS, available_providers, provider_caveat_note, provider_for
 from galaius.agents.run import load_policy, run_agent
 from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine, StartNew
+from galaius.media.files import NewsFiles
 from galaius.server.core import instrumented, mcp, offloaded, shown_sites
 
 logger = logging.getLogger(__name__)
@@ -653,7 +654,7 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
 
 @mcp.tool(category="agents")
 @instrumented
-async def tell_owner(subject: str, news: str, why: str, link: str | None = None) -> str:
+async def tell_owner(subject: str, news: str, why: str, link: str | None = None, files: list[str] | None = None) -> str:
     """Tell the owner ONE important thing without asking him anything: a finding he should know, a concern, an idea, a strategy
     worth his time. It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he
     wants, from any of them, and his words reach you later as a message from him. Only the important, never progress. From an
@@ -665,8 +666,12 @@ async def tell_owner(subject: str, news: str, why: str, link: str | None = None)
     news: one line, the news itself.
     why: one line, why it matters to him.
     link: an https address to open, if any.
+    files: what he reads with it, opened beside your words: a PDF, a picture, a sheet (up to 20, 100 MiB each), each by its path in your
+        working folder, whole or relative. He gets each as it is now. Never a hidden file, a credential store, a link, nor a file
+        naming or holding a secret: one refused, nothing is told. The same news again passes only with a file it did not have, and
+        takes the place of the first.
     """
-    return await asyncio.to_thread(_tell, subject, news, why, link)
+    return await asyncio.to_thread(_tell, subject, news, why, link, tuple(files or ()))
 
 
 def _telling_run() -> str | None:
@@ -681,8 +686,9 @@ def _telling_run() -> str | None:
     return roots[-1].run_id if roots else None
 
 
-def _tell(subject: str, news: str, why: str, link: str | None) -> str:
-    """`tell_owner`'s posting: a news item (`OwnerQuestion`, kind `news`) on the asking run's record, beside its questions."""
+def _tell(subject: str, news: str, why: str, link: str | None, files: tuple[str, ...] = ()) -> str:
+    """`tell_owner`'s posting: a news item (`OwnerQuestion`, kind `news`) on the asking run's record, beside its questions, its files kept
+    by that run (`NewsFiles`) once nothing refuses it."""
     if (no_one := messaging.no_one()) is not None:
         return f"ERROR: {no_one}"
     if (run_id := _telling_run()) is None:
@@ -693,13 +699,19 @@ def _tell(subject: str, news: str, why: str, link: str | None) -> str:
         problems = posted.unclear()
     except ValidationError as error:
         problems = tuple(f"{'.'.join(map(str, problem['loc'])) or 'news'}: {problem['msg']}" for problem in error.errors())
+    if len(files) > NEWS_FILES_MAX:
+        problems += (f"files: {len(files)}, {NEWS_FILES_MAX} at most in one news",)
     if problems:
         return f"ERROR: not told: {'; '.join(problems)}."
     try:
-        reg.ask_owner(run_id, posted)
-    except reg.QuestionRefused as refused:
+        with NewsFiles.read(files) as read:
+            posted = posted.model_copy(update={"files": read.files})
+            reg.may_ask(run_id, posted)
+            read.keep(run_id)
+            reg.ask_owner(run_id, posted)
+    except (reg.QuestionRefused, ValueError, OSError) as refused:
         return f"ERROR: not told: {refused}."
-    return (f"Told the owner: news {posted.short}, a card in his conversation and a notification on his devices. Keep working; a reply "
+    return (f"Told the owner: news {posted.short}{f' with {len(posted.files)} file(s)' if posted.files else ''}, a card in his conversation and a notification on his devices. Keep working; a reply "
             f"from him arrives later as a message opening « [question {posted.short}] ».")
 
 

@@ -7,6 +7,7 @@ here, or one here the contract does not name, fails at import."""
 import csv
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,10 +23,10 @@ from email import message_from_bytes
 from email.message import EmailMessage
 from email.policy import default
 from pathlib import Path, PurePosixPath
-from typing import Annotated, BinaryIO, ClassVar, Literal, NamedTuple
+from typing import Annotated, BinaryIO, ClassVar, Literal, NamedTuple, Self
 
 from docx import Document
-from galaius_core import CREATE_FILE_TYPES, FILE_CONTENT_TYPES, FILE_KEY, KEPT_FILE_MAX, FileStory, HandedFile, file_key, key_suffix, project_hidden
+from galaius_core import ATTACHED_FILE_MAX, CREATE_FILE_TYPES, FILE_CONTENT_TYPES, FILE_KEY, KEPT_FILE_MAX, FileStory, HandedFile, NewsFile, file_key, key_suffix, project_hidden
 from docx.shared import Mm
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font
@@ -39,6 +40,8 @@ from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.account.caller import Caller
 from galaius.isolation.fence import INSTRUCTIONS, STEERING
 from galaius.host.pinned_directory import PinnedDirectory
+
+logger = logging.getLogger(__name__)
 
 #: One cell of a table: what a spreadsheet keeps as a value of its own type.
 Cell = str | int | float | bool | None
@@ -547,36 +550,104 @@ def secret_refusal(path: str) -> str | None:
     return None if word is None else f"{path}: its name says it holds a secret (« {word} »): a kept file is shown to everyone who reads this conversation"
 
 
-def keep(path: str, *, sources: Iterable[str] = (), replaces: str | None = None) -> Written:
-    """The file at `path` in the caller's working folder, of any format, kept under its key for the run asking (`reg.RunFiles`):
-    what a file made any other way (a shell, a program, another tool) becomes a file other agents are handed by key and the
-    person sees as a card. Read as any working file is (`_working`: no link, no hidden or credential-store name, its fence's
-    levels), at most `KEPT_FILE_MAX`. ValueError / PermissionError: why not; a person's own session keeps nothing."""
-    run = asking()
-    if run is None:
-        raise PermissionError("keep_file keeps a file for an agent run; this session is none")
+def _screened(path: str, into: Path, max_bytes: int) -> tuple[str, int]:
+    """The file at `path` in the caller's working folder copied to `into`: its key and its size. What leaves an agent's folder for the
+    person is read through this one gate: as any working file is (`_working`: no link, no hidden or credential-store name, its
+    fence's levels), its name saying no secret and no private key in it, at most `max_bytes`. ValueError / PermissionError: why not."""
     if any(project_hidden(part) for part in PurePosixPath(path).parts):
         raise ValueError(f"{path}: a hidden file or a credential store is never kept")
     if (said := secret_refusal(path)) is not None:
         raise ValueError(said)
+    size = copy_working(path, into, max_bytes)
+    with into.open("rb") as handle:
+        if _PRIVATE_KEY.search(handle.read(SECRET_SCAN_BYTES)):
+            raise ValueError(f"{path}: it holds a private key: never kept")
+    return file_key(reg.file_parts(into), key_suffix(PurePosixPath(path).name)), size
+
+
+def _keep_copy(run_id: str, path: str, copied: Path, key: str, story: FileStory) -> None:
+    """The copy of `path` (`_screened`) kept for run `run_id`. Where it was found stays with it: a card showing it says so, whatever
+    name the agent gives it."""
+    reg.RunFiles.keep(run_id, copied, key_suffix(key), key, HandedFile(key=key, name=PurePosixPath(path).name, story=story.model_copy(update={"kept_from": path})))
+
+
+def keep(path: str, *, sources: Iterable[str] = (), replaces: str | None = None) -> Written:
+    """The file at `path` in the caller's working folder, of any format, kept under its key for the run asking (`reg.RunFiles`):
+    what a file made any other way (a shell, a program, another tool) becomes a file other agents are handed by key and the
+    person sees as a card. Read through `_screened`, at most `KEPT_FILE_MAX`. ValueError / PermissionError: why not; a person's own
+    session keeps nothing."""
+    run = asking()
+    if run is None:
+        raise PermissionError("keep_file keeps a file for an agent run; this session is none")
     story_of(run, sources, replaces)  # refused before anything is copied when it names a file this run does not hold
-    scratch = Path(tempfile.mkdtemp(prefix="keep-", dir=reg.agents_dir()))
-    try:
-        copied = scratch / "copy"
-        size = copy_working(path, copied, KEPT_FILE_MAX)
-        with copied.open("rb") as handle:
-            if _PRIVATE_KEY.search(handle.read(SECRET_SCAN_BYTES)):
-                raise ValueError(f"{path}: it holds a private key: never kept")
-        # Where it was found stays with it: a card sending it says so, whatever name the agent gives it.
-        story = story_of(run, sources, replaces, size).model_copy(update={"kept_from": path})
-        name = PurePosixPath(path).name
-        suffix = key_suffix(name)
-        key = file_key(reg.file_parts(copied), suffix)
-        reg.RunFiles.keep(run.run_id, copied, suffix, key, HandedFile(key=key, name=name, story=story))
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+    with _scratch() as scratch:
+        key, size = _screened(path, scratch / "copy", KEPT_FILE_MAX)
+        story = story_of(run, sources, replaces, size)
+        assert story is not None
+        _keep_copy(run.run_id, path, scratch / "copy", key, story)
     held = reg.RunFiles.entry(run.run_id, key)
     return Written(Caller.current().cwd.resolve() / path, size, key, held.story if held is not None else story)
+
+
+@contextmanager
+def _scratch() -> Iterator[Path]:
+    """A private folder of the registry's, gone at the end."""
+    scratch = Path(tempfile.mkdtemp(prefix="keep-", dir=reg.agents_dir()))
+    try:
+        yield scratch
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _in_folder(path: str) -> str:
+    """`path` as the caller's working folder names it, whether given whole or from that folder. ValueError: it is outside, or the
+    caller works in no folder of its own (a disk's root)."""
+    folder = Caller.current().cwd
+    if folder.resolve() == Path(folder.resolve().anchor):
+        raise ValueError(f"{path}: you work in no working folder of your own")
+    whole = Path(path) if Path(path).is_absolute() else folder / path
+    root = next((root for root in (folder, folder.resolve()) if whole.is_relative_to(root)), None)
+    if root is None or ".." in whole.parts:
+        raise ValueError(f"{path}: outside your working folder ({folder}): copy it there first")
+    return whole.relative_to(root).as_posix()
+
+
+class NewsFiles:
+    """The files a news comes with, copied out of its agent's folder (`_screened`) and kept nowhere yet: what is wrong with one stops
+    the news with nothing of it kept."""
+
+    def __init__(self, copies: tuple[tuple[str, Path, NewsFile], ...]) -> None:
+        self._copies = copies
+        self.files = tuple(file for _path, _copied, file in copies)
+
+    @classmethod
+    @contextmanager
+    def read(cls, paths: Iterable[str]) -> "Iterator[Self]":
+        """Each file at `paths` (whole, or from the working folder), in order, the same bytes once, each at most `ATTACHED_FILE_MAX`.
+        ValueError: every one refused, and why."""
+        with _scratch() as scratch:
+            found: dict[str, tuple[str, Path, NewsFile]] = {}
+            refused = []
+            for number, given in enumerate(paths):
+                try:
+                    path, copied = _in_folder(given), scratch / str(number)
+                    key, size = _screened(path, copied, ATTACHED_FILE_MAX)
+                except (ValueError, OSError) as error:
+                    refused.append(str(error) if given in str(error) else f"{given}: {error}")
+                    continue
+                found.setdefault(key, (path, copied, NewsFile(key=key, name=PurePosixPath(path).name[:200], size=size)))
+            if refused:
+                raise ValueError("; ".join(refused))
+            yield cls(tuple(found.values()))
+
+    def keep(self, run_id: str) -> None:
+        """Kept for run `run_id`, which carries the news, and handed to the web (`RunFiles.hand_to_web`), whatever started that run."""
+        for path, copied, file in self._copies:
+            _keep_copy(run_id, path, copied, file.key, FileStory(maker=run_id, at=time.time(), size=file.size))
+        try:
+            reg.RunFiles.hand_to_web(run_id, [file.key for file in self.files])
+        except (OSError, ValueError) as error:
+            logger.warning("run %s: its news' files are not recorded as handed to the web: %s", run_id[:8], error)
 
 
 def open_kept(key: str, path: str, *, replace: bool) -> Written:

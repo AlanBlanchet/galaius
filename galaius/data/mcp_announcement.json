@@ -689,7 +689,6 @@
      "inputSchema": {
       "$defs": {
        "QuestionOption": {
-        "additionalProperties": false,
         "description": "One answer he can tap: what it is, what happens for him when he picks it, and what that costs him.",
         "properties": {
          "label": {
@@ -797,7 +796,7 @@
     },
     {
      "name": "tell_owner",
-     "description": "Tell the owner ONE important thing without asking him anything: a finding he should know, a concern, an idea, a strategy\nworth his time. It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he\nwants, from any of them, and his words reach you later as a message from him. Only the important, never progress. From an\neditor conversation, also what your final answer says (something live, broken, answered): he does not read the editor. In a\nGalaius conversation the answer is already there: no card for it. No time estimate, day nor hour (his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with\nagent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.\n\nsubject: what it is about, a few words he knows (« coût des critiques visuels »).\nnews: one line, the news itself.\nwhy: one line, why it matters to him.\nlink: an https address to open, if any.",
+     "description": "Tell the owner ONE important thing without asking him anything: a finding he should know, a concern, an idea, a strategy\nworth his time. It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he\nwants, from any of them, and his words reach you later as a message from him. Only the important, never progress. From an\neditor conversation, also what your final answer says (something live, broken, answered): he does not read the editor. In a\nGalaius conversation the answer is already there: no card for it. No time estimate, day nor hour (his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with\nagent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.\n\nsubject: what it is about, a few words he knows (« coût des critiques visuels »).\nnews: one line, the news itself.\nwhy: one line, why it matters to him.\nlink: an https address to open, if any.\nfiles: what he reads with it, opened beside your words: a PDF, a picture, a sheet (up to 20, 100 MiB each), each by its path in your\n    working folder, whole or relative. He gets each as it is now. Never a hidden file, a credential store, a link, nor a file\n    naming or holding a secret: one refused, nothing is told. The same news again passes only with a file it did not have, and\n    takes the place of the first.",
      "inputSchema": {
       "properties": {
        "subject": {
@@ -823,6 +822,21 @@
         ],
         "default": null,
         "title": "Link"
+       },
+       "files": {
+        "anyOf": [
+         {
+          "items": {
+           "type": "string"
+          },
+          "type": "array"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Files"
        }
       },
       "required": [

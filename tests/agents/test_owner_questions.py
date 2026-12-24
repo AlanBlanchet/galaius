@@ -5,6 +5,7 @@ and closes on the one message of his that carries its answer id (owner 2026-11-0
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from galaius.agents import agent_queue, messaging
 from galaius.agents import registry as reg
 from galaius.agents.catalog import relations
 from galaius.agents.catalog.connection import CatalogConnectionError
+from galaius.machine.connection.store import MachineFile
 from tests.support import ScriptedProvider, install_provider, register_run, use_policy
 
 SUBJECT = "base de données preprod (serveur galaius)"
@@ -194,6 +196,115 @@ async def test_news_telling_a_time_is_refused_with_its_words(monkeypatch, news, 
 
     assert said.startswith("Told the owner") if refused is None else said.startswith("ERROR: not told") and refused in said
     assert len(reg.get_run("main-1").asking) == (refused is None)
+
+
+#: Owner 2026-12-24: « see the message / details / pdfs of the graphical charts ». A news with files, told from the agent's own folder.
+MACHINE = "7f0f6c54-54f4-4a0c-8a3e-0f7f4b6f2f10"
+CHARTS = "Graphic charts of the site", "Ten charts are ready to read.", "You pick the one to build."
+
+
+@pytest.fixture
+def folder(tmp_path, monkeypatch) -> Path:
+    """The telling run's working folder, on a computer linked to an account."""
+    register_run("main-1", name="main")
+    _asking(monkeypatch, "main-1")
+    monkeypatch.setattr(MachineFile, "read", staticmethod(lambda _path: SimpleNamespace(machine_id=MACHINE)))
+    (own := tmp_path / "own").mkdir()
+    monkeypatch.chdir(own)
+    return own
+
+
+def _kept() -> list[str]:
+    return sorted(path.name for path in reg.agents_dir().glob("*.file.*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("names", [
+    pytest.param([f"charts/chart {number}.pdf" for number in range(10)], id="ten-pdfs"),
+    pytest.param(["shot.png"], id="one-picture"),
+    pytest.param(["budget.xlsx"], id="one-spreadsheet"),
+])
+async def test_a_news_comes_with_its_files_kept_for_the_web(folder, names):
+    for name in names:
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_bytes(name.encode())
+
+    said = await tools_agents.tell_owner(*CHARTS, files=[str(folder / name) for name in names[1:]] + [names[0], str(folder / names[0])])
+
+    (news,) = reg.get_run("main-1").asking
+    assert said.startswith("Told the owner") and [file.name for file in news.files] == [Path(name).name for name in (*names[1:], names[0])]
+    for file, name in zip(news.files, (*names[1:], names[0]), strict=True):
+        (folder / name).write_bytes(b"changed afterwards")
+        assert reg.RunFiles.path("main-1", file.key).read_bytes() == name.encode() and file.size == len(name.encode())
+        assert reg.RunFiles.handed_over("main-1", file.key, MACHINE)
+
+
+@pytest.mark.asyncio
+async def test_an_editor_coordinators_files_ride_with_its_news(tmp_path, monkeypatch):
+    """Its session is no agent run: the file is kept by the run its news rides on, read from the folder its editor works in."""
+    session = "0b9d2c4e-7a51-4f3e-9c2a-5e8f1d6a3b70"
+    register_run("root", session_id=session)
+    _asking(monkeypatch, None)
+    (tmp_path / "chart.pdf").write_bytes(b"%PDF chart")
+    with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=tmp_path, pid=os.getpid()).bound():
+        said = await tools_agents.tell_owner(*CHARTS, files=[str(tmp_path / "chart.pdf")])
+    assert said.startswith("Told the owner") and reg.RunFiles.holds("root", reg.get_run("root").asking[0].files[0].key)
+    with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=Path("/"), pid=os.getpid()).bound():
+        said = await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", files=[str(tmp_path / "chart.pdf")])
+    assert said.startswith("ERROR: not told") and "working folder" in said, "a session with no folder of its own sends none"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("path", "why"), [
+    pytest.param("../outside.pdf", "working folder", id="climbs-out"),
+    pytest.param("{outside}", "outside your working folder", id="absolute-outside"),
+    pytest.param("link.pdf", "", id="link-out"),
+    pytest.param("linked/outside.pdf", "", id="folder-linked-out"),
+    pytest.param(".env", "credential store", id="hidden"),
+    pytest.param("credentials.json", "", id="credential-store"),
+    pytest.param("api_token.txt", "holds a secret", id="named-a-secret"),
+    pytest.param("notes.txt", "private key", id="holds-a-key"),
+    pytest.param("gone.pdf", "no such file", id="gone"),
+    pytest.param("charts", "", id="a-folder"),
+    pytest.param("heavy.pdf", "100 MiB", id="too-heavy"),
+])
+async def test_a_file_it_may_not_send_stops_the_whole_news(folder, path, why):
+    """All or nothing: the news is not told, and no file of it, the good one included, is kept."""
+    outside = folder.parent / "outside.pdf"
+    for file in (outside, folder / "good.pdf", folder / ".env", folder / "credentials.json", folder / "api_token.txt"):
+        file.write_text("x")
+    (folder / "notes.txt").write_text("a\n-----BEGIN OPENSSH " + "PRIVATE KEY-----\n")
+    (folder / "link.pdf").symlink_to(outside)
+    (folder / "linked").symlink_to(folder.parent)
+    (folder / "charts").mkdir()
+    with open(folder / "heavy.pdf", "wb") as heavy:
+        heavy.truncate(100 * 1024 * 1024 + 1)
+
+    said = await tools_agents.tell_owner(*CHARTS, files=["good.pdf", path.format(outside=outside)])
+
+    assert said.startswith("ERROR: not told") and why in said and "good.pdf" not in said
+    assert not reg.get_run("main-1").asking and not _kept()
+
+
+@pytest.mark.asyncio
+async def test_more_files_than_a_news_holds_is_refused(folder):
+    said = await tools_agents.tell_owner(*CHARTS, files=[f"{number}.pdf" for number in range(21)])
+    assert said.startswith("ERROR: not told") and "20 at most" in said and not _kept()
+
+
+@pytest.mark.asyncio
+async def test_the_same_news_is_told_again_only_with_a_file_it_did_not_have(folder):
+    for name in ("one.pdf", "two.pdf"):
+        (folder / name).write_text(name)
+    assert (await tools_agents.tell_owner(*CHARTS)).startswith("Told the owner")
+    assert (await tools_agents.tell_owner(*CHARTS, files=["one.pdf"])).startswith("Told the owner")
+    (news,) = reg.get_run("main-1").asking
+    assert [file.name for file in news.files] == ["one.pdf"], "one card, the one that carries the file"
+
+    for again in ({"files": ["one.pdf"]}, {}):
+        assert "already told" in await tools_agents.tell_owner(*CHARTS, **again)
+    assert (await tools_agents.tell_owner(*CHARTS, files=["two.pdf"])).startswith("Told the owner")
+    assert [[file.name for file in item.files] for item in reg.get_run("main-1").asking] == [["two.pdf"]]
 
 
 @pytest.mark.asyncio
