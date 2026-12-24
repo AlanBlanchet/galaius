@@ -941,11 +941,26 @@ def _hub_change(change: Callable[[Hubs], Hubs]) -> Hubs:
         return changed
 
 
+def _runs_still(hub: Hub) -> bool:
+    return hub.started is not None and reg._alive(hub.pid) and process_started(hub.pid) == hub.started
+
+
+def lost_hub() -> str | None:
+    """The token of this PC's dispatcher when it is gone with runs still handed to it (`revive_orphans` hands them to another);
+    None while it runs, or left none."""
+    try:
+        seen = Hubs.model_validate_json(reg.shared_state_seen(HUB) or b"{}")
+    except ValueError:
+        return None   # kept aside by the next change
+    hub = seen.current
+    return hub.token if hub is not None and seen.runs.get(hub.token) and not _runs_still(hub) else None
+
+
 def _serving(hub: Hub | None) -> bool:
     """Whether `hub` is still that very process, on the runtime active now (`_dispatcher_matches`'s rule), and of the kind to
     start now (`_native_program`): `agent_native_dispatcher` switched, or the program come after its runtime (`upgrade.native`), new runs
     go to a new dispatcher and this one ends with those it has."""
-    return (hub is not None and hub.started is not None and reg._alive(hub.pid) and process_started(hub.pid) == hub.started
+    return (hub is not None and _runs_still(hub)
             and hub.interpreter == active_interpreter() and (hub.program() == "native") == (_native_program() is not None))
 
 

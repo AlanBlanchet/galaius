@@ -16,7 +16,7 @@ both ways, keeping what a new connection needs: the client's handshake, replayed
 - The server says `SWITCH` when a newer runtime's server should take this client: it has run
   nothing of this connection that is unanswered, so the relay connects to the endpoint it names,
   replays the handshake and resends what was pending.
-- The native relay (`rust/front`, `mcp relay`; `native_mcp_relay`) speaks the same, and is let go while quiet (`REST`).
+- The native relay (`rust/front`, `mcp relay`; `native_mcp_relay`) speaks the same.
 - A connection that drops otherwise is a crash: a request in flight is answered with an error
   (it may or may not have run), the relay connects again (a new session) and says so on stderr.
 
@@ -63,10 +63,6 @@ HELLO = "galaius/hello"
 LENT_RUN = "GALAIUS_LENT_RUN"
 #: The server's word that this connection moves to the endpoint in its params.
 SWITCH = "galaius/switch"
-#: The server's word that this connection is let go, only to a relay whose hello says `rests` (`rust/front`, `mcp relay`): nothing
-#: of it is held there, and what it sent since ran nothing. That relay keeps its client's session and connects again when
-#: the client next asks for something.
-REST = "galaius/rest"
 #: Prefix of the ids the relay gives its own requests (a replayed handshake, a confirmation).
 PRIVATE = "galaius-relay-"
 #: What of a relay's environment the server it starts keeps: who the user is, his desktop and the folders that
@@ -116,6 +112,15 @@ class Endpoint:
             raise
         return conn
 
+    def started(self) -> subprocess.Popen:
+        with open(self.log, "ab") as log:
+            server = subprocess.Popen(self.start, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd=os.path.expanduser("~"),
+                                      env={name: value for name, value in os.environ.items() if name in STARTER or name.startswith(STARTER_PREFIXES)})
+        # Its parent is this process until this process ends: left uncollected, it stays a zombie once it leaves, which off Linux
+        # reads as running to a liveness probe, so the runtime it ran would stay in use (2026-11-25 macOS runner).
+        threading.Thread(target=server.wait, daemon=True, name="relay-reaper").start()
+        return server
+
     def connect(self, wait: float) -> socket.socket:
         """A connection to the server, starting it first when nothing listens (one starter at a
         time: the others wait on the lock, then find it listening). OSError when none answers in `wait`."""
@@ -129,12 +134,7 @@ class Endpoint:
                 return self.dial()
             except OSError:
                 pass
-            with open(self.log, "ab") as log:
-                server = subprocess.Popen(self.start, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd=os.path.expanduser("~"),
-                                          env={name: value for name, value in os.environ.items() if name in STARTER or name.startswith(STARTER_PREFIXES)})
-            # Its parent is this process until this process ends: left uncollected, it stays a zombie once it leaves, which off Linux
-            # reads as running to a liveness probe, so the runtime it ran would stay in use (2026-11-25 macOS runner).
-            threading.Thread(target=server.wait, daemon=True, name="relay-reaper").start()
+            server = self.started()
             deadline = time.monotonic() + wait
             while time.monotonic() < deadline:
                 try:

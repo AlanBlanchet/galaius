@@ -1421,6 +1421,31 @@ def test_a_persons_expired_message_is_logged_shown_in_the_runs_transcript_and_fa
     assert len(told) == 1 and reg.get_run("r1").status == "failed"
 
 
+def test_the_queues_are_swept_at_the_first_look_after_the_dispatcher_died(monkeypatch):
+    """Every run of the computer waits on it: none waits out `QUEUES_SWEPT_SECONDS` for the next one."""
+    from galaius.agents.turns import handback
+    import subprocess
+    swept: list[int] = []
+    monkeypatch.setattr(agent_queue, "revive_orphans", lambda **_: swept.append(1) or [])
+    watch = handback.EndWatch()
+    watch.tick()
+    alive = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    hub = agent_queue.Hub(pid=alive.pid, started=agent_queue.process_started(alive.pid), token="t", interpreter="x")
+    try:
+        agent_queue._hub_change(lambda _: agent_queue.Hubs(current=hub, runs={"t": ("a",)}))
+        watch.tick()
+        assert len(swept) == 1, "it runs"
+    finally:
+        alive.kill()
+        alive.wait()
+    watch.tick()
+    watch.tick()
+    assert len(swept) == 2, "gone: swept at once, and not again at every look"
+    agent_queue._hub_change(lambda _: agent_queue.Hubs(current=hub.model_copy(update={"token": "u"}), runs={"u": ()}))
+    watch.tick()
+    assert len(swept) == 2, "gone with nothing left"
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the process list is /proc")
 def test_the_runs_handed_to_a_dispatcher_that_is_gone_are_dropped_when_another_starts():
     """2026-11-28: 48 dispatchers' tokens (247 run entries) had piled up in the shared state: a dispatcher killed, or the PC

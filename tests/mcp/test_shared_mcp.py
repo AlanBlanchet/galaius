@@ -340,29 +340,7 @@ def test_a_client_an_older_supervisor_hands_over_keeps_its_session(tmp_path):
         relay.stdin.close()
         relay.wait(10)
 
-def test_a_quiet_client_holds_no_server_and_finds_one_when_it_asks_again(endpoint, tmp_path, relay):
-    """The native relay keeps its client's session with no server; the Python one stays connected, as it always did."""
-    quick = {"GALAIUS_SHARED_MCP_REST_SECONDS": "1", "GALAIUS_SHARED_MCP_RESTED_SECONDS": "1", "GALAIUS_SESSION_ID": "conversation-a"}
-    client = Client(endpoint, quick, tmp_path)
-    try:
-        client.start()
-        names = [tool["name"] for tool in client.call("tools/list")["result"]["tools"]]
-        [first] = servers(endpoint)
-        deadline = time.time() + (30 if relay == "native" else 8)
-        while servers(endpoint) and time.time() < deadline:
-            time.sleep(0.2)
-        assert servers(endpoint) == ([] if relay == "native" else [first])
-        assert client.call("ping")["result"] == {} and len(servers(endpoint)) == (0 if relay == "native" else 1), "a ping needs no server"
-        assert client.tool("agent_list").startswith("Session conversation-a:"), "the same client, on the next server"
-        assert [tool["name"] for tool in client.call("tools/list")["result"]["tools"]] == names
-    finally:
-        client.close()
-    assert client.process.stderr.read().decode() == "", "nothing went wrong: nothing is said"
-
-
-def test_the_native_relay_asks_for_no_server_before_a_call_needs_one(endpoint, tmp_path, relay, monkeypatch):
-    if relay == "python":
-        pytest.skip("the Python relay connects at once")
+def test_a_relay_wakes_the_server_as_its_client_connects_and_answers_it_meanwhile(endpoint, tmp_path, relay):
     announced = McpAnnouncement.installed(Path(galaius.__file__).parents[1])
     if announced is None:   # an editable install: its snapshot read where it is
         announced = McpAnnouncement.read(Path(galaius.__file__).parent / "data" / "mcp_announcement.json").resolved("1.2.3", "1.0")
@@ -372,25 +350,41 @@ def test_the_native_relay_asks_for_no_server_before_a_call_needs_one(endpoint, t
     try:
         assert client.start()["result"]["capabilities"]["tools"]["listChanged"] is True
         listed = client.call("tools/list")["result"]["tools"]
+        assert not Path(endpoint["socket"]).exists(), "answered before a server listens"
         assert listed == announced.lists["tools/list"]["tools"] and [*listed[0]] == [*announced.lists["tools/list"]["tools"][0]], "in the order it was written"
-        assert client.call("ping")["result"] == {} and servers(endpoint) == [] and not ahead.exists()
-        kept = next(line for line in Path(f"/proc/{client.process.pid}/status").read_text().splitlines() if line.startswith("RssAnon"))
-        assert int(kept.split()[1]) < 3 * 1024, kept
-        assert client.tool("agent_list").startswith("Session conversation-a:") and len(servers(endpoint)) == 1
+        if relay == "native":
+            assert client.call("ping")["result"] == {} and not ahead.exists()
+            kept = next(line for line in Path(f"/proc/{client.process.pid}/status").read_text().splitlines() if line.startswith("RssAnon"))
+            assert int(kept.split()[1]) < 3 * 1024, kept
+        deadline = time.time() + 60
+        while not Path(endpoint["socket"]).exists() and time.time() < deadline:
+            time.sleep(0.1)
+        assert len(servers(endpoint)) == 1, "with no call asked"
+        assert client.tool("agent_list").startswith("Session conversation-a:")
     finally:
         client.close()
 
 
-def test_a_server_grown_too_large_leaves_its_clients_to_a_fresh_one(endpoint, tmp_path, relay):
-    client = Client(endpoint, {"GALAIUS_SHARED_MCP_RETIRE_MB": "1"}, tmp_path)
+@pytest.mark.skipif(sys.platform != "linux", reason="a server reads its own size in /proc")
+@pytest.mark.parametrize("asked", ["true", "false"])
+def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits_for(endpoint, tmp_path, monkeypatch, asked):
+    monkeypatch.setenv("GALAIUS_NATIVE_MCP_RELAY", asked)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    first = serve(endpoint, GALAIUS_SHARED_MCP_RETIRE_MB="1", GALAIUS_SHARED_MCP_START_SECONDS="6", GALAIUS_SHARED_MCP_OUTDATED_SECONDS="1")
+    client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
     try:
         client.start()
-        [first] = servers(endpoint)
-        time.sleep(8)
-        assert client.call("tools/list")["result"]["tools"]
-        assert (servers(endpoint) == [first]) is (relay == "python"), "only a relay that can rest is let go"
+        slowest, deadline = 0.0, time.time() + (90 if asked == "true" else 12)
+        while first.poll() is None and time.time() < deadline:
+            asking = time.time()
+            assert client.tool("agent_list").startswith("Session conversation-a:"), "the same client, whichever server answers"
+            slowest = max(slowest, time.time() - asking)
+            time.sleep(0.2)
+        assert (first.poll() is not None) is (asked == "true"), "only where the native relay is asked for"
+        assert client.tool("agent_list").startswith("Session conversation-a:") and slowest < 5, slowest
     finally:
         client.close()
+        first.kill()
 
 
 def test_a_client_leaving_closes_its_own_browser_session_only(endpoint, tmp_path):
