@@ -1,0 +1,32 @@
+"""The native program (`rust/front`) beside a runtime's interpreter: whether this computer uses it, and what it answers."""
+
+import functools
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from galaius.config.place_rules import PLACE_RULES
+
+#: How long the program may take to say what it answers.
+PROBE_SECONDS = 20.0
+
+
+def front_beside(interpreter: str | Path) -> str | None:
+    """The program beside `interpreter`; None where that runtime holds none (no release ships it yet), off Linux, or switched
+    off (`GALAIUS_FRONT=off`)."""
+    program = Path(interpreter).with_name(PLACE_RULES.line.native_program)
+    if sys.platform != "linux" or os.environ.get("GALAIUS_FRONT") == "off" or not program.is_file() or not os.access(program, os.X_OK):
+        return None
+    return str(program)
+
+
+@functools.cache
+def answers(program: str, first: str, verb: str) -> bool:
+    """Whether `program` answers the command line `first verb` (`hub serve`): one of an older runtime than this code may not. Asked
+    with no argument, such a command says how it is used."""
+    try:
+        said = subprocess.run([program, first, verb], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PROBE_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return f"usage: {first} {verb} " in said.stderr

@@ -14,7 +14,9 @@ from pathlib import Path
 
 import pytest
 
+import galaius
 import galaius.mcp_relay as relay_module
+from galaius.mcp.announcement import McpAnnouncement
 from tests.support.child_site import isolated_module
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="shared MCP server: Unix sockets")
@@ -29,11 +31,28 @@ def tmp_path():
         yield Path(folder).resolve()
 
 
+ROOT = Path(__file__).resolve().parents[2]
+FRONT = Path(os.environ.get("GALAIUS_FRONT_BIN") or ROOT / "rust" / "target" / "release" / "galaius-front")
+PYTHON_RELAY = [sys.executable, "-I", "-S", relay_module.__file__]
+
+
+@pytest.fixture(params=["python", "native"], autouse=True)
+def relay(request, monkeypatch) -> str:
+    """Every scene through both relays: the module's own and the native one (`rust/front`, `mcp relay`)."""
+    if request.param == "native":
+        if sys.platform != "linux" or not FRONT.is_file():
+            pytest.skip("the native front is built apart")
+        monkeypatch.setattr(Client, "program", [str(FRONT), "mcp", "relay"])
+    return request.param
+
+
 class Client:
     """An MCP client talking to a relay over its stdio."""
 
+    program = PYTHON_RELAY
+
     def __init__(self, endpoint: dict, environment: dict, cwd: Path) -> None:
-        self.process = subprocess.Popen([sys.executable, "-I", "-S", relay_module.__file__, json.dumps(endpoint)], stdin=subprocess.PIPE,
+        self.process = subprocess.Popen([*self.program, json.dumps(relay_module.Endpoint.parsed(endpoint).dumped())], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, **environment}, cwd=cwd)
         self.next_id = 0
 
@@ -120,7 +139,7 @@ def test_a_server_and_the_relay_connected_to_it_are_listed_as_running_their_runt
         (server,) = servers(endpoint)
         entries = [LiveProcess.model_validate_json(path.read_bytes()) for path in (tmp_path / "runtimes" / "live").glob("*.json")]
         # The relay names its runtime as two folders above its interpreter: `sys.prefix` may read the base Python under `-I -S`.
-        assert {entry.pid: entry.runtime for entry in entries} == {server: Runtime.own().path, client.process.pid: Runtime(path=Path(sys.executable).parent.parent).path}
+        assert {entry.pid: entry.runtime for entry in entries} == {server: Runtime.own().path, client.process.pid: Runtime(path=Path(client.program[0]).parent.parent).path}
     finally:
         client.close()
 
@@ -310,7 +329,7 @@ def test_a_client_an_older_supervisor_hands_over_keeps_its_session(tmp_path):
     carried = {"initialize": json.dumps(initialize), "initialized": '{"jsonrpc":"2.0","method":"notifications/initialized"}', "client_initialized": True,
                "held": [json.dumps(held)], "from_runtime": str(tmp_path)}
     endpoint = {"socket": str(tmp_path / "s.sock"), "start": ["false"], "log": str(tmp_path / "log"), "ahead": None}
-    relay = subprocess.Popen([sys.executable, "-I", "-S", relay_module.__file__, json.dumps(endpoint), json.dumps(carried)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    relay = subprocess.Popen([*Client.program, json.dumps(endpoint), json.dumps(carried)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         answers = []
         while not any(answer.get("id") == 7 for answer in answers):
@@ -320,6 +339,59 @@ def test_a_client_an_older_supervisor_hands_over_keeps_its_session(tmp_path):
     finally:
         relay.stdin.close()
         relay.wait(10)
+
+def test_a_quiet_client_holds_no_server_and_finds_one_when_it_asks_again(endpoint, tmp_path, relay):
+    """The native relay keeps its client's session with no server; the Python one stays connected, as it always did."""
+    quick = {"GALAIUS_SHARED_MCP_REST_SECONDS": "1", "GALAIUS_SHARED_MCP_RESTED_SECONDS": "1", "GALAIUS_SESSION_ID": "conversation-a"}
+    client = Client(endpoint, quick, tmp_path)
+    try:
+        client.start()
+        names = [tool["name"] for tool in client.call("tools/list")["result"]["tools"]]
+        [first] = servers(endpoint)
+        deadline = time.time() + (30 if relay == "native" else 8)
+        while servers(endpoint) and time.time() < deadline:
+            time.sleep(0.2)
+        assert servers(endpoint) == ([] if relay == "native" else [first])
+        assert client.call("ping")["result"] == {} and len(servers(endpoint)) == (0 if relay == "native" else 1), "a ping needs no server"
+        assert client.tool("agent_list").startswith("Session conversation-a:"), "the same client, on the next server"
+        assert [tool["name"] for tool in client.call("tools/list")["result"]["tools"]] == names
+    finally:
+        client.close()
+    assert client.process.stderr.read().decode() == "", "nothing went wrong: nothing is said"
+
+
+def test_the_native_relay_asks_for_no_server_before_a_call_needs_one(endpoint, tmp_path, relay, monkeypatch):
+    if relay == "python":
+        pytest.skip("the Python relay connects at once")
+    announced = McpAnnouncement.installed(Path(galaius.__file__).parents[1])
+    if announced is None:   # an editable install: its snapshot read where it is
+        announced = McpAnnouncement.read(Path(galaius.__file__).parent / "data" / "mcp_announcement.json").resolved("1.2.3", "1.0")
+    ahead = tmp_path / "ahead.json"
+    ahead.write_text(announced.model_dump_json())
+    client = Client({**endpoint, "ahead": str(ahead)}, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
+    try:
+        assert client.start()["result"]["capabilities"]["tools"]["listChanged"] is True
+        listed = client.call("tools/list")["result"]["tools"]
+        assert listed == announced.lists["tools/list"]["tools"] and [*listed[0]] == [*announced.lists["tools/list"]["tools"][0]], "in the order it was written"
+        assert client.call("ping")["result"] == {} and servers(endpoint) == [] and not ahead.exists()
+        kept = next(line for line in Path(f"/proc/{client.process.pid}/status").read_text().splitlines() if line.startswith("RssAnon"))
+        assert int(kept.split()[1]) < 3 * 1024, kept
+        assert client.tool("agent_list").startswith("Session conversation-a:") and len(servers(endpoint)) == 1
+    finally:
+        client.close()
+
+
+def test_a_server_grown_too_large_leaves_its_clients_to_a_fresh_one(endpoint, tmp_path, relay):
+    client = Client(endpoint, {"GALAIUS_SHARED_MCP_RETIRE_MB": "1"}, tmp_path)
+    try:
+        client.start()
+        [first] = servers(endpoint)
+        time.sleep(8)
+        assert client.call("tools/list")["result"]["tools"]
+        assert (servers(endpoint) == [first]) is (relay == "python"), "only a relay that can rest is let go"
+    finally:
+        client.close()
+
 
 def test_a_client_leaving_closes_its_own_browser_session_only(endpoint, tmp_path):
     serve(endpoint, GALAIUS_HEADLESS="true")

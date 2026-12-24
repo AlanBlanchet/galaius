@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::folder::AgentsFolder;
+use crate::process::leading;
 
 /// How much of the end of an ended turn's error output is kept (`run.record_turn_stderr`).
 const ERRORS_KEPT: u64 = 8192;
@@ -61,12 +61,7 @@ impl Child {
         command.args(arguments).current_dir(cwd).env_clear().envs(env);
         command.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
         command.stdout(folder.following(&format!("{run_id}.raw.jsonl"))?).stderr(errors.try_clone()?);
-        // SAFETY: the closure runs in the child between fork and exec, where only async-signal-safe calls are allowed:
-        // `setsid` is one, and it allocates nothing.  Safe Rust has no stable way to make a child lead its own session.
-        unsafe {
-            command.pre_exec(|| rustix::process::setsid().map(drop).map_err(io::Error::from));
-        }
-        let mut child = command.spawn()?;
+        let mut child = leading(&mut command).spawn()?;
         if let (Some(mut pipe), Some(text)) = (child.stdin.take(), stdin) {
             // Past what a pipe holds, writing waits for the program to read: never this process's to wait for.  One that
             // ended before reading its turn says so by its stream and exit status.

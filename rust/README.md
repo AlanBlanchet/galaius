@@ -11,6 +11,7 @@ its answer is the one Python would give; every other command line, and every dou
 | `line wait RUN_ID GATES PYTHON` (galaius's own) | the waiter holding a queued spawn's place, below |
 | `line gate RUN_ID GATES` (diagnostic) | what the line's gates answer now: `starts`, `places` or `memory` |
 | `hub serve TOKEN GATES PYTHON [OOM_SCORE]` (galaius's own) | this computer's dispatcher where asked for, below |
+| `mcp relay ENDPOINT [CARRIED]` (galaius's own) | one MCP client's side of the shared server where asked for, below |
 | `hub park STATE GATES PYTHON` (galaius's own) | the Python dispatcher while it only waits, below |
 | everything else | Python |
 
@@ -42,6 +43,17 @@ time (`galaius.agents.turns.deciding`), four at most, gone `decider_idle_seconds
 replaced and asked again, each time later.
 
 Both read and write the same files; a run's queue names the one it last went through (`dispatcher_kind`).
+
+## The MCP relay
+
+Each MCP client of a computer (an agent CLI, an editor) runs a relay to the one shared galaius server
+(`galaius.server.shared`). `native_mcp_relay` (off by default) says which: off, the Python one (`galaius.mcp_relay`),
+connected for as long as its client lives; on, `mcp relay`. It answers the handshake and the lists from the announcement
+written for it, and connects only when a request needs the server. A connection with nothing asked for
+`SharedServerSettings.rest_seconds` and no browser session of its own is let go (`galaius/rest`); the relay keeps the client's
+session, replays its handshake on the next connection and says so only if the tool list changed. With every client
+resting and no browser session open, the server leaves after `rested_seconds`; one past `retire_mb` stops listening, and the
+next request starts a fresh one. A server is Python whenever a tool works.
 
 It hands everything to Python when `GALAIUS_FRONT=off`, when the runtime it sits in is not the active one (a pin made
 with `galaius upgrade use` included), off Linux, and, for a wait, when this computer sets

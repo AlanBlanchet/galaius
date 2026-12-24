@@ -11,13 +11,10 @@ answers), then sends the `Answer`.
 
 from __future__ import annotations
 
-import functools
 import io
 import json
-import logging
 import os
 import signal
-import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -28,13 +25,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from galaius.host.file_stamp import FileStamp
 from galaius.host.processes import process_exited, process_started
 
-log = logging.getLogger(__name__)
-
 #: A dispatcher's program: `rust/front`'s `hub serve`, or `agent_queue.serve`.
 Kind = Literal["native", "python"]
-
-#: How long the native program may take to say whether it dispatches (`serves`).
-PROBE_SECONDS = 20.0
 
 
 class Turn(BaseModel):
@@ -189,16 +181,6 @@ class Host:
 def ended_output(text: str) -> io.BytesIO:
     """An ended turn's error output as the dispatcher sent it, read like the file it was."""
     return io.BytesIO(text.encode())
-
-
-@functools.cache
-def serves(program: str) -> bool:
-    """Whether native `program` is a dispatcher (`hub serve`): an active runtime older than this one holds one that is not."""
-    try:
-        return "hub serve TOKEN" in subprocess.run([program, "hub", "serve"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                                   timeout=PROBE_SECONDS, check=False).stderr
-    except (OSError, subprocess.SubprocessError):
-        return False
 
 
 def native_command(program: str, token: str, gates: str, interpreter: str, oom_score: int | None) -> list[str]:

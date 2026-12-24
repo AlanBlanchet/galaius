@@ -16,6 +16,7 @@ both ways, keeping what a new connection needs: the client's handshake, replayed
 - The server says `SWITCH` when a newer runtime's server should take this client: it has run
   nothing of this connection that is unanswered, so the relay connects to the endpoint it names,
   replays the handshake and resends what was pending.
+- The native relay (`rust/front`, `mcp relay`; `native_mcp_relay`) speaks the same, and is let go while quiet (`REST`).
 - A connection that drops otherwise is a crash: a request in flight is answered with an error
   (it may or may not have run), the relay connects again (a new session) and says so on stderr.
 
@@ -62,6 +63,10 @@ HELLO = "galaius/hello"
 LENT_RUN = "GALAIUS_LENT_RUN"
 #: The server's word that this connection moves to the endpoint in its params.
 SWITCH = "galaius/switch"
+#: The server's word that this connection is let go, only to a relay whose hello says `rests` (`rust/front`, `mcp relay`): nothing
+#: of it is held there, and what it sent since ran nothing. That relay keeps its client's session and connects again when
+#: the client next asks for something.
+REST = "galaius/rest"
 #: Prefix of the ids the relay gives its own requests (a replayed handshake, a confirmation).
 PRIVATE = "galaius-relay-"
 #: What of a relay's environment the server it starts keeps: who the user is, his desktop and the folders that
@@ -88,7 +93,9 @@ class Endpoint:
         return cls(socket=data["socket"], start=list(data["start"]), log=data["log"], ahead=data.get("ahead"))
 
     def dumped(self) -> dict:
-        return {"socket": self.socket, "start": self.start, "log": self.log, "ahead": self.ahead}
+        """As a relay reads it; `keeps`: `STARTER` and `STARTER_PREFIXES`, for the native relay."""
+        return {"socket": self.socket, "start": self.start, "log": self.log, "ahead": self.ahead,
+                "keeps": [*sorted(STARTER), *(f"{prefix}*" for prefix in STARTER_PREFIXES)]}
 
     @staticmethod
     def private_folder(socket_path: str) -> None:

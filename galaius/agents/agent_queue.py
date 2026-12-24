@@ -41,6 +41,7 @@ from galaius.agents.catalog.connection import CatalogAuthenticationError, Catalo
 from galaius.agents import registry as reg
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
+from galaius.config.switches import switched
 from galaius.config.user import UserConfig
 from galaius.account.caller import RUN_VARIABLES, Caller
 from galaius.agents.transport.events import AgentEvent, Author, MessageFields, RunCut
@@ -49,6 +50,7 @@ from galaius.agents.catalog.relations import card, heading
 from galaius import editor_hook
 from galaius.inbox_hook import HEADING, OPERATOR
 from galaius.host.file_stamp import FileStamp
+from galaius.host.front import answers
 from galaius.host.processes import process_started, share_malloc_arenas
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
 
@@ -973,22 +975,15 @@ def ensure_dispatcher_locked(run_id: str, *, cwd: str = ".", environment: Mappin
     return hub.pid
 
 
-def native_wanted() -> bool:
-    """`agent_native_dispatcher` as the config file says it now, else this process's own: one started before a switch holds the
-    old value in its environment, and each galaius process of the computer starting its own kind would replace the other's."""
-    said = UserConfig.get("agent_native_dispatcher")
-    return Config(**({} if said is None else {"agent_native_dispatcher": said})).agent_native_dispatcher
-
-
 def _native_program() -> str | None:
-    """The active runtime's program when it is the dispatcher to start (`rust/front`, `hub serve`): asked for (`native_wanted`) and
+    """The active runtime's program when it is the dispatcher to start (`rust/front`, `hub serve`): asked for (`agent_native_dispatcher`) and
     held by that runtime; None: the Python one (`serve`)."""
-    if not native_wanted():
+    if not switched("agent_native_dispatcher"):
         return None
     # Circular layers: spawn_line imports run (its turns' inbox hook) and machine_agents, both of which import this module.
     from galaius.agents.spawn_line import native_program
 
-    return program if (program := native_program()) is not None and deciding.serves(program) else None
+    return program if (program := native_program()) is not None and answers(program, "hub", "serve") else None
 
 
 def _native_hub(token: str) -> list[str] | None:
