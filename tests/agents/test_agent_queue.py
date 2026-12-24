@@ -1243,14 +1243,14 @@ def test_a_turn_in_line_rests_until_something_it_waits_on_moves(monkeypatch, mov
             asked.append(run_id)
             return waits[len(asked) - 1]
 
-    def rest(run_id: str, seconds: float) -> None:
+    def rest(seconds: float) -> None:
         rests.append(seconds)
         if moves == "queue" and len(rests) == 2:
             agent_queue.cancel_pending_locked("r1")
         if moves == "record" and len(rests) == 2:
             reg.save_run(reg.get_run("r1").model_copy(update={"name": "renamed"}))
 
-    monkeypatch.setattr(agent_queue.parking.PARKING, "rest", rest)
+    monkeypatch.setattr(agent_queue.time, "sleep", rest)
     if moves == "time":
         monkeypatch.setattr(agent_queue, "WHOLE_LOOK_SECONDS", 0.0)
     agent_queue._rest_in_line("r1", Line(), read, 3.0)

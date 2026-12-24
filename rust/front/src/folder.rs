@@ -16,12 +16,23 @@ const LEAF: OFlags = OFlags::NOFOLLOW.union(OFlags::CLOEXEC).union(OFlags::NONBL
 /// How soon a lock held elsewhere is tried again by a process that may give up meanwhile.
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
-/// Which file a name holds right now: a file replaced or written again differs (`host.file_stamp.FileStamp`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Stamp {
-    inode: u64,
-    size: i64,
-    modified: (i64, i64),
+/// Which file a name holds right now: a file replaced or written again differs (`host.file_stamp.FileStamp`: its inode,
+/// size and modification time in nanoseconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct Stamp(u64, i64, i64);
+
+impl Stamp {
+    /// Of the file at `path`, links followed, as Python's own; None when it is gone.
+    pub fn at(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let info = std::fs::metadata(path).ok()?;
+        Some(Self(info.ino(), i64::try_from(info.size()).ok()?, info.mtime().checked_mul(1_000_000_000)?.checked_add(info.mtime_nsec())?))
+    }
+
+    /// When the file was last written, in seconds since the epoch.
+    pub fn modified(&self) -> f64 {
+        self.2 as f64 / 1e9
+    }
 }
 
 pub struct AgentsFolder {
@@ -74,6 +85,19 @@ impl AgentsFolder {
         Ok(Some(bytes))
     }
 
+    /// File `name`, made when absent, every write to it following what it holds.
+    pub fn following(&self, name: &str) -> io::Result<File> {
+        self.leaf(name, OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE)
+    }
+
+    /// A file of no name, gone with its last descriptor.
+    pub fn unnamed(&self) -> io::Result<File> {
+        let made = openat(&self.directory, ".", OFlags::RDWR | OFlags::TMPFILE | OFlags::CLOEXEC, Mode::from_raw_mode(0o600));
+        // A file system that makes none (some network ones) leaves it in memory.
+        let file = made.or_else(|_| rustix::fs::memfd_create("turn", rustix::fs::MemfdFlags::CLOEXEC))?;
+        Ok(File::from(file))
+    }
+
     /// The stamp of file `name`, no link followed; None when there is none or it is no regular file.
     #[allow(clippy::unnecessary_cast)] // `stat`'s field types differ between targets
     pub fn stamp(&self, name: &str) -> io::Result<Option<Stamp>> {
@@ -82,16 +106,16 @@ impl AgentsFolder {
             Err(rustix::io::Errno::NOENT) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        Ok((FileType::from_raw_mode(info.st_mode) == FileType::RegularFile).then_some(Stamp {
-            inode: info.st_ino as u64,
-            size: info.st_size as i64,
-            modified: (info.st_mtime as i64, info.st_mtime_nsec as i64),
-        }))
+        Ok((FileType::from_raw_mode(info.st_mode) == FileType::RegularFile).then_some(Stamp(
+            info.st_ino as u64,
+            info.st_size as i64,
+            info.st_mtime as i64 * 1_000_000_000 + info.st_mtime_nsec as i64,
+        )))
     }
 
     /// When file `name` was last written, in seconds since the epoch.
     pub fn modified(&self, name: &str) -> io::Result<Option<f64>> {
-        Ok(self.stamp(name)?.map(|stamp| stamp.modified.0 as f64 + stamp.modified.1 as f64 / 1e9))
+        Ok(self.stamp(name)?.map(|stamp| stamp.modified()))
     }
 
     /// The names of the folder's entries, one at a time (a real folder holds tens of thousands).

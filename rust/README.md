@@ -10,7 +10,8 @@ its answer is the one Python would give; every other command line, and every dou
 | `agents wait ID… [--timeout S]` | the front while it waits, then Python (same process) says the result |
 | `line wait RUN_ID GATES PYTHON` (galaius's own) | the waiter holding a queued spawn's place, below |
 | `line gate RUN_ID GATES` (diagnostic) | what the line's gates answer now: `starts`, `places` or `memory` |
-| `hub park STATE GATES PYTHON` (galaius's own) | the dispatcher while it only waits, below |
+| `hub serve TOKEN GATES PYTHON [OOM_SCORE]` (galaius's own) | this computer's dispatcher, below |
+| `hub park STATE GATES PYTHON` (galaius's own) | the same, taking the place of an older galaius's Python dispatcher |
 | everything else | Python |
 
 ## The line
@@ -23,13 +24,17 @@ hands the place back at once (`--once`). Two bounds keep a difference between th
 gates, it has the full waiter look anyway every `native_recheck_seconds`; refused by the full waiter, its next looks
 grow apart up to `native_backoff_max_seconds`. Held for a lost login or a usage limit, it behaves as the lean one.
 
-## The parked dispatcher
+## The dispatcher
 
-The Python dispatcher (`galaius.agents.agent_queue --serve`) execs `hub park` in its own process once, for 30 s, every
-thread of it has only waited: on a running turn, or between two looks for a place (`galaius.agents.turns.parking`). The pid,
-its start time and the turns' children stay. The program collects no child; when one ends, a run is handed to the
-dispatcher, or the line's gates let a waiting run start, it execs the dispatcher back (`--resume`), which waits on the
-same children and settles them. A message handed to a parked dispatcher therefore waits for one Python start.
+`hub serve` is the process every message to an agent goes through, for as long as runs are handed to it. It starts each
+turn's child, keeps the end of its error output, collects it, and waits: for the turn's end, for a place in line, for a
+run at work elsewhere, for an instant (`rest::Waits`). What a run needs next is asked of a decider (`decider::Decide`), a
+Python process that answers one ask at a time (`galaius.agents.turns.deciding`), four at most, gone
+`decider_idle_seconds` after its last one. A decider that dies is replaced and asked again, each time later. Python keeps its own dispatcher
+(`agent_queue.serve`) where this program does not run; both read and write the same files.
+
+An older galaius's dispatcher execs `hub park` once it only waits: the same process, its children still its own, then
+goes on as `hub serve` does.
 
 It hands everything to Python when `GALAIUS_FRONT=off`, when the runtime it sits in is not the active one (a pin made
 with `galaius upgrade use` included), off Linux, and, for a wait, when this computer sets

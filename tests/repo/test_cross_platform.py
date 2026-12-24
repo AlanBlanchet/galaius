@@ -111,7 +111,7 @@ BYPASSING = {"os.system", "os.popen", "os.spawnl", "os.spawnle", "os.spawnlp", "
 BYPASS_ALLOWED = {
     ("mcp/endpoint.py", "os.execv"): "the shared relay, turned off on win32 a few lines above",
     ("upgrade/handoff.py", "os.execv"): "POSIX only: Windows hands over through a child (`continue_in`, `replace`)",
-    ("agents/turns/parking.py", "os.execv"): "Linux only: a dispatcher parks only where `spawn_line.native_program` finds the native program",
+    ("agents/agent_queue.py", "os.execv"): "Linux only: a dispatcher becomes the native one only where `spawn_line.native_program` finds the native program",
     ("agents/spawn_line.py", "os.execv"): "POSIX only: on Windows the waiter goes on in a child started by `subprocess.run` (`_go_on_in_active`)",
     ("agents/outlive/__init__.py", "os.execv"): "Linux only: it becomes `systemd-run --scope`, then its command, where a user systemd runs; it refuses anywhere else",
     ("machine/sign_in_browser.py", "os.startfile"): "opens the person's browser, a windowed program, no console",

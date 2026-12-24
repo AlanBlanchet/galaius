@@ -111,15 +111,19 @@ class Ceiling(BaseModel):
         has); its launch says the other half, systemd-oomd leaving its scope alone (`contained(shared=True)`). What it
         starts inherits the score: a run or a scope started through :func:`contained` goes back to the agents'. Nothing
         where the ceiling is off; a score that cannot be read or set (no `/proc`, a refusal) stays."""
-        config = settled_config()
-        ceiling = cls.from_config(config)
-        if not config.agent_ceiling or not ceiling.shared_oom_score_adjust:
+        if (score := cls.shared_score()) is None:
             return
         try:
-            if int(cls.OOM_SCORE.read_text()) > ceiling.shared_oom_score_adjust:
-                cls.OOM_SCORE.write_text(str(ceiling.shared_oom_score_adjust))
+            if int(cls.OOM_SCORE.read_text()) > score:
+                cls.OOM_SCORE.write_text(str(score))
         except (OSError, ValueError) as error:
             log.warning("this process keeps the memory score it was started with (%s)", error)
+
+    @classmethod
+    def shared_score(cls) -> int | None:
+        """The score such a process takes; None where it keeps its own."""
+        config = settled_config()
+        return (cls.from_config(config).shared_oom_score_adjust or None) if config.agent_ceiling else None
 
     def properties(self, cores: int) -> dict[str, str]:
         """systemd resource-control properties for :data:`SLICE`. ``MemoryHigh`` is always named, so no

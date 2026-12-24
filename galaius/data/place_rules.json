@@ -30,7 +30,15 @@
     "native_recheck_seconds": 300.0,
     "native_backoff_max_seconds": 60.0
   },
-  "hub": {"state": "agent-dispatcher", "poll_seconds": 0.2},
+  "hub": {
+    "state": "agent-dispatcher",
+    "poll_seconds": 0.2,
+    "working_seconds": 1.0,
+    "idle_seconds": 30.0,
+    "deciders_max": 4,
+    "decider_idle_seconds": 15.0,
+    "decider_retry_seconds": 5.0
+  },
   "front_wait_variable": "GALAIUS_FRONT_WAIT",
   "settings_read_at_default": ["agent_runs_unqueued_roles", "agent_waiting_gap_seconds"]
 }

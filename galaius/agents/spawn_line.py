@@ -71,7 +71,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.agents import messaging
 from galaius.agents import agent_queue
-from galaius.agents.turns import parking
+from galaius.agents.turns.deciding import Host
 from galaius.agents.spawn_wait import POLL_SECONDS, YIELDED, published, verdict
 from galaius.agents.catalog import relations
 from galaius.agents.turns.critic_rounds import CriticRounds, turn_of
@@ -1671,10 +1671,6 @@ class SpawnLine(BaseModel):
         program = native_program()
         return None if program is None else [program, "line", "wait", run_id, self.gates().model_dump_json(), active_interpreter()]
 
-    def keeper(self, program: str, kept: parking.Kept) -> list[str]:
-        """The command a dispatcher parked with `kept` becomes (`rust/front`, `hub park`)."""
-        return [program, "hub", "park", kept.model_dump_json(), self.gates().model_dump_json(), active_interpreter()]
-
     def still_waits(self, run_id: str) -> bool:
         """Whether `run_id`'s resumed turn, found waiting only for a place (`waits_only_for_a_place`), waits for one still: the
         line's own look, without what the turn would run on (`agent_queue.dispatch` asks that whole again before any start).
@@ -1763,7 +1759,7 @@ class SpawnLine(BaseModel):
         if exempt and self._rule_hold(run) is None and (self._unheld(run) or self._memory_hold() is None):
             yield True
             return
-        me = os.getpid()
+        me = Host.holder()
         with reg.pinned_registry(), self._places() as places:
             # One never held for a place still never spends a login at his share (his own turn asks all the same), nor starts
             # past the memory's soft limit.
@@ -1778,16 +1774,18 @@ class SpawnLine(BaseModel):
                 places.insert(self._rank(places, place), place)
                 places[:] = RunPriorities.seen().order(places)
             index = places.index(place)
-            said = Hold.said(self._every_login(run, hold)) if hold is not None else ""
-            if place.state == "waiting" and place.said != said:
-                places[index] = place = place.model_copy(update={"said": said})
+            holds = self._every_login(run, hold) if hold is not None else ()   # what the native dispatcher waits on (`rust/front`, `Place::recheck`)
+            said = Hold.said(holds) if holds else ""
+            if place.state == "waiting" and (place.said, place.holds) != (said, holds):
+                places[index] = place = place.model_copy(update={"said": said, "holds": holds})
             head = next((other for other in places if other.queued()), None)
             # At the head, it publishes as a full waiter does: with a resumed turn first in line and silent, every lean
             # waiter read the line as headless and started its 300 MB full waiter every 30 s (2026-11-26, ten of them
             # held two cores).
             admitted = hold is None and place.state == "waiting" and (exempt or self._judged(places, run.parent_run_id, first=head is place))
             if admitted:
-                places[index] = place.model_copy(update={"state": "starting", "holder": me, "holder_started": process_started(me)})
+                starter = os.getpid()   # gone before the turn is on record, its place goes with it
+                places[index] = place.model_copy(update={"state": "starting", "holder": starter, "holder_started": process_started(starter)})
         try:
             yield admitted
         finally:

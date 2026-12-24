@@ -1,205 +1,296 @@
-//! `hub park`: this computer's dispatcher while every thread of it only waits (`galaius.agents.turns.parking`), in the same
-//! process: the same pid and start time, the turns' children still its own.  It collects no child and rewrites nothing.
-//! As soon as a turn's child has ended, a run is handed to this dispatcher, or the line's gates let a run waiting for a
-//! place start, it execs the Python dispatcher back into the process, which waits on the same children and settles them.
+//! `hub serve`: this computer's dispatcher, for as long as runs are handed to it (`agent_queue.ensure_dispatcher_locked`).
+//! It starts their turns, collects them and waits (`rest::Waits`); what a run needs is decided elsewhere (`decider::Decide`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::os::fd::RawFd;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
 use serde::Deserialize;
 
-use crate::gate::{Gate, Subject};
-use crate::line;
+use crate::decider::{Answer, Ask, Decide, Deciders, Heard, Matter, Said};
+use crate::folder::Stamp;
+use crate::resident::{json, Resident};
+use crate::rest::{Lined, Moment, Now, Told, Turning, Waits, Working};
 use crate::rules::RULES;
-use crate::waiter::{self, Gates, Watch};
+use crate::shared::{Hubs, Shared};
+use crate::turn::{Child, Turn};
+use crate::watch::{now, Gates, Watch};
 
-/// `parking.Turn`, as far as the keeper reads it.
-#[derive(Debug, Deserialize)]
-struct Turn {
-    run_id: String,
-    pid: i32,
+/// `hub serve TOKEN GATES PYTHON [OOM_SCORE]`.
+#[derive(Debug)]
+pub struct Serve {
+    token: String,
+    gates: Gates,
+    python: OsString,
+    /// The `oom_score_adj` it takes (`Ceiling.keep_shared`): every run's messages go through this process.
+    oom_score: Option<i32>,
 }
 
-/// `parking.Kept`, as far as the keeper reads it: the Python that resumes is given it as it came.
+impl Resident for Serve {
+    const CALL: [&'static str; 2] = ["hub", "serve"];
+    const TAKES: &'static str = "TOKEN GATES PYTHON [OOM_SCORE]";
+
+    fn read(words: &[OsString]) -> Result<Self, String> {
+        let [token, gates, python, score @ ..] = words else { return Err(Self::usage()) };
+        let oom_score = match score {
+            [] => None,
+            [score] => Some(json(score, "score")?),
+            _ => return Err(Self::usage()),
+        };
+        Ok(Self { token: token.to_str().ok_or_else(Self::usage)?.to_owned(), gates: json(gates, "gates")?, python: python.clone(), oom_score })
+    }
+
+    fn run(self) -> ExitCode {
+        if let Some(score) = self.oom_score {
+            keep_shared(score);
+        }
+        serve(self.gates, self.python, &self.token, |_| {})
+    }
+}
+
+/// A turn as the Python dispatcher this process was keeps it (galaius up to 0.75: `parking.Turn`).
+#[derive(Debug, Deserialize)]
+struct KeptTurn {
+    #[serde(flatten)]
+    turn: Turn,
+    stderr_fd: RawFd,
+}
+
+/// What that dispatcher handed over (`parking.Kept`).
 #[derive(Debug, Deserialize)]
 struct Kept {
     token: String,
-    turns: Vec<Turn>,
-    /// Runs whose next turn only waits for a place here.
+    turns: Vec<KeptTurn>,
+    /// Runs whose next turn waits for a place here.
     queued: Vec<String>,
 }
 
-/// `agent_queue.Hubs`: the runs each dispatcher drains.
-#[derive(Debug, Default, Deserialize)]
-struct Hubs {
-    #[serde(default)]
-    runs: HashMap<String, Vec<String>>,
-}
-
-impl Kept {
-    fn holds(&self, run_id: &str) -> bool {
-        self.turns.iter().any(|turn| turn.run_id == run_id) || self.queued.iter().any(|queued| queued == run_id)
-    }
-
-    /// Whether a run was handed to this dispatcher that it keeps nothing of, or the state cannot be read.
-    fn handed_more(&self, watch: &Watch) -> bool {
-        let Some(raw) = watch.state(&RULES.hub.state) else { return true };
-        let Some(raw) = raw.filter(|raw| !raw.is_empty()) else { return false };
-        let Ok(hubs) = serde_json::from_slice::<Hubs>(&raw) else { return true };
-        hubs.runs.get(&self.token).is_some_and(|handed| handed.iter().any(|run_id| !self.holds(run_id)))
-    }
-
-    /// Whether one of the runs waiting for a place may take its turn now, or is not simply waiting any more.
-    fn may_start(&self, watch: &mut Watch, now: f64) -> bool {
-        if self.queued.is_empty() {
-            return false;
-        }
-        let Some(places) = watch.line() else { return true };
-        let head = line::head(&places).and_then(|head| head.run_id());
-        self.queued.iter().any(|run_id| {
-            let mine = places.iter().find(|place| place.run_id() == Some(run_id.as_str()));
-            let Some(mine) = mine.filter(|mine| mine.queued()) else { return true };
-            if line::orphan_ahead(&places, run_id) {
-                return true;
-            }
-            let who = Subject { parent: mine.parent(), first: head == Some(run_id.as_str()) };
-            watch.gates_on(&places, now).check(&who).is_none()
-        })
-    }
-}
-
-/// Whether child `pid` has ended, left uncollected; true too when it is no child of this process (Python then judges).
-fn ended(pid: i32) -> bool {
-    let Some(pid) = Pid::from_raw(pid) else { return true };
-    !matches!(waitid(WaitId::Pid(pid), WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT), Ok(None))
-}
-
-/// `hub park KEPT GATES PYTHON`.
+/// `hub park KEPT GATES PYTHON`: a Python dispatcher begun before its computer had this one, with nothing to do but wait,
+/// becomes it in its own process: same pid, same children.
 #[derive(Debug)]
-pub struct Command {
+pub struct Park {
     kept: Kept,
-    /// `kept` as it came.
-    state: OsString,
     gates: Gates,
     python: OsString,
 }
 
-impl Command {
-    /// None for every other command line; Err for a `hub park` this build cannot read.
-    pub fn parse(argv: &[OsString]) -> Option<Result<Self, String>> {
-        let [first, verb, rest @ ..] = argv else { return None };
-        (first == "hub" && verb == "park").then(|| Self::read(rest))
+impl Resident for Park {
+    const CALL: [&'static str; 2] = ["hub", "park"];
+    const TAKES: &'static str = "KEPT GATES PYTHON";
+
+    fn read(words: &[OsString]) -> Result<Self, String> {
+        let [kept, gates, python] = words else { return Err(Self::usage()) };
+        Ok(Self { kept: json(kept, "state")?, gates: json(gates, "gates")?, python: python.clone() })
     }
 
-    fn read(rest: &[OsString]) -> Result<Self, String> {
-        let usage = || "usage: hub park KEPT GATES PYTHON".to_owned();
-        let [state, gates, python] = rest else { return Err(usage()) };
-        let text = |word: &OsString| word.to_str().map(str::to_owned).ok_or_else(usage);
-        let kept = serde_json::from_str(&text(state)?).map_err(|error| format!("unreadable state: {error}"))?;
-        let gates = serde_json::from_str(&text(gates)?).map_err(|error| format!("unreadable gates: {error}"))?;
-        Ok(Self { kept, state: state.clone(), gates, python: python.clone() })
-    }
-
-    pub fn run(self) -> ExitCode {
-        let Self { kept, state, gates, python } = self;
-        match Watch::open(gates) {
-            Ok(watch) => keep(&kept, watch),
-            // A registry this program will not open: Python takes the dispatcher back at once.
-            Err(why) => eprintln!("galaius-front: {why}; the dispatcher is not parked"),
-        }
-        resume(&python, &kept.token, &state)
+    fn run(self) -> ExitCode {
+        let Kept { token, turns, queued } = self.kept;
+        serve(self.gates, self.python, &token, |runs| {
+            for KeptTurn { turn, stderr_fd } in turns {
+                let child = Child::adopted(turn.pid, stderr_fd);
+                runs.insert(turn.run_id.clone(), Run::waiting(Turning::new(turn, child)));
+            }
+            for run_id in queued {
+                let lined = Lined::new(&run_id, now());
+                runs.insert(run_id, Run { line: Some(lined), ..Run::default() });
+            }
+        })
     }
 }
 
-/// Returns once the Python dispatcher has something to do.
-fn keep(kept: &Kept, mut watch: Watch) {
-    let started = Instant::now();
-    let mut look_at_places = started;
-    loop {
-        if kept.turns.iter().any(|turn| ended(turn.pid)) || kept.handed_more(&watch) {
-            return;
+/// Serves dispatcher `token`'s runs, those `kept` puts there first, until none is left.
+fn serve(gates: Gates, python: OsString, token: &str, kept: impl FnOnce(&mut HashMap<String, Run>)) -> ExitCode {
+    let watch = match Watch::open(gates) {
+        Ok(watch) => watch,
+        Err(why) => {
+            eprintln!("ERROR: galaius-front: {why}");
+            return ExitCode::FAILURE;
         }
-        let at = Instant::now();
-        if at >= look_at_places {
-            look_at_places = at + Duration::from_secs_f64(RULES.line.poll_seconds);
-            // A gate wrongly held here would keep a turn waiting: past the recheck, Python looks anyway.
-            let due = !kept.queued.is_empty() && started.elapsed().as_secs_f64() >= RULES.line.native_recheck_seconds;
-            if due || kept.may_start(&mut watch, waiter::now()) {
-                return;
+    };
+    let mut hub = Hub::new(token, watch, Deciders::of(python));
+    kept(&mut hub.runs);
+    while !hub.turn(Duration::from_secs_f64(RULES.hub.poll_seconds)) {}
+    ExitCode::SUCCESS
+}
+
+/// Lowers this process's `oom_score_adj` to `score`, never raises it; one it may not set stays.
+fn keep_shared(score: i32) {
+    const FILE: &str = "/proc/self/oom_score_adj";
+    if std::fs::read_to_string(FILE).ok().and_then(|own| own.trim().parse().ok()).is_some_and(|own: i32| own > score) {
+        let _ = std::fs::write(FILE, score.to_string());
+    }
+}
+
+/// One run handed to this dispatcher.
+#[derive(Default)]
+struct Run {
+    /// A look at it was asked and not answered yet.
+    asked: bool,
+    /// What it waits for; its place in line is `line`'s.
+    rest: Option<Box<dyn Waits>>,
+    /// Its wait in line, kept from one look to the next: refused looks grow apart.
+    line: Option<Lined>,
+    /// A turn's child just started, which the answer to come names.
+    child: Option<Child>,
+    carry: Vec<String>,
+}
+
+impl Run {
+    fn waiting(rest: impl Waits + 'static) -> Self {
+        Self { rest: Some(Box::new(rest)), ..Self::default() }
+    }
+
+    fn now(&mut self, run_id: &str, moment: &mut Moment<'_>) -> Now {
+        match (&mut self.rest, &mut self.line) {
+            _ if self.asked => Now::Wait,
+            (Some(rest), _) => rest.now(run_id, moment),
+            (None, Some(line)) => line.now(run_id, moment),
+            (None, None) => Now::Look, // handed just now
+        }
+    }
+
+    /// It waits for what `told` says; the child of no turn it says is returned, to be collected all the same.
+    fn told(&mut self, run_id: &str, told: Told, at: f64) -> Option<Child> {
+        let child = self.child.take();
+        let (rest, child): (Option<Box<dyn Waits>>, _) = match (told, child) {
+            (Told::Turn { turn }, Some(child)) if turn.pid == child.pid => (Some(Box::new(Turning::new(turn, child))), None),
+            // A turn it did not start: watched by its record.
+            (Told::Turn { .. } | Told::Working, child) => (Some(Box::<Working>::default()), child),
+            (Told::Later { at }, child) => (Some(Box::new(at)), child),
+            (Told::Line { read }, child) => {
+                self.line.get_or_insert_with(|| Lined::new(run_id, at)).still(read, at);
+                (None, child)
+            }
+            (Told::Drained, child) => (None, child),
+        };
+        if rest.is_some() {
+            self.line = None;
+        }
+        self.rest = rest;
+        child
+    }
+}
+
+struct Hub<D> {
+    token: String,
+    watch: Watch,
+    decider: D,
+    runs: HashMap<String, Run>,
+    /// The dispatchers' state as last read, and what it handed to this one.
+    seen: Option<Stamp>,
+    handed: HashSet<String>,
+    /// Runs let go: handed again, they are looked at again no sooner than this.
+    let_go: HashMap<String, Instant>,
+    /// Children whose turn no run waits for: collected as they end.
+    strays: Vec<Child>,
+    idle_since: Instant,
+}
+
+impl<D: Decide> Hub<D> {
+    fn new(token: &str, watch: Watch, decider: D) -> Self {
+        Self {
+            token: token.to_owned(),
+            watch,
+            decider,
+            runs: HashMap::new(),
+            seen: None,
+            handed: HashSet::new(),
+            let_go: HashMap::new(),
+            strays: Vec::new(),
+            idle_since: Instant::now(),
+        }
+    }
+
+    /// One turn of its loop: what was decided within `patience`, then each run's wait.  True once it is to end.
+    fn turn(&mut self, patience: Duration) -> bool {
+        let mut heard = self.decider.hear(patience);
+        while let Some(Heard { from, said }) = heard {
+            match said {
+                Said::Start(start) => {
+                    let run_id = start.run_id.clone();
+                    let started = Child::begin(&self.watch.folder, start).map(|child| {
+                        let pid = child.pid;
+                        self.strays.extend(self.runs.entry(run_id).or_default().child.replace(child));
+                        pid
+                    });
+                    self.decider.started(from, started);
+                }
+                Said::Answer(answer) => self.answered(answer),
+            }
+            heard = self.decider.hear(Duration::ZERO);
+        }
+        self.strays.retain(|child| child.ended().is_none());
+        self.take_handed();
+        let mut moment = Moment::new(now(), &mut self.watch);
+        let mut asks = Vec::new();
+        for (run_id, run) in &mut self.runs {
+            let (kind, turn, ended) = match run.now(run_id, &mut moment) {
+                Now::Wait => continue,
+                Now::Look => (Matter::Look, None, None),
+                Now::Free => (Matter::Free, None, None),
+                Now::Ended(turn, ended) => (Matter::Ended, Some(turn), Some(ended)),
+            };
+            run.asked = true;
+            let (code, stderr) = ended.map_or((None, String::new()), |ended| (ended.code, ended.errors));
+            asks.push(Ask { run_id: run_id.clone(), token: self.token.clone(), kind, turn, code, stderr, carry: run.carry.clone() });
+        }
+        asks.into_iter().for_each(|ask| self.decider.ask(ask));
+        if !self.runs.is_empty() {
+            self.idle_since = Instant::now();
+        }
+        self.runs.is_empty() && self.leave()
+    }
+
+    fn answered(&mut self, answer: Answer) {
+        let Answer { run_id, rest, carry, gates } = answer;
+        if let Some(gates) = gates.and_then(|gates| serde_json::from_value(gates).ok()) {
+            self.watch.gates = gates;
+        }
+        let Some(run) = self.runs.get_mut(&run_id) else { return };
+        (run.asked, run.carry) = (false, carry);
+        let Some(told) = rest else { return };
+        let drained = matches!(told, Told::Drained);
+        self.strays.extend(run.told(&run_id, told, now()));
+        if drained {
+            self.runs.remove(&run_id);
+            // What was handed to it since its last look is handed again.
+            self.seen = None;
+            self.let_go.insert(run_id, Instant::now() + Duration::from_secs_f64(RULES.hub.working_seconds));
+        }
+    }
+
+    /// The runs handed to it since, each a new one to look at.  A state it cannot read now ends none of the runs it has.
+    fn take_handed(&mut self) {
+        let state = self.watch.folder.stamp(&format!("#{}.state", Hubs::name())).ok().flatten();
+        if state.is_none() || state != self.seen {
+            if let Ok(hubs) = Hubs::seen(&self.watch.folder) {
+                self.seen = state;
+                self.handed = hubs.handed(&self.token).iter().cloned().collect();
             }
         }
-        std::thread::sleep(Duration::from_secs_f64(RULES.hub.poll_seconds));
-    }
-}
-
-/// Becomes `python -P -m galaius.agents.agent_queue --serve TOKEN --resume STATE`; returns only when it cannot.
-fn resume(python: &OsString, token: &str, state: &OsString) -> ExitCode {
-    use std::os::unix::process::CommandExt;
-    let error = std::process::Command::new(python).args(["-P", "-m", "galaius.agents.agent_queue", "--serve", token, "--resume"]).arg(state).exec();
-    eprintln!("ERROR: galaius-front: cannot start {}: {error}", std::path::Path::new(python).display());
-    ExitCode::from(127)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn kept(turns: &[(&str, i32)], queued: &[&str]) -> Kept {
-        Kept {
-            token: "t".to_owned(),
-            turns: turns.iter().map(|(run_id, pid)| Turn { run_id: (*run_id).to_owned(), pid: *pid }).collect(),
-            queued: queued.iter().map(|run| (*run).to_owned()).collect(),
+        let at = Instant::now();
+        self.let_go.retain(|_, until| *until > at);
+        for run_id in &self.handed {
+            if !self.runs.contains_key(run_id) && !self.let_go.contains_key(run_id) {
+                self.runs.insert(run_id.clone(), Run::default());
+            }
         }
     }
 
-    #[test]
-    fn a_child_ends_for_the_keeper_only_once_it_exited_and_stays_to_be_collected() {
-        let mut child = std::process::Command::new("sleep").arg("20").spawn().unwrap();
-        let pid = i32::try_from(child.id()).unwrap();
-        assert!(!ended(pid));
-        child.kill().unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        while !ended(pid) {
-            assert!(Instant::now() < until);
-            std::thread::sleep(Duration::from_millis(20));
+    /// Leaves the dispatchers' state, decided under its lock: a run handed to it meanwhile is never lost.
+    fn leave(&mut self) -> bool {
+        let idle = self.idle_since.elapsed().as_secs_f64() >= RULES.hub.idle_seconds;
+        let known = self.seen.is_some();
+        // Another dispatcher may have taken the new runs: the state says so, read again only when it changed.
+        if !idle && known && Hubs::seen(&self.watch.folder).is_ok_and(|hubs| hubs.current.is_some_and(|hub| hub.token == self.token)) {
+            return false;
         }
-        assert!(ended(pid), "asked again: not collected by the asking");
-        child.wait().expect("its status is still there to collect");
-        assert!(ended(pid), "no child of this process any more");
-        assert!(ended(0) && ended(1), "never this process's child");
-    }
-
-    #[test]
-    fn only_its_own_command_line_is_taken() {
-        let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
-        let gates = r#"{"limit":2,"memory":null,"agents":"/h/agents","web_runs":"/h/web.json"}"#;
-        let state = r#"{"token":"t","turns":[{"run_id":"r","item_id":"i","pid":5,"raw_index":0,"lifecycle_token":"l","stderr_fd":9}],"queued":["q"]}"#;
-        assert!(Command::parse(&words(&["line", "wait"])).is_none());
-        let parsed = Command::parse(&words(&["hub", "park", state, gates, "/py"])).unwrap().unwrap();
-        assert!(parsed.kept.holds("r") && parsed.kept.holds("q") && !parsed.kept.holds("other"));
-        assert!(Command::parse(&words(&["hub", "park", state, gates])).unwrap().is_err());
-        assert!(Command::parse(&words(&["hub", "park", "{}", gates, "/py"])).unwrap().is_err());
-    }
-
-    #[test]
-    fn a_run_handed_meanwhile_wakes_it() {
-        let home = tempfile::tempdir().unwrap();
-        let agents = home.path().join("agents");
-        std::fs::create_dir(&agents).unwrap();
-        let folder = crate::folder::AgentsFolder::open(home.path(), &agents).unwrap();
-        let gates = serde_json::from_str(r#"{"limit":1,"memory":null,"agents":"/h","web_runs":"/h/web.json"}"#).unwrap();
-        let watch = Watch { gates, folder, records: Default::default() };
-        let kept = kept(&[("r", 5)], &["q"]);
-        let hubs = |body: &str| std::fs::write(agents.join(format!("#{}.state", RULES.hub.state)), body).unwrap();
-        assert!(!kept.handed_more(&watch), "no state");
-        hubs(r#"{"current":null,"runs":{"t":["r","q"],"other":["z"]}}"#);
-        assert!(!kept.handed_more(&watch));
-        hubs(r#"{"current":null,"runs":{"t":["r","q","new"]}}"#);
-        assert!(kept.handed_more(&watch));
-        hubs("{");
-        assert!(kept.handed_more(&watch), "unreadable: Python judges");
+        let left = Hubs::change(&self.watch.folder, |hubs| hubs.leave(&self.token, idle)).unwrap_or(false);
+        if !left {
+            self.seen = None;
+        }
+        left
     }
 }
