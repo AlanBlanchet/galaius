@@ -203,19 +203,23 @@ def test_cli_spawn_harness_scope_and_explicit_scope_reach_registry(monkeypatch, 
     assert capsys.readouterr().out.splitlines() == ["automatic", "explicit", "nested"]
 
 
+#: How long the real command may take: its start alone took 42 s on a computer its agents kept busy (2026-12-24).
+CLI_SECONDS = 80
+
+
 def test_actual_cli_process_reads_scoped_registry_without_vendor_launch():
     recorded("visible-a", "conversation-a")
     for index in range(217):
         recorded(f"hidden-{index}", "conversation-b")
     result = subprocess.run([str(Path(sys.executable).with_name("galaius")), "agents", "list", "--session-id", "conversation-a"],
-                            capture_output=True, text=True, timeout=20)
+                            capture_output=True, text=True, timeout=CLI_SECONDS)
     assert result.returncode == 0, result.stderr
     assert "visible-a" in result.stdout and "hidden-" not in result.stdout
     command = [str(Path(sys.executable).with_name("galaius")), "agents", "list"]
-    missing = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    missing = subprocess.run(command, capture_output=True, text=True, timeout=CLI_SECONDS)
     assert missing.returncode == 2 and "Session identity required" in missing.stderr
     assert "hidden-" not in missing.stdout
-    every = subprocess.run([*command, "--all-sessions"], capture_output=True, text=True, timeout=20)
+    every = subprocess.run([*command, "--all-sessions"], capture_output=True, text=True, timeout=CLI_SECONDS)
     assert every.returncode == 0
     assert sum("hidden-" in line for line in every.stdout.splitlines()) == 217 and "visible-a" in every.stdout
 

@@ -39,6 +39,17 @@ def alive_pid() -> int:
     return _sleeper.pid
 
 
+#: Processes a test's own app started and that outlive it (`started`), forgotten with the test that named them.
+_handed: set[int] = set()
+
+
+def started(pid: int) -> int:
+    """`pid`, which the test read from the app it launched: that app gone, the process hangs from the reaper and its lineage no
+    longer leads here (a detached helper, the very thing a sweep is tested on), so the test names it as its own."""
+    _handed.add(pid)
+    return pid
+
+
 def _parent(pid: int) -> int | None:
     """`pid`'s parent, read from /proc; None once it is gone."""
     try:
@@ -54,10 +65,13 @@ class SignalGuard:
         self.me, self.group = os.getpid(), os.getpgrp()
         #: Each signal refused, in words, for the failing test's report.
         self.refused: list[str] = []
+        _handed.clear()
 
     def _started(self, pid: int) -> bool:
         if not LINEAGE:
             return pid > 1
+        if pid in _handed:
+            return True
         for _ in range(DEPTH):
             if pid == self.me:
                 return True

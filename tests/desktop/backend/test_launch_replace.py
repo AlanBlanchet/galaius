@@ -24,6 +24,7 @@ import pytest
 
 from galaius.desktop import orphans
 from galaius.desktop.nested import NestedBackend
+from tests.support.signals import started
 
 # The sandbox is Linux-only, and everything here asserts POSIX process-GROUP semantics
 # (`os.getpgid`, `killpg`, `SIGKILL`). On Windows these names do not exist, so the module has to
@@ -91,7 +92,7 @@ def _app_with_child(marker, *, own_session: bool) -> list[str]:
 def _pid_from(marker) -> int:
     for _ in range(100):
         if marker.exists() and marker.read_text():
-            return int(marker.read_text())
+            return started(int(marker.read_text()))
         time.sleep(0.05)
     raise AssertionError("the launched app never wrote its child's pid")
 

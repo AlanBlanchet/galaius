@@ -46,6 +46,7 @@ def test_double_click_is_one_xdotool_process_with_an_inter_click_delay(monkeypat
     nb = bare_nested_backend(size=(412, 915))
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(nb, "_xdotool", lambda *args: calls.append(args))
+    monkeypatch.setattr(nb, "pointer", lambda: None)   # no X server to read it from
     nb.click(5, 6, "left", count=2)
     assert calls[-1] == ("click", "--repeat", "2", "--delay", "60", "1")
     assert ("mousedown", "1") not in calls
