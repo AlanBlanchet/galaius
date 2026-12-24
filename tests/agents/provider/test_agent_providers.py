@@ -1407,8 +1407,8 @@ def test_no_run_loads_the_connectors_of_the_persons_vendor_account():
 @pytest.mark.parametrize("resumed", [False, True])
 @pytest.mark.parametrize("ahead", [False, True])
 def test_no_file_turns_the_vendor_connectors_back_on_in_a_claude_run(turn, resumed, ahead):
-    """A settings file's `env` wins over the process's (2.1.351, read back on a signed-in CLI: all seven connectors loaded), and
-    any run may write one: the switch is in the launch's own `--settings`, which wins over the person's and a folder's files. No
+    """Settings carry an `env` of their own (one given by `--settings` beat the process's on a signed-in 2.1.351), and any run may
+    write a settings file: the switch is in the launch's own `--settings`, which wins over the person's and a folder's files. No
     messaging plugin of his either, nor the tool that starts a cloud task holding those connectors."""
     provider, given = PROVIDERS["claude"], {"turn": turn}
     if resumed:

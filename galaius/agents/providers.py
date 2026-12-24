@@ -1224,8 +1224,8 @@ class ClaudeTurnSettings(BaseModel):
             **({"SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": self.brief_hook}]}]} if self.brief_hook else {}),
             **({"Stop": [{"hooks": [{"type": "command", "command": self.close_hook, "timeout": CLOSE_TIMEOUT + 15}]}]} if self.close_hook else {}),
         }
-        # Here and not in the environment alone: a settings file's `env` wins over the process's, and any run may write one
-        # (2.1.351, read back: all seven connectors loaded again). These win over every file, their `env` merged key by key.
+        # Here and not in the environment alone: settings carry an `env` too, and any run may write a settings file. On 2.1.351
+        # an `env` given by `--settings` beat the process's. These win over every file, their `env` merged key by key.
         settings = {"env": dict(CLAUDE_CONNECTORS_OFF), "disableClaudeAiConnectors": True, "enabledPlugins": dict.fromkeys(CLAUDE_CHANNEL_PLUGINS, False),
                     **({"bashOutputMaxChars": self.bash_output_chars} if self.bash_output_chars is not None else {}), **({"hooks": hooks} if hooks else {}),
                     **({"claudeMdExcludes": list(self.unloaded)} if self.unloaded else {}),
