@@ -1,5 +1,5 @@
 """The team of the project a conversation is in, as its server names it (`GET /v1/machines/runs/{run}/team`): what a
-coordinator's card says of whom to give work to first. Names and roles alone, never what each may use."""
+coordinator's card says of whom to give work to first, and the connectors each has there, by name."""
 
 from typing import ClassVar, Self
 from uuid import UUID
@@ -16,9 +16,12 @@ class TeamAgent(BaseModel):
     name: str
     #: What it is started by here; None: it has none, so no run can be started as it on a PC.
     role_key: str | None = None
+    #: The person's connectors it was given on that project.
+    connectors: tuple[str, ...] = ()
 
     def said(self) -> str:
-        return f"{ProjectTeam.one_line(self.name)} ({f'role: {self.role_key}' if self.role_key else 'no role: it cannot be started on a PC'})"
+        has = f"; has {', '.join(map(ProjectTeam.one_line, self.connectors))}" if self.connectors else ""
+        return f"{ProjectTeam.one_line(self.name)} ({f'role: {self.role_key}' if self.role_key else 'no role: it cannot be started on a PC'}{has})"
 
 
 class ProjectTeam(BaseModel):

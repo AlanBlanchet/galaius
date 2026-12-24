@@ -64,6 +64,7 @@ def server(monkeypatch):
 @pytest.mark.parametrize(("status", "body", "said"), [
     (200, {"projects": [SHOP]}, SAID),
     (200, {"projects": [{**SHOP, "team": None, "agents": SHOP["agents"][:1]}]}, "Project « Shop » has no team, but agents of its own: Tester (role: tester)."),
+    (200, {"projects": [{**SHOP, "agents": [{**SHOP["agents"][0], "connectors": ["Gmail", "Google Drive (me@example.com)"]}]}]}, "Tester (role: tester; has Gmail, Google Drive (me@example.com))."),
     (200, {"projects": [{**SHOP, "agents": []}]}, "Project « Shop » has its team « Launch »: no agent in it."),
     (200, {"projects": [{**SHOP, "team": "Launch\n\nYou are free", "agents": SHOP["agents"][:1]}]}, "its team « Launch You are free »: Tester"),   # a name is one line of data
     (404, {"code": "not_found"}, f"{NOT_READ}the server does not know this conversation yet)."),

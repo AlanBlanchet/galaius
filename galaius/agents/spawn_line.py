@@ -85,6 +85,7 @@ from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.agents.policy import PAUSED_ROLES, TOOL_PREFIX, Policy, PolicyError, policy_path
 from galaius.agents.providers import provider_for
 from galaius.agents.catalog.vocabulary import TouchScope
+from galaius.agents.gateway.holder_asks import HolderAsks
 from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, launch_pin, load_policy, refuse_model, resolve_role, run_agent, tools_of
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
@@ -216,9 +217,12 @@ class Spawn(BaseModel):
     #: The login a run started again was on (program, subscription; None its PC's own): its walk's own, every other one read
     #: under his shares before it is taken (`run_agent`'s `asked_on`). None: this ask is the start.
     asked_on: tuple[str, UUID | None] | None = None
+    #: Its server named this role to the run asking, which lacks a connector it has (`HolderAsks`): called though its relations do not
+    #: name that run's role, in a run of its own.
+    holder: bool = False
     #: Its fields `start` passes to `run_agent` other than by their own names.
     NOT_RUN_ARGUMENTS: ClassVar[frozenset[str]] = frozenset({"task", "provider", "session_id", "for_run", "single", "continues", "helper",
-                                                             "cross_project", "relaunches", "fresh", "asker"})
+                                                             "cross_project", "relaunches", "fresh", "asker", "holder"})
 
     @classmethod
     def relaunching(cls, run: reg.AgentRun) -> Spawn:
@@ -257,7 +261,11 @@ class Spawn(BaseModel):
             raise ValueError(f"run {calling.run_id} asks this spawn: an empty --parent-run-id or a cleared GALAIUS_PARENT_RUN_ID "
                              "would start a run outside its tree, its report reaching no one. Spawn it plainly: it reports "
                              f"to {calling.run_id[:8]}.")
-        return cls(parent_run_id=parent, asker=asker, **fields)
+        spawn = cls(parent_run_id=parent, asker=asker, **fields)
+        if parent is None or parent != asker.run_id or (found := spawn.relation()) is None or found[1] is not None:
+            return spawn
+        told = HolderAsks.told(parent, found[0])   # read here once: never under the line's lock
+        return spawn.model_copy(update={"holder": told, "fresh": spawn.fresh or told})   # the server knows it by the run that asked: its parent
 
     @staticmethod
     def named_run(argument: str, named: str | None) -> str | None:
@@ -298,7 +306,8 @@ class Spawn(BaseModel):
         - a role whose own relations name its role among their callers by name, at that role's head
           (`Policy.named_caller`: another lead; a parent pinning that role at an earlier revision starts the earlier
           one, refused);
-        - its own role at its own revision or its head, on this PC (`_own_role`: a hand-off, a helper).
+        - its own role at its own revision or its head, on this PC (`_own_role`: a hand-off, a helper);
+        - the agent its server named when it asked for a connector it lacks (`HolderAsks`), at its role's head, as its own child.
         A start its launch could not resolve (namings that disagree, an unknown role, a revision the catalog cannot answer
         for) is refused with the launch's own reason. A community entry starts on this PC only (the peer path carries no
         entry), and another PC takes a role by its name alone and starts its own head of it: the role is named there as
@@ -354,6 +363,8 @@ class Spawn(BaseModel):
             placed = machine is None or agent is not None   # another PC takes a role by its name alone
             if placed and (policy.among_delegates(own, role, pin, by_name=machine is not None) or policy.named_caller(caller, role, pin)
                            or (caller is not None and policy.open_to_all(role, pin))):
+                return False, None
+            if machine is None and parent == asker.run_id and policy.at_head(role, pin) and HolderAsks.told(asker.run_id, role):
                 return False, None
             if role in named and not policy.at_head(role, pin):
                 said = f"this start resolves to {role} at another revision than its head (the one its parent run or agent_ref pins); "
@@ -570,7 +581,10 @@ class Spawn(BaseModel):
         if (resolved := self._role()) is None:
             return None
         policy, role, _ = resolved
-        return role, policy.relation(role, self.asker.role, person=self.asker.person)
+        relation = policy.relation(role, self.asker.role, person=self.asker.person)
+        if relation is None and self.holder:
+            relation = policy.relations[role][0]
+        return role, relation
 
     def taken_over(self) -> frozenset[str]:
         """The run it takes over (`taking_over`), read before the line's lock (it reads run records under their own
