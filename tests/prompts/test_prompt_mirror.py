@@ -25,10 +25,10 @@ def test_server_text_becomes_one_safe_folder(text, name):
 def test_each_workspace_gets_one_folder_and_shared_or_legacy_names_get_the_id():
     def workspace(label, kind="company", link=False):
         return PromptWorkspace(workspace_id=uuid4(), name=label, kind=kind, label=label, link=link, can_write=link)
-    own, first, second, other, legacy, named = (workspace("Alan Studio", link=True), workspace("Acme"), workspace("ACME"), workspace("Other"),
+    own, first, second, other, legacy, named = (workspace("Harbour Studio", link=True), workspace("Acme"), workspace("ACME"), workspace("Other"),
                                                 workspace("Personal"), workspace("Projects"))
     places = folders((own, first, second, other, legacy, named))
-    assert places[own.workspace_id] == ("alan-studio",)
+    assert places[own.workspace_id] == ("harbour-studio",)
     assert places[other.workspace_id] == ("other",)
     assert places[first.workspace_id] == (f"acme-{str(first.workspace_id)[:8]}",)
     assert len({places[first.workspace_id], places[second.workspace_id]}) == 2
@@ -61,8 +61,8 @@ def test_a_renamed_workspace_moves_its_folder_or_drops_its_old_copy(tmp_path):
     _copy(tmp_path, "old-name", merged, {"paradigms/coding.md": "a"})
     (tmp_path / "old-name" / "paradigms" / "mine.txt").write_text("written by hand")
     _copy(tmp_path, "new-name", merged, {"paradigms/coding.md": "a"})
-    notes = follow_renames(tmp_path, {renamed: ("alan-studio",), merged: ("new-name",)})
+    notes = follow_renames(tmp_path, {renamed: ("harbour-studio",), merged: ("new-name",)})
     assert len(notes) == 2 and not (tmp_path / "my-workspace").exists()
-    assert (tmp_path / "alan-studio" / "paradigms" / "coding.md").read_text() == "a"
+    assert (tmp_path / "harbour-studio" / "paradigms" / "coding.md").read_text() == "a"
     assert sorted(path.name for path in (tmp_path / "old-name").rglob("*")) == ["mine.txt", "paradigms"]  # only what the mirror wrote went
-    assert follow_renames(tmp_path, {renamed: ("alan-studio",), merged: ("new-name",)}) == ()
+    assert follow_renames(tmp_path, {renamed: ("harbour-studio",), merged: ("new-name",)}) == ()
