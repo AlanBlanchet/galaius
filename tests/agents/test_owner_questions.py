@@ -178,6 +178,11 @@ async def test_his_editor_coordinators_news_rides_on_its_sessions_newest_root(mo
 @pytest.mark.parametrize(("news", "refused"), [
     pytest.param("The popup fix is live by tomorrow", "« by tomorrow »", id="estimate"),
     pytest.param("La correction est en ligne depuis 18h30", "« 18h30 »", id="hour"),
+    pytest.param("La suite arrive demain", "« demain »", id="day-alone"),
+    pytest.param("Your meeting is at 14:00 and the fix lands within 3 hours", "« 3 hours »", id="estimate-beside-his-meeting"),
+    pytest.param("The page works by Monday", "« by Monday »", id="deadline"),
+    pytest.param("Le panneau des réunions ouvre dans 2 heures", "« 2 heures »", id="a-work-named-after-meetings"),
+    pytest.param("Your meeting with Martin is on Monday at 14:00", None, id="his-meetings-day"),
     pytest.param("Ta réunion avec Martin est à 14h", None, id="his-meeting"),
 ])
 async def test_news_telling_a_time_is_refused_with_its_words(monkeypatch, news, refused):

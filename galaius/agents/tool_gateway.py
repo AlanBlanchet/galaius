@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 #: (`FILE_READERS`), as it gets its gateway tools; whom each call may read is decided when it is made
 #: (`ConversationScope`).
 CONVERSATION_TOOLS: tuple[str, ...] = ("conversation_search", "conversation_read")
+#: galaius's own tool writing a file a message hands over (`agent_queue.handed_lines`) into the run's folder: every role with a tool
+#: list that reads files gets it. Without it the message names a file its agent has no way to open; it opens only what the run holds.
+HANDED_TOOLS: tuple[str, ...] = ("open_file",)
 #: galaius's own tool writing a run's report (`report_write`): every role with a tool list gets it, as it gets its gateway tools,
 #: so a role whose list names no write tool and no shell (three `generalizer` audits ended « no write tool and no shell ») still
 #: leaves its report; what it may write is its own ledger file and nothing else.
@@ -98,12 +101,12 @@ class AgentToolList(BaseModel):
 
     def granted(self, role: str, tools: list[str] | tuple[str, ...] | None, prefix: str) -> list[str] | None:
         """`role`'s harness tools with its gateway tools added under `prefix` (galaius's own MCP
-        name), the report and community tools, and the conversation tools when it reads files. A role with no list (None)
+        name), the report and community tools, and when it reads files the conversation tools and the one opening a file handed to it. A role with no list (None)
         is unrestricted and already reaches every one: it stays so; one with an empty list has no tool at all, gateway ones
         included."""
         if not tools:
             return None if tools is None else []
-        added = (*(CONVERSATION_TOOLS if FILE_READERS & set(tools) else ()), *REPORT_TOOLS, *COMMUNITY_TOOLS, *self.names(role))
+        added = (*((*CONVERSATION_TOOLS, *HANDED_TOOLS) if FILE_READERS & set(tools) else ()), *REPORT_TOOLS, *COMMUNITY_TOOLS, *self.names(role))
         return [*tools, *(f"{prefix}{name}" for name in added if f"{prefix}{name}" not in tools)]
 
     def tool(self, name: str) -> GatewayTool | None:

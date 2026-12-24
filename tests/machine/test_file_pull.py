@@ -5,10 +5,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
-from galaius_core import OWNER_MAKER, AttachedFile, file_key
+from galaius_core import OWNER_MAKER, AgentRefused, AttachedFile, file_key
 
 from galaius.agents import registry as reg
-from galaius.machine.agents import MachineAgents
 from galaius.machine.projects.workspace_copy import WorkspaceRefused, WorkspaceTransfers
 from tests.support import register_run
 
@@ -44,7 +43,12 @@ def test_a_file_pulled_by_key_is_checked_against_it_and_kept_for_the_run_as_the_
         with pytest.raises(WorkspaceRefused, match=why):
             transfers.pull_file(refused, tmp_path / "x")
     register_run(run_id="agent")
-    kept = MachineAgents._keep_attached("agent", ((AttachedFile(key=key, name="take 1.mkv"), target),))
+    with pytest.raises(AgentRefused, match="notes.txt"), transfers.pulled((AttachedFile(key=key, name="a.mkv"), AttachedFile(key=file_key(b"nobody", ".txt"), name="notes.txt"))):
+        pass
+    with transfers.pulled((AttachedFile(key=key, name="a.mkv"),)) as ((_, scratch),):
+        assert scratch.read_bytes() == HELD[key]
+    assert not list(scratch.parent.iterdir())   # neither the refused pull nor the kept one leaves a scratch file
+    kept = reg.RunFiles.attach("agent", ((AttachedFile(key=key, name="take 1.mkv"), target),))
     (handed,) = kept
     assert (handed.name, handed.story.maker) == ("take 1.mkv", OWNER_MAKER) and reg.RunFiles.path("agent", key).read_bytes() == HELD[key]
     assert reg.RunFiles.entry("agent", key).story.maker == OWNER_MAKER and handed.story.size == len(HELD[key])

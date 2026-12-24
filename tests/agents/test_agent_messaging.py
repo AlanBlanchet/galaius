@@ -11,8 +11,10 @@ import json
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
+from galaius_core import OWNER_MAKER, file_key
 
 from galaius.agents import messaging
 
@@ -825,6 +827,37 @@ def test_a_message_sent_with_an_image_shows_it_to_the_run_it_reaches(tmp_path, m
     [queued] = agent_queue.items("r1")
     [name] = queued.turn.media
     assert reg.RunMedia.path("r1", name).read_bytes() == PASTED_PNG
+
+
+@pytest.mark.parametrize("words", [pytest.param("read page 1", id="words-and-a-file"), pytest.param("", id="a-file-alone")])
+def test_a_message_sent_with_a_file_of_the_web_names_it_to_the_run_it_reaches(tmp_path, monkeypatch, capsys, words):
+    """`--attached KEY=NAME` pulls the file under this computer's link, keeps it with the run and queues the message naming it; a file
+    the server no longer holds is said, and nothing is queued."""
+    from galaius.cli.commands.agents.conversations import agents_send
+    from galaius.machine.connection.runner import MachineRunner
+    from galaius.machine.projects.workspace_copy import WorkspaceRefused, WorkspaceTransfers
+
+    provider = _continuation_policy(monkeypatch)
+    register_run("r1", name="reviewer", provider=provider.name, task="t", pid=1234, agent="tester", provider_session_id="vendor-r1")
+    monkeypatch.setattr(messaging, "start_dispatcher", lambda run_id, environment: None)
+    monkeypatch.setattr(messaging, "wait_for_start", lambda delivery: None)
+    monkeypatch.setattr(MachineRunner, "read", lambda path: SimpleNamespace(endpoint=str, authorization={}))
+    held = {file_key(b"%PDF-1.7", ".pdf"): b"%PDF-1.7"}
+
+    def pull_file(self, key, target):
+        if key not in held:
+            raise WorkspaceRefused("source_missing", "the server does not hold this file")
+        target.write_bytes(held[key])
+
+    monkeypatch.setattr(WorkspaceTransfers, "pull_file", pull_file)
+    [key] = held
+    with pytest.raises(SystemExit):
+        agents_send("r1", words, attached=[f"{file_key(b'gone', '.zip')}=all.zip"])
+    assert "all.zip" in capsys.readouterr().out and not agent_queue.items("r1")
+    agents_send("r1", words, attached=[f"{key}=Devis = été.pdf"])
+    [queued] = agent_queue.items("r1")
+    [handed] = reg.message_for("r1", queued.message_id).files
+    assert (handed.name, handed.story.maker) == ("Devis = été.pdf", OWNER_MAKER) and reg.RunFiles.path("r1", key).read_bytes() == held[key]
 
 
 @pytest.mark.parametrize("message_id, recorded", [

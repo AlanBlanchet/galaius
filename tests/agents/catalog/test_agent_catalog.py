@@ -29,7 +29,7 @@ from galaius.agents.catalog.connection import (
     CatalogOffline,
 )
 from galaius.agents.policy import Policy, PolicyError
-from galaius.agents.tool_gateway import COMMUNITY_TOOLS, CONVERSATION_TOOLS, REPORT_TOOLS, AgentToolList, ToolGateway
+from galaius.agents.tool_gateway import COMMUNITY_TOOLS, CONVERSATION_TOOLS, HANDED_TOOLS, REPORT_TOOLS, AgentToolList, ToolGateway
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.providers import AgentProvider, ClaudeCodeProvider, CodexProvider, UnsupportedToolPolicy
 from unittest.mock import AsyncMock
@@ -43,7 +43,7 @@ from galaius.cli.root import app
 from galaius.cli.commands.agents import spawn as cli_spawn
 
 #: The conversation tools a role reading files is given (`ToolGateway.granted`).
-CONVERSATIONS = [f"mcp__galaius__{name}" for name in CONVERSATION_TOOLS]
+CONVERSATIONS = [f"mcp__galaius__{name}" for name in (*CONVERSATION_TOOLS, *HANDED_TOOLS)]
 EVERY_ROLE = [f"mcp__galaius__{name}" for name in (*REPORT_TOOLS, *COMMUNITY_TOOLS)]  # granted to every role with a tool list
 
 

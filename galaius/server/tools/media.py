@@ -114,7 +114,8 @@ async def generate_sound(prompt: str, seconds: float | None = None, loop: bool =
 
 @mcp.tool(category="media", description=inspect.cleandoc(
     """Rewrite a message for the person who will read it, with your company's writing model: the answer to what they asked
-    first, everyday words, short full sentences, at most 8 lines, every fact of your draft kept.
+    first, everyday words, short full sentences, at most 8 lines, every fact of your draft kept, no time estimate, day nor hour
+    they did not ask for (their own meeting, opening hours, expiry or bill aside).
 
     Use this on every message the person reads from you before you send it: a closing message, a question, a notification, a
     mail draft. text: your draft. asked: what they asked, in their own words. language: a tag (fr, en…); your draft's by
@@ -122,11 +123,9 @@ async def generate_sound(prompt: str, seconds: float | None = None, loop: bool =
     platform, a few tenths of a cent charged to the person you work for (Galaius › Facturation): no price to ask first.
 
     Returns the rewritten message alone. When it could not be rewritten (its facts changed twice, no writing model
-    answered), returns your draft as given after one line starting « NOT REWRITTEN: » that says why: send the draft then."""))
+    answered), returns your draft as given after one line starting « NOT REWRITTEN: » that says why: send the draft then.
+    A draft telling such times is not given back: that line names them, take each one out first."""))
 @instrumented
 async def write(text: str, asked: str = "", language: str | None = None, reader: str = "") -> str:
-    try:
-        made = await asyncio.to_thread(lambda: Writer.rewrite(text, asked=asked, language=language, reader=reader))
-    except (ValidationError, CatalogConnectionError, ValueError, OSError) as error:
-        return f"NOT REWRITTEN: {error}\n\n{text}"
-    return made.text if made.notice is None else f"NOT REWRITTEN: {made.notice}\n\n{made.text}"
+    made = await asyncio.to_thread(lambda: Writer.rewrite(text, asked=asked, language=language, reader=reader))
+    return made.text if made.notice is None else f"NOT REWRITTEN: {made.notice}\n\n{made.text}".rstrip()

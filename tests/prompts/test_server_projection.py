@@ -22,14 +22,14 @@ from galaius.agents.catalog.connection import CatalogAuthenticationError, Catalo
 from galaius.agents.providers import PROVIDERS
 from galaius.agents.run import _role_prompt
 from galaius.host.pinned_directory import PathDirectory
-from galaius.agents.tool_gateway import COMMUNITY_TOOLS, CONVERSATION_TOOLS, REPORT_TOOLS, AgentToolList, GatewayTool
+from galaius.agents.tool_gateway import COMMUNITY_TOOLS, CONVERSATION_TOOLS, HANDED_TOOLS, REPORT_TOOLS, AgentToolList, GatewayTool
 from galaius.prompts.projection import (
     MANIFEST_NAME, PROJECTION_STATE, ConsumerHomes, _server_destination, _server_outputs, compile_server_prompt_projection,
     install_prompt_projection, install_server_prompt_projection, unloaded_rules,
 )
 
 #: The conversation tools a role reading files is given, as its file lists them.
-CONVERSATIONS = [f'mcp__galaius__{name}' for name in CONVERSATION_TOOLS]
+CONVERSATIONS = [f'mcp__galaius__{name}' for name in (*CONVERSATION_TOOLS, *HANDED_TOOLS)]
 EVERY_ROLE = [f'mcp__galaius__{name}' for name in (*REPORT_TOOLS, *COMMUNITY_TOOLS)]  # granted to every role with a tool list
 
 pytestmark = pytest.mark.usefixtures("directory_backend")

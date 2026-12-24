@@ -1,12 +1,11 @@
 """`galaius write FILE --asked "<his words>"` — a draft rewritten for the person who reads it by the Galaius platform's writing
 model: the answer to what he asked first, everyday words, short full sentences, every fact of the draft kept. Prints the
 rewritten text alone; exit 0. When the platform could not rewrite it (no writing model, facts lost twice, a refusal), prints
-the draft as given, the reason on stderr; exit 2."""
+the draft as given, the reason on stderr; exit 2. A draft that tells times he did not ask for is not printed: the reason names them."""
 
 import sys
 from pathlib import Path
 
-from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.media.writing import Writer
 
 
@@ -32,13 +31,9 @@ def write(file: Path, *, asked: str = "", language: str | None = None, reader: s
     if not draft.strip():
         print("no draft read: it is empty", file=sys.stderr)
         raise SystemExit(2)
-    try:
-        made = Writer.rewrite(draft, asked=asked, language=language, reader=reader)
-    except (CatalogConnectionError, ValueError, OSError) as error:
-        print(draft.rstrip("\n"))
-        print(f"not rewritten: {error}", file=sys.stderr)
-        raise SystemExit(2) from None
-    print(made.text.rstrip("\n"))
+    made = Writer.rewrite(draft, asked=asked, language=language, reader=reader)
+    if made.text:
+        print(made.text.rstrip("\n"))
     if made.notice is not None:
         print(f"not rewritten: {made.notice}", file=sys.stderr)
         raise SystemExit(2)

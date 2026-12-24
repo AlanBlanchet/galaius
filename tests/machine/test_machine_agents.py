@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,7 +44,7 @@ from galaius.machine.editors import EditorConversations
 from galaius.machine import web_runs
 from galaius.machine.web_runs import OlderRuns, WebRun, WebRuns
 from galaius.diagnostics.redaction import redact
-from galaius_core import AGENT_PROGRAMS, AgentRefused, GitRemote
+from galaius_core import AGENT_PROGRAMS, AgentRefused, GitRemote, file_key, key_suffix
 from galaius.config.user import UserConfig
 from galaius.machine.connection import faults as machines
 from galaius.diagnostics.error_reports import MachineErrorReports
@@ -55,7 +56,7 @@ from galaius.agents.policy import PolicyError
 from galaius.agents.providers import UnsupportedToolPolicy
 from galaius.agents.limits.subscriptions import SubscriptionCapped
 from galaius.machine.projects.workspaces import KeptJob, MachineWorkspaces, WorkspaceJobs
-from galaius.machine.projects.workspace_git import CloneFailure, Git
+from galaius.machine.projects.workspace_git import CloneFailure, Git, WorkspaceRefused
 from galaius.machine.projects.workspace_copy import WorkspaceTransfers
 from galaius.agents.providers import PROJECT_SETTINGS_OFF, PROVIDERS, UNTRUSTED_FOLDERS, ClaudeCodeProvider, LoginStatus
 from galaius.machine.places.place_reviews import PlaceReviews
@@ -111,6 +112,39 @@ def _launches(monkeypatch: pytest.MonkeyPatch, run_id: UUID | None = None) -> li
 
     monkeypatch.setattr("galaius.machine.agents.run_agent", launch)
     return seen
+
+
+@pytest.mark.parametrize("fenced", [False, True])
+def test_a_start_carrying_files_names_each_where_its_run_reads_it_and_a_refused_start_keeps_none(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fenced: bool) -> None:
+    """A run that reads this computer's files is told where each is before its first turn, whatever tools its role lists; a fenced one,
+    which sees none of galaius's own folder, is told the key `open_file` takes. A start that never got a run leaves no file behind."""
+    seen = _launches(monkeypatch)
+    body, bodies = b"%PDF-1.7 what he dropped", []
+    key = file_key(body, ".pdf")
+    monkeypatch.setattr(WorkspaceTransfers, "pull_file", lambda self, asked, target: target.write_bytes(body))
+    if fenced:
+        monkeypatch.setattr(MachineAgents, "_prepare_start", lambda self, request, pinned: (base / "project", 0, SimpleNamespace(), None))
+    agents = _agents(base, tmp_path)
+
+    def start():
+        return _answer(agents, _request("start", root="project", role="reviewer", text="read it", files=[{"key": key, "name": "Devis.pdf"}]))
+
+    with suppress(AgentRefused):   # no record behind this stand-in's answer
+        start()
+    run_id, task = seen[0]["run_id"], seen[0]["task"]
+    assert task.startswith("read it") and key in task and "Devis.pdf" in task
+    assert reg.RunFiles.path(run_id, key).read_bytes() == body
+    assert [Path(found).read_bytes() for found in re.findall(r"here: (\S+)", task)] == ([] if fenced else [body])
+
+    async def refused(*_args, **_options):
+        raise ValueError("no model answers")
+
+    monkeypatch.setattr("galaius.machine.agents.run_agent", refused)
+    before = {path.name for path in reg.agents_dir().glob("*.file.*")}
+    with pytest.raises(RuntimeError, match="no model answers"):
+        start()
+    assert {path.name for path in reg.agents_dir().glob("*.file.*")} == before
 
 
 @pytest.mark.parametrize(("roots", "usable", "refused"), [
@@ -1238,6 +1272,63 @@ def test_the_hook_install_keeps_a_linked_settings_file_a_link_and_waits_for_the_
     assert "Stop" in json.loads(real.read_text())["hooks"]
     assert "writing(settings)" in Path(projection.__file__).read_text()  # the other writer takes the same lock
     assert not list(tmp_path.glob(".settings*")) and not list(real.parent.glob(".*"))   # and nothing is added beside his settings
+
+
+@pytest.mark.parametrize("name", ["Devis été.pdf", "plan.docx", "notes.json", "tout.zip", "Makefile"])
+def test_a_file_sent_to_a_conversation_of_his_editor_is_named_to_it_by_a_path_it_can_read(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_live_claude: list[dict], name: str) -> None:
+    """12-23 « I'm not even able to drop files in the main chat.... Such as pdfs, or basically anything »: open in his editor, at
+    rest, or answering, the conversation is told where the file is, under a name ending as the file's does; its transcript holds
+    the file; one the server no longer holds refuses the message, and no run is made for it."""
+    agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
+    body = b"%PDF-1.7 what he dropped"
+    key = file_key(body, key_suffix(name))
+    held = {key: body}
+
+    def pull(self, asked: str, target: Path) -> int:
+        if asked not in held:
+            raise WorkspaceRefused("source_missing", "the server does not hold this file")
+        return target.write_bytes(held[asked])
+
+    monkeypatch.setattr(WorkspaceTransfers, "pull_file", pull)
+    turns: list[str] = []
+
+    def launched(provider, run, text, *, environment):
+        turns.append(text)
+        reg.begin_turn(run.run_id, pid=os.getpid())
+
+    monkeypatch.setattr("galaius.machine.agents.launch_editor_turn", launched)
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    files = [{"key": key, "name": name}]
+
+    def told(text: str) -> None:
+        (path,) = re.findall(re.escape(f"[Fichier joint « {name} » : ") + r"(.+)\]", text)
+        ending = Path(key).suffix
+        assert Path(path).read_bytes() == body and Path(path).suffix == (".txt" if ending == ".json" else ending or ".open")
+        Path(path).write_bytes(b"changed by the agent")   # its own copy: what the run keeps for the web is not touched
+        Path(path).unlink()
+
+    _, editor = _editor(tmp_path, base, base / "project")
+    with pytest.raises(AgentRefused):
+        _answer(agents, _request("continue", session_id=str(editor), text="read", files=[{"key": file_key(b"gone", ".pdf"), "name": "gone.pdf"}]))
+    assert agents.runs.read() == () and turns == []
+    # At rest: a turn of its own opens on it; the next, sent while it answers, waits in the queue, the file alone.
+    run_id = str(_answer(agents, _request("continue", session_id=str(editor), text="read this", files=files, origin="typed")).run_id)
+    told(turns[0])
+    sent = _request("send", run_id=run_id, text="", files=files, origin="typed")
+    _answer(agents, sent)
+    run = reg.get_run(run_id)
+    told(agent_queue.items(run_id)[0].turn.prompt(run, str(sent.id)))
+    assert [[(file.key, file.name, file.story.size) for file in event.files] for event in reg.read_messages(run_id)] == [[(key, name, len(body))]] * 2
+    assert reg.RunFiles.path(run_id, key).read_bytes() == body
+    # Open in his editor: kept for that very process, which its hook hands it to.
+    _, open_there = _editor(tmp_path, base, base / "project")
+    _no_live_claude.append({"pid": 4242, "sessionId": str(open_there), "kind": "interactive", "status": "busy"})
+    kept = _answer(agents, _request("continue", session_id=str(open_there), text="and this", files=files, origin="typed"))
+    assert kept.reads_at == "editor"
+    told(_hook_reads(tmp_path, open_there))
+    # Neither copy is taken for a run's record.
+    assert {run.run_id for run in reg.list_runs()} == {run_id, str(kept.run_id)}
 
 
 def test_a_message_sent_while_a_continued_conversation_answers_waits_in_its_queue_for_the_next_turn(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

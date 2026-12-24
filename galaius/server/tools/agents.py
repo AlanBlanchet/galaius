@@ -638,7 +638,7 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
     He reads it cold, maybe on his phone, with none of your context: write in the language he writes to you (French when
     he writes French), plain words, no internal ids (run, commit, question ids), no agent or role names he did not choose.
     A question missing its subject or an option's cost, not ending with « ? », longer than 30 words, in two languages,
-    carrying an id, or telling a time estimate or an hour (his own meeting aside), is refused; then it is read cold, and refused with what to change when he could not answer it.
+    carrying an id, or telling a time estimate, a day (« tomorrow », « by Monday ») or an hour (his own meeting's aside), is refused; then it is read cold, and refused with what to change when he could not answer it.
 
     subject: what it is about, named as he knows it: the file, screen, server, account or amount it acts on.
     question: one line ending with « ? ».
@@ -657,7 +657,7 @@ async def tell_owner(subject: str, news: str, why: str, link: str | None = None)
     worth his time. It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he
     wants, from any of them, and his words reach you later as a message from him. Only the important, never progress. From an
     editor conversation, also what your final answer says (something live, broken, answered): he does not read the editor. In a
-    Galaius conversation the answer is already there: no card for it. No time estimate nor hour (his own meeting aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with
+    Galaius conversation the answer is already there: no card for it. No time estimate, day nor hour (his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with
     agent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.
 
     subject: what it is about, a few words he knows (« coût des critiques visuels »).

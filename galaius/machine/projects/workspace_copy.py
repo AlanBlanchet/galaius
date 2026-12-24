@@ -26,19 +26,21 @@ import subprocess
 import tarfile
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar, get_args
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from pydantic import BaseModel, ConfigDict
 
 from galaius_core import (
     RESERVED_DEVICE_NAMES, WORKSPACE_ARCHIVE_MAX_BYTES, WORKSPACE_COPY_EXAMINED, WORKSPACE_COPY_MAX_BYTES, WORKSPACE_COPY_MAX_FILES, WORKSPACE_SKIP_EXAMPLES, WORKSPACE_TRANSFER_PART,
-    FILE_RELAY_PART_ROUTE, KEPT_FILE_MAX, GitRemote, WorkspaceArchive, WorkspacePack, WorkspaceSkip, WorkspaceSkipReason, WorkspaceUpload,
+    FILE_RELAY_PART_ROUTE, KEPT_FILE_MAX, AgentRefused, AttachedFile, GitRemote, WorkspaceArchive, WorkspacePack, WorkspaceSkip, WorkspaceSkipReason, WorkspaceUpload,
 )
 
+from galaius.host.paths import UserPaths
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.machine.places.levels import DEPENDENCY_FOLDERS, NEVER_GRANTABLE
 from galaius.machine.projects.workspace_git import Git, WorkspaceRefused
@@ -252,6 +254,28 @@ class WorkspaceTransfers(BaseModel):
             if wait is None:
                 raise WorkspaceRefused("transfer_failed", failure)
             time.sleep(wait)
+
+    @contextmanager
+    def pulled(self, files: Iterable[AttachedFile]) -> Iterator[tuple[tuple[AttachedFile, Path], ...]]:
+        """Each file a message names (`AttachedFile`) pulled from the server's relay into a scratch file of this PC, gone when the block ends:
+        (file, scratch) each. AgentRefused `not_here`: the relay holds none of that key, or it cannot be reached."""
+        scratch = UserPaths.data() / "transfers"
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        made: list[Path] = []
+        try:
+            pulled = []
+            for file in files:
+                target = scratch / f"{uuid4()}.file"
+                made.append(target)
+                try:
+                    self.pull_file(file.key, target)
+                except WorkspaceRefused as refusal:
+                    raise AgentRefused("not_here", f"{file.name}: {refusal}") from refusal
+                pulled.append((file, target))
+            yield tuple(pulled)
+        finally:
+            for target in made:
+                target.unlink(missing_ok=True)
 
     def push_file(self, key: str, source: Path) -> None:
         """The file at `source` put in the server's relay under `key` (`FILE_RELAY_PART_ROUTE`): what another PC of the company then pulls. A refusal

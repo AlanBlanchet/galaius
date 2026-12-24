@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
 from uuid import UUID, uuid4
 
-from galaius_core import AgentContinueRequest, AgentRefused, MachineAgentAnswer, MachineAgentSession
+from galaius_core import AgentContinueRequest, AgentRefused, HandedFile, MachineAgentAnswer, MachineAgentSession
 
 from galaius.agents import agent_queue, registry as reg
 from galaius.agents.host import ConversationRefused
@@ -143,7 +143,7 @@ class EditorConversations(ABC):
         it; False: it holds none of that id."""
         return False
 
-    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), origin: str | None = None, own_words: str = "") -> MachineAgentAnswer | None:
+    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), files: tuple[HandedFile, ...] = (), origin: str | None = None, own_words: str = "") -> MachineAgentAnswer | None:
         """His words to the conversation `run` continues, kept for the process that holds it open (`refuse_open` refused):
         that process reads them at its next step, nothing is written beside it. `origin`: who wrote them, as the server's
         signed request says (`AgentMessageSpec.origin`); only `typed`, and the `own_words` of a carried one, are handed on as the person's own. None: this CLI has
@@ -387,28 +387,30 @@ class ClaudeEditor(EditorConversations):
         agents = self.agents
         # Who wrote it, and which of its words are his, where its server says (`AgentMessageSpec.origin`).
         wrote = {"origin": getattr(request, "origin", None), "own_words": getattr(request, "own_words", "")}
-        if (run := self._continuing(request.session_id)) is not None:
-            return agents.continue_turn(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images), **wrote)
-        root, where, first = self._placed(request.session_id, found)
-        try:
-            self.refuse_open(request.session_id)
-        except AgentRefused as refused:
-            if refused.refusal.reason != "in_editor":
-                raise
-            from galaius.machine.agents import require_continue  # noqa: PLC0415 - that module imports this one
+        # Asked of the server first: a file it no longer holds refuses the message before a run is made for it.
+        with agents._pulled(request.files) as pulled:
+            if (run := self._continuing(request.session_id)) is not None:
+                return agents.continue_turn(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images), files=reg.RunFiles.attach(run.run_id, pulled), **wrote)
+            root, where, first = self._placed(request.session_id, found)
+            try:
+                self.refuse_open(request.session_id)
+            except AgentRefused as refused:
+                if refused.refusal.reason != "in_editor":
+                    raise
+                from galaius.machine.agents import require_continue  # noqa: PLC0415 - that module imports this one
 
-            require_continue(agents.continue_conversations)   # before a run is made or a setting written for it
-            run = self._at_rest(request, root, where, first)
-            return self.kept(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images), **wrote)
-        agents.runs.refuse_full(request)
-        folder = agents.folder(root, where)
-        run = reg.AgentRun(run_id=str(uuid4()), provider=self.provider.name, name="Editor conversation", task=redact(first, agents.secrets)[:500] or request.text[:500],
-                           cwd=str(folder), project=reg.project_for(str(folder)), permission_mode=agents.permission, session_id=agents.session,
-                           continues_session=str(request.session_id), provider_session_id=str(request.session_id), started_at=time.time(), status="running")
-        reg.save_run(run)
-        agents.runs.add(WebRun(run_id=UUID(run.run_id), root=root, path=where, kind="continued", source=request.session_id))
-        agents.continue_turn(run, request.text, request_id=request.id, first=True, media=reg.RunMedia.keep(run.run_id, request.images), **wrote)
-        return MachineAgentAnswer(request_id=request.id, run_id=UUID(run.run_id))
+                require_continue(agents.continue_conversations)   # before a run is made or a setting written for it
+                run = self._at_rest(request, root, where, first)
+                return self.kept(run, request.text, request_id=request.id, media=reg.RunMedia.keep(run.run_id, request.images), files=reg.RunFiles.attach(run.run_id, pulled), **wrote)
+            agents.runs.refuse_full(request)
+            folder = agents.folder(root, where)
+            run = reg.AgentRun(run_id=str(uuid4()), provider=self.provider.name, name="Editor conversation", task=redact(first, agents.secrets)[:500] or request.text[:500],
+                               cwd=str(folder), project=reg.project_for(str(folder)), permission_mode=agents.permission, session_id=agents.session,
+                               continues_session=str(request.session_id), provider_session_id=str(request.session_id), started_at=time.time(), status="running")
+            reg.save_run(run)
+            agents.runs.add(WebRun(run_id=UUID(run.run_id), root=root, path=where, kind="continued", source=request.session_id))
+            agents.continue_turn(run, request.text, request_id=request.id, first=True, media=reg.RunMedia.keep(run.run_id, request.images), files=reg.RunFiles.attach(run.run_id, pulled), **wrote)
+            return MachineAgentAnswer(request_id=request.id, run_id=UUID(run.run_id))
 
     def _placed(self, session_id: UUID, found: list[Path]) -> tuple[str, str, str]:
         """(its agent root, its path there, its first prompt) for a conversation this computer opens to agents; refused
@@ -505,10 +507,10 @@ class ClaudeEditor(EditorConversations):
                 logger.warning("%s; its queue is swept again shortly", refused)   # `agent_queue.revive_orphans`
         return opened
 
-    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), origin: str | None = None, own_words: str = "") -> MachineAgentAnswer | None:
+    def kept(self, run: reg.AgentRun, text: str, *, request_id: UUID, media: tuple[str, ...] = (), files: tuple[HandedFile, ...] = (), origin: str | None = None, own_words: str = "") -> MachineAgentAnswer | None:
         self.hooked()   # first: kept with no hook to hand them over, his words would never be read
         who, own = editor_hook.wrote(origin, own_words)
-        kept = self.agents.keep_for_editor(run, text, request_id=request_id, inbox=self.inbox, media=media,
+        kept = self.agents.keep_for_editor(run, text, request_id=request_id, inbox=self.inbox, media=media, files=files,
                                            reads_at="editor" if origin is not None else self._read_there(run), who=who, own=own)
         self._wake(run)
         return kept
@@ -572,9 +574,11 @@ class CodexEditor(EditorConversations):
         if route is None:
             raise PermissionError(reason)
         try:
+            # Kept under the conversation he continues: its copy has no name before it is made.
+            files = await asyncio.to_thread(agents._attach, str(request.session_id), request.files)
             with agents.staged(request.images) as images:
                 # A copy knows nothing of the copies made before it: their turns, sent apart from his words, go ahead of them here.
-                said = "".join((getattr(request, "preface", ""), request.text))
+                said = await asyncio.to_thread(reg.RunFiles.mentioned, "".join((getattr(request, "preface", ""), request.text)), str(request.session_id), files)
                 run = await (await agents.sessions.host()).fork(str(request.session_id), said, folder, route_id=route, model=None, media=images)
         except ConversationRefused as error:
             raise RuntimeError(str(error)) from error
