@@ -1180,6 +1180,12 @@ _TASK_WAKE = "task-notification"
 #: How Claude Code opens the `isSynthetic` user turn carrying a Stop hook's block.
 _STOP_HOOK_FEEDBACK = "Stop hook feedback:"
 
+#: What keeps the connectors of the person's claude.ai account (his mailbox, his drive) out of a run, as Claude Code reads it.
+CLAUDE_CONNECTORS_OFF: Mapping[str, str] = MappingProxyType({"ENABLE_CLAUDEAI_MCP_SERVERS": "false"})
+#: Claude Code's messaging plugins (its marketplace's « channels »): each reads and writes messages as the person, off in a run.
+CLAUDE_CHANNEL_PLUGINS: tuple[str, ...] = tuple(f"{name}@claude-plugins-official" for name in ("telegram", "discord", "imessage", "fakechat"))
+
+
 class ClaudeTurnSettings(BaseModel):
     """What galaius sets in each agent turn of Claude Code it launches, as `--settings`: on 2.1.288 they win over the
     user's own settings files, whatever `--setting-sources` loads. Value: `Config.claude_bash_output_chars`. No compaction
@@ -1218,7 +1224,10 @@ class ClaudeTurnSettings(BaseModel):
             **({"SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": self.brief_hook}]}]} if self.brief_hook else {}),
             **({"Stop": [{"hooks": [{"type": "command", "command": self.close_hook, "timeout": CLOSE_TIMEOUT + 15}]}]} if self.close_hook else {}),
         }
-        settings = {**({"bashOutputMaxChars": self.bash_output_chars} if self.bash_output_chars is not None else {}), **({"hooks": hooks} if hooks else {}),
+        # Here and not in the environment alone: a settings file's `env` wins over the process's, and any run may write one
+        # (2.1.351, read back: all seven connectors loaded again). These win over every file, their `env` merged key by key.
+        settings = {"env": dict(CLAUDE_CONNECTORS_OFF), "disableClaudeAiConnectors": True, "enabledPlugins": dict.fromkeys(CLAUDE_CHANNEL_PLUGINS, False),
+                    **({"bashOutputMaxChars": self.bash_output_chars} if self.bash_output_chars is not None else {}), **({"hooks": hooks} if hooks else {}),
                     **({"claudeMdExcludes": list(self.unloaded)} if self.unloaded else {}),
                     **({"permissions": {"deny": [f"{tool}(/{path})" for path in self.refused for tool in ("Read", "Edit")]}} if self.refused else {})}
         notes = [note for hook, note in ((self.inbox_hook, INBOX_NOTE), (self.brief_hook, BRIEF_NOTE)) if hook]
@@ -1267,7 +1276,8 @@ class ClaudeCodeProvider(AgentProvider):
     # Its documented `MCP_TIMEOUT`, 30 s unset (2.1.336 logs « Starting connection with timeout of 30000ms »).
     mcp_connect_variable = "MCP_TIMEOUT"
     # 2.1.351, start lists compared: every `claude.ai …` server gone, the person's own MCP servers and galaius's still there.
-    vendor_connectors_off = {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}
+    # Also in each turn's own settings (`ClaudeTurnSettings.arguments`), which no file undoes; here for a `claude` the run starts.
+    vendor_connectors_off = CLAUDE_CONNECTORS_OFF
     # 2.1.288 says its status (`api_error_status`); before it, only « Failed to authenticate: OAuth session expired and
     # could not be refreshed », « …: OAuth token revoked » (another account signed in), its docs « Login expired · Please run /login ».
     cut_words = {RunCut.login_lost: re.compile(r"OAuth session expired|OAuth token (?:has expired|revoked)|Login expired|Please run /login|Not logged in", re.IGNORECASE),
@@ -1621,6 +1631,9 @@ class ClaudeCodeProvider(AgentProvider):
     #: outside galaius's run records, agent places and role policy. A run delegates through galaius's `agent_spawn` (or
     #: `galaius agents spawn`), which launches each role on the model its policy names.
     NATIVE_DELEGATION: ClassVar[tuple[str, ...]] = ("Agent", "Task")
+    #: Claude's tool starting a task in its vendor's cloud, removed from every run too: that task holds the connectors of the
+    #: person's account, switched off or not here (2.1.351 says so itself).
+    REMOTE_TASKS: ClassVar[tuple[str, ...]] = ("RemoteTrigger",)
 
     def validate_tool_policy(self, allowed_tools: list[str] | None, denied_tools: tuple[str, ...], *,
                              coarse_accepted: bool = False) -> None:
@@ -1684,7 +1697,7 @@ class ClaudeCodeProvider(AgentProvider):
             # No tool at all: no built-in one, and no MCP server — not even one the person configured for himself
             # (2.1.288: `--tools ""` alone keeps every MCP server's tools; `--strict-mcp-config` with no config loads none).
             arguments += ["--tools", "", "--strict-mcp-config"]
-        return arguments + ["--disallowedTools", ",".join(dict.fromkeys((*self.NATIVE_DELEGATION, *denied_tools)))]
+        return arguments + ["--disallowedTools", ",".join(dict.fromkeys((*self.NATIVE_DELEGATION, *self.REMOTE_TASKS, *denied_tools)))]
 
     @staticmethod
     def _mcp_arguments(mcp_config: str | None, allowed_tools: list[str] | None, strict: bool = False) -> list[str]:
@@ -1729,7 +1742,7 @@ class ClaudeCodeProvider(AgentProvider):
         if model:
             argv += ["--model", model]
         argv += self.role_arguments(agent, agent_prompt, allowed_tools, denied_tools) + self._mcp_arguments(mcp_config, allowed_tools, strict=fence_decides)
-        argv += self._permission_flag(permission_mode, fence_decides, allowed_tools) + self._setting_sources(environment) + (turn.arguments() if turn else [])
+        argv += self._permission_flag(permission_mode, fence_decides, allowed_tools) + self._setting_sources(environment) + (turn or ClaudeTurnSettings()).arguments()
         if reasoning is not None:
             argv += ["--effort", self.provider_thinking_level(reasoning)]
         return argv
@@ -1935,7 +1948,7 @@ class ClaudeCodeProvider(AgentProvider):
             "--output-format", "stream-json",
             "--verbose",
             "--include-partial-messages",
-        ] + (["--model", model] if model else []) + self._permission_flag(permission_mode, fence_decides, allowed_tools) + self._resumed_sources(turn) + (turn.arguments() if turn else []) + self.role_arguments(agent, agent_prompt, allowed_tools, denied_tools) + self._mcp_arguments(mcp_config, allowed_tools, strict=fence_decides)
+        ] + (["--model", model] if model else []) + self._permission_flag(permission_mode, fence_decides, allowed_tools) + self._resumed_sources(turn) + (turn or ClaudeTurnSettings()).arguments() + self.role_arguments(agent, agent_prompt, allowed_tools, denied_tools) + self._mcp_arguments(mcp_config, allowed_tools, strict=fence_decides)
 
     #: Claude's two usage dialects: ``message.usage`` / ``result.usage`` and ``result.modelUsage[model]``. Each reports
     #: the UNCACHED prompt remainder, cache reads and cache writes as three ADDITIVE parts — a fully cached 102k prompt

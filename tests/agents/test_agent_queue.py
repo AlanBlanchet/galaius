@@ -974,7 +974,7 @@ def test_a_message_to_a_working_run_is_read_after_its_next_own_tool_call_and_set
 
 def test_a_message_to_a_continued_editor_conversation_in_a_long_turn_is_read_after_its_next_tool_call(monkeypatch, tmp_path):
     """2026-12-20: a message he sent to his editor conversation, continued from the web and in a long turn, waited for that
-    turn's end (shown as being worked on meanwhile). Its turns carry the inbox hook and nothing else of galaius's settings
+    turn's end (shown as being worked on meanwhile). Its turns carry the inbox hook beside what keeps every turn's vendor connectors off
     (his own apply); the message is read at the turn's next tool call, his words under the person's heading, no card."""
     provider = setup_queue(monkeypatch)
     provider.reads_mid_turn = True
@@ -993,7 +993,9 @@ def test_a_message_to_a_continued_editor_conversation_in_a_long_turn_is_read_aft
     agent_run.launch_editor_turn(ClaudeCodeProvider(), run.model_copy(update={"provider": "claude"}), "go on", environment={})
     [argv] = launched
     settings = json.loads(argv[argv.index("--settings") + 1])
-    assert list(settings) == ["hooks"] and list(settings["hooks"]) == ["PostToolUse"] and "-n" not in argv
+    bare = ClaudeTurnSettings().arguments()
+    assert {name: value for name, value in settings.items() if name != "hooks"} == json.loads(bare[bare.index("--settings") + 1]), "what every turn has: no vendor connector"
+    assert list(settings["hooks"]) == ["PostToolUse"] and "-n" not in argv
     assert settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"] == agent_queue.inbox_hook("r1")
     assert argv[argv.index("--append-system-prompt") + 1] == inbox_hook.NOTE
 

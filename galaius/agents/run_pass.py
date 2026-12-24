@@ -17,6 +17,7 @@ import os
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import ClassVar, Self
@@ -56,6 +57,11 @@ class RunPasses(BaseModel):
     PARENT: ClassVar[str] = "x-galaius-parent-pass"
     #: What a call answers for a pass the server holds no more (this PC linked again, a run left unused for long): asked anew.
     UNKNOWN: ClassVar[str] = "pass_unknown"
+    #: What the server answers for a run its record does not say is at work: just started or resumed, that record on its way
+    #: there; or over, its pass asleep until it is resumed. Asked again every `SETTLE_WAIT` for `SETTLE_SECONDS`.
+    NOT_LIVE: ClassVar[str] = "run_not_live"
+    SETTLE_SECONDS: ClassVar[float] = 15.0
+    SETTLE_WAIT: ClassVar[float] = 1.0
     #: Days a pass no call used is kept here, longer than the server keeps its digest.
     KEPT_DAYS: ClassVar[float] = 60
     #: Seconds a server without passes is not asked again by this process.
@@ -99,8 +105,8 @@ class RunPasses(BaseModel):
 
     @staticmethod
     def _run(run_id: str | None):
-        """The record of run `run_id`; None for no run, one with no record here, or a conversation the person began himself. A
-        record that cannot be read now is no such answer: PassRefused, passing."""
+        """The record of run `run_id`, a conversation the person began and carries on here included; None for no run, or one with no
+        record here. A record that cannot be read now is no such answer: PassRefused, passing."""
         from galaius.agents import registry as reg   # noqa: PLC0415 — circular: the registry's providers read the catalog
 
         try:
@@ -108,10 +114,27 @@ class RunPasses(BaseModel):
         except ValueError:
             return None
         try:
-            run = reg.get_run(named)
+            return reg.get_run(named)
         except (OSError, ValueError) as error:
             raise PassRefused(f"this run's record cannot be read right now ({error}): it has no pass to call with", passing=True) from error
-        return run if run is not None and run.kind == "process" else None
+
+    @classmethod
+    def settled(cls, ask: Callable[[], httpx.Response]) -> httpx.Response:
+        """`ask`'s answer, asked again while it is `NOT_LIVE`; the last one once `SETTLE_SECONDS` passed."""
+        ends = time.monotonic() + cls.SETTLE_SECONDS
+        while cls.asleep(response := ask()) and time.monotonic() < ends:
+            time.sleep(cls.SETTLE_WAIT)
+        return response
+
+    @classmethod
+    def asleep(cls, response: httpx.Response) -> bool:
+        if response.status_code != 409:
+            return False
+        try:
+            answer = response.json()
+        except ValueError:
+            return False
+        return isinstance(answer, dict) and answer.get("code") == cls.NOT_LIVE
 
     def _path(self, run_id: str) -> Path:
         return self.connection.cache("passes") / f"{UUID(run_id)}.pass"
@@ -139,12 +162,14 @@ class RunPasses(BaseModel):
         body = {"run_id": run.run_id, "role_key": self.role(run), "pass_sha256": hashlib.sha256(secret.encode()).hexdigest()}
         try:
             with self.connection.connect() as client:
-                response = client.post(self.ROUTE, json=body, headers={} if above is None else {self.PARENT: above}, timeout=self.timeout)
+                response = self.settled(lambda: client.post(self.ROUTE, json=body, headers={} if above is None else {self.PARENT: above}, timeout=self.timeout))
         except (httpx.HTTPError, CatalogConnectionError) as error:
             raise PassRefused(f"this run has no pass yet: the Galaius server cannot be reached from this PC right now ({error})", passing=True) from error
         if response.status_code in (404, 405):
             self._absent[self.connection.endpoint] = time.monotonic() + self.ABSENT_SECONDS
             return None
+        if self.asleep(response):
+            raise PassRefused("the Galaius server does not see this run at work, so it gave it no pass: call again in a moment", passing=True)
         if not response.is_success:
             raise PassRefused(f"the Galaius server gave this run no pass (HTTP {response.status_code}): its connectors stay closed to it",
                               passing=response.status_code == 429 or response.status_code >= 500)

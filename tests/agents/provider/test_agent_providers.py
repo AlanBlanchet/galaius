@@ -22,6 +22,7 @@ from galaius_core import ContextGauge, TokenCounts
 
 from galaius.agents.transport.events import AgentEvent, UsageLedger
 from galaius.agents.providers import (
+    ClaudeTurnSettings,
     PROJECT_SETTINGS_OFF,
     PROVIDERS, ClaudeCodeProvider, CodexProvider, UnsupportedToolPolicy, provider_for,
 )
@@ -45,7 +46,7 @@ def test_claude_role_tools_and_denials_are_available_tool_restrictions_on_every_
     assert definition["prompt"] == "Pinned role instructions"
     assert definition["tools"] == [*options["allowed_tools"], "WebFetch", "WebSearch"], "the role's tools, and the web beside them"
     assert command[command.index("--agent") + 1] == "visual-critic"
-    assert command[command.index("--disallowedTools") + 1] == "Agent,Task,mcp__galaius__report_issue"
+    assert command[command.index("--disallowedTools") + 1] == "Agent,Task,RemoteTrigger,mcp__galaius__report_issue"
     assert command[command.index("--allowedTools") + 1] == "WebFetch,WebSearch,mcp__galaius", "a grant lets galaius's tools run; the role's list still decides which"
     assert "--permission-mode" not in command
 
@@ -60,7 +61,7 @@ def test_every_claude_run_is_granted_galaius_tools_whatever_its_mode(resume, per
     command = provider.resume_command("s", "Review", permission_mode=permission_mode) if resume else provider.command(
         "Review", cwd="/tmp", model=None, mcp_config=None, run_id="r", permission_mode=permission_mode)
     assert command[command.index("--allowedTools") + 1] == "WebFetch,WebSearch,mcp__galaius"
-    assert command[command.index("--disallowedTools") + 1] == "Agent,Task"
+    assert command[command.index("--disallowedTools") + 1] == "Agent,Task,RemoteTrigger"
     if permission_mode in ("read_only", "plan"):
         assert command[command.index("--permission-mode") + 1] == "plan"
 
@@ -1400,6 +1401,26 @@ def test_no_run_loads_the_connectors_of_the_persons_vendor_account():
                 assert command[command.index("features.apps=false") - 1] == "-c"
         else:
             assert tomllib.loads(provider.config(model="m", mcp_config=None, refused=[], reasoning=None))["enable_connectors"] is False, name
+
+
+@pytest.mark.parametrize("turn", [None, ClaudeTurnSettings(name="tester-1", inbox_hook="hook")], ids=["bare", "with its turn's settings"])
+@pytest.mark.parametrize("resumed", [False, True])
+@pytest.mark.parametrize("ahead", [False, True])
+def test_no_file_turns_the_vendor_connectors_back_on_in_a_claude_run(turn, resumed, ahead):
+    """A settings file's `env` wins over the process's (2.1.351, read back on a signed-in CLI: all seven connectors loaded), and
+    any run may write one: the switch is in the launch's own `--settings`, which wins over the person's and a folder's files. No
+    messaging plugin of his either, nor the tool that starts a cloud task holding those connectors."""
+    provider, given = PROVIDERS["claude"], {"turn": turn}
+    if resumed:
+        command = provider.resume_ahead_command("s", **given) if ahead else provider.resume_command("s", "Go on", **given)
+    else:
+        given |= {"cwd": "/tmp", "model": None, "mcp_config": None, "run_id": "r"}
+        command = provider.ahead_command(**given) if ahead else provider.command("Go", **given)
+    assert command.count("--settings") == 1, "a second one would replace the first"
+    settings = json.loads(command[command.index("--settings") + 1])
+    assert settings["env"] == {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"} and settings["disableClaudeAiConnectors"] is True
+    assert settings["enabledPlugins"]["telegram@claude-plugins-official"] is False and not any(settings["enabledPlugins"].values())
+    assert "RemoteTrigger" in command[command.index("--disallowedTools") + 1].split(",")
 
 
 @pytest.mark.parametrize(("provider", "given", "connect", "expected"), [

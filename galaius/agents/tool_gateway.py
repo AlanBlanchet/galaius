@@ -221,8 +221,8 @@ class ToolGateway(BaseModel):
             try:
                 held = passes.of(run_id)
                 with self.connection.connect() as client:
-                    response = client.post("/v1/machines/agent-tools/call", json=body, timeout=timeout,
-                                           headers={} if held is None else {"Authorization": f"Bearer {held}"})
+                    response = passes.settled(lambda: client.post("/v1/machines/agent-tools/call", json=body, timeout=timeout,
+                                                                  headers={} if held is None else {"Authorization": f"Bearer {held}"}))
             except PassRefused as error:
                 raise GatewayCallFailed(str(error), passing=error.passing) from error
             except httpx.TimeoutException as error:

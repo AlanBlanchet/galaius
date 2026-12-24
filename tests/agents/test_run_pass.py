@@ -31,6 +31,8 @@ class PassServer:
         self.bound: dict[str, dict] = {}
         self.calls: list[str] = []
         self.refusing: int | None = None
+        #: How many more requests are answered « that run is not at work »: its record is on its way here.
+        self.asleep = 0
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -50,7 +52,13 @@ class PassServer:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def _asleep(self) -> bool:
+        self.asleep -= 1
+        return self.asleep >= 0
+
     def bind(self, body: dict, bearer: str, parent: str | None) -> tuple[int, dict]:
+        if self._asleep():
+            return 409, {"code": RunPasses.NOT_LIVE}
         if self.refusing is not None:
             return self.refusing, {}
         assert bearer == PC_TOKEN
@@ -66,6 +74,8 @@ class PassServer:
         self.calls.append(bearer)
         if bearer.startswith(RunPasses.PREFIX) and self.run_of(bearer) is None:
             return 401, {"code": RunPasses.UNKNOWN, "error": "this pass is not known here"}
+        if self._asleep():
+            return 409, {"code": RunPasses.NOT_LIVE, "error": "this run is not at work"}
         return 200, {"content": [{"type": "text", "text": f"called as {self.run_of(bearer) or 'this PC'}"}]}
 
 
@@ -157,11 +167,38 @@ def test_a_pass_the_server_forgot_is_renewed_once(server, monkeypatch):
     assert len(set(server.calls)) == 2
 
 
-@pytest.mark.parametrize("case", ["a server without passes", "a conversation the person began", "no record here"])
+@pytest.mark.parametrize("bound", [False, True], ids=["as it starts", "resumed, its pass kept"])
+def test_a_run_the_server_has_not_seen_at_work_yet_waits_then_calls(server, monkeypatch, bound):
+    monkeypatch.setattr(RunPasses, "SETTLE_WAIT", 0.01)
+    run_id = started()
+    if bound:
+        called(run_id, monkeypatch)
+    server.asleep = 2
+    assert called(run_id, monkeypatch) == f"called as {run_id}"
+    assert len(set(server.calls)) == 1, "the same pass: a run at rest never loses its own to a new one"
+
+
+def test_a_run_the_server_never_sees_at_work_calls_nothing(server, monkeypatch):
+    monkeypatch.setattr(RunPasses, "SETTLE_WAIT", 0.01)
+    monkeypatch.setattr(RunPasses, "SETTLE_SECONDS", 0.05)
+    server.asleep = 10_000
+    with pytest.raises(ToolError, match="does not see this run at work"):
+        called(started(), monkeypatch)
+    assert server.calls == []
+
+
+def test_a_conversation_the_person_began_has_a_pass_of_its_own(server, monkeypatch):
+    """His editor conversation, carried on here: refused like any other once a server takes passes alone."""
+    run_id = started(kind="conversation")
+    assert called(run_id, monkeypatch) == f"called as {run_id}"
+    assert PC_TOKEN not in server.calls
+
+
+@pytest.mark.parametrize("case", ["a server without passes", "no record here"])
 def test_what_has_no_pass_speaks_with_the_pcs_token_and_the_server_decides(server, monkeypatch, case):
     if case == "a server without passes":
         server.refusing = 404
-    run_id = {"no record here": str(uuid4())}.get(case) or started(kind="conversation" if "conversation" in case else "process")
+    run_id = {"no record here": str(uuid4())}.get(case) or started()
     assert called(run_id, monkeypatch) == "called as this PC"
     assert server.calls == [PC_TOKEN]
 
