@@ -38,12 +38,18 @@ pub struct Call {
 /// An answer the server accepted (any other status is an `Error`).
 #[derive(Debug, Clone, Default)]
 pub struct Reply {
+    pub status: u16,
     pub body: Vec<u8>,
     /// The cookies it set, `name=value` each; None where the browser keeps them to itself.
     pub cookies: Option<Vec<String>>,
 }
 
 impl Reply {
+    /// The answer when the server did what was asked, else why it did not.
+    pub fn taken(self) -> Result<Self, Error> {
+        if (200..300).contains(&self.status) { Ok(self) } else { Err(Error::refusal(self.status, &self.body)) }
+    }
+
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|why| Error::Unreadable(why.to_string()))
     }

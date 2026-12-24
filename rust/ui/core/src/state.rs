@@ -514,8 +514,8 @@ impl State {
         }
     }
 
-    /// `run` opened: its kept lines at once (the stream reads it again), the open one kept in their place.
-    fn open(&mut self, run: String) {
+    /// The open conversation left for none: its lines kept for when he comes back.
+    pub fn leave(&mut self) {
         if let Some(left) = self.selected.take() {
             let lines = std::mem::take(&mut self.lines);
             if !lines.is_empty() {
@@ -524,11 +524,15 @@ impl State {
                 self.held.truncate(HELD);
             }
         }
+        (self.lines, self.history, self.channel, self.prepended) = (Vec::new(), History::Whole, None, 0);
+    }
+
+    /// `run` opened: its kept lines at once (the stream reads it again), the open one kept in their place.
+    fn open(&mut self, run: String) {
+        self.leave();
         let kept = self.held.iter().position(|held| held.run == run).and_then(|at| self.held.remove(at));
         (self.lines, self.history) = kept.map_or((Vec::new(), History::Whole), |held| (held.lines, History::of(held.older)));
         self.selected = Some(run);
-        self.channel = None;
-        self.prepended = 0;
         self.live = Live::Opening;
     }
 

@@ -94,7 +94,7 @@ fn restarted(asked: i64, read: Option<i64>) -> bool {
 
 /// Whether a failure is worth trying again: a dropped line or a busy server is; a lost session or a gone run is not.
 fn retries(error: &Error) -> bool {
-    !matches!(error, Error::SignedOut | Error::Refused(400..=404) | Error::Unreadable(_))
+    !matches!((error.status(), error), (Some(400..=404), _) | (_, Error::Unreadable(_)))
 }
 
 #[cfg(test)]

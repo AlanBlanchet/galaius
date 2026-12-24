@@ -151,7 +151,7 @@ impl Galaius {
             .border_1()
             .border_color(colour.border_weak)
             .hover(move |style| style.bg(colour.hover))
-            .child(svg().path(IconName::File.path()).flex_none().size(px(16.0)).text_color(colour.info))
+            .child(self.icon(IconName::File, 16.0, colour.info))
             .child(div().min_w_0().truncate().text_color(colour.text_strong).child(name.to_owned()))
             .children(bytes.map(|bytes| div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(size_words(bytes))))
     }
@@ -211,7 +211,7 @@ impl Galaius {
                 };
                 self.chip(("attached", id), &attachment.name, Some(attachment.size))
                     .children(state.map(|(tint, words)| div().flex_none().max_w(px(160.0)).truncate().text_size(size.caption).text_color(tint).child(words)))
-                    .child(div().id(("detach", id)).flex_none().px(size.s4).cursor_pointer().text_color(colour.text_weak).hover(move |style| style.text_color(colour.text_strong)).child("✕").on_click(cx.listener(
+                    .child(div().id(("detach", id)).flex_none().px(size.s4).cursor_pointer().rounded(size.radius_control).hover(move |style| style.bg(colour.hover)).child(self.icon(IconName::Close, 14.0, colour.text_weak)).on_click(cx.listener(
                         move |view, _: &ClickEvent, _, cx| {
                             view.attached.retain(|attachment| attachment.id != id);
                             view.refused = None;
@@ -225,7 +225,12 @@ impl Galaius {
     /// The key that adds files, beside the box.
     pub fn attach_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colour = self.theme.colour;
-        self.button("attach", "", false).px(px(12.0)).child(svg().path(IconName::Paperclip.path()).size(px(18.0)).text_color(colour.text)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
+        self.button("attach", "", false).px(px(12.0)).child(self.icon(IconName::Paperclip, 18.0, colour.text)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
+    }
+
+    /// The files on the server, as his message names them.
+    pub fn files_sent(&self) -> Vec<Attached> {
+        self.attached.iter().filter_map(|attachment| attachment.sent.clone()?.ok()).collect()
     }
 
     /// Whether every file he gave is on the server: his message may name them.

@@ -53,13 +53,9 @@ impl Transport for Web {
         let sent = send(call);
         async move {
             let answer: Response = JsFuture::from(sent?).await?.unchecked_into();
-            match answer.status() {
-                200..=299 => {}
-                401 => return Err(Error::SignedOut),
-                status => return Err(Error::Refused(status)),
-            }
+            let status = answer.status();
             let body = JsFuture::from(answer.array_buffer()?).await?;
-            read(Reply { body: js_sys::Uint8Array::new(&body).to_vec(), cookies: None })
+            read(Reply { status, body: js_sys::Uint8Array::new(&body).to_vec(), cookies: None })
         }
         .boxed_local()
     }

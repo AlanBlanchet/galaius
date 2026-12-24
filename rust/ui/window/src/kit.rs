@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -23,6 +24,11 @@ pub trait Drawn {
             .child(element)
             .with_animation(key.into(), Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()), |arriving, delta| arriving.opacity(delta).mt(px(6.0 * (1.0 - delta))))
             .into_any_element()
+    }
+
+    /// An icon, `size` px, in one colour.
+    fn icon(&self, icon: IconName, size: f32, tint: Rgba) -> Svg {
+        svg().path(icon.path()).flex_none().size(px(size)).text_color(tint)
     }
 
     /// A key: `strong`, the one to press.

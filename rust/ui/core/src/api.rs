@@ -337,6 +337,9 @@ asks! {
             let seen = ask.seen.as_deref().filter(|seen| !seen.is_empty()).map(|seen| format!("&seen={}", encode(seen))).unwrap_or_default();
             format!("{}/events?cursor={}&wait={HOLD_SECONDS}{seen}", ask.channel.path(&ask.workspace, &ask.run), ask.cursor)
         };
+    /// Where a start the server holds stands.
+    HeldLaunch { workspace: String, project: String, launch: String } -> Launched
+        = |ask| format!("/workspaces/{}/projects/{}/launches/{}", encode(&ask.workspace), encode(&ask.project), encode(&ask.launch));
     /// The lines of `run` just older than byte `before` (its cold window's `older`, then each page's own), on the channel
     /// that answered its first window.
     Before { workspace: String, channel: Channel, run: String, before: i64 } -> TranscriptPage
@@ -375,6 +378,77 @@ impl Ask for Message {
 
     fn key(&self) -> Option<&str> {
         Some(&self.key)
+    }
+
+    fn read(_: Reply) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// A conversation started in one of his projects with his first words; `request` makes a repeated press start it once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Launch {
+    pub workspace: String,
+    pub project: String,
+    pub text: String,
+    pub files: Vec<Attached>,
+    pub request: String,
+}
+
+impl Ask for Launch {
+    type Answer = Launched;
+
+    fn path(&self) -> String {
+        list_path(&self.workspace, Some(&self.project))
+    }
+
+    fn body(&self) -> Option<Body> {
+        let mut said = serde_json::json!({ "text": self.text, "request_id": self.request });
+        if !self.files.is_empty() {
+            said["files"] = serde_json::json!(self.files);
+        }
+        Some(Body::Json(said))
+    }
+}
+
+/// How a start went: its run, or the launch the server holds until it can start (its project put on a computer first).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct Launched {
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub launch_id: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    /// What is happening to a held one, in his words.
+    #[serde(default)]
+    pub said: Option<String>,
+}
+
+impl Launched {
+    /// Whether a held start in `state` will never run.
+    pub fn over(state: &str) -> bool {
+        state == "failed"
+    }
+}
+
+/// An agent at work told to stop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stop {
+    pub workspace: String,
+    pub channel: Channel,
+    pub run: String,
+}
+
+impl Ask for Stop {
+    type Answer = ();
+
+    fn path(&self) -> String {
+        format!("{}/stop", self.channel.path(&self.workspace, &self.run))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Empty)
     }
 
     fn read(_: Reply) -> Result<(), Error> {

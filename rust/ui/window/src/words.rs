@@ -52,6 +52,14 @@ galaius_ui_core::words! {
         one_new: "{} nouvelle ligne ↓", "{} new line ↓";
         new: "{} nouvelles lignes ↓", "{} new lines ↓";
         sending: "Envoi…", "Sending…";
+        new_conversation: "Nouvelle conversation", "New conversation";
+        start_in: "Nouvelle conversation dans {}", "New conversation in {}";
+        start: "Lancer", "Start";
+        starting: "La conversation démarre…", "The conversation is starting…";
+        not_started: "La conversation n’a pas démarré.", "The conversation did not start.";
+        stop: "Arrêter", "Stop";
+        stopping: "Arrêt…", "Stopping…";
+        not_stopped: "L’agent n’a pas été arrêté : {}", "The agent was not stopped: {}";
         file_not_read: "Le fichier « {} » n’a pas pu être lu.", "The file “{}” could not be read.";
         sent: "Envoyé", "Sent";
         send: "Envoyer", "Send";

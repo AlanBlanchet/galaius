@@ -32,6 +32,8 @@ pub enum Error {
     SignedOut,
     /// The server answered this status.
     Refused(u16),
+    /// The same, with the sentence it wrote for him.
+    Told(u16, String),
     /// No answer (offline, timed out).
     Network(String),
     /// An answer this client cannot read.
@@ -43,6 +45,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::SignedOut => f.write_str("signed out"),
             Self::Refused(status) => write!(f, "the server answered {status}"),
+            Self::Told(status, words) => write!(f, "the server answered {status}: {words}"),
             Self::Network(why) => write!(f, "no answer from the server ({why})"),
             Self::Unreadable(why) => write!(f, "an answer this window cannot read ({why})"),
         }
@@ -50,6 +53,28 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// What the server answered instead: its status, and its sentence for him when it wrote one (`said`, else `message`).
+    pub fn refusal(status: u16, body: &[u8]) -> Self {
+        let answer: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let words = [&answer, &answer["detail"]].into_iter().flat_map(|from| [&from["said"], &from["message"]]).filter_map(|words| words.as_str()).find(|words| !words.trim().is_empty());
+        match (status, words) {
+            (401, _) => Self::SignedOut,
+            (status, Some(words)) => Self::Told(status, words.to_owned()),
+            (status, None) => Self::Refused(status),
+        }
+    }
+
+    /// The status the server answered.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Refused(status) | Self::Told(status, _) => Some(*status),
+            Self::SignedOut => Some(401),
+            Self::Network(_) | Self::Unreadable(_) => None,
+        }
+    }
+}
 
 /// A server address as written (`https://host`, `http://127.0.0.1:8817`), without its trailing slash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,7 +258,7 @@ impl<P: Platform> Client<P> {
 
     /// `ask`'s answer; asked now, whenever it is awaited.
     pub fn ask<A: Ask + 'static>(&self, ask: A) -> Pending<Result<A::Answer, Error>> {
-        self.platform.call(self.call(&ask.path(), ask.body(), ask.key()), A::read)
+        self.platform.call(self.call(&ask.path(), ask.body(), ask.key()), |reply| A::read(reply.taken()?))
     }
 
     fn call(&self, path: &str, body: Option<Body>, key: Option<&str>) -> Call {
@@ -253,7 +278,7 @@ impl<P: Platform> Client<P> {
     /// reads it (visual-critic 7595fe80: 8 of 17 older conversations opened empty on that 404).
     pub async fn first_page(self, workspace: String, run: String, machine: Option<String>) -> Result<StreamPage, Error> {
         match (self.ask(FirstPage { workspace: workspace.clone(), run: run.clone() }).await, machine) {
-            (Err(Error::Refused(404)), Some(machine)) => {
+            (Err(error), Some(machine)) if error.status() == Some(404) => {
                 let events = self.ask(OldPage { workspace, machine: machine.clone(), run }).await?;
                 Ok(StreamPage { machine_id: Some(machine), events })
             }
@@ -263,7 +288,7 @@ impl<P: Platform> Client<P> {
 
     /// Its session traded for a successor before it ends (`POST /v1/auth/session/renew`), kept for the next start.
     async fn renew(&mut self) -> Result<(), Error> {
-        let (renewal, cookies) = self.platform.call(self.call("/auth/session/renew", Some(Body::Empty), None), |reply| Ok((reply.json::<Renewal>()?, reply.cookies))).await?;
+        let (renewal, cookies) = self.platform.call(self.call("/auth/session/renew", Some(Body::Empty), None), |reply| reply.taken().and_then(|reply| Ok((reply.json::<Renewal>()?, reply.cookies)))).await?;
         if let Some(cookies) = cookies {
             let named = format!("{}=", self.session.cookie);
             self.session.token = cookies.iter().find_map(|cookie| cookie.strip_prefix(&named)).ok_or_else(|| Error::Unreadable("a renewal without its cookie".into()))?.to_owned();
@@ -279,6 +304,15 @@ pub fn random(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];
     getrandom::fill(&mut buffer).expect("the system's random source");
     URL_SAFE_NO_PAD.encode(buffer)
+}
+
+/// A random identifier in the shape servers call a UUID (version 4).
+pub fn uuid() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the system's random source");
+    (bytes[6], bytes[8]) = (bytes[6] & 0x0f | 0x40, bytes[8] & 0x3f | 0x80);
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
 }
 
 pub(crate) fn encode(value: &str) -> String {

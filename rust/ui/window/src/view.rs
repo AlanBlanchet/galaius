@@ -29,6 +29,7 @@ use crate::board::{Board, Card, Leads, Press};
 use crate::brand;
 use crate::files::{Attachment, Picture};
 use crate::kit::Drawn;
+use crate::launch::Launch;
 use crate::meter::Meter;
 use crate::room::{self, Room};
 use crate::shown::{self, Row};
@@ -119,7 +120,7 @@ impl Render for ListPane {
 
 /// GPUI's timer, the clock of every read on both platforms.
 #[derive(Clone)]
-pub struct Timer(BackgroundExecutor);
+pub struct Timer(pub BackgroundExecutor);
 
 /// What reads a signed-in person's workspace, here.
 pub type HisReads = Reads<Here, Timer>;
@@ -158,7 +159,7 @@ impl Bench {
 
 /// The window's screens, in his order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Screen {
+pub enum Screen {
     Conversations,
     ForYou,
     Projects,
@@ -175,7 +176,7 @@ pub struct Galaius {
     /// The language it speaks: his, once he is known.
     pub(crate) language: Language,
     /// The platform's mark, drawn for this theme.
-    mark: Arc<Image>,
+    pub(crate) mark: Arc<Image>,
     pub(crate) here: Here,
     server: Server,
     /// What reads his workspace, once he is signed in.
@@ -183,7 +184,10 @@ pub struct Galaius {
     /// The sign-in under way.
     entering: Task<()>,
     /// The reads under way, one per lane: a new one there ends the one before it.
-    lanes: HashMap<Lane, Task<()>>,
+    pub(crate) lanes: HashMap<Lane, Task<()>>,
+    /// The conversation he is starting, and the one he told to stop.
+    pub(crate) launch: Option<Launch>,
+    pub(crate) stopping: Option<String>,
     /// What the window shows changed since it was last kept for the next start.
     snapshot_due: bool,
     /// Its first frame (the shell) is drawn, and its content.
@@ -238,7 +242,7 @@ pub struct Galaius {
     /// When an arrow last walked the list.
     walked_at: Option<Instant>,
     /// The conversation pane's width at the last frame.
-    pane_width: Pixels,
+    pub(crate) pane_width: Pixels,
     /// Lines that arrived while he read above the end.
     unseen: usize,
     /// The first line that arrived live (the ones before it were there when the conversation opened): those fade in.
@@ -247,7 +251,7 @@ pub struct Galaius {
     query: String,
     list_pane: Entity<ListPane>,
     /// His message to the open conversation, being written.
-    composer: Entity<TextareaState>,
+    pub(crate) composer: Entity<TextareaState>,
     /// A message is on its way.
     sending: bool,
     /// The pictures of the open conversation's lines, by their key.
@@ -331,6 +335,8 @@ impl Galaius {
             reads: None,
             entering: Task::ready(()),
             lanes: HashMap::new(),
+            launch: None,
+            stopping: None,
             snapshot_due: false,
             drawn: false,
             filled: false,
@@ -425,7 +431,7 @@ impl Galaius {
     }
 
     /// `screen` in the window. A hidden list rests, what waits on him excepted (the rail counts it).
-    fn show(&mut self, screen: Screen, cx: &mut Context<Self>) {
+    pub(crate) fn show(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.screen = screen;
         let reads = self.reads.clone().map(|reads| reads.within(None));
         self.for_you.update(cx, |board, cx| board.follow(reads.clone(), cx));
@@ -501,7 +507,7 @@ impl Galaius {
     }
 
     /// An event into the state, and what the window shows of it.
-    fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
+    pub(crate) fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
         // The stream's news changes the conversation alone; every other event may change the list.
         if !matches!(event, Event::Stream(_) | Event::Older { .. }) {
             self.list_changed(cx);
@@ -564,6 +570,7 @@ impl Galaius {
             // Given for the conversation he left.
             self.attached.clear();
             self.said = None;
+            self.launch = None;
         }
         if fresh || after < before {
             self.open_steps.clear();
@@ -604,7 +611,7 @@ impl Galaius {
     }
 
     /// What the state asks for, started: a task in its lane, its events received as they come.
-    fn run(&mut self, effect: Effect, cx: &mut Context<Self>) {
+    pub(crate) fn run(&mut self, effect: Effect, cx: &mut Context<Self>) {
         if effect == Effect::SignIn {
             return self.sign_in(true, cx);
         }
@@ -640,12 +647,15 @@ impl Galaius {
     /// said above the box and the words stay in it.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_owned();
+        if self.state.selected.is_none() {
+            return self.start(window, cx);
+        }
         let (Some(reads), Some(run), Some(channel)) = (self.reads.clone(), self.state.selected.clone(), self.state.channel.clone()) else { return };
         if (text.is_empty() && self.attached.is_empty()) || self.sending || !self.files_ready() {
             return;
         }
         self.said = None;
-        let files: Vec<api::Attached> = self.attached.iter().filter_map(|attachment| attachment.sent.clone()?.ok()).collect();
+        let files = self.files_sent();
         // Kept beside the message until the server has it: a refusal gives them back with his words.
         let given = std::mem::take(&mut self.attached);
         let key = self.refused.take().filter(|(words, _, _)| *words == text).map_or_else(|| client::random(18), |(_, key, _)| key);
@@ -680,6 +690,15 @@ impl Galaius {
             });
         })
         .detach();
+    }
+
+    /// The open conversation left for none: nothing of it stays drawn.
+    pub(crate) fn closed(&mut self) {
+        self.pictures.clear();
+        self.attached.clear();
+        self.open_steps.clear();
+        (self.said, self.drawer, self.unseen, self.arrived_from) = (None, None, 0, 0);
+        self.rows_changed(true);
     }
 
     /// The conversation's rows after its lines or opened groups changed: the list told the smallest change (`fresh`: all
@@ -855,13 +874,13 @@ impl Galaius {
         let mark = div().size(px(20.0)).flex_none().flex().items_center().justify_center().rounded_full();
         match state {
             RunState::Working => mark.bg(colour.alpha(0.18)).child(div().size(px(8.0)).rounded_full().bg(colour)),
-            other => mark.border_1().border_color(colour.alpha(0.5)).text_color(colour).text_size(px(11.0)).font_weight(FontWeight::BOLD).child(match other {
-                RunState::Waiting => "‖",
-                RunState::Done => "✓",
-                RunState::Failed => "✕",
-                RunState::Stopped => "■",
-                RunState::Lost => "?",
-                _ => "·",
+            other => mark.border_1().border_color(colour.alpha(0.5)).map(|mark| match other {
+                RunState::Waiting => mark.child(self.icon(IconName::Pause, 11.0, colour)),
+                RunState::Done => mark.child(self.icon(IconName::Check, 12.0, colour)),
+                RunState::Failed => mark.child(self.icon(IconName::Close, 12.0, colour)),
+                RunState::Stopped => mark.child(self.icon(IconName::Square, 10.0, colour)),
+                RunState::Lost => mark.text_color(colour).text_size(px(11.0)).font_weight(FontWeight::BOLD).child("?"),
+                _ => mark.child(div().size(px(4.0)).rounded_full().bg(colour)),
             }),
         }
     }
@@ -986,7 +1005,12 @@ impl Galaius {
                             .min_w_0()
                             .child(div().font_family(theme.heading_font.clone()).text_size(theme.size.body).text_color(colour.text_strong).font_weight(FontWeight::SEMIBOLD).child("Galaius"))
                             .child(div().truncate().text_size(theme.size.caption).text_color(colour.text_weak).child(who)),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .child({
+                        let words = self.language.new_conversation();
+                        self.button("new", "", false).px(px(12.0)).child(self.icon(IconName::Plus, 18.0, colour.text)).tooltip(move |_, cx| cx.new(|_| Words(words.into(), px(0.0))).into()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.begin(window, cx)))
+                    }),
             )
             .child(
                 div()
@@ -999,7 +1023,7 @@ impl Galaius {
                     .children(self.state.project.as_ref().map(|project| {
                         // One project's: its name, and the way back to all of his.
                         let every = self.language.every_conversation();
-                        div().id("every").flex().items_center().gap(theme.size.s4).cursor_pointer().text_color(colour.primary_text).child(format!("‹ {}", project.name))
+                        div().id("every").flex().items_center().gap(theme.size.s4).cursor_pointer().text_color(colour.primary_text).child(self.icon(IconName::ChevronLeft, 12.0, colour.primary_text)).child(project.name.clone())
                             .tooltip(move |_, cx| cx.new(|_| Words(every.into(), px(0.0))).into())
                             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.list_of(None, cx)))
                     }))
@@ -1096,7 +1120,7 @@ impl Galaius {
 
     /// How the pane is shared at this frame: the drawer's room, the column sliding to its place beside it over `ENTER`
     /// (its width never changes with the drawer: `room::share`), at once when the pane itself was resized.
-    fn shown_room(&mut self, pane: f32, window: &mut Window) -> Room {
+    pub(crate) fn shown_room(&mut self, pane: f32, window: &mut Window) -> Room {
         let target = room::share(pane, self.drawer.as_ref().is_some_and(|drawer| !drawer.closing));
         let width = |room: &Room| pane - room.left - room.right;
         let resized = std::mem::replace(&mut self.pane_was, pane) != pane;
@@ -1165,7 +1189,7 @@ impl Galaius {
             return face.bg(colour.raised).border_1().border_color(colour.border_weak).child(img(self.mark.clone()).size(px(16.0)));
         }
         let name = self.state.account.as_ref().map(|account| account.name().to_owned()).unwrap_or_default();
-        let initials: String = name.split(|letter: char| letter.is_whitespace() || letter == '.' || letter == '@').filter(|part| !part.is_empty()).take(2).filter_map(|part| part.chars().next()).flat_map(char::to_uppercase).collect();
+        let initials: String = name.split(|letter: char| !letter.is_alphanumeric()).filter(|part| !part.is_empty()).take(2).filter_map(|part| part.chars().next()).flat_map(char::to_uppercase).collect();
         face.bg(colour.primary).text_color(colour.on_primary).text_size(px(10.0)).font_weight(FontWeight::BOLD).child(if initials.is_empty() { "V".to_owned() } else { initials })
     }
 
@@ -1236,7 +1260,7 @@ impl Galaius {
                     // The agent's words in the reading face; a command's in the code face.
                     .child(div().flex_1().min_w_0().truncate().font_family(if said { theme.body_font.clone() } else { theme.code_font.clone() }).text_color(colour.text_weak).child(latest))
                     // Where they open: to the side.
-                    .child(div().flex_none().text_size(theme.size.small).text_color(if shown { colour.primary_text } else { colour.text_weak }).child(if shown { "‹" } else { "›" })),
+                    .child(self.icon(if shown { IconName::ChevronLeft } else { IconName::ChevronRight }, 14.0, if shown { colour.primary_text } else { colour.text_weak })),
             )
             // The files its steps made stay in sight.
             .children(self.media(steps.iter().flat_map(|step| &step.media).filter(|media| media.kind == api::MediaKind::File), cx))
@@ -1425,7 +1449,7 @@ impl Galaius {
                                 move |_, cx| cx.new(|_| Words(close.into(), px(0.0))).into()
                             })
                             .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.close_drawer(cx)))
-                            .child("✕"),
+                            .child(self.icon(IconName::Close, 16.0, colour.text_weak)),
                     ),
             )
             .child(
@@ -1569,13 +1593,16 @@ impl Galaius {
         let (theme, colour) = (self.theme.clone(), self.theme.colour);
         // Its content coming in, rising as it fades (on the view's clock: a slow frame never skips it).
         let entering = ease_out_cubic(self.progress(self.entered_since, ENTER));
+        if let (None, Some(project)) = (&self.state.selected, self.state.project.clone()) {
+            return self.starting(&project.name, window, cx);
+        }
         let Some(open) = self.state.selected_conversation().cloned() else {
             let pane = div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak);
             return match (&self.state.phase, self.state.conversations.is_empty()) {
                 (Phase::Starting, _) => pane.child(self.pill(self.language.connecting())),
                 (_, true) if self.listed_after.is_none() => pane.child(self.pill(self.language.reading())),
                 (_, true) => pane.child(self.language.no_conversation()),
-                (_, false) => pane.child(self.language.choose()),
+                (_, false) => pane.flex_col().gap(theme.size.s16).child(self.language.choose()).child(self.button("begin", self.language.new_conversation(), true).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.begin(window, cx)))),
             }
             .into_any_element();
         };
@@ -1664,7 +1691,12 @@ impl Galaius {
                             .child(div().size(px(8.0)).rounded_full().bg(live_colour))
                             .child(live)
                             .when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone(), px(0.0))).into())),
-                    )),
+                    )
+                    .child({
+                        let stopping = self.stopping.as_deref() == Some(open.run_id.as_str());
+                        let words = if stopping { self.language.stopping() } else { self.language.stop() };
+                        self.button("stop", words, false).when(stopping || self.state.channel.is_none(), |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
+                    })),
             )
             // The stream and the box under it; the drawer beside both, down to the window's edge (visual-critic e2b7f56c:
             // it stopped 60 px above it, over the box's band).
@@ -1789,9 +1821,12 @@ impl Galaius {
         )
     }
 
-    fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
-        let ready = self.state.channel.is_some();
+        // A new conversation needs no channel: its start makes one.
+        let starting = self.state.selected.is_none();
+        let going = matches!(self.launch, Some(Launch::Going(_)));
+        let ready = starting || self.state.channel.is_some();
         // Under the reading column, where it stands with the drawer closed (the drawer opening never moves the box).
         // Under the column wherever it stands (it slides beside the drawer: the box goes with it).
         let room = self.room;
@@ -1811,8 +1846,8 @@ impl Galaius {
                 div().flex().items_end().gap(theme.size.s8).child(self.attach_key(cx)).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer).large().min_h(px(44.0))))
                     .child(
                         // 44 px: the box's first line, a target a finger or a quick pointer hits (visual-critic e2b7f56c: 32).
-                        self.button("send", if self.sending { self.language.sending() } else { self.language.send() }, true)
-                            .when(!ready || self.sending || !self.files_ready() || (self.attached.is_empty() && self.composer.read(cx).value().trim().is_empty()), |button| button.opacity(0.4))
+                        self.button("send", if self.sending { self.language.sending() } else if starting { self.language.start() } else { self.language.send() }, true)
+                            .when(!ready || self.sending || going || !self.files_ready() || (self.attached.is_empty() && self.composer.read(cx).value().trim().is_empty()), |button| button.opacity(0.4))
                             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx))),
                     ),
             )
@@ -2140,6 +2175,7 @@ fn language_of(state: &State) -> Option<Language> {
 pub fn error_words(error: &Error, signing_in: bool, language: Language) -> String {
     match error {
         Error::SignedOut => language.signed_out().into(),
+        Error::Told(_, words) => words.clone(),
         Error::Refused(status) => fill(language.refused(), status),
         Error::Network(_) if signing_in => language.no_browser().into(),
         Error::Network(_) => language.no_answer().into(),
@@ -2152,8 +2188,7 @@ pub fn error_words(error: &Error, signing_in: bool, language: Language) -> Strin
 fn unread_words(row: &Conversation, why: &Error, language: Language) -> String {
     match why {
         _ if row.pc_removed => language.pc_removed().into(),
-        Error::Refused(409) => language.pc_away().into(),
-        Error::Refused(404) if row.pc_off => language.pc_away().into(),
+        why if why.status() == Some(409) || (why.status() == Some(404) && row.pc_off) => language.pc_away().into(),
         other => fill(language.not_read(), error_words(other, false, language)),
     }
 }

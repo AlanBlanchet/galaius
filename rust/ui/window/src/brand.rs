@@ -12,8 +12,9 @@ macro_rules! built_in {
     ($($file:literal),* $(,)?) => { [$(include_bytes!(concat!("../brand/", $file)).as_slice()),*] };
 }
 
-/// The faces the tokens name (`typography.*-font-family`), each weight the window draws.
-const FACES: [&[u8]; 9] = built_in!(
+/// The faces the tokens name (`typography.*-font-family`), each weight the window draws; the last one holds the arrows and
+/// signs of the agents' words that these lack (a browser lends the window no face of its own).
+const FACES: [&[u8]; 10] = built_in!(
     "fonts/geologica/regular.ttf",
     "fonts/geologica/medium.ttf",
     "fonts/geologica/semibold.ttf",
@@ -23,6 +24,7 @@ const FACES: [&[u8]; 9] = built_in!(
     "fonts/nunito/bold.ttf",
     "fonts/nunito/extrabold.ttf",
     "fonts/mono/regular.ttf",
+    "fonts/symbols/regular.ttf",
 );
 /// The mark on light grounds, and on dark ones.
 const PICTURES: [&[u8]; 2] = built_in!("mark.svg", "mark-dark.svg");
@@ -32,7 +34,7 @@ const MARK_DARK: &[u8] = PICTURES[1];
 // The icons the window and its components draw, built in: the ones not listed draw nothing.
 gpui_kit::assets::icon_assets!(
     pub Icons,
-    [Search, ChevronRight, ChevronLeft, ChevronDown, Check, Close, Copy, Eye, EyeOff, File, Minus, Plus, ExternalLink, MessageCircle, Inbox, Folder, Plug, Paperclip]
+    [Search, ChevronRight, ChevronLeft, ChevronDown, Check, Close, Copy, Eye, EyeOff, File, Minus, Plus, ExternalLink, MessageCircle, Inbox, Folder, Plug, Paperclip, Pause, Square, ArrowDown]
 );
 
 /// The faces, given to the text system before anything is drawn. A face it refuses leaves the system's own in its place.

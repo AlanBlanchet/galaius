@@ -9,6 +9,7 @@ mod board;
 mod brand;
 mod files;
 mod kit;
+mod launch;
 mod meter;
 mod room;
 mod shell;

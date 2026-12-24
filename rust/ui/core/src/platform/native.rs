@@ -17,7 +17,7 @@ use crate::words::Language;
 /// The largest answer read.
 const ANSWER_LIMIT: u64 = 64 << 20;
 
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(CALL_LIMIT)).build().into());
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(CALL_LIMIT)).http_status_as_error(false).build().into());
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy)]
@@ -33,8 +33,7 @@ impl Default for Native {
 impl From<ureq::Error> for Error {
     fn from(error: ureq::Error) -> Self {
         match error {
-            ureq::Error::StatusCode(401) => Self::SignedOut,
-            ureq::Error::StatusCode(status) => Self::Refused(status),
+            ureq::Error::StatusCode(status) => Self::refusal(status, &[]),
             ureq::Error::Json(why) => Self::Unreadable(why.to_string()),
             other => Self::Network(other.to_string()),
         }
@@ -56,7 +55,7 @@ fn send(call: Call) -> Result<Reply, Error> {
     let request = request.body(call.write.map(|(_, bytes)| bytes).unwrap_or_default()).map_err(|error| Error::Network(error.to_string()))?;
     let mut answer = AGENT.run(request)?;
     let cookies = answer.headers().get_all("set-cookie").iter().filter_map(|value| Some(value.to_str().ok()?.split(';').next()?.to_owned())).collect();
-    Ok(Reply { body: answer.body_mut().with_config().limit(ANSWER_LIMIT).read_to_vec()?, cookies: Some(cookies) })
+    Ok(Reply { status: answer.status().as_u16(), body: answer.body_mut().with_config().limit(ANSWER_LIMIT).read_to_vec()?, cookies: Some(cookies) })
 }
 
 impl Transport for Native {
@@ -151,7 +150,8 @@ mod tests {
 
     #[test]
     fn a_status_becomes_signed_out_or_refused() {
-        assert_eq!(Error::from(ureq::Error::StatusCode(401)), Error::SignedOut);
-        assert_eq!(Error::from(ureq::Error::StatusCode(404)), Error::Refused(404));
+        assert_eq!(Error::refusal(401, b""), Error::SignedOut);
+        assert_eq!(Error::refusal(404, b"{\"code\":\"not_found\"}"), Error::Refused(404));
+        assert_eq!(Error::refusal(409, br#"{"detail":{"code":"pc_refused","said":"This computer is full."}}"#), Error::Told(409, "This computer is full.".into()));
     }
 }
