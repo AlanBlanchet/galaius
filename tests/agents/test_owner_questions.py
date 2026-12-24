@@ -9,9 +9,11 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from mcp.server.fastmcp.exceptions import ToolError
 from galaius_core import OPEN_MAX, OwnerQuestion, QuestionAnswer, QuestionVerdict
 
 import galaius.server.tools.agents as tools_agents
+from galaius.server import core
 from galaius.account.caller import Caller
 from galaius.agents import agent_queue, messaging
 from galaius.agents import registry as reg
@@ -164,13 +166,13 @@ async def test_his_editor_coordinators_news_rides_on_its_sessions_newest_root(mo
     _asking(monkeypatch, None)
     editor = Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=Path("/"), pid=os.getpid())  # as his editor's relay says it
     with editor.bound():
-        assert "no agent run to carry it" in await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.")
+        assert "no agent run to carry it" in await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.", "risk")
     register_run("root-old", session_id=session)
     register_run("root-new", session_id=session)
     register_run("child", session_id=session, parent_run_id="root-new")
 
     with editor.bound():
-        said = await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.")
+        said = await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.", "risk")
 
     assert said.startswith("Told the owner")
     assert [item.question for item in reg.get_run("root-new").asking] == ["Il double."] and not reg.get_run("root-old").asking
@@ -192,7 +194,7 @@ async def test_news_telling_a_time_is_refused_with_its_words(monkeypatch, news, 
     register_run("main-1", name="main")
     _asking(monkeypatch, "main-1")
 
-    said = await tools_agents.tell_owner("agenda pro" if refused is None else "popup windows", news, "OK")
+    said = await tools_agents.tell_owner("agenda pro" if refused is None else "popup windows", news, "OK", "risk")
 
     assert said.startswith("Told the owner") if refused is None else said.startswith("ERROR: not told") and refused in said
     assert len(reg.get_run("main-1").asking) == (refused is None)
@@ -200,7 +202,7 @@ async def test_news_telling_a_time_is_refused_with_its_words(monkeypatch, news, 
 
 #: Owner 2026-12-24: « see the message / details / pdfs of the graphical charts ». A news with files, told from the agent's own folder.
 MACHINE = "7f0f6c54-54f4-4a0c-8a3e-0f7f4b6f2f10"
-CHARTS = "Graphic charts of the site", "Ten charts are ready to read.", "You pick the one to build."
+CHARTS = "Graphic charts of the site", "Ten charts are ready to read.", "You pick the one to build.", "only_he_can"
 
 
 @pytest.fixture
@@ -251,11 +253,11 @@ async def test_an_editor_coordinators_files_ride_with_its_news(tmp_path, monkeyp
         said = await tools_agents.tell_owner(*CHARTS, files=[str(project / "chart.pdf")])
     assert said.startswith("Told the owner") and reg.RunFiles.holds("root", reg.get_run("root").asking[0].files[0].key)
     with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=Path("/"), pid=os.getpid()).bound():
-        said = await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", files=[str(project / "chart.pdf")])
+        said = await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", "risk", files=[str(project / "chart.pdf")])
     assert said.startswith("ERROR: not told") and "working folder" in said, "a session with no folder of its own sends none"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=tmp_path, pid=os.getpid()).bound():
-        assert "working folder" in await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", files=["project/chart.pdf"]), "nor one opened on the whole home"
+        assert "working folder" in await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", "risk", files=["project/chart.pdf"]), "nor one opened on the whole home"
 
 
 @pytest.mark.asyncio
@@ -324,6 +326,20 @@ async def test_a_link_to_the_bare_app_is_refused(folder, link, told):
     """Owner 2026-12-24 « I don't know why it's showing an HTML file for this news »: the link was the app itself."""
     said = await tools_agents.tell_owner(*CHARTS, link=link)
     assert said.startswith("Told the owner") if told else said.startswith("ERROR: not told: link")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reason", "told"), [
+    ({"reason": "only_he_can"}, True), ({"reason": "risk"}, True), ({"reason": "asked_for"}, True), ({"reason": "it is live"}, False), ({}, False)])
+async def test_a_news_reaches_him_for_one_of_three_reasons_only(folder, reason, told):
+    """Owner 2026-12-24 « Make sure to only communicate important things » (a news saying a fix was live), called as an agent calls it."""
+    asked = core.mcp._tool_manager.call_tool("tell_owner", dict(zip(("subject", "news", "why"), CHARTS)) | reason)
+    if told:
+        assert str(await asked).startswith("Told the owner")
+    else:
+        with pytest.raises(ToolError, match="reason"):
+            await asked
+    assert len(reg.get_run("main-1").asking) == told
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,7 @@ connected.
 import asyncio
 import logging
 import time
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 from pathlib import Path
@@ -654,19 +655,28 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
     return await asyncio.to_thread(_ask, subject, question, options, recommended, criticality, reason)
 
 
+#: The three reasons a news may reach the owner for (owner 2026-12-24: « Make sure to only communicate important things »): the
+#: tool refuses a call naming none, and carries no other.
+NewsReason = Literal["only_he_can", "risk", "asked_for"]
+
+
 @mcp.tool(category="agents")
 @instrumented
-async def tell_owner(subject: str, news: str, why: str, link: str | None = None, files: list[str] | None = None, explanation: str | None = None) -> str:
-    """Tell the owner ONE important thing without asking him anything: a finding he should know, a concern, an idea, a strategy
-    worth his time. It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he
-    wants, from any of them, and his words reach you later as a message from him. Only the important, never progress. From an
-    editor conversation, also what your final answer says (something live, broken, answered): he does not read the editor. In a
-    Galaius conversation the answer is already there: no card for it. No time estimate, day nor hour (his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with
+async def tell_owner(subject: str, news: str, why: str, reason: NewsReason, link: str | None = None, files: list[str] | None = None, explanation: str | None = None) -> str:
+    """Tell the owner ONE important thing without asking him anything, and only for one of three reasons (`reason`): an act or a
+    decision only he can give, a real risk or loss for him, a result he asked to receive. Anything else is no news, whoever made
+    it: something is live, fixed, finished or under way, what is left to do, an idea, a finding that changes nothing for him.
+    It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he wants, from any of
+    them, and his words reach you later as a message from him. In a Galaius conversation the answer is already there: no card for
+    it; in an editor conversation, which he does not read, a result he asked for is told here too. No time estimate, day nor hour
+    (his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with
     agent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.
 
     subject: what it is about, a few words he knows (« coût des critiques visuels »).
     news: one line, the news itself.
-    why: one line, why it matters to him.
+    why: one line, what it changes for him, and what he has to do or that he has nothing to do.
+    reason: only_he_can (an act or a decision nobody else can give), risk (he may lose or has lost money, data, privacy, or something
+        he uses broke), asked_for (the document or the answer he asked to receive). None fits: do not tell him.
     link: an https address to open, if any: the page itself, never the app's bare address (refused).
     explanation: the same news for someone who saw nothing of your work, read on its page under the line (his devices ring with the line
         alone): what it is about, what it changes for him, what he has to do (or that he has nothing to do). Short paragraphs, everyday
