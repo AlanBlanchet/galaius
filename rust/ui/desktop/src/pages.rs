@@ -141,6 +141,28 @@ pub fn no_answer(theme: Theme, language: Language) -> String {
     )
 }
 
+/// A sentence of the app's own over the platform's page, until he closes it: the script that puts it there.
+pub fn said_over(theme: Theme, language: Language, words: &str) -> String {
+    let tokens = Tokens::built_in();
+    let token = |group: &str, key: &str| tokens.text(theme, group, key).unwrap_or("inherit").to_owned();
+    let bar = format!(
+        "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483647;display:flex;gap:16px;align-items:center;max-width:min(560px,calc(100vw - 48px));padding:12px 16px;border-radius:8px;border:1px solid {};background:{};color:{};font:14px/20px {},system-ui,sans-serif",
+        token("color", "neutral-border-strong"),
+        token("color", "neutral-background"),
+        token("color", "neutral-text-strong"),
+        token("typography", "body-font-family"),
+    );
+    let key = "all:unset;cursor:pointer;font-weight:600;padding:4px 8px";
+    let text = |words: &str| serde_json::Value::from(words).to_string();
+    format!(
+        "(()=>{{const bar=document.createElement('div'),close=document.createElement('button');bar.setAttribute('role','status');bar.style.cssText={};close.style.cssText={};bar.append({},close);close.textContent={};close.onclick=()=>bar.remove();document.body.append(bar)}})()",
+        text(&bar),
+        text(key),
+        text(words),
+        text(language.close()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
