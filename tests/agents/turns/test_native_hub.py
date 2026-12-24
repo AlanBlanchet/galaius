@@ -143,6 +143,7 @@ def test_no_decider_stays_while_a_turn_works(scene):
         rest = turn(ask, "import time; time.sleep(600)") if nth == 1 else drained(ask.run_id)
         """)
     hub = scene.start()
+    assert deciding.native(hub.pid) and not deciding.native(os.getpid())
     children = Path(f"/proc/{hub.pid}/task/{hub.pid}/children")
     try:
         until = time.time() + 30

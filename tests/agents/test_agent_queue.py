@@ -729,7 +729,8 @@ def test_a_resume_that_died_saying_nothing_still_records_its_stderr(monkeypatch)
 
 def test_two_runs_queued_at_once_are_drained_by_one_dispatcher_process(monkeypatch, request):
     """Each message hands its run to the PC's one dispatcher (started once), which drains every run handed to it, each
-    in a thread of its own, then ends once nothing is left."""
+    in a thread of its own, then ends once nothing is left. The Python one: the native one's own test is `turns/test_native_hub.py`."""
+    monkeypatch.setenv("GALAIUS_FRONT", "off")
     ensure = agent_queue.ensure_dispatcher_locked
     provider = setup_queue(monkeypatch)
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", ensure)

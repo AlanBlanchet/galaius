@@ -20,6 +20,7 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import ClassVar, Literal, Self, TextIO
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -200,6 +201,14 @@ def serves(program: str) -> bool:
 def native_command(program: str, token: str, gates: str, interpreter: str, oom_score: int | None) -> list[str]:
     """The native dispatcher `token`, asking `interpreter`'s deciders (`Host.serve`); `oom_score`: `Ceiling.shared_score`."""
     return [program, "hub", "serve", token, gates, interpreter, *([] if oom_score is None else [str(oom_score)])]
+
+
+def native(pid: int) -> bool:
+    """Whether process `pid` is a native dispatcher, by its own command line (one an older galaius's became included)."""
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[1:3] in ([b"hub", b"serve"], [b"hub", b"park"])
+    except OSError:
+        return False
 
 
 def serving_token(arguments: Sequence[bytes]) -> str | None:

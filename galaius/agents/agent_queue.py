@@ -933,9 +933,11 @@ def _hub_change(change: Callable[[Hubs], Hubs]) -> Hubs:
 
 
 def _serving(hub: Hub | None) -> bool:
-    """Whether `hub` is still that very process, on the runtime active now (`_dispatcher_matches`'s rule)."""
+    """Whether `hub` is still that very process, on the runtime active now (`_dispatcher_matches`'s rule), and the native one
+    where that runtime holds one: its program can come after the runtime (`upgrade.native`), and a Python dispatcher then ends
+    with the runs it has."""
     return (hub is not None and hub.started is not None and reg._alive(hub.pid) and process_started(hub.pid) == hub.started
-            and hub.interpreter == active_interpreter())
+            and hub.interpreter == active_interpreter() and (deciding.native(hub.pid) or _native_program() is None))
 
 
 def ensure_dispatcher_locked(run_id: str, *, cwd: str = ".", environment: Mapping[str, str] | None = None) -> int:
@@ -964,12 +966,19 @@ def ensure_dispatcher_locked(run_id: str, *, cwd: str = ".", environment: Mappin
     return hub.pid
 
 
-def _native_hub(token: str) -> list[str] | None:
-    """The command of the PC's native dispatcher `token` (`rust/front`, `hub serve`); None where the active runtime holds none."""
+def _native_program() -> str | None:
+    """The active runtime's program when it is a dispatcher (`rust/front`, `hub serve`); None where it holds none."""
     # Circular layers: spawn_line imports run (its turns' inbox hook) and machine_agents, both of which import this module.
-    from galaius.agents.spawn_line import SpawnLine, native_program
+    from galaius.agents.spawn_line import native_program
 
-    if (program := native_program()) is None or not deciding.serves(program):
+    return program if (program := native_program()) is not None and deciding.serves(program) else None
+
+
+def _native_hub(token: str) -> list[str] | None:
+    """The command of the PC's native dispatcher `token`; None where there is none (`_native_program`)."""
+    from galaius.agents.spawn_line import SpawnLine   # circular: `_native_program`
+
+    if (program := _native_program()) is None:
         return None
     return deciding.native_command(program, token, SpawnLine.here().gates().model_dump_json(), active_interpreter(), Ceiling.shared_score())
 
