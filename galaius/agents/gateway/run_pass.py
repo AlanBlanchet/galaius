@@ -35,11 +35,11 @@ logger = logging.getLogger(__name__)
 
 class PassRefused(Exception):
     """The run has no pass to call with: the words for its agent. `passing`: the server was not reached or was busy, so the same
-    call may pass later."""
+    call may pass later. `asleep`: the server sees that run at work no more, or not yet."""
 
-    def __init__(self, words: str, *, passing: bool = False) -> None:
+    def __init__(self, words: str, *, passing: bool = False, asleep: bool = False) -> None:
         super().__init__(words)
-        self.passing = passing
+        self.passing, self.asleep = passing, asleep
 
 
 class RunPasses(BaseModel):
@@ -153,12 +153,7 @@ class RunPasses(BaseModel):
         if (secret := self._read(pending)) is None:
             secret = f"{self.PREFIX}{secrets.token_urlsafe(32)}"
             PRIVATE_FILES.write_secret(pending, secret)
-        try:
-            above = self.of(run.parent_run_id)
-        except PassRefused as error:
-            if error.passing:
-                raise
-            above = None
+        above = self._above(run.parent_run_id)
         body = {"run_id": run.run_id, "role_key": self.role(run), "pass_sha256": hashlib.sha256(secret.encode()).hexdigest()}
         try:
             with self.connection.connect() as client:
@@ -169,13 +164,29 @@ class RunPasses(BaseModel):
             self._absent[self.connection.endpoint] = time.monotonic() + self.ABSENT_SECONDS
             return None
         if self.asleep(response):
-            raise PassRefused("the Galaius server does not see this run at work, so it gave it no pass: call again in a moment", passing=True)
+            raise PassRefused("the Galaius server does not see this run at work, so it gave it no pass: call again in a moment", passing=True, asleep=True)
         if not response.is_success:
             raise PassRefused(f"the Galaius server gave this run no pass (HTTP {response.status_code}): its connectors stay closed to it",
                               passing=response.status_code == 429 or response.status_code >= 500)
         os.replace(pending, path)
         self._sweep(path.parent)
         return secret
+
+    def _above(self, parent_id: str | None) -> str | None:
+        """The pass of the run that started this one, to show; None when it has none and gets none: over before it asked one, or not
+        seen at work by the server, whose own record then names it. It never closes the run it started. PassRefused only while
+        the server cannot answer: a pass is bound once, so its place in the chain is not lost to a bad moment."""
+        from galaius.agents.registry import TERMINAL_STATUSES   # noqa: PLC0415 — circular, as `_run`
+
+        parent = self._run(parent_id)
+        if parent is None or (parent.status in TERMINAL_STATUSES and self._read(self._path(parent.run_id)) is None):
+            return None
+        try:
+            return self.of(parent.run_id)
+        except PassRefused as error:
+            if error.passing and not error.asleep:
+                raise
+            return None
 
     @staticmethod
     def role(run) -> str | None:

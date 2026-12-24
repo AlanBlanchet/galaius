@@ -34,6 +34,8 @@ class PassServer:
         self.refusing: int | None = None
         #: How many more requests are answered « that run is not at work »: its record is on its way here.
         self.asleep = 0
+        #: The runs it records as over, or records nowhere: each is refused a pass as one not at work.
+        self.over: set[str] = set()
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -58,7 +60,7 @@ class PassServer:
         return self.asleep >= 0
 
     def bind(self, body: dict, bearer: str, parent: str | None) -> tuple[int, dict]:
-        if self._asleep():
+        if self._asleep() or body["run_id"] in self.over:
             return 409, {"code": RunPasses.NOT_LIVE}
         if self.refusing is not None:
             return self.refusing, {}
@@ -186,6 +188,24 @@ def test_a_run_the_server_never_sees_at_work_calls_nothing(server, monkeypatch):
     with pytest.raises(ToolError, match="does not see this run at work"):
         called(started(), monkeypatch)
     assert server.calls == []
+
+
+@pytest.mark.parametrize("above", ["done", "failed", "running", "foreign"])
+@pytest.mark.parametrize("passed", [False, True], ids=["never had a pass", "had its pass"])
+def test_a_run_whose_parent_is_over_calls_as_itself(server, monkeypatch, above, passed):
+    """A run outlives the one that started it (its release older than passes, or the server not seeing it at work): the parent's
+    pass is shown when there is one, and none never closes the child."""
+    monkeypatch.setattr(RunPasses, "SETTLE_WAIT", 0.01)
+    monkeypatch.setattr(RunPasses, "SETTLE_SECONDS", 0.05)
+    grandparent = started("lead")
+    parent = started("lead", grandparent)
+    if passed:
+        called(parent, monkeypatch, "lead")
+    child = started("researcher", parent)
+    server.over |= {grandparent, parent}
+    reg.save_run(reg.get_run(parent).model_copy(update={"status": above}))
+    assert called(child, monkeypatch) == f"called as {child}"
+    assert server.bound[child]["parent"] == (parent if passed else None), "no pass shown: the server's own record names the chain"
 
 
 def test_a_conversation_the_person_began_has_a_pass_of_its_own(server, monkeypatch):
