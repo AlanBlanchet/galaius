@@ -37,6 +37,9 @@ galaius_ui_core::words! {
         close: "Fermer (Échap)", "Close (Esc)";
         answer: "Réponse", "Answer";
         copy: "Copier", "Copy";
+        copy_answer: "Copier la réponse", "Copy answer";
+        copied_answer: "Copié", "Copied";
+        work: "Travail", "Work";
         opening: "Ouverture…", "Opening…";
         live: "En direct", "Live";
         reconnecting: "Reconnexion…", "Reconnecting…";
@@ -110,6 +113,7 @@ galaius_ui_core::words! {
         capped: "Votre plafond atteint", "Your cap reached";
         check: "Contrôle automatique de fin de tour", "Automatic end-of-turn check";
         now: "à l’instant", "just now";
+        seconds: "{} s", "{} s";
         minutes: "{} min", "{} min";
         hours: "{} h", "{} h";
         yesterday: "hier", "yesterday";

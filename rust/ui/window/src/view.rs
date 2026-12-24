@@ -56,6 +56,8 @@ const RESUME_WAIT: Duration = Duration::from_secs(90);
 const AHEAD_STEP: Duration = Duration::from_millis(150);
 /// A step's card is at most this wide (less in a narrow window).
 const CARD_WIDTH: f32 = 640.0;
+/// How long a key says its words are copied.
+const SAID_COPIED: Duration = Duration::from_secs(2);
 /// How long a line arriving live takes to fade in.
 const FADE: Duration = Duration::from_millis(180);
 /// A conversation's content and the steps drawer come in over `ENTER` (rising or sliding `TRAVEL` px as they fade in), and
@@ -72,7 +74,7 @@ fn ease_out_cubic(delta: f32) -> f32 {
     1.0 - (1.0 - delta).powi(3)
 }
 
-/// The steps drawer: the group it shows (its first line's key and lines' range), its own scrolled list, and its
+/// The steps drawer: the steps it shows (its first line's key and lines' range), its own scrolled list, and its
 /// animation's number (each opening and closing plays once).
 struct Drawer {
     key: usize,
@@ -191,6 +193,10 @@ pub struct Galaius {
     open_steps: HashSet<usize>,
     /// The conversation's rows as drawn (`shown`) and their identities.
     rows_shown: Vec<Row>,
+    /// The works he opened or folded himself.
+    folds: shown::Folds,
+    /// The answer just copied (its line's key): its key says so for `SAID_COPIED`.
+    copied_line: Option<usize>,
     row_ids: Vec<shown::Identity>,
     drawer: Option<Drawer>,
     /// How the pane is shared as shown at the last frame (a new column width measures the stream's rows again), and the
@@ -335,6 +341,8 @@ impl Galaius {
             copied_at: None,
             open_steps: HashSet::new(),
             rows_shown: Vec::new(),
+            folds: shown::Folds::new(),
+            copied_line: None,
             row_ids: Vec::new(),
             drawer: None,
             room: room::share(CARD_WIDTH, false),
@@ -568,6 +576,9 @@ impl Galaius {
         }
         if fresh || after < before {
             self.open_steps.clear();
+            if selected {
+                self.folds.clear();
+            }
             if selected || after < before {
                 self.drawer = None;
             }
@@ -575,6 +586,10 @@ impl Galaius {
             self.arrived_from = after;
             self.rows_changed(true);
         } else {
+            // His next message folds the work above it, whatever he had opened.
+            if self.state.lines.get(before + above..).is_some_and(|arrived| arrived.iter().any(|line| line.kind == ItemKind::Sent)) {
+                self.folds.clear();
+            }
             if above > 0 {
                 // An older page above: the line he reads stays where it is (its rows keep their identity).
                 self.arrived_from = self.arrived_from.saturating_add(above);
@@ -701,7 +716,7 @@ impl Galaius {
     /// of it, a conversation opened).
     fn rows_changed(&mut self, fresh: bool) {
         let state = &self.state;
-        let rows = shown::rows(&state.lines);
+        let rows = shown::rows(&state.lines, &self.folds, |at| state.line_key(at));
         let ids: Vec<shown::Identity> = rows.iter().map(|row| shown::identity(*row, |at| state.line_key(at))).collect();
         if fresh {
             self.lines.reset(rows.len());
@@ -716,10 +731,7 @@ impl Galaius {
     /// its end) and how far into that row the view begins.
     fn reading_at(&self) -> Option<(usize, Pixels)> {
         let top = self.lines.logical_scroll_top();
-        let line = match *self.rows_shown.get(top.item_ix)? {
-            Row::Line(line) => line,
-            Row::Steps { end, .. } => end.checked_sub(1)?,
-        };
+        let line = self.rows_shown.get(top.item_ix)?.lines().end.checked_sub(1)?;
         Some((self.state.line_key(line), top.offset_in_item))
     }
 
@@ -727,11 +739,8 @@ impl Galaius {
     /// joining the steps row he reads, moves nothing under his pointer (visual-critic e2b7f56c: +48 px, his click missed).
     fn keep_reading(&mut self, key: usize, offset: Pixels) {
         let Some(line) = (key + self.state.prepended).checked_sub(LINE_BASE) else { return };
-        let row = self.rows_shown.iter().position(|row| match *row {
-            Row::Line(at) => at == line,
-            Row::Steps { first, end } => (first..end).contains(&line),
-        });
-        if let Some(item_ix) = row {
+        // The row itself, not the head of the work around it.
+        if let Some(item_ix) = self.rows_shown.iter().rposition(|row| row.lines().contains(&line)) {
             self.lines.scroll_to(ListOffset { item_ix, offset_in_item: offset });
         }
     }
@@ -756,12 +765,10 @@ impl Galaius {
 
     /// Line `at` changed in place: the row drawing it is measured again.
     fn line_grew(&mut self, at: usize) {
-        let row = self.rows_shown.iter().position(|row| match *row {
-            Row::Line(line) => line == at,
-            Row::Steps { first, end } => (first..end).contains(&at),
-        });
-        if let Some(row) = row {
-            self.lines.remeasure_items(row..row + 1);
+        for row in 0..self.rows_shown.len() {
+            if self.rows_shown[row].lines().contains(&at) {
+                self.lines.remeasure_items(row..row + 1);
+            }
         }
         if let Some(drawer) = self.drawer.as_ref().filter(|drawer| (drawer.range.0..drawer.range.1).contains(&at)) {
             let inside = at - drawer.range.0;
@@ -1212,61 +1219,128 @@ impl Galaius {
         }
     }
 
-    /// A run of steps as one row: how many, its tools, and the agent's latest words; a press shows them in the drawer
-    /// beside the stream, which never moves (visual-critic 7595fe80).
-    fn steps(&self, first: usize, end: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The work starting at line `first` folded, or opened.
+    fn fold(&mut self, first: usize, open: bool, cx: &mut Context<Self>) {
+        self.folds.insert(self.state.line_key(first), !open);
+        self.rows_changed(false);
+        cx.notify();
+    }
+
+    /// The head of an answer's work: how many steps and how long, or what the agent does now; a press opens it in place.
+    fn work(&self, first: usize, end: usize, open: bool, cx: &mut Context<Self>) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
-        let steps = &self.state.lines[first..end];
-        let (count, tools) = shown::summary(steps, |tool| tool_words(tool, self.language));
-        // What the agent last said while working, else what its last step acts on.
-        let (latest, said) = match shown::latest(steps) {
-            Some(words) => (plain(words), true),
-            None => (steps.iter().rev().find(|line| line.kind == ItemKind::Step).map(step_words).unwrap_or_default(), false),
-        };
-        let key = self.state.line_key(first);
-        let shown = self.drawer.as_ref().is_some_and(|drawer| drawer.key == key && !drawer.closing);
-        // The newest steps of a run at work: its row says the run is in them.
-        let at_work = end == self.state.lines.len() && self.open_at_work();
+        let lines = &self.state.lines[first..end];
+        let count = lines.iter().filter(|line| line.kind == ItemKind::Step).count();
+        let going = self.open_at_work() && !self.state.lines[end..].iter().any(|line| line.kind != ItemKind::Said);
+        let span = lines.last().map_or(0.0, |last| last.at - lines[0].at);
+        let head = [Some(self.language.work().to_owned()), Some(self.language.counted(count, self.language.one_step(), self.language.steps())), (!going && span >= 1.0).then(|| lasted(span as i64, self.language))];
+        // Folded while it goes on: its latest words say where it stands (open, its last line does).
+        let now = (going && !open).then(|| lines.iter().rev().map(step_words).find(|words| !words.is_empty()).unwrap_or_default());
         let (left, right) = self.column();
         let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().gap(theme.size.s4);
         self.speaker(first, block)
             .child(
                 div()
-                    .id(("steps", key))
-                    .relative()
+                    .id(("work", self.state.line_key(first)))
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(theme.size.s12)
-                    .px(theme.size.s12)
-                    .py(theme.size.s8)
-                    .rounded(theme.size.radius_container)
-                    .bg(colour.raised)
-                    .border_1()
-                    .border_color(if shown || at_work { colour.primary_border } else { colour.border_weak })
+                    .gap(theme.size.s8)
+                    .py(theme.size.s4)
+                    .text_size(theme.size.caption)
+                    .line_height(theme.size.caption_line)
+                    .text_color(colour.text_weak)
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(colour.text_strong))
+                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.fold(first, open, cx)))
+                    .child(self.icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14.0, colour.text_weak))
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(head.into_iter().flatten().collect::<Vec<_>>().join(" · ")))
+                    .when(going, |row| row.child(div().flex_none().size(px(7.0)).rounded_full().bg(colour.success)))
+                    .children(now.map(|now| div().flex_1().min_w_0().truncate().child(plain(&now)))),
+            )
+            // Folded, the files its steps made stay in sight.
+            .when(!open, |block| block.children(self.media(lines.iter().flat_map(|step| &step.media).filter(|media| media.kind == api::MediaKind::File), cx)))
+            .into_any_element()
+    }
+
+    /// The steps of one kind in a row, inside an open work: the tool, how many, and what the last one is for, in the agent's
+    /// own words; a press shows each of them whole in the drawer beside the stream.
+    fn steps(&self, first: usize, end: usize, cx: &mut Context<Self>) -> AnyElement {
+        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let steps = &self.state.lines[first..end];
+        let Some(last) = steps.last() else { return Empty.into_any_element() };
+        let key = self.state.line_key(first);
+        let shown = self.drawer.as_ref().is_some_and(|drawer| drawer.key == key && !drawer.closing);
+        let at_work = end == self.state.lines.len() && self.open_at_work();
+        let (left, right) = self.column();
+        let worded = !last.text.trim().is_empty();
+        div()
+            .w_full()
+            .pl(left)
+            .pr(right)
+            .flex()
+            .flex_col()
+            .gap(theme.size.s4)
+            .child(
+                div()
+                    .id(("steps", key))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme.size.s8)
+                    .px(theme.size.s4)
+                    .py(theme.size.s4)
+                    .rounded(theme.size.radius_control)
                     .text_size(theme.size.caption)
                     .line_height(theme.size.caption_line)
                     .cursor_pointer()
+                    .when(shown, |row| row.bg(colour.primary_ground))
                     .hover(|style| style.bg(colour.hover))
                     .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.toggle_drawer(first, end, cx)))
-                    // Shown in the drawer: its ground eases to the open one's colour.
-                    .when(shown, |row| {
-                        row.child(div().absolute().top_0().left_0().size_full().rounded(theme.size.radius_container).bg(colour.primary_ground).with_animation(
-                            ("steps-shown", key),
-                            Animation::new(ENTER).with_easing(ease_out_cubic),
-                            |ground, delta| ground.opacity(delta),
-                        ))
-                    })
-                    .child(div().flex_none().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(self.language.counted(count, self.language.one_step(), self.language.steps())))
-                    .child(div().flex_none().text_color(colour.info).child(tools))
-                    // The agent's words in the reading face; a command's in the code face.
-                    .child(div().flex_1().min_w_0().truncate().font_family(if said { theme.body_font.clone() } else { theme.code_font.clone() }).text_color(colour.text_weak).child(latest))
-                    // Where they open: to the side.
-                    .child(self.icon(if shown { IconName::ChevronLeft } else { IconName::ChevronRight }, 14.0, if shown { colour.primary_text } else { colour.text_weak })),
+                    .child(div().flex_none().size(px(7.0)).rounded_full().bg(if at_work { colour.success } else { colour.border }))
+                    .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(colour.text).child(tool_words(last.tool.as_deref(), self.language)))
+                    .when(steps.len() > 1, |row| row.child(div().flex_none().text_color(colour.text_weak).child(format!("×{}", steps.len()))))
+                    // The agent's sentence in the reading face; what a silent step acts on in the code face.
+                    .child(div().flex_1().min_w_0().truncate().font_family(if worded { theme.body_font.clone() } else { theme.code_font.clone() }).text_color(colour.text_weak).child(step_words(last))),
             )
-            // The files its steps made stay in sight.
             .children(self.media(steps.iter().flat_map(|step| &step.media).filter(|media| media.kind == api::MediaKind::File), cx))
             .into_any_element()
+    }
+
+    /// The key that copies an answer, on its first line; pressed, it says so.
+    fn copy_key(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        let key = self.state.line_key(index);
+        let copied = self.copied_line == Some(key);
+        let (icon, words) = if copied { (IconName::Check, self.language.copied_answer()) } else { (IconName::Copy, self.language.copy_answer()) };
+        div()
+            .id(("copy", key))
+            .flex()
+            .items_center()
+            .gap(size.s4)
+            .px(size.s8)
+            .py(size.s4)
+            .rounded(size.radius_control)
+            .text_size(size.caption)
+            .text_color(colour.text_weak)
+            .cursor_pointer()
+            .hover(move |style| style.bg(colour.hover).text_color(colour.text_strong))
+            .child(self.icon(icon, 14.0, if copied { colour.success } else { colour.text_weak }))
+            .child(words)
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                let Some(line) = view.state.lines.get(index) else { return };
+                cx.write_to_clipboard(ClipboardItem::new_string(line.text.clone()));
+                view.copied_line = Some(key);
+                cx.notify();
+                cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(SAID_COPIED).await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.copied_line = view.copied_line.filter(|held| *held != key);
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }))
     }
 
     /// A step: its tool and words on one row; a press floats its whole input under it (nothing around it moves).
@@ -1483,13 +1557,14 @@ impl Galaius {
         Some(panel.opacity(shown).right(px(-slide * (1.0 - shown))).into_any_element())
     }
 
-    fn line(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Line `index`; `within` an open work, it reads as one of its rows: smaller, and named by the work's head.
+    fn line(&self, index: usize, within: bool, cx: &mut Context<Self>) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let Some(item) = self.state.lines.get(index) else { return div().into_any_element() };
         let mine = item.kind == ItemKind::Sent;
         let (left, right) = self.column();
         let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
-        let block = self.speaker(index, block);
+        let block = if within { block } else { self.speaker(index, block) };
         let body = match item.kind {
             ItemKind::Sent => div()
                 .max_w(px(640.0))
@@ -1523,13 +1598,16 @@ impl Galaius {
                         .items_center()
                         .gap(theme.size.s8)
                         .child(div().size(px(8.0)).rounded_full().bg(colour.primary))
-                        .child(div().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_size(theme.size.caption).text_color(colour.primary_text).child(self.language.answer())),
+                        .child(div().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_size(theme.size.caption).text_color(colour.primary_text).child(self.language.answer()))
+                        .child(div().flex_1())
+                        .child(self.copy_key(index, cx)),
                 )
                 .child(div().text_size(theme.size.body).line_height(theme.size.body_line).text_color(colour.text_strong).child(self.prose(index, &item.text)))
                 // Its frame eases in (once per answer): words seen streaming become the card without a cut.
                 .with_animation(("final", self.state.line_key(index)), Animation::new(ENTER).with_easing(ease_out_cubic), |card, delta| card.opacity(0.5 + 0.5 * delta))
                 .into_any_element(),
             // At the answer card's size: a live answer becoming the card never re-wraps (visual-critic 02b78485 #4).
+            ItemKind::Said | ItemKind::Stated if within => div().w_full().pl(theme.size.s4).text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(theme.size.body_line).text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Step => self.step(index, item, cx).into_any_element(),
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
@@ -1734,9 +1812,7 @@ impl Galaius {
                             self.lines.clone(),
                             cx.processor(|view, index: usize, _window, cx| {
                                 let Some(row) = view.rows_shown.get(index).copied() else { return Empty.into_any_element() };
-                                let first = match row {
-                                    Row::Line(at) | Row::Steps { first: at, .. } => at,
-                                };
+                                let first = row.lines().start;
                                 // Near its first line read, the page above is asked.
                                 if first < PAGE_AHEAD {
                                     let older = view.state.want_older();
@@ -1746,7 +1822,8 @@ impl Galaius {
                                     view.read_pictures(at, cx);
                                 }
                                 match row {
-                                    Row::Line(at) => view.line(at, cx),
+                                    Row::Line(at) => view.line(at, shown::within(&view.rows_shown, index), cx),
+                                    Row::Work { first, end, open } => view.work(first, end, open, cx),
                                     Row::Steps { first, end } => view.steps(first, end, cx),
                                 }
                             }),
@@ -1991,11 +2068,11 @@ impl Galaius {
     /// The last work of the conversation opened, or closed when it is open.
     pub(crate) fn play_work(&mut self, cx: &mut Context<Self>) {
         let last = self.rows_shown.iter().rev().find_map(|row| match *row {
-            Row::Steps { first, end } => Some((first, end)),
-            Row::Line(_) => None,
+            Row::Work { first, open, .. } => Some((first, open)),
+            _ => None,
         });
-        if let Some((first, end)) = last {
-            self.toggle_drawer(first, end, cx);
+        if let Some((first, open)) = last {
+            self.fold(first, open, cx);
         }
     }
 }
@@ -2327,6 +2404,15 @@ impl Render for Words {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = gpui_kit::component::theme::Theme::global(cx);
         div().pt(self.1).child(div().max_w(px(420.0)).px(px(8.0)).py(px(4.0)).rounded(px(6.0)).bg(theme.colors.popover).border_1().border_color(theme.colors.border).text_color(theme.colors.popover_foreground).font_family(theme.font_family.clone()).text_size(px(12.0)).child(self.0.clone()))
+    }
+}
+
+/// How long something took, in his words.
+fn lasted(seconds: i64, language: Language) -> String {
+    match seconds {
+        0..=59 => fill(language.seconds(), seconds),
+        60..=3599 => fill(language.minutes(), seconds / 60),
+        _ => fill(language.hours(), seconds / 3600),
     }
 }
 
