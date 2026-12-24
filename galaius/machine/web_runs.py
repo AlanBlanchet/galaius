@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import ClassVar, Generic, TypeVar
 from uuid import UUID
 
-from galaius_core import AgentRefused, AgentRunKind, AgentTouchScope, FolderState, AgentStartRequest, StopActor, WebFull, WebLimited, WebLoad, listed_role
+from galaius_core import AGENT_TOUCH_SCOPES, AgentRefused, AgentRunKind, AgentTouchScope, FolderState, AgentStartRequest, StopActor, WebFull, WebLimited, WebLoad, listed_role
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from galaius.agents import registry as reg
@@ -331,6 +331,17 @@ class WebRuns(BaseModel):
         None: neither."""
         started = frozenset(str(item.run_id) for item in self.here())
         return reg.tree_run(run_id, started) or reg.tree_run(run_id, reg.with_successors(started))
+
+    def asked(self, run_id: str) -> AgentTouchScope | None:
+        """The permission the start behind `run_id` asked (`WebRun.permission`): its own entry's, else the narrowest of the starts it
+        comes from by the links `run` follows (launched by one, or by a run that took over from one). A conversation started
+        read only stays so in the runs it goes on in and in its agents. None: none asked."""
+        runs = self.read()
+        if (own := next((item for item in runs if str(item.run_id) == run_id), None)) is not None:
+            return own.permission
+        above = (item.permission for item in runs if item.permission is not None
+                 and reg.tree_run(run_id, reg.with_successors(frozenset({str(item.run_id)}))) is not None)
+        return min(above, key=AGENT_TOUCH_SCOPES.index, default=None)
 
     def runs(self) -> list[reg.AgentRun]:
         """These runs and every run they launched, newest first."""

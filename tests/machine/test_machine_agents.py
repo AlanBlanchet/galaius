@@ -2695,6 +2695,29 @@ def test_a_refusal_names_only_an_act_that_exists():
     assert not unbuilt
 
 
+@pytest.mark.parametrize(("asked", "level"), [("read_only", "read_only"), (None, "workspace_write")])
+def test_a_message_never_widens_what_a_conversations_start_asked_in_the_runs_it_goes_on_in(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                                         asked: str | None, level: str) -> None:
+    """A conversation started read only goes on in a new run (its context full, another login) that is in no list of web starts, and
+    launches agents: a message to either keeps the start's ask; a start that asked nothing follows the PC."""
+    first, second, child, grandchild = (str(uuid4()) for _ in range(4))
+    session = str(uuid4())
+    common = {"provider": "claude", "agent": "main", "name": "main", "cwd": str(base / "project"), "started_at": 1.0, "exit_code": 0, "permission_mode": "read_only", "session_id": session}
+    reg.save_run(reg.AgentRun(run_id=first, successor=second, **common))
+    reg.save_run(reg.AgentRun(run_id=second, **common))
+    reg.save_run(reg.AgentRun(run_id=child, parent_run_id=second, **common))
+    reg.save_run(reg.AgentRun(run_id=grandchild, parent_run_id=child, **common))
+    web = WebRuns(path=tmp_path / "web-runs.json")
+    web.add(WebRun(run_id=first, root="project", permission=asked))
+    monkeypatch.setattr(messaging, "policy_for_continuation", lambda run, provider, environment: (None, "criterion", "model", "high"))
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    monkeypatch.setattr(MachineAgents, "continue_turn", lambda self, run, text, **kwargs: MachineAgentAnswer(request_id=kwargs["request_id"], run_id=UUID(run.run_id)))
+    agents = _agents(base, tmp_path, agent_permission="workspace_write", continue_conversations=True).model_copy(update={"runs": web})
+    for run_id in (second, child, grandchild):
+        _answer(agents, _request("send", run_id=run_id, text="write a file"))
+        assert reg.get_run(run_id).permission_mode == level
+
+
 def test_a_turn_sent_from_the_web_runs_at_its_pcs_level_now_its_starts_narrower_ask_kept(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Owner 2026-12-09 « i can use galaius and interact from there only »: a conversation begun on a read-only PC was
     resumed at its launch's `plan` after he switched the PC to « Modifier les fichiers » from the web. Each turn sent

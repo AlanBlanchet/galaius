@@ -586,12 +586,12 @@ class MachineAgents(BaseModel):
 
     def rescoped(self, run: reg.AgentRun) -> reg.AgentRun:
         """`run`, its turn sent from the web, at this PC's level NOW, the narrower one its start asked kept
-        (`WebRun.permission`), narrowed or widened alike (`registry.rescope`): his switch turned from the web frees a
+        (`WebRuns.asked`), narrowed or widened alike (`registry.rescope`): his switch turned from the web frees a
         conversation already open, not only the next one (2026-12-09)."""
         entry = self.runs.entry(UUID(run.run_id))
         if entry is not None and entry.kind == "session":
             return run   # a session runs in its host, at the permission it was opened with
-        return reg.rescope(run.run_id, self.scope(entry.permission if entry is not None else None)) or run
+        return reg.rescope(run.run_id, self.scope(self.runs.asked(run.run_id))) or run
 
     def _kind(self, run_id: UUID) -> AgentRunKind:
         return next((item.kind for item in self.runs.read() if item.run_id == run_id), "agent")
