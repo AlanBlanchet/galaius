@@ -13,7 +13,7 @@ use galaius_ui_core::client::{self, Client, Error, Server};
 use galaius_ui_core::lists::{Connector, Named, Project, Waiting};
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
-use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State};
+use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State, LINE_BASE};
 use galaius_ui_core::stream::Update;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
@@ -27,6 +27,7 @@ use web_time::Instant;
 
 use crate::board::{Board, Card, Leads, Press};
 use crate::brand;
+use crate::files::{Attachment, Picture};
 use crate::kit::Drawn;
 use crate::meter::Meter;
 use crate::room::{self, Room};
@@ -169,16 +170,16 @@ pub struct Galaius {
     for_you: Entity<Board<Waiting>>,
     projects: Entity<Board<Project>>,
     connectors: Entity<Board<Connector>>,
-    state: State,
-    theme: Theme,
+    pub(crate) state: State,
+    pub(crate) theme: Theme,
     /// The language it speaks: his, once he is known.
-    language: Language,
+    pub(crate) language: Language,
     /// The platform's mark, drawn for this theme.
     mark: Arc<Image>,
-    here: Here,
+    pub(crate) here: Here,
     server: Server,
     /// What reads his workspace, once he is signed in.
-    reads: Option<HisReads>,
+    pub(crate) reads: Option<HisReads>,
     /// The sign-in under way.
     entering: Task<()>,
     /// The reads under way, one per lane: a new one there ends the one before it.
@@ -188,7 +189,7 @@ pub struct Galaius {
     /// Its first frame (the shell) is drawn, and its content.
     drawn: bool,
     filled: bool,
-    lines: ListState,
+    pub(crate) lines: ListState,
     rows: UniformListScrollHandle,
     opened: Instant,
     listed_after: Option<Duration>,
@@ -249,9 +250,16 @@ pub struct Galaius {
     composer: Entity<TextareaState>,
     /// A message is on its way.
     sending: bool,
+    /// The pictures of the open conversation's lines, by their key.
+    pub(crate) pictures: HashMap<String, Picture>,
+    /// The files he gave for his next message, and how many he ever gave.
+    pub(crate) attached: Vec<Attachment>,
+    pub(crate) given: usize,
+    /// What went wrong with his last press, over the box, until the next one.
+    pub(crate) said: Option<String>,
     /// The last message the server refused: its words and idempotency key (the same words sent again are the same message,
     /// never a second one), and why, in his words.
-    refused: Option<(String, String, String)>,
+    pub(crate) refused: Option<(String, String, String)>,
     focus: FocusHandle,
     sidebar_width: Pixels,
     /// When « Réessayer » was last pressed: the failure card says the try happened.
@@ -361,6 +369,10 @@ impl Galaius {
             list_pane,
             composer,
             sending: false,
+            pictures: HashMap::new(),
+            attached: Vec::new(),
+            given: 0,
+            said: None,
             refused: None,
             focus,
             sidebar_width: px(SIDEBAR_WIDTH),
@@ -547,6 +559,12 @@ impl Galaius {
             self.entered = self.motions;
             self.entered_since = self.clock;
         }
+        if selected {
+            self.pictures.clear();
+            // Given for the conversation he left.
+            self.attached.clear();
+            self.said = None;
+        }
         if fresh || after < before {
             self.open_steps.clear();
             if selected || after < before {
@@ -623,19 +641,24 @@ impl Galaius {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_owned();
         let (Some(reads), Some(run), Some(channel)) = (self.reads.clone(), self.state.selected.clone(), self.state.channel.clone()) else { return };
-        if text.is_empty() || self.sending {
+        if (text.is_empty() && self.attached.is_empty()) || self.sending || !self.files_ready() {
             return;
         }
+        self.said = None;
+        let files: Vec<api::Attached> = self.attached.iter().filter_map(|attachment| attachment.sent.clone()?.ok()).collect();
+        // Kept beside the message until the server has it: a refusal gives them back with his words.
+        let given = std::mem::take(&mut self.attached);
         let key = self.refused.take().filter(|(words, _, _)| *words == text).map_or_else(|| client::random(18), |(_, key, _)| key);
         let sent_to = run.clone();
         self.sending = true;
         // His words leave the box at the press and stand under the stream until its copy comes (back in the box if refused).
-        self.pending = Some((run.clone(), text.clone(), self.state.lines.len()));
+        let words = given.iter().map(|file| file.name.as_str()).fold(text.clone(), |words, name| if words.is_empty() { name.to_owned() } else { format!("{words}\n\n{name}") });
+        self.pending = Some((run.clone(), words, self.state.lines.len()));
         self.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
         self.lines.scroll_to_end();
         self.lines.set_follow_mode(FollowMode::Tail);
         cx.notify();
-        let sent = reads.ask(api::Message { workspace: reads.workspace().to_owned(), channel, run, text: text.clone(), key: key.clone() });
+        let sent = reads.ask(api::Message { workspace: reads.workspace().to_owned(), channel, run, text: text.clone(), files, key: key.clone() });
         cx.spawn_in(window, async move |view, cx| {
             let result = sent.await;
             let _ = view.update_in(cx, |view, window, cx| {
@@ -648,6 +671,7 @@ impl Galaius {
                     }
                     Err(error) => {
                         view.pending = None;
+                        view.attached.splice(0..0, given);
                         view.composer.update(cx, |composer, cx| composer.set_value(text.clone(), window, cx));
                         view.refused = Some((text, key, fill(view.language.not_sent(), error_words(&error, false, view.language))));
                     }
@@ -687,7 +711,7 @@ impl Galaius {
     /// The view back on the row holding the line `key` names, as far into it as before: an older page put above, or
     /// joining the steps row he reads, moves nothing under his pointer (visual-critic e2b7f56c: +48 px, his click missed).
     fn keep_reading(&mut self, key: usize, offset: Pixels) {
-        let Some(line) = (key + self.state.prepended).checked_sub(1 << 40) else { return };
+        let Some(line) = (key + self.state.prepended).checked_sub(LINE_BASE) else { return };
         let row = self.rows_shown.iter().position(|row| match *row {
             Row::Line(at) => at == line,
             Row::Steps { first, end } => (first..end).contains(&line),
@@ -701,7 +725,7 @@ impl Galaius {
     /// list), closed when its group is gone (its conversation read again otherwise).
     fn drawer_follows(&mut self) {
         let Some(drawer) = self.drawer.as_mut() else { return };
-        let first = (drawer.key + self.state.prepended).checked_sub(1 << 40);
+        let first = (drawer.key + self.state.prepended).checked_sub(LINE_BASE);
         let Some((first, end)) = first.and_then(|first| shown::group(&self.rows_shown, first)) else {
             self.drawer = None;
             return;
@@ -1214,6 +1238,8 @@ impl Galaius {
                     // Where they open: to the side.
                     .child(div().flex_none().text_size(theme.size.small).text_color(if shown { colour.primary_text } else { colour.text_weak }).child(if shown { "‹" } else { "›" })),
             )
+            // The files its steps made stay in sight.
+            .children(self.media(steps.iter().flat_map(|step| &step.media).filter(|media| media.kind == api::MediaKind::File), cx))
             .into_any_element()
     }
 
@@ -1323,7 +1349,7 @@ impl Galaius {
         let rail = div().absolute().top_0().bottom_0().left(px(15.0)).w(px(1.0)).bg(colour.border_weak);
         let row = div().id(("drawer-line", self.state.line_key(index))).relative().w_full().pl(px(32.0)).pr(theme.size.s16).child(rail);
         let row = if is_step {
-            row.py(px(3.0)).child(div().absolute().top(px(9.0)).left(px(12.0)).size(px(7.0)).rounded_full().bg(colour.info)).child(self.step(index, item, cx))
+            row.py(px(3.0)).child(div().absolute().top(px(9.0)).left(px(12.0)).size(px(7.0)).rounded_full().bg(colour.info)).child(self.step(index, item, cx)).children(self.media(item.media.iter(), cx))
         } else {
             row.py(theme.size.s8).text_color(colour.text).child(self.prose(index, &item.text))
         };
@@ -1411,7 +1437,11 @@ impl Galaius {
                         list(
                             drawer.list.clone(),
                             cx.processor(|view, at: usize, _window, cx| match view.drawer.as_ref() {
-                                Some(drawer) => view.drawer_row(drawer.range.0 + at, cx),
+                                Some(drawer) => {
+                                    let line = drawer.range.0 + at;
+                                    view.read_pictures(line, cx);
+                                    view.drawer_row(line, cx)
+                                }
                                 None => Empty.into_any_element(),
                             }),
                         )
@@ -1486,7 +1516,7 @@ impl Galaius {
         let copied = if item.kind == ItemKind::Step { step_whole(item) } else { item.text.clone() };
         let key = self.state.line_key(index);
         let copy = self.language.copy();
-        let block = block.id(("line", key)).child(body).context_menu(move |menu, _, _| {
+        let block = block.id(("line", key)).child(body).children(self.media(item.media.iter(), cx)).context_menu(move |menu, _, _| {
             let copied = copied.clone();
             menu.item(PopupMenuItem::new(copy).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
         });
@@ -1644,6 +1674,7 @@ impl Galaius {
                     .relative()
                     .flex_1()
                     .w_full()
+                    .on_drop(cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx)))
                     .overflow_hidden()
                     .child(
                         // Its content comes in rising as it fades in (keyed by each coming in: it plays once; visual-critic
@@ -1663,6 +1694,9 @@ impl Galaius {
                                         if first < PAGE_AHEAD {
                                             let older = view.state.want_older();
                                             view.run(older, cx);
+                                        }
+                                        if let Row::Line(at) = row {
+                                            view.read_pictures(at, cx);
                                         }
                                         match row {
                                             Row::Line(at) => view.line(at, cx),
@@ -1770,14 +1804,15 @@ impl Galaius {
             .flex()
             .flex_col()
             .gap(theme.size.s8)
-            .when_some(self.refused.as_ref().map(|(_, _, why)| why.clone()), |bar, why| bar.child(div().text_size(theme.size.caption).text_color(colour.danger).child(why)))
+            .children(self.attachments(cx))
+            .when_some(self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| why.clone())), |bar, why| bar.child(div().text_size(theme.size.caption).text_color(colour.danger).child(why)))
             .child(
                 // The box draws its own field (one border): the button beside it, on its last line.
-                div().flex().items_end().gap(theme.size.s8).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer).large().min_h(px(44.0))))
+                div().flex().items_end().gap(theme.size.s8).child(self.attach_key(cx)).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer).large().min_h(px(44.0))))
                     .child(
                         // 44 px: the box's first line, a target a finger or a quick pointer hits (visual-critic e2b7f56c: 32).
                         self.button("send", if self.sending { self.language.sending() } else { self.language.send() }, true)
-                            .when(!ready || self.sending || self.composer.read(cx).value().trim().is_empty(), |button| button.opacity(0.4))
+                            .when(!ready || self.sending || !self.files_ready() || (self.attached.is_empty() && self.composer.read(cx).value().trim().is_empty()), |button| button.opacity(0.4))
                             .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx))),
                     ),
             )
@@ -2324,7 +2359,7 @@ mod tests {
 
     #[test]
     fn a_step_reads_its_words_first_and_opens_on_its_whole_input() {
-        let item = TranscriptItem { at: 0.0, kind: ItemKind::Step, text: "journalctl -u galaius".into(), tool: Some("Bash".into()), input: "{\"command\":\"journalctl -u galaius\"}".into(), message_id: None };
+        let item = TranscriptItem { at: 0.0, kind: ItemKind::Step, text: "journalctl -u galaius".into(), tool: Some("Bash".into()), input: "{\"command\":\"journalctl -u galaius\"}".into(), message_id: None, media: Vec::new() };
         assert_eq!(step_words(&item), "journalctl -u galaius");
         assert!(step_whole(&item).contains("\n  \"command\": "));
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
@@ -2338,7 +2373,7 @@ mod tests {
 
     #[test]
     fn the_title_hover_gives_the_whole_ask_only_when_the_name_says_less() {
-        let sent = |text: &str| TranscriptItem { at: 0.0, kind: ItemKind::Sent, text: text.into(), tool: None, input: String::new(), message_id: None };
+        let sent = |text: &str| TranscriptItem { at: 0.0, kind: ItemKind::Sent, text: text.into(), tool: None, input: String::new(), message_id: None, media: Vec::new() };
         let said = TranscriptItem { kind: ItemKind::Said, ..sent("Je regarde.") };
         let ask = "Le déploiement de ce matin a échoué deux fois de suite. Regarde les journaux.";
         assert_eq!(whole_ask("Le déploiement de ce matin a échoué deux fois de", &[said.clone(), sent(ask), sent("ok")]).as_deref(), Some(ask));

@@ -33,4 +33,4 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["AbortSignal", "Headers", "Location", "Navigator", "Performance", "RequestCredentials", "RequestInit", "Response", "Storage", "Window"] }
+web-sys = { version = "0.3", features = ["AbortSignal", "Blob", "Document", "Element", "Headers", "HtmlAnchorElement", "HtmlElement", "Location", "Navigator", "Performance", "RequestCredentials", "RequestInit", "Response", "Storage", "Url", "Window"] }

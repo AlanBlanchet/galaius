@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use crate::client::{encode, Ask, Error};
+use crate::client::{encode, Ask, Body, Error};
 use crate::platform::Reply;
 
 /// A thing the server lists whole.
@@ -145,8 +145,8 @@ impl Ask for Answered {
         "/news/answer".into()
     }
 
-    fn body(&self) -> Option<serde_json::Value> {
-        Some(serde_json::json!({ "id": self.id, "key": self.key, "workspace": self.workspace }))
+    fn body(&self) -> Option<Body> {
+        Some(Body::Json(serde_json::json!({ "id": self.id, "key": self.key, "workspace": self.workspace })))
     }
 
     fn read(_: Reply) -> Result<(), Error> {
@@ -244,6 +244,6 @@ mod tests {
     #[test]
     fn an_answer_names_its_item_its_key_and_the_workspace() {
         let answer = Answered { id: "a".into(), key: "0".into(), workspace: "w".into() };
-        assert_eq!((answer.path().as_str(), answer.body()), ("/news/answer", Some(serde_json::json!({"id": "a", "key": "0", "workspace": "w"}))));
+        assert_eq!((answer.path().as_str(), answer.body()), ("/news/answer", Some(Body::Json(serde_json::json!({"id": "a", "key": "0", "workspace": "w"})))));
     }
 }

@@ -22,6 +22,12 @@ web-time = "1"
 # The window icon: the mark drawn once at start (the version GPUI itself builds, so nothing new compiles).
 resvg = { version = "0.49", default-features = false }
 
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["Document", "Element", "EventTarget", "File", "FileList", "HtmlElement", "HtmlInputElement", "Window"] }
+
 [build-dependencies]
 # Windows: the icon resource (the SDK's resource compiler).
 embed-resource = "3"

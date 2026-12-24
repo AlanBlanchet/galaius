@@ -2215,9 +2215,13 @@ dependencies = [
  "galaius-ui-core",
  "gpui-kit",
  "image",
+ "js-sys",
  "log",
  "resvg",
  "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "web-time",
 ]
 

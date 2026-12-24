@@ -26,13 +26,13 @@ pub use web::Web as Here;
 /// What a platform answers later, awaited on the drawing thread.
 pub type Pending<T> = LocalBoxFuture<'static, T>;
 
-/// One HTTP call: a read (no body), or a write.
+/// One HTTP call: a read, or a write.
 #[derive(Debug, Clone, Default)]
 pub struct Call {
     pub url: String,
     pub headers: Vec<(&'static str, String)>,
-    /// What it posts; None: it is a GET.
-    pub body: Option<Vec<u8>>,
+    /// A write's method and bytes; None: it is a GET.
+    pub write: Option<(&'static str, Vec<u8>)>,
 }
 
 /// An answer the server accepted (any other status is an `Error`).
@@ -111,6 +111,9 @@ pub trait Platform: Transport + Store + Default {
 
     /// `url` in the person's browser.
     fn open(&self, url: &str);
+
+    /// `bytes` as a file of his named `name`, where his downloads go, shown to him. Its failure, in words for a log.
+    fn hand(&self, name: &str, bytes: Vec<u8>) -> Result<(), Error>;
 
     /// The language spoken until its person's is known.
     fn language(&self) -> Language;

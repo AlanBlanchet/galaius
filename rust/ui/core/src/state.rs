@@ -205,6 +205,9 @@ impl Default for State {
     }
 }
 
+/// Where the lines' own keys start counting: room under it for every older page (30 bits: a browser counts in 32).
+pub const LINE_BASE: usize = 1 << 30;
+
 impl State {
     /// A start with a kept session: what the window showed last time, at once (its reads refresh it), else its frame alone.
     pub fn starting(snapshot: Option<Snapshot>) -> Self {
@@ -501,7 +504,7 @@ impl State {
     /// A line's own key for the view (its place counted from the lines the conversation opened on): an older page put
     /// above never hands a line another one's drawing state.
     pub fn line_key(&self, index: usize) -> usize {
-        (index + (1 << 40)) - self.prepended
+        index + LINE_BASE - self.prepended
     }
 
     fn older_byte(&self) -> Option<i64> {
@@ -577,7 +580,7 @@ mod tests {
     }
 
     fn line(text: &str) -> TranscriptItem {
-        TranscriptItem { at: 0.0, kind: ItemKind::Said, text: text.into(), tool: None, input: String::new(), message_id: None }
+        TranscriptItem { at: 0.0, kind: ItemKind::Said, text: text.into(), tool: None, input: String::new(), message_id: None, media: Vec::new() }
     }
 
     fn texts(state: &State) -> Vec<&str> {

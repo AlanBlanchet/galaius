@@ -342,7 +342,7 @@ impl<T: Card> Render for Board<T> {
                         .w_full()
                         .max_w(px(WIDTH))
                         .flex()
-                        .items_baseline()
+                        .items_center()
                         .gap(size.s12)
                         .child(div().font_family(self.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(T::title(self.language)))
                         .children(count.filter(|count| *count > 0).map(|count| div().text_color(colour.text_weak).child(count.to_string())))

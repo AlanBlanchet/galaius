@@ -7,6 +7,7 @@
 
 mod board;
 mod brand;
+mod files;
 mod kit;
 mod meter;
 mod room;

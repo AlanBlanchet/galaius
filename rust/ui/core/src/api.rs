@@ -5,7 +5,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{encode, Ask, Error, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
+use crate::client::{encode, Ask, Body, Error, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
 use crate::platform::Reply;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -127,6 +127,84 @@ pub struct TranscriptItem {
     /// His message's own id (a `sent` line): the same message read again is known by it, whatever its clock says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    /// The pictures and files it shows, sends or made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<Media>,
+}
+
+/// galaius-core `TranscriptMedia`: a picture or a file of a line, and where its bytes are read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Media {
+    /// Its key among the run's.
+    pub name: String,
+    /// Its name as it is shown.
+    pub label: String,
+    #[serde(default)]
+    pub kind: MediaKind,
+    /// The address that serves it; "" for the server's own copy of the run.
+    #[serde(default)]
+    pub src: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaKind {
+    #[default]
+    Image,
+    #[serde(other)]
+    File,
+}
+
+impl Media {
+    /// What asks for its bytes, as `run` shows it.
+    pub fn bytes(&self, run: &str) -> Bytes {
+        Bytes(if self.src.is_empty() { format!("/agent-runs/{}/media/{}", encode(run), encode(&self.name)) } else { self.src.trim_start_matches("/v1").to_owned() })
+    }
+}
+
+/// The bytes at an address under `/v1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bytes(String);
+
+impl Ask for Bytes {
+    type Answer = Vec<u8>;
+
+    fn path(&self) -> String {
+        self.0.clone()
+    }
+
+    fn read(reply: Reply) -> Result<Vec<u8>, Error> {
+        Ok(reply.body)
+    }
+}
+
+/// A file he gives, on its way to the server (`PUT …/files`): a message then names it by its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub workspace: String,
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A file the server keeps, as a message names it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Attached {
+    pub key: String,
+    pub name: String,
+}
+
+impl Ask for Upload {
+    type Answer = Attached;
+
+    fn path(&self) -> String {
+        format!("/workspaces/{}/files?name={}", encode(&self.workspace), encode(&self.name))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::File(self.bytes.clone()))
+    }
 }
 
 /// A window of a run's stream: a PC's, or the mirror's (whose cold read says its lines as `transcript`).
@@ -275,6 +353,7 @@ pub struct Message {
     pub channel: Channel,
     pub run: String,
     pub text: String,
+    pub files: Vec<Attached>,
     pub key: String,
 }
 
@@ -285,8 +364,13 @@ impl Ask for Message {
         format!("{}/messages", self.channel.path(&self.workspace, &self.run))
     }
 
-    fn body(&self) -> Option<serde_json::Value> {
-        Some(serde_json::json!({ "text": self.text }))
+    fn body(&self) -> Option<Body> {
+        let mut said = serde_json::json!({ "text": self.text });
+        // Left out when none: an older server refuses a field it does not know.
+        if !self.files.is_empty() {
+            said["files"] = serde_json::json!(self.files);
+        }
+        Some(Body::Json(said))
     }
 
     fn key(&self) -> Option<&str> {
@@ -343,8 +427,19 @@ mod tests {
         let next = |channel| Next { workspace: "w".into(), channel, run: "r".into(), cursor: 7, seen: Some("a b".into()) }.path();
         assert_eq!(next(Channel::Pc("m".into())), "/workspaces/w/machines/m/agents/r/events?cursor=7&wait=25&seen=a+b");
         assert_eq!(next(Channel::Mirror), "/agent-runs/r/events?cursor=7&wait=25&seen=a+b");
-        let sent = Message { workspace: "w".into(), channel: Channel::Mirror, run: "r".into(), text: "ok".into(), key: "k".into() };
-        assert_eq!((sent.path().as_str(), sent.body(), sent.key()), ("/agent-runs/r/messages", Some(serde_json::json!({"text": "ok"})), Some("k")));
+        let sent = Message { workspace: "w".into(), channel: Channel::Mirror, run: "r".into(), text: "ok".into(), files: Vec::new(), key: "k".into() };
+        assert_eq!((sent.path().as_str(), sent.body(), sent.key()), ("/agent-runs/r/messages", Some(Body::Json(serde_json::json!({"text": "ok"}))), Some("k")));
+        let with = Message { files: vec![Attached { key: "a.pdf".into(), name: "A b.pdf".into() }], ..sent };
+        assert_eq!(with.body(), Some(Body::Json(serde_json::json!({"text": "ok", "files": [{"key": "a.pdf", "name": "A b.pdf"}]}))));
+        assert_eq!(Upload { workspace: "w".into(), name: "A b.pdf".into(), bytes: vec![1] }.path(), "/workspaces/w/files?name=A+b.pdf");
+    }
+
+    #[test]
+    fn a_lines_picture_is_read_at_its_address_or_in_the_servers_copy_of_its_run() {
+        let line: TranscriptItem = serde_json::from_value(serde_json::json!({"at": 1.0, "kind": "step", "text": "", "media": [
+            {"name": "k.png", "label": "shot.png", "kind": "image", "src": "/v1/workspaces/w/x/media/k.png"}, {"name": "k.pdf", "label": "Plan.pdf", "kind": "file", "size": 12}]})).unwrap();
+        assert_eq!((line.media[0].bytes("r").path().as_str(), line.media[1].bytes("r").path().as_str()), ("/workspaces/w/x/media/k.png", "/agent-runs/r/media/k.pdf"));
+        assert_eq!((line.media[0].kind, line.media[1].kind), (MediaKind::Image, MediaKind::File));
     }
 
     #[test]

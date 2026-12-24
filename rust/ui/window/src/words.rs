@@ -52,6 +52,7 @@ galaius_ui_core::words! {
         one_new: "{} nouvelle ligne ↓", "{} new line ↓";
         new: "{} nouvelles lignes ↓", "{} new lines ↓";
         sending: "Envoi…", "Sending…";
+        file_not_read: "Le fichier « {} » n’a pas pu être lu.", "The file “{}” could not be read.";
         sent: "Envoyé", "Sent";
         send: "Envoyer", "Send";
         reopen: "Rouvrir la page", "Open the page again";

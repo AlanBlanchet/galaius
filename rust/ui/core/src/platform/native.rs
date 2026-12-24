@@ -1,7 +1,7 @@
 //! A computer: calls on threads of their own, files readable by their user alone, the sign-in through the system browser.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -49,11 +49,11 @@ fn aside<T: Send + 'static>(work: impl FnOnce() -> Result<T, Error> + Send + 'st
 }
 
 fn send(call: Call) -> Result<Reply, Error> {
-    let mut request = ureq::http::Request::builder().uri(&call.url).method(if call.body.is_some() { "POST" } else { "GET" });
+    let mut request = ureq::http::Request::builder().uri(&call.url).method(call.write.as_ref().map_or("GET", |(method, _)| method));
     for (name, value) in &call.headers {
         request = request.header(*name, value);
     }
-    let request = request.body(call.body.unwrap_or_default()).map_err(|error| Error::Network(error.to_string()))?;
+    let request = request.body(call.write.map(|(_, bytes)| bytes).unwrap_or_default()).map_err(|error| Error::Network(error.to_string()))?;
     let mut answer = AGENT.run(request)?;
     let cookies = answer.headers().get_all("set-cookie").iter().filter_map(|value| Some(value.to_str().ok()?.split(';').next()?.to_owned())).collect();
     Ok(Reply { body: answer.body_mut().with_config().limit(ANSWER_LIMIT).read_to_vec()?, cookies: Some(cookies) })
@@ -77,6 +77,14 @@ impl Store for Native {
     fn remove(&self, key: &str) {
         let _ = path(key).map(std::fs::remove_file);
     }
+}
+
+/// `name` in `folder`, numbered when a file of that name is there: his is never written over.
+fn free_path(folder: &Path, name: &str) -> PathBuf {
+    // A name from the server is one file's, never a way out of the folder.
+    let name = Path::new(name).file_name().and_then(|name| name.to_str()).unwrap_or("file");
+    let (stem, end) = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map_or((name, String::new()), |(stem, end)| (stem, format!(".{end}")));
+    (0..).map(|at| folder.join(if at == 0 { name.to_owned() } else { format!("{stem} ({at}){end}") })).find(|path| !path.exists()).expect("a free number")
 }
 
 /// Where a key lives: under galaius's settings folder.
@@ -110,6 +118,13 @@ impl Platform for Native {
         })
     }
 
+    fn hand(&self, name: &str, bytes: Vec<u8>) -> Result<(), Error> {
+        let folder = dirs::download_dir().or_else(dirs::home_dir).ok_or_else(|| Error::Unreadable("no folder for downloads".into()))?;
+        let path = free_path(&folder, name);
+        std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, bytes)).map_err(|why| Error::Unreadable(why.to_string()))?;
+        signin::open_browser(&path.to_string_lossy()).map_err(|why| Error::Unreadable(why.to_string()))
+    }
+
     fn language(&self) -> Language {
         Language::system()
     }
@@ -122,6 +137,17 @@ impl Platform for Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_handed_over_never_leaves_the_folder_nor_writes_over_his() {
+        let folder = std::env::temp_dir().join(format!("galaius-hand-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(free_path(&folder, "../../etc/passwd"), folder.join("passwd"));
+        std::fs::write(folder.join("Plan.pdf"), b"his").unwrap();
+        assert_eq!(free_path(&folder, "Plan.pdf"), folder.join("Plan (1).pdf"));
+        assert_eq!(free_path(&folder, ".."), folder.join("file"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn a_status_becomes_signed_out_or_refused() {

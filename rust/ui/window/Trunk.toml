@@ -4,6 +4,7 @@
 target = "index.html"
 dist = "dist"
 release = true
+cargo_profile = "web"
 # Served beside the platform's own page: every file is named relative to it.
 public_url = "./"
 minify = "on_release"

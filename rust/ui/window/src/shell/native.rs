@@ -1,10 +1,12 @@
 //! A computer's window: its log on stderr, and its icon (the mark on its light tile, readable on any taskbar).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use galaius_ui_core::platform::{Here, Platform};
+use galaius_ui_core::platform::{Here, Pending, Platform};
+use gpui_kit::{App, PathPromptOptions};
 
-use super::Shell;
+use super::{Given, Shell};
 
 const ICON: &[u8] = include_bytes!("../../brand/icon.svg");
 /// The icon's side in px: what window managers scale from.
@@ -29,6 +31,18 @@ impl log::Log for Said {
     fn flush(&self) {}
 }
 
+/// The files at `paths`; a folder, or one that does not read, is left out and logged.
+fn read(paths: Vec<PathBuf>) -> Vec<Given> {
+    let given = |path: PathBuf| match std::fs::read(&path) {
+        Ok(bytes) => Some(Given { name: path.file_name()?.to_string_lossy().into_owned(), bytes }),
+        Err(why) => {
+            log::warn!("{} not read: {why}", path.display());
+            None
+        }
+    };
+    paths.into_iter().filter_map(given).collect()
+}
+
 pub struct Desktop;
 
 impl Shell for Desktop {
@@ -36,6 +50,26 @@ impl Shell for Desktop {
         if log::set_logger(&Said).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
+    }
+
+    fn pick(cx: &App) -> Pending<Vec<Given>> {
+        let asked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        let executor = cx.background_executor().clone();
+        Box::pin(async move {
+            let paths = match asked.await {
+                Ok(Ok(paths)) => paths.unwrap_or_default(),
+                Ok(Err(why)) => {
+                    log::warn!("no file chooser: {why}");
+                    Vec::new()
+                }
+                Err(_) => Vec::new(),
+            };
+            executor.spawn(async move { read(paths) }).await
+        })
+    }
+
+    fn dropped(paths: Vec<PathBuf>, cx: &App) -> Pending<Vec<Given>> {
+        Box::pin(cx.background_executor().spawn(async move { read(paths) }))
     }
 
     fn icon() -> Option<Arc<image::RgbaImage>> {

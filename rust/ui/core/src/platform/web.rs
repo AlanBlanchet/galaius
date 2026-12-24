@@ -38,12 +38,12 @@ fn send(call: Call) -> Result<js_sys::Promise, Error> {
         headers.set(name, value)?;
     }
     let request = RequestInit::new();
-    request.set_method(if call.body.is_some() { "POST" } else { "GET" });
+    request.set_method(call.write.as_ref().map_or("GET", |(method, _)| method));
     request.set_headers(&headers);
     request.set_credentials(RequestCredentials::SameOrigin);
     request.set_signal(Some(&AbortSignal::timeout_with_f64(CALL_LIMIT.as_millis() as f64)));
-    if let Some(body) = call.body {
-        request.set_body(&js_sys::Uint8Array::from(body.as_slice()));
+    if let Some((_, bytes)) = call.write {
+        request.set_body(&js_sys::Uint8Array::from(bytes.as_slice()));
     }
     Ok(window().fetch_with_str_and_init(&call.url, &request))
 }
@@ -110,6 +110,18 @@ impl Platform for Web {
             std::future::pending().await
         }
         .boxed_local()
+    }
+
+    /// A download of the page's.
+    fn hand(&self, name: &str, bytes: Vec<u8>) -> Result<(), Error> {
+        let file = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&js_sys::Uint8Array::from(bytes.as_slice())))?;
+        let address = web_sys::Url::create_object_url_with_blob(&file)?;
+        let link: web_sys::HtmlAnchorElement = window().document().expect("a page").create_element("a")?.unchecked_into();
+        link.set_href(&address);
+        link.set_download(name);
+        link.click();
+        web_sys::Url::revoke_object_url(&address)?;
+        Ok(())
     }
 
     /// The browser's, as on the site.

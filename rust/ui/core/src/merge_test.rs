@@ -4,7 +4,7 @@ use super::{append, prepend, tidy};
 use crate::api::{ItemKind, TranscriptItem};
 
 fn item(at: f64, kind: ItemKind, text: &str) -> TranscriptItem {
-    TranscriptItem { at, kind, text: text.into(), tool: None, input: String::new(), message_id: None }
+    TranscriptItem { at, kind, text: text.into(), tool: None, input: String::new(), message_id: None, media: Vec::new() }
 }
 
 fn texts(lines: &[TranscriptItem]) -> Vec<(ItemKind, &str)> {

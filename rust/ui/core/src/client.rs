@@ -148,6 +148,28 @@ struct Renewal {
     session_expires_at: DateTime<Utc>,
 }
 
+/// What a write carries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    /// Posted.
+    Json(serde_json::Value),
+    /// A file's own bytes, put as they are.
+    File(Vec<u8>),
+    /// Posted with nothing to say.
+    Empty,
+}
+
+impl Body {
+    /// Its method, its type, its bytes.
+    fn sent(self) -> (&'static str, Option<&'static str>, Vec<u8>) {
+        match self {
+            Self::Json(value) => ("POST", Some("application/json"), value.to_string().into_bytes()),
+            Self::File(bytes) => ("PUT", Some("application/octet-stream"), bytes),
+            Self::Empty => ("POST", None, Vec::new()),
+        }
+    }
+}
+
 /// One question to the server: where it is asked, and the type of its answer. A read by default; one with a `body` is a
 /// write.
 pub trait Ask {
@@ -156,7 +178,7 @@ pub trait Ask {
     /// Its address under `/v1`.
     fn path(&self) -> String;
 
-    fn body(&self) -> Option<serde_json::Value> {
+    fn body(&self) -> Option<Body> {
         None
     }
 
@@ -214,14 +236,16 @@ impl<P: Platform> Client<P> {
         self.platform.call(self.call(&ask.path(), ask.body(), ask.key()), A::read)
     }
 
-    fn call(&self, path: &str, body: Option<serde_json::Value>, key: Option<&str>) -> Call {
+    fn call(&self, path: &str, body: Option<Body>, key: Option<&str>) -> Call {
         let session = &self.session;
         let mut headers = vec![("accept", "application/json".to_owned()), ("cookie", format!("{}={}", session.cookie, session.token))];
-        if body.is_some() {
-            headers.extend([("content-type", "application/json".to_owned()), ("x-csrf-token", session.csrf_token.clone()), ("origin", session.server.origin().to_owned())]);
+        let write = body.map(Body::sent);
+        if let Some((_, kind, _)) = &write {
+            headers.extend([("x-csrf-token", session.csrf_token.clone()), ("origin", session.server.origin().to_owned())]);
+            headers.extend(kind.map(|kind| ("content-type", kind.to_owned())));
         }
         headers.extend(key.map(|key| ("idempotency-key", key.to_owned())));
-        Call { url: format!("{}/v1{path}", session.server.as_str()), headers, body: body.map(|body| if body.is_null() { Vec::new() } else { body.to_string().into_bytes() }) }
+        Call { url: format!("{}/v1{path}", session.server.as_str()), headers, write: write.map(|(method, _, bytes)| (method, bytes)) }
     }
 
     /// A conversation's newest page, and the channel it is read on through. The by-id read finds a PC run only while its
@@ -239,7 +263,7 @@ impl<P: Platform> Client<P> {
 
     /// Its session traded for a successor before it ends (`POST /v1/auth/session/renew`), kept for the next start.
     async fn renew(&mut self) -> Result<(), Error> {
-        let (renewal, cookies) = self.platform.call(self.call("/auth/session/renew", Some(serde_json::Value::Null), None), |reply| Ok((reply.json::<Renewal>()?, reply.cookies))).await?;
+        let (renewal, cookies) = self.platform.call(self.call("/auth/session/renew", Some(Body::Empty), None), |reply| Ok((reply.json::<Renewal>()?, reply.cookies))).await?;
         if let Some(cookies) = cookies {
             let named = format!("{}=", self.session.cookie);
             self.session.token = cookies.iter().find_map(|cookie| cookie.strip_prefix(&named)).ok_or_else(|| Error::Unreadable("a renewal without its cookie".into()))?.to_owned();
