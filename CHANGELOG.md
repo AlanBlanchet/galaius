@@ -6,6 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- On Linux, each agent or editor can reach galaius's tools through the native program, a few MB, and the shared Python server then leaves while nobody uses a tool: `galaius config set native_mcp_relay true`, and `false` to go back. Off by default; read when a client starts.
 - The desktop app on Linux: a file dropped anywhere on the window goes into the message you are writing, as in a browser. Before, the page was given the file's address and no file, so nothing was attached.
 - A step of an agent is said by the sentence the agent wrote for it, however long its command is. Before, a command past 300 characters cut that sentence off and the raw command showed instead.
 - On Linux, the process every message to your agents goes through can be the native program for its whole life, a few MB, where the Python one grows to several hundred: `galaius config set agent_native_dispatcher true`, and `false` to go back. Off by default. A dispatcher already running keeps its runs to their end.

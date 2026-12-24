@@ -12,11 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from galaius.agents import agent_queue
 from galaius.agents.turns import deciding
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
+from galaius.config.switches import switched
 from galaius.config.user import UserConfig
+from galaius.host.front import answers
 
 ROOT = Path(__file__).resolve().parents[3]
 FRONT = Path(os.environ.get("GALAIUS_FRONT_BIN") or ROOT / "rust" / "target" / "release" / "galaius-front")
@@ -86,7 +87,7 @@ def test_a_program_says_whether_it_dispatches(tmp_path):
     other = tmp_path / "front"
     other.write_text("#!/bin/sh\necho 'usage: hub park KEPT GATES PYTHON' >&2\nexit 2\n")
     other.chmod(0o755)
-    assert deciding.serves(str(FRONT)) and not deciding.serves(str(other)) and not deciding.serves(str(tmp_path / "none"))
+    assert [answers(str(program), "hub", "serve") for program in (FRONT, other, tmp_path / "none")] == [True, False, False]
 
 
 def test_it_starts_a_turn_collects_it_and_ends_with_its_last_run(scene):
@@ -130,7 +131,7 @@ def test_the_config_file_says_which_dispatcher_starts(said, here, wanted, monkey
     config.write_text("" if said is None else f"GALAIUS_AGENT_NATIVE_DISPATCHER={said}\n")
     monkeypatch.setattr(UserConfig, "PATH", config)
     monkeypatch.setenv("GALAIUS_AGENT_NATIVE_DISPATCHER", here)
-    assert agent_queue.native_wanted() is wanted
+    assert switched("agent_native_dispatcher") is wanted
     assert Config.model_fields["agent_native_dispatcher"].default is False
 
 

@@ -91,6 +91,14 @@ pub fn sleeps_in_shell(pid: i64) -> bool {
     !leaves.is_empty() && leaves.iter().all(|leaf| leaf.as_deref() == Some(RULES.rest_program.as_str()))
 }
 
+/// `command` leading a session of its own once started: no signal of this process's terminal or group reaches it.
+pub fn leading(command: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure runs in the child between fork and exec, where only async-signal-safe calls are allowed:
+    // `setsid` is one, and it allocates nothing.  Safe Rust has no stable way to make a child lead its own session.
+    unsafe { command.pre_exec(|| rustix::process::setsid().map(drop).map_err(std::io::Error::from)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

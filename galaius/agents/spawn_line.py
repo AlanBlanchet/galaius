@@ -93,6 +93,7 @@ from galaius.config.settings import Config
 from galaius.config.user import UserConfig
 from galaius.isolation.fence import FenceSpec
 from galaius.machine.web_runs import WebRuns
+from galaius.host.front import front_beside
 from galaius.host.paths import UserPaths
 from galaius.host.processes import process_exited, process_started, share_malloc_arenas, sleeps_in_shell
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
@@ -1149,13 +1150,10 @@ class LineGates(BaseModel):
 
 
 def native_program() -> str | None:
-    """The native program of the active runtime (`rust/front`), beside its interpreter; None where it holds none (no
-    release ships it yet), off Linux, switched off (`GALAIUS_FRONT=off`), or with a registry outside the home folder (the
-    program opens it from there only)."""
-    program = Path(active_interpreter()).with_name(PLACE_RULES.line.native_program)
-    if sys.platform != "linux" or os.environ.get("GALAIUS_FRONT") == "off" or not program.is_file() or not os.access(program, os.X_OK):
-        return None
-    return str(program) if reg.agents_dir().is_relative_to(Path.home()) else None
+    """The native program of the active runtime (`host.front`); None where there is none to use, or with a registry outside the
+    home folder (the program opens it from there only)."""
+    program = front_beside(active_interpreter())
+    return program if program is not None and reg.agents_dir().is_relative_to(Path.home()) else None
 
 
 class TakenOver(RuntimeError):

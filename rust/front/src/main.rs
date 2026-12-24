@@ -38,6 +38,8 @@ mod process;
 #[cfg(target_os = "linux")]
 mod records;
 #[cfg(target_os = "linux")]
+mod relay;
+#[cfg(target_os = "linux")]
 mod resident;
 #[cfg(target_os = "linux")]
 mod rest;
@@ -64,7 +66,7 @@ fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Started by galaius from the active runtime: these need no Python CLI beside the program.
     #[cfg(target_os = "linux")]
-    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, hub::Serve, park::Park) {
+    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, hub::Serve, park::Park, relay::McpRelay) {
         return code;
     }
     let runtime = match Runtime::here() {

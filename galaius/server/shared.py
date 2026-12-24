@@ -10,7 +10,8 @@ environment, folder and process identify it, never this server's.
 A connection's browser session (the one minted for it) is closed when it ends; named sessions and
 the sandbox display are shared as on one server. Once another runtime is active, each connection
 quiet and holding nothing a move would lose is told to move (`SWITCH`, with the new endpoint) and
-runs nothing more; this server leaves once none is left. Any server leaves after a while with no
+runs nothing more; this server leaves once none is left. One whose relay keeps the client's session itself is let go once nothing
+was asked for a while (`REST`), and with every client resting the server leaves soon after. Any server leaves after a while with no
 client (`SharedServerSettings`), and checks for releases while it runs: one check per computer,
 not one per client."""
 
@@ -32,7 +33,7 @@ from galaius.account.caller import Caller
 from galaius.agents.limits.ceiling import Ceiling
 from galaius.config.user import UserConfig
 from galaius.mcp.endpoint import SharedEndpoint
-from galaius.mcp_relay import HELLO, SWITCH, Endpoint
+from galaius.mcp_relay import HELLO, REST, SWITCH, Endpoint
 from galaius.host.processes import share_malloc_arenas
 from galaius.server import browser_sandbox
 from galaius.server.core import CONNECTION, _auto_session_names, _lifespan, _sessions, mcp
@@ -58,6 +59,13 @@ class SharedServerSettings(BaseModel):
     idle_seconds: float = 600.0
     #: Seconds a server of an older runtime stays up with no client.
     outdated_seconds: float = 5.0
+    #: Seconds a connection that can rest (its relay keeps the client's session) stays with nothing asked.
+    rest_seconds: float = 60.0
+    #: Seconds a server stays up once every client rests and no browser session is open.
+    rested_seconds: float = 30.0
+    #: Resident megabytes past which a server whose every client can rest takes no more: the next request starts a fresh one
+    #: (about 180 after its imports; two that had served a day of agents held 750 each, 2026-12-24).
+    retire_mb: int = 450
     #: Seconds between two looks at the runtime pointer, the clients and the release schedule.
     tick_seconds: float = 1.0
     #: Seconds a connection has to say hello.
@@ -81,10 +89,14 @@ class Connection:
         self.reader, self.writer, self.store = reader, writer, store
         self.in_flight: set[str] = set()
         self.moving = False
+        #: Its relay keeps the client's session with no connection (`REST`).
+        self.rests = False
+        self.asked_at = time.monotonic()
         self.inbound: anyio.abc.ObjectSendStream | None = None
 
     def track(self, body: dict, inbound: bool) -> None:
         """Keep `in_flight` current with one message: a request opens its id on its side, an answer closes it."""
+        self.asked_at = time.monotonic()
         if "id" not in body:
             return
         asking = "method" in body
@@ -107,7 +119,7 @@ class Connection:
         body = json.loads(raw)
         if body.get("method") != HELLO:
             raise ValueError(f"expected {HELLO}, got {body.get('method')!r}")
-        runtime = body["params"].get("runtime")
+        runtime, self.rests = body["params"].get("runtime"), body["params"].get("rests") is True
         return Caller.model_validate(body["params"]), (Path(runtime) if isinstance(runtime, str) and runtime else None)
 
     async def serve(self, settings: SharedServerSettings) -> None:
@@ -156,14 +168,23 @@ class Connection:
                 await self.writer.drain()
 
     async def move(self, endpoint: Endpoint) -> None:
-        """Tell the relay to move to `endpoint` and run nothing more of it here: only while it is still quiet
-        and holds nothing, decided with no await before `moving` (a request read meanwhile would run twice)."""
+        """Tell the relay to move to `endpoint` (`_leave`)."""
+        await self._leave(SWITCH, endpoint.dumped())
+
+    async def rest(self, after: float) -> bool:
+        """Let go of a relay that keeps its client's session, nothing asked for `after` seconds (`_leave`)."""
+        return self.rests and time.monotonic() - self.asked_at >= after and await self._leave(REST, {})
+
+    async def _leave(self, word: str, params: dict) -> bool:
+        """Tell the relay `word` and run nothing more of it here: only while it is still quiet and holds nothing, decided
+        with no await before `moving` (a request read meanwhile would run twice)."""
         if self.moving or not self.quiet() or self.holds():
-            return
+            return False
         self.moving = True
-        self.writer.write(json.dumps({"jsonrpc": "2.0", "method": SWITCH, "params": endpoint.dumped()}).encode() + b"\n")
+        self.writer.write(json.dumps({"jsonrpc": "2.0", "method": word, "params": params}).encode() + b"\n")
         await self.writer.drain()
         await self.inbound.aclose()  # its session ends: nothing it sent later runs here
+        return True
 
 
 class SharedServer:
@@ -174,6 +195,10 @@ class SharedServer:
         self.connections: set[Connection] = set()
         self.store = RuntimeStore.default()
         self.idle_since = time.monotonic()
+        #: The last client that left rests: it connects again when it needs a server.
+        self.rested = False
+        #: It listens no more (`outgrown`): each connection leaves at its first quiet moment.
+        self.retired = False
         self.checker = None
         #: The newer runtime whose server answered: quiet connections move there.
         self.verified: Path | None = None
@@ -199,6 +224,13 @@ class SharedServer:
             listener = await asyncio.start_unix_server(self._accept, path=str(self.socket))
             os.chmod(self.socket, 0o600)
             bound = self.socket.stat().st_ino
+
+            def stop_listening() -> None:
+                listener.close()
+                with suppress(OSError):
+                    if self.socket.stat().st_ino == bound:  # never the socket a newer server bound since
+                        self.socket.unlink()
+
             _log.info("galaius MCP server for %s listening on %s", Runtime.own().label(), self.socket)
             listed(self.store, Runtime.own(), os.getpid())  # as every supervised worker: what garbage collection and the « in use » check read where there is no /proc
             try:
@@ -206,11 +238,12 @@ class SharedServer:
                     await asyncio.sleep(self.settings.tick_seconds)
                     self.checker = self.store.check_releases(self.checker, self.settings.check_claim_seconds)
                     await self.move_quiet()
+                    if not self.retired and self.outgrown():
+                        self.retired = True
+                        stop_listening()
+                    await self.rest_quiet()
             finally:
-                listener.close()
-                with suppress(OSError):
-                    if self.socket.stat().st_ino == bound:  # never the socket a newer server bound since
-                        self.socket.unlink()
+                stop_listening()
 
     def outdated(self) -> bool:
         return self.store.active().path != Runtime.own().path
@@ -219,7 +252,11 @@ class SharedServer:
         if self.connections:
             self.idle_since = time.monotonic()
             return False
-        return time.monotonic() - self.idle_since > (self.settings.outdated_seconds if self.outdated() else self.settings.idle_seconds)
+        if self.retired or self.outdated():
+            patience = self.settings.outdated_seconds
+        else:   # a session by name outlives its connection: the next one to name it finds it here
+            patience = self.settings.rested_seconds if self.rested and not _sessions.active() else self.settings.idle_seconds
+        return time.monotonic() - self.idle_since > patience
 
     async def follow_active(self) -> Endpoint | None:
         """Where quiet connections move: the active runtime's shared server, once it answers; None while this
@@ -249,9 +286,25 @@ class SharedServer:
         for connection in list(self.connections):
             await connection.move(endpoint)
 
+    def outgrown(self) -> bool:
+        """Past `retire_mb`, with nothing here another server would be asked for: every client can rest, and no browser session
+        is open but the clients' own."""
+        if not self.connections or not all(connection.rests for connection in self.connections) or not set(_sessions.active()) <= set(_auto_session_names.values()):
+            return False
+        try:
+            pages = int(Path("/proc/self/statm").read_text().split()[1])
+        except (OSError, ValueError, IndexError):   # no `/proc`: such a relay runs on Linux only
+            return False
+        return pages * os.sysconf("SC_PAGE_SIZE") > self.settings.retire_mb << 20
+
+    async def rest_quiet(self) -> None:
+        for connection in list(self.connections):
+            self.rested = await connection.rest(0.0 if self.retired else self.settings.rest_seconds) or self.rested
+
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         connection = Connection(reader, writer, self.store)
         self.connections.add(connection)
+        self.rested = False
         try:
             await connection.serve(self.settings)
         except EOFError:
