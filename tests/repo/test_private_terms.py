@@ -2,6 +2,8 @@
 through every channel it could leave by: a staged diff, a commit message, a pushed commit's message, a
 pushed branch name. A clean push still goes through, so the guard is a filter, not a wall."""
 
+import base64
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -16,7 +18,7 @@ TERM = "zz-sample-private-term"
 def git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", f"core.hooksPath={HOOKS}")
-    return subprocess.run(["git", *identity, *args], cwd=cwd, env=env, text=True, capture_output=True, check=False)
+    return subprocess.run(["git", *identity, *args], cwd=cwd, env=env, text=True, errors="replace", capture_output=True, check=False)
 
 
 @pytest.fixture
@@ -67,6 +69,50 @@ def test_push_refuses_every_channel(work: Path, text: str, message: str, ref: st
     result = git(work, "push", "origin", f"HEAD:refs/heads/{ref}")
     assert result.returncode != 0 and f"private term {channel}" in result.stderr
     assert git(work, "ls-remote", "origin").stdout == ""
+
+
+def encoded(text: str) -> str:
+    return base64.b64encode(text.encode()).decode()
+
+
+SENTENCE = f"~~~ é ??? notes about {TERM} >>> and more"   # its encoding holds both characters the url-safe alphabet replaces
+HOME = "/ho" + "me/sample/notes.txt"
+
+
+@pytest.mark.parametrize(("text", "reason"), [
+    pytest.param(encoded(TERM), "private term in a diff", id="alone"),
+    pytest.param(encoded(SENTENCE).rstrip("="), "private term in a diff", id="unpadded"),
+    pytest.param(base64.urlsafe_b64encode(SENTENCE.encode()).decode(), "private term in a diff", id="url-safe"),
+    pytest.param(json.dumps({"body": f"first line\n{encoded(SENTENCE)}\nlast"}), "private term in a diff", id="in-a-json-string"),
+    pytest.param(encoded(json.dumps({"body": f"first line\n{TERM}"})), "private term in a diff", id="json-inside"),
+    pytest.param(encoded(json.dumps({"body": encoded(SENTENCE)})), "private term in a diff", id="nested"),
+    pytest.param(base64.encodebytes(f"{'x' * 50}{TERM}{'y' * 90}".encode()).decode(), "private term in a diff", id="wrapped"),
+    pytest.param(f"sha-{encoded(SENTENCE)}", "private term in a diff", id="after-a-dash"),
+    pytest.param(encoded(HOME), "machine-local home path", id="home-path"),
+])
+def test_push_reads_what_base64_holds(work: Path, text: str, reason: str) -> None:
+    assert TERM not in text
+    commit_unchecked(work, f"{text}\n", "clean")
+    result = git(work, "push", "origin", "HEAD:refs/heads/main")
+    assert result.returncode != 0 and reason in result.stderr
+    assert "[in base64 " in result.stderr, "the refusal names the run to look for"
+
+
+def test_push_reads_a_line_holding_a_byte_that_is_no_text(work: Path) -> None:
+    (work / "file.txt").write_bytes(b"caf\xe9 " + TERM.encode() + b"\n")
+    git(work, "add", "file.txt")
+    assert git(work, "commit", "-q", "--no-verify", "-m", "clean").returncode == 0
+    result = git(work, "push", "origin", "HEAD:refs/heads/main")
+    assert result.returncode != 0 and "private term in a diff" in result.stderr
+
+
+def test_push_lets_encoded_bytes_that_are_no_text_through(work: Path) -> None:
+    """A picture in a page, a lock file's digests, a text without a term: each is read, none is refused."""
+    picture = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 400).decode()
+    digests = "\n".join(f'"integrity": "sha512-{base64.b64encode(bytes((n * k) % 251 for k in range(64))).decode()}"' for n in range(1, 200))
+    commit_unchecked(work, f'<img src="data:image/png;base64,{picture}">\n{digests}\n{encoded("a clean sentence")}\n', "clean")
+    result = git(work, "push", "origin", "HEAD:refs/heads/main")
+    assert result.returncode == 0, result.stderr
 
 
 def test_push_lets_clean_commits_through(work: Path) -> None:

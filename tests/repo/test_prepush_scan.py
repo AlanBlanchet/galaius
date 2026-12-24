@@ -190,7 +190,7 @@ def test_a_push_to_main_waits_while_a_release_is_signed_from_it(tmp_path: Path, 
     had asked for it was refused. A linked worktree reads the same hold as its repository."""
     main, linked = tmp_path / "main", tmp_path / "linked"
     (main / ".githooks").mkdir(parents=True)
-    for name in ("pre-push", "private-terms.sh"):
+    for name in ("pre-push", "private-terms.sh", "encoded.py"):
         (main / ".githooks" / name).write_text((SCAN.parent / name).read_text())
     ended = subprocess.Popen(["true"])
     ended.wait()

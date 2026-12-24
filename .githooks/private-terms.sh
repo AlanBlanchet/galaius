@@ -17,5 +17,15 @@ private_terms() {
 private_hits() {
     local terms="$1"
     [ -n "$terms" ] || { cat >/dev/null; return 0; }
-    grep -iE "$terms" | head -5 | cut -c1-160 || true
+    grep -aiE "$terms" | head -5 | cut -c1-160 || true   # -a: a byte that is no text hides no line
+}
+
+# The text written in base64 inside the added diff lines of stdin (encoded.py). Fails when no Python here can read it.
+encoded_text() {
+    local python
+    for python in python3 python; do
+        "$python" -c '' >/dev/null 2>&1 && { sed 's/^+//' | "$python" -I "$(dirname "$0")/encoded.py"; return; }
+    done
+    echo "[hook] FAIL: no Python here to read encoded text with" >&2
+    return 1
 }
