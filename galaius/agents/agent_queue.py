@@ -1116,8 +1116,8 @@ def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
     """Every message of `run_id` still pending after `bound` seconds (its queueing) is `failed` with `EXPIRED_ERROR`, while the
     caller owns the run lock: his own reads it as not delivered (`failed_items`) and a caller still waiting on it reads the
     failure (`messaging`). A person's is also logged and put in the run's transcript, where the CLI and the editor read it
-    (`reg.note_error_locked`); a run's is written down (`_note_undelivered`) and told to it at the same look
-    (`handback.tell_undelivered`): 2026-12-10, a critic's verdict and a coordinator's message to an ended maker both expired
+    (`reg.note_error_locked`), its run read as failed when he wrote it within `reg.CUT_RESUME_WINDOW`; a run's is written down
+    (`_note_undelivered`) and told to it at the same look (`handback.tell_undelivered`): 2026-12-10, a critic's verdict and a coordinator's message to an ended maker both expired
     and nobody was told.
 
     A message already in flight (`running`) is not this bound's: its run was cut with its process and comes back with the
@@ -1142,7 +1142,12 @@ def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
         expired = True
         log.warning("agent queue: message %s from %s to run %s not delivered, expired after %.1f h (%s)", item.message_id, item.sender, run_id, age / 3600, item.state)
         if item.sender == reg.PERSON_SENDER:
-            reg.note_error_locked(run_id, f"Your message was not delivered: it waited {age / 3600:.1f} h with no running dispatcher. Send it again if it still holds.", now=now)
+            said = f"Your message was not delivered: it waited {age / 3600:.1f} h with no running dispatcher. Send it again if it still holds."
+            run = reg.get_run(run_id)
+            if age <= reg.CUT_RESUME_WINDOW and run is not None and not run.process_running() and not reg.self_resuming(run):
+                reg.fail_turn_locked(run_id, said, now=now)   # what he asked today failed: his conversation says so wherever it is listed
+            else:
+                reg.note_error_locked(run_id, said, now=now)
         elif reg.get_run(item.sender) is not None:
             _note_undelivered(run_id, item, now, error)
     return expired
@@ -1160,6 +1165,7 @@ def _carried(run_id: str, item: QueueItem) -> tuple[QueueState, str] | None:
             if sent.state in ("replied", "uncertain"):
                 return "replied", f"read by run {carrier[:8]}, which took over"
             return None if sent.state in (*ACTIVE, "handed") else (sent.state, sent.error)
+    for carrier in carriers:   # held in no queue: in the brief of the run that spoke
         if reg.raw_events_path(carrier).exists() and reg.model_spoke_in(carrier):
             return "replied", f"read by run {carrier[:8]}, which took over"
     if carriers and reg.in_line(carriers[-1]):
@@ -1231,7 +1237,9 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
     `expired` gathers the runs a message to which expired here: the hand-back watch reads each again (`handback.EndWatch`) and
     tells who sent it (`handback.tell_undelivered`): 2026-12-05, a maker's question to its tester expired and the tester's verdict
     reached it 36 h later."""
-    bound = Config().agent_message_expiry_hours * 3600
+    from galaius.agents.spawn_line import SpawnLine   # noqa: PLC0415 — circular: spawn_line imports run, which imports this module
+
+    bound, line = Config().agent_message_expiry_hours * 3600, SpawnLine.here()
     revived: list[str] = []
     for queue_file in sorted(reg.agents_dir().glob(f"*{reg.QUEUE_SUFFIX}")):
         payload = reg._read_private(queue_file)
@@ -1254,7 +1262,9 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
                     # Alive, yet it never brought the run's gone process back within the bound: its message expires all the same, or
                     # the run reads « coming back » (`resuming`) for as long as that dispatcher lives, never settled, resumed nor
                     # reported (2026-12-05: 03173abd's maker's message, a dispatcher alive 18 h that never started its turn).
-                    if not run.process_running() and _expire_old_locked(run_id, time.time(), bound) and expired is not None:
+                    # One whose turn waits in line for a place is no such message: it starts when its place comes, however long the line
+                    # (2026-12-24: two reports and a message dropped after 2 h in a full line, told « its dispatcher was gone »).
+                    if not run.process_running() and not line.waits_only_for_a_place(run_id) and _expire_old_locked(run_id, time.time(), bound) and expired is not None:
                         expired.add(run_id)
                     continue
                 if _expire_old_locked(run_id, time.time(), bound) and expired is not None:
@@ -1546,7 +1556,20 @@ def _uncertain_locked(run_id: str, item: QueueItem, events: list[AgentEvent], er
         return "replied", "its turn was cut after it began; the run's own resume continues it"
     if _again_locked(run_id, item, "its turn was cut before it answered or acted"):
         return None, ""
-    return "failed", f"{error.removesuffix('; resend explicitly')}; sent again {len(RESUME_BACKOFF)} times without an answer"
+    return "failed", f"its turn was cut {len(RESUME_BACKOFF) + 1} times before it answered"
+
+
+def _give_up_locked(run_id: str, item: QueueItem, error: str) -> None:
+    """`item`, whose tries are spent, is `failed` with `error` and somebody hears it, while the caller owns the run lock: the run
+    that sent it (`handback.tell_undelivered`), and whoever reads this one, which failed too unless its work is another run's now
+    (2026-12-22 to 24: six messages to a run ended so, told to nobody)."""
+    now = time.time()
+    _replace_item_locked(run_id, item.id, state="failed", finished_at=now, error=error)
+    if reg.get_run(item.sender) is not None:
+        _note_undelivered(run_id, item, now, error)
+    run = reg.get_run(run_id)
+    if run is not None and not run.process_running() and (item.sender == reg.PERSON_SENDER or run.taken_by is None):
+        reg.fail_turn_locked(run_id, error, now=now)
 
 
 def settle(run_id: str, item: QueueItem, code: int) -> None:
@@ -1818,7 +1841,12 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                 continue
             if handoff is not None:
                 handed, stopped, waiting_message = handoff
-                joined = _join_successor(stopped, handed, waiting_message)
+                joined, unjoined = None, ""
+                try:
+                    joined = _join_successor(stopped, handed, waiting_message)
+                except Exception as error:  # noqa: BLE001 - tried again, then said: it ended this thread, the message left as in flight
+                    log.exception("agent queue %s: item %s could not be given to the run that took over", path(run_id), handed.id)
+                    unjoined = f"{type(error).__name__}: {_safe_process_detail(str(error))}"
                 # Taken over by a run that cannot be messaged yet (its session is starting): tried again, never one more copy of the work.
                 taken = joined is None and _taken_over(stopped, handed)
                 successor = joined if joined is not None or taken else fallback.hand_on(stopped, waiting_message)
@@ -1828,8 +1856,9 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                             _say_handover_locked(stopped, *handed_to)
                         _replace_item_locked(run_id, handed.id, state="handed", error=f"carried by run {successor[:8]}, which took over")
                     elif taken:
-                        if not _again_locked(run_id, handed, "the run that took over from it could not be reached"):
-                            _replace_item_locked(run_id, handed.id, state="failed", finished_at=time.time(), error="the run that took over from it could not be reached")
+                        why = "the run that took over from it could not be reached" + (f": {unjoined}" if unjoined else "")
+                        if not _again_locked(run_id, handed, why):
+                            _give_up_locked(run_id, handed, why)
                     else:
                         if not _taken_over(stopped, handed):   # taken over meanwhile: its next look joins that run
                             _HANDOFF_REFUSED.add(run_id)   # its turn is asked of its own provider after all: the vendor is the one that knows
@@ -1856,9 +1885,11 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                 with reg.record_lock(run_id):
                     current = item_locked(run_id, recovered_item.id)
                     if current is not None and current.state == "running":
-                        if attempt_state == "uncertain":
+                        if cut := attempt_state == "uncertain":
                             attempt_state, attempt_error = _uncertain_locked(run_id, current, recovered_events, attempt_error)
-                        if attempt_state is not None:
+                        if cut and attempt_state == "failed":
+                            _give_up_locked(run_id, current, attempt_error)
+                        elif attempt_state is not None:
                             _replace_item_locked(
                                 run_id, current.id, state=attempt_state,
                                 finished_at=time.time(), error=attempt_error,
@@ -1969,4 +2000,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # Through the module every other one imports, never this second copy of it: its `MessageTurn` is no turn of theirs. 2026-12-21
+    # to 24: every message sent on to a run that had taken over was refused by `QueueItem` there, and ended its thread.
+    from galaius.agents.agent_queue import main as served
+    served()

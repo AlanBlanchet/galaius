@@ -376,4 +376,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # Through the module every other one imports (`agent_queue`, the same).
+    from galaius.machine.peer.overflow import main as served
+    served()

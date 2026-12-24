@@ -6,9 +6,11 @@ import os
 import signal
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -1404,8 +1406,9 @@ def test_a_message_in_flight_past_the_window_is_settled_by_what_its_turn_did(mon
     assert item.state == state and (state == "replied") == (item.error == agent_queue.TOO_OLD_TO_RESUME)
 
 
-def test_a_persons_expired_message_is_logged_and_shown_in_the_runs_transcript_with_its_status_kept(monkeypatch, caplog):
-    """Sent from the CLI or the editor, it has no web row to say « not delivered »: the transcript and the log do."""
+def test_a_persons_expired_message_is_logged_shown_in_the_runs_transcript_and_fails_it(monkeypatch, caplog):
+    """Sent from the CLI or the editor, it has no web row to say « not delivered »: the transcript and the log do, and the run
+    reads failed, by which every list of his conversations says it."""
     message_id = _in_flight(monkeypatch, hours=0.1, acted=False)
     with reg.record_lock("r1"):
         agent_queue._replace_item_locked("r1", agent_queue.items("r1")[0].id, state="pending", enqueued_at=time.time() - 5 * 3600, started_at=None, raw_index=None)
@@ -1414,7 +1417,7 @@ def test_a_persons_expired_message_is_logged_and_shown_in_the_runs_transcript_wi
     assert agent_queue.items("r1")[0].state == "failed"
     assert any("r1" in record.getMessage() and message_id in record.getMessage() and "5.0 h" in record.getMessage() for record in caplog.records)
     told = [event for event in reg.read_messages("r1") if event.kind == "error" and "not delivered" in (event.text or "")]
-    assert len(told) == 1 and reg.get_run("r1").status == "done"
+    assert len(told) == 1 and reg.get_run("r1").status == "failed"
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the process list is /proc")
@@ -1431,3 +1434,115 @@ def test_the_runs_handed_to_a_dispatcher_that_is_gone_are_dropped_when_another_s
     finally:
         alive.kill()
         alive.wait()
+
+
+def test_the_dispatcher_process_gives_a_message_to_the_run_that_took_over(monkeypatch, tmp_path):
+    """2026-12-21 to 24: every message to a run handed on died in the dispatcher's own process, `python -m galaius.agents.agent_queue`:
+    its queue module was a second copy there, whose `MessageTurn` the module every other one imports refused. In-process it passed."""
+    setup_queue(monkeypatch)
+    taker = str(uuid.uuid4())
+    for run_id in ("sender", taker):
+        reg.register(run_id=run_id, pid=999999, provider="queue-fake", name=run_id, task="t", agent="tester", provider_session_id=f"vendor-{run_id}")
+    message_id = reg.record_message_event(from_run="sender", to_run="r1", text="the report")
+    assert message_id and agent_queue.enqueue("r1", message_id=message_id, sender="sender")
+    with reg.record_lock("r1"):
+        reg._merge_record_locked("r1", {"successor": taker})
+    # The entry itself, as `-m` runs it: what it drains is this one run, no model, no provider reached.
+    drive = tmp_path / "drive.py"
+    drive.write_text(textwrap.dedent("""
+        import runpy, sys
+        import pytest
+        from galaius.agents import agent_queue, messaging
+        from galaius.agents.limits import usage_asks, walk
+        from tests.support.agents import QueueProvider, install_provider
+        install_provider(pytest.MonkeyPatch(), QueueProvider())
+        agent_queue.ensure_dispatcher_locked = lambda *args, **kwargs: 1
+        messaging.policy_for_continuation = lambda *args, **kwargs: (None, None, None, None)
+        messaging.provider_for = lambda name: QueueProvider()
+        usage_asks.read_for_resume = lambda *args, **kwargs: None
+        walk.open_for = lambda *args, **kwargs: None
+        agent_queue.Caller.serve_none()   # as `--serve` does: it acts as no run, whatever started this test
+        sys.argv = ["agent_queue", "--dispatch", "r1"]
+        runpy.run_module("galaius.agents.agent_queue", run_name="__main__", alter_sys=True)
+    """))
+    done = subprocess.run([sys.executable, "-W", "ignore", str(drive)], capture_output=True, text=True, timeout=120, check=False,
+                          env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[2])})
+    assert [(sent.sender, sent.message_id) for sent in agent_queue.items(taker)] == [("sender", message_id)], done.stderr[-1500:]
+    assert [(item.state, item.error) for item in agent_queue.items("r1")] == [("handed", f"carried by run {taker[:8]}, which took over")]
+
+
+@pytest.mark.parametrize("sender", ["operator", "maker"])
+@pytest.mark.parametrize("handed_on", [False, True])
+def test_a_message_given_up_on_is_told(monkeypatch, sender, handed_on):
+    """2026-12-22 to 24: six messages to one run failed for good after three tries, the run still reading `done`, nobody told. His own
+    fails the conversation he wrote in; an agent's is written down for the run that sent it; a run whose work is another's stays as it ended."""
+    setup_queue(monkeypatch)
+    taker = str(uuid.uuid4())
+    for run_id in ("maker", taker):
+        reg.register(run_id=run_id, pid=999999, provider="queue-fake", name=run_id, task="t", agent="tester", provider_session_id=f"vendor-{run_id}")
+    reg.finish("r1", exit_code=0, first=0)
+    message_id = reg.record_message_event(from_run=sender, to_run="r1", text="is it in?")
+    assert message_id and agent_queue.enqueue("r1", message_id=message_id, sender=sender)
+    with reg.record_lock("r1"):
+        reg._merge_record_locked("r1", {"status": "done", **({"successor": taker} if handed_on else {})})
+        agent_queue._replace_item_locked("r1", agent_queue.items("r1")[0].id, state="running", started_at=time.time(), raw_index=0, attempts=len(agent_queue.RESUME_BACKOFF))
+    agent_queue.dispatch("r1")
+    [item] = agent_queue.items("r1")
+    assert (item.state, item.error) == ("failed", "its turn was cut 3 times before it answered")
+    assert reg.get_run("r1").status == ("done" if handed_on and sender == "maker" else "failed")
+    told = [entry.sender for entry in agent_queue.undelivered(reg.shared_state_seen(agent_queue.UNDELIVERED))]
+    assert told == (["maker"] if sender == "maker" else [])
+
+
+def test_a_successor_that_cannot_be_given_the_message_ends_no_thread(monkeypatch):
+    setup_queue(monkeypatch)
+    taker = str(uuid.uuid4())
+    for run_id in ("maker", taker):
+        reg.register(run_id=run_id, pid=999999, provider="queue-fake", name=run_id, task="t", agent="tester", provider_session_id=f"vendor-{run_id}")
+    message_id = reg.record_message_event(from_run="maker", to_run="r1", text="the report")
+    assert message_id and agent_queue.enqueue("r1", message_id=message_id, sender="maker")
+    with reg.record_lock("r1"):
+        reg._merge_record_locked("r1", {"successor": taker})
+    monkeypatch.setattr(messaging, "deliver_message", lambda *_, **__: (_ for _ in ()).throw(TypeError("a bug of its own")))
+    agent_queue.dispatch("r1")
+    [item] = agent_queue.items("r1")
+    assert item.state == "failed" and item.error.endswith("could not be reached: TypeError: a bug of its own")
+
+
+@pytest.mark.parametrize(("in_line", "state"), [(True, "pending"), (False, "failed")])
+def test_a_message_in_line_for_a_place_never_expires(monkeypatch, in_line, state):
+    """2026-12-24: two reports and a message waited 2 h for a place in a full line and were dropped, « its dispatcher was gone »."""
+    from galaius.agents.spawn_line import SpawnLine
+
+    setup_queue(monkeypatch)
+    monkeypatch.setattr(agent_queue, "_dispatcher_matches", lambda state: True)
+    monkeypatch.setattr(SpawnLine, "waits_only_for_a_place", lambda self, run_id: in_line)
+    message_id = reg.record_message_event(from_run="operator", to_run="r1", text="go on")
+    assert message_id and agent_queue.enqueue("r1", message_id=message_id, sender="operator")
+    with reg.record_lock("r1"):
+        reg._merge_record_locked("r1", {"status": "done", "finished_at": time.time() - 9000})
+        agent_queue._replace_item_locked("r1", agent_queue.items("r1")[0].id, enqueued_at=time.time() - 9000)
+    agent_queue.revive_orphans()
+    assert agent_queue.items("r1")[0].state == state
+    if not in_line:
+        assert reg.get_run("r1").status == "failed" and "not delivered" in reg.get_run("r1").last, "his own words lost: the conversation reads failed"
+
+
+def test_a_message_sent_on_down_a_line_is_read_only_once_the_run_holding_it_read_it(monkeypatch):
+    """2026-12-22: « read by » the first run of the line, ended the day before, while the message waited at its last."""
+    setup_queue(monkeypatch)
+    between, taker = str(uuid.uuid4()), str(uuid.uuid4())
+    for run_id in ("maker", between, taker):
+        reg.register(run_id=run_id, pid=999999, provider="queue-fake", name=run_id, task="t", agent="tester", provider_session_id=f"vendor-{run_id}")
+    message_id = reg.record_message_event(from_run="maker", to_run="r1", text="the report")
+    for run_id in ("r1", taker):
+        assert message_id and agent_queue.enqueue(run_id, message_id=message_id, sender="maker")
+    for before, after in (("r1", between), (between, taker)):
+        with reg.record_lock(before):
+            reg._merge_record_locked(before, {"successor": after})
+    reg.raw_events_path(between).write_text("{}\n")
+    monkeypatch.setattr(reg, "model_spoke_in", lambda run_id: run_id == between)
+    [item] = agent_queue.items("r1")
+    assert agent_queue._carried("r1", item) is None
+    agent_queue.mark(taker, agent_queue.items(taker)[0].id, "replied")
+    assert agent_queue._carried("r1", item) == ("replied", f"read by run {taker[:8]}, which took over")

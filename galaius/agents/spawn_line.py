@@ -2041,4 +2041,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # Through the module every other one imports (`agent_queue`, the same).
+    from galaius.agents.spawn_line import main as served
+    served()
