@@ -18,8 +18,12 @@ use tao::window::{Icon, Window, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use wry::http::{HeaderMap, HeaderValue};
+#[cfg(target_os = "linux")]
+use wry::DragDropEvent;
 use wry::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, WebContext, WebView, WebViewBuilder};
 
+#[cfg(target_os = "linux")]
+use crate::dropped;
 use crate::rules::{self, Goes, Said};
 use crate::words::Language;
 use crate::{instance, pages, update};
@@ -46,6 +50,8 @@ enum Told {
     /// The web view ended on the entry address itself: this server has no door for the app.
     NoDoor,
     Downloaded(Option<PathBuf>),
+    /// What the page is told of files held over the window or let go on it (`dropped`): a script.
+    Files(String),
     /// The page asked for the app's own installer: the computer's Galaius program is asked to set it up instead.
     Update,
     /// Whether that program set the later version up.
@@ -483,6 +489,11 @@ impl App {
                     notify(self.language.downloaded(), name, None, self.language, self.proxy.clone());
                 }
             }
+            Told::Files(script) => {
+                if self.showing == Showing::Platform {
+                    let _ = view.evaluate_script(&script);
+                }
+            }
             Told::Update => {
                 if !self.updating {
                     self.updating = true;
@@ -750,10 +761,15 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         })
         // The platform's microphone, camera, screen and notification asks are his own; while any other page is drawn
         // (the app's cards, an address that is not the server's) every such ask is refused.
-        .with_permission_handler(move |kind| match kind {
-            _ if !at_server.load(std::sync::atomic::Ordering::Relaxed) => PermissionResponse::Deny,
-            PermissionKind::Microphone | PermissionKind::Camera | PermissionKind::DisplayCapture | PermissionKind::Notifications => PermissionResponse::Allow,
-            _ => PermissionResponse::Default,
+        .with_permission_handler({
+            let at_server = at_server.clone();
+            move |kind| match kind {
+                _ if !at_server.load(std::sync::atomic::Ordering::Relaxed) => PermissionResponse::Deny,
+                PermissionKind::Microphone | PermissionKind::Camera | PermissionKind::DisplayCapture | PermissionKind::Notifications => {
+                    PermissionResponse::Allow
+                }
+                _ => PermissionResponse::Default,
+            }
         })
         .with_download_started_handler({
             let (origin, proxy) = (origin.clone(), proxy.clone());
@@ -786,6 +802,40 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             NavigationPolicyDecision, NavigationPolicyDecisionExt, PolicyDecisionExt, PolicyDecisionType, SettingsExt, URIRequestExt, WebViewExt,
         };
         use wry::{WebViewBuilderExtUnix, WebViewExtUnix};
+        // A file from his folders let go on the window: WebKitGTK gives the page its address and no file, so the page took
+        // none wherever he let it go. The app reads it and lets it go on the page itself, at the same place.
+        let held = std::cell::RefCell::new(Vec::new());
+        let builder = builder.with_drag_drop_handler({
+            let (proxy, at_server) = (proxy.clone(), at_server.clone());
+            move |event| {
+                if !at_server.load(std::sync::atomic::Ordering::Relaxed) {
+                    return false;
+                }
+                match event {
+                    DragDropEvent::Enter { paths, .. } => {
+                        *held.borrow_mut() = paths.into_iter().filter(|path| path.is_absolute()).collect();
+                    }
+                    DragDropEvent::Over { position } if !held.borrow().is_empty() => {
+                        let _ = proxy.send_event(Told::Files(dropped::over(&held.borrow(), position)));
+                    }
+                    DragDropEvent::Drop { paths, position } => {
+                        let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_absolute()).collect();
+                        held.borrow_mut().clear();
+                        // Something of the page itself (a block moved in a workflow): the page's own.
+                        if files.is_empty() {
+                            return false;
+                        }
+                        let proxy = proxy.clone();
+                        std::thread::spawn(move || {
+                            let _ = proxy.send_event(Told::Files(dropped::drop(&files, position)));
+                        });
+                        return true;
+                    }
+                    _ => {}
+                }
+                false
+            }
+        });
         let view = builder.build_gtk(window.default_vbox().ok_or("no place for the web view")?).map_err(|error| format!("no web view ({error})"))?;
         // Each address asked, of the page or of a frame in it (the web view does not say which): the system says
         // whether his press asked for it, or a redirect of the server that follows one (`rules::asked`).
