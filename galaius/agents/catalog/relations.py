@@ -38,8 +38,6 @@ CONTEXT_NEAR_FULL = 0.8
 CARD_RUNS_MAX = 8
 #: The longest first line a card quotes.
 QUOTE_MAX = 100
-#: Successors followed before a chain is read as ended (a record edited by hand into a loop).
-_CHAIN_MAX = 32
 #: The line a turn card (`card`) opens with.
 CARD_HEADING = "[Galaius: where you stand, from the run records]"
 #: The lists a reflection's report ends with (`report_section`): the durable changes, what the answer still owes, or none.
@@ -154,23 +152,33 @@ def outgrown(run: reg.AgentRun) -> bool:
 
 @one_read()
 def continues(run: reg.AgentRun) -> bool:
-    """Whether `run` took over its own parent's work (`succeed`: a run handing off by spawning its role, `spawn_line`)."""
+    """Whether `run` took over its own parent's work (`succeed`: a run handing off by spawning its role, `spawn_line`), that
+    parent working again since or not."""
     parent = _get(run.parent_run_id) if run.parent_run_id else None
-    return parent is not None and parent.successor == run.run_id
+    return parent is not None and run.run_id in parent.takers
 
 
 @one_read()
 def chain(run_id: str) -> tuple[str, ...]:
-    """`run_id` and each run that took over from the one before it (`AgentRun.successor`), oldest first."""
-    ids = [run_id]
-    while len(ids) < _CHAIN_MAX and (run := _get(ids[-1])) is not None and run.successor and run.successor not in ids:
-        ids.append(run.successor)
+    """`run_id` and each run its work is with after the one before it (`AgentRun.taken_by`), oldest first: `run_id` alone once
+    it took that work back. However long: 2026-12-24, one cut at 32 links ended on a run done for two days."""
+    ids = {run_id: None}
+    at: str | None = run_id
+    while at is not None and (run := _get(at)) is not None and (at := run.taken_by) not in ids and at is not None:
+        ids[at] = None
     return tuple(ids)
 
 
 @one_read()
+def handled_by(run_id: str) -> tuple[str, ...]:
+    """`run_id` and every run that ever took over from it (`registry.taken_over_since`), oldest first: where what was sent to it
+    was read, whoever has its work now."""
+    return reg.taken_over_since(run_id, _get)
+
+
+@one_read()
 def live(run_id: str) -> str:
-    """The run at the end of `run_id`'s chain (`chain`): the one a report, a hand-back or a message for it reaches."""
+    """The run at the end of `run_id`'s chain (`chain`), itself when the person went back to it: the one a report, a hand-back or a message for it reaches."""
     return chain(run_id)[-1]
 
 
@@ -255,15 +263,15 @@ def foreign_project(caller_id: str | None, target_id: str, *, here: Path | None 
 def succeed(predecessor_id: str, successor_id: str, *, cross_project: bool = False) -> bool:
     """Record run `successor_id` as taking over from run `predecessor_id` (a hand-off, a run whose context filled), the
     successor started owing what it inherited (`inherited`): what is handed back or sent to the predecessor reaches the
-    successor (`live`), and the predecessor is never resumed again. False when it has a successor already (on record, or in
-    line: `reg.in_line`; one taken out of the line or forgotten is none), or is the same run. `ForeignProject` when the two work for different projects, unless `cross_project` (a person's act)."""
+    successor (`live`), until the person writes to the predecessor again (`AgentRun.taken_by`). False when it has a successor
+    already (on record, or in line: `reg.in_line`; one taken out of the line or forgotten is none), or is the same run. `ForeignProject` when the two work for different projects, unless `cross_project` (a person's act)."""
     if predecessor_id == successor_id:
         return False
     if not cross_project and (refused := foreign_project(successor_id, predecessor_id)) is not None:
         raise ForeignProject(refused)
     with reg.record_lock(predecessor_id):
         predecessor = reg.get_run(predecessor_id)
-        if predecessor is None or predecessor.successor is not None and exists(predecessor.successor):
+        if predecessor is None or predecessor.taken_by is not None and exists(predecessor.taken_by):
             return False
         reg._merge_record_locked(predecessor_id, {"successor": successor_id})
     if predecessor.continues_session is not None:   # the conversation it continued stays the successor's
@@ -284,7 +292,8 @@ def release(predecessor_id: str, successor_id: str) -> None:
     with reg.record_lock(predecessor_id):
         predecessor = reg.get_run(predecessor_id)
         if predecessor is not None and predecessor.successor == successor_id:
-            reg._merge_record_locked(predecessor_id, {"successor": None})
+            before = [taker for taker in predecessor.back_from if taker != successor_id]
+            reg._merge_record_locked(predecessor_id, {"successor": before[-1] if before else None, "back_from": before})
 
 
 @one_read()
@@ -308,7 +317,7 @@ def lineage(run: reg.AgentRun) -> tuple[reg.AgentRun, ...]:
 
 def _climb(run: reg.AgentRun) -> tuple[str | None, tuple[reg.AgentRun, ...]]:
     line = [run]
-    while len(line) < _CHAIN_MAX and continues(line[-1]) and (above := _get(line[-1].parent_run_id or "")) is not None \
+    while continues(line[-1]) and (above := _get(line[-1].parent_run_id or "")) is not None \
             and above.run_id not in {link.run_id for link in line}:
         line.append(above)
     parent = line[-1].parent_run_id
@@ -320,7 +329,7 @@ def _commands(run_id: str, other: reg.AgentRun) -> bool:
     a continuation's status note made it its coordinator's asker; the coordinator's next order then read as a report and
     its every hand-back waited on the coordinator, never ending."""
     seen = {other.run_id}
-    while (up := boss(other)) is not None and up not in seen and len(seen) < _CHAIN_MAX:
+    while (up := boss(other)) is not None and up not in seen:
         if up == run_id:
             return True
         seen.add(up)
@@ -611,10 +620,15 @@ def _asks(run: reg.AgentRun) -> dict[str, float | None]:
     return {asker: at for asker, (at, _message) in _ask_marks(run).items()}
 
 
+@one_read()
 def ask_message(run: reg.AgentRun, asker: str) -> str | None:
-    """The message (`event_id`) holding `asker`'s latest ask of `run`; None when that ask is its start (its task, a spawn
-    `--for` it) or no message of this computer carries it."""
-    return _ask_marks(run).get(asker, (None, None))[1]
+    """The message (`event_id`) holding the latest ask of `run` by `asker` or a run whose work is with it now (`live`); None when
+    that ask is its start (its task, a spawn `--for` it) or no message of this computer carries it. 2026-12-24: a report handed
+    to the run that had taken over from its asker carried what the child had answered first, days before: the ask, kept under
+    the first asker's id, read as its start."""
+    holder = live(asker)
+    marks = [mark for by, mark in _ask_marks(run).items() if by == asker or live(by) == holder]
+    return max(marks, key=lambda mark: mark[0] or 0.0, default=(None, None))[1]
 
 
 def _ask_marks(run: reg.AgentRun) -> dict[str, tuple[float | None, str | None]]:
@@ -651,10 +665,10 @@ def _asked_by_runtime(run: reg.AgentRun, at: float) -> bool:
 
 
 def _reported(run_id: str, *, to: str, since: float) -> bool:
-    """A hand-back to run `to`, or to a run that took over from it (`chain`), carried `run_id`'s report at or after `since`. One
+    """A hand-back to run `to`, or to a run that ever took over from it (`handled_by`), carried `run_id`'s report at or after `since`. One
     that ended undelivered (`_undelivered`: expired, cancelled) carried nothing: 2026-11-27, 04e207c3's hand-back expired unread and
     the critics it held counted as reported."""
-    for target in chain(to):
+    for target in handled_by(to):
         carried = {event.event_id for event in _messages(target) if event.to_run == target and run_id in event.reports and (event.at or 0.0) >= since}
         if carried and not carried <= _undelivered(target):
             return True

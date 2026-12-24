@@ -539,7 +539,7 @@ class Spawn(BaseModel):
             return peer
         parent = reg.get_run(self.parent_run_id) if self.parent_run_id else None
         role = self._role_name()
-        return parent if parent is not None and parent.plays(role) and parent.successor is None \
+        return parent if parent is not None and parent.plays(role) and parent.taken_by is None \
             and relations.outgrown(parent) else None
 
     def takeover_sentence(self, predecessor: reg.AgentRun | None, run_id: str) -> str:
@@ -558,7 +558,7 @@ class Spawn(BaseModel):
         role = self._role_name()
         return next((peer for peer in self._conversation()
                      if peer.plays(role) and peer.parent_run_id == self.parent_run_id
-                     and peer.successor is None and relations.outgrown(peer) and not self._busy(peer)), None)
+                     and peer.taken_by is None and relations.outgrown(peer) and not self._busy(peer)), None)
 
     def _project(self) -> Path | None:
         """The project it works for: its conversation's (`relations.project`), else its folder's."""
@@ -664,8 +664,8 @@ class Spawn(BaseModel):
             return "is working"
         if run.replaced_by is not None:
             return f"was refused at launch, relaunched as {run.replaced_by.run_id[:8]}"
-        if run.successor is not None:
-            return f"was taken over by {run.successor[:8]}"
+        if run.taken_by is not None:
+            return f"was taken over by {run.taken_by[:8]}"
         if not busy and not reg.model_spoke_in(run.run_id):
             return "never got a first turn"
         if not busy and revision is not None and (run.agent_ref is None or run.agent_ref.id != revision.id):
@@ -1616,12 +1616,12 @@ class SpawnLine(BaseModel):
         """Whether another run does the work of the start `run_id` that waits: its own record, left by an older galaius after a refused
         try (`_defer`), was resumed and handed on; or it takes over (`Spawn.relaunching`) from a run whose recorded successor is another
         one, waiting or at work. 2026-12-21: one refused brief had left five starts in line, each about to do the whole job again."""
-        if (stale := reg.get_run(run_id)) is not None and stale.successor is not None and relations.exists(stale.successor):
+        if (stale := reg.get_run(run_id)) is not None and stale.taken_by is not None and relations.exists(stale.taken_by):
             return True
         taker, before, climbed = run_id, spawn.continues if spawn.asked_on is not None else None, set()
         while before is not None and before not in climbed and (run := reg.get_run(before)) is not None:
             climbed.add(before)
-            if run.successor not in (None, taker):
+            if run.taken_by not in (None, taker):
                 last = relations.live(run.run_id)
                 if last != run_id and (reg.in_line(last) or ((other := reg.get_run(last)) is not None and other.working())):
                     return True

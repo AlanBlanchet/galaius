@@ -1153,7 +1153,7 @@ def _carried(run_id: str, item: QueueItem) -> tuple[QueueState, str] | None:
     the last ended or went without reading it; None while it waits in line or works. Called under no run's lock."""
     from galaius.agents.catalog import relations   # noqa: PLC0415 — circular: relations reads this module's items
 
-    carriers = relations.chain(run_id)[1:]
+    carriers = relations.handled_by(run_id)[1:]
     for carrier in carriers:
         sent = next((other for other in items_seen(carrier) if other.message_id == item.message_id), None)
         if sent is not None:   # sent on to a run already on record: its own queue says

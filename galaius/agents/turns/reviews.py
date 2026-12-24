@@ -119,7 +119,7 @@ class TurnReviewWatch(BaseModel):
         one: the answer he reads last is there, and what he said to either is looked at once."""
         asks, asked = [], handback.Asked.of(records)
         on_record = {run.run_id for run in records}
-        replaced = {run.run_id: run.successor for run in records if run.successor and (run.successor in on_record or reg.in_line(run.successor))}
+        replaced = {run.run_id: run.taken_by for run in records if run.taken_by and (run.taken_by in on_record or reg.in_line(run.taken_by))}
         for run in records:
             if (run.agent not in reviews.coordinators or run.parent_run_id is not None or run.finished_at is None
                     or run.run_id in replaced):

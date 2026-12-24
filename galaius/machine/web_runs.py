@@ -400,8 +400,8 @@ class WebRuns(BaseModel):
             found = {run.run_id for run in records if run.session_id is None}
         fresh = found
         while fresh:
-            after = {last.run_id for run_id in fresh if (run := by_id.get(run_id)) is not None and run.successor is not None
-                     and (last := by_id.get(run.successor)) is not None and last.session_id in (None, run.session_id)}
+            after = {last.run_id for run_id in fresh if (run := by_id.get(run_id)) is not None for taker in run.takers
+                     if (last := by_id.get(taker)) is not None and last.session_id in (None, run.session_id)}
             fresh = (after | {run.run_id for run in records if run.parent_run_id in fresh or run.root_run_id in fresh}) - found
             found |= fresh
         return [run for run in records if run.run_id in found]

@@ -259,7 +259,7 @@ class Asked(BaseModel):
         for stored in records:
             for asker in stored.askers:
                 by_asker.setdefault(asker, []).append(stored.run_id)
-            if stored.successor:
+            if stored.taken_by:
                 took_over.setdefault(live(stored.run_id), set()).add(stored.run_id)
         return cls(by_asker={asker: tuple(ids) for asker, ids in by_asker.items()}, took_over={run_id: frozenset(ids) for run_id, ids in took_over.items()},
                    runs={stored.run_id: stored for stored in reversed(records)})
@@ -284,7 +284,7 @@ def _queue_state(run_id: str) -> str:
 def _owing_state(run: reg.AgentRun, asking: str) -> str:
     """What decides that ended `run` owes nothing: its own ending, askers, stream and messages (a new ask, a new turn of it)
     and `asking`, the queues of the runs asking (`_queue_state`)."""
-    return f"{run.finished_at}|{run.asked_by}|{run.parent_run_id}|{run.successor}|{reg._stream_source(run.run_id)}|{asking}"
+    return f"{run.finished_at}|{run.asked_by}|{run.parent_run_id}|{run.taken_by}|{reg._stream_source(run.run_id)}|{asking}"
 
 
 def _agents_answering(asker_id: str, asked: Asked, *, among: Callable[[reg.AgentRun], bool] = lambda _run: True) -> Iterator[reg.AgentRun]:

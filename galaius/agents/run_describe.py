@@ -174,7 +174,8 @@ def considered(raw: dict, row: RunRow) -> Considered:
 
 def ended(raw: dict, row: RunRow) -> Ended:
     interruption, stopped, relaunched = _dict(raw.get("interruption")), _dict(raw.get("stopped_by")), _dict(raw.get("relaunched_from"))
-    replaced = raw.get("replaced_by") or raw.get("successor")
+    back_from = raw.get("back_from") if isinstance(raw.get("back_from"), list) else []
+    replaced = raw.get("replaced_by") or (raw.get("successor") if raw.get("successor") not in back_from else None)   # `AgentRun.taken_by`
     successor = _text(_dict(replaced).get("run_id")) or _text(replaced)
     who = f"{stopped.get('kind')} {stopped.get('name') or ''} {str(stopped.get('run_id') or '')[:8]}".strip() if stopped else ""
     return Ended(cut=row.cut, cut_source=_text(interruption.get("source")), cut_at=interruption.get("at") if isinstance(interruption.get("at"), (int, float)) else None,

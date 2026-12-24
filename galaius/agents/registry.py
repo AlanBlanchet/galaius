@@ -559,6 +559,11 @@ class AgentRun(OlderTokens, ContextGauge):
     #: The run that took over from it (`relations.succeed`: a hand-off, its context full): what is handed back or sent
     #: to it reaches that run instead (`relations.live`), never resuming this one.
     successor: str | None = None
+    #: Each `successor` it took its work back from, oldest first: the person wrote to it again and a turn of its own began
+    #: (`begin_turn_locked`), so nothing sent to it goes to that run any more (`taken_by`). `successor` keeps naming the
+    #: latest one: the runs of one conversation are found through it. 2026-12-24: a run the person had gone back to
+    #: for three days, its agents' reports and every message to it still handed to the run that had taken over before.
+    back_from: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     #: The size its last compaction left, as its CLI said (None: never compacted, or not said): near full, the compaction
     #: freed too little and its work goes to a new run (`relations.outgrown`).
     compacted_to: int | None = None
@@ -583,6 +588,16 @@ class AgentRun(OlderTokens, ContextGauge):
     def askers(self) -> frozenset[str]:
         """The runs it answers: its parent and every run it works for (`asked_by`)."""
         return frozenset(asker for asker in (self.parent_run_id, *self.asked_by) if asker)
+
+    @property
+    def taken_by(self) -> str | None:
+        """The run its work is with now: its `successor`, unless it took that work back (`back_from`)."""
+        return None if self.successor in self.back_from else self.successor
+
+    @property
+    def takers(self) -> tuple[str, ...]:
+        """Every run that ever took over from it, oldest first: those it took its work back from, then its `successor`."""
+        return tuple(dict.fromkeys((*self.back_from, *([self.successor] if self.successor else ()))))
 
     def prepare_continue(self) -> None:
         """His « Continuer » on this run, asked by every resume path (the web's `MachineAgents`, the CLI's `galaius agents
@@ -2491,14 +2506,22 @@ def questions_put(run_id: str) -> tuple[tuple[AgentRun, OwnerQuestion | SettledQ
 
 
 def successors(run: AgentRun) -> tuple[str, ...]:
-    """The runs that took over from `run`, one after the other (`AgentRun.successor`)."""
-    ids: list[str] = []
-    while run.successor and run.successor not in ids:
-        ids.append(run.successor)
-        if (after := get_run(run.successor)) is None:
-            break
-        run = after
-    return tuple(ids)
+    """Every run that ever took over from `run`, at any distance (`AgentRun.takers`), oldest first; never `run` itself."""
+    return taken_over_since(run.run_id, lambda run_id: run if run_id == run.run_id else get_run(run_id))[1:]
+
+
+def taken_over_since(run_id: str, read: Callable[[str], AgentRun | None]) -> tuple[str, ...]:
+    """`run_id` and every run that ever took over from it, at any distance (`AgentRun.takers`), oldest first, each record
+    read by `read`: where its work has been, wherever it is now (`relations.live`)."""
+    found: dict[str, None] = {}
+    waiting = [run_id]
+    while waiting:
+        if (at := waiting.pop()) in found:
+            continue
+        found[at] = None
+        if (run := read(at)) is not None:
+            waiting.extend(reversed(run.takers))
+    return tuple(found)
 
 
 def already_put(put: OwnerQuestion | SettledQuestion) -> str:
@@ -2668,6 +2691,7 @@ def begin_turn_locked(
     updates = {
         **_process_identity(pid, run_id), "lifecycle_token": secrets.token_hex(16), "turn_from": raw_line_count(run_id),
         "status": "running", **PREVIOUS_ENDING,
+        **({"back_from": [*before.back_from, before.taken_by]} if before is not None and before.taken_by is not None else {}),
         "pending_model": None, "pending_criterion": None, "pending_reasoning": None,
     }
     if model is not None:
@@ -3472,7 +3496,7 @@ def note_hand_resume_locked(run: AgentRun) -> AgentRun | None:
     (`AgentRun.hand_resumes`; a second message before its turn begins answers the same ending). Whether the run was cut by the runtime's
     own hand never matters: the runtime counts its resumes apart (`claim_resume`). The record as written, else None."""
     if (run.foreign or run.kind != "process" or run.finished_at is None or run.status == "done" or run.stopped_by is not None
-            or run.held_at is not None or run.replaced_by is not None or run.successor is not None
+            or run.held_at is not None or run.replaced_by is not None or run.taken_by is not None
             or (run.hand_resumed_at is not None and run.hand_resumed_at >= run.finished_at)):
         return None
     return _merge_record_locked(run.run_id, {"hand_resumes": run.hand_resumes + 1, "hand_resumed_at": run.finished_at})
@@ -3630,7 +3654,7 @@ def _derive(run: AgentRun) -> AgentRun:
     # plainly says it completed.
     ending = digest.ending if run.exit_code is None and run.status != "starting" else None  # its previous turn's ending is no longer how it stands
     if ending is None and run.status == "interrupted" and digest.answered is not None and (
-            run.successor is not None or digest.answered >= (run.turn_from or 0) and _answer_stands(run, digest.answered)):
+            run.taken_by is not None or digest.answered >= (run.turn_from or 0) and _answer_stands(run, digest.answered)):
         ending = "done"   # it had answered; what came after is a note, or its successor's to take: nothing of its work was cut
     if ending is not None:
         run.status = (
@@ -3995,9 +4019,9 @@ def cut_cause(run: AgentRun) -> CutCause | None:
     usage limit, its provider's API never reached), its process gone without a word of its own (`process_gone`: a
     crash, the memory killer, the PC restarted or switched off), or a signal nobody it answers to sent (`killed`: an external SIGTERM / SIGKILL, a time
     limit). Never a stop someone recorded (`stopped_by`, `held_at`), its own subscription cap, its own program error, a launch
-    another run took over (`replaced_by`, `successor`), nor a run galaius did not launch here."""
+    another run took over (`replaced_by`, `taken_by`), nor a run galaius did not launch here."""
     if (run.foreign or run.kind != "process" or run.finished_at is None or run.stopped_by is not None or run.held_at is not None
-            or run.replaced_by is not None or run.successor is not None
+            or run.replaced_by is not None or run.taken_by is not None
             or (run.subscription is not None and run.subscription.capped is not None)):
         return None
     signalled = run.exit_code in _KILLED_EXITS
@@ -4041,7 +4065,7 @@ def relaunch_pending(run: AgentRun, *, now: float | None = None) -> bool:
     holds it for good). Meanwhile it is neither a report nor a failure (`handback`)."""
     moment = time.time() if now is None else now
     # Its last end before the claim: a run resumed by hand meanwhile is at work again, never pending.
-    return relaunch_owed(run, now=moment) or (run.relaunched_at is not None and run.successor is None and not run.relaunch_refused
+    return relaunch_owed(run, now=moment) or (run.relaunched_at is not None and run.taken_by is None and not run.relaunch_refused
                                               and run.finished_at is not None and run.finished_at <= run.relaunched_at
                                               and moment - run.relaunched_at <= RELAUNCH_WINDOW)
 
@@ -4340,17 +4364,18 @@ def tree_run(run_id: str, root_run_ids: frozenset[str]) -> AgentRun | None:
 
 
 def with_successors(run_ids: frozenset[str]) -> frozenset[str]:
-    """`run_ids` and each run that took over from one of them, one after the other (`AgentRun.successor`), while it is recorded
+    """`run_ids` and each run that ever took over from one of them, one after the other (`AgentRun.takers`), while it is recorded
     under the same session: a hand-off to another conversation's run, or to another computer's, is not followed."""
     found = set(run_ids)
-    for run_id in run_ids:
-        run = _stat_cached_record(_record_path(run_id))
-        while run is not None and run.session_id and run.successor and run.successor not in found:
-            after = _stat_cached_record(_record_path(run.successor))
-            if after is None or after.session_id != run.session_id:
-                break
-            found.add(after.run_id)
-            run = after
+    waiting = list(run_ids)
+    while waiting:
+        run = _stat_cached_record(_record_path(waiting.pop()))
+        if run is None or not run.session_id:
+            continue
+        for taker in run.takers:
+            if taker not in found and (after := _stat_cached_record(_record_path(taker))) is not None and after.session_id == run.session_id:
+                found.add(taker)
+                waiting.append(taker)
     return frozenset(found)
 
 
