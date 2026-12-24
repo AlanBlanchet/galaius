@@ -76,8 +76,8 @@ def _environment(login: Login, environment: Mapping[str, str]) -> dict[str, str]
 
 def _signed_at(login: Login, environment: Mapping[str, str]) -> float | None:
     """When the files `login` keeps its tokens in were last rewritten (`Subscription.CREDENTIALS`, its held login's): a sign-in,
-    a sign-out, a token renewed; never read. None: none there. An editor can sign `~/.claude` into another account: the
-    reading taken before is the other account's, and would hold the new one until that account's reset."""
+    a sign-out, a token renewed; never read. None: none there. An editor can sign `~/.claude` into another
+    account: the reading taken before is the other account's, and would hold the new one until that account's reset."""
     if (program := PROVIDERS.get(login[0])) is None:
         return None
     with suppress(SubscriptionRefused, ValueError, OSError):

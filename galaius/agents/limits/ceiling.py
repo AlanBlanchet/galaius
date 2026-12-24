@@ -186,8 +186,8 @@ def contained(argv: Sequence[str], ceiling: Ceiling | None = None, *, run_id: st
 def settled_config() -> Config:
     """This process's settings with the person's ``config.env`` under them, as a galaius command started here runs with
     (`UserConfig.applied`: a live variable wins). A process started with neither (the message dispatcher, which resumes
-    turns) read the product defaults and re-applied them to the shared slice at each launch, over the limits the person
-    had set on this PC (seen on a resumed turn)."""
+    turns) read the product defaults and re-applied them to the shared slice at each launch, over the limits
+    the person had set on this PC (seen on a resumed turn)."""
     from galaius.config.user import UserConfig  # the config package imports this module's callers
 
     settled = UserConfig.applied(os.environ, portable=False)
@@ -271,8 +271,8 @@ def _own_home() -> bool:
 def _prepare_slice(systemctl: str, ceiling: Ceiling) -> None:
     """Start the slice and apply the ceiling for this boot only; nothing is written to disk. A process working in a probe
     registry (`UserPaths.AGENTS_OVERRIDE`: a test PC, a harness, a load run) starts the slice and leaves its limits alone:
-    it carries none of the person's settings, and its defaults would replace the limits the person set,
-    while their agents are running. So does a process whose home is not its user's (`_own_home`)."""
+    it carries none of the person's settings, and its defaults would replace the limits the person set, while their
+    agents are running. So does a process whose home is not its user's (`_own_home`)."""
     run = dict(check=True, capture_output=True, timeout=_SYSTEMCTL_TIMEOUT)
     subprocess.run([systemctl, "--user", "start", SLICE], **run)
     if os.environ.get(UserPaths.AGENTS_OVERRIDE) or not _own_home():

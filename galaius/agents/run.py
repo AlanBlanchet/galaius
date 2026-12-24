@@ -609,8 +609,8 @@ def _noted_until(provider: str, model: str, logins: Sequence[UUID | None]) -> fl
 
 def _own_login_takes(provider: AgentProvider, model: str, options: Sequence[RunSubscription]) -> bool:
     """Whether a start offered only logins of `provider` that take no turn (`_takes_no_turn`) runs on this PC's own login instead: a
-    CLI login that answers (no hold, no refusal of `model` there), same program before any other (a subscription at its
-    stop sent the start to another program while this PC's own login answered). Owner 2026-11-20 « The harness should
+    CLI login that answers (no hold, no refusal of `model` there), same program before any other (a subscription
+    at its stop sent the start to another program while this PC's own login answered). Owner 2026-11-20 « The harness should
     never dissalow if i have any form of usage »: a start never waits or fails while a login of his has usage."""
     return (bool(options) and not _keyed(provider) and bool(provider.auth_home_env)
             and all(_takes_no_turn(provider.name, option) for option in options)

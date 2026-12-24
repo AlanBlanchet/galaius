@@ -350,8 +350,8 @@ class WebRuns(BaseModel):
     @staticmethod
     def live(forest: Mapping[str, Sequence[reg.AgentRun]]) -> int:
         """The conversations started from the web that work now in `forest` (`forest()`; one of their runs starting or
-        running): one counts ONCE, whatever agents it launched (else a few conversations and their sub-agents
-        refuse the next one); one waiting for its owner, with nothing of it working, does not count; nor a run of a
+        running): one counts ONCE, whatever agents it launched (else a few conversations and their
+        sub-agents refuse the next one); one waiting for its owner, with nothing of it working, does not count; nor a run of a
         tool of the web's own UI (`UI_ROLES`: a question to the blob), which is none of his conversations."""
         return sum(1 for root, runs in forest.items()
                    if any(run.status in WORKING for run in runs) and listed_role(next((run.agent for run in runs if run.run_id == root), None)))
