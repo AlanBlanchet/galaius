@@ -16,6 +16,7 @@ use crate::api::{Bootstrap, FirstPage, OldPage, StreamPage};
 use crate::platform::{Call, Kept, Pending, Platform, Reply, Store};
 use crate::state::Snapshot;
 use crate::tokens::Theme;
+use crate::words::Language;
 
 /// How long the server holds a stream read for news (s; it caps the hold at 25).
 pub const HOLD_SECONDS: u32 = 25;
@@ -30,22 +31,34 @@ pub const LIST_PAGE: u32 = 200;
 pub enum Error {
     /// The session is over (or never was): sign in again.
     SignedOut,
-    /// The server answered this status.
-    Refused(u16),
-    /// The same, with the sentence it wrote for him.
-    Told(u16, String),
+    /// The server said no.
+    Refused(Refusal),
     /// No answer (offline, timed out).
     Network(String),
     /// An answer this client cannot read.
     Unreadable(String),
 }
 
+/// The server's no: its status, the name it gives the reason (« machine_offline »; empty: none), and the sentence it wrote
+/// for him, when it wrote one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    pub code: String,
+    pub said: Option<String>,
+}
+
+impl From<u16> for Refusal {
+    fn from(status: u16) -> Self {
+        Self { status, ..Self::default() }
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignedOut => f.write_str("signed out"),
-            Self::Refused(status) => write!(f, "the server answered {status}"),
-            Self::Told(status, words) => write!(f, "the server answered {status}: {words}"),
+            Self::Refused(Refusal { status, code, said }) => write!(f, "the server answered {status} {code} {}", said.as_deref().unwrap_or_default()),
             Self::Network(why) => write!(f, "no answer from the server ({why})"),
             Self::Unreadable(why) => write!(f, "an answer this window cannot read ({why})"),
         }
@@ -55,21 +68,24 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
-    /// What the server answered instead: its status, and its sentence for him when it wrote one (`said`, else `message`).
+    /// What the server answered instead: its status, its `code`, and its sentence for him (`said`, else `message`), each
+    /// where the answer says it (at its top, or under `detail`).
     pub fn refusal(status: u16, body: &[u8]) -> Self {
         let answer: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-        let words = [&answer, &answer["detail"]].into_iter().flat_map(|from| [&from["said"], &from["message"]]).filter_map(|words| words.as_str()).find(|words| !words.trim().is_empty());
-        match (status, words) {
-            (401, _) => Self::SignedOut,
-            (status, Some(words)) => Self::Told(status, words.to_owned()),
-            (status, None) => Self::Refused(status),
+        let word = |names: &[&str]| {
+            let found = [&answer, &answer["detail"]].into_iter().flat_map(|from| names.iter().map(move |name| &from[*name]));
+            found.filter_map(|word| word.as_str()).find(|word| !word.trim().is_empty()).map(str::to_owned)
+        };
+        match status {
+            401 => Self::SignedOut,
+            status => Self::Refused(Refusal { status, code: word(&["code"]).unwrap_or_default(), said: word(&["said", "message"]) }),
         }
     }
 
     /// The status the server answered.
     pub fn status(&self) -> Option<u16> {
         match self {
-            Self::Refused(status) | Self::Told(status, _) => Some(*status),
+            Self::Refused(refusal) => Some(refusal.status),
             Self::SignedOut => Some(401),
             Self::Network(_) | Self::Unreadable(_) => None,
         }
@@ -223,6 +239,8 @@ pub trait Ask {
 pub struct Client<P> {
     platform: P,
     session: Session,
+    /// What the server words its answers in.
+    language: Language,
 }
 
 impl<P: Platform> Client<P> {
@@ -233,14 +251,14 @@ impl<P: Platform> Client<P> {
             Session::end(&platform, &server);
         }
         if let Some(session) = platform.session(&server) {
-            let mut client = Self { platform: platform.clone(), session };
+            let mut client = Self { language: platform.language(), platform: platform.clone(), session };
             match client.open().await {
                 Err(Error::SignedOut) => Session::end(&platform, &server),
                 opened => return opened.map(|bootstrap| (client, bootstrap)),
             }
         }
         let session = platform.sign_in(&server, theme, shown).await?;
-        let mut client = Self { platform, session };
+        let mut client = Self { language: platform.language(), platform, session };
         let bootstrap = client.open().await?;
         Ok((client, bootstrap))
     }
@@ -250,6 +268,7 @@ impl<P: Platform> Client<P> {
         let bootstrap = self.ask(crate::api::Boot).await?;
         self.session.csrf_token.clone_from(&bootstrap.csrf_token);
         self.session.expires_at = bootstrap.session_expires_at;
+        self.language = bootstrap.account.locale.as_deref().map_or(self.language, Language::of);
         if self.session.expires_at - Utc::now() < chrono::Duration::hours(1) {
             self.renew().await?;
         }
@@ -263,7 +282,7 @@ impl<P: Platform> Client<P> {
 
     fn call(&self, path: &str, body: Option<Body>, key: Option<&str>) -> Call {
         let session = &self.session;
-        let mut headers = vec![("accept", "application/json".to_owned()), ("cookie", format!("{}={}", session.cookie, session.token))];
+        let mut headers = vec![("accept", "application/json".to_owned()), ("accept-language", self.language.tag().to_owned()), ("cookie", format!("{}={}", session.cookie, session.token))];
         let write = body.map(Body::sent);
         if let Some((_, kind, _)) = &write {
             headers.extend([("x-csrf-token", session.csrf_token.clone()), ("origin", session.server.origin().to_owned())]);

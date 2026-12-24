@@ -349,7 +349,14 @@ asks! {
         };
 }
 
-/// His message to `run` on the channel its stream is read on: the server keeps it (202) and the run's stream then shows it.
+/// A message the server kept (202): whether it `waits` for something (« offline »: its computer to be back).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Kept {
+    #[serde(default)]
+    pub waits: String,
+}
+
+/// His message to `run` on the channel its stream is read on: the server keeps it and the run's stream then shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub workspace: String,
@@ -361,7 +368,7 @@ pub struct Message {
 }
 
 impl Ask for Message {
-    type Answer = ();
+    type Answer = Kept;
 
     fn path(&self) -> String {
         format!("{}/messages", self.channel.path(&self.workspace, &self.run))
@@ -378,10 +385,6 @@ impl Ask for Message {
 
     fn key(&self) -> Option<&str> {
         Some(&self.key)
-    }
-
-    fn read(_: Reply) -> Result<(), Error> {
-        Ok(())
     }
 }
 

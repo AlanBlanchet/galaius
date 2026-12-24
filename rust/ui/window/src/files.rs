@@ -10,6 +10,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::board::Tone;
 use crate::kit::Drawn;
 use crate::shell::{self, Given, Shell};
 use crate::view::{error_words, Galaius};
@@ -127,7 +128,7 @@ impl Galaius {
             if let Err(error) = handed {
                 log::warn!("a file was not handed over: {error}");
                 let _ = view.update(cx, |view, cx| {
-                    view.said = Some(fill(view.language.file_not_read(), &name));
+                    view.said = Some((Tone::Bad, fill(view.language.file_not_read(), &name)));
                     cx.notify();
                 });
             }

@@ -9,6 +9,7 @@ use galaius_ui_core::state::{Effect, Lane};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::board::Tone;
 use crate::view::{error_words, Galaius, Screen, Timer};
 use crate::words::{fill, Words as _};
 
@@ -138,7 +139,7 @@ impl Galaius {
             let _ = view.update(cx, |view, cx| {
                 view.stopping = None;
                 if let Err(error) = stopped {
-                    view.said = Some(fill(view.language.not_stopped(), error_words(&error, false, view.language)));
+                    view.said = Some((Tone::Bad, fill(view.language.not_stopped(), error_words(&error, false, view.language))));
                 }
                 view.run(Effect::List { follow: None }, cx);
                 cx.notify();

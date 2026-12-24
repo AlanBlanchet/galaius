@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use galaius_ui_core::api::{self, Conversation, ItemKind, RunState, TranscriptItem};
-use galaius_ui_core::client::{self, Client, Error, Server};
+use galaius_ui_core::client::{self, Client, Error, Refusal, Server};
 use galaius_ui_core::lists::{Connector, Named, Project, Waiting};
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
@@ -25,7 +25,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use web_time::Instant;
 
-use crate::board::{Board, Card, Leads, Press};
+use crate::board::{Board, Card, Leads, Press, Tone};
 use crate::brand;
 use crate::files::{Attachment, Picture};
 use crate::kit::Drawn;
@@ -259,8 +259,8 @@ pub struct Galaius {
     /// The files he gave for his next message, and how many he ever gave.
     pub(crate) attached: Vec<Attachment>,
     pub(crate) given: usize,
-    /// What went wrong with his last press, over the box, until the next one.
-    pub(crate) said: Option<String>,
+    /// What came of his last press, over the box, until the next one.
+    pub(crate) said: Option<(Tone, String)>,
     /// The last message the server refused: its words and idempotency key (the same words sent again are the same message,
     /// never a second one), and why, in his words.
     pub(crate) refused: Option<(String, String, String)>,
@@ -521,6 +521,7 @@ impl Galaius {
         // An older page goes above what he reads: the line at the top of his view, and how far into its row.
         let reading = matches!(event, Event::Older { .. }).then(|| self.reading_at()).flatten();
         self.state.hold_order = holds_order(self.pointing, self.walked_at, Instant::now());
+        let stood = self.state.open_state(Utc::now());
         let effect = self.state.apply(event);
         if first_list {
             let after = self.opened.elapsed();
@@ -550,6 +551,10 @@ impl Galaius {
                 *held = None;
             }
             self.run(Effect::List { follow: None }, cx);
+        }
+        // Its row says so too (the list is a view of its own).
+        if self.state.open_state(Utc::now()) != stood {
+            self.list_changed(cx);
         }
         if selected {
             self.chosen_at = Some(Instant::now());
@@ -674,7 +679,9 @@ impl Galaius {
             let _ = view.update_in(cx, |view, window, cx| {
                 view.sending = false;
                 match result {
-                    Ok(()) => {
+                    Ok(kept) => {
+                        // Kept for a computer that is away: said, or his words would wait there unexplained.
+                        view.said = (kept.waits == "offline").then(|| (Tone::Quiet, view.language.waits_offline().into()));
                         view.sent_at = Some((sent_to.clone(), Instant::now(), Some(view.state.lines.len())));
                         // The list read again now: its state says the run took it up.
                         view.run(Effect::List { follow: None }, cx);
@@ -779,7 +786,7 @@ impl Galaius {
         if self.drawer.as_ref().is_some_and(|drawer| drawer.key == key && !drawer.closing) {
             return self.close_drawer(cx);
         }
-        let at_work = end == self.state.lines.len() && self.state.selected_conversation().is_some_and(|open| !open.state.ended());
+        let at_work = end == self.state.lines.len() && self.open_at_work();
         let list = ListState::new(end - first, ListAlignment::Top, px(400.0));
         // A group at work shows its newest step and follows the next ones; a finished one reads from its first.
         if at_work {
@@ -857,6 +864,11 @@ impl Galaius {
 
     // ---- drawing ------------------------------------------------------------------------------------------------
 
+    /// Whether the open conversation's agent is at work now.
+    fn open_at_work(&self) -> bool {
+        self.state.open_state(Utc::now()).is_some_and(|state| !state.ended())
+    }
+
     fn state_colour(&self, state: RunState) -> Rgba {
         let colour = &self.theme.colour;
         match state {
@@ -889,7 +901,8 @@ impl Galaius {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let selected = self.state.selected.as_deref() == Some(conversation.run_id.as_str());
         let hovered = !selected && self.hovered.as_deref() == Some(conversation.run_id.as_str());
-        let at_work = !conversation.state.ended();
+        let state = self.state.state_of(conversation, now);
+        let at_work = !state.ended();
         let (run, pointed, pressed) = (conversation.run_id.clone(), conversation.run_id.clone(), conversation.run_id.clone());
         let last = preview(conversation, self.language);
         let radius = theme.size.radius_control;
@@ -942,7 +955,7 @@ impl Galaius {
             // Pressed: read now, before the press ends.
             .on_mouse_down(MouseButton::Left, cx.listener(move |view, _: &MouseDownEvent, _, cx| view.read_ahead(&pressed, cx)))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.select(run.clone(), cx)))
-            .child(self.dot(conversation.state))
+            .child(self.dot(state))
             .child(
                 div()
                     .flex()
@@ -1224,7 +1237,7 @@ impl Galaius {
         let key = self.state.line_key(first);
         let shown = self.drawer.as_ref().is_some_and(|drawer| drawer.key == key && !drawer.closing);
         // The newest steps of a run at work: its row says the run is in them.
-        let at_work = end == self.state.lines.len() && self.state.selected_conversation().is_some_and(|open| !open.state.ended());
+        let at_work = end == self.state.lines.len() && self.open_at_work();
         let (left, right) = self.column();
         let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().gap(theme.size.s4);
         self.speaker(first, block)
@@ -1393,7 +1406,7 @@ impl Galaius {
         let (first, end) = drawer.range;
         let steps = self.state.lines.get(first..end)?;
         let (count, tools) = shown::summary(steps, |tool| tool_words(tool, self.language));
-        let at_work = end == self.state.lines.len() && self.state.selected_conversation().is_some_and(|open| !open.state.ended());
+        let at_work = end == self.state.lines.len() && self.open_at_work();
         let said = steps.len() - count;
         let messages = (said > 0).then(|| self.language.counted(said, self.language.one_message(), self.language.messages()));
         let caption = [Some(tools), messages, at_work.then(|| self.language.going_on().to_owned())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -1606,7 +1619,8 @@ impl Galaius {
             }
             .into_any_element();
         };
-        let ended = open.state.ended();
+        let state = self.state.state_of(&open, Utc::now());
+        let ended = state.ended();
         let (live_colour, live, why) = self.live_words();
         let place = open.machine_name.clone().map(|name| format!(" · {name}")).unwrap_or_default();
         let asked = whole_ask(&open.title, &self.state.lines);
@@ -1640,7 +1654,7 @@ impl Galaius {
                     .gap(theme.size.s12)
                     .border_b_1()
                     .border_color(colour.border_weak)
-                    .child(self.dot(open.state))
+                    .child(self.dot(state))
                     .child(
                         div()
                             .flex()
@@ -1668,10 +1682,10 @@ impl Galaius {
                             )
                             .child({
                                 // Just sent to an ended run: taken up, until the agent's first line or the list says so.
-                                let resuming = (self.sending && open.state.ended()) || self.sent_at.as_ref().is_some_and(|(run, at, held)| {
-                                    *run == open.run_id && at.elapsed() < RESUME_WAIT && open.state.ended() && held.is_none_or(|held| self.state.lines.iter().skip(held).all(|line| line.kind == ItemKind::Sent))
+                                let resuming = (self.sending && ended) || self.sent_at.as_ref().is_some_and(|(run, at, held)| {
+                                    *run == open.run_id && at.elapsed() < RESUME_WAIT && ended && held.is_none_or(|held| self.state.lines.iter().skip(held).all(|line| line.kind == ItemKind::Sent))
                                 });
-                                let (tint, word) = if resuming { (colour.success, self.language.resuming()) } else { (colour.text_weak, state_words(open.state, self.language)) };
+                                let (tint, word) = if resuming { (colour.success, self.language.resuming()) } else { (colour.text_weak, state_words(state, self.language)) };
                                 div().text_size(theme.size.caption).text_color(tint).child(format!("{word}{place}"))
                             }),
                     )
@@ -1840,7 +1854,7 @@ impl Galaius {
             .flex_col()
             .gap(theme.size.s8)
             .children(self.attachments(cx))
-            .when_some(self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| why.clone())), |bar, why| bar.child(div().text_size(theme.size.caption).text_color(colour.danger).child(why)))
+            .when_some(self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone()))), |bar, (tone, words)| bar.child(div().text_size(theme.size.caption).text_color(tone.tint(colour)).child(words)))
             .child(
                 // The box draws its own field (one border): the button beside it, on its last line.
                 div().flex().items_end().gap(theme.size.s8).child(self.attach_key(cx)).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer).large().min_h(px(44.0))))
@@ -2175,12 +2189,34 @@ fn language_of(state: &State) -> Option<Language> {
 pub fn error_words(error: &Error, signing_in: bool, language: Language) -> String {
     match error {
         Error::SignedOut => language.signed_out().into(),
-        Error::Told(_, words) => words.clone(),
-        Error::Refused(status) => fill(language.refused(), status),
+        Error::Refused(refusal) => refusal_words(refusal, language),
         Error::Network(_) if signing_in => language.no_browser().into(),
         Error::Network(_) => language.no_answer().into(),
         Error::Unreadable(_) => language.unreadable().into(),
     }
+}
+
+/// Why the server said no: what its code means here, else its own sentence, else what its status means.
+fn refusal_words(refusal: &Refusal, language: Language) -> String {
+    let known = match refusal.code.as_str() {
+        "machine_offline" => language.computer_off(),
+        "machine_outdated" => language.computer_old(),
+        "machine_timeout" => language.computer_silent(),
+        "permission_denied" => language.not_yours(),
+        "rate_limited" => language.too_often(),
+        "file_not_found" => language.file_gone(),
+        _ => match (&refusal.said, refusal.status) {
+            (Some(said), _) => return said.clone(),
+            (None, 403) => language.not_allowed(),
+            (None, 404 | 410) => language.gone(),
+            (None, 413) => language.too_large(),
+            (None, 429) => language.too_often(),
+            (None, 502..=504) => language.server_away(),
+            (None, 500..) => language.server_failed(),
+            (None, _) => language.refused(),
+        },
+    };
+    known.into()
 }
 
 /// Why a conversation's lines are not shown, in his words: its PC removed or away (the server keeps no copy of it), else
@@ -2453,10 +2489,22 @@ mod tests {
         // Unread lines say why: its PC removed, away, or the read's own failure.
         use galaius_ui_core::client::Error;
         let removed = Conversation { pc_removed: true, ..row("", None) };
-        assert!(unread_words(&removed, &Error::Refused(404), French).starts_with("Son ordinateur a été retiré"));
-        assert!(unread_words(&row("", None), &Error::Refused(409), French).starts_with("Son ordinateur n’est pas connecté"));
-        assert!(unread_words(&Conversation { pc_off: true, ..row("", None) }, &Error::Refused(404), French).starts_with("Son ordinateur n’est pas connecté"));
-        assert!(unread_words(&row("", None), &Error::Refused(502), French).contains("HTTP 502"));
+        assert!(unread_words(&removed, &Error::Refused(404.into()), French).starts_with("Son ordinateur a été retiré"));
+        assert!(unread_words(&row("", None), &Error::Refused(409.into()), French).starts_with("Son ordinateur n’est pas connecté"));
+        assert!(unread_words(&Conversation { pc_off: true, ..row("", None) }, &Error::Refused(404.into()), French).starts_with("Son ordinateur n’est pas connecté"));
+        assert!(unread_words(&row("", None), &Error::Refused(502.into()), French).contains("le serveur ne répond pas"));
+    }
+
+    #[test]
+    fn a_refusal_says_why_in_his_words_and_never_its_status() {
+        use galaius_ui_core::client::Error;
+        let said = |status, body: &str| super::error_words(&Error::refusal(status, body.as_bytes()), false, crate::words::Language::English);
+        assert!(said(409, r#"{"detail":{"code":"machine_offline","message":"x"}}"#).starts_with("its computer is off"));
+        assert_eq!(said(409, r#"{"code":"refused","said":"This computer is full."}"#), "This computer is full.");
+        for status in [400, 403, 404, 409, 413, 429, 500, 503] {
+            let words = said(status, "");
+            assert!(!words.contains("HTTP") && !words.contains(&status.to_string()) && words.ends_with('.'), "{words}");
+        }
     }
 
     #[test]

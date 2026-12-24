@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Account, Bootstrap, Channel, Conversation, RunState, TranscriptItem, TranscriptPage};
+use crate::api::{Account, Bootstrap, Channel, Conversation, ItemKind, RunState, TranscriptItem, TranscriptPage};
 use crate::client::{Error, LIST_PAGE};
 use crate::lists::Named;
 use crate::merge;
@@ -204,6 +204,11 @@ impl Default for State {
         }
     }
 }
+
+/// How much later than the list's last word on a run a line of its stream must be to say more than it.
+const LINE_SLACK: chrono::Duration = chrono::Duration::seconds(2);
+/// How long a line may be ahead of the list, which is read every few seconds.
+const STREAM_AHEAD: chrono::Duration = chrono::Duration::seconds(90);
 
 /// Where the lines' own keys start counting: room under it for every older page (30 bits: a browser counts in 32).
 pub const LINE_BASE: usize = 1 << 30;
@@ -501,6 +506,27 @@ impl State {
         self.conversation(self.selected.as_deref()?)
     }
 
+    /// Where `row` stands: as the list says, but the open one's own stream when it is ahead of the list (the list tells a
+    /// run taken up again seconds after its first line is here). A line older than `STREAM_AHEAD` is ahead of nothing: the
+    /// list was read since.
+    pub fn state_of(&self, row: &Conversation, now: DateTime<Utc>) -> RunState {
+        let newest = self.lines.last().filter(|_| self.selected.as_deref() == Some(row.run_id.as_str()));
+        let Some((line, at)) = newest.and_then(|line| Some((line, DateTime::<Utc>::from_timestamp_millis((line.at * 1000.0) as i64)?))) else { return row.state };
+        if at <= row.updated_at + LINE_SLACK || now - at > STREAM_AHEAD {
+            return row.state;
+        }
+        match line.kind {
+            ItemKind::Final => RunState::Done,
+            ItemKind::Said | ItemKind::Stated | ItemKind::Step => RunState::Working,
+            _ => row.state,
+        }
+    }
+
+    /// Where the open conversation stands.
+    pub fn open_state(&self, now: DateTime<Utc>) -> Option<RunState> {
+        self.selected_conversation().map(|row| self.state_of(row, now))
+    }
+
     /// A line's own key for the view (its place counted from the lines the conversation opened on): an older page put
     /// above never hands a line another one's drawing state.
     pub fn line_key(&self, index: usize) -> usize {
@@ -690,6 +716,24 @@ mod tests {
     }
 
     #[test]
+    fn the_open_conversations_stream_says_its_state_while_the_list_is_behind() {
+        let mut state = State::default();
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Done, 2)])));
+        state.apply(Event::Selected("a".into()));
+        let ended = state.conversations[0].updated_at;
+        let line = |kind, after: i64| TranscriptItem { at: (ended.timestamp() + after) as f64, kind, text: "x".into(), tool: None, input: String::new(), message_id: None, media: Vec::new() };
+        let mut said = |kind, after, now: i64| {
+            state.lines = vec![line(kind, after)];
+            state.open_state(ended + chrono::Duration::seconds(now)).unwrap()
+        };
+        assert_eq!(said(ItemKind::Step, 10, 12), RunState::Working);
+        assert_eq!(said(ItemKind::Final, 10, 12), RunState::Done);
+        // Its own last lines, an old line, and his message change nothing.
+        assert_eq!((said(ItemKind::Step, 1, 2), said(ItemKind::Step, 10, 600), said(ItemKind::Sent, 10, 12)), (RunState::Done, RunState::Done, RunState::Done));
+        assert_eq!(state.state_of(&state.conversations[1], ended + chrono::Duration::seconds(12)), RunState::Done);
+    }
+
+    #[test]
     fn a_projects_list_replaces_the_rows_and_keeps_the_open_conversation() {
         let mut state = State::default();
         state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Done, 2)])));
@@ -794,7 +838,7 @@ mod tests {
     fn a_lost_session_asks_for_a_sign_in_and_a_failed_list_keeps_its_rows() {
         let mut state = State::default();
         state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 1)])));
-        assert_eq!(state.apply(Event::Listed(Err(Error::Refused(502)))), Effect::None);
+        assert_eq!(state.apply(Event::Listed(Err(Error::Refused(502.into())))), Effect::None);
         assert_eq!((state.conversations.len(), state.list_error.is_some()), (1, true));
         assert_eq!(state.apply(Event::Listed(Err(Error::SignedOut))), Effect::SignIn);
         assert_eq!(state.phase, Phase::SigningIn);
@@ -806,7 +850,7 @@ mod tests {
         state.apply(Event::Selected("a".into()));
         state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Network("x".into()), retry: Some(std::time::Duration::from_secs(1)) }));
         assert!(matches!(state.live, Live::Retrying(_)));
-        state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Refused(404), retry: None }));
+        state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Refused(404.into()), retry: None }));
         assert!(matches!(state.live, Live::Stopped(_)));
     }
 }

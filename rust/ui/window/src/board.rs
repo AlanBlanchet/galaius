@@ -13,7 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::kit::Drawn;
-use crate::theme::Theme;
+use crate::theme::{Colours, Theme};
 use crate::view::{ago, error_words, HisReads};
 use crate::words::{fill, Language, Words as _};
 
@@ -39,6 +39,17 @@ pub enum Tone {
     Good,
     Asks,
     Bad,
+}
+
+impl Tone {
+    pub fn tint(self, colour: &Colours) -> Rgba {
+        match self {
+            Self::Quiet => colour.text_weak,
+            Self::Good => colour.success,
+            Self::Asks => colour.primary,
+            Self::Bad => colour.danger,
+        }
+    }
 }
 
 /// One row as it is drawn.
@@ -274,12 +285,7 @@ impl<T: Card> Board<T> {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let line = row.line(reads.workspace(), Utc::now(), self.language);
         let answering = self.answering.contains(row.id());
-        let mark = match line.tone {
-            Tone::Quiet => colour.text_weak,
-            Tone::Good => colour.success,
-            Tone::Asks => colour.primary,
-            Tone::Bad => colour.danger,
-        };
+        let mark = line.tone.tint(&colour);
         let keys = line.keys.into_iter().enumerate().map(|(key, (words, press, advised))| {
             let title = line.title.clone();
             self.button(("key", at * 16 + key), words, advised).when(answering, |button| button.opacity(0.4)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
