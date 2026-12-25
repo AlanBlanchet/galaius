@@ -22,7 +22,7 @@ use galaius_ui_core::tokens::Theme as Mode;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
@@ -44,6 +44,7 @@ use crate::room::{self, Room as Share};
 use crate::sheet::view::Room;
 use crate::shown::{self, Row};
 use crate::step;
+use crate::texts::Texts;
 use crate::theme::Theme;
 use crate::viewer::Viewer;
 use crate::voice::Voice;
@@ -243,6 +244,7 @@ pub struct Galaius {
     pub(crate) rows_shown: Vec<Row>,
     /// The works he opened or folded himself.
     folds: shown::Folds,
+    pub(crate) texts: Texts,
     pub(crate) facts: Facts,
     pub(crate) output: Output,
     /// The answer just copied (its line's key): its key says so for `SAID_COPIED`.
@@ -346,6 +348,8 @@ impl Galaius {
         // Top-aligned (a short conversation starts at the top), following the end as lines arrive.
         let lines = ListState::new(state.lines.len(), ListAlignment::Top, px(800.0));
         lines.set_follow_mode(FollowMode::Tail);
+        let me = cx.weak_entity();
+        lines.set_item_measurement_readiness(move |row, cx| me.upgrade().is_none_or(|view| view.read(cx).stands_still(row, cx)));
         // What it shows is kept for the next start, off the drawing thread, while it changes.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(SNAPSHOT_EVERY).await;
@@ -419,6 +423,7 @@ impl Galaius {
             copied_at: None,
             rows_shown: Vec::new(),
             folds: shown::Folds::new(),
+            texts: Texts::default(),
             facts: Facts::default(),
             output: Output::default(),
             copied_line: None,
@@ -671,6 +676,14 @@ impl Galaius {
 
     /// An event into the state, and what the window shows of it.
     pub(crate) fn receive(&mut self, event: Event, cx: &mut Context<Self>) {
+        let begun = self.bench.is_some().then(bench::Begun::now);
+        self.take_in(event, cx);
+        if let Some((bench, begun)) = self.bench.as_mut().zip(begun) {
+            bench.took_in(begun);
+        }
+    }
+
+    fn take_in(&mut self, event: Event, cx: &mut Context<Self>) {
         // The stream's news changes the conversation alone; every other event may change the list.
         if !matches!(event, Event::Stream(_) | Event::Older { .. }) {
             self.list_changed(cx);
@@ -746,7 +759,7 @@ impl Galaius {
             self.attached.clear();
             self.said = None;
             self.launch = None;
-            (self.facts, self.output) = (Facts::default(), Output::default());
+            (self.facts, self.output, self.texts) = (Facts::default(), Output::default(), Texts::default());
             self.in_project = false;
             if let Some(open) = self.state.selected.clone() {
                 self.read_beside(open, cx);
@@ -958,7 +971,7 @@ impl Galaius {
 
     /// The top of his view: the key of the last line of the row there (older lines join a steps row from its start, never
     /// its end) and how far into that row the view begins.
-    fn reading_at(&self) -> Option<(usize, Pixels)> {
+    pub(crate) fn reading_at(&self) -> Option<(usize, Pixels)> {
         let top = self.lines.logical_scroll_top();
         let line = self.rows_shown.get(top.item_ix)?.lines().end.checked_sub(1)?;
         Some((self.state.line_key(line), top.offset_in_item))
@@ -1103,8 +1116,27 @@ impl Galaius {
 
     /// Words that read as a document: markdown drawn (headings, lists, code, links), each line where it was written,
     /// selectable.
-    fn prose(&self, index: usize, text: &str) -> TextView {
-        TextView::markdown(("line", self.state.line_key(index)), faithful(&reader_text(text))).selectable(true)
+    fn prose(&self, index: usize) -> Option<TextView> {
+        Some(TextView::new(self.texts.of(self.state.line_key(index))?).selectable(true))
+    }
+
+    /// The words of line `index` ready to be drawn.
+    fn read_words(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(line) = self.state.lines.get(index).filter(|line| line.reads()) else { return };
+        let words = |said: &str| faithful(&reader_text(said));
+        let cx = RefCell::new(cx);
+        self.texts.ready(
+            self.state.line_key(index),
+            &line.text,
+            |said| cx.borrow_mut().new(|cx| TextViewState::markdown(&words(said), cx)),
+            |text, said| text.update(*cx.borrow_mut(), |text, cx| text.set_text(&words(said), cx)),
+        );
+    }
+
+    /// Whether row `index` is as high as it will be: a long message is read beside the drawing.
+    fn stands_still(&self, index: usize, cx: &App) -> bool {
+        let Some(Row::Line(at)) = self.rows_shown.get(index).copied() else { return true };
+        self.texts.of(self.state.line_key(at)).is_none_or(|text| !text.read(cx).is_parsing())
     }
 
     /// The column in a pane `pane` px wide: a new width measures the conversation's rows again.
@@ -1318,21 +1350,21 @@ impl Galaius {
         let (left, right) = self.column();
         let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
         let body = match item.kind {
-            ItemKind::Sent => self.bubble(self.asked_on(item.at), self.prose(index, &item.text)).into_any_element(),
+            ItemKind::Sent => self.bubble(self.asked_on(item.at), self.prose(index).map_or_else(|| Empty.into_any_element(), IntoElement::into_any_element)).into_any_element(),
             // The turn's answer, its copy key under it.
             ItemKind::Final => div()
                 .w_full()
                 .flex()
                 .flex_col()
                 .gap(theme.size.s4)
-                .child(div().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)))
+                .child(div().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).children(self.prose(index)))
                 .child(div().flex().ml(-theme.size.s8).child(self.copy_key(index, cx)))
                 .into_any_element(),
-            ItemKind::Said | ItemKind::Stated if within => div().w_full().pl(theme.size.s24).text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)).into_any_element(),
+            ItemKind::Said | ItemKind::Stated if within => div().w_full().pl(theme.size.s24).text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).children(self.prose(index)).into_any_element(),
             // At the answer's size: a live one becoming the answer never re-wraps (visual-critic 02b78485 #4).
-            ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)).into_any_element(),
+            ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).children(self.prose(index)).into_any_element(),
             ItemKind::Step => return self.steps(index, index + 1, cx),
-            ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
+            ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).children(self.prose(index)).into_any_element(),
             ItemKind::Check => div().text_size(theme.size.caption).text_color(colour.text_weak).child(check_words(&item.text, self.language)).into_any_element(),
             ItemKind::Compacted | ItemKind::Other => div().text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element(),
         };
@@ -1456,6 +1488,7 @@ impl Galaius {
                                 }
                                 if let Row::Line(at) = row {
                                     view.read_pictures(at, cx);
+                                    view.read_words(at, cx);
                                 }
                                 match row {
                                     Row::Line(at) => view.line(at, shown::within(&view.rows_shown, index), cx),
@@ -1811,6 +1844,11 @@ impl Galaius {
     /// The middle of the conversation's lines in the window.
     pub(crate) fn pane_middle(&self, window: &Window) -> Point<Pixels> {
         point(self.pane_left + self.pane_width / 2.0, window.viewport_size().height / 2.0)
+    }
+
+    /// `words` typed at the end of the box.
+    pub(crate) fn play_words(&mut self, words: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| composer.insert(words, window, cx));
     }
 
     /// The last work of the conversation opened, or closed when it is open.

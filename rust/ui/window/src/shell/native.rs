@@ -1,6 +1,7 @@
 //! A computer's window: its log on stderr, and its icon (the mark on its light tile, readable on any taskbar).
 
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 
 use galaius_ui_core::platform::{Here, Pending, Platform};
@@ -13,8 +14,17 @@ const ICON: &[u8] = include_bytes!("../../brand/icon.svg");
 const ICON_SIDE: u32 = 128;
 
 /// The window's log on stderr: its own words, the warnings and errors of every part, and the renderer's on the GPU it
-/// picked (visual-critic 6d12db26: the log never named it).
-struct Said;
+/// picked (visual-critic 6d12db26: the log never named it). Written by a thread of its own: a busy disk held the drawing thread
+/// up to 1.6 s for one line.
+struct Said(Sender<String>);
+
+impl Said {
+    fn begin() -> Result<(), log::SetLoggerError> {
+        let (say, said) = channel::<String>();
+        std::thread::spawn(move || said.iter().for_each(|line| eprintln!("{line}")));
+        log::set_boxed_logger(Box::new(Self(say)))
+    }
+}
 
 impl log::Log for Said {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
@@ -24,7 +34,7 @@ impl log::Log for Said {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            eprintln!("galaius-window: {} ms [{} {}] {}", Here::default().since_start().as_millis(), record.level(), record.target(), record.args());
+            let _ = self.0.send(format!("galaius-window: {} ms [{} {}] {}", Here::default().since_start().as_millis(), record.level(), record.target(), record.args()));
         }
     }
 
@@ -47,7 +57,7 @@ pub struct Desktop;
 
 impl Shell for Desktop {
     fn begin() -> bool {
-        if log::set_logger(&Said).is_ok() {
+        if Said::begin().is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
         true

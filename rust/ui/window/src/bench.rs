@@ -1,6 +1,7 @@
 //! `GALAIUS_WINDOW_BENCH=<file>` (a tab: `?window_bench=1`): once a long conversation is open, the window plays what he does
 //! in it, as events of a mouse, and measures its own work for each frame it draws: from its first word built to its last
-//! element painted. The copy to the screen is left out (a private display makes it the larger part). Written to the file and to the log.
+//! element painted. The copy to the screen is left out (a private display makes it the larger part), and so is the time other
+//! programs held the processor. Written to the file and to the log.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -16,6 +17,11 @@ const LENGTH: Duration = Duration::from_secs(6);
 const BUDGET: Duration = Duration::from_millis(16);
 /// Between two openings or closings of the last work.
 const TICK: Duration = Duration::from_millis(500);
+/// How far one event of the wheel goes, and one of a wheel thrown (px).
+const TURN: f32 = 48.0;
+const THROW: f32 = 240.0;
+/// The slow frames a part names.
+const NAMED: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -23,45 +29,124 @@ enum Part {
     Rest,
     /// The wheel turned up, then down, over the conversation.
     Wheel,
+    /// Thrown up through its older lines.
+    Up,
+    /// Nothing done there, above the lines that arrive.
+    Read,
+    /// Thrown back down.
+    Down,
     /// The pointer moved over its lines.
     Pointer,
     /// Its last work opened and closed.
     Work,
+    /// Words written in the box.
+    Write,
 }
 
-const PARTS: [Part; 4] = [Part::Rest, Part::Wheel, Part::Pointer, Part::Work];
+const PARTS: [Part; 8] = [Part::Rest, Part::Wheel, Part::Up, Part::Read, Part::Down, Part::Pointer, Part::Work, Part::Write];
+
+/// This thread's own time, where the computer says it (Linux).
+#[derive(Debug, Clone, Copy, Default)]
+struct Spent {
+    /// On a processor, and waiting for one other programs held.
+    ran: Duration,
+    waited: Duration,
+}
+
+impl Spent {
+    fn now() -> Self {
+        let said = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+        let mut times = said.split(' ').map(|time| time.parse().map_or(Duration::ZERO, Duration::from_nanos));
+        Self { ran: times.next().unwrap_or_default(), waited: times.next().unwrap_or_default() }
+    }
+}
+
+/// One frame, or what was done with one piece of news.
+#[derive(Debug, Clone, Copy)]
+struct Took {
+    /// When, since its part began.
+    at: Duration,
+    /// All of it but the wait for a processor, and what it ran of that: the rest it was held by something else.
+    own: Duration,
+    ran: Duration,
+}
+
+/// A measure begun.
+#[derive(Debug, Clone, Copy)]
+pub struct Begun(Instant, Spent);
+
+impl Begun {
+    pub fn now() -> Self {
+        Self(Instant::now(), Spent::now())
+    }
+
+    fn took(self, since: Instant) -> Took {
+        let spent = Spent::now();
+        Took { at: self.0 - since, own: self.0.elapsed().saturating_sub(spent.waited - self.1.waited), ran: spent.ran - self.1.ran }
+    }
+}
 
 pub struct Bench {
     out: PathBuf,
     /// The part playing and when it began.
     playing: Option<(usize, Instant)>,
     ticks: u32,
-    built: Option<(Instant, Duration)>,
-    frames: Vec<Duration>,
+    built: Option<Begun>,
+    frames: Vec<Took>,
+    news: Vec<Took>,
+    /// The line he reads and how far into it the view begins, and how often either changed.
+    place: Option<(usize, Pixels)>,
+    moved: u32,
     report: String,
-}
-
-/// How long this thread has waited for a processor other programs held, where the computer says it (Linux): no work of its own.
-fn kept_waiting() -> Duration {
-    let said = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
-    said.and_then(|said| said.split(' ').nth(1)?.parse().ok()).map_or(Duration::ZERO, Duration::from_nanos)
 }
 
 impl Bench {
     pub fn new(out: PathBuf) -> Self {
-        Self { out, playing: None, ticks: 0, built: None, frames: Vec::new(), report: String::new() }
+        Self { out, playing: None, ticks: 0, built: None, frames: Vec::new(), news: Vec::new(), place: None, moved: 0, report: String::new() }
     }
 
     /// A frame begins to be built.
     pub fn begin(&mut self) {
-        self.built = Some((Instant::now(), kept_waiting()));
+        self.built = Some(Begun::now());
     }
 
     /// Its last element is painted.
     pub fn end(&mut self) {
-        if let Some((built, waited)) = self.built.take().filter(|_| self.playing.is_some()) {
-            self.frames.push(built.elapsed().saturating_sub(kept_waiting() - waited));
+        if let Some((built, (_, since))) = self.built.take().zip(self.playing) {
+            self.frames.push(built.took(since));
         }
+    }
+
+    /// What arrived is taken in: it holds the next frame up as its own work does.
+    pub fn took_in(&mut self, begun: Begun) {
+        if let Some((_, since)) = self.playing {
+            self.news.push(begun.took(since));
+        }
+    }
+
+    fn reads(&mut self, place: Option<(usize, Pixels)>) {
+        if std::mem::replace(&mut self.place, place).is_some_and(|held| Some(held) != place) {
+            self.moved += 1;
+        }
+    }
+
+    fn told(what: &str, took: &[Took]) -> String {
+        let own: Vec<Duration> = took.iter().map(|took| took.own).collect();
+        let mut slow: Vec<&Took> = took.iter().filter(|took| took.own > BUDGET).collect();
+        slow.sort_by_key(|took| std::cmp::Reverse(took.own));
+        let over = slow.len();
+        let ms = |time: Duration| time.as_secs_f64() * 1e3;
+        let named: Vec<String> = slow.iter().take(NAMED).map(|took| format!("{:.1} (ran {:.1}) at {:.2} s", ms(took.own), ms(took.ran), took.at.as_secs_f64())).collect();
+        format!(
+            "{} {what}: p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms; {over} over {} ms{}{}\n",
+            took.len(),
+            percentile(&own, 0.5),
+            percentile(&own, 0.95),
+            percentile(&own, 1.0),
+            BUDGET.as_millis(),
+            if over > 0 { ": " } else { "" },
+            named.join(", "),
+        )
     }
 
     /// The part to play now, and how many times it has been.
@@ -71,20 +156,17 @@ impl Bench {
             self.ticks += 1;
             return PARTS.get(at).map(|part| (*part, self.ticks));
         }
-        let frames = std::mem::take(&mut self.frames);
+        let (frames, news) = (std::mem::take(&mut self.frames), std::mem::take(&mut self.news));
         if let Some(part) = PARTS.get(at) {
-            let over = frames.iter().filter(|frame| **frame > BUDGET).count();
-            self.report += &format!(
-                "{part:?}: {} frames drawn for {} events; own work per frame p50 {:.2} ms, p95 {:.2} ms, max {:.2} ms; {over} over {} ms\n",
-                frames.len(),
-                self.ticks,
-                percentile(&frames, 0.5),
-                percentile(&frames, 0.95),
-                percentile(&frames, 1.0),
-                BUDGET.as_millis(),
-            );
+            self.report += &format!("{part:?}: {} events; {}", self.ticks, Self::told("frames", &frames));
+            if !news.is_empty() {
+                self.report += &format!("  {}", Self::told("news", &news));
+            }
+            if *part == Part::Read {
+                self.report += &format!("  what he read moved {} times\n", self.moved);
+            }
         }
-        (self.playing, self.ticks) = (Some((at + 1, now)), 1);
+        (self.playing, self.ticks, self.place, self.moved) = (Some((at + 1, now)), 1, None, 0);
         PARTS.get(at + 1).map(|part| (*part, 1))
     }
 
@@ -100,25 +182,26 @@ pub fn play(view: WeakEntity<Galaius>, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
         let Some(held) = view.upgrade() else { return };
         let turn = held.update(cx, |view, _| {
-            let (ready, lines) = (view.settled(), view.state.lines.len());
+            let (ready, lines, place) = (view.settled(), view.state.lines.len(), view.reading_at());
             let bench = view.bench.as_mut()?;
             if !ready {
                 return Some(None);
             }
             let turn = bench.turn(Instant::now());
-            if turn.is_none() {
-                bench.write(lines);
+            match turn {
+                Some((Part::Read, _)) => bench.reads(place),
+                None => bench.write(lines),
+                Some(_) => {}
             }
             turn.map(Some)
         });
         let Some(turn) = turn else { return };
         let pane = held.read(cx).pane_middle(window);
+        let wheel = |by: f32| PlatformInput::Scroll(ScrollEvent { position: pane, delta: ScrollDelta::Pixels(point(px(0.0), px(by))), ..Default::default() });
         match turn {
-            Some((Part::Wheel, tick)) => {
-                let up = (tick / 90) % 2 == 0;
-                let delta = ScrollDelta::Pixels(point(px(0.0), px(if up { 48.0 } else { -48.0 })));
-                window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position: pane, delta, ..Default::default() }), cx);
-            }
+            Some((Part::Wheel, tick)) => drop(window.dispatch_event(wheel(if (tick / 90) % 2 == 0 { TURN } else { -TURN }), cx)),
+            Some((Part::Up, _)) => drop(window.dispatch_event(wheel(THROW), cx)),
+            Some((Part::Down, _)) => drop(window.dispatch_event(wheel(-THROW), cx)),
             Some((Part::Pointer, tick)) => {
                 let across = (tick % 80) as f32 * 7.0 - 280.0;
                 let position = pane + point(px(across), px(across));
@@ -130,7 +213,8 @@ pub fn play(view: WeakEntity<Galaius>, window: &mut Window) {
                     held.update(cx, |view, cx| view.play_work(cx));
                 }
             }
-            Some((Part::Rest, _)) | None => {}
+            Some((Part::Write, tick)) => held.update(cx, |view, cx| view.play_words(if tick % 6 == 0 { " " } else { "a" }, window, cx)),
+            Some((Part::Rest | Part::Read, _)) | None => {}
         }
         play(view, window);
     });

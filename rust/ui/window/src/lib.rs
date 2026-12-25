@@ -27,6 +27,7 @@ mod sheet;
 mod shell;
 mod shown;
 mod step;
+mod texts;
 mod theme;
 mod view;
 mod viewer;

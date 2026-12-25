@@ -201,6 +201,13 @@ pub struct TranscriptItem {
     pub media: Vec<Media>,
 }
 
+impl TranscriptItem {
+    /// Whether its words are drawn as a document.
+    pub fn reads(&self) -> bool {
+        matches!(self.kind, ItemKind::Sent | ItemKind::Final | ItemKind::Said | ItemKind::Stated | ItemKind::Error)
+    }
+}
+
 /// galaius-core `TranscriptMedia`: a picture or a file of a line, and where its bytes are read.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Media {
