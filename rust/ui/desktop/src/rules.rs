@@ -219,7 +219,7 @@ pub fn place(link: Option<&str>) -> Option<String> {
     (starts_as_a_place
         && named.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         && place.len() <= 512
-        && place.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.=&%~?".contains(c)))
+        && place.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.=&%~?*+".contains(c)))
     .then(|| place.to_owned())
 }
 
@@ -398,6 +398,8 @@ mod tests {
     fn a_notification_opens_a_place_never_an_address() {
         assert_eq!(place(Some("#chat?run=1b2c-3d")).as_deref(), Some("chat?run=1b2c-3d"));
         assert_eq!(place(Some("workflows?workflow=a&workspace=b")).as_deref(), Some("workflows?workflow=a&workspace=b"));
+        // As a form writes it: every project is `*`, a space `+`.
+        assert_eq!(place(Some("#chat?project=*&file=a+b&run=1b2c")).as_deref(), Some("chat?project=*&file=a+b&run=1b2c"));
         assert_eq!(place(Some("#javascript:alert(1)")), None);
         assert_eq!(place(Some("#//evil.test/x")), None);
         assert_eq!(place(Some("#chat\"onload=")), None);
