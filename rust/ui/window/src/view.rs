@@ -104,7 +104,7 @@ fn ease_out_cubic(delta: f32) -> f32 {
     1.0 - (1.0 - delta).powi(3)
 }
 
-gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, ClearSearch, FollowEnd]);
+gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, ClearSearch, FollowEnd, PasteHere]);
 
 /// The window's keys: the arrows walk the list, Ctrl+F searches it, End goes back to the stream's newest line.
 pub fn bind_keys(cx: &mut App) {
@@ -115,6 +115,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", FollowEnd, Some("GalaiusWindow")),
         KeyBinding::new("escape", ClearSearch, Some("GalaiusWindow")),
     ]);
+    // A picture pasted while he writes nowhere is for his next message; a text field's own paste comes first.
+    #[cfg(not(target_family = "wasm"))]
+    cx.bind_keys(["ctrl-v", "cmd-v", "shift-insert"].map(|keys| KeyBinding::new(keys, PasteHere, Some("GalaiusWindow"))));
     // A browser pastes by itself, words and pictures; its page asking for the clipboard would need his permission first.
     #[cfg(target_family = "wasm")]
     cx.bind_keys(["ctrl-v", "shift-insert"].map(|keys| KeyBinding::new(keys, NoAction, Some("Input"))));
@@ -2191,6 +2194,11 @@ impl Render for Galaius {
                     });
                 }
             })
+            .on_action(cx.listener(|view, _: &PasteHere, _, cx| {
+                if let Some(item) = cx.read_from_clipboard() {
+                    view.paste(&item, cx);
+                }
+            }))
             .on_action(cx.listener(|view, _: &NextConversation, _, cx| view.walk(1, cx)))
             .on_action(cx.listener(|view, _: &PreviousConversation, _, cx| view.walk(-1, cx)))
             .on_action(cx.listener(|view, _: &Search, window, cx| {
