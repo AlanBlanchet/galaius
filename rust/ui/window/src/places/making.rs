@@ -93,7 +93,7 @@ impl Making {
 }
 
 fn go_on(project: Named) -> After<Making> {
-    After { put: Some(Box::new(|data| *data = Making::default())), act: Act::Project(project), clears: vec![NAME, FOLDER] }
+    After { put: Some(Box::new(|data| *data = Making::default())), act: Act::Project(project), clears: vec![NAME.into(), FOLDER.into()] }
 }
 
 /// The empty folder of `project` made on `machine`, followed until it is there; refused: the project stays, and why is said.

@@ -58,7 +58,8 @@ impl<P: Platform, C: Clock> Reads<P, C> {
         self.ask(Plain::write(self.under(parts), body))
     }
 
-    fn under(&self, parts: &[&str]) -> String {
+    /// The address of what stands under the workspace at `parts`.
+    pub fn under(&self, parts: &[&str]) -> String {
         address(&[&["workspaces", self.workspace.as_str()], parts].concat())
     }
 

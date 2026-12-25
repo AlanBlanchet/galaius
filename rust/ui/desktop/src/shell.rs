@@ -266,6 +266,7 @@ let place=location.hash;
 const moved=()=>{{if(location.hash!==place){{place=location.hash;post({{kind:"place",place}})}}}};
 for(const name of["pushState","replaceState"]){{const own=history[name];history[name]=function(...said){{const done=own.apply(this,said);moved();return done}}}}
 addEventListener("hashchange",moved);addEventListener("popstate",moved);
+new PerformanceObserver(asked=>{{if(asked.getEntries().some(entry=>entry.name.endsWith("/auth/session/renew")))post({{kind:"renewed"}})}}).observe({{type:"resource"}});
 const tell=()=>{{
   const gate=Boolean(document.querySelector('a[href*="/auth/google/start"],form[action$="/auth/password"]'));
   if(!gate&&!document.querySelector('link[rel="manifest"]'))return;
@@ -650,6 +651,7 @@ impl App {
                     self.keep_place(rules::place(Some(&place)));
                 }
             }
+            Told::Page(Said::Renewed) => self.keep_held(view),
             Told::Page(Said::Reopen) => match (&self.sign_in_page, self.showing) {
                 (Some(page), Showing::SigningIn) => {
                     let _ = signin::open_browser(page);

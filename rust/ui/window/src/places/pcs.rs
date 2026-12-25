@@ -12,6 +12,7 @@ use galaius_ui_core::platform::Pending;
 use gpui_kit::assets::IconName;
 use serde_json::{json, Value};
 
+use super::billing::SUBSCRIPTIONS;
 use super::page_of;
 use crate::sheet::{done, finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Question, Read, Shape, Tone, Word, Writing};
 use crate::view::ago;
@@ -20,8 +21,6 @@ use crate::words::{fill, Language, Words as _};
 pub const PCS: &str = "#data";
 /// The page that puts Galaius on another computer.
 pub const ADD: &str = "#data?connect=machine";
-/// Where his subscriptions are connected.
-const SUBSCRIPTIONS: &str = "#company/subscriptions";
 
 const NAME: &str = "pc-name";
 const FIND: &str = "find-folder";

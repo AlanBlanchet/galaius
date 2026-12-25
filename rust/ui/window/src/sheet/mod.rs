@@ -86,6 +86,15 @@ impl<D: 'static> Read<D> {
         Self { key: key.into(), every: None, ask: Rc::new(ask) }
     }
 
+    /// The same where a server without it is no failure: it says nothing then.
+    pub fn maybe<A: Default + 'static>(key: impl Into<String>, ask: impl Fn(HisReads) -> Pending<Result<A, Error>> + 'static, put: impl Fn(&mut D, A) + 'static) -> Self {
+        let asked = move |reads| -> Pending<Result<A, Error>> {
+            let asked = ask(reads);
+            Box::pin(async move { asked.await.or_else(|error| if matches!(error.status(), Some(403 | 404)) { Ok(A::default()) } else { Err(error) }) })
+        };
+        Self::of(key, asked, put)
+    }
+
     pub fn every(self, seconds: u64) -> Self {
         Self { every: Some(Duration::from_secs(seconds)), ..self }
     }
@@ -147,6 +156,11 @@ impl<D: 'static> Act<D> {
         Self::Send(Rc::new(Deed { key: key.into(), question: Some(question), send: Box::new(send) }))
     }
 
+    /// `deed` done only once he said yes to `question`.
+    pub fn asked(deed: Rc<Deed<D>>, question: Question) -> Self {
+        Self::Send(Rc::new(Deed { key: deed.key.clone(), question: Some(question), send: Box::new(move |errand| (deed.send)(errand)) }))
+    }
+
     fn deed(&self) -> Option<&Rc<Deed<D>>> {
         match self {
             Self::Send(deed) => Some(deed),
@@ -198,7 +212,7 @@ pub struct After<D> {
     pub put: Option<Put<D>>,
     pub act: Act<D>,
     /// The fields emptied.
-    pub clears: Vec<&'static str>,
+    pub clears: Vec<String>,
 }
 
 impl<D> Default for After<D> {
@@ -216,8 +230,8 @@ impl<D> After<D> {
         Self { put: Some(Box::new(put)), ..Self::default() }
     }
 
-    pub fn clears(self, clears: &[&'static str]) -> Self {
-        Self { clears: clears.to_vec(), ..self }
+    pub fn clears(self, clears: &[&str]) -> Self {
+        Self { clears: clears.iter().map(|name| (*name).to_owned()).collect(), ..self }
     }
 }
 
@@ -274,6 +288,8 @@ pub enum Shape {
     Plain,
     /// Cards side by side, each at least this wide.
     Cards(f32),
+    /// Faces side by side, each over its name.
+    Tiles,
 }
 
 pub struct Part<D> {
@@ -359,6 +375,8 @@ pub struct Line<D> {
     /// At its right: how it stands.
     pub aside: Vec<Word>,
     pub meters: Vec<Meter>,
+    /// The small faces under its name: who is in it, what it uses.
+    pub marks: Vec<Face>,
     pub keys: Vec<Key<D>>,
     pub act: Act<D>,
     pub lit: bool,
@@ -368,7 +386,7 @@ pub struct Line<D> {
 
 impl<D> Default for Line<D> {
     fn default() -> Self {
-        Self { face: Face::None, title: String::new(), words: Vec::new(), aside: Vec::new(), meters: Vec::new(), keys: Vec::new(), act: Act::Rest, lit: false, under: Vec::new() }
+        Self { face: Face::None, title: String::new(), words: Vec::new(), aside: Vec::new(), meters: Vec::new(), marks: Vec::new(), keys: Vec::new(), act: Act::Rest, lit: false, under: Vec::new() }
     }
 }
 
@@ -380,6 +398,12 @@ pub struct Meter {
     pub part: f32,
     pub words: String,
     pub tone: Tone,
+}
+
+impl<D> Clone for Key<D> {
+    fn clone(&self) -> Self {
+        Self { words: self.words.clone(), act: self.act.clone(), ..*self }
+    }
 }
 
 pub struct Key<D> {

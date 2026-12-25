@@ -63,7 +63,8 @@ def test_the_mac_app_holds_its_program_its_icon_and_opens_galaius_links(tmp_path
     program = tmp_path / "galaius-desktop"
     program.write_bytes(b"\xcf\xfa\xed\xfe...")
     icon = desktop.icns((desktop.BRAND / "icon.ico").read_bytes())
-    assert icon[:4] == b"icns" and int.from_bytes(icon[4:8], "big") == len(icon) and icon.count(b"\x89PNG") == len(desktop.ICNS)
+    assert icon[:4] == b"icns" and int.from_bytes(icon[4:8], "big") == len(icon) and icon[8:12] in desktop.ICNS.values()
+    assert icon[16:20] == desktop.PNG and b"ic08" in icon, "pictures a Mac reads, the largest among them"
     if desktop.shutil.which("codesign"):  # a Mac seals only a real program
         return
     built = desktop.macos(program, AT, tmp_path / "a")

@@ -117,13 +117,10 @@ pub fn place_at(server: &Server, url: &str) -> Option<String> {
     (matches!(path, "" | "/") || path.starts_with("/plateform")).then(|| place.to_owned()).filter(|place| !place.is_empty())
 }
 
-/// The conversation `place` names, when it is one of `workspace`'s (a link says its workspace only when it is another
-/// than the one shown).
-pub fn conversation_at(place: &str, workspace: Option<&str>) -> Option<String> {
-    let asked = place.strip_prefix("chat?")?;
-    let named = |name: &str| form_urlencoded::parse(asked.as_bytes()).find(|(key, _)| key == name).map(|(_, value)| value.into_owned());
-    let here = named("workspace").is_none_or(|named| workspace == Some(named.as_str()));
-    named("run").filter(|run| here && !run.is_empty())
+/// Whether `place` is one of `workspace`'s: a link says its workspace only when it is another than the one shown.
+pub fn within(place: &str, workspace: Option<&str>) -> bool {
+    let asked = place.split_once('?').map_or("", |(_, asked)| asked);
+    form_urlencoded::parse(asked.as_bytes()).find(|(key, _)| key == "workspace").is_none_or(|(_, named)| workspace == Some(named.as_ref()))
 }
 
 #[cfg(test)]
@@ -161,12 +158,10 @@ mod tests {
     }
 
     #[test]
-    fn a_link_names_a_conversation_of_the_workspace_shown() {
-        assert_eq!(conversation_at("chat?run=1b-2c&at=17", Some("w")).as_deref(), Some("1b-2c"));
-        assert_eq!(conversation_at("chat?run=1b-2c&workspace=w", Some("w")).as_deref(), Some("1b-2c"));
-        assert_eq!(conversation_at("chat?run=1b-2c&workspace=other", Some("w")), None);
-        for none in ["chat", "chat?run=", "chat?project=p", "data?run=1"] {
-            assert_eq!(conversation_at(none, Some("w")), None, "{none}");
+    fn a_link_says_the_workspace_it_is_of() {
+        for (place, here) in [("chat?run=1b-2c&at=17", true), ("chat?run=1b-2c&workspace=w", true), ("data", true), ("chat?run=1b-2c&workspace=other", false), ("data?workspace=other", false)] {
+            assert_eq!(within(place, Some("w")), here, "{place}");
         }
+        assert!(!within("data?workspace=w", None) && within("data", None));
     }
 }

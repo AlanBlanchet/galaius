@@ -2257,6 +2257,8 @@ fn refusal_words(refusal: &Refusal, language: Language) -> String {
         "permission_denied" => language.not_yours(),
         "rate_limited" => language.too_often(),
         "file_not_found" => language.file_gone(),
+        "key_refused" => language.key_refused(),
+        "provider_refused" => language.key_unchecked(),
         pcs::HOLDS_EVERYTHING => language.holds_everything(),
         _ => match (&refusal.said, refusal.status) {
             (Some(said), _) => return said.clone(),
