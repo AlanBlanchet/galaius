@@ -65,6 +65,7 @@ from galaius.host.folder_changes import FolderChanges
 from galaius.host.pinned_directory import DescriptorDirectory, PinnedDirectory
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.host.processes import Detached, RunScope, RunStarts, detached_options, end_process_tree, platform_signals, process_ancestry, process_started, process_unit, return_free_memory
+from galaius.host.uploads import Sender
 from galaius.upgrade.store import active_interpreter
 from galaius.mcp.registry import (
     _alive,  # generic pid liveness (Windows-safe, no signal sent)
@@ -592,8 +593,13 @@ class AgentRun(OlderTokens, ContextGauge):
 
     @property
     def persons_own(self) -> bool:
-        """A conversation of the person's own: no run started it, and it is no community agent's."""
-        return self.parent_run_id is None and self.community is None
+        """A conversation of the person's own, started from the web: no run started it, and it is no community agent's. One without
+        a parent that this computer started (`pc`) is an agent's too: a session in an editor or a terminal started it."""
+        return self.origin == "web" and self.parent_run_id is None and self.community is None
+
+    @property
+    def sender(self) -> Sender:
+        return Sender(run_id=self.run_id, conversation=self.session_id, folder=self.cwd, person=self.persons_own)
 
     @property
     def askers(self) -> frozenset[str]:

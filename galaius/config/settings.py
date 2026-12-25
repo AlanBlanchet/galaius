@@ -439,6 +439,9 @@ class Config(BaseSettings):
     # leaves the rest to the person), less while the line is full. It holds a run and every command it starts, from its next turn on; not a
     # fenced run, nor one behind a proxy of the person's own. Linux, with the native program (`galaius.host.uploads`).
     agent_upload_kbit: int = Field(default=0, ge=0)
+    # Which runs it holds: conversations (each with every run started in it), run ids and folders, comma-separated. Empty: every run, and
+    # the copies galaius keeps of his conversations.
+    agent_upload_for: str = ""
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
     vlm_min_dim: int = VLM_MIN_DIM_DEFAULT
     detection_max_retries: int = 3  # judge-driven re-detection passes to recover missed elements

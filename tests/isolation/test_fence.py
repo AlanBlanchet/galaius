@@ -29,6 +29,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from galaius.isolation import fence
 from galaius.data import PackageData
+from galaius.host.uploads import Sender
 from galaius.mcp.announcement import GatewayServed, McpAnnouncement
 from galaius.mcp.endpoint import SharedEndpoint
 from galaius.agents.providers import PROVIDERS
@@ -788,7 +789,7 @@ def test_a_continued_turn_starts_the_galaius_its_runner_finds_now_never_the_remo
     assert _galaius_command()[0] == str(now)  # what its server starts, `_fenced` binds
     if not available()[0]:
         pytest.skip(f"no fence on this PC to start it in: {available()[1]}")
-    done = subprocess.run(_fenced([str(now)], recorded, claude, "run-1"), cwd=recorded.start, capture_output=True, text=True, timeout=60)
+    done = subprocess.run(_fenced([str(now)], recorded, claude, Sender(run_id="run-1")), cwd=recorded.start, capture_output=True, text=True, timeout=60)
     assert (done.returncode, done.stdout.strip()) == (0, "served from installed-rt"), done.stderr
 
 

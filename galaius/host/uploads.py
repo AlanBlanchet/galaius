@@ -2,8 +2,10 @@
 (`rust/front`, `uploads paced`), so the person's own traffic finds the line free."""
 
 import os
+import shlex
 import subprocess
 from collections.abc import Iterator, Mapping, Sequence
+from typing import NamedTuple
 
 #: The variables the relay is named in, and the user name of its address (`uploads::PROXY`, `uploads::USER`).
 PROXY = ("HTTPS_PROXY", "https_proxy")
@@ -26,28 +28,53 @@ def leave_relay() -> None:
             os.environ.pop(name, None)
 
 
-def paced(argv: Sequence[str], kbit: int, *, person: bool) -> list[str]:
-    """`argv`, an agent's command line, its uploads within `kbit` with every other run's, ahead of theirs in the `person`'s own
-    conversation; unchanged for 0, or without a native program
-    that does it."""
-    from galaius.host.front import answers, native_program  # noqa: PLC0415 - every command starts by `leave_relay`, few start an agent
+class Sender(NamedTuple):
+    """The run an agent's command line belongs to, as its uploads are held (`paced`)."""
 
-    if not kbit or (program := native_program()) is None or not answers(program, "uploads", "paced"):
+    run_id: str = ""
+    #: The conversation it was started in (`AgentRun.session_id`): every run below it has the same.
+    conversation: str | None = None
+    folder: str | None = None
+    #: The person's own conversation (`AgentRun.persons_own`), which goes ahead of the others.
+    person: bool = False
+
+
+def paced(argv: Sequence[str], sender: Sender, kbit: int, held: str = "") -> list[str]:
+    """`argv`, `sender`'s agent, its uploads within `kbit` with every other run's; unchanged for 0, for a run `held` does not name
+    (`Config.agent_upload_for`), or without a native program that does it."""
+    from galaius.config.switches import among, listed  # noqa: PLC0415 - every command starts by `leave_relay`, few start an agent
+
+    places = listed(held)
+    if places and not among(places, cwd=sender.folder, ids=(sender.run_id, sender.conversation)) or (program := _program(kbit, "paced")) is None:
         return list(argv)
-    return [program, "uploads", "paced", str(kbit), "person" if person else "agents", *argv]
+    return [program, "uploads", "paced", str(kbit), "person" if sender.person else "agents", *argv]
+
+
+def _program(kbit: int, verb: str) -> str | None:
+    """The native program that answers `uploads VERB`, where a budget is set."""
+    from galaius.host.front import answers, native_program  # noqa: PLC0415 - as above
+
+    return program if kbit and (program := native_program()) is not None and answers(program, "uploads", verb) else None
 
 
 def copied(body: bytes) -> Iterator[bytes]:
     """`body`, a copy kept elsewhere, piece by piece, so a slow line's time limit is each piece's and never the whole's; each within
-    the runs' budget and behind all of theirs, where one is set."""
+    the budget and behind all the runs', where it holds every run."""
     from galaius.config.switches import setting  # noqa: PLC0415 - as above
-    from galaius.host.front import answers, native_program  # noqa: PLC0415
 
     kbit = setting("agent_upload_kbit")
-    program = native_program() if kbit else None
-    paced = program is not None and answers(program, "uploads", "turn")
+    program = None if setting("agent_upload_for").strip() else _program(kbit, "turn")
     for at in range(0, len(body), PIECE):
         piece = body[at:at + PIECE]
-        if paced:
+        if program is not None:
             subprocess.run([program, "uploads", "turn", str(kbit), "last", str(len(piece))], stdin=subprocess.DEVNULL, check=False)
         yield piece
+
+
+def ssh_options() -> list[str]:
+    """What an ssh of a program that can wait is started with to send within the runs' budget, behind them all; nothing without one."""
+    from galaius.config.switches import setting  # noqa: PLC0415 - as above
+
+    kbit = setting("agent_upload_kbit")
+    program = _program(kbit, "through")
+    return [] if program is None else ["-o", f"ProxyCommand={shlex.quote(program)} uploads through {kbit} last %h:%p"]
