@@ -61,13 +61,13 @@ pub enum End {
     Interrupted,
 }
 
-/// Whether this PC sets one of the settings this front knows at their defaults only, in the environment or in a settings
+/// Whether this PC sets one of `settings` (those this front knows at their defaults only), in the environment or in a settings
 /// file the CLI reads: the user's `config.env`, or a `.env` of the working folder or one of its three parents.  An
 /// unreadable file counts as setting.
-fn configured(home: &Path) -> bool {
+pub fn configured(home: &Path, settings: &[String]) -> bool {
     let named = |text: &str| {
         let text = text.to_ascii_uppercase();
-        RULES.settings_read_at_default.iter().any(|setting| text.contains(&setting.to_ascii_uppercase()))
+        settings.iter().any(|setting| text.contains(&setting.to_ascii_uppercase()))
     };
     let environment = std::env::vars_os().any(|(name, _)| named(&name.to_string_lossy()));
     let folders = std::env::current_dir().map(|here| here.ancestors().take(4).map(|folder| folder.join(".env")).collect::<Vec<_>>());
@@ -81,7 +81,7 @@ fn configured(home: &Path) -> bool {
 }
 
 /// `UserPaths.config()`.
-fn config_folder(home: &Path) -> PathBuf {
+pub fn config_folder(home: &Path) -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()).map_or_else(|| home.join(".config"), PathBuf::from).join("galaius")
 }
 
@@ -162,7 +162,7 @@ pub fn run(asked: &Command, argv: &[OsString]) -> End {
     if !keeps_its_runtime(argv) {
         return as_given();
     }
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|home| !configured(home)) else { return as_given() };
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|home| !configured(home, &RULES.settings_read_at_default)) else { return as_given() };
     let Ok(folder) = AgentsFolder::open(&home, &agents_path(&home)) else { return as_given() };
     // No way to hear an interrupt: Python waits.
     let Ok(mut interrupt) = Interrupt::listen() else { return as_given() };

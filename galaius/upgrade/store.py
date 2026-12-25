@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from galaius.host.atomic_file import replace_held_open
 from galaius.host.file_lock import exclusive
+from galaius.host.front import front_beside, launches
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.mcp.registry import _alive
@@ -304,14 +305,21 @@ class RuntimeStore(BaseModel):
     def follow(self, runtime: Runtime) -> None:
         """Point the launcher at `runtime` when this store manages it (a link into the store): new
         launches then start on the active runtime too, and prune never strands it. Any other
-        launcher (a bootstrap install's own) is left alone: its supervisor starts the active worker."""
+        launcher (a bootstrap install's own) is left alone: its supervisor starts the active worker.
+        Its native program where `Config.native_commands` asks for it and it starts, else its Python one."""
         launcher = UserPaths.launcher()
         if launcher is None or not launcher.is_symlink() or not launcher.resolve().is_relative_to(self.root) \
                 or not runtime.path.is_relative_to(self.root) or not (runtime.path / "bin" / "galaius").is_file():
             return
+        from galaius.config.switches import switched  # noqa: PLC0415 - the settings read the providers, whose modules read this one
+
+        native = front_beside(runtime.python) if switched("native_commands") else None
+        target = Path(native) if native is not None and launches(native) else runtime.path / "bin" / "galaius"
+        if launcher.readlink() == target:
+            return
         temporary = launcher.with_name(f".{launcher.name}-{os.getpid()}")
         temporary.unlink(missing_ok=True)
-        temporary.symlink_to(runtime.path / "bin" / "galaius")
+        temporary.symlink_to(target)
         replace_held_open(temporary, launcher)
 
     def activate(self, runtime: Runtime, *, explicit: bool = False) -> Pointer:

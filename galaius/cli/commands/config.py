@@ -12,6 +12,7 @@ from galaius.models.registry import Model
 from galaius.runtime import config
 from galaius.account.tool_settings import PORTABLE_ENV, MachineNotice, ServerToolSettings, ToolSettingsConflict
 from galaius.cli.commands.workspace import WorkspaceCLI
+from galaius.upgrade.store import RuntimeStore
 
 
 config_app = App(name="config", help="Personal portable settings on the server; credentials and machine settings stay local.")
@@ -142,7 +143,14 @@ def config_set(key: str, value: str, *, expected_revision: int | None = None, ac
     print(f"✓ {env} = {_mask(env, value)}  →  {source}")
     if env in PORTABLE_ENV and UserConfig.server():
         return
+    _applied(env)
     _maybe_probe(env, key, value)
+
+
+def _applied(env: str) -> None:
+    """What a setting just changed says at once, not at the next update check: which program `galaius` is (`native_commands`)."""
+    if env == "GALAIUS_NATIVE_COMMANDS":
+        (store := RuntimeStore.default()).follow(store.active())
 
 
 def _maybe_probe(env: str, key: str, value: str) -> None:
@@ -170,6 +178,7 @@ def config_unset(key: str, *, expected_revision: int | None = None, account_id: 
         return
     env = UserConfig.normalize_key(key)
     print(f"✓ removed {env}" if _refused_plainly(lambda: UserConfig.unset(key)) else f"{env} was not set")
+    _applied(env)
 
 
 _T = TypeVar("_T")

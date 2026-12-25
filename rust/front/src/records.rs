@@ -42,6 +42,8 @@ pub struct RunRecord {
     #[serde(default)]
     pub started_at: f64,
     pub finished_at: Option<f64>,
+    #[serde(default)]
+    pub provider: String,
 }
 
 fn process_kind() -> String {
@@ -122,6 +124,12 @@ pub struct Queue {
     version: i64,
     #[serde(default)]
     items: Vec<serde_json::Value>,
+    #[serde(default)]
+    dispatcher_pid: serde_json::Value,
+    #[serde(default)]
+    dispatcher_started: serde_json::Value,
+    #[serde(default)]
+    dispatcher_token: serde_json::Value,
 }
 
 fn version_one() -> i64 {
@@ -145,6 +153,21 @@ impl Queue {
     /// Whether an item waits whose pause before its next try is over (`agent_queue._due`).
     pub fn due(&self, now: f64) -> bool {
         self.states().any(|(item, state)| state == "pending" && item.get("not_before").and_then(serde_json::Value::as_f64).is_none_or(|at| at <= now))
+    }
+
+    /// Whether this computer is bringing the run back for an item (`agent_queue.resuming`): one waits or is delivered, and
+    /// its dispatcher still runs, or its pause before another try ended less than `gap` ago.
+    pub fn bringing_back(&self, now: f64, gap: f64) -> bool {
+        let active: Vec<_> = self.items.iter().filter(|item| item.get("state").is_some_and(|state| state == "pending" || state == "running")).collect();
+        let pausing = active.iter().any(|item| item.get("not_before").and_then(serde_json::Value::as_f64).is_some_and(|after| now < after + gap));
+        let named = self.dispatcher_token.as_str().is_some_and(|token| !token.is_empty()) && self.dispatcher_started.is_i64();
+        !active.is_empty() && (pausing || named && crate::process::running(self.dispatcher_pid.as_i64(), self.dispatcher_started.as_i64()))
+    }
+
+    /// Whether a turn took up an item past line `answered` of the run's stream, or at a line nobody recorded.
+    pub fn taken_up_past(&self, answered: i64) -> bool {
+        let said = |item: &serde_json::Value, field: &str| item.get(field).filter(|value| !value.is_null()).cloned();
+        self.items.iter().any(|item| said(item, "started_at").is_some() && said(item, "raw_index").and_then(|at| at.as_i64()).is_none_or(|at| at > answered))
     }
 
     /// Whether an item may be waiting to be read (`state` pending, its default): which ones a turn at work reads is

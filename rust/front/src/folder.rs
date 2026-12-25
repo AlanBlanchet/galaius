@@ -2,7 +2,7 @@
 //! way, every file a regular file of mode 0600, a shared state file replaced whole under its own lock.
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -32,6 +32,16 @@ impl Stamp {
     /// When the file was last written, in seconds since the epoch.
     pub fn modified(&self) -> f64 {
         self.2 as f64 / 1e9
+    }
+
+    /// As Python writes one (`repr` of a `FileStamp`).
+    pub fn said(&self) -> String {
+        format!("FileStamp(inode={}, size={}, mtime_ns={})", self.0, self.1, self.2)
+    }
+
+    /// As Python writes that of a file only its own code adds to (`registry._stream_source`).
+    pub fn appended(&self) -> String {
+        format!("({}, {})", self.2, self.1)
     }
 }
 
@@ -96,6 +106,20 @@ impl AgentsFolder {
         // A file system that makes none (some network ones) leaves it in memory.
         let file = made.or_else(|_| rustix::fs::memfd_create("turn", rustix::fs::MemfdFlags::CLOEXEC))?;
         Ok(File::from(file))
+    }
+
+    /// The last `most` bytes of file `name`, and whether more stand before them; None when there is none.
+    pub fn tail(&self, name: &str, most: u64) -> io::Result<Option<(Vec<u8>, bool)>> {
+        let mut file = match self.leaf(name, OFlags::RDONLY) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let size = file.metadata()?.len();
+        file.seek(io::SeekFrom::Start(size.saturating_sub(most)))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Some((bytes, size > most)))
     }
 
     /// The stamp of file `name`, no link followed; None when there is none or it is no regular file.

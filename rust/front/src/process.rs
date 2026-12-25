@@ -71,6 +71,23 @@ fn children(pid: i64) -> Vec<i64> {
         .collect()
 }
 
+/// `pid` and every process above it, nearest first (`host.processes.process_ancestry`).
+pub fn ancestry(pid: i64) -> Vec<i64> {
+    let above = |pid: i64| -> Option<i64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(')')?.1.split_ascii_whitespace().nth(1)?.parse().ok().filter(|parent| *parent > 0)
+    };
+    std::iter::successors(Some(pid), |pid| above(*pid)).take(256).collect()
+}
+
+/// The systemd unit holding `pid`, from its cgroup path (`host.processes.process_unit`).
+pub fn unit(pid: i64) -> Option<String> {
+    let listed = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let path = listed.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let leaf = path.trim_end_matches('/').rsplit('/').next()?;
+    (leaf.ends_with(".scope") || leaf.ends_with(".service")).then(|| leaf.to_owned())
+}
+
 fn program(pid: i64) -> Option<String> {
     Some(std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim().to_owned())
 }

@@ -431,6 +431,10 @@ class Config(BaseSettings):
     # This computer's link to its server is held by the native program (`galaius-front machine link`), with the Python one behind it for what
     # comes over it. Read as the link starts; a native link that died is left aside for an hour (`galaius.machine.connection.link.behind`).
     native_machine_link: bool = False
+    # `galaius` typed or run by an agent is the native program (`rust/front`) of the active runtime: it answers the short commands it can
+    # prove it answers alike (`agents list`) and hands every other command line to the Python one. Read as the launcher is pointed at a runtime
+    # (`RuntimeStore.follow`): at each update check, and as this setting changes.
+    native_commands: bool = False
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
     vlm_min_dim: int = VLM_MIN_DIM_DEFAULT
     detection_max_retries: int = 3  # judge-driven re-detection passes to recover missed elements

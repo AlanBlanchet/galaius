@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
-use crate::aside;
+use crate::agents::stream;
+use crate::aside::{self, Aside};
 use crate::folder::{AgentsFolder, Stamp};
 use crate::gate::{Gate, Hold, Subject};
 use crate::line::Place;
@@ -66,6 +67,16 @@ impl Records {
 pub struct AtWork {
     taken: HashMap<String, Option<String>>,
     aside: HashMap<String, Option<String>>,
+    /// The entry each run that stepped aside stands under; the others in `aside` only sleep.
+    entries: HashMap<String, Aside>,
+}
+
+/// A run at work here whose place is not counted.
+pub struct Away<'a> {
+    /// What it waits on; None: it only sleeps.
+    pub entry: Option<&'a Aside>,
+    /// The place it gave back is free.
+    pub free: bool,
 }
 
 /// One place per run, but a run in a place of its own (its parent not at work here) with a child at work shares that
@@ -77,20 +88,26 @@ fn taken_places(taken: &HashMap<String, Option<String>>) -> usize {
 }
 
 impl AtWork {
-    /// `SpawnLine._at_work`: the runs at work here that take a place, those set aside or resting apart, and the places of
-    /// the line already starting.
-    pub fn look(folder: &AgentsFolder, records: &mut Records, line: &[Place], web_runs: &Path, now: f64) -> io::Result<Self> {
+    /// `SpawnLine._at_work`, of the runs `running` whose process is at work here: those that take a place, those set aside
+    /// or resting apart, and the places of the line already starting.
+    pub fn look(folder: &AgentsFolder, running: &[&RunRecord], line: &[Place], web_runs: &Path, now: f64) -> Self {
         // The runs the owner started from the web are never counted; an unreadable list names none.
         let owners = aside::owners(web_runs).unwrap_or_default();
-        let standing = aside::standing(folder);
         let mut at_work = Self::default();
-        for run in records.running(folder)? {
+        // A run's newest entry stands.
+        let mut standing: HashMap<String, Vec<Aside>> = HashMap::new();
+        for entry in aside::standing(folder) {
+            standing.entry(entry.run_id.clone()).or_default().push(entry);
+        }
+        for run in running {
             if run.kind != "process" || run.foreign || owners.contains(&run.run_id) || !aside::takes_place(run) {
                 continue;
             }
-            let said = folder.modified(&format!("{}.raw.jsonl", run.run_id)).ok().flatten().or(run.finished_at);
+            let said = stream::agent_wrote_at(folder, &run.run_id, &run.provider, run.finished_at);
             // Aside: it stepped aside and wrote nothing since, or its agent is silent and only sleeps.
-            let stepped = standing.iter().any(|(id, since)| *id == run.run_id && said.unwrap_or(0.0) <= since + RULES.aside_grace_seconds);
+            let mut entries = standing.remove(&run.run_id).unwrap_or_default();
+            entries.retain(|entry| said.unwrap_or(0.0) <= entry.since + RULES.aside_grace_seconds);
+            let stepped = entries.pop().map(|entry| at_work.entries.insert(run.run_id.clone(), entry)).is_some();
             let resting = !stepped && now - said.unwrap_or(run.started_at) >= RULES.rest_seconds && run.pid.is_some_and(process::sleeps_in_shell);
             let list = if stepped || resting { &mut at_work.aside } else { &mut at_work.taken };
             list.insert(run.run_id.clone(), run.parent_run_id.clone());
@@ -100,7 +117,12 @@ impl AtWork {
                 at_work.taken.insert(run_id.to_owned(), place.parent().map(str::to_owned));
             }
         }
-        Ok(at_work)
+        at_work
+    }
+
+    /// The run's place as a listing says it, when it gave it back or only sleeps.
+    pub fn aside(&self, run: &str) -> Option<Away<'_>> {
+        self.aside.contains_key(run).then(|| Away { entry: self.entries.get(run), free: self.giving(run) })
     }
 
     /// Whether a child of `parent` takes no place of its own: `parent` works here in a place of its own, no child yet.
@@ -142,7 +164,7 @@ impl Places<'_> {
     pub fn at_work(&mut self) -> io::Result<&AtWork> {
         let look = match self.at_work.take() {
             Some(look) => look,
-            None => AtWork::look(self.folder, self.records, self.line, self.web_runs, self.now)?,
+            None => AtWork::look(self.folder, &self.records.running(self.folder)?, self.line, self.web_runs, self.now),
         };
         Ok(self.at_work.insert(look))
     }
@@ -165,7 +187,7 @@ mod tests {
     }
 
     fn fits(taken: &[(&str, Option<&str>)], aside: &[(&str, Option<&str>)], limit: usize, parent: Option<&str>, first: bool) -> bool {
-        AtWork { taken: runs(taken), aside: runs(aside) }.fits(&Subject { parent, first }, limit)
+        AtWork { taken: runs(taken), aside: runs(aside), entries: HashMap::new() }.fits(&Subject { parent, first }, limit)
     }
 
     #[test]

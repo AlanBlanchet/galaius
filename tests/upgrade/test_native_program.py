@@ -154,7 +154,9 @@ def test_one_build_at_a_time(tmp_path: Path, computer) -> None:
 def test_only_the_unattended_check_compiles(monkeypatch: pytest.MonkeyPatch, background: bool, built: bool) -> None:
     from galaius.cli.commands import upgrade
     asked: list[bool] = []
-    check = type("Check", (), {"store": None, "config": type("Config", (), {"native_build": True, "auto_upgrade": True}), "run": lambda self: "up to date"})()
+    followed: list[str] = []   # the launcher, pointed at what the check left
+    store = type("Store", (), {"active": lambda self: "active", "follow": lambda self, runtime: followed.append(runtime)})()
+    check = type("Check", (), {"store": store, "config": type("Config", (), {"native_build": True, "auto_upgrade": True}), "run": lambda self: "up to date"})()
     monkeypatch.setattr(upgrade.UpgradeCheck, "configured", classmethod(lambda _cls: check))
     monkeypatch.setattr(upgrade, "NativeProgram", lambda **_: type("Native", (), {"ensure": lambda self: asked.append(True)})())
     # The desktop app's later version is set up by that same unattended check alone.
@@ -164,7 +166,7 @@ def test_only_the_unattended_check_compiles(monkeypatch: pytest.MonkeyPatch, bac
     extensions: list[bool] = []
     monkeypatch.setattr(upgrade, "EditorExtension", lambda **_: type("Extension", (), {"ensure": lambda self: extensions.append(True)})())
     upgrade.upgrade_check(background=background)
-    assert bool(asked) is built and bool(apps) is built and bool(extensions) is built
+    assert bool(asked) is built and bool(apps) is built and bool(extensions) is built and followed == (["active"] if built else [])
 
 
 def test_the_window_builds_from_its_own_workspace_with_the_compiler_it_names(tmp_path: Path, computer) -> None:
@@ -185,3 +187,25 @@ def test_the_window_builds_from_its_own_workspace_with_the_compiler_it_names(tmp
     said = calls.read_text().splitlines()
     assert said[0] == "rustup toolchain install --profile minimal in ui" and "--package galaius-window" in said[1]
     assert "built here from" in front.ensure() and active.python.with_name("galaius-front").read_text() == "the front crate"
+
+
+def test_the_launcher_is_the_native_program_where_asked_and_only_one_that_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """`native_commands`: on, off, and a program that does not start."""
+    monkeypatch.setenv("XDG_BIN_HOME", str(tmp_path / "bin"))
+    monkeypatch.delenv("GALAIUS_FRONT", raising=False)
+    store = RuntimeStore(root=tmp_path / "store")
+    active = runtime(store, "a" * 40)
+    for name, said in (("galaius", "exit 0"), ("galaius-front", "echo galaius client 1")):
+        (program := active.path / "bin" / name).write_text(f"#!/bin/sh\n{said}\n")
+        program.chmod(0o755)
+    (tmp_path / "bin").mkdir()
+    (launcher := tmp_path / "bin/galaius").symlink_to(active.path / "bin/galaius")
+
+    def stands(asked: bool) -> str:
+        monkeypatch.setattr("galaius.config.switches.switched", lambda name: asked and name == "native_commands")
+        store.follow(active)
+        return launcher.readlink().name
+
+    assert [stands(False), stands(True), stands(True), stands(False)] == ["galaius", "galaius-front", "galaius-front", "galaius"]
+    (active.path / "bin/galaius-front").write_text("#!/bin/sh\nexit 1\n")
+    assert stands(True) == "galaius"

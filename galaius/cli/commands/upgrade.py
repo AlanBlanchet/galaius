@@ -49,6 +49,7 @@ def upgrade_check(background: bool = False) -> None:
         return
     # Compiling takes minutes: the unattended check does it, never one a person is waiting on.
     NativeProgram(store=check.store, enabled=check.config.native_build, server=UpgradeCheck.server()).ensure()
+    check.store.follow(check.store.active())   # the native program just built, or `native_commands` changed since
     # The desktop app, where there is one: its later version, proven here, set up in the person's own folder.
     DesktopApp(store=check.store, server=UpgradeCheck.server()).ensure()
     # The editor's extension, where there is one: the active release's, in place of an older one (`galaius upgrade off` stops it).

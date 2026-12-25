@@ -22,6 +22,15 @@ def front_beside(interpreter: str | Path) -> str | None:
     return str(program)
 
 
+def launches(program: str) -> bool:
+    """Whether `program` can stand where `galaius` is typed: it starts, and says which galaius it is."""
+    try:
+        said = subprocess.run([program, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=PROBE_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return said.returncode == 0 and said.stdout.startswith("galaius ")
+
+
 def native_program() -> str | None:
     """The native program of the active runtime; None where there is none to use, or with a registry outside the home folder (the
     program opens it from there only)."""

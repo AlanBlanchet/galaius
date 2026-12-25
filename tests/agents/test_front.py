@@ -366,6 +366,72 @@ def test_a_front_started_through_a_link_keeps_its_runtime_from_pruning(tmp_path:
             child.wait()
 
 
+def answered_here(computer: Computer, program: str, *arguments: str, **options) -> tuple[int, str, str]:
+    """What `program` says, no Python behind the front: what it leaves to Python fails here."""
+    return computer.said(computer.start(program, *arguments, environment={"GALAIUS_FRONT_CLI": "/bin/false", "GALAIUS_FRONT_WHY": "1"}, **options))
+
+
+@native
+def test_the_listing_says_the_same_without_a_python_process(both):
+    """Runs at work, ended by their exit, by their stream alone or by a signal, a child that names no session, another
+    conversation's, older ones past the limit; asked for the caller's own conversation, for one, for the whole computer."""
+    def scene(computer: Computer, program: str):
+        now = time.time()
+
+        def began(run_id: str, ago: float, **fields) -> None:
+            reg._merge_record_locked(run_id, {"started_at": now - ago, **fields})
+
+        computer.at_work("lead-0001", agent="main", session_id="talk-a")
+        computer.at_work("eng-00001", agent="backend-engineer", parent_run_id="lead-0001")
+        began("lead-0001", 900), began("eng-00001", 800, session_id=None)
+        for run_id, code in (("rev-00001", 0), ("rev-00002", 1), ("rev-00003", -15)):
+            register_run(run_id, session_id="talk-a")
+            began(run_id, 700)
+            computer.answer(run_id, f"Report of {run_id}: ça va, « fini » — ✓ and a line much longer than the sixty characters shown")
+            reg.finish(run_id, exit_code=code, first=0)
+        register_run("told-0001", session_id="talk-a")
+        began("told-0001", 650, pid=2**22 - 7, pid_started=5)
+        computer.answer("told-0001", "Ended with nobody watching.")
+        reg.current_of("told-0001")
+        computer.at_work("other-001", session_id="talk-b")
+        began("other-001", 600)
+        for index in range(4):
+            register_run(f"old-{index:05}", session_id="talk-a")
+            reg.finish(f"old-{index:05}", exit_code=0, first=0)
+            began(f"old-{index:05}", 5000 - index, finished_at=now - 4000 + index)
+        asked = (("--session-id", "talk-a"), ("--session-id", "talk-a", "--limit", "2"), ("--session-id", "eng-00001", "--since", "30m"),
+                 ("--all-sessions",), ("--all-sessions", "--since=all", "--limit=0"))
+        said = [answered_here(computer, program, "agents", "list", *arguments) for arguments in asked]
+        return said + [answered_here(computer, program, "agents", "list", asker="lead-0001")]
+
+    said = both(scene)
+    assert all(rc == 0 and not err for rc, _, err in said), said
+    assert "told-000" in said[0][1] and "other-00" not in said[0][1] and "older runs not shown" in said[1][1] and "old-0000" not in said[2][1] and "other-00" in said[3][1]
+    assert said[5][1] == said[0][1]
+
+
+@native
+def test_a_run_waiting_on_its_agents_is_listed_as_python_lists_it(both):
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main", session_id="talk")
+        computer.at_work("rev", agent="code-reviewer", session_id="talk")
+        with SpawnLine.here().aside("lead", waits_on=["rev", "gone"]):
+            just = answered_here(computer, program, "agents", "list", "--session-id", "talk")
+            with SpawnLine.here()._asides() as asides:
+                asides[0] = asides[0].model_copy(update={"waiting_since": time.time() - 1500})
+            reg.raw_events_path("rev").write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "at it"}]}}) + "\n")
+            return just, answered_here(computer, program, "agents", "list", "--session-id", "talk")
+
+    just, flagged = both(scene)
+    assert just[0] == flagged[0] == 0 and "attend ses agents, place rendue" in just[1] and "attend rev, gone depuis 25 min" in flagged[1], (just, flagged)
+
+
+@native
+@pytest.mark.parametrize("arguments", [("--session-id", "nobody"), ("--since", "yesterday"), ("--foreign",), ("--limit", "-1"), ()])
+def test_a_listing_the_front_cannot_prove_is_python_s(both, arguments: tuple[str, ...]):
+    both(lambda computer, program: computer.said(computer.start(program, "agents", "list", *arguments)))
+
+
 def test_the_rules_both_programs_read_are_settings_of_this_cli():
     assert set(PLACE_RULES.settings_read_at_default) <= set(Config.model_fields)
     assert runs_commands.agents_wait.__defaults__ == (PLACE_RULES.wait_default_timeout,)

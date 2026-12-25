@@ -21,10 +21,10 @@ use crate::rules::RULES;
 pub struct Aside {
     holder: i64,
     holder_started: Option<i64>,
-    run_id: String,
-    since: f64,
+    pub run_id: String,
+    pub since: f64,
     #[serde(default)]
-    waits_on: Vec<String>,
+    pub waits_on: Vec<String>,
     #[serde(default)]
     waiting_since: Option<f64>,
     #[serde(default)]
@@ -54,7 +54,7 @@ impl Aside {
     }
 
     /// When its run began waiting.
-    fn carried_start(&self) -> f64 {
+    pub fn carried_start(&self) -> f64 {
         self.waiting_since.filter(|at| *at != 0.0).unwrap_or(self.since)
     }
 }
@@ -98,15 +98,15 @@ pub fn owners(web_runs: &Path) -> io::Result<HashSet<String>> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a web run without an id"))
 }
 
-/// The runs standing aside as a reader sees them, no lock taken and nothing rewritten: each entry still open and held,
-/// as (run id, when it stepped aside).  A list that cannot be read names none.
-pub fn standing(folder: &AgentsFolder) -> Vec<(String, f64)> {
+/// The runs standing aside as a reader sees them, no lock taken and nothing rewritten: each entry still open and held.
+/// A list that cannot be read names none.
+pub fn standing(folder: &AgentsFolder) -> Vec<Aside> {
     let raw = folder.read(&format!("#{}.state", RULES.aside_state)).ok().flatten().unwrap_or_default();
     let entries: Vec<Entry> = serde_json::from_slice(&raw).unwrap_or_default();
     entries
         .into_iter()
         .filter_map(|entry| match entry {
-            Entry::Aside(aside) if aside.open() && aside.held() => Some((aside.run_id, aside.since)),
+            Entry::Aside(aside) if aside.open() && aside.held() => Some(aside),
             _ => None,
         })
         .collect()

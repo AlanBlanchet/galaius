@@ -8,6 +8,7 @@ use std::process::{Command, ExitCode};
 /// The Python console script to hand a command line to, when it is not the `galaius` file beside this program.
 pub const CLI_OVERRIDE: &str = "GALAIUS_FRONT_CLI";
 
+#[derive(Clone)]
 pub struct Runtime {
     /// The Python CLI (`<root>/bin/galaius`).
     cli: PathBuf,
