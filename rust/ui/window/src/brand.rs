@@ -1,50 +1,110 @@
-//! The platform's identity in the window: its faces (OFL, built in, so every computer draws the same letters) and its mark
-//! in each theme.
+//! What the window wears: the look its server gives (`galaius_ui_core::identity`), else the one built in; its letters, its
+//! mark, and the theme it makes in light and dark.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use galaius_ui_core::tokens::Theme as Mode;
+use galaius_ui_core::client::Server;
+use galaius_ui_core::identity::{Look, Part, Wears};
+use galaius_ui_core::platform::{Kept as _, Store};
+use galaius_ui_core::tokens::{Missing, Theme as Mode, Tokens};
 use gpui_kit::{App, Image, ImageFormat};
 
-/// Files of `window/brand/`, built into the program.
+use crate::theme::Theme;
+use crate::view::HisReads;
+
+/// Files built into the program, by name.
 macro_rules! built_in {
-    ($($file:literal),* $(,)?) => { [$(include_bytes!(concat!("../brand/", $file)).as_slice()),*] };
+    ($folder:literal: $($file:literal),* $(,)?) => { [$(($file, include_bytes!(concat!($folder, $file)).as_slice())),*] };
 }
 
-/// The faces the tokens name (`typography.*-font-family`), each weight the window draws; the last one holds the arrows and
-/// signs of the agents' words that these lack (a browser lends the window no face of its own).
-const FACES: [&[u8]; 10] = built_in!(
-    "fonts/geologica/regular.ttf",
-    "fonts/geologica/medium.ttf",
-    "fonts/geologica/semibold.ttf",
-    "fonts/geologica/bold.ttf",
-    "fonts/nunito/regular.ttf",
-    "fonts/nunito/semibold.ttf",
-    "fonts/nunito/bold.ttf",
-    "fonts/nunito/extrabold.ttf",
-    "fonts/mono/regular.ttf",
-    "fonts/symbols/regular.ttf",
-);
-/// The mark on light grounds, and on dark ones.
-const PICTURES: [&[u8]; 2] = built_in!("mark.svg", "mark-dark.svg");
-const MARK: &[u8] = PICTURES[0];
-const MARK_DARK: &[u8] = PICTURES[1];
+/// The files the built-in look names (`identity/identity.json`; its test).
+const LOOK: [(&str, &[u8]); 6] = built_in!("../../identity/": "Manrope-400.ttf", "Manrope-500.ttf", "Manrope-600.ttf", "Manrope-700.ttf", "mark.svg", "mark-dark.svg");
+/// The faces every look keeps: figures and code, and the arrows and signs of the agents' words that the others lack (a
+/// browser lends the window no face of its own).
+const FACES: [(&str, &[u8]); 2] = built_in!("../brand/fonts/": "mono/regular.ttf", "symbols/regular.ttf");
 
 // The icons the window and its components draw, built in: the ones not listed draw nothing.
 gpui_kit::assets::icon_assets!(
     pub Icons,
-    [Search, ChevronRight, ChevronLeft, ChevronDown, Check, Close, Copy, Eye, EyeOff, File, Minus, Plus, ExternalLink, MessageCircle, Inbox, Folder, Plug, Paperclip, Pause, Square, ArrowDown]
+    [
+        ArrowDown, ArrowLeft, ArrowUp, Bot, Building, Check, ChevronDown, ChevronLeft, ChevronRight, CircleQuestionMark, Close, Copy, ExternalLink, Eye, EyeOff, File, Folder, House, Inbox, Info,
+        KeyRound, LibraryBig, Link, LogOut, Mail, MessageCircle, MessageSquareText, Minus, Monitor, Moon, Paperclip, Pause, Plug, Plus, RefreshCw, Search, Settings, Square, SquarePen, Sun, Trash,
+        TriangleAlert, UserRound, Wallet
+    ]
 );
 
-/// The faces, given to the text system before anything is drawn. A face it refuses leaves the system's own in its place.
-pub fn load_faces(cx: &App) {
-    if let Err(error) = cx.text_system().add_fonts(FACES.iter().map(|face| Cow::Borrowed(*face)).collect()) {
-        log::warn!("the built-in faces did not load ({error}); the system's are used");
+/// Letters the text system draws from now on. A face it refuses leaves the one before it in its place.
+fn give<'a>(faces: impl Iterator<Item = &'a [u8]>, cx: &App) {
+    if let Err(error) = cx.text_system().add_fonts(faces.map(|face| Cow::Owned(face.to_vec())).collect()) {
+        log::warn!("faces that did not load ({error}); the ones before them are used");
     }
 }
 
-/// The mark drawn on `mode`'s grounds.
-pub fn mark(mode: Mode) -> Arc<Image> {
-    Arc::new(Image::from_bytes(ImageFormat::Svg, if mode == Mode::Dark { MARK_DARK } else { MARK }.to_vec()))
+/// The built-in faces, before anything is drawn.
+pub fn load_faces(cx: &App) {
+    give(FACES.iter().chain(&LOOK[..4]).map(|(_, bytes)| *bytes), cx);
+}
+
+/// The look worn, and its files that are not built in.
+#[derive(Clone)]
+pub struct Worn {
+    look: Look,
+    files: HashMap<String, Vec<u8>>,
+}
+
+impl Worn {
+    /// The one its server wore last, else the built-in one.
+    pub fn first(store: &impl Store, server: &Server) -> Self {
+        Self { look: Look::load(store, server).unwrap_or_else(Look::built_in), files: HashMap::new() }
+    }
+
+    /// The one its server wears now, with its files, and kept for the next start; None: the same, or none is given.
+    pub async fn now(&self, reads: &HisReads, store: &impl Store, server: &Server) -> Option<Self> {
+        let look = reads.ask(Wears).await.ok()?;
+        let missing: Vec<String> = look.files().filter(|name| !self.has(&look, name)).cloned().collect();
+        if look == self.look && missing.is_empty() {
+            return None;
+        }
+        let mut files = HashMap::new();
+        for name in missing {
+            files.insert(name.clone(), reads.ask(Part(name)).await.ok()?);
+        }
+        let _ = look.save(store, server);
+        Some(Self { look, files })
+    }
+
+    /// Its faces given to the text system.
+    pub fn load(&self, cx: &App) {
+        give(self.look.faces.iter().filter_map(|face| self.files.get(face)).map(Vec::as_slice), cx);
+    }
+
+    fn has(&self, look: &Look, name: &str) -> bool {
+        look.id == Look::built_in().id && LOOK.iter().any(|(file, _)| *file == name) || look.id == self.look.id && self.files.contains_key(name)
+    }
+
+    /// How it draws in `mode`. A look that lacks what a theme needs is not worn: the built-in one is.
+    pub fn theme(&self, mode: Mode) -> Result<Theme, Missing> {
+        Theme::read(&Tokens::built_in().wearing(&self.look), mode).or_else(|missing| {
+            log::warn!("the look {} is not worn: {missing}", self.look.id);
+            Theme::read(&Tokens::built_in(), mode)
+        })
+    }
+
+    /// The mark on `mode`'s grounds.
+    pub fn mark(&self, mode: Mode) -> Arc<Image> {
+        let built_in = if mode == Mode::Dark { LOOK[5].1 } else { LOOK[4].1 };
+        Arc::new(Image::from_bytes(ImageFormat::Svg, self.files.get(self.look.mark.on(mode)).map_or(built_in, Vec::as_slice).to_vec()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Look, LOOK};
+
+    #[test]
+    fn every_file_of_the_built_in_look_is_built_in() {
+        assert_eq!(Look::built_in().files().map(String::as_str).collect::<Vec<_>>(), LOOK.map(|(name, _)| name));
+    }
 }

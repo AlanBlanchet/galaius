@@ -171,7 +171,7 @@ pub enum Leads {
 /// The screen of every `T`.
 pub struct Board<T> {
     here: Here,
-    theme: Theme,
+    pub theme: Theme,
     pub language: Language,
     reads: Option<HisReads>,
     /// None: not read yet.

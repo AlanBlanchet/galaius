@@ -257,9 +257,8 @@ impl State {
 
     /// `run` opened from another screen, which names it `title`.
     pub fn visit(&mut self, run: String, title: String) -> Event {
-        let now = Utc::now();
         if self.conversation(&run).is_none() {
-            self.visiting = Some(Conversation { run_id: run.clone(), title, state: RunState::Other, started_at: now, updated_at: now, last: String::new(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: None });
+            self.visiting = Some(Conversation::named(run.clone(), title));
         }
         Event::Selected(run)
     }
@@ -606,7 +605,7 @@ mod tests {
 
     fn row(run: &str, state: RunState, minute: u32) -> Conversation {
         let at = Utc.with_ymd_and_hms(2026, 12, 1, 10, minute, 0).unwrap();
-        Conversation { run_id: run.into(), title: run.into(), state, started_at: at, updated_at: at, last: String::new(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: None }
+        Conversation { state, started_at: at, updated_at: at, ..Conversation::named(run.into(), run.into()) }
     }
 
     fn line(text: &str) -> TranscriptItem {

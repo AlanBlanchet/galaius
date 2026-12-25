@@ -1,16 +1,18 @@
-//! The design tokens (`rust/ui/tokens.toml`), built in: read into groups, looked up by their CSS name, written as the CSS
-//! custom properties the web app reads (`Tokens::css`).
+//! The design tokens: the layout's (`rust/ui/tokens.toml`) under those of the look worn (`identity`), read into groups, looked
+//! up by their CSS name, written as the CSS custom properties a web app reads (`Tokens::css`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-/// The file itself, built into every program that draws galaius.
-pub const SOURCE: &str = include_str!("../../tokens.toml");
+use crate::identity::Look;
+
+/// The layout itself, built into every program that draws galaius.
+const SOURCE: &str = include_str!("../../tokens.toml");
 
 /// One token: a size in px (or a weight), or a word (a font family, a colour).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum Value {
     Number(f64),
@@ -18,7 +20,7 @@ pub enum Value {
 }
 
 /// A group of tokens: one table, or one table per named variant (`[variants]` says where each applies).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum Group {
     Plain(BTreeMap<String, Value>),
@@ -30,6 +32,21 @@ pub enum Group {
 pub struct Variants {
     pub selector: String,
     pub default: String,
+}
+
+impl Group {
+    /// `other` laid over it: its tokens take the place of those of the same name, the others stay.
+    fn lay(&mut self, other: &Self) {
+        match (self, other) {
+            (Self::Plain(under), Self::Plain(over)) => under.extend(over.clone()),
+            (Self::Variants(under), Self::Variants(over)) => {
+                for (variant, tokens) in over {
+                    under.entry(variant.clone()).or_default().extend(tokens.clone());
+                }
+            }
+            (under, over) => *under = over.clone(),
+        }
+    }
 }
 
 /// The theme a program draws: the `dark` / `light` variant of the colour groups.
@@ -44,6 +61,17 @@ impl Theme {
         match self {
             Self::Dark => "dark",
             Self::Light => "light",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Dark, Self::Light].into_iter().find(|theme| theme.name() == name)
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
         }
     }
 }
@@ -72,9 +100,16 @@ impl std::fmt::Display for Missing {
 impl std::error::Error for Missing {}
 
 impl Tokens {
-    /// The built-in file (its test proves it parses).
+    /// The built-in layout in the built-in look (their tests prove they parse).
     pub fn built_in() -> Self {
-        Self::parse(SOURCE).expect("tokens.toml is checked by its test")
+        Self::parse(SOURCE).expect("tokens.toml is checked by its test").wearing(&Look::built_in())
+    }
+
+    pub fn wearing(mut self, look: &Look) -> Self {
+        for (name, group) in &look.tokens {
+            self.groups.entry(name.clone()).and_modify(|held| held.lay(group)).or_insert_with(|| group.clone());
+        }
+        self
     }
 
     pub fn parse(source: &str) -> Result<Self, toml::de::Error> {
@@ -169,9 +204,9 @@ mod tests {
     fn the_built_in_file_parses_and_answers_both_themes() {
         let tokens = Tokens::built_in();
         assert_eq!(tokens.number(Theme::Dark, "space", "1").unwrap(), 8.0);
-        assert_eq!(tokens.rgb(Theme::Dark, "color", "neutral-background").unwrap(), 0x1e1a1d);
-        assert_eq!(tokens.rgb(Theme::Light, "color", "neutral-background").unwrap(), 0xffffff);
-        assert_eq!(tokens.text(Theme::Light, "typography", "body-font-family").unwrap(), "Geologica");
+        assert_eq!(tokens.rgb(Theme::Dark, "color", "neutral-background").unwrap(), 0x17_1b22);
+        assert_eq!(tokens.rgb(Theme::Light, "color", "neutral-background").unwrap(), 0xff_ffff);
+        assert_eq!(tokens.text(Theme::Light, "typography", "body-font-family").unwrap(), "Manrope");
     }
 
     #[test]
@@ -204,15 +239,15 @@ mod tests {
     #[test]
     fn css_writes_units_weights_families_and_the_dark_theme_apart() {
         let css = Tokens::built_in().css().unwrap();
-        for line in ["--space-0-5: 0.25rem;", "--space-6: 3rem;", "--radius-2: 8px;", "--typography-body-strong-weight: 500;",
-            "--typography-heading-small-font-size: 1.3125rem;", "--typography-heading-font-family: Nunito;", "--typography-code-font-family: \"JetBrains Mono\";", "--surface-page: #f3f5f6;", "--size-tile: 40px;",
+        for line in ["--space-0-5: 0.25rem;", "--space-6: 3rem;", "--radius-2: 8px;", "--frame-rail: 80px;",
+            "--typography-heading-small-font-size: 1.3125rem;", "--typography-heading-font-family: Manrope;", "--typography-code-font-family: \"JetBrains Mono\";", "--surface-page: #e8ebf0;", "--size-tile: 40px;",
             "html[data-density=compact] {\n  --density-list-gap: 0px;\n  --density-row-pad: 4px;\n}"] {
             assert!(css.contains(line), "{line}");
         }
         let (root, rest) = css.split_once("}\n").unwrap();
         assert!(root.contains("--color-neutral-background: #ffffff;") && root.contains("--density-row-pad: 8px;"));
         let dark = rest.split(":root[data-theme=dark] {").nth(1).unwrap().split('}').next().unwrap();
-        assert!(dark.contains("--color-neutral-background: #1e1a1d;") && !dark.contains("--space-"));
+        assert!(dark.contains("--color-neutral-background: #171b22;") && !dark.contains("--space-"));
     }
 
     /// WCAG 2 contrast of two `0xrrggbb` colours.

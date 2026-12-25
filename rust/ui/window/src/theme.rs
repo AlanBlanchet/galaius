@@ -21,12 +21,15 @@ colours! {
     panel = "color" "neutral-background",
     raised = "color" "neutral-background-weak",
     hover = "color" "neutral-background-hover",
+    strong = "color" "neutral-background-strong",
     text = "color" "neutral-text",
     text_weak = "color" "neutral-text-weak",
     text_strong = "color" "neutral-text-strong",
     border = "color" "neutral-border",
     border_weak = "color" "neutral-border-weak",
+    border_strong = "color" "neutral-border-strong",
     primary = "color" "primary-background-strong",
+    primary_hover = "color" "primary-background-strong-hover",
     primary_ground = "color" "primary-background",
     primary_border = "color" "primary-border",
     primary_text = "color" "primary-text",
@@ -34,7 +37,13 @@ colours! {
     danger = "color" "danger-text",
     danger_ground = "color" "danger-background",
     success = "color" "success-text",
+    success_ground = "color" "success-background",
+    success_strong = "color" "success-background-strong",
+    on_success = "color" "success-text-strong",
     warning = "color" "warning-text",
+    warning_ground = "color" "warning-background",
+    warning_strong = "color" "warning-background-strong",
+    on_warning = "color" "warning-text-strong",
     info = "color" "info-text",
 }
 
@@ -54,10 +63,13 @@ macro_rules! sizes {
 sizes! {
     s4 = "space" "0-5", s8 = "space" "1", s12 = "space" "1-5", s16 = "space" "2", s24 = "space" "3", s32 = "space" "4",
     radius_control = "radius" "2", radius_container = "radius" "3", radius_shell = "radius" "4",
-    mark = "size" "mark", mark_large = "size" "mark-large",
+    rail = "frame" "rail", rail_key = "frame" "rail-key", bar = "frame" "bar", list = "frame" "list", head = "frame" "head",
+    side = "frame" "side", side_least = "frame" "side-least", side_gap = "frame" "side-gap", reading = "frame" "reading", page = "frame" "page", phone = "frame" "phone",
+    tile = "size" "tile", mark = "size" "mark", mark_large = "size" "mark-large",
     caption = "typography" "caption-font-size", caption_line = "typography" "caption-line-height",
     small = "typography" "body-small-font-size", small_line = "typography" "body-small-line-height",
     body = "typography" "body-font-size", body_line = "typography" "body-line-height",
+    title = "typography" "heading-large-font-size", title_line = "typography" "heading-large-line-height",
     heading = "typography" "heading-small-font-size", heading_line = "typography" "heading-small-line-height",
 }
 
@@ -97,7 +109,7 @@ impl Theme {
             }
             roles! {
                 background = page, foreground = text, muted = raised, muted_foreground = text_weak, border = border_weak, input = border,
-                accent = hover, accent_foreground = text_strong, primary = primary, primary_hover = primary, primary_active = primary,
+                accent = hover, accent_foreground = text_strong, primary = primary, primary_hover = primary_hover, primary_active = primary,
                 primary_foreground = on_primary, link = primary_text, link_hover = primary_text, link_active = primary_text,
                 selection = primary_ground, ring = primary_border, caret = text_strong, popover = panel, popover_foreground = text,
                 danger = danger, success = success, warning = warning, info = info, list = panel, list_hover = hover,

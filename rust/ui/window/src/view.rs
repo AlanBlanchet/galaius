@@ -14,6 +14,7 @@ use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
 use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State, LINE_BASE};
 use galaius_ui_core::stream::Update;
+use galaius_ui_core::tokens::Theme as Mode;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
@@ -26,7 +27,7 @@ use web_time::Instant;
 
 use crate::bench::{self, Bench};
 use crate::board::{Board, Card, Leads, Press, Tone};
-use crate::brand;
+use crate::brand::Worn;
 use crate::files::{Attachment, Picture};
 use crate::kit::Drawn;
 use crate::launch::Launch;
@@ -41,6 +42,8 @@ use crate::words::{fill, Language, Words as _};
 const PAGE_AHEAD: usize = 30;
 /// How often what the window shows is kept for the next start, when it changed.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(3);
+/// How often the look is asked again.
+const WORN_EVERY: Duration = Duration::from_secs(600);
 const ROW_HEIGHT: f32 = 64.0;
 const SIDEBAR_WIDTH: f32 = 320.0;
 /// The column of the window's screens, on its left.
@@ -161,6 +164,9 @@ pub struct Galaius {
     projects: Entity<Board<Project>>,
     connectors: Entity<Board<Connector>>,
     pub(crate) state: State,
+    /// The look its server gave, and how it draws in his theme.
+    worn: Worn,
+    wearing: Task<()>,
     pub(crate) theme: Theme,
     /// The language it speaks: his, once he is known.
     pub(crate) language: Language,
@@ -265,7 +271,7 @@ pub struct Galaius {
 }
 
 impl Galaius {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, here: Here, theme: Theme, bench: Option<Bench>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, here: Here, worn: Worn, theme: Theme, bench: Option<Bench>) -> Self {
         let server = here.server();
         // A kept session draws the window at once: what it showed last time (its reads refresh it), never a sign-in card.
         let state = if here.session(&server).is_some() { State::starting(Snapshot::load(&here, &server)) } else { State::default() };
@@ -322,7 +328,9 @@ impl Galaius {
             projects: Self::board(here, &theme, language, window, cx),
             connectors: Self::board(here, &theme, language, window, cx),
             state,
-            mark: brand::mark(theme.mode),
+            mark: worn.mark(theme.mode),
+            worn,
+            wearing: Task::ready(()),
             theme,
             language,
             here,
@@ -520,10 +528,47 @@ impl Galaius {
                     view.state.project = None;
                     view.receive(Event::SignedIn(bootstrap), cx);
                     view.show(view.screen, cx);
+                    view.wear(cx);
                 }
                 Err(error) => view.receive(Event::SignInFailed(error), cx),
             });
         });
+    }
+
+    /// The look his server gives, now and as it changes.
+    fn wear(&mut self, cx: &mut Context<Self>) {
+        self.wearing = cx.spawn(async move |view, cx| loop {
+            let Ok(Some((worn, reads, here, server))) = view.read_with(cx, |view, _| Some((view.worn.clone(), view.reads.clone()?, view.here, view.server.clone()))) else { return };
+            if let Some(worn) = worn.now(&reads, &here, &server).await {
+                if view.update(cx, |view, cx| view.dress(worn, view.theme.mode, cx)).is_err() {
+                    return;
+                }
+            }
+            cx.background_executor().timer(WORN_EVERY).await;
+        });
+    }
+
+    /// Everything drawn in `worn`, light or dark.
+    fn dress(&mut self, worn: Worn, mode: Mode, cx: &mut Context<Self>) {
+        let Ok(theme) = worn.theme(mode) else { return };
+        worn.load(cx);
+        theme.apply(cx);
+        self.mark = worn.mark(mode);
+        (self.worn, self.theme) = (worn, theme);
+        self.manner(cx);
+    }
+
+    /// Its theme and its language given to each of its parts.
+    fn manner(&mut self, cx: &mut Context<Self>) {
+        let (theme, language) = (self.theme.clone(), self.language);
+        self.for_you.update(cx, |board, _| (board.theme, board.language) = (theme.clone(), language));
+        self.projects.update(cx, |board, _| (board.theme, board.language) = (theme.clone(), language));
+        self.connectors.update(cx, |board, _| (board.theme, board.language) = (theme.clone(), language));
+        if let Some(read) = &self.read {
+            read.update(cx, |read, _| (read.theme, read.language) = (theme.clone(), language));
+        }
+        self.list_changed(cx);
+        cx.refresh_windows();
     }
 
     /// An event into the state, and what the window shows of it.
@@ -2149,10 +2194,7 @@ impl Render for Galaius {
             self.language = language;
             self.search.update(cx, |search, cx| search.set_placeholder(language.search(), window, cx));
             self.composer.update(cx, |composer, cx| composer.set_placeholder(language.write(), window, cx));
-            self.list_changed(cx);
-            self.for_you.update(cx, |board, _| board.language = language);
-            self.projects.update(cx, |board, _| board.language = language);
-            self.connectors.update(cx, |board, _| board.language = language);
+            self.manner(cx);
         }
         let theme = self.theme.clone();
         let body = match self.state.phase.clone() {
@@ -2533,7 +2575,7 @@ mod tests {
         assert!(status_line("seven_day limit: allowed_warning") && status_line("five_hour limit: rejected; resets 2026-10-04T19:00:00+00:00"));
         assert!(!status_line("La limite: 3 appels") && !status_line("PRET"));
         let at = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
-        let row = |last: &str, ended_why: Option<&str>| Conversation { run_id: "r".into(), title: "t".into(), state: RunState::Stopped, started_at: at, updated_at: at, last: last.into(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: ended_why.map(str::to_owned) };
+        let row = |last: &str, ended_why: Option<&str>| Conversation { state: RunState::Stopped, started_at: at, updated_at: at, last: last.into(), ended_why: ended_why.map(str::to_owned), ..Conversation::named("r".into(), "t".into()) };
         assert_eq!(preview(&row("seven_day limit: allowed_warning", None), French), "");
         assert_eq!(preview(&row("seven_day limit: rejected", Some("usage_limit")), French), "Limite d’usage atteinte");
         assert_eq!(preview(&row("## **Fait** : 3 fichiers", None), French), "Fait : 3 fichiers");

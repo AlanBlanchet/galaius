@@ -68,8 +68,8 @@ fn place(item: &Waiting, language: Language) -> Option<(String, Press)> {
 
 pub struct Opened {
     here: Here,
-    theme: Theme,
-    language: Language,
+    pub(crate) theme: Theme,
+    pub(crate) language: Language,
     reads: HisReads,
     item: Waiting,
     /// The answer he took.
