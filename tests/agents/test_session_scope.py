@@ -204,23 +204,34 @@ def test_cli_spawn_harness_scope_and_explicit_scope_reach_registry(monkeypatch, 
 
 
 #: How long the real command may take: its start alone took 42 s on a computer its agents kept busy (2026-12-24).
-CLI_SECONDS = 80
+CLI_SECONDS = 120
+
+#: The real command, its own 20 s for reading the runs widened: those are for a person who waits, and on a busy computer the 218 runs here
+#: take longer (2026-12-25), which says nothing of whose runs it lists.
+CLI = [sys.executable, "-c", f"""
+import sys
+from galaius.cli.app import main
+from galaius.cli.commands.agents import runs
+runs.LIST_PATIENCE = {CLI_SECONDS - 20}
+sys.argv[0] = "galaius"
+sys.exit(main())
+"""]
 
 
 def test_actual_cli_process_reads_scoped_registry_without_vendor_launch():
     recorded("visible-a", "conversation-a")
     for index in range(217):
         recorded(f"hidden-{index}", "conversation-b")
-    result = subprocess.run([str(Path(sys.executable).with_name("galaius")), "agents", "list", "--session-id", "conversation-a"],
+    result = subprocess.run([*CLI, "agents", "list", "--session-id", "conversation-a"],
                             capture_output=True, text=True, timeout=CLI_SECONDS)
     assert result.returncode == 0, result.stderr
     assert "visible-a" in result.stdout and "hidden-" not in result.stdout
-    command = [str(Path(sys.executable).with_name("galaius")), "agents", "list"]
+    command = [*CLI, "agents", "list"]
     missing = subprocess.run(command, capture_output=True, text=True, timeout=CLI_SECONDS)
     assert missing.returncode == 2 and "Session identity required" in missing.stderr
     assert "hidden-" not in missing.stdout
     every = subprocess.run([*command, "--all-sessions"], capture_output=True, text=True, timeout=CLI_SECONDS)
-    assert every.returncode == 0
+    assert every.returncode == 0, every.stderr
     assert sum("hidden-" in line for line in every.stdout.splitlines()) == 217 and "visible-a" in every.stdout
 
 

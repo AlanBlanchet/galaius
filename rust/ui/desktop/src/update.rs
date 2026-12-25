@@ -6,6 +6,7 @@
 //! over to it at start; on Windows the setup (installed for the person alone) runs silently at the next start. A kept
 //! program that did not get as far as its window once is refused for good, and the installed one opens.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use galaius_ui_core::client::Server;
@@ -53,9 +54,14 @@ fn kept() -> Option<(String, PathBuf)> {
     found
 }
 
-/// First thing at start: a later kept version takes this start over (never returns then). A kept version that was
+/// Whether a later version is kept, for the next time he opens the app.
+pub fn waits() -> bool {
+    kept().is_some()
+}
+
+/// A later kept version takes this program's place, started with `words` (never returns then). A kept version that was
 /// tried once and never said it started well is refused instead.
-pub fn hand_over() {
+pub fn hand_over(words: &[OsString]) {
     let Some((_, file)) = kept() else { return };
     let Some(folder) = file.parent() else { return };
     if std::env::current_exe().ok().is_some_and(|own| own == file) {
@@ -69,11 +75,10 @@ pub fn hand_over() {
     if std::fs::write(&tried, b"").is_err() {
         return;
     }
-    let words: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(unix)]
     {
         // The same process becomes the kept program; back here only when it could not start.
-        let failed = std::os::unix::process::CommandExt::exec(std::process::Command::new(&file).args(&words));
+        let failed = std::os::unix::process::CommandExt::exec(std::process::Command::new(&file).args(words));
         eprintln!("galaius-desktop: the kept version did not start ({failed}); this one opens");
         refuse(folder);
     }

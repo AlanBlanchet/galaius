@@ -130,7 +130,7 @@ fn text(on: &On<Runs>, key: Text, text: &StepText, code: bool, items: &mut Vec<I
     let words = masked(&text.text);
     let whole = on.data.whole.contains(&key);
     let (shown, cut) = if whole { (words.clone().into_owned(), false) } else { head(&words) };
-    items.push(if code { Item::Code(shown) } else { Item::Prose(shown) });
+    items.push(if code { Item::Code(shown, String::new()) } else { Item::Prose(shown) });
     if cut || whole || text.clipped {
         let going = whole && text.clipped && key.1.is_some_and(|(step, _)| !on.data.steps.contains_key(&(key.0.clone(), step)));
         let words = if going { on.language.reading_run() } else if whole { on.language.show_less() } else { on.language.read_all() };

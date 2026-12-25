@@ -647,7 +647,7 @@ fn signing(on: &On<Billing>, signing: &Signing) -> Over<Billing> {
         }
         ("waiting", Some(page), Some(code), _) => {
             items.push(Item::Words(Word::quiet(fill(language.enter_code(), &signing.name))));
-            items.push(Item::Code(code.clone()));
+            items.push(Item::Code(code.clone(), String::new()));
             items.push(Item::Keys(vec![Key::new(language.open_page(), Act::Out(page.clone())).icon(IconName::ExternalLink), Key::new(language.copy_code(), Act::Copy(code.clone())).icon(IconName::Copy)]));
             items.push(Item::Words(Word::quiet(fill(language.waiting_code(), &signing.name))));
         }

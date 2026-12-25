@@ -55,7 +55,7 @@ fn pieces(words: &str) -> Vec<String> {
 }
 
 /// `words` as a block of code of no language, whatever fences they hold themselves.
-pub(crate) fn verbatim(words: &str) -> String {
+fn verbatim(words: &str) -> String {
     format!("~~~~~~~~\n{words}\n~~~~~~~~")
 }
 

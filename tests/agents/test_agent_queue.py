@@ -729,7 +729,8 @@ def test_a_resume_that_died_saying_nothing_still_records_its_stderr(monkeypatch)
 
 def test_two_runs_queued_at_once_are_drained_by_one_dispatcher_process(monkeypatch, request):
     """Each message hands its run to the PC's one dispatcher (started once), which drains every run handed to it, each
-    in a thread of its own, then ends once nothing is left."""
+    in a thread of its own, then ends once nothing is left. The Python one: the native one's own test is `turns/test_native_hub.py`."""
+    monkeypatch.setenv("GALAIUS_FRONT", "off")
     ensure = agent_queue.ensure_dispatcher_locked
     provider = setup_queue(monkeypatch)
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", ensure)
@@ -1243,14 +1244,14 @@ def test_a_turn_in_line_rests_until_something_it_waits_on_moves(monkeypatch, mov
             asked.append(run_id)
             return waits[len(asked) - 1]
 
-    def rest(run_id: str, seconds: float) -> None:
+    def rest(seconds: float) -> None:
         rests.append(seconds)
         if moves == "queue" and len(rests) == 2:
             agent_queue.cancel_pending_locked("r1")
         if moves == "record" and len(rests) == 2:
             reg.save_run(reg.get_run("r1").model_copy(update={"name": "renamed"}))
 
-    monkeypatch.setattr(agent_queue.parking.PARKING, "rest", rest)
+    monkeypatch.setattr(agent_queue.time, "sleep", rest)
     if moves == "time":
         monkeypatch.setattr(agent_queue, "WHOLE_LOOK_SECONDS", 0.0)
     agent_queue._rest_in_line("r1", Line(), read, 3.0)
@@ -1418,6 +1419,31 @@ def test_a_persons_expired_message_is_logged_shown_in_the_runs_transcript_and_fa
     assert any("r1" in record.getMessage() and message_id in record.getMessage() and "5.0 h" in record.getMessage() for record in caplog.records)
     told = [event for event in reg.read_messages("r1") if event.kind == "error" and "not delivered" in (event.text or "")]
     assert len(told) == 1 and reg.get_run("r1").status == "failed"
+
+
+def test_the_queues_are_swept_at_the_first_look_after_the_dispatcher_died(monkeypatch):
+    """Every run of the computer waits on it: none waits out `QUEUES_SWEPT_SECONDS` for the next one."""
+    from galaius.agents.turns import handback
+    import subprocess
+    swept: list[int] = []
+    monkeypatch.setattr(agent_queue, "revive_orphans", lambda **_: swept.append(1) or [])
+    watch = handback.EndWatch()
+    watch.tick()
+    alive = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    hub = agent_queue.Hub(pid=alive.pid, started=agent_queue.process_started(alive.pid), token="t", interpreter="x")
+    try:
+        agent_queue._hub_change(lambda _: agent_queue.Hubs(current=hub, runs={"t": ("a",)}))
+        watch.tick()
+        assert len(swept) == 1, "it runs"
+    finally:
+        alive.kill()
+        alive.wait()
+    watch.tick()
+    watch.tick()
+    assert len(swept) == 2, "gone: swept at once, and not again at every look"
+    agent_queue._hub_change(lambda _: agent_queue.Hubs(current=hub.model_copy(update={"token": "u"}), runs={"u": ()}))
+    watch.tick()
+    assert len(swept) == 2, "gone with nothing left"
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the process list is /proc")

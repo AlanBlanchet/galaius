@@ -6,7 +6,7 @@ use std::io;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-use crate::folder::AgentsFolder;
+use crate::folder::{AgentsFolder, Stamp};
 use crate::rules::RULES;
 
 /// One JSON file per run.
@@ -57,6 +57,11 @@ impl RunRecord {
     /// or a relaunch due; this front leaves those to Python, which can only make it hand over earlier.
     pub fn at_work(&self) -> bool {
         RULES.at_work.contains(&self.status) && self.process_running()
+    }
+
+    /// `AgentRun.working`.
+    pub fn on_a_turn(&self) -> bool {
+        matches!(self.status.as_str(), "running" | "waiting") && self.process_running()
     }
 
     /// Its recorded process still runs and is still that process (`AgentRun.process_running`).
@@ -128,10 +133,48 @@ impl Stored for Queue {
 }
 
 impl Queue {
+    fn states(&self) -> impl Iterator<Item = (&serde_json::Value, &str)> {
+        self.items.iter().map(|item| (item, item.get("state").map_or("pending", |state| state.as_str().unwrap_or(""))))
+    }
+
+    /// Whether an item waits or is being delivered (`agent_queue.ACTIVE`).
+    pub fn active(&self) -> bool {
+        self.states().any(|(_, state)| matches!(state, "pending" | "running"))
+    }
+
+    /// Whether an item waits whose pause before its next try is over (`agent_queue._due`).
+    pub fn due(&self, now: f64) -> bool {
+        self.states().any(|(item, state)| state == "pending" && item.get("not_before").and_then(serde_json::Value::as_f64).is_none_or(|at| at <= now))
+    }
+
     /// Whether an item may be waiting to be read (`state` pending, its default): which ones a turn at work reads is
     /// Python's to say.  A queue of a version this front does not know counts as waiting.
     pub fn may_hold_a_message(&self) -> bool {
         self.version != 1 || self.items.iter().any(|item| item.get("state").is_none_or(|state| state == "pending"))
+    }
+}
+
+/// A run's file as last read, read again only once it changed.
+#[derive(Debug)]
+pub struct Kept<T> {
+    stamp: Option<Stamp>,
+    /// None: there is none, or it cannot be understood.
+    file: Option<T>,
+}
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self { stamp: None, file: None }
+    }
+}
+
+impl<T: Stored> Kept<T> {
+    pub fn now(&mut self, folder: &AgentsFolder, run_id: &str) -> Option<&T> {
+        let stamp = folder.stamp(&format!("{run_id}{}", T::SUFFIX)).ok().flatten();
+        if stamp.is_none() || stamp != self.stamp {
+            (self.stamp, self.file) = (stamp, T::read(folder, run_id).ok().flatten());
+        }
+        self.file.as_ref()
     }
 }
 
@@ -141,7 +184,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn folder() -> (tempfile::TempDir, AgentsFolder) {

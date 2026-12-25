@@ -72,6 +72,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents.turns import parking
+from galaius.agents.turns.deciding import Host
 from galaius.agents.spawn_wait import POLL_SECONDS, YIELDED, published, verdict
 from galaius.agents.catalog import relations
 from galaius.agents.turns.critic_rounds import CriticRounds, turn_of
@@ -85,12 +86,14 @@ from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.agents.policy import PAUSED_ROLES, TOOL_PREFIX, Policy, PolicyError, policy_path
 from galaius.agents.providers import provider_for
 from galaius.agents.catalog.vocabulary import TouchScope
+from galaius.agents.gateway.holder_asks import HolderAsks
 from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, launch_pin, load_policy, refuse_model, resolve_role, run_agent, tools_of
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.config.user import UserConfig
 from galaius.isolation.fence import FenceSpec
 from galaius.machine.web_runs import WebRuns
+from galaius.host.front import front_beside
 from galaius.host.paths import UserPaths
 from galaius.host.processes import process_exited, process_started, share_malloc_arenas, sleeps_in_shell
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
@@ -216,9 +219,12 @@ class Spawn(BaseModel):
     #: The login a run started again was on (program, subscription; None its PC's own): its walk's own, every other one read
     #: under his shares before it is taken (`run_agent`'s `asked_on`). None: this ask is the start.
     asked_on: tuple[str, UUID | None] | None = None
+    #: Its server named this role to the run asking, which lacks a connector it has (`HolderAsks`): called though its relations do not
+    #: name that run's role, in a run of its own.
+    holder: bool = False
     #: Its fields `start` passes to `run_agent` other than by their own names.
     NOT_RUN_ARGUMENTS: ClassVar[frozenset[str]] = frozenset({"task", "provider", "session_id", "for_run", "single", "continues", "helper",
-                                                             "cross_project", "relaunches", "fresh", "asker"})
+                                                             "cross_project", "relaunches", "fresh", "asker", "holder"})
 
     @classmethod
     def relaunching(cls, run: reg.AgentRun) -> Spawn:
@@ -257,7 +263,11 @@ class Spawn(BaseModel):
             raise ValueError(f"run {calling.run_id} asks this spawn: an empty --parent-run-id or a cleared GALAIUS_PARENT_RUN_ID "
                              "would start a run outside its tree, its report reaching no one. Spawn it plainly: it reports "
                              f"to {calling.run_id[:8]}.")
-        return cls(parent_run_id=parent, asker=asker, **fields)
+        spawn = cls(parent_run_id=parent, asker=asker, **fields)
+        if parent is None or parent != asker.run_id or (found := spawn.relation()) is None or found[1] is not None:
+            return spawn
+        told = HolderAsks.told(parent, found[0])   # read here once: never under the line's lock
+        return spawn.model_copy(update={"holder": told, "fresh": spawn.fresh or told})   # the server knows it by the run that asked: its parent
 
     @staticmethod
     def named_run(argument: str, named: str | None) -> str | None:
@@ -298,7 +308,8 @@ class Spawn(BaseModel):
         - a role whose own relations name its role among their callers by name, at that role's head
           (`Policy.named_caller`: another lead; a parent pinning that role at an earlier revision starts the earlier
           one, refused);
-        - its own role at its own revision or its head, on this PC (`_own_role`: a hand-off, a helper).
+        - its own role at its own revision or its head, on this PC (`_own_role`: a hand-off, a helper);
+        - the agent its server named when it asked for a connector it lacks (`HolderAsks`), at its role's head, as its own child.
         A start its launch could not resolve (namings that disagree, an unknown role, a revision the catalog cannot answer
         for) is refused with the launch's own reason. A community entry starts on this PC only (the peer path carries no
         entry), and another PC takes a role by its name alone and starts its own head of it: the role is named there as
@@ -354,6 +365,8 @@ class Spawn(BaseModel):
             placed = machine is None or agent is not None   # another PC takes a role by its name alone
             if placed and (policy.among_delegates(own, role, pin, by_name=machine is not None) or policy.named_caller(caller, role, pin)
                            or (caller is not None and policy.open_to_all(role, pin))):
+                return False, None
+            if machine is None and parent == asker.run_id and policy.at_head(role, pin) and HolderAsks.told(asker.run_id, role):
                 return False, None
             if role in named and not policy.at_head(role, pin):
                 said = f"this start resolves to {role} at another revision than its head (the one its parent run or agent_ref pins); "
@@ -570,7 +583,10 @@ class Spawn(BaseModel):
         if (resolved := self._role()) is None:
             return None
         policy, role, _ = resolved
-        return role, policy.relation(role, self.asker.role, person=self.asker.person)
+        relation = policy.relation(role, self.asker.role, person=self.asker.person)
+        if relation is None and self.holder:
+            relation = policy.relations[role][0]
+        return role, relation
 
     def taken_over(self) -> frozenset[str]:
         """The run it takes over (`taking_over`), read before the line's lock (it reads run records under their own
@@ -1134,13 +1150,10 @@ class LineGates(BaseModel):
 
 
 def native_program() -> str | None:
-    """The native program of the active runtime (`rust/front`), beside its interpreter; None where it holds none (no
-    release ships it yet), off Linux, switched off (`GALAIUS_FRONT=off`), or with a registry outside the home folder (the
-    program opens it from there only)."""
-    program = Path(active_interpreter()).with_name(PLACE_RULES.line.native_program)
-    if sys.platform != "linux" or os.environ.get("GALAIUS_FRONT") == "off" or not program.is_file() or not os.access(program, os.X_OK):
-        return None
-    return str(program) if reg.agents_dir().is_relative_to(Path.home()) else None
+    """The native program of the active runtime (`host.front`); None where there is none to use, or with a registry outside the
+    home folder (the program opens it from there only)."""
+    program = front_beside(active_interpreter())
+    return program if program is not None and reg.agents_dir().is_relative_to(Path.home()) else None
 
 
 class TakenOver(RuntimeError):
@@ -1763,7 +1776,7 @@ class SpawnLine(BaseModel):
         if exempt and self._rule_hold(run) is None and (self._unheld(run) or self._memory_hold() is None):
             yield True
             return
-        me = os.getpid()
+        me = Host.holder()
         with reg.pinned_registry(), self._places() as places:
             # One never held for a place still never spends a login at his share (his own turn asks all the same), nor starts
             # past the memory's soft limit.
@@ -1778,16 +1791,18 @@ class SpawnLine(BaseModel):
                 places.insert(self._rank(places, place), place)
                 places[:] = RunPriorities.seen().order(places)
             index = places.index(place)
-            said = Hold.said(self._every_login(run, hold)) if hold is not None else ""
-            if place.state == "waiting" and place.said != said:
-                places[index] = place = place.model_copy(update={"said": said})
+            holds = self._every_login(run, hold) if hold is not None else ()   # what the native dispatcher waits on (`rust/front`, `Place::recheck`)
+            said = Hold.said(holds) if holds else ""
+            if place.state == "waiting" and (place.said, place.holds) != (said, holds):
+                places[index] = place = place.model_copy(update={"said": said, "holds": holds})
             head = next((other for other in places if other.queued()), None)
             # At the head, it publishes as a full waiter does: with a resumed turn first in line and silent, every lean
             # waiter read the line as headless and started its 300 MB full waiter every 30 s (2026-11-26, ten of them
             # held two cores).
             admitted = hold is None and place.state == "waiting" and (exempt or self._judged(places, run.parent_run_id, first=head is place))
             if admitted:
-                places[index] = place.model_copy(update={"state": "starting", "holder": me, "holder_started": process_started(me)})
+                starter = os.getpid()   # gone before the turn is on record, its place goes with it
+                places[index] = place.model_copy(update={"state": "starting", "holder": starter, "holder_started": process_started(starter)})
         try:
             yield admitted
         finally:

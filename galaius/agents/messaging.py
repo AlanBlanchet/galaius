@@ -356,8 +356,8 @@ def _queue_message(
             # A PERSON writing to a run that no longer runs IS his « Continuer » (`prepare_continue`): the
             # vendor answers the turn itself, instead of what this PC remembers of an earlier refusal
             # answering for it. Only a person's — an agent's message would ask again on every send
-            # (the account switched, then « continue » typed: the button's path was the only
-            # one that dropped the memory, so the message was refused « … is in quota cooldown »).
+            # (the account switched, then « continue » typed: the button's path
+            # was the only one that dropped the memory, so the message was refused « … is in quota cooldown »).
             if reg.get_run(speaker) is None:
                 run.prepare_continue()
             # A turn resumed as it was begun (`QueuedTurn.policed` False: an editor conversation's) has no policy to read.

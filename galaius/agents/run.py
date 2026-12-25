@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict
 
 from galaius.agents.limits import admission
 from galaius.agents import agent_queue
-from galaius.agents.turns import parking
+from galaius.agents.turns import deciding, parking
 from galaius.agents import registry as reg
 from galaius.agents.limits import usage_asks, walk
 from galaius.agents.limits import quota
@@ -609,8 +609,8 @@ def _noted_until(provider: str, model: str, logins: Sequence[UUID | None]) -> fl
 
 def _own_login_takes(provider: AgentProvider, model: str, options: Sequence[RunSubscription]) -> bool:
     """Whether a start offered only logins of `provider` that take no turn (`_takes_no_turn`) runs on this PC's own login instead: a
-    CLI login that answers (no hold, no refusal of `model` there), same program before any other (a subscription at its
-    stop sent the start to another program while this PC's own login answered). Owner 2026-11-20 « The harness should
+    CLI login that answers (no hold, no refusal of `model` there), same program before any other (a subscription
+    at its stop sent the start to another program while this PC's own login answered). Owner 2026-11-20 « The harness should
     never dissalow if i have any form of usage »: a start never waits or fails while a login of his has usage."""
     return (bool(options) and not _keyed(provider) and bool(provider.auth_home_env)
             and all(_takes_no_turn(provider.name, option) for option in options)
@@ -1389,7 +1389,7 @@ class ContinuationHandle:
     """
 
     def __init__(
-        self, run_id: str, process: subprocess.Popen, raw_index: int,
+        self, run_id: str, process: subprocess.Popen | deciding.Hosted, raw_index: int,
         stderr_file: BinaryIO, lifecycle_token: str,
     ) -> None:
         self.run_id = run_id
@@ -1474,7 +1474,9 @@ def _reap_continuation(lifecycle: ContinuationHandle) -> None:
 
 
 def _reaped(lifecycle: ContinuationHandle) -> ContinuationHandle:
-    """`lifecycle` with the reaper that collects its child started."""
+    """`lifecycle` with the reaper that collects its child started; the native dispatcher collects its own (`deciding.Host`)."""
+    if isinstance(lifecycle.process, deciding.Hosted):
+        return lifecycle
     lifecycle.reaper = threading.Thread(target=_reap_continuation, args=(lifecycle,),
                                         name=f"galaius-agent-reaper-{lifecycle.run_id[:8]}", daemon=True)
     lifecycle.reaper.start()
@@ -1499,6 +1501,13 @@ def adopt_continuation(turn: parking.Turn) -> ContinuationHandle:
     """The lifecycle of a turn this process kept while parked, its reaper started again."""
     os.set_inheritable(turn.stderr_fd, False)
     return _reaped(ContinuationHandle(turn.run_id, Adopted(turn.pid), turn.raw_index, os.fdopen(turn.stderr_fd, "r+b"), turn.lifecycle_token))
+
+
+def ended_continuation(turn: deciding.Turn, code: int | None, stderr: str) -> ContinuationHandle:
+    """The turn the native dispatcher started and collected, recorded as its reaper records one."""
+    lifecycle = ContinuationHandle(turn.run_id, deciding.Collected(turn.pid, code), turn.raw_index, deciding.ended_output(stderr), turn.lifecycle_token)
+    _reap_continuation(lifecycle)
+    return lifecycle
 
 
 def restore_folder(run: reg.AgentRun, provider: AgentProvider, session_id: str, environment: Mapping[str, str], *, record_locked: bool = False) -> None:
@@ -1577,24 +1586,26 @@ def _spawn_turn(
     settings = Config()
     env = provider.child_environment(reg.participant_environment(env), mcp_wait_seconds=settings.agent_mcp_startup_wait_seconds,
                                      mcp_connect_seconds=settings.agent_mcp_connect_seconds)
-    sink = reg.open_raw_events(run.run_id, append=True)
+    command, cwd = contained(_fenced(spawnable(argv, env), run.fence, provider, run.run_id), run_id=run.run_id), run.cwd or "."
     stderr_file = tempfile.TemporaryFile()
     try:
-        process = subprocess.Popen(
-            contained(_fenced(spawnable(argv, env), run.fence, provider, run.run_id), run_id=run.run_id), cwd=run.cwd or ".", env=env,
-            stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE, stdout=sink, stderr=stderr_file,  # never the launcher's stdin (`AheadLaunch.start`)
-            **process_group_options(),
-        )
+        if deciding.Host.here is not None:
+            process = deciding.Host.here.start(run.run_id, command, cwd=cwd, env=env, stdin=stdin)
+        else:
+            with reg.open_raw_events(run.run_id, append=True) as sink:   # the child holds its own descriptor of it
+                process = subprocess.Popen(
+                    command, cwd=cwd, env=env,
+                    stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE, stdout=sink, stderr=stderr_file,  # never the launcher's stdin (`AheadLaunch.start`)
+                    **process_group_options(),
+                )
+            if stdin is not None:
+                with suppress(BrokenPipeError):   # it ended before reading its turn: its stream and exit status say how
+                    process.stdin.write(stdin)
+                with suppress(BrokenPipeError):
+                    process.stdin.close()
     except BaseException:
         stderr_file.close()
         raise
-    finally:
-        sink.close()
-    if stdin is not None:
-        with suppress(BrokenPipeError):   # it ended before reading its turn: its stream and exit status say how
-            process.stdin.write(stdin)
-        with suppress(BrokenPipeError):
-            process.stdin.close()
     begin_turn = reg.begin_turn_locked if record_locked else reg.begin_turn
     current = begin_turn(
         run.run_id, pid=process.pid, model=model,
@@ -1878,6 +1889,7 @@ async def run_agent(
     origin: reg.RunOrigin | None = None,
     asked_on: tuple[str, UUID | None] | None = None,
     own_task: str = "",
+    project_id: UUID | None = None,
 ) -> RunHandle:
     """Spawn an agent run and register it, returning as soon as it is alive. `reasoning`: the effort a person set on this
     conversation, over its role's.
@@ -1895,6 +1907,9 @@ async def run_agent(
     (`_quota_probe`) is looked through: a caller that has the run to show answers there, and what follows (a refused candidate
     giving way to the next ranked one, the end of the walk, a start that fails) is the run's own, read on its record. Called under
     the caller's own `run_id` only (`named`): a child started ahead brings an id of its own, so no id is promised before the walk ends.
+
+    ``project_id`` is the project the start names (`AgentStartSpec.project`): its team is on the first card (`relations.card`),
+    drawn before the server hears of the run.
 
     ``profile`` names one of the OPERATOR's own profiles (``GALAIUS_PROFILE_*`` in config),
     deciding what this agent runs on — so the critic can sit on a local model while the reviewer
@@ -2343,7 +2358,7 @@ async def run_agent(
             child = reg.AgentRun(run_id=child_id, provider=candidate_provider.name, name=label, agent=agent, task=task,
                                  parent_run_id=parent, asked_by=asked_by, inherited_asks=dict(inherited_asks or {}),
                                  started_at=time.time())
-            return f"{brief}{relations.card(child)}\n\n{task}"
+            return f"{brief}{relations.card(child, project_id=project_id)}\n\n{task}"
         # argv built AFTER the model is decided: used to build first with raw text, so a criterion,
         # a `@profile` or a routed `ollama/x` id reached the binary unresolved while the resolved
         # name went only into the env and run record.

@@ -517,6 +517,10 @@ fn member_page(on: &On<Library>, team: &Team, id: &str, main: bool, name: &str, 
 impl Place for Library {
     type Data = Self;
 
+    fn left(data: &mut Self) {
+        data.book.left();
+    }
+
     fn draws(address: &str) -> bool {
         at(address).is_some()
     }

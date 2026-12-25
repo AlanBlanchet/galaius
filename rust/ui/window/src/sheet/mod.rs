@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -11,6 +12,7 @@ use galaius_ui_core::client::{said_of, Error};
 use galaius_ui_core::lists::Named;
 use galaius_ui_core::platform::Pending;
 use gpui_kit::assets::IconName;
+use gpui_kit::Image;
 
 pub use crate::board::Tone;
 use crate::view::HisReads;
@@ -32,6 +34,9 @@ pub trait Place: 'static {
     fn reads(on: &On<Self::Data>) -> Vec<Read<Self::Data>>;
 
     fn page(on: &On<Self::Data>) -> Page<Self::Data>;
+
+    /// He went to another place: what only held for this visit goes.
+    fn left(_data: &mut Self::Data) {}
 }
 
 /// Where he is on a place, and what it knows.
@@ -213,11 +218,13 @@ pub struct After<D> {
     pub act: Act<D>,
     /// The fields emptied.
     pub clears: Vec<String>,
+    /// A file handed over to him: its name, its bytes.
+    pub hand: Option<(String, Vec<u8>)>,
 }
 
 impl<D> Default for After<D> {
     fn default() -> Self {
-        Self { put: None, act: Act::Rest, clears: Vec::new() }
+        Self { put: None, act: Act::Rest, clears: Vec::new(), hand: None }
     }
 }
 
@@ -321,8 +328,10 @@ pub enum Item<D> {
     Head(String),
     /// Written words, as a document.
     Prose(String),
-    /// Words to take as they are.
-    Code(String),
+    /// Words to take as they are, and what they are written in.
+    Code(String, String),
+    /// A picture, as large as its place lets it be.
+    Picture(Arc<Image>),
     Field(Field<D>),
     /// One of several: its name, then each, the one in force lit.
     Choice(String, Vec<Key<D>>),
@@ -372,6 +381,8 @@ pub struct Line<D> {
     pub face: Face,
     pub title: String,
     pub words: Vec<Word>,
+    /// Said on hover: what it means.
+    pub about: String,
     /// At its right: how it stands.
     pub aside: Vec<Word>,
     pub meters: Vec<Meter>,
@@ -386,7 +397,14 @@ pub struct Line<D> {
 
 impl<D> Default for Line<D> {
     fn default() -> Self {
-        Self { face: Face::None, title: String::new(), words: Vec::new(), aside: Vec::new(), meters: Vec::new(), marks: Vec::new(), keys: Vec::new(), act: Act::Rest, lit: false, under: Vec::new() }
+        Self { face: Face::None, title: String::new(), words: Vec::new(), about: String::new(), aside: Vec::new(), meters: Vec::new(), marks: Vec::new(), keys: Vec::new(), act: Act::Rest, lit: false, under: Vec::new() }
+    }
+}
+
+impl<D> Line<D> {
+    /// `page` as this one's own: its name, its words, its keys at the head.
+    pub fn headed(self, page: Page<D>) -> Page<D> {
+        Page { face: self.face, title: self.title, note: self.words, keys: self.keys, ..page }
     }
 }
 
@@ -402,7 +420,7 @@ pub struct Meter {
 
 impl<D> Clone for Key<D> {
     fn clone(&self) -> Self {
-        Self { words: self.words.clone(), act: self.act.clone(), ..*self }
+        Self { words: self.words.clone(), dot: self.dot.clone(), act: self.act.clone(), ..*self }
     }
 }
 
@@ -418,12 +436,14 @@ pub struct Key<D> {
     pub off: bool,
     /// It turns something on or off: which it is now.
     pub switch: Option<bool>,
+    /// Among a choice: the accent it stands for, by its name.
+    pub dot: Option<String>,
     pub act: Act<D>,
 }
 
 impl<D: 'static> Key<D> {
     pub fn new(words: impl Into<String>, act: Act<D>) -> Self {
-        Self { words: words.into(), icon: None, small: false, strong: false, danger: false, lit: false, off: false, switch: None, act }
+        Self { words: words.into(), icon: None, small: false, strong: false, danger: false, lit: false, off: false, switch: None, dot: None, act }
     }
 
     pub fn switch(words: impl Into<String>, on: bool, act: Act<D>) -> Self {
@@ -444,6 +464,10 @@ impl<D: 'static> Key<D> {
 
     pub fn danger(self) -> Self {
         Self { danger: true, ..self }
+    }
+
+    pub fn dot(self, accent: impl Into<String>) -> Self {
+        Self { dot: Some(accent.into()), ..self }
     }
 
     pub fn lit(self, lit: bool) -> Self {
@@ -478,11 +502,13 @@ pub struct Field<D> {
     pub wide: f32,
     /// Enter pressed in it.
     pub enter: Act<D>,
+    /// Leaving it is as good as Enter.
+    pub leaves: bool,
 }
 
 impl<D> Field<D> {
     pub fn new(name: impl Into<String>, label: impl Into<String>, hint: impl Into<String>) -> Self {
-        Self { name: name.into(), label: label.into(), hint: hint.into(), first: String::new(), writing: Writing::Line, problem: String::new(), wide: 480.0, enter: Act::Rest }
+        Self { name: name.into(), label: label.into(), hint: hint.into(), first: String::new(), writing: Writing::Line, problem: String::new(), wide: 480.0, enter: Act::Rest, leaves: false }
     }
 }
 

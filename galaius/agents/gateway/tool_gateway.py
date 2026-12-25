@@ -257,7 +257,6 @@ def hand_over_files(name: str, arguments: Mapping[str, Any], run_id: str | None)
     belongs to (`asking_run`), never one its environment alone names. A record that cannot be written stops no draft."""
     from galaius.agents import registry as reg   # noqa: PLC0415 — circular: the launcher imports this module
     from galaius.agents.messaging import asking_run   # noqa: PLC0415
-    from galaius.machine.connection.store import MachineFile   # noqa: PLC0415
 
     files = arguments.get("files")
     if name != DRAFT_TOOL or not isinstance(files, list) or not files or run_id is None:
@@ -265,9 +264,7 @@ def hand_over_files(name: str, arguments: Mapping[str, Any], run_id: str | None)
     try:
         if asking_run() != run_id:
             return
-        machine_id = MachineFile.read(MachineFile.default_config_path()).machine_id
-        for key in (file["key"] for file in files if isinstance(file, Mapping) and isinstance(file.get("key"), str)):
-            reg.RunFiles.hand_over(run_id, key, machine_id)
+        reg.RunFiles.hand_to_web(run_id, [file["key"] for file in files if isinstance(file, Mapping) and isinstance(file.get("key"), str)])
     except (OSError, ValueError) as error:
         logger.warning("run %s: its draft's files are not recorded as handed to the web: %s", run_id[:8], error)
 

@@ -9,8 +9,10 @@ use std::time::Duration;
 use gpui_kit::*;
 use web_time::Instant;
 
-use crate::meter::percentile;
+mod meter;
+
 use crate::view::Galaius;
+use meter::percentile;
 
 /// How long each part plays, and the budget of a frame (60 a second).
 const LENGTH: Duration = Duration::from_secs(6);

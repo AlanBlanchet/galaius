@@ -4,7 +4,7 @@ not the difficulty of the tasks it was given.
 
 Read on this PC from its own records: the critic-rounds ledger (`galaius.agents.turns.critic_rounds`: which critic run
 judged which maker run; it keeps `CriticCap.kept_days`, so the window is that, not more) and each critic run's report,
-whose first verdict word (`VERDICT`, the deploy queue's own) is its verdict. A verdict is kept once its run ended
+whose first verdict word (`verdict_of`) is its verdict. A verdict is kept once its run ended
 (`Store`): a report never changes after.
 
 - fewer than `MIN_RUNS` judged runs of the entry: « unproven », no effect;
@@ -20,8 +20,18 @@ from pydantic import BaseModel
 
 MIN_RUNS = 5
 Z90 = 1.6449
-VERDICT = re.compile(r"\b(PASS(?:ES|ED)?|ACCEPTED|FAIL(?:S|ED|ING)?|REJECTED|PARTIAL|BLOCKED)\b")
-PASSING = frozenset({"PASS", "PASSES", "PASSED", "ACCEPTED"})
+#: A critic's verdict in its report. A bare « GO », or « NO. », is one only where a verdict stands (opening a line, after « Verdict: »):
+#: « the owner's GO » in a sentence is none.
+VERDICT = re.compile(r"\b(PASS(?:ES|ED)?|ACCEPTED|RÉUSSITE|FAIL(?:S|ED|ING)?|REJECTED|ÉCHEC|PARTIAL|BLOCKED|NO-GO|GO WITH)\b"
+                     r"|(?:^[^\w\n]*|\b(?i:verdict)\W*)(GO\b|NO(?=\W*[.,:;]))", re.MULTILINE)
+#: « GO WITH … » lets the work in once its fixes are made: like PARTIAL, no first-round pass.
+PASSING = frozenset({"PASS", "PASSES", "PASSED", "ACCEPTED", "RÉUSSITE", "GO"})
+
+
+def verdict_of(report: str | None) -> str | None:
+    """The first verdict word of a critic's `report`; None when it holds none."""
+    found = VERDICT.search(report or "")
+    return None if found is None else found[1] or found[2]
 
 
 def wilson(passed: int, judged: int, z: float = Z90) -> tuple[float, float]:
@@ -116,8 +126,7 @@ def first_rounds(store) -> tuple[list[Judged], float]:
             report = Report.of(critic)
             if report.pending:
                 continue
-            word = VERDICT.search(report.text or "")
-            kept = {"verdict": word.group(1) if word else None}
+            kept = {"verdict": verdict_of(report.text)}
             store.write(key, kept)
         if kept["verdict"] is None:
             continue

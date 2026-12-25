@@ -111,15 +111,19 @@ class Ceiling(BaseModel):
         has); its launch says the other half, systemd-oomd leaving its scope alone (`contained(shared=True)`). What it
         starts inherits the score: a run or a scope started through :func:`contained` goes back to the agents'. Nothing
         where the ceiling is off; a score that cannot be read or set (no `/proc`, a refusal) stays."""
-        config = settled_config()
-        ceiling = cls.from_config(config)
-        if not config.agent_ceiling or not ceiling.shared_oom_score_adjust:
+        if (score := cls.shared_score()) is None:
             return
         try:
-            if int(cls.OOM_SCORE.read_text()) > ceiling.shared_oom_score_adjust:
-                cls.OOM_SCORE.write_text(str(ceiling.shared_oom_score_adjust))
+            if int(cls.OOM_SCORE.read_text()) > score:
+                cls.OOM_SCORE.write_text(str(score))
         except (OSError, ValueError) as error:
             log.warning("this process keeps the memory score it was started with (%s)", error)
+
+    @classmethod
+    def shared_score(cls) -> int | None:
+        """The score such a process takes; None where it keeps its own."""
+        config = settled_config()
+        return (cls.from_config(config).shared_oom_score_adjust or None) if config.agent_ceiling else None
 
     def properties(self, cores: int) -> dict[str, str]:
         """systemd resource-control properties for :data:`SLICE`. ``MemoryHigh`` is always named, so no
@@ -182,8 +186,8 @@ def contained(argv: Sequence[str], ceiling: Ceiling | None = None, *, run_id: st
 def settled_config() -> Config:
     """This process's settings with the person's ``config.env`` under them, as a galaius command started here runs with
     (`UserConfig.applied`: a live variable wins). A process started with neither (the message dispatcher, which resumes
-    turns) read the product defaults and re-applied them to the shared slice at each launch, over the limits the person
-    had set on this PC (seen on a resumed turn)."""
+    turns) read the product defaults and re-applied them to the shared slice at each launch, over the limits
+    the person had set on this PC (seen on a resumed turn)."""
     from galaius.config.user import UserConfig  # the config package imports this module's callers
 
     settled = UserConfig.applied(os.environ, portable=False)
@@ -267,8 +271,8 @@ def _own_home() -> bool:
 def _prepare_slice(systemctl: str, ceiling: Ceiling) -> None:
     """Start the slice and apply the ceiling for this boot only; nothing is written to disk. A process working in a probe
     registry (`UserPaths.AGENTS_OVERRIDE`: a test PC, a harness, a load run) starts the slice and leaves its limits alone:
-    it carries none of the person's settings, and its defaults would replace the limits the person set,
-    while their agents are running. So does a process whose home is not its user's (`_own_home`)."""
+    it carries none of the person's settings, and its defaults would replace the limits the person set, while their
+    agents are running. So does a process whose home is not its user's (`_own_home`)."""
     run = dict(check=True, capture_output=True, timeout=_SYSTEMCTL_TIMEOUT)
     subprocess.run([systemctl, "--user", "start", SLICE], **run)
     if os.environ.get(UserPaths.AGENTS_OVERRIDE) or not _own_home():

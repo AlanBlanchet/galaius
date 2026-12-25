@@ -16,6 +16,7 @@ import logging
 import os
 import shlex
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -34,11 +35,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from galaius.agents.limits import walk
 from galaius.agents.limits import fallback, quota, usage_asks
 from galaius.agents.limits.ceiling import Ceiling
-from galaius.agents.turns import parking
+from galaius.agents.turns import deciding, parking
+from galaius.agents.turns.deciding import Answer, Ask, Host, Rest, Turn
 from galaius.agents.catalog.connection import CatalogAuthenticationError, CatalogConnectionError, CatalogOffline
 from galaius.agents import registry as reg
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
+from galaius.config.switches import switched
 from galaius.config.user import UserConfig
 from galaius.account.caller import RUN_VARIABLES, Caller
 from galaius.agents.transport.events import AgentEvent, Author, MessageFields, RunCut
@@ -47,6 +50,7 @@ from galaius.agents.catalog.relations import card, heading
 from galaius import editor_hook
 from galaius.inbox_hook import HEADING, OPERATOR
 from galaius.host.file_stamp import FileStamp
+from galaius.host.front import answers
 from galaius.host.processes import process_started, share_malloc_arenas
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
 
@@ -71,7 +75,7 @@ WHOLE_LOOK_SECONDS = 30.0
 #: How often a dispatcher looks at a run at work, where it only waits for the turn to end (what is sent meanwhile reaches
 #: the turn by its hook): one thread per such run reading its queue and record ten times a second held half a core
 #: (2026-11-26, 14 threads).
-_WORKING_PAUSE_SECONDS = 1.0
+_WORKING_PAUSE_SECONDS = PLACE_RULES.hub.working_seconds
 #: How often the dispatcher reads which runs it was handed (`serve`): ten times a second is a lock, a read and a parse
 #: for nothing between hand-offs.
 _HUB_LOOK_SECONDS = 0.5
@@ -816,12 +820,14 @@ def items_locked(run_id: str) -> list[QueueItem]:
 
 
 def _set_dispatcher_locked(
-    run_id: str, pid: int | None, token: str | None = None, started: int | None = None,
+    run_id: str, pid: int | None, token: str | None = None, started: int | None = None, kind: deciding.Kind | None = None,
 ) -> None:
     state = _state(run_id)
     state["dispatcher_pid"] = pid
     state["dispatcher_token"] = token
     state["dispatcher_started"] = started
+    if kind is not None:   # kept once it let the run go: which program the run's last turns went through
+        state["dispatcher_kind"] = kind
     _write_state(run_id, state)
 
 
@@ -875,6 +881,11 @@ class Hub(BaseModel):
     #: The interpreter it runs (`active_interpreter` when it started): once a newer runtime is active, a new one starts
     #: for the runs handed on from then, and this one ends with the runs it has.
     interpreter: str
+    #: Which program it is; None: an older galaius wrote this.
+    kind: deciding.Kind | None = None
+
+    def program(self) -> deciding.Kind:
+        return self.kind or deciding.kind(self.pid)
 
 
 class Hubs(BaseModel):
@@ -887,11 +898,11 @@ class Hubs(BaseModel):
 #: The registry-wide state naming this PC's dispatcher (`Hubs`).
 HUB = PLACE_RULES.hub.state
 #: How long the dispatcher waits with no run left before it ends (one more message soon reuses it).
-HUB_IDLE_SECONDS = 30.0
+HUB_IDLE_SECONDS = PLACE_RULES.hub.idle_seconds
 
 
 def _serving_tokens() -> frozenset[str] | None:
-    """The token of every dispatcher process running now (its `--serve <token>` argument), read from the process list; None where
+    """The token of every dispatcher process running now (`deciding.serving_token`), read from the process list; None where
     that cannot be read (no `/proc`)."""
     try:
         entries = [entry.name for entry in os.scandir("/proc") if entry.name.isdigit()]
@@ -899,12 +910,9 @@ def _serving_tokens() -> frozenset[str] | None:
         return None
     found: set[str] = set()
     for name in entries:
-        try:
-            arguments = Path(f"/proc/{name}/cmdline").read_bytes().split(b"\0")
-        except OSError:
-            continue
-        if b"galaius.agents.agent_queue" in arguments and b"--serve" in arguments[:-1]:
-            found.add(arguments[arguments.index(b"--serve") + 1].decode(errors="replace"))
+        with suppress(OSError):
+            if (token := deciding.serving_token(Path(f"/proc/{name}/cmdline").read_bytes().split(b"\0"))) is not None:
+                found.add(token)
     return frozenset(found)
 
 
@@ -933,10 +941,27 @@ def _hub_change(change: Callable[[Hubs], Hubs]) -> Hubs:
         return changed
 
 
+def _runs_still(hub: Hub) -> bool:
+    return hub.started is not None and reg._alive(hub.pid) and process_started(hub.pid) == hub.started
+
+
+def lost_hub() -> str | None:
+    """The token of this PC's dispatcher when it is gone with runs still handed to it (`revive_orphans` hands them to another);
+    None while it runs, or left none."""
+    try:
+        seen = Hubs.model_validate_json(reg.shared_state_seen(HUB) or b"{}")
+    except ValueError:
+        return None   # kept aside by the next change
+    hub = seen.current
+    return hub.token if hub is not None and seen.runs.get(hub.token) and not _runs_still(hub) else None
+
+
 def _serving(hub: Hub | None) -> bool:
-    """Whether `hub` is still that very process, on the runtime active now (`_dispatcher_matches`'s rule)."""
-    return (hub is not None and hub.started is not None and reg._alive(hub.pid) and process_started(hub.pid) == hub.started
-            and hub.interpreter == active_interpreter())
+    """Whether `hub` is still that very process, on the runtime active now (`_dispatcher_matches`'s rule), and of the kind to
+    start now (`_native_program`): `agent_native_dispatcher` switched, or the program come after its runtime (`upgrade.native`), new runs
+    go to a new dispatcher and this one ends with those it has."""
+    return (hub is not None and _runs_still(hub)
+            and hub.interpreter == active_interpreter() and (hub.program() == "native") == (_native_program() is not None))
 
 
 def ensure_dispatcher_locked(run_id: str, *, cwd: str = ".", environment: Mapping[str, str] | None = None) -> int:
@@ -954,15 +979,43 @@ def ensure_dispatcher_locked(run_id: str, *, cwd: str = ".", environment: Mappin
             interpreter = active_interpreter()
             # In a scope of its own, naming no run: it serves every run of this PC, never the one whose message started it.
             served = {name: value for name, value in (environment or os.environ).items() if name not in RUN_VARIABLES}
-            process = reg.start_participant("galaius.agents.agent_queue", "--serve", token, cwd=cwd, environment=served, contain=True, shared=True)
-            hub = Hub(pid=process.pid, started=process_started(process.pid), token=token, interpreter=interpreter)
+            kind, process = _start_hub(token, cwd=cwd, environment=served)
+            hub = Hub(pid=process.pid, started=process_started(process.pid), token=token, interpreter=interpreter, kind=kind)
             hubs = _without_dead(hubs, token)
         handed = hubs.runs.get(hub.token, ())
         return hubs.model_copy(update={"current": hub, "runs": {**hubs.runs, hub.token: handed if run_id in handed else (*handed, run_id)}})
 
     hub = _hub_change(hand).current
-    _set_dispatcher_locked(run_id, hub.pid, hub.token, hub.started)
+    _set_dispatcher_locked(run_id, hub.pid, hub.token, hub.started, hub.program())
     return hub.pid
+
+
+def _native_program() -> str | None:
+    """The active runtime's program when it is the dispatcher to start (`rust/front`, `hub serve`): asked for (`agent_native_dispatcher`) and
+    held by that runtime; None: the Python one (`serve`)."""
+    if not switched("agent_native_dispatcher"):
+        return None
+    # Circular layers: spawn_line imports run (its turns' inbox hook) and machine_agents, both of which import this module.
+    from galaius.agents.spawn_line import native_program
+
+    return program if (program := native_program()) is not None and answers(program, "hub", "serve") else None
+
+
+def _native_hub(token: str) -> list[str] | None:
+    """The command of the PC's native dispatcher `token`; None where there is none (`_native_program`)."""
+    from galaius.agents.spawn_line import SpawnLine   # circular: `_native_program`
+
+    if (program := _native_program()) is None:
+        return None
+    return deciding.native_command(program, token, SpawnLine.here().gates().model_dump_json(), active_interpreter(), Ceiling.shared_score())
+
+
+def _start_hub(token: str, *, cwd: str, environment: Mapping[str, str]) -> tuple[deciding.Kind, subprocess.Popen]:
+    """The PC's dispatcher `token` started, and which: the native one, else this module's own (`serve`)."""
+    options = {"cwd": cwd, "environment": environment, "contain": True, "shared": True}
+    if (native := _native_hub(token)) is not None:
+        return "native", reg.start_detached(native, **options)
+    return "python", reg.start_participant("galaius.agents.agent_queue", "--serve", token, **options)
 
 
 def _drained_locked(run_id: str, token: str | None) -> None:
@@ -980,7 +1033,7 @@ def _drained_locked(run_id: str, token: str | None) -> None:
 
 
 def serve(token: str, working: dict[str, threading.Thread] | None = None) -> None:
-    """This PC's dispatcher `token`: drains each run handed to it (`ensure_dispatcher_locked`), each in a thread of
+    """This PC's dispatcher `token` where the native one is not asked for (`_start_hub`): drains each run handed to it (`ensure_dispatcher_locked`), each in a thread of
     its own (`dispatch`; `working`: those a resumed one already started, `_resumed`). It ends once it has none left: at
     once when it is no longer the current one (a newer runtime's took over), else after `HUB_IDLE_SECONDS`, deciding
     under the state's lock, so a run handed to it meanwhile is never lost. While every thread only waits, it parks
@@ -1548,8 +1601,8 @@ def _fall_back_locked(run_id: str, item: QueueItem, run: "reg.AgentRun | None", 
 
 def _uncertain_locked(run_id: str, item: QueueItem, events: list[AgentEvent], error: str) -> tuple[AttemptState | None, str]:
     """What becomes of a turn whose dispatcher went away (a power-off) with no end recorded, while the caller owns the run lock:
-    delivered once or reported, never left « uncertain » for someone to notice (some messages stayed
-    so). One that answered or acted (`settle`'s own test: its tool calls would run twice) was taken: it is `replied`,
+    delivered once or reported, never left « uncertain » for someone to notice (some messages
+    stayed so). One that answered or acted (`settle`'s own test: its tool calls would run twice) was taken: it is `replied`,
     the run's own resume continues it. One that did neither is sent again by the same tries as any turn that died saying nothing
     (`_again_locked`: state None, the item is pending again); once those are spent it `failed`, which its sender reads."""
     if any(item.turn.accepts(event) or event.kind == "tool" for event in events):
@@ -1645,12 +1698,12 @@ def _free_resting(run_id: str) -> bool:
     return True
 
 
-def _files_as_read(run_id: str) -> tuple[FileStamp | None, ...]:
+def _files_as_read(run_id: str) -> dict[str, FileStamp | None]:
     """What a whole look at `run_id`'s next turn reads that another process writes: its queue, its record, the settings."""
-    return tuple(FileStamp.at(file) for file in (path(run_id), reg._record_path(run_id), UserConfig.PATH))
+    return {str(file): FileStamp.at(file) for file in (path(run_id), reg._record_path(run_id), UserConfig.PATH)}
 
 
-def _rest_in_line(run_id: str, line: "SpawnLine", read: tuple[FileStamp | None, ...], seconds: float) -> None:
+def _rest_in_line(run_id: str, line: "SpawnLine", read: dict[str, FileStamp | None], seconds: float) -> None:
     """`run_id`'s turn, held for a place alone, asleep until it is worth a whole look again (`dispatch`: the model table it walks,
     the logins, its record): once `line` says its place came (`SpawnLine.still_waits`, asked every `seconds`) or one of its files is
     no longer the one that look `read` (`_files_as_read`), and every `WHOLE_LOOK_SECONDS` all the same. 2026-12-23: the whole look
@@ -1663,8 +1716,7 @@ def _rest_in_line(run_id: str, line: "SpawnLine", read: tuple[FileStamp | None, 
 
 
 def _settled(run_id: str, claimed: QueueItem | None, lifecycle: ContinuationHandle) -> None:
-    """Wait for the turn `lifecycle` runs for item `claimed`, parkable meanwhile (`parking`), then settle it; None: its
-    item left the queue while this process was parked, so only the run's resume ends."""
+    """Wait for the turn `lifecycle` runs for item `claimed`, parkable meanwhile (`parking`), then settle it (`_settle_ended`)."""
     if claimed is not None:
         with suppress(ValueError):   # its error output already closed: the turn ended
             parking.PARKING.running(parking.Turn(run_id=run_id, item_id=claimed.id, pid=lifecycle.process.pid, raw_index=lifecycle.raw_index,
@@ -1674,7 +1726,11 @@ def _settled(run_id: str, claimed: QueueItem | None, lifecycle: ContinuationHand
     while not lifecycle.completed.wait(_WORKING_PAUSE_SECONDS):
         with suppress(OSError, ValueError):
             _free_resting(run_id)
-    code = lifecycle.wait()
+    _settle_ended(run_id, claimed, lifecycle.wait())
+
+
+def _settle_ended(run_id: str, claimed: QueueItem | None, code: int) -> None:
+    """What became of `claimed`, its turn ended with `code`; None: its item left the queue meanwhile, so only the run's resume ends."""
     if claimed is not None:
         settle(run_id, claimed, code)
     else:
@@ -1685,10 +1741,31 @@ def _settled(run_id: str, claimed: QueueItem | None, lifecycle: ContinuationHand
 def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[str, ContinuationHandle] | None = None) -> None:
     """Drain one run serially (a thread of the dispatcher `dispatcher_token`, `serve`); safe to call again after a
     dispatcher crash. `resumed`: the item (its id) and turn this process kept while parked, waited on first."""
+    if resumed is not None:
+        item_id, lifecycle = resumed
+        try:
+            _settled(run_id, item(run_id, item_id), lifecycle)
+        except BaseException:
+            _let_go(run_id, dispatcher_token)
+            raise
+    while (rest := look(run_id, dispatcher_token)).kind != "drained":
+        try:
+            rest.here()
+        except BaseException:
+            _let_go(run_id, dispatcher_token)
+            raise
+
+
+def _let_go(run_id: str, dispatcher_token: str | None) -> None:
+    """The run its look ended by an error for: drained under the lock where one found nothing left, let go here."""
+    with reg.record_lock(run_id):
+        _drained_locked(run_id, dispatcher_token)
+
+
+def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
+    """What run `run_id` needs now, done: its next turn started, an ended one's messages settled, its work handed on, until
+    all that is left is to wait. What for."""
     try:
-        if resumed is not None:
-            item_id, lifecycle = resumed
-            _settled(run_id, next((queued for queued in items(run_id) if queued.id == item_id), None), lifecycle)
         held: HeldSession | None = None
         while True:
             known, held = held, None   # what the pass before asked is for this one alone: asked again before any later turn
@@ -1696,10 +1773,10 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
             recover: tuple[QueueItem, reg.AgentRun] | None = None
             handoff: tuple[QueueItem, reg.AgentRun, str] | None = None   # made after the lock (`fallback.hand_on`: the spawn takes it)
             handed_to: tuple["walk.LeftWhy | None", str, UUID | None] = (None, "", None)   # why and where it goes, said once the successor took it
-            rests = False   # its turn runs in a process this dispatcher does not wait on: looked at after the lock (`_free_resting`)
+            working = rests = False   # its turn runs in a process this dispatcher does not wait on: looked at after the lock (`_free_resting`)
             faulted: tuple[QueueItem, reg.AgentRun, str, Exception] | None = None   # likewise (`fallback.relaunch_fresh`)
-            pause = _POLL_SECONDS
-            in_line: Callable[[], None] | None = None   # how it sleeps while a place is all it waits for (`_rest_in_line`)
+            pause, nap = _POLL_SECONDS, 0.0
+            rest: Rest | None = None   # what it waits for when no turn starts; None: another look after `pause`
             if known is None and (stopped := reg.get_run(run_id)) is not None and not stopped.working():
                 usage_asks.read_for_resume(stopped)   # outside every lock: it may ask the server and a program
             with reg.record_lock(run_id):
@@ -1710,17 +1787,17 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                 run = reg.get_run(run_id)
                 if pending is None and running is None:
                     _drained_locked(run_id, dispatcher_token)
-                    return
+                    return DRAINED
                 if run is None:
                     cancel_pending_locked(run_id)
-                    return
+                    return DRAINED
                 if running is None and not run.working() and reg.held(run):
                     # A stop holds it: what waits is delivered once a person releases it (`messaging`), by the
                     # dispatcher his message hands it to. Another account's: once that account is back (`revive_orphans`).
                     _drained_locked(run_id, dispatcher_token)
-                    return
+                    return DRAINED
                 if run.working():
-                    item, pause = None, _WORKING_PAUSE_SECONDS
+                    item, pause, working = None, _WORKING_PAUSE_SECONDS, True
                     rests = pending is not None
                 elif running is not None:
                     # The previous dispatcher may have died after the provider child finished but
@@ -1730,7 +1807,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                     item = None
                 elif not _due(pending):
                     # Its pause before the next try (`RESUME_BACKOFF`); the run reads at work meanwhile (`_again_locked`).
-                    item, pause = None, min(max(pending.not_before - time.time(), _POLL_SECONDS), 1.0)
+                    item, pause = None, max(pending.not_before - time.time(), _POLL_SECONDS)
                 else:
                     # Circular layers: spawn_line imports run (its turns' inbox hook) and machine_agents (the web's runs),
                     # both of which import this module.
@@ -1758,8 +1835,10 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                     line = SpawnLine.here()
                     with nullcontext(True) if moving else line.resuming(run) as admitted:
                         pause = _POLL_SECONDS if admitted else POLL_SECONDS
-                        if not admitted and line.waits_only_for_a_place(run_id):
-                            in_line = functools.partial(_rest_in_line, run_id, line, _files_as_read(run_id), pause)
+                        if not admitted:
+                            read = _files_as_read(run_id)
+                            rest = Rest(kind="line", read=read, here=functools.partial(_rest_in_line, run_id, line, read, pause)
+                                        if line.waits_only_for_a_place(run_id) else functools.partial(time.sleep, pause))
                         if admitted and continues_in_place(run) and (known is None or known.item_id != pending.id):
                             ask = (run, pending)
                         item = claim_next_locked(run_id) if admitted and ask is None else None
@@ -1817,6 +1896,7 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                                         _replace_item_locked(run_id, item.id, state="pending", started_at=None, attempt_token=None,
                                                              waiting="service", waiting_since=since)
                                         item, pause = None, SERVICE_POLL_SECONDS
+                                        nap = pause   # asked no sooner, whatever comes
                                 except Exception as error:
                                     detail = _safe_process_detail(str(error))
                                     if fallback.code_fault(error) and type(item.turn) is MessageTurn and run.kind == "process":
@@ -1902,18 +1982,48 @@ def dispatch(run_id: str, dispatcher_token: str | None = None, resumed: tuple[st
                     if _free_resting(run_id):
                         pause = _POLL_SECONDS
             if item is None:
-                if in_line is not None:
-                    in_line()
-                else:
+                if rest is None and not working and pause <= _POLL_SECONDS:
                     time.sleep(pause)
-                continue
-
-            _settled(run_id, item, lifecycle)
+                    continue
+                return rest or Rest.later(pause, "working" if working else "later", nap=max(_WORKING_PAUSE_SECONDS, nap))
+            return Rest(kind="turn", here=functools.partial(_settled, run_id, item, lifecycle),
+                        turn=Turn(run_id=run_id, item_id=item.id, pid=lifecycle.process.pid, raw_index=lifecycle.raw_index,
+                                  lifecycle_token=lifecycle.lifecycle_token))
     except BaseException:
-        # Drained under the lock where it found nothing left; ended by an error, it lets the run go here.
-        with reg.record_lock(run_id):
-            _drained_locked(run_id, dispatcher_token)
+        _let_go(run_id, dispatcher_token)
         raise
+
+
+#: What a look at a run with nothing left to deliver answers.
+DRAINED = Rest(kind="drained")
+
+
+def decide(ask: Ask) -> Answer:
+    """What the native dispatcher asks of one run (`deciding`), done here and answered: the look its thread would take in `serve`."""
+    # Circular layers: spawn_line and run import this module.
+    from galaius.agents.run import ended_continuation
+    from galaius.agents.spawn_line import SpawnLine
+
+    for noted, name in _CARRIED:
+        (noted.add if name in ask.carry else noted.discard)(ask.run_id)
+    try:
+        if ask.kind == "free":
+            _free_resting(ask.run_id)
+            rest = None
+        else:
+            if ask.kind == "ended" and ask.turn is not None:
+                lifecycle = ended_continuation(ask.turn, ask.code, ask.stderr)
+                _settle_ended(ask.run_id, item(ask.run_id, ask.turn.item_id), lifecycle.wait())
+            rest = look(ask.run_id, ask.token)
+    except Exception:  # noqa: BLE001 - one run's look never ends the others': that run is let go, as its thread's end lets it go
+        log.exception("agent queue %s: its look ended by an error", path(ask.run_id))
+        rest = DRAINED
+    return Answer(run_id=ask.run_id, rest=rest, carry=tuple(name for noted, name in _CARRIED if ask.run_id in noted),
+                  gates=SpawnLine.here().gates().model_dump(mode="json"))
+
+
+#: What one look at a run leaves for its next, whichever decider takes it (`Answer.carry`).
+_CARRIED = ((_HANDOFF_REFUSED, "handoff_refused"), (_FREED, "freed"))
 
 
 async def wait_for_item(run_id: str, item_id: str) -> QueueItem | None:
@@ -1980,10 +2090,20 @@ async def wait_for_item(run_id: str, item_id: str) -> QueueItem | None:
 def main() -> None:
     if len(sys.argv) in {3, 5} and sys.argv[1] == "--serve" and (len(sys.argv) == 3 or sys.argv[3] == "--resume"):
         Caller.serve_none()   # it serves every run of the PC, never as the run whose message started it
+        # Started by a galaius older than the active runtime, which knows this module alone: the native one takes its place.
+        if len(sys.argv) == 3 and (native := _native_hub(sys.argv[2])) is not None:
+            os.execv(native[0], native)
         Ceiling.keep_shared()  # every run's messages and resumed turns go through this process
         RuntimeStore.default().register(Runtime.own(), os.getpid())  # a run can outlive an upgrade: its runtime stays until it ends
         share_malloc_arenas()  # a thread per run: its own arena each would keep every run's peak
         serve(sys.argv[2], _resumed(parking.Kept.model_validate_json(sys.argv[4])) if len(sys.argv) == 5 else None)
+        return
+    if len(sys.argv) == 2 and sys.argv[1] == "--decide":
+        host = Host.taking_streams()
+        Caller.serve_none()   # as `--serve`
+        RuntimeStore.default().register(Runtime.own(), Host.holder())  # the dispatcher starts its next deciders here: it stays until that ends
+        share_malloc_arenas()
+        host.serve(decide)
         return
     if len(sys.argv) in {3, 4} and sys.argv[1] == "--dispatch":
         # What a galaius that predates `serve`, still running on this PC (an MCP server started before an upgrade),
@@ -1996,7 +2116,7 @@ def main() -> None:
         if said := inject(sys.argv[2]):
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n\n---\n\n".join(said)}}))
         return
-    raise SystemExit("usage: python -m galaius.agents.agent_queue --serve TOKEN [--resume STATE] | --dispatch RUN_ID [TOKEN] | --inject RUN_ID")
+    raise SystemExit("usage: python -m galaius.agents.agent_queue --serve TOKEN [--resume STATE] | --decide | --dispatch RUN_ID [TOKEN] | --inject RUN_ID")
 
 
 if __name__ == "__main__":

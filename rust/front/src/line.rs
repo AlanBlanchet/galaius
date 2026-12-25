@@ -154,11 +154,11 @@ pub enum Verdict {
 }
 
 /// `spawn_wait.verdict`: `line` None when unreadable; `since`: when this waiter began, the earliest a missing head
-/// counts from.
-pub fn verdict(line: Option<&[Place]>, ready: &Ready, run_id: &str, now: f64, since: f64) -> Verdict {
+/// counts from; `spawn`: its place is a spawn's, else a resumed turn's.
+pub fn verdict(line: Option<&[Place]>, ready: &Ready, run_id: &str, spawn: bool, now: f64, since: f64) -> Verdict {
     let Some(line) = line else { return Verdict::Wake };
-    let waiting_spawn = |place: &&Place| place.waiting() && place.0.get("spawn").is_some_and(Value::is_object);
-    let Some(mine) = line.iter().find(|place| place.run_id() == Some(run_id)).filter(waiting_spawn) else { return Verdict::Gone };
+    let its_own = |place: &&Place| place.waiting() && place.0.get("spawn").is_some_and(Value::is_object) == spawn;
+    let Some(mine) = line.iter().find(|place| place.run_id() == Some(run_id)).filter(its_own) else { return Verdict::Gone };
     let wake = |wakes: bool| if wakes { Verdict::Wake } else { Verdict::Sleep };
     if mine.unqueued() && mine.0.get("holds").and_then(Value::as_array).is_none_or(Vec::is_empty) {
         return Verdict::Wake;
@@ -222,9 +222,9 @@ mod tests {
         for (index, (run_id, places, ready, expected, since)) in cases.into_iter().enumerate() {
             let raw = serde_json::to_vec(&places).unwrap();
             let line = Place::line(Some(&raw)).unwrap();
-            assert_eq!(verdict(Some(&line), &ready, run_id, 1000.0, since), expected, "case {index}");
+            assert_eq!(verdict(Some(&line), &ready, run_id, true, 1000.0, since), expected, "case {index}");
         }
-        assert_eq!(verdict(Place::line(Some(b"{not json")).as_deref(), &none(), "a", 1000.0, 999.0), Wake);
+        assert_eq!(verdict(Place::line(Some(b"{not json")).as_deref(), &none(), "a", true, 1000.0, 999.0), Wake);
     }
 
     #[test]

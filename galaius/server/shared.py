@@ -10,7 +10,8 @@ environment, folder and process identify it, never this server's.
 A connection's browser session (the one minted for it) is closed when it ends; named sessions and
 the sandbox display are shared as on one server. Once another runtime is active, each connection
 quiet and holding nothing a move would lose is told to move (`SWITCH`, with the new endpoint) and
-runs nothing more; this server leaves once none is left. Any server leaves after a while with no
+runs nothing more; this server leaves once none is left. One grown past `retire_mb` hands its clients on the same way, to a fresh
+server of its own runtime it starts first (`renew`). Any server leaves after a while with no
 client (`SharedServerSettings`), and checks for releases while it runs: one check per computer,
 not one per client."""
 
@@ -29,7 +30,8 @@ from mcp.shared.message import SessionMessage
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from galaius.account.caller import Caller
-from galaius.agents.limits.ceiling import Ceiling
+from galaius.agents.limits.ceiling import Ceiling, contained
+from galaius.config.switches import switched
 from galaius.config.user import UserConfig
 from galaius.mcp.endpoint import SharedEndpoint
 from galaius.mcp_relay import HELLO, SWITCH, Endpoint
@@ -58,6 +60,9 @@ class SharedServerSettings(BaseModel):
     idle_seconds: float = 600.0
     #: Seconds a server of an older runtime stays up with no client.
     outdated_seconds: float = 5.0
+    #: Resident megabytes past which a server is replaced by a fresh one, where the native relay is asked for (`native_mcp_relay`):
+    #: about 180 after its imports; two that had served a day of agents held 750 each, 2026-12-24.
+    retire_mb: int = 450
     #: Seconds between two looks at the runtime pointer, the clients and the release schedule.
     tick_seconds: float = 1.0
     #: Seconds a connection has to say hello.
@@ -174,6 +179,10 @@ class SharedServer:
         self.connections: set[Connection] = set()
         self.store = RuntimeStore.default()
         self.idle_since = time.monotonic()
+        #: Another server of this runtime listens in its place (`renew`): each client moves there at its first quiet moment.
+        self.replaced = False
+        #: When it last started one, or itself started.
+        self.renewed_at = time.monotonic()
         self.checker = None
         #: The newer runtime whose server answered: quiet connections move there.
         self.verified: Path | None = None
@@ -205,6 +214,12 @@ class SharedServer:
                 while not self.done():
                     await asyncio.sleep(self.settings.tick_seconds)
                     self.checker = self.store.check_releases(self.checker, self.settings.check_claim_seconds)
+                    if not self.replaced:
+                        if self.socket.exists() and self.socket.stat().st_ino != bound:
+                            self.replaced = True
+                            listener.close()
+                        elif self.outgrown():
+                            self.renew()
                     await self.move_quiet()
             finally:
                 listener.close()
@@ -219,7 +234,7 @@ class SharedServer:
         if self.connections:
             self.idle_since = time.monotonic()
             return False
-        return time.monotonic() - self.idle_since > (self.settings.outdated_seconds if self.outdated() else self.settings.idle_seconds)
+        return time.monotonic() - self.idle_since > (self.settings.outdated_seconds if self.replaced or self.outdated() else self.settings.idle_seconds)
 
     async def follow_active(self) -> Endpoint | None:
         """Where quiet connections move: the active runtime's shared server, once it answers; None while this
@@ -244,10 +259,35 @@ class SharedServer:
         return endpoint
 
     async def move_quiet(self) -> None:
-        if not self.connections or (endpoint := await self.follow_active()) is None:
+        if not self.connections or (endpoint := await self.follow_active() or (self.own_endpoint() if self.replaced else None)) is None:
             return  # no client to move: an outdated server simply leaves (`done`)
         for connection in list(self.connections):
             await connection.move(endpoint)
+
+    def own_endpoint(self) -> Endpoint:
+        """Where this server's own runtime listens, started as this process was."""
+        return Endpoint(socket=str(self.socket), start=contained(list(sys.orig_argv), shared=True), log=SharedEndpoint.of(Runtime.own()).log)
+
+    def outgrown(self) -> bool:
+        """Past `retire_mb`, for longer than one takes to start, with nothing here a new client would ask a fresh server for: no
+        browser session open but the clients' own, no sandbox display."""
+        if time.monotonic() - self.renewed_at < self.settings.start_seconds:
+            return False
+        try:
+            pages = int(Path("/proc/self/statm").read_text().split()[1])
+        except (OSError, ValueError, IndexError):   # no `/proc`: the native relay runs on Linux only
+            return False
+        return (pages * os.sysconf("SC_PAGE_SIZE") > self.settings.retire_mb << 20 and switched("native_mcp_relay")
+                and browser_sandbox._sandbox is None and set(_sessions.active()) <= set(_auto_session_names.values()))
+
+    def renew(self) -> None:
+        """Start a fresh server beside this one, which serves until that one has taken its socket (`replaced`): no client ever
+        waits for it to start. One that never does is tried again after `start_seconds`."""
+        self.renewed_at = time.monotonic()
+        try:
+            self.own_endpoint().started()
+        except OSError as error:
+            _log.warning("a fresh server could not be started: %s", error)
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         connection = Connection(reader, writer, self.store)

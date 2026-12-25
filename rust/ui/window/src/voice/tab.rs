@@ -24,8 +24,9 @@ pub(super) fn microphones() -> Pending<Vec<Named>> {
     Box::pin(async move {
         let Some(asked) = devices().and_then(|devices| devices.enumerate_devices().ok()) else { return Vec::new() };
         let Ok(found) = JsFuture::from(asked).await else { return Vec::new() };
-        let heard = js_sys::Array::from(&found).iter().filter_map(|device| device.dyn_into::<MediaDeviceInfo>().ok());
-        heard
+        js_sys::Array::from(&found)
+            .iter()
+            .filter_map(|device| device.dyn_into::<MediaDeviceInfo>().ok())
             .filter(|device| device.kind() == MediaDeviceKind::Audioinput && !device.device_id().is_empty() && !device.label().is_empty() && device.device_id() != "communications")
             .map(|device| Named { default: device.device_id() == "default", id: device.device_id(), name: device.label() })
             .collect()

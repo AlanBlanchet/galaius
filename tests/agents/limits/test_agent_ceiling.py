@@ -183,8 +183,8 @@ async def test_every_launched_agent_goes_through_the_ceiling(tmp_path, monkeypat
 
 @pytest.mark.parametrize(("probe_registry", "limits_set"), [(None, True), ("/tmp/probe-agents", False)])
 def test_a_probe_registry_never_rewrites_the_persons_slice_limits(monkeypatch, probe_registry, limits_set):
-    """A test PC's launch applied its own defaults over the limits the person had set while
-    their agents ran. A process in a probe registry starts the slice and sets none of its limits."""
+    """A test PC's launch applied its own defaults over the limits the person had set
+    while their agents ran. A process in a probe registry starts the slice and sets none of its limits."""
     pwd = pytest.importorskip("pwd")   # Unix password database; Windows has none
 
     calls = []

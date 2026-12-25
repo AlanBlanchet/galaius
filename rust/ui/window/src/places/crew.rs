@@ -241,6 +241,10 @@ fn like_key(project: &str, connector: &str) -> String {
 impl Place for Crew {
     type Data = Self;
 
+    fn left(data: &mut Self) {
+        data.book.left();
+    }
+
     fn draws(address: &str) -> bool {
         let said = |name| galaius_ui_core::client::said_of(address, name);
         page_of(address) == CHAT && said("team").is_some() && said("project").is_some_and(|project| !project.is_empty() && project != "*")

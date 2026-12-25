@@ -214,11 +214,15 @@ impl Ask for Answered {
     }
 }
 
-/// What puts a run in a project: a folder of his, or one thing by its id.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// What puts a run in a project, whole: a folder of his, or one thing by its id. Written back as it was read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Rule {
     #[serde(default)]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// A project he sees (`GET /v1/workspaces/{w}/projects`).
@@ -231,6 +235,9 @@ pub struct Project {
     pub colour: Option<String>,
     #[serde(default)]
     pub rules: Vec<Rule>,
+    /// Where its code is kept, read from its folder.
+    #[serde(default)]
+    pub repository: Option<String>,
     #[serde(default)]
     pub last_activity_at: Option<DateTime<Utc>>,
 }
