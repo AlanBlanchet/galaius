@@ -37,6 +37,8 @@ use crate::{instance, pages, update};
 const ENTER_WITH: &str = "x-galaius-window-session";
 const ICON: &[u8] = include_bytes!("../../window/brand/icon.svg");
 const ICON_SIDE: u32 = 128;
+/// Where the page waits behind the Rust screens: on no conversation.
+const HOME: &str = "home";
 /// How often the session the hidden web page renews is looked at while the Rust window lives on it: well within the time
 /// the server still takes the one before.
 const SESSION_LOOK: Duration = Duration::from_secs(60);
@@ -68,6 +70,8 @@ enum Told {
     /// What the server's door said of a session the app did not sign in to: its token and its cookie's name when it
     /// is his (`learn_held`), none otherwise.
     Held(Option<(String, String)>),
+    /// Whether the server still takes the session kept (None: it did not answer).
+    Stands(Option<bool>),
     /// The screens he chose in the tray's menu.
     Choose(Screens),
     /// From the Rust screens' window of that round.
@@ -148,6 +152,13 @@ fn kept_session(server: &Server) -> Option<Session> {
         }
     }
     Here::default().session(server)
+}
+
+/// Whether the server still takes `kept`; None: it did not answer.
+fn stands(kept: &Session) -> Option<bool> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(6))).http_status_as_error(false).build().into();
+    let answer = agent.get(&format!("{}/v1/bootstrap", kept.server.as_str())).header("cookie", format!("{}={}", kept.cookie, kept.token)).call().ok()?;
+    Some(answer.status().as_u16() != 401)
 }
 
 /// A session known by its cookie alone: the server says the rest at its first read.
@@ -471,7 +482,7 @@ impl App {
         }
     }
 
-    /// He is signed in, the platform's page drawn: the Rust window that waited for it goes on, or opens.
+    /// He is signed in: the Rust window that waited for it goes on, or opens.
     fn signed_in(&mut self, window: &Window, view: &WebView) {
         let Some(kept) = &self.kept else { return };
         if std::mem::take(&mut self.waiting) {
@@ -498,7 +509,7 @@ impl App {
             Heard::Word(WindowSaid::Drawn) => {
                 opened.drawn = true;
                 self.place = None;
-                window.set_visible(false);
+                self.hide(window, view);
                 if let Some(started) = self.started.take() {
                     eprintln!("galaius-desktop: the Rust screens are drawn {} ms after the program started", started.elapsed().as_millis());
                 }
@@ -515,18 +526,23 @@ impl App {
             }
             Heard::Word(WindowSaid::SignIn) => {
                 self.waiting = true;
-                match self.showing {
-                    // The server is asked again whether the session stands: its page says so, or its sign-in card.
-                    Showing::Platform | Showing::NoAnswer => self.enter(view),
-                    Showing::Gate | Showing::SigningIn => self.show(window),
-                    Showing::Loading => {}
+                match (&self.kept, self.showing) {
+                    // The window may have read it between two renewals, or lost the server for a moment: the server says.
+                    (Some(kept), _) => {
+                        let (kept, proxy) = (kept.clone(), self.proxy.clone());
+                        std::thread::spawn(move || drop(proxy.send_event(Told::Stands(stands(&kept)))));
+                    }
+                    (None, Showing::Gate | Showing::SigningIn) => self.show(window),
+                    // The page being asked for says it in a moment.
+                    (None, _) => {}
                 }
             }
-            Heard::Late if !opened.drawn => {
+            Heard::Late { .. } if opened.drawn => {}
+            Heard::Late { over: false } => self.show(window),
+            Heard::Late { over: true } => {
                 eprintln!("galaius-desktop: the Rust screens drew nothing in time");
                 self.give_up(window, view);
             }
-            Heard::Late => {}
             Heard::Ended => {
                 let (well, drawn) = (opened.end(), opened.drawn);
                 self.opened = None;
@@ -561,6 +577,15 @@ impl App {
         }
     }
 
+    /// The page out of sight. Behind the Rust screens it leaves the conversation it was on: what ends on a page it holds
+    /// open is marked read, and he is not reading it there.
+    fn hide(&self, window: &Window, view: &WebView) {
+        window.set_visible(false);
+        if self.opened.is_some() && self.showing == Showing::Platform {
+            self.open_place(view, HOME);
+        }
+    }
+
     fn show(&self, window: &Window) {
         window.set_visible(true);
         window.set_minimized(false);
@@ -589,7 +614,10 @@ impl App {
                 self.keep_held(view);
                 self.learn_held(view);
                 self.theme.becomes(Remembered::of(theme.as_deref()));
-                self.signed_in(window, view);
+                // No session, and no card of the server's to sign in on: the page itself says what it has to.
+                if self.waiting && self.kept.is_none() {
+                    self.show(window);
+                }
                 // The Rust window still opening may yet leave his place to this page (`give_up`).
                 if self.opened.as_ref().is_none_or(|opened| opened.drawn) {
                     if let Some(place) = self.place.take() {
@@ -649,6 +677,7 @@ impl App {
                 self.keep(Some(session));
                 self.enter(view);
                 self.show(window);
+                self.signed_in(window, view);
             }
             Told::SignInFailed(round, why) => {
                 if round == self.sign_in && self.showing == Showing::SigningIn {
@@ -723,6 +752,12 @@ impl App {
                     }
                 }
             }
+            Told::Stands(Some(false)) => {
+                // Over: its page is asked again with none, and shows the server's sign-in card.
+                self.keep(None);
+                self.enter(view);
+            }
+            Told::Stands(_) => self.signed_in(window, view),
             Told::Quit => {
                 self.keep_held(view);
                 self.opened = None;
@@ -1111,7 +1146,9 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
 
     let mut tray: Option<Tray> = None;
     let mut look = std::time::Instant::now() + SESSION_LOOK;
-    event_loop.run(move |event, _, flow| {
+    #[cfg(target_os = "macos")]
+    let mut docked = true;
+    event_loop.run(move |event, _target, flow| {
         *flow = ControlFlow::Wait;
         match event {
             // The tray is made once the loop runs (the desktop's toolkit is up by then).
@@ -1120,7 +1157,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 app.keep_held(&view);
                 if tray.is_some() || app.opened.is_some() {
-                    window.set_visible(false);
+                    app.hide(&window, &view);
                 } else {
                     *flow = ControlFlow::Exit;
                 }
@@ -1143,6 +1180,13 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             #[cfg(target_os = "macos")]
             Event::Reopen { .. } => drop(proxy.send_event(Told::Open(None))),
             _ => {}
+        }
+        // On a Mac's dock, one icon: the window's he sees.
+        #[cfg(target_os = "macos")]
+        if docked != (window.is_visible() || app.opened.is_none()) {
+            use tao::platform::macos::{ActivationPolicy, EventLoopWindowTargetExtMacOS};
+            docked = !docked;
+            _target.set_activation_policy_at_runtime(if docked { ActivationPolicy::Regular } else { ActivationPolicy::Accessory });
         }
         if *flow == ControlFlow::Exit {
             tray.take();

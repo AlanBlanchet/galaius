@@ -10,16 +10,18 @@ use galaius_ui_core::client::Server;
 use galaius_ui_core::host::{self, Asked, Said};
 use galaius_ui_core::tokens::Theme;
 
-/// How long the window has to draw its first frame, and to close once told to.
-const DRAWN_WITHIN: Duration = Duration::from_secs(30);
+/// How long the window has to draw its first frame before the web page stands in for it, and before it is given up: a
+/// computer's first start prepares its graphics card, which took 29 s on a busy one. How long to close once told to.
+const DRAWN_SOON: Duration = Duration::from_secs(8);
+const DRAWN_WITHIN: Duration = Duration::from_secs(120);
 const CLOSED_WITHIN: Duration = Duration::from_secs(3);
 
 /// What comes from the window.
 #[derive(Debug)]
 pub enum Heard {
     Word(Said),
-    /// `DRAWN_WITHIN` has passed.
-    Late,
+    /// `DRAWN_SOON` has passed, then `DRAWN_WITHIN` (`over`).
+    Late { over: bool },
     /// It closed, or fell.
     Ended,
 }
@@ -55,8 +57,10 @@ impl Opened {
             });
         }
         std::thread::spawn(move || {
-            std::thread::sleep(DRAWN_WITHIN);
-            heard(Heard::Late);
+            std::thread::sleep(DRAWN_SOON);
+            heard(Heard::Late { over: false });
+            std::thread::sleep(DRAWN_WITHIN - DRAWN_SOON);
+            heard(Heard::Late { over: true });
         });
         Ok(Self { child, words, round, drawn: false, front: false })
     }
