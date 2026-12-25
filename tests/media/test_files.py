@@ -9,7 +9,7 @@ import docx
 import openpyxl
 import pptx
 import pytest
-from galaius_core import CREATE_FILE_TYPES, FILE_CONTENT_TYPES
+from galaius_core import CREATE_FILE_TYPES, FILE_CONTENT_TYPES, MACHINE_AGENT_MEDIA
 
 from galaius.agents import registry as reg
 from galaius.isolation.fence import FenceSpec
@@ -292,3 +292,34 @@ def test_the_same_bytes_kept_again_answer_with_the_story_they_were_first_kept_wi
     assert again.key == first.key and again.story == first.story
     (tmp_path / "c.md").write_text("same")
     assert keep("c.md").story == first.story
+
+
+@pytest.mark.parametrize(("path", "kept"), [
+    ("key.txt", False), ("my_key.txt", False), ("serverKey.json", False), ("deploy keys 2.csv", False), ("id.key.bak", False),
+    ("secrets/prod.txt", False), ("site/Credentials/list.csv", False), ("Passwords 2026/wifi.txt", False), ("keys/server.txt", False),
+    ("Keynote.pdf", True), ("key figures.pdf", True), ("turkey.png", True), ("monkey/photo.png", True), ("design-tokens/palette.pdf", True),
+])
+def test_a_file_named_like_a_key_or_in_a_folder_of_secrets_is_never_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, kept: bool) -> None:
+    """threat-modeler dd251143, F7: `key.txt` and `secrets/prod.txt` were kept; a word that only holds « key », and a folder of design tokens, still are."""
+    from galaius.media.files import keep
+    register_run(run_id="maker")
+    _as(monkeypatch, "maker")
+    (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / path).write_text("plain")
+    if kept:
+        assert reg.RunFiles.holds("maker", keep(path).key)
+    else:
+        with pytest.raises(ValueError, match="holds a secret|credential store"):
+            keep(path)
+
+
+@pytest.mark.parametrize("before", [5 * 1024 * 1024, MACHINE_AGENT_MEDIA - 12, 0])
+def test_a_private_key_is_found_wherever_it_stands_in_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: int) -> None:
+    """Past the first 4 MiB, and across two parts of the read."""
+    from galaius.media.files import keep
+    register_run(run_id="maker")
+    _as(monkeypatch, "maker")
+    (tmp_path / "log.txt").write_bytes(b"x" * before + b"\n-----BEGIN OPENSSH " + b"PRIVATE KEY-----\nabc\n" + b"y" * 1024)
+    with pytest.raises(ValueError, match="private key"):
+        keep("log.txt")
+    assert not list(reg.agents_dir().glob("maker.file.*"))

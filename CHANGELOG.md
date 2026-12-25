@@ -6,6 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A file named like a key (`key.txt`, `my_key.json`), one in a folder named for secrets, and one that opens a private key anywhere in it are never kept nor sent to you; before, only the first 4 MiB were read, and the folder was not looked at.
 - On Linux, each agent or editor can reach galaius's tools through the native program, a few MB, and the shared Python server, once it grew past 450 MB, hands its clients to a fresh one started beforehand: `galaius config set native_mcp_relay true`, and `false` to go back. Off by default; read when a client starts.
 - The desktop app on Linux: a file dropped anywhere on the window goes into the message you are writing, as in a browser. Before, the page was given the file's address and no file, so nothing was attached.
 - A step of an agent is said by the sentence the agent wrote for it, however long its command is. Before, a command past 300 characters cut that sentence off and the raw command showed instead.
