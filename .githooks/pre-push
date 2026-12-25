@@ -50,6 +50,12 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
   hits="$(printf '%s\n' "$added" | LC_ALL=C grep -aE '/home/[a-z_][a-z0-9_-]*/' | head -5 | LC_ALL=C cut -c1-160)"
   [ -n "$hits" ] && { echo "pre-push: machine-local home path:" >&2; echo "$hits" >&2; status=1; }
 
+  # The same folder as Claude names a project by it: its path with dashes, « -home-<name> » and whatever follows. Never the middle of a
+  # word (take-home-pay) nor a doubled dash (a CSS name, an option).
+  # shellcheck disable=SC2086
+  hits="$({ printf '%s\n' "$added"; git log --format=%B $range; } | LC_ALL=C grep -aE '(^|[^A-Za-z0-9_-])-home-[A-Za-z_]' | head -5 | LC_ALL=C cut -c1-160)"
+  [ -n "$hits" ] && { echo "pre-push: machine-local home folder, written with dashes:" >&2; echo "$hits" >&2; status=1; }
+
   hits="$(printf '%s\n' "$added" | LC_ALL=C grep -aE '"slash''_commands"' | head -3)"
   [ -n "$hits" ] && { echo "pre-push: recorded agent session (tool/skill roster):" >&2; echo "$hits" | LC_ALL=C cut -c1-160 >&2; status=1; }
 

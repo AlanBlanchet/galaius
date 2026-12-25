@@ -1,6 +1,7 @@
-//! `mcp relay`: one MCP client's side of this computer's galaius MCP server (`galaius.mcp_relay` says the protocol).  It
-//! keeps the client's session for as long as the client lives, across servers; one is woken as the client connects, and
-//! the client is answered from the announcement meanwhile.
+//! One MCP client's side of this computer's galaius MCP server (`galaius.mcp_relay` says the protocol).  It keeps the
+//! client's session for as long as the client lives, across servers, and answers it from the announcement while none serves.
+//! `mcp relay` is one client's own process: a server is woken as it connects.  Within `mcp serve` (`super::serve`) the Python
+//! server is woken by the first request the announcement does not answer, and left once it says it holds nothing of the client's.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
@@ -13,20 +14,22 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 
+use super::browser::own::{Own, Taken, Told, TAKEN};
 use crate::process::leading;
 use crate::resident::{json as read_json, Resident};
 
-const HELLO: &str = "galaius/hello";
+pub const HELLO: &str = "galaius/hello";
 /// This connection moves to the endpoint in its params.
 const SWITCH: &str = "galaius/switch";
-/// What the ids of the relay's own requests start with.
-const PRIVATE: &str = "galaius-relay-";
+/// This connection held nothing for a while: it ends, and another is asked for when something needs one.
+const REST: &str = "galaius/rest";
 /// How long a starting server has to listen.
 const START: Duration = Duration::from_secs(60);
 /// Connections lost within `CRASH_WINDOW` that end the relay.
@@ -34,21 +37,27 @@ const CRASH_LIMIT: usize = 3;
 const CRASH_WINDOW: Duration = Duration::from_secs(600);
 
 /// `mcp_relay.Endpoint`: where a runtime's server listens and how it is started.
-#[derive(Debug, Clone, Deserialize)]
-struct Endpoint {
-    socket: String,
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Endpoint {
+    pub socket: String,
     start: Vec<String>,
     log: String,
     ahead: Option<String>,
     /// The variables a server it starts keeps, a trailing `*` naming a prefix; an older server names none.
     #[serde(default)]
     keeps: Vec<String>,
+    /// Its server is the native one (`super::serve`), which answers a client from the announcement its hello carries.
+    #[serde(default)]
+    native: bool,
+    /// The Python server a native one stands in front of: a client goes on there once the native one broke off or did not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    behind: Option<Box<Endpoint>>,
 }
 
 impl Endpoint {
     /// The socket's folder, made when missing: this user's own, mode 0700, not a link (another user's could listen in its
     /// place and read every caller's environment).
-    fn private_folder(&self) -> io::Result<()> {
+    pub fn private_folder(&self) -> io::Result<()> {
         let folder = Path::new(&self.socket).parent().ok_or(io::ErrorKind::InvalidInput)?;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
         let info = std::fs::symlink_metadata(folder)?;
@@ -113,29 +122,29 @@ struct Head {
 
 /// One JSON-RPC line, forwarded byte for byte.
 #[derive(Debug, Clone)]
-struct Line {
+pub struct Line {
     raw: Vec<u8>,
     head: Head,
 }
 
 impl Line {
-    fn parsed(raw: &[u8]) -> Self {
+    pub fn parsed(raw: &[u8]) -> Self {
         let raw = raw.trim_ascii();
         // An array would read as the struct's fields in order.
         let head = if raw.starts_with(b"{") { serde_json::from_slice(raw).unwrap_or_default() } else { Head::default() };
         Self { raw: raw.to_vec(), head }
     }
 
-    fn of(body: &impl Serialize) -> Self {
+    pub fn of(body: &impl Serialize) -> Self {
         Self::parsed(&serde_json::to_vec(body).unwrap_or_default())
     }
 
-    fn method(&self) -> Option<&str> {
+    pub fn method(&self) -> Option<&str> {
         self.head.method.as_deref()
     }
 
     /// Its id, typed: 1 and "1" are two requests.
-    fn key(&self) -> Option<String> {
+    pub fn key(&self) -> Option<String> {
         self.head.id.as_ref().map(Value::to_string)
     }
 
@@ -147,7 +156,7 @@ impl Line {
         self.head.method.is_none() && self.head.id.is_some()
     }
 
-    fn body(&self) -> Map<String, Value> {
+    pub fn body(&self) -> Map<String, Value> {
         serde_json::from_slice(&self.raw).unwrap_or_default()
     }
 
@@ -158,7 +167,7 @@ impl Line {
         Self::of(&body)
     }
 
-    fn answered(&self, result: &impl Serialize) -> Self {
+    pub fn answered(&self, result: &impl Serialize) -> Self {
         #[derive(Serialize)]
         struct Answer<'a, T> {
             jsonrpc: &'a str,
@@ -168,11 +177,11 @@ impl Line {
         Self::of(&Answer { jsonrpc: "2.0", id: &self.head.id, result })
     }
 
-    fn refused(&self, code: i32, message: &str) -> Self {
+    pub fn refused(&self, code: i32, message: &str) -> Self {
         Self::of(&json!({"jsonrpc": "2.0", "id": self.head.id, "error": {"code": code, "message": message}}))
     }
 
-    fn notice(method: &str, params: &Value) -> Self {
+    pub fn notice(method: &str, params: &Value) -> Self {
         Self::of(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
     }
 
@@ -189,8 +198,8 @@ impl Line {
 }
 
 /// `McpAnnouncement`: the handshake answer and lists of a server not asked yet.
-#[derive(Debug, Deserialize)]
-struct Ahead {
+#[derive(Debug, Deserialize, Serialize)]
+pub struct Ahead {
     protocol_versions: Vec<String>,
     server_name: String,
     server_version: Option<String>,
@@ -200,7 +209,31 @@ struct Ahead {
     lists: BTreeMap<String, Box<RawValue>>,
 }
 
+/// A tool as a list tells of it.
+#[derive(Deserialize)]
+pub struct Tool {
+    pub name: String,
+    #[serde(rename = "inputSchema")]
+    schema: Value,
+}
+
+impl Tool {
+    /// Whether a parameter of its own is `default` when left out.
+    pub fn takes_default(&self, default: &str) -> bool {
+        self.schema["properties"].as_object().is_some_and(|taken| taken.values().any(|taken| taken["default"] == default))
+    }
+}
+
 impl Ahead {
+    pub fn tools(&self) -> impl Iterator<Item = Tool> {
+        #[derive(Deserialize)]
+        struct Tools {
+            tools: Vec<Tool>,
+        }
+        let listed = self.lists.get("tools/list").and_then(|list| serde_json::from_str::<Tools>(list.get()).ok());
+        listed.into_iter().flat_map(|listed| listed.tools)
+    }
+
     /// The file written for this relay alone, taken.
     fn taken(path: &str) -> Option<Self> {
         let read = std::fs::read(path).ok().and_then(|raw| serde_json::from_slice(&raw).ok());
@@ -238,17 +271,21 @@ struct Carried {
     held: Vec<String>,
 }
 
-enum Event {
+pub enum Event {
     /// None: the client hung up.
     Client(Option<Line>),
     /// The connection with this number, had or not.
     Linked(u64, io::Result<UnixStream>),
     /// Of the connection with this number; None: it ended.
     Server(u64, Option<Line>),
+    /// Another runtime's server takes this client, at a moment a move loses nothing.
+    Move(Endpoint),
+    /// Of the client's own browser session, driven here.
+    Own(Told),
 }
 
 /// Reads lines until their end, each one an event.
-fn reading(from: impl io::Read + Send + 'static, events: Sender<Event>, event: impl Fn(Option<Line>) -> Event + Send + 'static) {
+pub fn reading(from: impl io::Read + Send + 'static, events: Sender<Event>, event: impl Fn(Option<Line>) -> Event + Send + 'static) {
     std::thread::spawn(move || {
         let mut from = BufReader::new(from);
         loop {
@@ -264,6 +301,14 @@ fn reading(from: impl io::Read + Send + 'static, events: Sender<Event>, event: i
     });
 }
 
+/// A message with its params as they are written, a raw part of them included.
+#[derive(Serialize)]
+struct Said<'a, T> {
+    #[serde(flatten)]
+    said: &'a Value,
+    params: T,
+}
+
 /// What becomes of the connection to the server.
 #[derive(Debug, Clone)]
 enum Phase {
@@ -276,10 +321,36 @@ enum Phase {
     Serving,
     /// Told to go on elsewhere: once it ends, there.
     Switching(Endpoint),
+    /// Told it rests: once it ends, asleep.
+    Resting,
+    /// The client was told to go on elsewhere: what it sends now runs there.
+    Left,
 }
 
-struct Relay<W> {
+/// Where a relay runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The client's own process.
+    Client,
+    /// The native server's, one of its connections: the server behind it is the Python one.
+    Server,
+}
+
+impl Side {
+    /// What the ids of a relay's own requests start with: a relay behind another takes that one's for its client's.
+    fn private(self) -> &'static str {
+        match self {
+            Self::Client => "galaius-relay-",
+            Self::Server => "galaius-behind-",
+        }
+    }
+}
+
+pub struct Relay<W> {
+    side: Side,
     client: W,
+    /// Its hello: whose client this is.
+    caller: Value,
     endpoint: Endpoint,
     phase: Phase,
     link: Option<UnixStream>,
@@ -295,7 +366,9 @@ struct Relay<W> {
     server_requests: HashSet<String>,
     /// Waiting for a connection that serves.
     held: Vec<Line>,
-    ahead: Option<Ahead>,
+    ahead: Option<Arc<Ahead>>,
+    /// The announcement as it was taken, for the hello of a native server.
+    announced: Option<Arc<Ahead>>,
     /// What the tool list the client was last told says; None: it was told none.
     known: Option<u64>,
     /// The id of the client's own request for that list, or of the relay's check of it.
@@ -303,40 +376,52 @@ struct Relay<W> {
     /// Said to the client once it is served again.
     notice: Option<String>,
     crashes: Vec<Instant>,
+    /// The client's own browser session, where one can be driven here.
+    pub own: Option<Own>,
 }
 
-fn say(text: &str) {
+pub fn say(text: &str) {
     eprintln!("galaius: {text}");
 }
 
 impl<W: Write> Relay<W> {
-    fn new(client: W, endpoint: Endpoint, carried: Option<Carried>, lent: bool, events: Sender<Event>) -> Self {
-        let taken = endpoint.ahead.as_deref().and_then(Ahead::taken);
-        let line = |raw: &String| Line::parsed(raw.as_bytes());
+    pub fn new(side: Side, client: W, caller: Value, endpoint: Endpoint, ahead: Option<Arc<Ahead>>, events: Sender<Event>) -> Self {
         Self {
+            side,
             client,
+            caller,
             endpoint,
             phase: Phase::Asleep,
             link: None,
             events,
             connection: 0,
-            initialize: carried.as_ref().map(|carried| line(&carried.initialize)),
-            initialized: carried.as_ref().and_then(|carried| carried.initialized.as_ref().map(line)),
-            client_initialized: carried.as_ref().is_some_and(|carried| carried.client_initialized),
+            initialize: None,
+            initialized: None,
+            client_initialized: false,
             pending: Vec::new(),
             server_requests: HashSet::new(),
-            held: carried.as_ref().map(|carried| carried.held.iter().map(line).collect()).unwrap_or_default(),
-            // The list announced is every run's: a lent run's is narrower, and a CLI keeps the first one it reads.
-            ahead: taken.filter(|_| carried.is_none() && !lent),
+            held: Vec::new(),
+            announced: ahead.clone(),
+            ahead,
             known: None,
             listing: None,
-            notice: carried.map(|_| "moved to this computer's shared galaius MCP server".to_owned()),
+            notice: None,
             crashes: Vec::new(),
+            own: None,
         }
     }
 
+    fn carry(&mut self, carried: &Carried) {
+        let line = |raw: &String| Line::parsed(raw.as_bytes());
+        self.initialize = Some(line(&carried.initialize));
+        self.initialized = carried.initialized.as_ref().map(line);
+        self.client_initialized = carried.client_initialized;
+        self.held = carried.held.iter().map(line).collect();
+        self.notice = Some("moved to this computer's shared galaius MCP server".to_owned());
+    }
+
     /// Serves the client until it hangs up, or no server can be had.
-    fn serve(&mut self, events: &Receiver<Event>) -> ExitCode {
+    pub fn serve(&mut self, events: &Receiver<Event>) -> ExitCode {
         if self.ahead.is_none() {
             self.open();
         }
@@ -354,6 +439,18 @@ impl<W: Write> Relay<W> {
                     true
                 }
                 Event::Server(_, None) => self.server_ended(),
+                Event::Move(next) => {
+                    self.leave(&next);
+                    true
+                }
+                Event::Own(told) => {
+                    let (answer, python) = self.own.as_mut().map(|own| own.told(told)).unwrap_or_default();
+                    if let Some(answer) = answer {
+                        self.tell_client(&answer);
+                    }
+                    python.into_iter().for_each(|line| self.pass(line));
+                    true
+                }
             };
             if !goes_on {
                 for line in std::mem::take(&mut self.held).iter().filter(|held| held.request()) {
@@ -382,7 +479,7 @@ impl<W: Write> Relay<W> {
         self.connection += 1;
         self.phase = Phase::Opening;
         let (from, endpoint, events) = (self.connection, self.endpoint.clone(), self.events.clone());
-        std::thread::spawn(move || events.send(Event::Linked(from, endpoint.connect())));
+        std::thread::spawn(move || drop(events.send(Event::Linked(from, endpoint.connect()))));
     }
 
     /// Says who calls and replays the client's handshake; false when no server can be had and something needs one.
@@ -392,6 +489,10 @@ impl<W: Write> Relay<W> {
             Err(error) => {
                 say(&error.to_string());
                 self.phase = Phase::Asleep;
+                if self.step_behind() {
+                    self.open();
+                    return true;
+                }
                 return self.ahead.is_some() && self.held.is_empty(); // tried again at the first request
             }
         };
@@ -399,16 +500,17 @@ impl<W: Write> Relay<W> {
         reading(reader, self.events.clone(), move |line| Event::Server(from, line));
         (self.link, self.phase, self.listing) = (Some(link), Phase::Handshake(None), None);
         self.server_requests.clear();
-        let environment: BTreeMap<String, String> =
-            std::env::vars_os().map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())).collect();
-        let runtime = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.parent()?.to_path_buf()));
-        let hello = json!({
-            "environment": environment,
-            "cwd": std::env::current_dir().unwrap_or_default(),
-            "pid": std::process::id(),
-            "runtime": runtime,
-        });
-        self.tell_server(&Line::notice(HELLO, &hello));
+        #[derive(Serialize)]
+        struct Hello<'a> {
+            #[serde(flatten)]
+            caller: &'a Value,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            ahead: Option<&'a Ahead>,
+        }
+        let ahead = self.announced.as_deref().filter(|_| self.endpoint.native);
+        let hello = json!({"jsonrpc": "2.0", "method": HELLO});
+        let hello = Said { said: &hello, params: Hello { caller: &self.caller, ahead } };
+        self.tell_server(&Line::of(&hello));
         self.send_initialize();
         true
     }
@@ -416,12 +518,15 @@ impl<W: Write> Relay<W> {
     /// The client's own handshake the first time; afterwards the same under an id of the relay's, its answer kept here.
     fn send_initialize(&mut self) {
         let Some(own) = &self.initialize else { return };
-        let line = if self.client_initialized { own.renamed(&format!("{PRIVATE}{}", self.connection)) } else { own.clone() };
+        let line = if self.client_initialized { own.renamed(&format!("{}{}", self.side.private(), self.connection)) } else { own.clone() };
         self.phase = Phase::Handshake(line.key());
         self.tell_server(&line);
     }
 
     fn client_said(&mut self, line: Line) {
+        if matches!(self.phase, Phase::Left) {
+            return;
+        }
         if line.method() == Some("initialize") && self.initialize.is_none() {
             if let Some(answer) = self.ahead.as_ref().and_then(|ahead| ahead.answer(&line)) {
                 self.tell_client(&first_answer(&answer));
@@ -430,7 +535,7 @@ impl<W: Write> Relay<W> {
             self.initialize = Some(line);
             match self.phase {
                 Phase::Handshake(None) => self.send_initialize(),
-                Phase::Asleep => self.open(),
+                Phase::Asleep if self.side == Side::Client || !self.client_initialized => self.open(),
                 _ => {}
             }
             return;
@@ -449,7 +554,7 @@ impl<W: Write> Relay<W> {
             self.initialized = Some(line);
             return;
         }
-        if line.request() {
+        if line.request() && !matches!(self.phase, Phase::Serving) {
             if let Some(answer) = self.ahead.as_ref().and_then(|ahead| ahead.answer(&line)) {
                 if line.method() == Some("tools/list") {
                     self.known = Some(answer.says());
@@ -458,16 +563,31 @@ impl<W: Write> Relay<W> {
                 return;
             }
         }
+        let taken = match &mut self.own {
+            Some(own) => own.takes(line),
+            None => Taken::Python(line),
+        };
+        let line = match taken {
+            Taken::Python(line) => line,
+            Taken::Answered(answer) => return self.tell_client(&answer),
+            Taken::Here => return,
+        };
         match self.phase {
-            Phase::Serving => self.deliver(line),
             Phase::Asleep | Phase::Opening if line.method() == Some("ping") => self.tell_client(&line.answered(&json!({}))),
-            Phase::Asleep if line.request() => {
-                self.held.push(line);
-                self.open();
-            }
             // Nothing asked here is still running: there is nothing it could be about.
-            Phase::Asleep => {}
-            _ => self.held.push(line),
+            Phase::Asleep if !line.request() => {}
+            _ => self.pass(line),
+        }
+    }
+
+    /// The server is to have `line`, once one serves.
+    fn pass(&mut self, line: Line) {
+        if matches!(self.phase, Phase::Serving) {
+            return self.deliver(line);
+        }
+        self.held.push(line);
+        if matches!(self.phase, Phase::Asleep) {
+            self.open();
         }
     }
 
@@ -478,6 +598,9 @@ impl<W: Write> Relay<W> {
             }
             self.tell_server(&line);
             self.pending.push(line);
+        } else if line.method() == Some(TAKEN) {
+            self.tell_server(&line);
+            self.pending.push(line); // until the call after it is answered: a server that rests instead has not read it
         } else if !line.answer() || line.key().is_some_and(|key| self.server_requests.remove(&key)) {
             self.tell_server(&line); // an answer for a connection that is gone goes nowhere
         }
@@ -486,6 +609,15 @@ impl<W: Write> Relay<W> {
     fn server_said(&mut self, line: Line) {
         if !line.request() && line.method() == Some(SWITCH) {
             if let Some(Ok(next)) = line.body().remove("params").map(serde_json::from_value::<Endpoint>) {
+                if self.own.as_ref().is_some_and(Own::busy) {
+                    return self.rest(); // its client stays here until its own browser session is over
+                }
+                if self.side == Side::Server && next.socket != self.endpoint.socket {
+                    self.phase = Phase::Asleep; // what it did not run is sent again by the client's own relay
+                    self.pending.clear();
+                    self.leave(&next);
+                    return;
+                }
                 self.phase = Phase::Switching(if next.keeps.is_empty() { Endpoint { keeps: self.endpoint.keeps.clone(), ..next } } else { next });
             }
             if let Some(link) = &self.link {
@@ -493,15 +625,21 @@ impl<W: Write> Relay<W> {
             }
             return;
         }
+        if !line.request() && line.method() == Some(REST) {
+            return self.rest();
+        }
         if line.answer() {
             let key = line.key();
             if matches!(&self.phase, Phase::Handshake(sent) if *sent == key) {
                 return self.handshake_done(line);
             }
-            let ours = key.as_deref().is_some_and(|key| key.starts_with(&format!("\"{PRIVATE}")));
+            let ours = key.as_deref().is_some_and(|key| key.starts_with(&format!("\"{}", self.side.private())));
             if key == self.listing {
                 self.listing = None;
                 let known = self.known.replace(line.says());
+                if known.is_some() && known != self.known {
+                    self.ahead = None;
+                }
                 if ours && known != self.known {
                     self.tell_client(&Line::notice("notifications/tools/list_changed", &json!({})));
                 }
@@ -509,11 +647,25 @@ impl<W: Write> Relay<W> {
             if ours {
                 return;
             }
-            self.pending.retain(|asked| asked.key() != key);
+            if let Some(answered) = self.pending.iter().position(|asked| asked.request() && asked.key() == key) {
+                let mut at = 0..;
+                self.pending.retain(|asked| at.next().is_some_and(|at| at != answered && (asked.request() || at > answered)));
+            }
         } else if line.request() {
             self.server_requests.extend(line.key());
         }
+        let line = match &mut self.own {
+            Some(own) if line.answer() => own.completed(line),
+            _ => line,
+        };
         self.tell_client(&line);
+    }
+
+    fn rest(&mut self) {
+        self.phase = Phase::Resting;
+        if let Some(link) = &self.link {
+            let _ = link.shutdown(Shutdown::Both);
+        }
     }
 
     fn handshake_done(&mut self, answer: Line) {
@@ -525,14 +677,17 @@ impl<W: Write> Relay<W> {
         if let Some(initialized) = self.initialized.clone() {
             self.tell_server(&initialized);
         }
-        (self.phase, self.ahead) = (Phase::Serving, None);
+        self.phase = Phase::Serving;
+        if self.side == Side::Client {
+            self.ahead = None;
+        }
         if let Some(notice) = self.notice.take() {
             self.tell_client(&Line::notice("notifications/tools/list_changed", &json!({})));
             self.tell_client(&Line::notice("notifications/message", &json!({"level": "info", "logger": "galaius", "data": notice})));
             say(&notice);
         } else if self.known.is_some() {
             // What the client was told, before this server or while none was held, may differ from what this one serves.
-            let check = Line::of(&json!({"jsonrpc": "2.0", "id": format!("{PRIVATE}list-{}", self.connection), "method": "tools/list"}));
+            let check = Line::of(&json!({"jsonrpc": "2.0", "id": format!("{}list-{}", self.side.private(), self.connection), "method": "tools/list"}));
             self.listing = check.key();
             self.tell_server(&check);
         }
@@ -541,21 +696,55 @@ impl<W: Write> Relay<W> {
         }
     }
 
+    /// The client goes on at `next`, told so while nothing of it runs here or behind.
+    fn leave(&mut self, next: &Endpoint) {
+        let own = self.own.as_ref().is_some_and(Own::busy);
+        if matches!(self.phase, Phase::Asleep) && self.held.is_empty() && self.pending.is_empty() && !own {
+            self.phase = Phase::Left;
+            self.tell_client(&Line::notice(SWITCH, &json!(next)));
+            if let Some(link) = self.link.take() {
+                let _ = link.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
     /// False: the relay ends.
+    /// Leaves a native server that failed for the Python one it stood in front of, for as long as this client lives.
+    fn step_behind(&mut self) -> bool {
+        let Some(behind) = self.endpoint.behind.take() else { return false };
+        say(&format!("the native galaius MCP server at {} failed; going on with {}", self.endpoint.socket, behind.socket));
+        self.endpoint = *behind;
+        true
+    }
+
     fn server_ended(&mut self) -> bool {
         self.link = None;
+        if let Some(own) = &mut self.own {
+            own.back();
+        }
         let waiting = std::mem::take(&mut self.pending);
         match std::mem::replace(&mut self.phase, Phase::Asleep) {
             // It ran nothing of what is still unanswered: that goes to the next one.
+            Phase::Resting => {
+                self.held.splice(0..0, waiting);
+                if self.held.is_empty() {
+                    return true;
+                }
+            }
+            Phase::Left => {
+                self.phase = Phase::Left;
+                return true;
+            }
             Phase::Switching(next) => {
                 self.held.splice(0..0, waiting);
                 self.notice = Some(format!("moved to the galaius MCP server at {}", next.socket));
                 self.endpoint = next;
             }
             _ => {
-                for request in &waiting {
+                for request in waiting.iter().filter(|asked| asked.request()) {
                     self.tell_client(&request.refused(-32603, "galaius's MCP server connection dropped before answering; the call may or may not have run"));
                 }
+                self.step_behind();
                 let now = Instant::now();
                 self.crashes.retain(|at| now.duration_since(*at) < CRASH_WINDOW);
                 self.crashes.push(now);
@@ -566,8 +755,19 @@ impl<W: Write> Relay<W> {
                 self.notice = Some("the galaius MCP server connection dropped; connected again (a new session: browser sessions it held are gone)".to_owned());
             }
         }
-        self.open();
+        if self.side == Side::Client || !self.held.is_empty() {
+            self.open();
+        }
         true
+    }
+}
+
+/// Its reader holds the connection open otherwise.
+impl<W> Drop for Relay<W> {
+    fn drop(&mut self) {
+        if let Some(link) = &self.link {
+            let _ = link.shutdown(Shutdown::Both);
+        }
     }
 }
 
@@ -586,6 +786,14 @@ fn first_answer(answer: &Line) -> Line {
         result["capabilities"]["logging"] = json!({});
     }
     Line::of(&body)
+}
+
+/// This process, as its hello says it (`galaius.account.caller.Caller`) and the runtime it runs from.
+fn own_caller() -> Value {
+    let environment: BTreeMap<String, String> =
+        std::env::vars_os().map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())).collect();
+    let runtime = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.parent()?.to_path_buf()));
+    json!({"environment": environment, "cwd": std::env::current_dir().unwrap_or_default(), "pid": std::process::id(), "runtime": runtime})
 }
 
 /// `mcp relay ENDPOINT [CARRIED]`.
@@ -612,7 +820,13 @@ impl Resident for McpRelay {
     fn run(self) -> ExitCode {
         let (events, heard) = channel();
         reading(io::stdin(), events.clone(), Event::Client);
+        // The list announced is every run's: a lent run's is narrower, and a CLI keeps the first one it reads.
         let lent = std::env::var_os("GALAIUS_LENT_RUN").is_some_and(|run| !run.is_empty());
-        Relay::new(io::stdout(), self.endpoint, self.carried, lent, events).serve(&heard)
+        let ahead = self.endpoint.ahead.as_deref().and_then(Ahead::taken).filter(|_| self.carried.is_none() && !lent);
+        let mut relay = Relay::new(Side::Client, io::stdout(), own_caller(), self.endpoint, ahead.map(Arc::new), events);
+        if let Some(carried) = &self.carried {
+            relay.carry(carried);
+        }
+        relay.serve(&heard)
     }
 }

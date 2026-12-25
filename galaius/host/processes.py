@@ -162,6 +162,50 @@ def return_free_memory() -> None:
         return
 
 
+class SparedMemory:
+    """What a process that lives for days gives back once it needed it (Linux): one computer's link held 690 MB, 2026-12-25, where
+    the same reads leave a fresh one at 183 MB."""
+
+    #: Seconds between two looks, and the growth since the last release past which the next one is worth its pause.
+    EVERY = 60.0
+    WORTH = 64 << 20
+
+    def __init__(self) -> None:
+        self.released_at = 0
+
+    @staticmethod
+    def held() -> int:
+        """This process's own resident bytes, files mapped from disk left out."""
+        resident, shared = Path("/proc/self/statm").read_text().split()[1:3]
+        return (int(resident) - int(shared)) * os.sysconf("SC_PAGE_SIZE")
+
+    def look(self) -> bool:
+        """Release when it grew enough since the last time; what is still held then is the new floor."""
+        if self.held() - self.released_at < self.WORTH:
+            return False
+        return_free_memory()
+        self.released_at = self.held()
+        return True
+
+    @classmethod
+    def keep(cls) -> None:
+        """Look for as long as this process lives, its few malloc arenas set first (`share_malloc_arenas`)."""
+        share_malloc_arenas()
+        if not sys.platform.startswith("linux"):
+            return
+
+        def looking() -> None:
+            spared = cls()
+            while True:
+                time.sleep(cls.EVERY)
+                try:
+                    spared.look()
+                except (OSError, ValueError):
+                    return   # no `/proc` here
+
+        threading.Thread(target=looking, name="galaius-spared-memory", daemon=True).start()
+
+
 def process_group_options() -> dict:
     """Spawn options making the child lead its own process tree, so `stop_process_tree` reaches
     every descendant (POSIX: a new session; Windows: a new process group)."""

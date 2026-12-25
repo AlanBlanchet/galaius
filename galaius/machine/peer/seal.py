@@ -11,10 +11,13 @@ from galaius_core import PeerHello, PeerSealed
 
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.machine.peer.switch import PeerSwitch
+from galaius.upgrade.store import Addressed
 
 logger = logging.getLogger(__name__)
-#: Made once per process: a reconnect of this process presents the same one, a second process presents another.
-INSTANCE: UUID = uuid4()
+#: The native link this process works behind (`galaius.machine.connection.link.behind`), by what names it to the server; unset: this process holds its link itself.
+LINK_VARIABLE = Addressed.name("GALAIUS_MACHINE_LINK")
+#: Made once per link: a reconnect of this process presents the same one, a second process presents another.
+INSTANCE: UUID = UUID(held) if (held := Addressed.get(LINK_VARIABLE)) else uuid4()
 
 
 class PeerSeal:

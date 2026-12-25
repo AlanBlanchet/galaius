@@ -7,6 +7,7 @@ fails on a `self.` attribute a trait neither declares nor inherits."""
 from pathlib import Path
 from uuid import UUID
 from galaius.machine.agents import LogRing
+from galaius.machine.connection.link.behind import Behind
 from galaius.machine.programs import AgentPrograms
 from galaius.machine.places.place_reviews import PlaceReviews
 from galaius.upgrade.quiet import QuietPoint
@@ -16,6 +17,8 @@ class Shared:
     """Declarations only: no trait creates these, the runner does."""
 
     config_path: Path
+    #: The native link this runner works behind, which sees to a pause and a sleep; None: it holds its link itself.
+    behind: Behind | None
     #: Next event sequence per command in flight: every event of one command, from any path, is ordered.
     _sequences: dict[UUID, int]
     #: The runner's recent log lines (what an error report keeps) and the secrets to mask in them.

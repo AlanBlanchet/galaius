@@ -48,6 +48,9 @@ pub struct Hub {
 pub struct Hubs {
     #[serde(default)]
     pub current: Option<Hub>,
+    /// The native one beside it, where only some runs go to one (`Config.native_for`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Hub>,
     #[serde(default)]
     pub runs: BTreeMap<String, Vec<String>>,
     #[serde(flatten)]
@@ -65,15 +68,19 @@ impl Hubs {
         self.runs.get(token).map_or(&[], Vec::as_slice)
     }
 
+    /// Whether a new run may be handed to dispatcher `token`.
+    pub fn takes(&self, token: &str) -> bool {
+        [&self.current, &self.native].into_iter().flatten().any(|hub| hub.token == token)
+    }
+
     /// Dispatcher `token`, with no run of its own at work, leaves: at once when another one takes the new runs, else only
     /// once `idle` for its time.  False while a run is handed to it.
     pub fn leave(&mut self, token: &str, idle: bool) -> bool {
-        let current = self.current.as_ref().is_some_and(|hub| hub.token == token);
-        if !self.handed(token).is_empty() || (current && !idle) {
+        if !self.handed(token).is_empty() || (self.takes(token) && !idle) {
             return false;
         }
-        if current {
-            self.current = None;
+        for hub in [&mut self.current, &mut self.native] {
+            hub.take_if(|hub| hub.token == token);
         }
         self.runs.remove(token);
         true
@@ -95,6 +102,9 @@ mod tests {
         assert_eq!(serde_json::to_value(&hubs).unwrap(), serde_json::json!({"current": null, "runs": {"b": ["z"]}, "newer": 1}));
         hubs.runs.insert("b".to_owned(), Vec::new());
         assert!(hubs.leave("b", false), "another one takes the new runs, or none does: it goes at once");
+        let mut both: Hubs = serde_json::from_str(r#"{"current":{"pid":4,"started":9,"token":"a","interpreter":"/py"},"native":{"pid":5,"started":9,"token":"n","interpreter":"/py"},"runs":{}}"#).unwrap();
+        assert!(!both.leave("n", false) && both.leave("n", true), "the native one beside it stays for the next message too");
+        assert!(both.native.is_none() && both.takes("a"));
     }
 
     #[test]

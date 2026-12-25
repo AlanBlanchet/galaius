@@ -63,6 +63,14 @@ HELLO = "galaius/hello"
 LENT_RUN = "GALAIUS_LENT_RUN"
 #: The server's word that this connection moves to the endpoint in its params.
 SWITCH = "galaius/switch"
+#: The server's word to the native one in front of it (`rust/front`, `mcp serve`) that this connection was asked nothing for a while and
+#: holds nothing: it ends, and the next request opens another. Said only where the hello says `rests`.
+REST = "galaius/rest"
+#: That one's word that the client's own browser session, driven there until now, is this server's from here on
+#: (`galaius.browser.handover.HandedBrowser` in its params): said before the call that needs it.
+TAKEN = "galaius/browser"
+#: Asked of that one instead of a hello, with a `run` in its params: the addresses that run's own browser sessions show there.
+SHOWN = "galaius/shown"
 #: Prefix of the ids the relay gives its own requests (a replayed handshake, a confirmation).
 PRIVATE = "galaius-relay-"
 #: What of a relay's environment the server it starts keeps: who the user is, his desktop and the folders that
@@ -78,19 +86,24 @@ NOT_CONNECTED = frozenset({errno.ENOTCONN, getattr(errno, "WSAENOTCONN", errno.E
 
 class Endpoint:
     """Where a runtime's shared server listens (`socket`), how to start it (`start`, run detached),
-    where its output goes (`log`) and what to answer ahead while it starts (`ahead`: a file, or None)."""
+    where its output goes (`log`), what to answer ahead while it starts (`ahead`: a file, or None), whether it is the native
+    one (`native`), which a native relay hands its announcement to, and the Python one behind that (`behind`), where such a relay goes
+    on once the native one failed."""
 
-    def __init__(self, socket: str, start: list[str], log: str, ahead: str | None = None) -> None:
-        self.socket, self.start, self.log, self.ahead = socket, start, log, ahead
+    def __init__(self, socket: str, start: list[str], log: str, ahead: str | None = None, native: bool = False, behind: "Endpoint | None" = None) -> None:
+        self.socket, self.start, self.log, self.ahead, self.native, self.behind = socket, start, log, ahead, native, behind
 
     @classmethod
     def parsed(cls, raw: str | dict) -> "Endpoint":
         data = json.loads(raw) if isinstance(raw, str) else raw
-        return cls(socket=data["socket"], start=list(data["start"]), log=data["log"], ahead=data.get("ahead"))
+        behind = data.get("behind")
+        return cls(socket=data["socket"], start=list(data["start"]), log=data["log"], ahead=data.get("ahead"), native=bool(data.get("native")),
+                   behind=None if behind is None else cls.parsed(behind))
 
     def dumped(self) -> dict:
         """As a relay reads it; `keeps`: `STARTER` and `STARTER_PREFIXES`, for the native relay."""
-        return {"socket": self.socket, "start": self.start, "log": self.log, "ahead": self.ahead,
+        return {"socket": self.socket, "start": self.start, "log": self.log, "ahead": self.ahead, "native": self.native,
+                "behind": None if self.behind is None else self.behind.dumped(),
                 "keeps": [*sorted(STARTER), *(f"{prefix}*" for prefix in STARTER_PREFIXES)]}
 
     @staticmethod

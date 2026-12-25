@@ -44,3 +44,6 @@ vscode-extension/src/settings.json
 galaius/data/build.json
 rust/target/
 rust/ui/target/
+
+# Licence notices, written by each build
+NOTICES.txt

@@ -37,6 +37,7 @@ from galaius.agents import lending, messaging
 from galaius.agents import registry as run_registry
 from galaius.diagnostics.debug_output import _CURRENT_INV, Debug, resolve_output_path
 from galaius.mcp.announcement import GATEWAY_PREFIX, GatewayServed, McpAnnouncement
+from galaius.mcp.endpoint import SharedEndpoint
 from galaius.desktop.window import CaptureError
 from galaius.runtime import (
     config,
@@ -156,7 +157,9 @@ _auto_session_names: "weakref.WeakKeyDictionary[object, str]" = weakref.WeakKeyD
 
 def _mint_session_name(conn: object) -> str:
     """A short, readable, unguessable name for one connection — ``caller-3f9a``. Widened until
-    it collides with no other live caller."""
+    it collides with no other live caller. The native server's connections come with theirs (`shared.Connection.session`)."""
+    if (given := getattr(conn, "session", None)) is not None and isinstance(given, str):
+        return given
     taken = set(_auto_session_names.values())
     seed = str(id(conn)).encode()
     for size in (2, 3, 4):
@@ -199,7 +202,7 @@ def shown_sites(run_id: str) -> set[str]:
         for page in context.pages if context is not None else ():
             if (site := lending.origin(page.url)) is not None:
                 sites.add(site)
-    return sites
+    return sites | {site for url in SharedEndpoint.shown_beside(run_id) if (site := lending.origin(url)) is not None}
 
 
 def _resolve_session(session: str) -> str:

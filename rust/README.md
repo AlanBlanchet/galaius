@@ -44,6 +44,11 @@ replaced and asked again, each time later.
 
 Both read and write the same files; a run's queue names the one it last went through (`dispatcher_kind`).
 
+`native_for` names the project folders and the runs that use this dispatcher and the MCP programs below while their settings are off
+(`galaius.config.switches.native_here`): the dispatchers' state then holds two, `current` and `native`, each taking the messages of its own
+runs. A native dispatcher found gone with runs handed to it is set aside for `agent_queue.NATIVE_ASIDE_SECONDS`: the Python one takes its runs, from their own queue files, and
+the ones to come.
+
 ## The MCP relay
 
 Each MCP client of a computer (an agent CLI, an editor) runs a relay to the one shared galaius server
@@ -51,7 +56,21 @@ Each MCP client of a computer (an agent CLI, an editor) runs a relay to the one 
 on, `mcp relay`. Either answers the handshake and the lists from the announcement written for it while the server it woke
 starts, and stays connected for as long as its client lives, so a call finds a server up. With the setting on, a server past
 `SharedServerSettings.retire_mb` starts a fresh one beside it, and tells each quiet client to move once that one listens
-(`galaius/switch`, as at an upgrade). A server is Python.
+(`galaius/switch`, as at an upgrade).
+
+With it on, a relay's server is `mcp serve`, one per runtime, in front of the Python one: it starts that one at the first call it does not answer
+itself, and lets it go once it holds nothing of a client's (`mcp/serve.rs`). It answers itself what a caller does in a browser session,
+its own or one it names (`mcp/browser`): `run_actions` whose every step and argument it knows, `navigate`, listing and closing sessions. It speaks to Playwright's driver
+(`driver.rs`) as Playwright's Python client does, and runs in the page the scripts the Python modules hold.
+
+- **Who may.** At a session's first call `python -m galaius.mcp.own_browser` reads the caller's hello and prints what its browser opens with, or `null`:
+  a community run, a read-only or fenced run's connection, another engine than Chromium, a profile kept on disk. `null`, a failure, an answer it
+  cannot read: the Python server gets the call. A tool the client was not told of is never answered here.
+- **Where a session is.** One place per name for every connection (`own::Sessions`): here, with its thread, or with the Python server. A name nobody
+  gave here is opened here only while the Python server sleeps, which may hold it otherwise. A named session outlives the callers that used it.
+- **Handing over.** At the first call on that session it does not know, the Python server is told of it before the call (`galaius/browser`), connects to
+  the socket the session's thread opened for it, hears the driver's objects as they stand (`Driver::replayed`), and drives the same browser from there
+  (`galaius.browser.handover`), its pages and their scripts' state as they were.
 
 It hands everything to Python when `GALAIUS_FRONT=off`, when the runtime it sits in is not the active one (a pin made
 with `galaius upgrade use` included), off Linux, and, for a wait, when this computer sets
@@ -65,6 +84,29 @@ Interrupted (Ctrl-C) while the front waits, it ends as the Python wait does. Whe
 - interrupted while Python starts to take the wait over, Python dies with a traceback, as when interrupted while
   starting, and the place entry stays until that process is gone;
 - a record written by hand that Python's model refuses but the front reads is waited on, then refused.
+
+## The link
+
+`galaius-front machine link <json>` holds a computer's connection to its server, where the setting `native_machine_link`
+is on (Linux, no proxy on the way). `galaius machine connect` becomes it (`NativeLink.take_over`, the same process id)
+and is started again by it as its worker, on a socket pair at the worker's input:
+
+- one JSON text per line; the server's messages both ways are passed on word for word, unread. What the two say to each
+  other starts with `{"type":"link"`: where to connect, the connection up or down, a ping, the token refused;
+- the native side connects with the computer's own token, beats, tries again with the same waits as the Python runner, and
+  sees to a pause and to the computer's sleep. Everything else (runs, messages, files, terminals) is the worker's;
+- a worker that ends with 0, 2, 75 or 76 ends the link with the same code. Any other end starts it again, the connection
+  kept when nothing asked of it was left unanswered; five short lives in a row end the link;
+- a native link that ends without an orderly word leaves `machine-link.json` beside the machine file: the link is then held
+  by Python for an hour. A restart of the computer is no such end;
+- the switch is looked at every ten seconds, while nothing asked over the link is being answered: the worker leaves with 76
+  (`StartAgain`) and is started again as the setting now says. Agents at work are not its children to end, and go on.
+
+The icon in the panel goes with the link: `python -m galaius.machine.tray` becomes `galaius-front machine tray <json>`, which draws
+the same item and menu on the session bus and reads the same three files, and becomes the Python program again once a newer
+runtime is active or the settings file changed.
+
+Not as the Python link: messages are not compressed, and a proxy is not gone through.
 
 The public `native` workflow (started by hand until its attest step has passed once) builds it as one platform wheel per
 system (Linux x86_64, Windows x86_64, macOS arm64; `front/pyproject.toml`, maturin) and attests each with GitHub build

@@ -110,6 +110,8 @@ BYPASSING = {"os.system", "os.popen", "os.spawnl", "os.spawnle", "os.spawnlp", "
              "os.execvp", "os.execvpe", "os.startfile", "asyncio.create_subprocess_shell"}
 BYPASS_ALLOWED = {
     ("mcp/endpoint.py", "os.execv"): "the shared relay, turned off on win32 a few lines above",
+    ("machine/connection/link/behind.py", "os.execv"): "Linux only: this computer's link becomes the native program where one is found",
+    ("machine/tray/native.py", "os.execv"): "Linux only: the tray icon becomes the native one where one is found, or starts again",
     ("upgrade/handoff.py", "os.execv"): "POSIX only: Windows hands over through a child (`continue_in`, `replace`)",
     ("agents/turns/parking.py", "os.execv"): "Linux only: a dispatcher parks only where `spawn_line.native_program` finds the native program",
     ("agents/agent_queue.py", "os.execv"): "Linux only: a dispatcher becomes the native one only where `spawn_line.native_program` finds the native program",

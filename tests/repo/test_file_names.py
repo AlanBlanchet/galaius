@@ -21,6 +21,7 @@ EXEMPT_FILES = {
     "clients/vscode/media/world/LICENSE-rpg-urban-pack.txt": "licence file shipped with the art pack it covers",
     "galaius/data/release-keys/galaius-release-2.pub": "key file named by its key id",
     "galaius/machine/sign_in_browser.py": "console-script target of installed builds (tests/upgrade/test_shipped_names.py)",
+    "rust/ui/crates/webview2-com-sys.txt": "named by the crate whose licences it completes (galaius/licences/notices.py `Crates.extra`)",
     "tests/fixtures/prompt_source/hooks/turn-end-asks.md": "the hook's product file name, resolved by galaius/prompts/projection.py",
 }
 

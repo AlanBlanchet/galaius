@@ -40,7 +40,7 @@ from galaius.upgrade.handoff import Children, Handoff
 from galaius.host.console_watch import ConsoleWatch
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.host.processes import platform_signals
-from galaius.upgrade.store import EXIT_UPGRADE, Addressed, Runtime, RuntimeStore
+from galaius.upgrade.store import EXIT_AGAIN, EXIT_UPGRADE, Addressed, Runtime, RuntimeStore
 
 class SupervisorSettings(BaseModel):
     """How a supervisor waits and behaves; `GALAIUS_SUPERVISOR_<FIELD>` overrides one (tests)."""
@@ -299,6 +299,9 @@ class Passthrough(Supervisor):
                         signal.signal(signal.SIGINT, previous_interrupt)
                         Handoff(store=self.store).replace(target, self.arguments)  # this supervisor becomes the new runtime's too
                     lifecycle.switched()
+                elif code == EXIT_AGAIN:
+                    target = worker.runtime
+                    self.say(f"starting {target.label()} again: it was set up differently")
                 elif worker.probation and code not in self.stopped:
                     target = lifecycle.failed_start(worker, f"failed to start (exited {code} after {time.time() - worker.started:.0f} s)")
                 elif code in self.stopped:
@@ -308,7 +311,7 @@ class Passthrough(Supervisor):
                     time.sleep(1)
                 if target is None:
                     return code
-                worker = self.spawn(target, generation, children, probation=code == EXIT_UPGRADE or lifecycle.suspect is not None)
+                worker = self.spawn(target, generation, children, probation=code == EXIT_UPGRADE or lifecycle.suspect is not None or code == EXIT_AGAIN and worker.probation)
         finally:
             signal.signal(signal.SIGINT, previous_interrupt)
 

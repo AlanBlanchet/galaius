@@ -13,6 +13,8 @@ import threading
 import time
 import sys
 import traceback
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from uuid import UUID
 import websockets
@@ -20,7 +22,7 @@ from pydantic import SecretStr, ValidationError
 from galaius_core import PcFeature, PcFeatures, AGENT_IMAGES_WIRE, PROJECTS_ROOT, MachineCommand, MachineCommandResult, MachineTokenSwap
 from galaius_core.wire import fitted
 from galaius.agents.limits.subscription_watch import SubscriptionWatch
-from galaius.host.processes import share_malloc_arenas, shell_path
+from galaius.host.processes import SparedMemory, shell_path
 from galaius.host.suspend import SuspendClock
 from galaius.account.address import ServerAddress
 from galaius.account.app_language import AppLanguage
@@ -49,7 +51,8 @@ from galaius.machine.places.place_reviews import PlaceReviews
 
 from galaius.machine.connection import inventory, logs, problems, signing, transport
 from galaius.machine.connection.answers import Answers
-from galaius.machine.connection.beats import Beats
+from galaius.machine.connection.link.beats import Beats
+from galaius.machine.connection.link.behind import Behind, BehindSocket, LinkGone, NativeLink, TokenRefused
 from galaius.machine.connection.commands import Commands
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import EnrollmentChanged, Paused, TokenSwapped, Woke, said_of
@@ -107,6 +110,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
     problem_within = 30.0
     #: How long a try waits for its socket (name resolved, TCP open; `transport.opened`), then as long again for the handshake.
     open_within = 10.0
+    #: How often a link that holds nothing looks whether it is to be held the other way (`NativeLink.due`).
+    link_look_seconds = 10.0
 
     def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = config_path or self.default_config_path()
@@ -115,6 +120,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         self._reported_crash = ""
         #: Set by `ask_stop`; `_started`: when this link began, a stop asked before it never counts.
         self._stop, self._started = asyncio.Event(), time.time()
+        #: The native link this runner works behind (`Behind`); None: it holds its link itself.
+        self.behind: Behind | None = None
         #: The last beat that raised (said once per cause, `_beat_said`).
         self._beat_fault = ""
         self._sequences = {}
@@ -242,7 +249,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             await self._connect(config)
         except TokenSwapped:
             swapped = True
-        except (PermissionError, UpgradeReady):
+        except (PermissionError, UpgradeReady, LinkGone):
             raise  # stopped on purpose, or leaving for a newer build: not a crash
         except Exception as error:
             # Whatever restarts it (systemd, launchd, the Windows task's loop), its page says why, once per cause.
@@ -344,17 +351,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                 await self._tell_unreachable(config)
             endpoint = transport.channel_url(config.server_url)
             try:
-                sock = await transport.off_loop(self.open_within, transport.opened, endpoint, self.open_within, late=lambda late: late and late.close())
-                async with transport.channel(
-                    endpoint,
-                    config.token.get_secret_value(),
-                    sock=sock,
-                    open_timeout=self.open_within,
-                    close_timeout=3,
-                    ping_interval=15,
-                    # A message to an agent may show images (`PcFeature.AGENT_IMAGES`): the largest request carrying them.
-                    max_size=AGENT_IMAGES_WIRE,
-                ) as socket:
+                async with self._opened(config, endpoint) as socket:
                     delay_index, restarting_since, refusals = 0, None, 0
                     self.presence.connected()
                     self._reported_crash = ""  # in again: a later crash, even the same one, is news to its page
@@ -364,9 +361,10 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                         RuntimeStore.default().request_check()
                     # Said at once, from what is already in memory: the server counts this PC from its hello, and every probe below (a bwrap trial run,
                     # nvidia-smi, the CLIs' versions) can take tens of seconds under load. Their answers follow as heartbeats on the live link.
-                    with Beats(config) as beats:
-                        await socket.send(json.dumps({"type": "hello", "features": self.features(), "peer": self.peer_seal.hello(), "beat": beats.said(),
-                                                      "app_language": self.app_language.held()}))
+                    with Beats(config) if self.behind is None else nullcontext():
+                        if not (isinstance(socket, BehindSocket) and socket.greeted):
+                            await socket.send(json.dumps({"type": "hello", "features": self.features(), "peer": self.peer_seal.hello(), "beat": Beats.said(),
+                                                          "app_language": self.app_language.held()}))
                         if await self._serve(socket, config):
                             self.presence.link = "refused"
                             return
@@ -383,10 +381,14 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             except Woke as woke:
                 logger.info("%s; connecting again now", woke, extra={"machine_id": config.machine_id})
                 continue
+            except TokenRefused as refused:
+                self.presence.link = "refused"
+                logger.error("%s; connection stopped", refused, extra={"machine_id": config.machine_id})
+                return
             except PermissionError:
                 raise
             except websockets.ConnectionClosed as error:
-                if error.code in {4401, 4403}:
+                if error.code in {4401, 4403} and self.behind is None:
                     refusals += 1
                     if refusals >= self.refusal_tries:
                         self.presence.link = "refused"
@@ -418,10 +420,37 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                 # A server mid-deploy answers the upgrade with no or a non-101 response: retry, never exit.
                 self._last_failure = f"{endpoint} unreachable: {error or type(error).__name__}"
                 logger.warning("server unreachable: %s", error or type(error).__name__, extra={"machine_id": config.machine_id})
+            if self.behind is not None:
+                continue   # when it is tried again is the native link's
             delay = self.retry_delay(delay_index, restarting_since)
             logger.info("reconnecting in %.1f s", delay, extra={"machine_id": config.machine_id})
             await self._wait(delay)
             delay_index += 1
+
+    @asynccontextmanager
+    async def _opened(self, config: MachineConfig, endpoint: str) -> AsyncIterator[websockets.ClientConnection | BehindSocket]:
+        """The channel at `endpoint`: this process's own websocket, or the native link's (`Behind`)."""
+        if self.behind is not None:
+            async def unreachable(why: str) -> None:
+                self._last_failure = why
+                await self._tell_unreachable(config)
+            self.behind.unreachable = unreachable
+            async with self.behind.opened(config, endpoint, every=Beats.every, open_within=self.open_within) as socket:
+                self._server_restarted = self._server_restarted or socket.restarted
+                yield socket
+            return
+        sock = await transport.off_loop(self.open_within, transport.opened, endpoint, self.open_within, late=lambda late: late and late.close())
+        async with transport.channel(
+            endpoint,
+            config.token.get_secret_value(),
+            sock=sock,
+            open_timeout=self.open_within,
+            close_timeout=3,
+            ping_interval=15,
+            # A message to an agent may show images (`PcFeature.AGENT_IMAGES`): the largest request carrying them.
+            max_size=AGENT_IMAGES_WIRE,
+        ) as socket:
+            yield socket
 
     async def _tell_unreachable(self, config: MachineConfig) -> None:
         """Its page told why the link is down (`problems.report`), on the link's own thread, waited `problem_within` s at most:
@@ -462,7 +491,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         heartbeat = asyncio.create_task(self._heartbeat(socket, config))
         usage = asyncio.create_task(self._report_usage(socket))
         asked = asyncio.create_task(self._ask_usage())
-        upgrade = asyncio.create_task(self._leave_when_quiet(commands))
+        upgrade = asyncio.create_task(self._leave_when_quiet(commands, transport.channel_url(config.server_url)))
         prompts = asyncio.create_task(self._sync_prompts())
         policy = asyncio.create_task(self._renew_policy())
         fence = asyncio.create_task(self._tell_fence(socket))
@@ -540,14 +569,29 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             finally:
                 self._executing -= 1
 
-    async def _leave_when_quiet(self, commands: asyncio.Queue[MachineCommand | None]) -> None:
+    def take_place(self, config: MachineConfig) -> None:
+        """Before `connect`: behind the native link that started this process, else that link in this process's place where it is used."""
+        self.behind = Behind.current(AGENT_IMAGES_WIRE)
+        if self.behind is None:
+            NativeLink.take_over(transport.channel_url(config.server_url), self.config_path.parent)
+
+    async def _leave_when_quiet(self, commands: asyncio.Queue[MachineCommand | None], endpoint: str) -> None:
         """Supervised: once another runtime is active and no command, query, agent request or web
         session turn is in flight, raise `UpgradeReady` (looked at on this loop, so nothing starts
-        between the look and the connection closing)."""
+        between the look and the connection closing); `StartAgain` too, once the native link was switched on or off (`NativeLink.due`)."""
         if self._quiet is None:
             await asyncio.Event().wait()
+        looked = time.monotonic()
+
+        def held_otherwise() -> bool:
+            nonlocal looked
+            if time.monotonic() - looked < self.link_look_seconds:
+                return False
+            looked = time.monotonic()
+            return NativeLink.due(endpoint, self.config_path.parent, self.behind)
+
         await self._quiet.watch(lambda: not commands.empty() or bool(self._executing) or bool(self._queries) or (self._sessions is not None and self._sessions.busy) or MachineWorkspaces.busy()
-                                or (self._screen_desk is not None and self._screen_desk.live is not None), every=1)
+                                or (self._screen_desk is not None and self._screen_desk.live is not None), every=1, again=held_otherwise)
 
     async def _receive(self, socket, config: MachineConfig, commands: asyncio.Queue[MachineCommand | None]) -> bool:
         async for payload in socket:
@@ -646,7 +690,7 @@ async def connect_command(server_url: str | None, workspace_id: UUID | None, mac
         os.environ["PATH"] = shell_path(os.environ.get("PATH", ""))
         # Before its first worker thread: a thread per call each kept its own C arena, 36 of them held 722 of the
         # service's 1,367 MB after 3 h (2026-11-09).
-        share_malloc_arenas()
+        SparedMemory.keep()
     runner = MachineRunner()
     try:
         if server_url is None and workspace_id is None and machine_id is None and token is None:
@@ -666,7 +710,11 @@ async def connect_command(server_url: str | None, workspace_id: UUID | None, mac
         package = logging.getLogger("galaius")
         package.addHandler(printer)
         package.setLevel(logging.INFO)
+        runner.take_place(config)
         await runner.connect(config)
+    except LinkGone as error:
+        logger.error("%s", error)
+        raise SystemExit(1) from None
     except (OSError, PermissionError, ValidationError, ValueError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         raise SystemExit(2) from None

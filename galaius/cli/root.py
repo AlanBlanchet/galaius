@@ -11,10 +11,11 @@ from rich.text import Text
 from galaius import installed_version
 from galaius.host import person_desktop
 from galaius.mcp.endpoint import SharedEndpoint
+from galaius.machine.connection.link import first_of_all
 from galaius.upgrade.quiet import UpgradeReady
 from galaius.upgrade.handoff import Handoff
 from galaius.upgrade.release import BuildIdentity
-from galaius.upgrade.store import EXIT_UPGRADE, Addressed, Runtime, RuntimeStore
+from galaius.upgrade.store import Addressed, Runtime, RuntimeStore
 from galaius.upgrade.supervisor import Supervisor
 from galaius.versioning import force_utf8_io
 
@@ -53,6 +54,10 @@ app.command(
 app.command(
     "galaius.cli.commands.install:install", name="install",
     help="Register the galaius MCP server with a coding client.",
+)
+app.command(
+    "galaius.licences.command:licences", name="licences",
+    help="Print the licences of the software galaius contains.",
 )
 app.command(
     "galaius.cli.commands.status:providers", name="providers",
@@ -167,7 +172,7 @@ def run() -> None:
     """Every command continues in the active runtime (`Handoff`). `mcp` then becomes a relay to this
     computer's shared MCP server (`galaius.mcp_relay`, where a Unix socket exists); another
     long-lived one (`machine connect`, the TUI) starts as its supervisor, which runs it again as a
-    worker; a worker at its quiet point exits `EXIT_UPGRADE` for the supervisor to start the new runtime."""
+    worker; a worker at its quiet point exits (`UpgradeReady.exit_code`) for the supervisor to start it anew."""
     force_utf8_io()
     Addressed.take()
     command = Supervisor.command(tuple(sys.argv[1:]), sys.stdout is not None and sys.stdout.isatty())  # pythonw: no stdout
@@ -181,10 +186,11 @@ def run() -> None:
             SharedEndpoint.relay(Runtime.own())
         if (supervisor := Supervisor.for_command(command)) is not None:
             raise SystemExit(supervisor.run())
+    first_of_all(command)
     try:
         app(list(command))
-    except UpgradeReady:
-        raise SystemExit(EXIT_UPGRADE) from None
+    except UpgradeReady as leaving:
+        raise SystemExit(leaving.exit_code) from None
 
 
 __all__ = ["app", "run", "runs_here", "version"]

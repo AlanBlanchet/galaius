@@ -93,7 +93,7 @@ from galaius.config.settings import Config
 from galaius.config.user import UserConfig
 from galaius.isolation.fence import FenceSpec
 from galaius.machine.web_runs import WebRuns
-from galaius.host.front import front_beside
+from galaius.host.front import native_program
 from galaius.host.paths import UserPaths
 from galaius.host.processes import process_exited, process_started, share_malloc_arenas, sleeps_in_shell
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
@@ -1147,13 +1147,6 @@ class LineGates(BaseModel):
     agents: Path
     #: The runs the owner started from the web, never counted (`WebRuns`).
     web_runs: Path
-
-
-def native_program() -> str | None:
-    """The native program of the active runtime (`host.front`); None where there is none to use, or with a registry outside the
-    home folder (the program opens it from there only)."""
-    program = front_beside(active_interpreter())
-    return program if program is not None and reg.agents_dir().is_relative_to(Path.home()) else None
 
 
 class TakenOver(RuntimeError):
