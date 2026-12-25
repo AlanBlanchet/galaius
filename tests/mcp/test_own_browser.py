@@ -15,7 +15,7 @@ from galaius.config.settings import Config
 from galaius.mcp import own_browser
 from galaius.mcp.own_browser import OwnBrowser
 
-RUN = "5504d8e1-b3fa-4e91-997a-8c8079542e6a"
+RUN = "11111111-1111-4111-8111-111111111111"
 
 
 @pytest.fixture(autouse=True)
