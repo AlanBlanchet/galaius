@@ -123,6 +123,8 @@ pub struct Told {
     pub refused: usize,
     /// Every one of them went through.
     pub done: bool,
+    /// The record holds one of them without its end.
+    pub open: bool,
     lines: u64,
     added: u64,
     removed: u64,
@@ -135,6 +137,7 @@ impl Told {
             let ok = fact.and_then(|fact| fact.ok);
             told.done &= ok == Some(true);
             let Some(fact) = fact else { continue };
+            told.open |= ok.is_none();
             told.refused += usize::from(ok == Some(false) && fact.refused);
             told.failed += usize::from(ok == Some(false) && !fact.refused);
             told.lines += fact.lines.unwrap_or(0);
@@ -311,6 +314,8 @@ mod tests {
         assert_eq!(Told::of([Some(&fact(Some(true), 1, false))].into_iter()).size(Some(Size::Lines), French), [(None, "1 ligne".to_owned())]);
         assert_eq!(Told::of([Some(&fact(Some(false), 0, true))].into_iter()).refused, 1);
         assert!(!Told::of([Some(&two[0]), None].into_iter()).done);
+        let open = |ok| Told::of([Some(&fact(ok, 0, false)), None].into_iter()).open;
+        assert_eq!((open(None), open(Some(true))), (true, false));
     }
 
     #[test]

@@ -239,7 +239,7 @@ def test_this_systems_tray_shows_the_icon_then_leaves_when_asked() -> None:
     seen: list[bool] = []
 
     class Driver:
-        leaving, ticks = False, 0
+        leaving, withdrawn, ticks = False, False, 0
 
         def tick(self) -> TrayView | None:
             self.ticks += 1
@@ -293,6 +293,36 @@ def test_states_stay_apart_at_panel_size(size: int) -> None:
     connected, working = pixel("connected", 32, 32), pixel("working", 32, 32)
     assert working[1] > connected[1] + 60 and working[1] > working[0] + 80, "working's pupil is green, connected's violet"
     assert pixel("paused", 46, 49)[:3] != pixel("off", 46, 49)[:3], "paused's bar where off's dot is plain"
+
+
+def test_the_apps_icon_stands_for_this_one_until_the_app_is_gone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Owner 2026-12-25 « I now have 2 icons for galaius at the top in ubuntu »: while the app holds its lock nothing is shown; a
+    restart of the app shows no second icon; the app gone (killed included), the icon is back whole, by itself."""
+    monkeypatch.setattr(PresenceFiles, "default", classmethod(lambda cls: cls(folder=tmp_path)))
+    monkeypatch.setattr(TrayLauncher, "moved_on", staticmethod(lambda: False))
+    clock = {"now": 100.0}
+    monkeypatch.setattr("galaius.machine.tray.app.time.monotonic", lambda: clock["now"])
+    app = TrayApp(files=PresenceFiles.default(), words=FR, backend=PlatformTray())
+
+    def look(after: float) -> TrayView | None:
+        clock["now"] += after
+        return app.tick()
+
+    assert look(0) is not None and not app.withdrawn, "no app here: its own icon"
+    holder = subprocess.Popen([sys.executable, "-c", "import os,sys,time; from galaius.host.file_lock import FILE_LOCK;"
+                               "FILE_LOCK.acquire(os.open(sys.argv[1], os.O_RDWR | os.O_CREAT)); print('held', flush=True); time.sleep(60)",
+                               str(TrayLauncher.app_lock_path())], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        assert look(1.1) is None and app.withdrawn and look(1.1) is None and app.withdrawn
+    finally:
+        holder.kill()
+        holder.wait()
+    deadline = time.time() + 3   # Windows frees a dead process's lock a moment after it ended
+    while TrayLauncher.app_carries() and time.time() < deadline:
+        time.sleep(0.05)
+    assert look(1.1) is None and app.withdrawn, "an app that starts again shows no second icon meanwhile"
+    assert look(TrayApp.app_gone_seconds) is not None and not app.withdrawn
 
 
 def test_each_start_gets_a_unit_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:

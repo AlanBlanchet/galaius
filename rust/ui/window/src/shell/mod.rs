@@ -9,6 +9,8 @@ use gpui_kit::App;
 
 #[cfg(not(target_family = "wasm"))]
 mod native;
+#[cfg(not(target_family = "wasm"))]
+pub mod stand;
 #[cfg(target_family = "wasm")]
 mod web;
 
@@ -17,11 +19,15 @@ pub use native::Desktop as Here;
 #[cfg(target_family = "wasm")]
 pub use web::Tab as Here;
 
-/// A file he gives, read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Given {
+#[cfg(not(target_family = "wasm"))]
+pub use native::Playing;
+#[cfg(target_family = "wasm")]
+pub use web::Playing;
+
+/// A file he gives: named at once, while its bytes are read. None: they do not read.
+pub struct Coming {
     pub name: String,
-    pub bytes: Vec<u8>,
+    pub bytes: Pending<Option<Vec<u8>>>,
 }
 
 pub trait Shell {
@@ -33,15 +39,25 @@ pub trait Shell {
     fn undrawn() {}
 
     /// The files he picks in the system's own chooser (none when he closes it).
-    fn pick(cx: &App) -> Pending<Vec<Given>>;
+    fn pick(cx: &App) -> Pending<Vec<Coming>>;
 
-    /// The files dropped on the window, read. A browser gives a page no path: its files come through `arriving`.
-    fn dropped(_: Vec<PathBuf>, _: &App) -> Pending<Vec<Given>> {
-        Box::pin(std::future::ready(Vec::new()))
+    /// The files dropped on the window. A browser gives a page no path: its files come through `arriving`.
+    fn dropped(_: Vec<PathBuf>, _: &App) -> Vec<Coming> {
+        Vec::new()
     }
 
     /// The files he drops or pastes that the window's own events do not carry, as they come. None: they carry them all.
-    fn arriving() -> Option<async_channel::Receiver<Given>> {
+    fn arriving() -> Option<async_channel::Receiver<Coming>> {
+        None
+    }
+
+    /// Whether a sound and a film play in the window (`play`): else his computer's own player has them.
+    fn plays() -> bool {
+        false
+    }
+
+    /// The player of the sound, or the film, `bytes` are; None: it cannot be made.
+    fn play(_name: &str, _bytes: Vec<u8>, _film: bool) -> Option<Playing> {
         None
     }
 

@@ -13,9 +13,11 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::aboard::session;
 use crate::kinds::{self, steps_of};
-use crate::kit::Drawn as _;
+use crate::kit::{Drawn as _, Pressed as _};
 use crate::output::{placed, readable};
+use crate::places::run_page;
 use crate::shown::Row;
 use crate::step::{self, Argument};
 use crate::view::{error_words, Galaius};
@@ -126,7 +128,7 @@ impl Galaius {
         let turn = |id, icon, words, to: Option<usize>| {
             let key = self.glyph_of(id, icon, 16.0, if to.is_some() { colour.text_strong } else { colour.text_weak }, words);
             match to {
-                Some(to) => key.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.open_step(to, cx))),
+                Some(to) => key.on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.open_step(to, cx))),
                 None => key.opacity(0.6).cursor_default(),
             }
         };
@@ -134,14 +136,14 @@ impl Galaius {
         let after = turn("step-after", IconName::ChevronRight, language.next_step(), steps.get(place + 1).copied());
         let heading = div().flex_1().min_w_0().truncate().font_family(self.theme.heading_font.clone()).text_color(colour.text_strong);
         let heading = if self.phone { heading.text_size(size.body).line_height(size.body_line) } else { heading.text_size(size.heading).line_height(size.heading_line) };
-        let close = self.glyph("step-close", IconName::X, language.close()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.close_step(cx)));
+        let close = self.glyph("step-close", IconName::X, language.close()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.close_step(cx)));
         let room = window.viewport_size();
         let height = if self.phone { room.height - px(TOP + 8.0) } else { px(CARD.1).min(room.height - px(TOP) - size.s16) };
         let card = div()
             .id("step-card")
             .occlude()
             // A press on it stays on it.
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .keeps_presses()
             .w_full()
             .max_w(px(CARD.0))
             .h(height)
@@ -184,7 +186,7 @@ impl Galaius {
             .flex()
             .justify_center()
             .bg(black().opacity(0.45))
-            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.close_step(cx)));
+            .on_press_beside(cx.listener(|view, _: &ClickEvent, _, cx| view.close_step(cx)));
         Some(if self.phone { ground.items_end() } else { ground.items_start().pt(px(TOP)).px(size.s16) }.child(card).into_any_element())
     }
 
@@ -199,6 +201,31 @@ impl Galaius {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let name = div().flex_1().text_size(size.caption).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name.to_uppercase());
         div().w_full().px(size.s8).flex().items_center().border_b_1().border_color(colour.border_weak).child(name)
+    }
+
+    /// What a step was given, from line `first` of all of it: what a name holds stands beside it, under it on a phone.
+    fn told(&self, told: &[Argument], first: usize, named: bool) -> Vec<Div> {
+        let (size, key) = (self.theme.size, self.viewer.as_ref().map_or(0, |viewer| viewer.key));
+        let (mut lines, mut at) = (Vec::new(), 0);
+        while let Some(argument) = told.get(at) {
+            let held = told[at + 1..].iter().take_while(|under| under.depth > argument.depth).count();
+            let row = first + at;
+            let words = if argument.words.is_empty() {
+                (held > 0).then(|| div().flex_1().min_w_0().flex().flex_col().gap(size.s4).children(self.told(&told[at + 1..=at + held], row + 1, named)).into_any_element())
+            } else {
+                Some(self.written(format!("step-in-{key}-{row}"), &argument.words).into_any_element())
+            };
+            let mark = argument.mark.clone().map(|mark| div().flex_none().w(px(20.0)).child(mark));
+            let name = (named && !argument.name.is_empty()).then(|| div().flex_none().when(argument.depth == 0 && argument.mark.is_none() && !self.phone, |name| name.min_w(px(96.0))).font_family(self.theme.code_font.clone()).text_size(size.caption).child(argument.name.clone()));
+            let line = div().w_full().flex().children(mark);
+            lines.push(if self.phone {
+                line.child(div().flex_1().min_w_0().flex().flex_col().children(name).children(words.map(|words| div().flex().child(words))))
+            } else {
+                line.items_baseline().gap(size.s8).children(name).children(words)
+            });
+            at += 1 + held;
+        }
+        lines
     }
 
     /// Its tool, and what went in.
@@ -216,22 +243,18 @@ impl Galaius {
         told.retain(|argument| !(step::says_why(&argument.name) && argument.words.trim() == title));
         let alone = told.len() == 1 && !told[0].words.is_empty();
         let copied = if alone { told[0].words.clone() } else { given };
-        let words = told.iter().enumerate().map(|(row, argument)| {
-            let words = (!argument.words.is_empty()).then(|| self.written(format!("step-in-{}-{row}", viewer.key), &argument.words));
-            let mark = argument.mark.clone().map(|mark| div().flex_none().w(px(20.0)).child(mark));
-            let name = (!alone && !argument.name.is_empty()).then(|| div().flex_none().when(argument.depth == 0 && argument.mark.is_none() && !self.phone, |name| name.min_w(px(96.0))).font_family(self.theme.code_font.clone()).text_size(size.caption).child(argument.name.clone()));
-            let line = div().w_full().pl(px(28.0 * argument.depth as f32)).flex().children(mark);
-            if self.phone {
-                line.child(div().flex_1().min_w_0().flex().flex_col().children(name).children(words.map(|words| div().flex().child(words))))
-            } else {
-                line.items_baseline().gap(size.s8).children(name).children(words)
-            }
-        });
-        let copy = self.link("step-copy", language.copy()).px(size.s16).py(size.s8).text_size(size.small).font_weight(FontWeight::BOLD).text_color(colour.text_strong).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
+        let words = self.told(&told, 0, !alone);
+        let copy = self.link("step-copy", language.copy()).px(size.s16).py(size.s8).text_size(size.small).font_weight(FontWeight::BOLD).text_color(colour.text_strong).on_press(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
         let run = self.state.selected.clone().unwrap_or_default();
-        let page = self.link("step-run", language.run_page()).text_decoration_1().on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&format!("#run/{run}"), window, cx)));
+        // His editor's own conversation is no run.
+        let page = session(&run).is_none().then(|| {
+            self.link("step-run", language.run_page()).text_decoration_1().on_press(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                view.close_step(cx);
+                view.go_to(&run_page(&run), window, cx);
+            }))
+        });
         let tool = item.tool.clone().unwrap_or_default();
-        let head = div().w_full().flex().items_center().text_size(size.small).child(div().flex_1().min_w_0().truncate().flex().gap(size.s4).child(language.tool()).child(div().font_family(self.theme.code_font.clone()).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(tool))).child(page);
+        let head = div().w_full().flex().items_center().text_size(size.small).child(div().flex_1().min_w_0().truncate().flex().gap(size.s4).child(language.tool()).child(div().font_family(self.theme.code_font.clone()).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(tool))).children(page);
         let input = div()
             .w_full()
             .rounded(size.radius_container)

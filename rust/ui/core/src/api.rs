@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{encode, Ask, Body, Error, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
+use crate::client::{encode, Ask, Body, Error, Server, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
 use crate::platform::Reply;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -201,6 +201,13 @@ pub struct TranscriptItem {
     pub media: Vec<Media>,
 }
 
+impl TranscriptItem {
+    /// Whether its words are drawn as a document.
+    pub fn reads(&self) -> bool {
+        matches!(self.kind, ItemKind::Sent | ItemKind::Final | ItemKind::Said | ItemKind::Stated | ItemKind::Error)
+    }
+}
+
 /// galaius-core `TranscriptMedia`: a picture or a file of a line, and where its bytes are read.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Media {
@@ -240,6 +247,12 @@ pub struct Bytes(String);
 impl Bytes {
     pub fn at(path: String) -> Self {
         Self(path)
+    }
+
+    /// The same by its whole address; None: `server` does not hold it.
+    pub fn of(address: &str, server: &Server) -> Option<Self> {
+        let place = address.strip_prefix(server.origin()).unwrap_or(address);
+        place.strip_prefix("/v1").filter(|path| path.starts_with('/')).map(|path| Self(path.to_owned()))
     }
 }
 
@@ -441,6 +454,12 @@ pub struct StepRead {
     pub input: Option<StepText>,
     #[serde(default)]
     pub output: Option<StepText>,
+    /// What it did, in words.
+    #[serde(default)]
+    pub title: String,
+    /// The run it started.
+    #[serde(default)]
+    pub child_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -727,6 +746,9 @@ asks! {
     /// The first `limit` steps of `run` since `since`, with their texts.
     LatestSteps { workspace: String, run: String, since: f64, limit: usize } -> StepsRead
         = |ask| format!("/workspaces/{}/agent-runs/{}?since={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.since, ask.limit);
+    /// All that is known of `run`, with `limit` of its steps from number `from` on.
+    RunWhole { workspace: String, run: String, from: usize, limit: usize } -> crate::runs::Run
+        = |ask| format!("/workspaces/{}/agent-runs/{}?from={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.from, ask.limit);
     /// Step `index` of `run`, its texts whole.
     WholeStep { workspace: String, run: String, index: usize } -> StepRead
         = |ask| format!("/workspaces/{}/agent-runs/{}/steps/{}", encode(&ask.workspace), encode(&ask.run), ask.index);
@@ -782,12 +804,14 @@ impl Ask for Message {
 }
 
 /// A conversation started in one of his projects with his first words; `request` makes a repeated press start it once.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Launch {
     pub workspace: String,
     pub project: String,
     pub text: String,
     pub files: Vec<Attached>,
+    /// The agent it starts with (None: the main one).
+    pub agent: Option<String>,
     pub request: String,
     /// The computer he picked (None: the best one), and the conversation that moves there with these words.
     pub machine: Option<String>,
@@ -806,7 +830,7 @@ impl Ask for Launch {
         if !self.files.is_empty() {
             said["files"] = serde_json::json!(self.files);
         }
-        for (field, value) in [("machine_id", &self.machine), ("moves", &self.moves)] {
+        for (field, value) in [("agent_id", &self.agent), ("machine_id", &self.machine), ("moves", &self.moves)] {
             if let Some(value) = value {
                 said[field] = serde_json::json!(value);
             }
@@ -1066,7 +1090,7 @@ mod tests {
 
     #[test]
     fn words_sent_to_a_computer_name_it_only_when_he_picked_it() {
-        let launch = Launch { workspace: "w".into(), project: "p".into(), text: "go".into(), files: Vec::new(), request: "r".into(), machine: None, moves: None };
+        let launch = Launch { workspace: "w".into(), project: "p".into(), text: "go".into(), request: "r".into(), ..Launch::default() };
         let said = |launch: &Launch| match launch.body() {
             Some(Body::Json(said)) => said,
             other => panic!("{other:?}"),

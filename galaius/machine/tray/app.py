@@ -5,7 +5,10 @@ only on this computer: open its page, pause or resume the connection, start or s
 
 Its own process, apart from the connection: on Windows the connection's job bars its programs from
 other programs' windows (`WindowsMachineService.ui_limits`), the taskbar's included; anywhere, an icon
-that outlives a stopped or crashed service still says « Éteint » and offers to start it."""
+that outlives a stopped or crashed service still says « Éteint » and offers to start it.
+
+One Galaius icon at a time: while the desktop app runs, its icon carries this computer's state and menu, and this one
+is withdrawn (`TrayLauncher.app_carries`); it comes back by itself once the app is gone."""
 
 import logging
 import subprocess
@@ -49,11 +52,15 @@ class TrayApp(BaseModel):
     #: The presence files are read this often; the active runtime this often (`moved_on`).
     look_seconds: ClassVar[float] = 1.0
     runtime_seconds: ClassVar[float] = 5.0
+    #: The app is gone once it was not seen for this long: its restart (an update) shows no second icon meanwhile.
+    app_gone_seconds: ClassVar[float] = 3.0
     shown: TrayView | None = None
     leaving: bool = False
+    withdrawn: bool = False
     _frame: int = 0
     _looked: float = float("-inf")
     _runtime_looked: float = float("-inf")
+    _app_seen: float = float("-inf")
     _last: tuple = ()
     #: The settings file it started with (`NativeTray.settings_read`).
     _settings: FileStamp | None = PrivateAttr(default_factory=NativeTray.settings_read)
@@ -80,7 +87,13 @@ class TrayApp(BaseModel):
                 NativeTray.again()
         if now - self._looked >= self.look_seconds:
             self._looked = now
+            if TrayLauncher.app_carries():
+                self._app_seen = now
+            self.withdrawn = now - self._app_seen < self.app_gone_seconds
             self._last = (self.files.read(), self.files.alive())
+        if self.withdrawn:
+            self.shown = None  # shown whole again when it comes back
+            return None
         self._frame += 1
         view = TrayView.of(*self._last, self.words, frame=self._frame)
         if view == self.shown:

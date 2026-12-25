@@ -1,7 +1,6 @@
 //! A project's files as a computer of his holds them (`GET …/projects/{id}/files`): one folder, one file, a search by name.
 //! A path is one word: a folder's ends with « / », the project's own is empty.
 
-use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
@@ -159,18 +158,10 @@ impl FileView {
         self.state == "ready" && self.file.is_some()
     }
 
-    fn shown(&self, kind: &str) -> Option<&Content> {
-        self.file.as_ref().filter(|file| self.ready() && file.kind == kind)
-    }
-
     pub fn text(&self) -> Option<Text> {
-        let file = self.shown("text")?;
+        let file = self.file.as_ref().filter(|file| self.ready() && file.kind == "text")?;
         let words = file.text.clone()?;
         Some(Text { from: file.offset, to: file.end.unwrap_or(file.offset + words.len() as u64), more: file.truncated, words })
-    }
-
-    pub fn picture(&self) -> Option<Vec<u8>> {
-        base64::engine::general_purpose::STANDARD.decode(self.shown("image")?.data.as_deref()?).ok()
     }
 }
 

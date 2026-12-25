@@ -18,7 +18,9 @@ use gpui_kit::*;
 use super::{Act, Deed, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Page, Part, Place, Put, Shape, Tone, Word, Writing};
 use crate::board::{Leads, Press};
 use crate::brand::{Logos, Worn};
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
+use crate::reader::{fenced, File, Reader, With};
+use crate::shell::{self, Shell as _};
 use crate::theme::Theme;
 use crate::view::{error_words, faithful, HisReads, Words as Said};
 use crate::words::{fill, Language, Words as _};
@@ -34,8 +36,6 @@ const TILE_FACE: f32 = 48.0;
 const MARK: f32 = 20.0;
 const MARKS: usize = 5;
 const METER: f32 = 88.0;
-/// The highest a picture is drawn.
-const PICTURE: f32 = 640.0;
 /// The question he answers first.
 const QUESTION: f32 = 460.0;
 /// What stands over the page.
@@ -95,6 +95,9 @@ pub struct Sheet<P: Place> {
     copied: Option<String>,
     /// Where he was on each page of it.
     scrolls: HashMap<String, ScrollHandle>,
+    /// The files it shows, and the draw each was last seen in.
+    readers: Vec<(File, Entity<Reader>, usize)>,
+    draws: usize,
     logos: Entity<Logos>,
     /// The window is a phone's.
     narrow: bool,
@@ -129,6 +132,8 @@ impl<P: Place> Sheet<P> {
             whole: HashSet::new(),
             copied: None,
             scrolls: HashMap::new(),
+            readers: Vec::new(),
+            draws: 0,
             logos,
             narrow: false,
             drawn: 0,
@@ -165,10 +170,12 @@ impl<P: Place> Sheet<P> {
             let (key, reads) = (read.key.clone(), reads.clone());
             let task = cx.spawn(async move |sheet, cx| loop {
                 let answer = (read.ask)(reads.clone()).await;
-                if sheet.update(cx, |sheet, cx| sheet.take(&key, answer, cx)).is_err() {
-                    return;
-                }
-                let Some(every) = read.every else { return };
+                // What came may say it changes no more.
+                let every = sheet.update(cx, |sheet, cx| {
+                    sheet.take(&key, answer, cx);
+                    sheet.on(sheet.narrow, cx, P::reads).into_iter().find(|read| read.key == key).and_then(|read| read.every)
+                });
+                let Ok(Some(every)) = every else { return };
                 cx.background_executor().timer(every).await;
             });
             self.reading.insert(read.key, task);
@@ -198,7 +205,10 @@ impl<P: Place> Sheet<P> {
         self.refused = None;
         match act {
             Act::Rest => {}
-            Act::Go(address) if P::draws(address) => self.go(address.clone(), cx),
+            Act::Go(address) if P::draws(address) => {
+                P::left(&mut self.data);
+                self.go(address.clone(), cx);
+            }
             Act::Go(address) => cx.emit(Leads::Go(address.clone())),
             Act::Web(address) => self.ground.here.open(&self.ground.here.server().page(address)),
             Act::Out(address) => self.ground.here.open(address),
@@ -224,7 +234,9 @@ impl<P: Place> Sheet<P> {
             return;
         }
         let (news, told) = async_channel::unbounded::<Put<P::Data>>();
-        let sent = (deed.send)(Errand { reads, fields: self.fields(cx), news });
+        // Asked during his press: a browser opens its chooser at no other time.
+        let picked = deed.given.then(|| shell::Here::pick(cx));
+        let fields = self.fields(cx);
         cx.spawn(async move |sheet, cx| {
             while let Ok(put) = told.recv().await {
                 let heard = sheet.update(cx, |sheet, cx| {
@@ -238,7 +250,24 @@ impl<P: Place> Sheet<P> {
         })
         .detach();
         cx.spawn_in(window, async move |sheet, cx| {
-            let sent = sent.await;
+            let given = match picked {
+                Some(picked) => picked.await.into_iter().next(),
+                None => None,
+            };
+            let (name, given) = match given {
+                Some(given) => (Some(given.name), given.bytes.await),
+                None => (None, None),
+            };
+            if deed.given && given.is_none() {
+                let _ = sheet.update(cx, |sheet, cx| {
+                    sheet.busy.remove(&deed.key);
+                    // Picked, and not read; a chooser he closed says nothing.
+                    sheet.refused = name.map(|name| (deed.key.clone(), fill(sheet.ground.language.file_not_read(), &name)));
+                    cx.notify();
+                });
+                return;
+            }
+            let sent = (deed.send)(Errand { reads, fields, given, news }).await;
             let _ = sheet.update_in(cx, |sheet, window, cx| {
                 sheet.busy.remove(&deed.key);
                 match sent {
@@ -279,8 +308,12 @@ impl<P: Place> Sheet<P> {
 
     /// An element that does `act` when pressed.
     fn pressed(&self, element: Stateful<Div>, act: &Act<P::Data>, cx: &mut Context<Self>) -> Stateful<Div> {
+        element.on_press(Self::does(act, cx))
+    }
+
+    fn does(act: &Act<P::Data>, cx: &mut Context<Self>) -> Box<dyn Fn(&ClickEvent, &mut Window, &mut App)> {
         let act = act.clone();
-        element.on_click(cx.listener(move |sheet, _: &ClickEvent, window, cx| {
+        Box::new(cx.listener(move |sheet, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             sheet.press(&act, window, cx);
         }))
@@ -300,10 +333,10 @@ impl<P: Place> Sheet<P> {
         let drawn = if let Some(on) = key.switch {
             let ground = if on { colour.primary } else { colour.border_strong };
             let track = div().flex_none().w(px(40.0)).h(px(20.0)).p(px(2.0)).rounded_full().bg(ground).flex().when(on, |track| track.justify_end()).child(div().size(px(16.0)).rounded_full().bg(colour.panel));
-            div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.hover)).child(track).child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text).child(words))
+            div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).hover(move |style| style.bg(colour.hover)).child(track).child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text).child(words))
         } else if let Some(icon) = icon.filter(|_| key.small) {
             let mark = if self.going(&key.act) { self.turning(18.0, tint) } else { self.icon(icon, 18.0, tint).into_any_element() };
-            div().id(id).flex_none().size(px(36.0)).flex().items_center().justify_center().rounded(size.radius_control).cursor_pointer().when(key.lit, |key| key.bg(colour.primary_ground)).hover(move |style| style.bg(colour.strong)).child(mark).tooltip(move |_, cx| cx.new(|_| Said(words.to_string(), px(0.0))).into())
+            div().id(id).flex_none().size(px(36.0)).flex().items_center().justify_center().rounded(size.radius_control).when(key.lit, |key| key.bg(colour.primary_ground)).hover(move |style| style.bg(colour.strong)).child(mark).tooltip(move |_, cx| cx.new(|_| Said(words.to_string(), px(0.0))).into())
         } else {
             let ink = if key.strong && !off { colour.on_primary } else { tint };
             // One that does nothing now stays still under the pointer.
@@ -355,12 +388,13 @@ impl<P: Place> Sheet<P> {
         let tint = if meter.tone == Tone::Quiet { colour.primary } else { meter.tone.tint(&colour) };
         div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(size.s8)
+            .gap_x(size.s8)
             .text_size(size.caption)
-            .child(div().min_w_0().truncate().text_color(colour.text).child(meter.name.clone()))
+            .child(div().max_w_full().truncate().text_color(colour.text).child(meter.name.clone()))
             .child(div().flex_none().w(px(METER)).h(px(6.0)).rounded_full().bg(colour.strong).child(div().h_full().rounded_full().bg(tint).w(relative(meter.part.clamp(0.0, 1.0)))))
-            .child(div().flex_none().text_color(colour.text_weak).child(meter.words.clone()))
+            .child(div().text_color(colour.text_weak).child(meter.words.clone()))
     }
 
     fn face_of(&self, face: &Face, edge: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -417,7 +451,7 @@ impl<P: Place> Sheet<P> {
             .child(div().w_full().h(size.body_line * 2.0).text_center().line_height(size.body_line).overflow_hidden().font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(line.title.clone()))
             .children(marks)
             .when(line.lit, |card| card.child(div().absolute().top(size.s8).right(size.s8).child(self.icon(IconName::Check, 16.0, colour.primary_text))));
-        let card = if matches!(line.act, Act::Rest) { card } else { self.pressed(card.cursor_pointer().hover(move |style| style.border_color(colour.border_strong)), &line.act, cx) };
+        let card = if matches!(line.act, Act::Rest) { card } else { self.pressed(card.hover(move |style| style.border_color(colour.border_strong)), &line.act, cx) };
         div().w_full().child(card).children(refusal).into_any_element()
     }
 
@@ -461,7 +495,7 @@ impl<P: Place> Sheet<P> {
             .when(!line.meters.is_empty(), |row| row.child(div().flex_none().flex().flex_col().items_end().children(line.meters.iter().map(|meter| self.meter(meter)))))
             .children(self.words(&line.aside).into_iter().map(|word| word.flex_none().max_w(px(if narrow && !wraps { 160.0 } else { 320.0 })).truncate()))
             .children(keys);
-        let row = if leads { self.pressed(row.cursor_pointer().when(!line.lit, |row| row.hover(move |style| style.bg(colour.hover))), &line.act, cx) } else { row };
+        let row = if leads { self.pressed(row.when(!line.lit, |row| row.hover(move |style| style.bg(colour.hover))), &line.act, cx) } else { row };
         let under: Vec<_> = self.items(&line.under, window, cx);
         div()
             .w_full()
@@ -507,11 +541,12 @@ impl<P: Place> Sheet<P> {
             window.defer(cx, move |_, cx| drop(sheet.update(cx, |_, cx| cx.notify())));
         }
         let written = match &self.written[&field.name] {
-            Written::Text(text) => Textarea::new(text).large().into_any_element(),
+            Written::Text(text) => Textarea::new(text).large().appearance(false).into_any_element(),
             Written::Line(line) if field.writing == Writing::Search => Input::new(line).large().appearance(false).cleanable(true).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak))).into_any_element(),
             Written::Line(line) => Input::new(line).large().appearance(false).into_any_element(),
         };
-        let boxed = if field.writing == Writing::Text { div().w_full().rounded(size.radius_control).bg(colour.panel).child(written) } else { div().w_full().h(px(40.0)).flex().items_center().rounded(size.radius_control).border_1().border_color(if field.problem.is_empty() { colour.border_strong } else { colour.danger }).bg(colour.panel).child(written) };
+        let boxed = div().w_full().rounded(size.radius_control).border_1().border_color(if field.problem.is_empty() { colour.border_strong } else { colour.danger }).bg(colour.panel);
+        let boxed = if field.writing == Writing::Text { boxed.py(size.s4) } else { boxed.h(px(40.0)).flex().items_center() }.child(written);
         div()
             .w_full()
             .flex()
@@ -553,7 +588,7 @@ impl<P: Place> Sheet<P> {
                     .children(key.dot.as_ref().map(|accent| div().flex_none().size(px(14.0)).rounded_full().bg(self.ground.theme.accent(accent).unwrap_or(colour.strong.into()))))
                     .children(icon.map(|icon| self.icon(icon, 14.0, tint)))
                     .child(key.words.clone());
-                if off || key.lit && matches!(key.act, Act::Rest) { chip.into_any_element() } else { self.pressed(chip.cursor_pointer().hover(move |style| style.border_color(colour.border_strong)), &key.act, cx).into_any_element() }
+                if off || key.lit && matches!(key.act, Act::Rest) { chip.into_any_element() } else { self.pressed(chip.hover(move |style| style.border_color(colour.border_strong)), &key.act, cx).into_any_element() }
             })
             .collect();
         let refusal = self.refusal(keys.iter().map(|key| &key.act));
@@ -581,7 +616,7 @@ impl<P: Place> Sheet<P> {
             Item::Head(words) => div().pt(size.s8).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(words.clone()).into_any_element(),
             Item::Prose(words) => div().w_full().min_w_0().text_color(colour.text).child(TextView::markdown(self.id("prose"), faithful(words)).selectable(true)).into_any_element(),
             Item::Code(words, language) => div().w_full().min_w_0().child(TextView::markdown(self.id("code"), fenced(words, language)).selectable(true)).into_any_element(),
-            Item::Picture(picture) => div().w_full().flex().child(img(picture.clone()).flex_none().max_w_full().max_h(px(PICTURE)).object_fit(ObjectFit::ScaleDown).rounded(size.radius_control)).into_any_element(),
+            Item::File(file) => self.file(file, window, cx),
             Item::Field(field) => self.field(field, window, cx),
             Item::Choice(name, keys) => self.choice(name, keys, cx),
             Item::Keys(keys) => {
@@ -591,6 +626,20 @@ impl<P: Place> Sheet<P> {
             }
             Item::Meter(meter) => self.meter(meter).into_any_element(),
         }
+    }
+
+    /// `file` as it was read when it was first shown here.
+    fn file(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some((_, reader, seen)) = self.readers.iter_mut().find(|(held, ..)| held == file) {
+            *seen = self.draws;
+            return reader.clone().into_any_element();
+        }
+        let Some(reads) = self.ground.reads.clone() else { return Empty.into_any_element() };
+        let with = With { here: self.ground.here, theme: self.ground.theme.clone(), language: self.ground.language, reads };
+        let scroll = self.scrolls.entry(self.address.clone()).or_default().clone();
+        let reader = cx.new(|cx| Reader::new(file.clone(), with, scroll, Rc::default(), window, cx));
+        self.readers.push((file.clone(), reader.clone(), self.draws));
+        reader.into_any_element()
     }
 
     fn part(&mut self, part: &Part<P::Data>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -618,7 +667,7 @@ impl<P: Place> Sheet<P> {
         }
         let more = (hidden > 0).then(|| {
             let id = self.id("more");
-            div().px(size.s12).py(size.s8).flex().child(self.link(id, fill(language.more(), hidden)).on_click(cx.listener(move |sheet, _: &ClickEvent, _, cx| {
+            div().px(size.s12).py(size.s8).flex().child(self.link(id, fill(language.more(), hidden)).on_press(cx.listener(move |sheet, _: &ClickEvent, _, cx| {
                 sheet.whole.insert(fold.clone());
                 cx.notify();
             })))
@@ -638,10 +687,11 @@ impl<P: Place> Sheet<P> {
                         .min_h(px(36.0))
                         .when(panel, |head| head.px(size.s8).pb(size.s4))
                         .flex()
+                        .when(self.narrow, |head| head.flex_wrap())
                         .items_center()
                         .gap(size.s8)
                         .children(part.icon.map(|icon| self.icon(icon, 18.0, colour.text)))
-                        .child(div().min_w_0().truncate().text_size(size.body).line_height(size.body_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(part.title.clone()))
+                        .child(div().min_w_0().when(!self.narrow, |name| name.truncate()).text_size(size.body).line_height(size.body_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(part.title.clone()))
                         .children((!part.about.is_empty()).then(|| self.about(&part.about)))
                         .children(part.count.map(|count| div().text_color(colour.text_weak).child(count.to_string())))
                         .child(div().flex_1())
@@ -675,7 +725,7 @@ impl<P: Place> Sheet<P> {
         let face = self.face_of(&line.face, 32.0, cx);
         let keys = self.keys(&line.keys, cx);
         let refusal = self.refusal(line.keys.iter().map(|key| &key.act));
-        let name = div().truncate().font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(line.title.clone());
+        let name = div().when(!narrow, |name| name.truncate()).font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(line.title.clone());
         let row = div()
             .w_full()
             .flex()
@@ -715,7 +765,6 @@ impl<P: Place> Sheet<P> {
                     .flex()
                     .items_center()
                     .gap(size.s8)
-                    .cursor_pointer()
                     .text_size(size.body)
                     .border_b_2()
                     .border_color(if tab.lit { colour.primary } else { gpui_kit::transparent_black().into() })
@@ -726,7 +775,7 @@ impl<P: Place> Sheet<P> {
                 self.pressed(key, &tab.act, cx)
             })
             .collect();
-        let name = div().min_w_0().truncate().text_color(colour.text_strong);
+        let name = div().min_w_0().when(!narrow, |name| name.truncate()).text_color(colour.text_strong);
         div()
             .w_full()
             .flex()
@@ -767,7 +816,7 @@ impl<P: Place> Sheet<P> {
         let yes = self
             .button("yes", question.yes, true)
             .when(question.danger, |key| key.bg(colour.danger).text_color(colour.page).shadow_none())
-            .on_click(cx.listener(move |sheet, _: &ClickEvent, window, cx| {
+            .on_press(cx.listener(move |sheet, _: &ClickEvent, window, cx| {
                 sheet.question = None;
                 sheet.send(deed.clone(), window, cx);
                 cx.notify();
@@ -788,14 +837,14 @@ impl<P: Place> Sheet<P> {
             .shadow_lg()
             .child(div().font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(question.title))
             .children(question.words.into_iter().map(|words| div().text_color(colour.text).child(words)))
-            .child(div().pt(size.s8).flex().justify_end().gap(size.s8).child(self.button("no", question.no, false).on_click(no)).child(yes));
+            .child(div().pt(size.s8).flex().justify_end().gap(size.s8).child(self.button("no", question.no, false).on_press(no)).child(yes));
         Some(self.layer("asked", Act::Rest, card, cx))
     }
 
     /// `card` over the page; pressed beside it, `close`.
     fn layer(&self, id: &'static str, close: Act<P::Data>, card: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
         let ground = div().id(id).occlude().absolute().top_0().left_0().size_full().p(self.ground.theme.size.s16).flex().items_center().justify_center().bg(black().opacity(0.45)).child(card);
-        if matches!(close, Act::Rest) { ground.into_any_element() } else { self.pressed(ground, &close, cx).into_any_element() }
+        if matches!(close, Act::Rest) { ground.into_any_element() } else { ground.on_press_beside(Self::does(&close, cx)).into_any_element() }
     }
 
     fn over(&mut self, over: &Over<P::Data>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -809,7 +858,7 @@ impl<P: Place> Sheet<P> {
             .id("over")
             .occlude()
             // A press on it stays on it.
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .keeps_presses()
             .w_full()
             .max_w(px(OVER))
             .max_h(window.viewport_size().height - size.s16 * 2.0)
@@ -839,6 +888,9 @@ impl<P: Place> Render for Sheet<P> {
             self.settle(cx);
         }
         self.drawn = 0;
+        // A file no longer shown is let go.
+        self.readers.retain(|(.., seen)| *seen == self.draws);
+        self.draws += 1;
         self.enters.clear();
         let page = self.on(narrow, cx, P::page);
         let edge = size.s16;
@@ -849,7 +901,10 @@ impl<P: Place> Render for Sheet<P> {
         let aside = page.aside.as_ref().filter(|_| !narrow || alone).map(|aside| self.part(aside, window, cx));
         let parts: Vec<_> = page.parts.iter().map(|part| self.part(part, window, cx)).collect();
         let chosen = page.chosen.as_ref().map(|line| self.chosen(line, narrow, cx));
+        let side: Vec<_> = page.side.iter().map(|part| self.part(part, window, cx)).collect();
+        let side = (!side.is_empty()).then(|| div().flex_none().w(if narrow { relative(1.0).into() } else { DefiniteLength::from(px(ASIDE)) }).flex().flex_col().gap(size.s16).children(side));
         let parts = div().flex_1().min_w_0().flex().flex_col().gap(size.s16).children(chosen).children(parts);
+        let parts = if narrow { parts.children(side) } else { div().flex_1().min_w_0().flex().items_start().gap(size.s16).child(parts).children(side) };
         self.close = page.over.as_ref().map_or(Act::Rest, |over| over.close.clone());
         let over = page.over.as_ref().map(|over| self.over(over, window, cx));
         let scroll = self.scrolls.entry(self.address.clone()).or_default().clone();
@@ -870,7 +925,7 @@ impl<P: Place> Render for Sheet<P> {
                         .gap(size.s24)
                         .child(head)
                         .children(error.map(|words| {
-                            div().flex().items_center().gap(size.s12).text_color(colour.warning).child(words).child(self.link("again", language.retry()).on_click(cx.listener(|sheet, _: &ClickEvent, _, cx| {
+                            div().flex().items_center().gap(size.s12).text_color(colour.warning).child(words).child(self.link("again", language.retry()).on_press(cx.listener(|sheet, _: &ClickEvent, _, cx| {
                                 sheet.errors.clear();
                                 sheet.again(cx);
                                 cx.notify();
@@ -919,6 +974,7 @@ impl<P: Place> Room for Entity<Sheet<P>> {
     fn leave(&self, cx: &mut App) {
         self.update(cx, |sheet, _| {
             sheet.reading.clear();
+            sheet.readers.clear();
             sheet.question = None;
             // What stood over the page does not wait for his return.
             match std::mem::replace(&mut sheet.close, Act::Rest) {
@@ -935,9 +991,13 @@ impl<P: Place> Room for Entity<Sheet<P>> {
             // Another person holds nothing of the one before.
             if sheet.ground.reads.as_ref().zip(ground.reads.as_ref()).is_some_and(|(held, now)| held.workspace() != now.workspace()) {
                 (sheet.data, sheet.errors) = (P::Data::default(), HashMap::new());
+                sheet.readers.clear();
             }
             if sheet.ground.language != ground.language {
                 sheet.written.clear();
+            }
+            for (_, reader, _) in &sheet.readers {
+                reader.update(cx, |reader, cx| reader.dress(ground.theme.clone(), ground.language, cx));
             }
             sheet.ground = ground;
             // Read with the session of now.
@@ -958,23 +1018,5 @@ impl<P: Place> Room for Entity<Sheet<P>> {
             sheet.press(&close, window, cx);
             !matches!(close, Act::Rest)
         })
-    }
-}
-
-/// `words` as a block of code: its fence longer than any they hold.
-fn fenced(words: &str, language: &str) -> String {
-    let held = words.split(|letter| letter != '`').map(str::len).max().unwrap_or_default();
-    let fence = "`".repeat(held.max(2) + 1);
-    format!("{fence}{language}\n{words}\n{fence}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fenced;
-
-    #[test]
-    fn code_that_holds_a_fence_stays_whole() {
-        assert_eq!(fenced("a", "rust"), "```rust\na\n```");
-        assert_eq!(fenced("```\nb\n```", ""), "````\n```\nb\n```\n````");
     }
 }
