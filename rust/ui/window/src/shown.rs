@@ -18,6 +18,11 @@ pub enum Row {
     Work { first: usize, end: usize, open: bool },
     /// Steps `lines[first..end]`, all of one kind, inside an open work.
     Steps { first: usize, end: usize },
+    /// What is planned for his newest request, standing for the head of the work `lines[first..end]` under it (empty: no step
+    /// yet).
+    Plan { first: usize, end: usize, open: bool },
+    /// Last while it goes on: what its agent does now.
+    Voice { end: usize },
     /// Under a work going on, whose last line is before line `end`: what its step at work prints, in room of one height.
     Output { end: usize },
 }
@@ -27,8 +32,8 @@ impl Row {
     pub fn lines(self) -> Range<usize> {
         match self {
             Self::Line(at) => at..at + 1,
-            Self::Work { first, end, .. } | Self::Steps { first, end } => first..end,
-            Self::Output { end } => end..end,
+            Self::Work { first, end, .. } | Self::Steps { first, end } | Self::Plan { first, end, .. } => first..end,
+            Self::Output { end } | Self::Voice { end } => end..end,
         }
     }
 }
@@ -87,6 +92,19 @@ pub fn rows(lines: &[TranscriptItem], folds: &Folds, going: bool, key: impl Fn(u
     rows
 }
 
+/// `rows` with what is planned over the work under his newest message.
+pub fn planned(rows: &mut Vec<Row>, lines: &[TranscriptItem]) {
+    let sent = |row: &Row| matches!(*row, Row::Line(at) if lines[at].kind == ItemKind::Sent);
+    let after = rows.iter().rposition(sent).map_or(0, |at| at + 1);
+    match rows.get(after).copied() {
+        Some(Row::Work { first, end, open }) => rows[after] = Row::Plan { first, end, open },
+        row => {
+            let first = row.map_or(lines.len(), |row| row.lines().start);
+            rows.insert(after, Row::Plan { first, end: first, open: true });
+        }
+    }
+}
+
 /// An open work's rows: its words, and its steps of one kind in a row together.
 fn inside(lines: &[TranscriptItem], work: Range<usize>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
@@ -100,10 +118,11 @@ fn inside(lines: &[TranscriptItem], work: Range<usize>) -> Vec<Row> {
     rows
 }
 
-/// Whether row `at` of `rows` stands inside an open work.
+/// Whether row `at` of `rows` stands inside an open work; while it goes on, all that follows is its.
 pub fn within(rows: &[Row], at: usize) -> bool {
     let head = rows[..at].iter().rev().find_map(|row| match *row {
         Row::Work { end, .. } => Some(end),
+        Row::Plan { .. } => Some(usize::MAX),
         _ => None,
     });
     rows.get(at).zip(head).is_some_and(|(row, end)| row.lines().start < end)
@@ -115,6 +134,8 @@ pub fn identity(row: Row, key: impl Fn(usize) -> usize) -> Identity {
         Row::Work { first, end, open } => (1 + u8::from(open), key(first), key(end - 1)),
         Row::Steps { first, end } => (3, key(first), key(end - 1)),
         Row::Output { .. } => (4, 0, 0),
+        Row::Plan { .. } => (5, 0, 0),
+        Row::Voice { .. } => (6, 0, 0),
     }
 }
 

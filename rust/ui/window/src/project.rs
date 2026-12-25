@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunsOn, Teammate, Worker, Workers};
+use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunsOn, Teammate, Turn, TurnAsked, Worker, Workers};
 use galaius_ui_core::client::encode;
 use galaius_ui_core::lists::{Listed as _, Named};
 use galaius_ui_core::roster;
@@ -17,7 +17,7 @@ use crate::about::Card;
 use crate::kit::Drawn;
 use crate::room;
 use crate::view::{since, state_words, whole_ask, Galaius, Pane, Words};
-use crate::words::{fill, Language, Words as _};
+use crate::words::{fill, Words as _};
 
 /// How often what stands beside a conversation is read again.
 const EVERY: Duration = Duration::from_secs(15);
@@ -32,7 +32,10 @@ pub struct Beside {
     /// What he asked, the newest last; where what he asked before starts.
     asked: Vec<Request>,
     earlier: Option<String>,
-    workers: Vec<Worker>,
+    pub(crate) workers: Vec<Worker>,
+    /// What is planned for the newest one, and whether each line of it is asked for.
+    pub(crate) turn: Option<Turn>,
+    pub(crate) every_line: bool,
     /// Its requests are read, its agents too.
     known: bool,
     every_worker: bool,
@@ -78,15 +81,9 @@ impl Beside {
         self.earlier = page.next;
     }
 
-    fn waiting(&self) -> usize {
+    pub(crate) fn waiting(&self) -> usize {
         self.workers.iter().filter(|worker| worker.stands() == Some(RunState::Waiting)).count()
     }
-}
-
-/// « 12 agents working · 1 waiting ».
-fn at_work_words(many: usize, waiting: usize, language: Language) -> String {
-    let working = language.counted(many, language.one_at_work(), language.many_at_work());
-    if waiting == 0 { working } else { format!("{working} · {}", fill(language.in_wait(), waiting)) }
 }
 
 impl Galaius {
@@ -141,6 +138,7 @@ impl Galaius {
                 let machine = open.and_then(|open| open.machine_id.clone().or(open.host_id.clone()));
                 let workspace = reads.workspace().to_owned();
                 let requests = reads.ask(Requests { workspace: workspace.clone(), run: run.clone(), before: None });
+                let turn = reads.ask(TurnAsked { workspace: workspace.clone(), run: run.clone() });
                 let crew = {
                     let run = run.clone();
                     async move {
@@ -156,18 +154,22 @@ impl Galaius {
                         reads.ask(Crew { workspace, run }).await
                     }
                 };
-                Some((requests, crew))
+                Some((requests, turn, crew))
             }) else {
                 return;
             };
-            if let Some((requests, workers)) = asked {
+            if let Some((requests, turn, workers)) = asked {
                 let requests = requests.await;
                 let workers = workers.await;
+                let turn = turn.await;
                 let told = view.update(cx, |view, cx| {
                     let beside = &mut view.beside;
                     beside.known = true;
                     if let Ok(page) = requests {
                         beside.asks(page);
+                    }
+                    if let Ok(turn) = turn {
+                        beside.turn = Some(turn);
                     }
                     if let Ok(mut workers) = workers {
                         workers.retain(|worker| worker.stands().is_some_and(|state| !state.ended()));
@@ -182,6 +184,9 @@ impl Galaius {
                         }
                         beside.workers = workers;
                     }
+                    // What goes on has its rows at the conversation's end and over its work.
+                    view.rows_changed(false);
+                    view.keep_time(cx);
                     cx.notify();
                 });
                 if told.is_err() {
@@ -352,7 +357,11 @@ impl Galaius {
         };
         let first = waits.first().cloned();
         let waits = waits.len();
-        let words = |many: usize| if self.phone { fill(language.so_many_working(), many) } else { at_work_words(many, self.beside.waiting(), language) };
+        let words = |many: usize| match self.tally() {
+            tally if !self.phone && !tally.is_empty() => tally,
+            _ if self.phone => fill(language.so_many_working(), many),
+            _ => language.counted(many, language.one_at_work(), language.many_at_work()),
+        };
         div()
             .flex_none()
             .w_full()

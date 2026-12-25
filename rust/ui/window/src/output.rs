@@ -103,7 +103,7 @@ impl Galaius {
     pub(crate) fn output_room(&self) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         // Of the step at work alone: none once the agent wrote its next words.
-        let said = match self.rows_shown.iter().rev().nth(1) {
+        let said = match self.rows_shown.iter().rev().skip_while(|row| !matches!(row, Row::Output { .. })).nth(1) {
             Some(Row::Steps { first, end }) => self.output.of(&self.state.lines, *first, *end),
             _ => String::new(),
         };

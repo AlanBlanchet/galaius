@@ -250,14 +250,14 @@ impl Galaius {
 
     /// The clock of the step at work goes on while nothing else is drawn.
     pub(crate) fn keep_time(&mut self, cx: &mut Context<Self>) {
-        if self.facts.clock.is_some() || !self.open_at_work() {
+        if self.facts.clock.is_some() || !self.goes_on() {
             return;
         }
         self.facts.clock = Some(cx.spawn(async move |view, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let goes_on = view.update(cx, |view, cx| {
                 cx.notify();
-                if !view.open_at_work() {
+                if !view.goes_on() {
                     view.facts.clock = None;
                 }
                 view.facts.clock.is_some()

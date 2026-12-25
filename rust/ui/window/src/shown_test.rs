@@ -2,7 +2,7 @@
 
 use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
-use super::{change, group, identity, rows, summary, within, Folds, Row};
+use super::{change, group, identity, planned, rows, summary, within, Folds, Row};
 
 fn line(kind: ItemKind, tool: Option<&str>) -> TranscriptItem {
     TranscriptItem { at: 0.0, kind, text: String::new(), tool: tool.map(str::to_owned), input: String::new(), message_id: None, media: Vec::new() }
@@ -81,4 +81,21 @@ fn the_change_keeps_the_rows_both_versions_start_and_end_with() {
 fn a_groups_words_name_its_most_used_tools() {
     let steps = [line(ItemKind::Step, Some("Bash")), line(ItemKind::Said, None), line(ItemKind::Step, Some("Read")), line(ItemKind::Step, Some("Bash"))];
     assert_eq!(summary(&steps, |tool| tool.unwrap_or("?").to_owned()), (3, "Bash ×2 · Read".to_owned()));
+}
+
+#[test]
+fn what_is_planned_stands_for_the_head_of_the_newest_work_and_all_after_it_is_its() {
+    let lines = turns("msfmsa");
+    let mut shown = drawn(&lines, &Folds::new());
+    planned(&mut shown, &lines);
+    assert_eq!(shown, [Row::Line(0), Row::Work { first: 1, end: 2, open: false }, Row::Line(2), Row::Line(3), Row::Plan { first: 4, end: 5, open: true }, Row::Steps { first: 4, end: 5 }, Row::Line(5)]);
+    assert!(within(&shown, 6) && !within(&shown, 2));
+    // No step under it yet, and a conversation with no message of his.
+    let lines = turns("msfm");
+    let mut shown = drawn(&lines, &Folds::new());
+    planned(&mut shown, &lines);
+    assert_eq!(shown.last(), Some(&Row::Plan { first: 4, end: 4, open: true }));
+    let mut none = Vec::new();
+    planned(&mut none, &[]);
+    assert_eq!(none, [Row::Plan { first: 0, end: 0, open: true }]);
 }

@@ -882,9 +882,13 @@ impl Galaius {
 
     /// The conversation's rows after its lines or opened groups changed: the list told the smallest change (`fresh`: all
     /// of it, a conversation opened).
-    fn rows_changed(&mut self, fresh: bool) {
+    pub(crate) fn rows_changed(&mut self, fresh: bool) {
         let state = &self.state;
-        let rows = shown::rows(&state.lines, &self.folds, self.open_at_work(), |at| state.line_key(at));
+        let mut rows = shown::rows(&state.lines, &self.folds, self.open_at_work(), |at| state.line_key(at));
+        if self.goes_on() {
+            shown::planned(&mut rows, &state.lines);
+            rows.push(Row::Voice { end: state.lines.len() });
+        }
         let ids: Vec<shown::Identity> = rows.iter().map(|row| shown::identity(*row, |at| state.line_key(at))).collect();
         if fresh {
             self.lines.reset(rows.len());
@@ -1155,7 +1159,7 @@ impl Galaius {
     }
 
     /// The work starting at line `first` folded, or opened.
-    fn fold(&mut self, first: usize, open: bool, cx: &mut Context<Self>) {
+    pub(crate) fn fold(&mut self, first: usize, open: bool, cx: &mut Context<Self>) {
         self.folds.insert(self.state.line_key(first), !open);
         self.rows_changed(false);
         self.read_facts(cx);
@@ -1209,12 +1213,11 @@ impl Galaius {
         let shown = self.drawer.as_ref().is_some_and(|drawer| drawer.key == key && !drawer.closing);
         let at_work = end == self.state.lines.len() && self.open_at_work();
         let (left, right) = self.column();
-        let worded = !last.text.trim().is_empty();
         let told = self.facts.told(&self.state.lines, first, end);
         // At its right, how long it has been at work, that it did not go through, or its size.
         let (mark, said) = if at_work {
             let since = (Utc::now().timestamp_millis() as f64 / 1e3 - last.at).max(0.0);
-            (colour.info, vec![(colour.text_weak, lasted(since as i64, self.language))])
+            (colour.primary_text, vec![(colour.text_weak, lasted(since as i64, self.language))])
         } else if told.failed > 0 {
             let words = if steps.len() > 1 { fill(self.language.some_failed(), told.failed) } else { self.language.step_failed().to_owned() };
             (colour.danger, vec![(colour.danger, words)])
@@ -1224,12 +1227,13 @@ impl Galaius {
         } else {
             let size = told.size(kinds::kind(last.tool.as_deref()).size, self.language);
             let tint = |put_in: Option<bool>| put_in.map_or(colour.text_weak, |put_in| if put_in { colour.success } else { colour.danger });
-            (if told.done { colour.success } else { colour.border }, size.into_iter().map(|(put_in, words)| (tint(put_in), words)).collect())
+            (if told.done { colour.success } else { colour.border_strong }, size.into_iter().map(|(put_in, words)| (tint(put_in), words)).collect())
         };
         div()
             .w_full()
-            .pl(left)
+            .pl(left + theme.size.s24)
             .pr(right)
+            .pb(theme.size.s8)
             .flex()
             .flex_col()
             .gap(theme.size.s4)
@@ -1240,21 +1244,20 @@ impl Galaius {
                     .flex()
                     .items_center()
                     .gap(theme.size.s8)
-                    .px(theme.size.s4)
+                    .px(theme.size.s8)
                     .py(theme.size.s4)
                     .rounded(theme.size.radius_control)
-                    .text_size(theme.size.caption)
-                    .line_height(theme.size.caption_line)
+                    .text_size(theme.size.small)
+                    .line_height(theme.size.small_line)
                     .cursor_pointer()
-                    .when(shown, |row| row.bg(colour.primary_ground))
+                    .bg(if shown { colour.primary_ground } else { colour.raised })
                     .hover(|style| style.bg(colour.hover))
                     .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.toggle_drawer(first, end, cx)))
-                    .child(div().flex_none().size(px(7.0)).rounded_full().bg(mark))
+                    .child(div().flex_none().size(px(8.0)).rounded_full().bg(mark))
                     .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(colour.text).child(kinds::words(last.tool.as_deref(), self.language)))
                     .when(steps.len() > 1, |row| row.child(div().flex_none().text_color(colour.text_weak).child(format!("×{}", steps.len()))))
-                    // The agent's sentence in the reading face; what a silent step acts on in the code face.
-                    .child(div().flex_1().min_w_0().truncate().font_family(if worded { theme.body_font.clone() } else { theme.code_font.clone() }).text_color(colour.text_weak).child(step_words(last)))
-                    .children(said.into_iter().map(|(tint, words)| div().flex_none().text_color(tint).child(words))),
+                    .child(div().flex_1().min_w_0().truncate().text_color(colour.text).child(step_words(last)))
+                    .children(said.into_iter().map(|(tint, words)| div().flex_none().text_size(theme.size.caption).text_color(tint).child(words))),
             )
             .children(self.media(steps.iter().flat_map(|step| &step.media).filter(|media| media.kind == api::MediaKind::File), cx))
             .into_any_element()
@@ -1552,7 +1555,7 @@ impl Galaius {
                 .child(div().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)))
                 .child(div().flex().ml(-theme.size.s8).child(self.copy_key(index, cx)))
                 .into_any_element(),
-            ItemKind::Said | ItemKind::Stated if within => div().w_full().pl(theme.size.s4).text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
+            ItemKind::Said | ItemKind::Stated if within => div().w_full().pl(theme.size.s24).text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)).into_any_element(),
             // At the answer's size: a live one becoming the answer never re-wraps (visual-critic 02b78485 #4).
             ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Step => self.step(index, item, cx).into_any_element(),
@@ -1686,6 +1689,8 @@ impl Galaius {
                                     Row::Work { first, end, open } => view.work(first, end, open, cx),
                                     Row::Steps { first, end } => view.steps(first, end, cx),
                                     Row::Output { .. } => view.output_room(),
+                                    Row::Plan { first, end, open } => view.plan(first, end, open, cx),
+                                    Row::Voice { .. } => view.voice(),
                                 }
                             }),
                         )
@@ -1693,6 +1698,7 @@ impl Galaius {
                         .py(theme.size.s12),
                     ),
             )
+            .children(self.pinned(cx))
             .child(Scrollbar::vertical(&self.lines))
             // Opening with nothing kept: its lines' places drawn at once, pulsing until they come (the header's chip
             // says « Ouverture… »), never a blank pane.
@@ -2015,7 +2021,7 @@ impl Galaius {
     /// The last work of the conversation opened, or closed when it is open.
     pub(crate) fn play_work(&mut self, cx: &mut Context<Self>) {
         let last = self.rows_shown.iter().rev().find_map(|row| match *row {
-            Row::Work { first, open, .. } => Some((first, open)),
+            Row::Work { first, open, .. } | Row::Plan { first, open, .. } => Some((first, open)),
             _ => None,
         });
         if let Some((first, open)) = last {
@@ -2228,7 +2234,7 @@ pub(crate) fn state_words(state: RunState, language: Language) -> &'static str {
 
 /// A step as one line: the words the stream gives it, else what it acts on (its first argument's value: the path, the
 /// pattern, the address), else its input's first line.
-fn step_words(item: &TranscriptItem) -> String {
+pub(crate) fn step_words(item: &TranscriptItem) -> String {
     let asked = [&item.text, &item.input].into_iter().filter(|said| said.contains("[{")).find_map(|said| step::question(said));
     if let Some(asked) = asked {
         return asked;
@@ -2335,7 +2341,7 @@ pub fn faithful(text: &str) -> String {
 }
 
 /// A line of markdown as plain words (a list preview): no heading marks, emphasis, code ticks or quote marks.
-fn plain(line: &str) -> String {
+pub(crate) fn plain(line: &str) -> String {
     let line = line.trim_start_matches(|letter: char| letter == '#' || letter == '>' || letter == ' ');
     let line = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).unwrap_or(line);
     line.replace("**", "").replace("__", "").replace('`', "").trim().to_owned()
@@ -2372,7 +2378,7 @@ impl Render for Words {
 }
 
 /// How long something took, in his words.
-fn lasted(seconds: i64, language: Language) -> String {
+pub(crate) fn lasted(seconds: i64, language: Language) -> String {
     match seconds {
         0..=59 => fill(language.seconds(), seconds),
         60..=3599 => fill(language.minutes(), seconds / 60),
@@ -2393,7 +2399,7 @@ pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -> String 
 }
 
 /// « Dec 23 », « 23 déc. ».
-fn day(date: chrono::NaiveDate, language: Language) -> String {
+pub(crate) fn day(date: chrono::NaiveDate, language: Language) -> String {
     let month = language.months().split(' ').nth(date.month0() as usize).unwrap_or_default();
     match language {
         Language::French => format!("{} {month}", date.day()),
