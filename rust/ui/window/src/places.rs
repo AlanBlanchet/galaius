@@ -42,6 +42,8 @@ const PLACES: [Place; 7] = [
     Place { icon: IconName::Wallet, name: |language| language.billing(), goes: Goes::Page("#company/subscriptions"), mark: |_, _| None, wide: true, phone: false },
 ];
 
+/// The platform's name, beside its mark.
+const PLATFORM: &str = "galaius";
 /// His account, on the platform.
 const ACCOUNT: &str = "#account";
 
@@ -92,7 +94,7 @@ impl Galaius {
             .font_weight(FontWeight::MEDIUM)
             .text_color(if here { colour.text_strong } else { colour.text_weak })
             .group("place")
-            .map(|key| if phone { key.flex_1().gap(px(2.0)) } else { key.w_full().h(size.rail_key).gap(size.s4) })
+            .map(|key| if phone { key.flex_1().gap(px(2.0)) } else { key.w_full().h(size.rail_key).gap(px(2.0)) })
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(goes, cx)))
             .child(
                 div()
@@ -118,7 +120,7 @@ impl Galaius {
         }
         let (id, name) = self.state.account.as_ref().map(|account| (account.account_id.as_str(), account.name())).unwrap_or_default();
         let letters = galaius_ui_core::roster::letters([(id, name)]).into_values().next().unwrap_or_default();
-        self.face(id, letters, edge).into_any_element()
+        self.disc(self.theme.colour.primary.into(), edge).text_color(self.theme.colour.on_primary).font_weight(FontWeight::MEDIUM).child(letters).into_any_element()
     }
 
     /// His organisation's logo, else the platform's mark.
@@ -144,10 +146,12 @@ impl Galaius {
             .flex()
             .flex_col()
             .items_center()
+            .pl(px(1.0))
             .bg(colour.panel)
             .border_r_1()
             .border_color(colour.border_weak)
-            .child(div().pt(size.s12).pb(size.s16).child(self.logo(48.0, 48.0)))
+            // The logo, then the first place: its tile is centred at the page's own head.
+            .child(div().h(px(76.0)).pt(px(15.0)).child(self.logo(48.0, 34.0)))
             .children((0..PLACES.len()).filter(|at| PLACES[*at].wide).map(|at| self.place_key(at, false, cx)).collect::<Vec<_>>())
             .child(div().flex_1())
             .child(self.me_key(cx).pb(size.s16).child(self.me(40.0)))
@@ -157,7 +161,7 @@ impl Galaius {
     /// A phone's head: the logo alone.
     pub(crate) fn phone_head(&self) -> impl IntoElement {
         let (size, colour) = (self.theme.size, self.theme.colour);
-        div().flex_none().h(px(48.0)).w_full().px(size.s12).flex().items_center().bg(colour.panel).border_b_1().border_color(colour.border_weak).child(self.logo(34.0, 34.0))
+        div().flex_none().h(px(48.0)).w_full().px(size.s12).flex().items_center().gap(size.s8).bg(colour.panel).border_b_1().border_color(colour.border_weak).child(self.logo(if self.logo.is_some() { 34.0 } else { 24.0 }, 24.0)).when(self.logo.is_none(), |head| head.child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(PLATFORM)))
     }
 
     /// His places along a phone's foot, his face the last.

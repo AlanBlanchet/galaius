@@ -73,9 +73,9 @@ sizes! {
     heading = "typography" "heading-small-font-size", heading_line = "typography" "heading-small-line-height",
 }
 
-/// The accents a project's tile takes, by the name the server keeps, and the hue each is drawn in (oklch, degrees).
-const ACCENTS: [(&str, f32); 10] =
-    [("pink", 356.0), ("cyan", 203.0), ("mint", 163.0), ("azure", 228.0), ("red", 18.0), ("teal", 186.0), ("blue", 248.0), ("magenta", 338.0), ("green", 140.0), ("sky", 212.0)];
+/// The hues a face takes (oklch, degrees): a step apart, none that reads as a warning or as another product's violet.
+const HUE_STEP: usize = 17;
+const HUES: [std::ops::Range<usize>; 3] = [0..60, 111..280, 321..350];
 /// How far a tile's hue turns from one corner to the other.
 const TURN: f32 = 16.0;
 
@@ -87,6 +87,8 @@ pub struct Theme {
     pub body_font: String,
     pub heading_font: String,
     pub code_font: String,
+    /// The accents a project's tile takes, by the name the server keeps, and the hue each is drawn in.
+    accents: Vec<(String, f32)>,
 }
 
 impl Theme {
@@ -98,6 +100,7 @@ impl Theme {
             body_font: tokens.text(mode, "typography", "body-font-family")?.to_owned(),
             heading_font: tokens.text(mode, "typography", "heading-font-family")?.to_owned(),
             code_font: tokens.text(mode, "typography", "code-font-family")?.to_owned(),
+            accents: tokens.numbers("accent"),
         })
     }
 }
@@ -105,13 +108,14 @@ impl Theme {
 impl Theme {
     /// The ground of a tile in accent `name` (None: no accent of that name).
     pub fn accent(&self, name: &str) -> Option<Background> {
-        ACCENTS.iter().find(|(accent, _)| *accent == name).map(|(_, hue)| self.hued(*hue))
+        self.accents.iter().find(|(accent, _)| accent == name).map(|(_, hue)| self.hued(*hue))
     }
 
     /// The ground of the face of someone known by `key`: the same one every time.
     pub fn face(&self, key: &str) -> Background {
         let hash = key.bytes().fold(2_166_136_261u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(16_777_619));
-        self.hued(ACCENTS[hash as usize % ACCENTS.len()].1)
+        let hues: Vec<usize> = (0..360).step_by(HUE_STEP).filter(|hue| HUES.iter().any(|range| range.contains(hue))).collect();
+        self.hued(hues[hash as usize % hues.len()] as f32)
     }
 
     fn hued(&self, hue: f32) -> Background {

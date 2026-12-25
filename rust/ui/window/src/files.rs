@@ -270,7 +270,7 @@ impl Galaius {
 
     /// The key that adds files, beside the box.
     pub fn attach_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.glyph("attach", IconName::Paperclip, self.language.attach()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
+        self.glyph_of("attach", IconName::Paperclip, 16.0, self.theme.colour.text_strong, self.language.attach()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
     }
 
     /// The files on the server, as his message names them.

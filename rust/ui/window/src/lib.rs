@@ -11,6 +11,7 @@ mod kit;
 mod launch;
 mod meter;
 mod opened;
+mod output;
 #[cfg(not(target_family = "wasm"))]
 mod place;
 mod places;
@@ -84,7 +85,7 @@ pub fn run() -> std::process::ExitCode {
 
 /// Every weight drawn, looked up beside the drawing: the text system opens each font of the computer (there can be a
 /// thousand) the first time it meets one, which would hold a frame of his scroll. The first ones are the first drawn.
-fn warm_faces(theme: &theme::Theme, cx: &App) {
+pub(crate) fn warm_faces(theme: &theme::Theme, cx: &App) {
     let text = cx.text_system().clone();
     let families = [&theme.body_font, &theme.heading_font, &theme.code_font].map(|family| font(SharedString::from(family.clone())));
     let weights = [FontWeight::NORMAL, FontWeight::BOLD, FontWeight::SEMIBOLD, FontWeight::MEDIUM];

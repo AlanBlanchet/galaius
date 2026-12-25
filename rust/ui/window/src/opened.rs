@@ -14,15 +14,19 @@ use gpui_kit::*;
 
 use crate::board::{Leads, Press};
 use crate::kit::Drawn;
-use crate::room;
 use crate::theme::Theme;
 use crate::view::{ago, error_words, faithful, HisReads};
+use crate::waits::sign;
 use crate::words::{fill, Language, Words as _};
 
 /// The key that deletes an item, on every device of his.
 pub(crate) const DELETE: &str = "delete";
 /// The key that says he has read a news.
 const SEEN: &str = "seen";
+
+/// How wide it is at most, and an answer.
+const WIDE: f32 = 960.0;
+const ANSWER: f32 = 416.0;
 
 /// What came of it.
 pub enum Did {
@@ -149,14 +153,17 @@ impl Opened {
         div()
             .id(("choice", at))
             .w_full()
-            .p(size.s12)
+            .max_w(px(ANSWER))
+            .min_h(size.s32)
+            .px(size.s8)
+            .py(size.s4)
             .flex()
-            .items_start()
-            .gap(size.s12)
-            .rounded(size.radius_container)
+            .items_center()
+            .gap(size.s8)
+            .rounded(size.radius_control)
             .border_1()
-            .border_color(if taken { colour.primary } else { colour.border })
-            .bg(if taken { colour.primary_ground } else { colour.panel })
+            .border_color(if taken { colour.primary } else { colour.border_strong })
+            .when(taken, |row| row.bg(colour.primary_ground))
             .cursor_pointer()
             .when(!taken, |row| row.hover(move |style| style.bg(colour.hover)))
             .when(self.sending, |row| row.opacity(0.5))
@@ -165,12 +172,8 @@ impl Opened {
                 cx.notify();
             }))
             .child(
-                div().flex_none().mt(px(2.0)).size(px(18.0)).rounded_full().border_1().border_color(if taken { colour.primary } else { colour.border }).flex().items_center().justify_center()
-                    .when(taken, |mark| mark.bg(colour.primary).child(self.icon(IconName::Check, 12.0, colour.on_primary))),
-            )
-            .child(
                 div().flex_1().min_w_0().flex().flex_col().gap(size.s4)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(choice.label.clone()))
+                    .child(div().font_weight(FontWeight::BOLD).text_color(if taken { colour.primary_text } else { colour.text }).child(choice.label.clone()))
                     .when(!choice.detail.is_empty(), |words| words.child(div().text_color(colour.text).child(choice.detail.clone()))),
             )
             .when(advised, |row| row.child(div().flex_none().text_size(size.caption).text_color(colour.primary_text).child(self.language.suggested())))
@@ -190,7 +193,15 @@ impl Render for Opened {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let item = &self.item;
         let (news, choices) = (!item.waits(), item.choices());
-        let head = [Some(kind(item, language).to_owned()), item.project.as_ref().map(|project| project.name.clone()), Some(ago(item.created_at, Utc::now(), language))];
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(size.s4)
+            .text_size(size.caption)
+            .child(self.icon(sign(item), 16.0, colour.primary_text))
+            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(kind(item, language)))
+            .child(div().text_color(colour.text_weak).child(ago(item.created_at, Utc::now(), language)));
+        let key = |id: &'static str, icon: IconName, words: &'static str| div().id(id).h(size.s32).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words);
         let written = self.written(cx);
         // One key sends: the answer he took, his words with it, or his words alone.
         let ready = self.taken.is_some() || written.is_some();
@@ -211,25 +222,25 @@ impl Render for Opened {
             .child(
                 div()
                     .flex_none()
+                    .w_full()
+                    .max_w(px(WIDE) + size.s24 * 2.0)
                     .px(size.s16)
-                    .py(size.s12)
+                    .pt(size.s8)
                     .flex()
                     .items_center()
-                    .border_b_1()
-                    .border_color(colour.border_weak)
-                    .child(self.button("back", "", false).border_0().px(size.s8).gap(size.s8).child(self.icon(IconName::ChevronLeft, 16.0, colour.text_weak)).child(language.back_to_for_you()).on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Did::Back))))
+                    .child(key("back", IconName::ArrowLeft, language.back_to_for_you()).on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Did::Back))))
                     .child(div().flex_1())
-                    .child(self.button("delete", language.delete(), false).border_0().text_color(colour.text_weak).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.answer(Some(DELETE.into()), None, cx)))),
+                    .child(key("delete", IconName::Trash, language.delete()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.answer(Some(DELETE.into()), None, cx)))),
             )
             .child(
-                div().id("opened").flex_1().min_h_0().overflow_y_scroll().px(size.s24).py(size.s24).flex().flex_col().items_center().child(
+                div().id("opened").flex_1().min_h_0().overflow_y_scroll().px(size.s24).pt(size.s4).pb(size.s24).child(
                     div()
                         .w_full()
-                        .max_w(px(room::READING))
+                        .max_w(px(WIDE))
                         .flex()
                         .flex_col()
                         .gap(size.s16)
-                        .child(div().text_size(size.caption).text_color(colour.text_weak).child(head.into_iter().flatten().collect::<Vec<_>>().join(" · ")))
+                        .child(head)
                         .children(item.about().map(|about| div().font_family(self.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(about.to_owned())))
                         .child(div().text_size(size.body).line_height(size.body_line).text_color(colour.text_strong).child(self.prose("said", &item.text)))
                         .children(item.asked.as_ref().map(|asked| self.part(language.agents_message(), asked)))
@@ -242,10 +253,10 @@ impl Render for Opened {
                             let key = done.key.clone();
                             div().flex().child(self.button("done", done.label.clone(), true).when(self.sending, |key| key.opacity(0.4)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.answer(Some(key.clone()), None, cx))))
                         }))
-                        .when(writes, |page| page.child(Textarea::new(&self.words).large().min_h(px(44.0))))
+                        .when(writes, |page| page.child(div().max_w(px(ANSWER)).rounded(size.radius_control).bg(colour.panel).child(Textarea::new(&self.words).large().min_h(px(44.0)))))
                         .when(writes || (choices && !item.direct()), |page| {
                             let words = if self.sending { language.sending() } else if news { language.reply() } else { language.send_my_answer() };
-                            page.child(div().flex().child(self.button("answer", words, true).when(!ready || self.sending, |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                            page.child(div().flex().child(self.button("answer", words, ready).when(!ready || self.sending, |key| key.h(size.s32).px(size.s8).bg(gpui_kit::transparent_black()).border_dashed().text_color(colour.text_weak)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                                 let key = view.taken.map(|at| view.item.answers[at].key.clone());
                                 let text = view.written(cx);
                                 view.answer(key, text, cx);

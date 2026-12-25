@@ -34,6 +34,7 @@ use crate::kinds::{self, Facts};
 use crate::kit::Drawn;
 use crate::launch::Launch;
 use crate::opened::{Did, Opened};
+use crate::output::Output;
 use crate::project::Beside;
 use crate::room::{self, Room};
 use crate::shown::{self, Row};
@@ -52,6 +53,9 @@ const WORN_EVERY: Duration = Duration::from_secs(600);
 const LIST_RANGE: (f32, f32) = (240.0, 520.0);
 /// Between the box he writes in and the edges of a pane without a reading column.
 const GUTTER: f32 = 16.0;
+const PHONE_GUTTER: f32 = 12.0;
+/// How the id of a conversation held in his editor starts.
+const EDITOR: &str = "session:";
 /// How long the list keeps its order after an arrow press: the next press walks the rows he sees.
 const WALK_HOLD: Duration = Duration::from_secs(8);
 /// Read ahead, as the platform's page (its `openAhead`): a row pointed at this long, and the list's first rows a step apart.
@@ -235,6 +239,7 @@ pub struct Galaius {
     /// The works he opened or folded himself.
     folds: shown::Folds,
     pub(crate) facts: Facts,
+    pub(crate) output: Output,
     /// The answer just copied (its line's key): its key says so for `SAID_COPIED`.
     copied_line: Option<usize>,
     row_ids: Vec<shown::Identity>,
@@ -352,7 +357,7 @@ impl Galaius {
             }
         })
         .detach();
-        let connectors = cx.new(|cx| Board::new(here, theme.clone(), language, window, cx));
+        let connectors = cx.new(|cx| Board::new(here, worn.clone(), theme.clone(), language, window, cx));
         cx.subscribe_in(&connectors, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
         // Its place counts the ones that need him.
         cx.observe(&connectors, |_, _, cx| cx.notify()).detach();
@@ -406,6 +411,7 @@ impl Galaius {
             rows_shown: Vec::new(),
             folds: shown::Folds::new(),
             facts: Facts::default(),
+            output: Output::default(),
             copied_line: None,
             row_ids: Vec::new(),
             drawer: None,
@@ -515,6 +521,8 @@ impl Galaius {
         self.projects.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
         self.machines.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
         let connectors = self.connectors.read(cx).feed().clone();
+        let offers = self.connectors.read(cx).offers().clone();
+        offers.update(cx, |feed, cx| feed.follow(reads.clone(), false, cx));
         connectors.update(cx, |feed, cx| feed.follow(reads, true, cx));
     }
 
@@ -602,6 +610,7 @@ impl Galaius {
     pub(crate) fn dress(&mut self, worn: Worn, mode: Mode, cx: &mut Context<Self>) {
         let Ok(theme) = worn.theme(mode) else { return };
         worn.load(cx);
+        crate::warm_faces(&theme, cx);
         theme.apply(cx);
         self.mark = worn.mark(mode);
         (self.worn, self.theme) = (worn, theme);
@@ -611,7 +620,8 @@ impl Galaius {
     /// Its theme and its language given to each of its parts.
     fn manner(&mut self, cx: &mut Context<Self>) {
         let (theme, language) = (self.theme.clone(), self.language);
-        self.connectors.update(cx, |board, _| board.theme = theme.clone());
+        let worn = self.worn.clone();
+        self.connectors.update(cx, |board, _| (board.theme, board.worn) = (theme.clone(), worn));
         if let Some(read) = &self.read {
             read.update(cx, |read, _| (read.theme, read.language) = (theme.clone(), language));
         }
@@ -673,6 +683,9 @@ impl Galaius {
         // Its row says so too (the list is a view of its own).
         if self.state.open_state(Utc::now()) != stood {
             self.list_changed(cx);
+            if !self.open_at_work() {
+                self.beside.rests();
+            }
         }
         if selected {
             self.chosen_at = Some(Instant::now());
@@ -694,7 +707,7 @@ impl Galaius {
             self.attached.clear();
             self.said = None;
             self.launch = None;
-            self.facts = Facts::default();
+            (self.facts, self.output) = (Facts::default(), Output::default());
             self.in_project = false;
             if let Some(open) = self.state.selected.clone() {
                 self.read_beside(open, cx);
@@ -748,6 +761,7 @@ impl Galaius {
         }
         self.snapshot_due = true;
         self.read_facts(cx);
+        self.read_output(cx);
         self.keep_time(cx);
         self.run(effect, cx);
         cx.notify();
@@ -850,7 +864,7 @@ impl Galaius {
     /// of it, a conversation opened).
     fn rows_changed(&mut self, fresh: bool) {
         let state = &self.state;
-        let rows = shown::rows(&state.lines, &self.folds, |at| state.line_key(at));
+        let rows = shown::rows(&state.lines, &self.folds, self.open_at_work(), |at| state.line_key(at));
         let ids: Vec<shown::Identity> = rows.iter().map(|row| shown::identity(*row, |at| state.line_key(at))).collect();
         if fresh {
             self.lines.reset(rows.len());
@@ -1116,7 +1130,7 @@ impl Galaius {
     }
 
     /// The column's insets as the pane is shared at this frame.
-    fn column(&self) -> (Pixels, Pixels) {
+    pub(crate) fn column(&self) -> (Pixels, Pixels) {
         (px(self.room.left), px(self.room.right))
     }
 
@@ -1477,6 +1491,12 @@ impl Galaius {
     }
 
     /// His words as he sent them: when, over them.
+    /// Over his own words: to whom, when, and from where.
+    fn asked_on(&self, at: f64) -> String {
+        let editor = self.state.selected.as_deref().is_some_and(|run| run.starts_with(EDITOR));
+        [Some(self.language.you_to_lead()), Some(&moment(at, self.language)), editor.then(|| self.language.in_your_editor())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+
     fn bubble(&self, when: String, words: impl IntoElement) -> Div {
         let (size, colour) = (self.theme.size, self.theme.colour);
         div()
@@ -1490,7 +1510,7 @@ impl Galaius {
             .text_size(size.body)
             .line_height(size.body_line)
             .text_color(colour.text_strong)
-            .child(div().pb(size.s4).text_size(size.caption).line_height(size.caption_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(format!("{} · {when}", self.language.you())))
+            .child(div().pb(size.s4).text_size(size.caption).line_height(size.caption_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(when))
             .child(words)
     }
 
@@ -1502,7 +1522,7 @@ impl Galaius {
         let (left, right) = self.column();
         let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
         let body = match item.kind {
-            ItemKind::Sent => self.bubble(moment(item.at, self.language), self.prose(index, &item.text)).into_any_element(),
+            ItemKind::Sent => self.bubble(self.asked_on(item.at), self.prose(index, &item.text)).into_any_element(),
             // The turn's answer, its copy key under it.
             ItemKind::Final => div()
                 .w_full()
@@ -1585,7 +1605,7 @@ impl Galaius {
                 div()
                     .id("list-edge")
                     .w(px(6.0))
-                    .ml(px(-3.0))
+                    .mx(px(-3.0))
                     .h_full()
                     .flex_none()
                     .cursor(CursorStyle::ResizeColumn)
@@ -1645,6 +1665,7 @@ impl Galaius {
                                     Row::Line(at) => view.line(at, shown::within(&view.rows_shown, index), cx),
                                     Row::Work { first, end, open } => view.work(first, end, open, cx),
                                     Row::Steps { first, end } => view.steps(first, end, cx),
+                                    Row::Output { .. } => view.output_room(),
                                 }
                             }),
                         )
@@ -1716,7 +1737,7 @@ impl Galaius {
         let (left, right) = self.column();
         Some(
             div().flex_none().w_full().pl(left).pr(right).pt(theme.size.s8).flex().flex_col().items_end().gap(theme.size.s4)
-                .child(self.bubble(if self.sending { self.language.sending() } else { self.language.sent() }.to_owned(), words.clone()))
+                .child(self.bubble(format!("{} · {}", self.language.you(), if self.sending { self.language.sending() } else { self.language.sent() }), words.clone()))
                 .with_animation("pending", Animation::new(FADE).with_easing(ease_out_quint()), |bubble, delta| bubble.opacity(delta)),
         )
     }
@@ -1748,7 +1769,7 @@ impl Galaius {
             _ => None,
         });
         // Under the column wherever it stands (it slides beside the drawer: the box goes with it).
-        let (left, right) = if apart { (px(GUTTER), px(GUTTER)) } else { self.column() };
+        let (left, right) = if apart { (px(if self.phone { PHONE_GUTTER } else { GUTTER }), px(if self.phone { PHONE_GUTTER } else { GUTTER })) } else { self.column() };
         div()
             .flex_none()
             .pl(left)
@@ -1758,6 +1779,7 @@ impl Galaius {
             .flex()
             .flex_col()
             .gap(size.s8)
+            .when(self.phone && !apart, |bar| bar.child(self.phone_keys(self.its_project(self.state.selected_conversation(), cx).as_ref(), cx)))
             .children(what.map(|(tone, words)| div().text_size(size.caption).text_color(tone.tint(&colour)).child(words)))
             .child(
                 div()
@@ -1773,7 +1795,7 @@ impl Galaius {
                     .children(self.attachments(cx))
                     .map(|card| {
                         if apart {
-                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().child(self.choose_key(cx)))).child(row.child(field).child(self.attach_key(cx)).child(send));
+                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().child(self.choose_key(cx)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).child(send));
                         }
                         card.child(field).child(
                             row.children(computer.filter(|_| !self.phone).map(|name| self.chip_of(IconName::Monitor, name)))
@@ -1835,7 +1857,7 @@ impl Galaius {
         let colour = self.theme.colour;
         let stopping = self.stopping.is_some() && self.stopping == self.state.selected;
         let words = if stopping { self.language.stopping() } else { self.language.stop() };
-        self.glyph("stop", IconName::Square, words).size(px(40.0)).rounded_full().border_1().border_color(colour.danger).when(stopping || self.state.channel.is_none(), |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
+        self.glyph_of("stop", IconName::CircleStop, 22.0, colour.danger, words).size(px(40.0)).rounded_full().border_1().border_color(colour.danger).when(stopping || self.state.channel.is_none(), |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
     }
 
     /// A step card's width: `CARD_WIDTH`, less where the pane is narrower (its padding and the card's offset kept clear).
@@ -2021,7 +2043,7 @@ impl Render for Galaius {
             self.connectors.update(cx, |board, cx| board.speak(language, window, cx));
             self.manner(cx);
         }
-        let hint = if self.state.selected.is_none() && self.state.project.is_none() { self.language.choose_then_ask() } else { self.language.write() };
+        let hint = if self.state.selected.is_none() && self.state.project.is_none() { if self.phone { self.language.choose_first() } else { self.language.choose_then_ask() } } else { self.language.write() };
         if std::mem::replace(&mut self.hint, hint) != hint {
             self.composer.update(cx, |composer, cx| composer.set_placeholder(hint, window, cx));
         }
@@ -2041,7 +2063,7 @@ impl Render for Galaius {
                 if self.phone {
                     // What is open has a head of its own.
                     let open = self.screen == Screen::Chat && (self.state.selected.is_some() || self.in_project);
-                    div().size_full().flex().flex_col().when(!open, |body| body.child(self.phone_head())).child(screen.w_full()).child(self.phone_bar(cx)).into_any_element()
+                    div().size_full().flex().flex_col().when(!open, |body| body.child(self.phone_head())).child(screen.w_full()).when(!open, |body| body.child(self.phone_bar(cx))).into_any_element()
                 } else {
                     div().size_full().flex().child(self.rail(cx)).child(screen.h_full()).into_any_element()
                 }
@@ -2204,6 +2226,17 @@ fn step_words(item: &TranscriptItem) -> String {
     input.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
 }
 
+/// The command a step runs; empty for a step that runs none.
+pub(crate) fn step_command(item: &TranscriptItem) -> String {
+    if !kinds::runs(item.tool.as_deref()) {
+        return String::new();
+    }
+    let input = item.input.trim();
+    let whole = serde_json::from_str::<serde_json::Value>(input).ok().and_then(|input| input["command"].as_str().map(str::to_owned));
+    // `command='…' timeout=…`: what the quotes hold.
+    whole.or_else(|| input.strip_prefix("command='").map(|rest| rest.split_once("' ").map_or(rest.trim_end_matches('\''), |(command, _)| command).to_owned())).unwrap_or_else(|| input.to_owned())
+}
+
 /// How a conversation stands, in a word: a limit it stopped on before that it stopped.
 pub(crate) fn stands(row: &Conversation, state: RunState, language: Language) -> &'static str {
     match row.ended_why.as_deref().filter(|_| state.ended()) {
@@ -2338,11 +2371,11 @@ fn day(date: chrono::NaiveDate, language: Language) -> String {
     }
 }
 
-/// When a line was written (s since 1970): the hour, its day before it when that is not today.
+/// When a line was written (s since 1970): « 24 Dec 2026, 18:39 ».
 fn moment(at: f64, language: Language) -> String {
     let Some(at) = DateTime::<Utc>::from_timestamp(at as i64, 0).map(|at| at.with_timezone(&chrono::Local)) else { return String::new() };
-    let hour = at.format("%H:%M").to_string();
-    if at.date_naive() == chrono::Local::now().date_naive() { hour } else { format!("{}, {hour}", day(at.date_naive(), language)) }
+    let month = language.months().split(' ').nth(at.month0() as usize).unwrap_or_default();
+    format!("{} {month} {}, {}", at.day(), at.year(), at.format("%H:%M"))
 }
 
 /// How long since, in his words: what is at work now.

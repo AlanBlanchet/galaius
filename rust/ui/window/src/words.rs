@@ -95,6 +95,14 @@ galaius_ui_core::words! {
         none_found: "Aucune conversation ne contient « {} ».", "No conversation contains “{}”.";
         loading_more: "Chargement des conversations…", "Loading conversations…";
         you: "Vous", "You";
+        lead: "Galaius", "Galaius";
+        choose_first: "Choisissez un projet…", "Choose a project…";
+        so_many_working: "{} au travail", "{} working";
+        all_connectors: "Voir sur le web", "See them on the web";
+        you_to_lead: "Vous → Galaius", "You → Galaius";
+        in_your_editor: "dans votre éditeur", "in your editor";
+        one_conversation: "{} conversation", "{} conversation";
+        many_conversations: "{} conversations", "{} conversations";
         bytes: "o", "B";
         kilobytes: "ko", "KB";
         megabytes: "Mo", "MB";

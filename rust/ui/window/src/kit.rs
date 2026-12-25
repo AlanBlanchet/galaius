@@ -64,6 +64,11 @@ pub trait Drawn {
 
     /// A key that is its icon alone, `words` said on hover.
     fn glyph(&self, id: impl Into<ElementId>, icon: IconName, words: &'static str) -> Stateful<Div> {
+        self.glyph_of(id, icon, 20.0, self.theme().colour.text_strong, words)
+    }
+
+    /// The same, its icon `edge` px in `tint`.
+    fn glyph_of(&self, id: impl Into<ElementId>, icon: IconName, edge: f32, tint: Rgba, words: &'static str) -> Stateful<Div> {
         let (size, colour) = (&self.theme().size, self.theme().colour);
         div()
             .id(id)
@@ -76,7 +81,7 @@ pub trait Drawn {
             .cursor_pointer()
             .hover(move |style| style.bg(colour.strong))
             .tooltip(move |_, cx| cx.new(|_| Said(words.into(), px(0.0))).into())
-            .child(self.icon(icon, 20.0, colour.text_strong))
+            .child(self.icon(icon, edge, tint))
     }
 
     /// The round key that throws a row away.
@@ -90,9 +95,6 @@ pub trait Drawn {
             .items_center()
             .justify_center()
             .rounded_full()
-            .border_1()
-            .border_dashed()
-            .border_color(colour.border_strong)
             .cursor_pointer()
             .hover(move |style| style.bg(colour.danger_ground))
             .tooltip(move |_, cx| cx.new(|_| Said(words.into(), px(0.0))).into())
@@ -119,7 +121,7 @@ pub trait Drawn {
     }
 
     fn disc(&self, ground: Background, edge: f32) -> Div {
-        div().flex_none().size(px(edge)).rounded_full().bg(ground).flex().items_center().justify_center().text_size(px((edge * 0.4).max(9.0))).line_height(px(edge)).font_weight(FontWeight::BOLD)
+        div().flex_none().size(px(edge)).rounded_full().bg(ground).flex().items_center().justify_center().text_size(px((edge * 0.45).min(16.0))).line_height(px(edge)).font_weight(FontWeight::BOLD)
     }
 
     /// How many wait on him, in words.

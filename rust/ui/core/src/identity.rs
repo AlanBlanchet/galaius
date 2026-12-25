@@ -33,6 +33,12 @@ pub struct Look {
     pub faces: Vec<String>,
     #[serde(default)]
     pub mark: Mark,
+    /// The picture of each agent's role: the strokes of an SVG, 24 units a side.
+    #[serde(default)]
+    pub roles: BTreeMap<String, String>,
+    /// The file of each service's own mark, by its key: read when it is drawn.
+    #[serde(default)]
+    pub logos: BTreeMap<String, String>,
     pub tokens: BTreeMap<String, Group>,
 }
 

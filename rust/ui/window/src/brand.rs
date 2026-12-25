@@ -9,7 +9,7 @@ use galaius_ui_core::client::Server;
 use galaius_ui_core::identity::{Look, Part, Wears};
 use galaius_ui_core::platform::{Kept as _, Store};
 use galaius_ui_core::tokens::{Missing, Theme as Mode, Tokens};
-use gpui_kit::{App, Image, ImageFormat};
+use gpui_kit::{App, Context, Image, ImageFormat};
 
 use crate::theme::Theme;
 use crate::view::HisReads;
@@ -29,8 +29,8 @@ const FACES: [(&str, &[u8]); 2] = built_in!("../brand/fonts/": "mono/regular.ttf
 gpui_kit::assets::icon_assets!(
     pub Icons,
     [
-        ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, Bot, Building, Check, ChevronDown, ChevronLeft, ChevronRight, CircleQuestionMark, Close, Copy, ExternalLink, Eye, EyeOff, File, Folder, House, Inbox, Info,
-        KeyRound, LibraryBig, Link, LogOut, Mail, MessageCircle, MessageSquareText, Minus, Monitor, Moon, Paperclip, Pause, Plug, Plus, RefreshCw, Search, Settings, Square, SquarePen, Sun, Trash,
+        ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, Bot, Building, Check, ChevronDown, ChevronLeft, ChevronRight, CircleQuestionMark, CircleStop, Close, Copy, ExternalLink, Eye, EyeOff, File, Folder, House, Inbox, Info,
+        KeyRound, LibraryBig, Link, LoaderCircle, LogOut, Mail, MessageCircle, MessageSquareText, Minus, Monitor, Moon, Paperclip, Pause, Plug, Plus, RefreshCw, Search, Settings, Square, SquarePen, Sun, Trash,
         TriangleAlert, UserRound, Users, Wallet
     ]
 );
@@ -52,12 +52,31 @@ pub fn load_faces(cx: &App) {
 pub struct Worn {
     look: Look,
     files: HashMap<String, Vec<u8>>,
+    roles: Arc<HashMap<String, Arc<Image>>>,
+}
+
+/// Each role's picture, white on nothing.
+fn pictures(look: &Look) -> Arc<HashMap<String, Arc<Image>>> {
+    let drawn = |strokes: &String| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{strokes}"/></svg>"##);
+    // A server that says none leaves the built-in ones.
+    let built_in = Look::built_in().roles;
+    let roles = if look.roles.is_empty() { &built_in } else { &look.roles };
+    Arc::new(roles.iter().map(|(role, strokes)| (role.clone(), Arc::new(Image::from_bytes(ImageFormat::Svg, drawn(strokes).into_bytes())))).collect())
 }
 
 impl Worn {
     /// The one its server wore last, else the built-in one.
     pub fn first(store: &impl Store, server: &Server) -> Self {
-        Self { look: Look::load(store, server).unwrap_or_else(Look::built_in), files: HashMap::new() }
+        Self::of(Look::load(store, server).unwrap_or_else(Look::built_in), HashMap::new())
+    }
+
+    fn of(look: Look, files: HashMap<String, Vec<u8>>) -> Self {
+        Self { roles: pictures(&look), look, files }
+    }
+
+    /// The picture of `role`, when it has one.
+    pub fn role(&self, role: &str) -> Option<Arc<Image>> {
+        self.roles.get(role).cloned()
     }
 
     /// The one its server wears now, with its files, and kept for the next start; None: the same, or none is given.
@@ -72,7 +91,7 @@ impl Worn {
             files.insert(name.clone(), reads.ask(Part(name)).await.ok()?);
         }
         let _ = look.save(store, server);
-        Some(Self { look, files })
+        Some(Self::of(look, files))
     }
 
     /// Its faces given to the text system.
@@ -96,6 +115,34 @@ impl Worn {
     pub fn mark(&self, mode: Mode) -> Arc<Image> {
         let built_in = if mode == Mode::Dark { LOOK[5].1 } else { LOOK[4].1 };
         Arc::new(Image::from_bytes(ImageFormat::Svg, self.files.get(self.look.mark.on(mode)).map_or(built_in, Vec::as_slice).to_vec()))
+    }
+}
+
+/// The services' own marks, each read the first time it is drawn.
+#[derive(Default)]
+pub struct Logos {
+    /// None: on its way, or none is given.
+    held: HashMap<String, Option<Arc<Image>>>,
+}
+
+impl Logos {
+    /// The mark of service `key`, when it is here.
+    pub fn of(&mut self, key: &str, worn: &Worn, reads: Option<&HisReads>, cx: &mut Context<Self>) -> Option<Arc<Image>> {
+        if let Some(held) = self.held.get(key) {
+            return held.clone();
+        }
+        let (file, reads) = (worn.look.logos.get(key)?.clone(), reads?.clone());
+        self.held.insert(key.to_owned(), None);
+        let key = key.to_owned();
+        cx.spawn(async move |logos, cx| {
+            let Ok(drawn) = reads.ask(Part(file)).await else { return };
+            let _ = logos.update(cx, |logos, cx| {
+                logos.held.insert(key, Some(Arc::new(Image::from_bytes(ImageFormat::Svg, drawn))));
+                cx.notify();
+            });
+        })
+        .detach();
+        None
     }
 }
 
