@@ -155,6 +155,11 @@ impl Waiting {
         Some(self.about.as_str()).filter(|about| !about.trim().is_empty()).or(self.title.as_deref()).filter(|about| *about != self.text)
     }
 
+    /// Whether one of its sentences is a question.
+    pub fn asks(&self) -> bool {
+        self.text.split_whitespace().any(|word| word.trim_end_matches(['»', '”', '"', '\'', ')', ']']).ends_with(['?', '？']))
+    }
+
     /// Whether he chooses among its answers here: a mail and a signature are answered on their own card.
     pub fn choices(&self) -> bool {
         self.waits() && !self.answers.is_empty() && !matches!(self.what.as_str(), "mail" | "signature")

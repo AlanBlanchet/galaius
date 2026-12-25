@@ -38,7 +38,7 @@ pub struct Attachment {
 }
 
 /// The format of a picture's bytes, by their first ones.
-fn format(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn format(bytes: &[u8]) -> Option<ImageFormat> {
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
         [0xff, 0xd8, ..] => Some(ImageFormat::Jpeg),
@@ -207,11 +207,10 @@ impl Galaius {
 
     /// Files for his next message, wherever in the window he let them go: the conversation shows, with its box.
     fn take_files(&mut self, files: Vec<Given>, cx: &mut Context<Self>) {
-        let writes = self.state.selected.is_some() || self.state.project.is_some();
-        if files.is_empty() || !writes {
+        if files.is_empty() {
             return;
         }
-        self.show(Screen::Conversations, cx);
+        self.show(Screen::Chat, cx);
         files.into_iter().for_each(|file| self.attach(file, cx));
     }
 
@@ -271,8 +270,7 @@ impl Galaius {
 
     /// The key that adds files, beside the box.
     pub fn attach_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colour = self.theme.colour;
-        self.button("attach", "", false).px(px(12.0)).child(self.icon(IconName::Paperclip, 18.0, colour.text)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
+        self.glyph("attach", IconName::Paperclip, self.language.attach()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
     }
 
     /// The files on the server, as his message names them.

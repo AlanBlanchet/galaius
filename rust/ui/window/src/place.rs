@@ -47,7 +47,7 @@ impl Galaius {
     fn open_place(&mut self, app: &Opener, place: String, cx: &mut Context<Self>) {
         let Some(run) = host::conversation_at(&place, self.state.workspace.as_deref()) else { return app.say(&Said::Elsewhere { place }) };
         let opened = self.state.visit(run, String::new());
-        self.show(Screen::Conversations, cx);
+        self.show(Screen::Chat, cx);
         self.receive(opened, cx);
     }
 }

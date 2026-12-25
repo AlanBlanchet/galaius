@@ -20,7 +20,7 @@ use crate::view::{ago, error_words, faithful, HisReads};
 use crate::words::{fill, Language, Words as _};
 
 /// The key that deletes an item, on every device of his.
-const DELETE: &str = "delete";
+pub(crate) const DELETE: &str = "delete";
 /// The key that says he has read a news.
 const SEEN: &str = "seen";
 
@@ -40,7 +40,7 @@ pub fn kind(item: &Waiting, language: Language) -> &'static str {
         "failure" | "pc" | "money" => language.problem(),
         "news" => language.news(),
         "access" => language.access(),
-        _ if item.text.trim_end().ends_with('?') => language.question(),
+        _ if item.asks() => language.question(),
         _ => language.to_do(),
     }
 }

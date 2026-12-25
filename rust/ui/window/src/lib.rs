@@ -4,6 +4,7 @@
 mod bench;
 mod board;
 mod brand;
+mod feed;
 mod files;
 mod kit;
 mod launch;
@@ -11,12 +12,16 @@ mod meter;
 mod opened;
 #[cfg(not(target_family = "wasm"))]
 mod place;
+mod places;
+mod project;
+mod projects;
 mod room;
 mod shell;
 mod shown;
 mod step;
 mod theme;
 mod view;
+mod waits;
 mod words;
 
 use galaius_ui_core::platform::{self, Platform};

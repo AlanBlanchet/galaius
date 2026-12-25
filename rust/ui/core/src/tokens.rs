@@ -49,6 +49,21 @@ impl Group {
     }
 }
 
+/// The sRGB colour `0xRRGGBB` of an oklch one (hue in degrees), each part held in range.
+pub fn oklch(lightness: f32, chroma: f32, hue: f32) -> u32 {
+    let (a, b) = (chroma * hue.to_radians().cos(), chroma * hue.to_radians().sin());
+    let cube = |part: f32| part * part * part;
+    let l = cube(lightness + 0.396_337_78 * a + 0.215_803_76 * b);
+    let m = cube(lightness - 0.105_561_346 * a - 0.063_854_17 * b);
+    let s = cube(lightness - 0.089_484_18 * a - 1.291_485_5 * b);
+    let linear = [4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s, -1.268_438 * l + 2.609_757_4 * m - 0.341_319_4 * s, -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s];
+    linear.into_iter().fold(0, |colour, part| {
+        let part = part.clamp(0.0, 1.0);
+        let part = if part <= 0.003_130_8 { 12.92 * part } else { 1.055 * part.powf(1.0 / 2.4) - 0.055 };
+        colour << 8 | (part * 255.0).round() as u32
+    })
+}
+
 /// The theme a program draws: the `dark` / `light` variant of the colour groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
@@ -291,5 +306,10 @@ mod tests {
         assert_eq!(tokens.number(Theme::Dark, "density", "row-pad").unwrap(), 8.0); // no dark density: the default
         let unplaced = Tokens::parse("[shade.a]\nx = 1\n").unwrap();
         assert_eq!(unplaced.css().unwrap_err().0, "variants.shade");
+    }
+
+    #[test]
+    fn oklch_reads_as_the_browser_draws_it() {
+        assert_eq!([oklch(1.0, 0.0, 0.0), oklch(0.0, 0.0, 0.0), oklch(0.627_96, 0.257_68, 29.234)], [0xffffff, 0x000000, 0xff0000]);
     }
 }
