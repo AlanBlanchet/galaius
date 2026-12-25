@@ -188,6 +188,7 @@ galaius_ui_core::words! {
         detail_runs_on: "Tourne sur", "Runs on";
         detail_started: "Commencée", "Started";
         share: "Partager avec des personnes", "Share with people";
+        by_agents: "Agents", "Agents";
         started_by_agents: "Lancées", "Started";
         close_it: "Fermer", "Close";
         bins: "Effacer : une corbeille sur chaque ligne", "Delete: a bin on each row";

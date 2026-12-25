@@ -442,6 +442,12 @@ pub struct StepRead {
     pub input: Option<StepText>,
     #[serde(default)]
     pub output: Option<StepText>,
+    /// What it did, in words.
+    #[serde(default)]
+    pub title: String,
+    /// The run it started.
+    #[serde(default)]
+    pub child_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -728,6 +734,9 @@ asks! {
     /// The first `limit` steps of `run` since `since`, with their texts.
     LatestSteps { workspace: String, run: String, since: f64, limit: usize } -> StepsRead
         = |ask| format!("/workspaces/{}/agent-runs/{}?since={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.since, ask.limit);
+    /// All that is known of `run`, with `limit` of its steps from number `from` on.
+    RunWhole { workspace: String, run: String, from: usize, limit: usize } -> crate::runs::Run
+        = |ask| format!("/workspaces/{}/agent-runs/{}?from={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.from, ask.limit);
     /// Step `index` of `run`, its texts whole.
     WholeStep { workspace: String, run: String, index: usize } -> StepRead
         = |ask| format!("/workspaces/{}/agent-runs/{}/steps/{}", encode(&ask.workspace), encode(&ask.run), ask.index);

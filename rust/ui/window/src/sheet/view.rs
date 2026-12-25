@@ -21,6 +21,7 @@ use crate::brand::{Logos, Worn};
 use crate::kit::Drawn;
 use crate::theme::Theme;
 use crate::view::{error_words, faithful, HisReads, Words as Said};
+use crate::viewer::verbatim;
 use crate::words::{fill, Language, Words as _};
 
 /// The list beside a place's parts, a line's face, and how wide a meter is.
@@ -162,10 +163,12 @@ impl<P: Place> Sheet<P> {
             let (key, reads) = (read.key.clone(), reads.clone());
             let task = cx.spawn(async move |sheet, cx| loop {
                 let answer = (read.ask)(reads.clone()).await;
-                if sheet.update(cx, |sheet, cx| sheet.take(&key, answer, cx)).is_err() {
-                    return;
-                }
-                let Some(every) = read.every else { return };
+                // What came may say it changes no more.
+                let every = sheet.update(cx, |sheet, cx| {
+                    sheet.take(&key, answer, cx);
+                    sheet.on(sheet.narrow, cx, P::reads).into_iter().find(|read| read.key == key).and_then(|read| read.every)
+                });
+                let Ok(Some(every)) = every else { return };
                 cx.background_executor().timer(every).await;
             });
             self.reading.insert(read.key, task);
@@ -557,7 +560,7 @@ impl<P: Place> Sheet<P> {
             Item::Words(word) => self.word(word).into_any_element(),
             Item::Head(words) => div().pt(size.s8).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(words.clone()).into_any_element(),
             Item::Prose(words) => div().w_full().min_w_0().text_color(colour.text).child(TextView::markdown(self.id("prose"), faithful(words)).selectable(true)).into_any_element(),
-            Item::Code(words) => div().w_full().min_w_0().child(TextView::markdown(self.id("code"), format!("```\n{words}\n```")).selectable(true)).into_any_element(),
+            Item::Code(words) => div().w_full().min_w_0().child(TextView::markdown(self.id("code"), verbatim(words)).selectable(true)).into_any_element(),
             Item::Field(field) => self.field(field, window, cx),
             Item::Choice(name, keys) => self.choice(name, keys, cx),
             Item::Keys(keys) => {

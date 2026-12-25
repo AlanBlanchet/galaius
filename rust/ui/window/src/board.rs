@@ -16,6 +16,7 @@ use gpui_kit::*;
 use crate::brand::{Logos, Worn};
 use crate::feed::{Feed, Over};
 use crate::kit::Drawn;
+use crate::places::OPENED;
 use crate::theme::{Colours, Theme};
 use crate::view::{error_words, HisReads};
 use crate::words::{fill, Language, Words as _};
@@ -39,6 +40,8 @@ pub enum Press {
     Project(Named),
     /// A page of the platform, in his browser.
     Page(String),
+    /// A page, wherever it is drawn.
+    Go(String),
 }
 
 /// How a card's mark is lit.
@@ -225,7 +228,7 @@ impl Card for Connector {
     }
 
     fn record(language: Language) -> (IconName, &'static str, &'static str) {
-        (IconName::ShieldCheck, language.who_opened(), "#connectors")
+        (IconName::ShieldCheck, language.who_opened(), OPENED)
     }
 
     fn title(language: Language) -> &'static str {
@@ -375,7 +378,7 @@ impl<T: Card> Board<T> {
     fn record_key(&self, icon: IconName, words: &'static str, page: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let key = div().id("record").flex_none().h(px(34.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.hover));
-        key.font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.into()), "", cx)))
+        key.font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Go(page.into()), "", cx)))
     }
 
     /// How one stands, in a word.
@@ -456,6 +459,7 @@ impl<T: Card> Board<T> {
                 .detach();
             }
             Press::Page(place) => self.here.open(&self.here.server().page(&place)),
+            Press::Go(place) => cx.emit(Leads::Go(place)),
             other => cx.emit(Leads::To(other, title.to_owned())),
         }
         cx.notify();

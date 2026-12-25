@@ -537,6 +537,7 @@ impl Galaius {
                 self.receive(opened, cx);
             }
             Press::Project(project) => self.enter(project, cx),
+            Press::Go(address) => self.go_to(&address, window, cx),
             Press::Allow(_) | Press::Page(_) => {}
         }
     }

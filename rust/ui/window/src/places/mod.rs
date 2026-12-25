@@ -17,10 +17,14 @@ pub(crate) mod billing;
 mod crew;
 mod library;
 mod making;
+mod opened;
 mod pcs;
+mod run;
 mod teams;
 
 pub use making::NEW;
+pub use opened::OPENED;
+pub(crate) use run::page as run_page;
 
 /// A place drawn here.
 pub struct Made {
@@ -58,7 +62,7 @@ pub const CHAT: &str = "#chat";
 const CONNECTORS: &str = "#connectors";
 
 /// Every place drawn as data; a new one is a line.
-pub const SHEETS: [Made; 5] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT)];
+pub const SHEETS: [Made; 7] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT), made::<run::Runs>(CHAT), made::<opened::Opened>(CONNECTORS)];
 
 /// The page of `address` without what follows it.
 pub fn page_of(address: &str) -> &str {
@@ -144,7 +148,7 @@ mod tests {
 
     #[test]
     fn no_two_places_draw_the_same_page() {
-        let pages = ["#chat", "#chat?new=1", "#chat?project=p&settings=1", "#chat?project=p&files=", "#chat?project=p&team=1", "#data", "#data?pc=m", "#company", "#company/subscriptions", "#company/subscriptions?add=", "#credits", "#prompts", "#agents", "#connectors"];
+        let pages = ["#chat", "#chat?new=1", "#chat?project=p&settings=1", "#chat?project=p&files=", "#chat?project=p&team=1", "#data", "#data?pc=m", "#company", "#company/subscriptions", "#company/subscriptions?add=", "#credits", "#prompts", "#agents", "#connectors", "#connectors?opened=1", "#run/r", "#run/r?show=tools"];
         for page in pages {
             assert!(SHEETS.iter().filter(|made| (made.draws)(page)).count() <= 1, "{page}");
         }

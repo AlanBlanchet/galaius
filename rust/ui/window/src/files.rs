@@ -56,7 +56,7 @@ fn extension(format: ImageFormat) -> &'static str {
 }
 
 /// A size in words: `812 B`, `4.2 MB`.
-fn size_words(bytes: u64, language: Language) -> String {
+pub(crate) fn size_words(bytes: u64, language: Language) -> String {
     let (value, unit) = match bytes {
         0..=999 => return format!("{bytes} {}", language.bytes()),
         1_000..=999_999 => (bytes as f64 / 1e3, language.kilobytes()),

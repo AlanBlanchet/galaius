@@ -38,8 +38,12 @@ fn levels(language: Language) -> [(&'static str, &'static str); 4] {
     [("low", language.effort_low()), ("medium", language.effort_medium()), ("high", language.effort_high()), ("max", language.effort_max())]
 }
 
+pub(crate) fn effort_words(effort: &str, language: Language) -> String {
+    levels(language).into_iter().find(|(level, _)| *level == effort).map_or_else(|| model_name(effort), |(_, words)| words.into())
+}
+
 /// A program's name as he knows it.
-fn program(provider: &str) -> String {
+pub(crate) fn program(provider: &str) -> String {
     match provider {
         "claude" => "Claude Code".into(),
         "codex" => "Codex".into(),

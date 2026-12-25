@@ -38,7 +38,32 @@ impl Galaius {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let searching = !self.query.trim().is_empty();
         let every = self.every || searching;
-        let named = if self.every { language.launched_by_agents() } else { language.all_projects() };
+        // His agents' alone: said on a chip in the search, whose press puts it away.
+        let only = |cx: &mut Context<Self>| {
+            self.every.then(|| {
+                div()
+                    .id("only-agents")
+                    .flex_none()
+                    .h(px(26.0))
+                    .pl(size.s8)
+                    .pr(size.s4)
+                    .flex()
+                    .items_center()
+                    .gap(size.s4)
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(colour.primary_ground)
+                    .border_1()
+                    .border_color(colour.primary_border)
+                    .text_size(size.caption)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(colour.primary_text)
+                    .child(language.by_agents())
+                    .child(self.icon(IconName::X, 14.0, colour.primary_text))
+                    .tooltip(move |_, cx| cx.new(|_| Words(language.all_projects().into(), px(0.0))).into())
+                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(false, cx)))
+            })
+        };
         let error = self.state.list_error.as_ref().or(self.projects.read(cx).error()).map(|error| fill(language.not_updated(), error_words(error, false, language)));
         let by_name = self.by_name;
         let find = |cx: &mut Context<Self>| self.glyph("find", IconName::Search, language.search()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.find(window, cx)));
@@ -98,17 +123,12 @@ impl Galaius {
                     .flex()
                     .items_center()
                     .gap(size.s4)
-                    .when(self.every, |head| {
-                        head.child(self.glyph("every-back", IconName::ArrowLeft, language.all_projects()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                            view.whose(false, cx);
-                        })))
-                    })
-                    .child(div().min_w_0().truncate().text_color(colour.text_strong).map(|name| if self.phone { name.text_size(size.heading).line_height(size.heading_line).font_family(self.theme.heading_font.clone()) } else { name.flex_1().text_size(size.body).font_weight(FontWeight::SEMIBOLD) }).child(named))
-                    .when(!self.every, |head| head.child(self.glyph("new", IconName::Plus, language.new_project()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(NEW, window, cx)))))
+                    .child(div().min_w_0().truncate().text_color(colour.text_strong).map(|name| if self.phone { name.text_size(size.heading).line_height(size.heading_line).font_family(self.theme.heading_font.clone()) } else { name.flex_1().text_size(size.body).font_weight(FontWeight::SEMIBOLD) }).child(language.all_projects()))
+                    .child(self.glyph("new", IconName::Plus, language.new_project()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(NEW, window, cx))))
                     // A phone's head holds its keys too.
                     .when(self.phone, |head| head.child(div().flex_1()).when(!self.every, |head| head.child(started(cx))).child(find(cx)).child(if self.every { bins(cx) } else { order(cx) })),
             )
-            .when(self.phone && (self.finding || searching), |list| list.child(div().flex_none().px(size.s12).pb(size.s8).child(Input::new(&self.search).large().cleanable(true))))
+            .when(self.phone && (self.finding || every), |list| list.child(div().flex_none().px(size.s12).pb(size.s8).flex().items_center().gap(size.s4).children(only(cx)).child(Input::new(&self.search).large().cleanable(true))))
             .when(!self.phone, |list| list.child(
                 div()
                     .flex_none()
@@ -117,7 +137,8 @@ impl Galaius {
                     .flex()
                     .items_center()
                     .gap(size.s4)
-                    .child(if self.finding || searching {
+                    .children(only(cx))
+                    .child(if self.finding || every {
                         div().flex_1().min_w_0().pl(size.s4).child(Input::new(&self.search).large().cleanable(true)).into_any_element()
                     } else {
                         div().flex_1().pl(px(40.0)).flex().child(div().relative().child(find(cx)).child(self.spots.at(Spot::Search))).into_any_element()
