@@ -147,6 +147,17 @@ galaius_ui_core::words! {
         open: "Ouvrir", "Open";
         connected: "Connecté", "Connected";
         not_connected: "Non connecté", "Not connected";
+        not_tested: "Pas encore testé", "Not tested yet";
+        needs_access: "Accès requis", "Needs access";
+        access_ended: "À reconnecter", "Access ended";
+        access_partial: "Accès incomplet", "Access incomplete";
+        has_failed: "Erreur", "Error";
+        allow_it: "Autoriser", "Allow";
+        allow_sending: "Autoriser l’envoi", "Allow sending";
+        reconnect: "Reconnecter", "Reconnect";
+        ends_on: "Expire le {}", "Ends {}";
+        mail_waits: "E-mail en attente", "Mail waiting";
+        cannot_send: "Envoi non autorisé", "Sending not allowed";
         allowed: "Autorisé", "Allowed";
         asks_you: "Vous demande", "Asks you";
         off: "Désactivé", "Off";

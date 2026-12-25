@@ -500,6 +500,11 @@ impl Galaius {
         view.rows_changed(true);
         view.recall_microphone();
         #[cfg(not(target_family = "wasm"))]
+        cx.observe(&view.waiting, |view, waiting, cx| {
+            let mail = waiting.read(cx).rows().iter().any(|item| matches!(item.what.as_str(), "mail" | "send"));
+            view.connectors.update(cx, |board, cx| board.mail_waits(mail, cx));
+        })
+        .detach();
         view.attend(window, cx);
         view.sign_in(false, cx);
         Self::hear_files(cx);
@@ -760,7 +765,7 @@ impl Galaius {
         // What an earlier start left open may be no row of his list.
         self.place_open(cx);
         // Drawn with what is kept of them until they are read.
-        self.connectors.update(cx, |board, cx| board.feed().update(cx, |feed, cx| feed.stand(&reads, cx)));
+        self.connectors.update(cx, |board, cx| board.stand(&reads, cx));
         self.read_images(reads.kept(), cx);
         self.read_tints(reads.kept(), cx);
         cx.spawn(async move |view, cx| {

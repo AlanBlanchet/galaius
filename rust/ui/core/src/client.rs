@@ -554,6 +554,11 @@ impl<P: Platform> Client<P> {
     }
 }
 
+/// The bytes that plain base64 `text` says; None: it is not base64.
+pub fn from_base64(text: &[u8]) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD.decode(text).ok()
+}
+
 /// `bytes` random bytes as base64url: a sign-in's secrets, a message's idempotency key.
 pub fn random(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];

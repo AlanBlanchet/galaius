@@ -52,7 +52,7 @@ const PLATFORM: &str = "galaius";
 const ACCOUNT: &str = "#account";
 
 fn connectors(view: &Galaius, cx: &App) -> Option<Mark> {
-    let count = view.connectors.read(cx).feed().read(cx).waiting();
+    let count = view.connectors.read(cx).waiting(cx);
     (count > 0).then_some(Mark { tone: Tone::Asks, count })
 }
 

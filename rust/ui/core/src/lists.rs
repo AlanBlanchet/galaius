@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::{decode, encode, said_of, Ask, Body, Error, Server};
 use crate::file::{ending, Shown};
+use crate::places::reach::Standing;
 use crate::platform::Reply;
 
 /// A thing the server lists whole.
@@ -408,6 +409,9 @@ pub struct Connector {
     /// The projects it is used in.
     #[serde(default)]
     pub used_in: Vec<Named>,
+    /// How it stands, once its account or its settings are read too (`reach::his`).
+    #[serde(skip)]
+    pub standing: Option<Standing>,
 }
 
 page!(ConnectorPage { connectors } of Connector);
@@ -420,9 +424,9 @@ impl Listed for Connector {
         &self.id
     }
 
-    /// Connected once, and no more.
+    /// It needs a press of his; before its account is read: connected once, and no more.
     fn waits(&self) -> bool {
-        !self.connected && self.account.is_some()
+        self.standing.as_ref().map_or(!self.connected && self.account.is_some(), |standing| standing.holds || standing.stands.asks())
     }
 }
 
@@ -480,7 +484,7 @@ pub struct SavedAs {
     pub provider: Option<String>,
 }
 
-/// A place his agents may read once he connects it: a mailbox, a drive, a bucket (`GET /v1/workspaces/{w}/data/sources`).
+/// A place his agents may read once he connects it: a mailbox, a drive, a bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Source {
     pub id: String,
@@ -493,23 +497,15 @@ pub struct Source {
     pub setup: Option<String>,
     #[serde(default)]
     pub category: Option<String>,
+    /// The rights it is read and written with.
+    #[serde(default)]
+    pub rights: Vec<String>,
 }
 
 impl Source {
     /// Its short name: the service's own where one signs in to it.
     pub fn key(&self) -> &str {
         self.connection.as_ref().filter(|saved| saved.kind == "service_connector").and_then(|saved| saved.provider.as_deref()).unwrap_or(&self.id)
-    }
-}
-
-page!(SourcePage { catalog } of Source);
-
-impl Listed for Source {
-    type Page = SourcePage;
-    const PATH: &'static str = "data/sources";
-
-    fn id(&self) -> &str {
-        &self.id
     }
 }
 
