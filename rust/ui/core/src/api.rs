@@ -747,7 +747,7 @@ asks! {
     @kept Counting { workspace: String, project: Option<String>, query: String } -> ConversationCount
         = |ask| format!("{}/count?{}", list_path(&ask.workspace, ask.project.as_deref()), list_query(&ask.query, None, None));
     /// A conversation's newest page, found by its id.
-    FirstPage { workspace: String, run: String } -> StreamPage
+    @kept FirstPage { workspace: String, run: String } -> StreamPage
         = |ask| format!("/workspaces/{}/project-conversations/{}/events?page={FIRST_PAGE}", encode(&ask.workspace), encode(&ask.run));
     /// The same on its PC's own route, for a run the by-id read no longer finds.
     OldPage { workspace: String, machine: String, run: String } -> StreamWindow

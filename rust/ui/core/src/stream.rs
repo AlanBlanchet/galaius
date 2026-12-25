@@ -13,6 +13,8 @@ use crate::platform::{Clock, Platform};
 pub enum Update {
     /// Its newest page, the channel it is read on and where its older lines start (None: the page holds its start).
     Opened { run: String, lines: Vec<TranscriptItem>, channel: Channel, older: Option<i64> },
+    /// Its newest page as an earlier read left it: shown while the server is asked.
+    Kept { run: String, lines: Vec<TranscriptItem> },
     /// Lines past what it had.
     More { run: String, lines: Vec<TranscriptItem> },
     /// A read failed; the follower tries again after `retry` (None: it stopped).

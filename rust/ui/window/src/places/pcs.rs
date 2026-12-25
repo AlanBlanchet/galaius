@@ -885,7 +885,7 @@ impl Place for Pcs {
         };
         let mut reads = vec![
             Read::of("pcs", |reads| reads.get(&["machines"], ""), pcs).every(5),
-            Read::of("identities", |reads| reads.get(&["machines", "identities"], ""), |data: &mut Self, all| data.identities = all).every(30),
+            Read::maybe("identities", |reads| reads.get(&["machines", "identities"], ""), |data: &mut Self, all| data.identities = all).every(30),
             Read::of("projects", |reads| reads.get(&["projects"], ""), |data: &mut Self, all| data.projects = all),
             Read::of("off", |reads| reads.get(&["agent-programs"], ""), |data: &mut Self, all| data.programs = all),
         ];

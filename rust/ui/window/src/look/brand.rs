@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use futures_util::FutureExt as _;
 use galaius_ui_core::client::Server;
 use galaius_ui_core::identity::{Look, Part, Wears};
 use galaius_ui_core::platform::{Kept as _, Store};
@@ -154,17 +155,21 @@ impl Logos {
             return held.clone();
         }
         let (file, reads) = (file.clone(), reads?.clone());
-        self.held.insert(key.to_owned(), None);
+        // As an earlier start drew it, until the server says what it is now.
+        let mark = |drawn| Some(Arc::new(Image::from_bytes(ImageFormat::Svg, drawn)));
+        let kept = reads.kept().ask(Part(file.clone())).now_or_never().and_then(Result::ok);
+        let shown = kept.clone().and_then(mark);
+        self.held.insert(key.to_owned(), shown.clone());
         let key = key.to_owned();
         cx.spawn(async move |logos, cx| {
-            let Ok(drawn) = reads.ask(Part(file)).await else { return };
+            let Some(drawn) = reads.ask(Part(file)).await.ok().filter(|drawn| kept.as_ref() != Some(drawn)) else { return };
             let _ = logos.update(cx, |logos, cx| {
-                logos.held.insert(key, Some(Arc::new(Image::from_bytes(ImageFormat::Svg, drawn))));
+                logos.held.insert(key, mark(drawn));
                 cx.notify();
             });
         })
         .detach();
-        None
+        shown
     }
 }
 

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -121,6 +122,16 @@ pub trait Drawn {
             .hover(move |style| style.bg(colour.strong))
             .tooltip(move |_, cx| cx.new(|_| Said(words.into(), px(0.0))).into())
             .child(self.icon(icon, edge, tint))
+    }
+
+    /// `field` drawn, with the key that empties it once something is written in it.
+    fn emptied(&self, field: Input, of: &Entity<InputState>, language: Language, cx: &App) -> Input {
+        if of.read(cx).value().is_empty() {
+            return field;
+        }
+        let state = of.clone();
+        let key = self.glyph_of(("empty", of.entity_id()), IconName::X, 16.0, self.theme().colour.text_weak, language.empty_it()).size(px(28.0));
+        field.suffix(key.on_press(move |_, window, cx| state.update(cx, |state, cx| state.clean(window, cx))))
     }
 
     /// The round key that throws a row away.

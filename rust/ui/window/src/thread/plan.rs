@@ -329,7 +329,7 @@ impl Galaius {
         let row = self.plan_row(("plan", at)).child(self.standing_mark(line.state)).map(|row| {
             if self.phone {
                 // Its title whole on two lines, who does it and where it stands under it.
-                row.child(div().flex_1().min_w_0().flex().flex_col().child(task.line_clamp(2)).child(div().w_full().flex().items_center().justify_between().gap(size.s8).children(who.map(|who| who.flex_shrink_1().min_w_0())).children(state)))
+                row.child(div().flex_1().min_w_0().flex().flex_col().child(task.line_clamp(2).text_ellipsis()).child(div().w_full().flex().items_center().justify_between().gap(size.s8).children(who.map(|who| who.flex_shrink_1().min_w_0())).children(state)))
             } else {
                 row.child(task.flex_1().min_w_0().truncate()).children(who.map(|who| who.w(px(WHO)))).children(state.map(|state| state.w(px(wide)).text_right()))
             }
@@ -425,7 +425,7 @@ impl Galaius {
                         .line_height(relative(1.4))
                         .text_color(colour.text_strong)
                         .occlude()
-                        .child(div().flex_1().min_w_0().line_clamp(2).child(words))
+                        .child(div().flex_1().min_w_0().line_clamp(2).text_ellipsis().child(words))
                         .child(self.icon(IconName::ArrowUp, 16.0, colour.primary_text))
                         .tooltip(move |_, cx| cx.new(|_| Said(language.back_to_request().into(), px(0.0))).into())
                         .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {

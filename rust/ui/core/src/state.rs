@@ -368,7 +368,7 @@ impl State {
             }
             Event::Stream(update) => {
                 let about = match &update {
-                    Update::Opened { run, .. } | Update::More { run, .. } | Update::Failed { run, .. } => run,
+                    Update::Opened { run, .. } | Update::Kept { run, .. } | Update::More { run, .. } | Update::Failed { run, .. } => run,
                 };
                 if self.selected.as_deref() != Some(about.as_str()) {
                     return Effect::None; // a follower of a conversation he left
@@ -380,6 +380,12 @@ impl State {
                         self.channel = Some(channel);
                         self.prepended = 0;
                         self.live = Live::Following;
+                    }
+                    // What stands was read in this start, or is the same: never older lines over newer ones.
+                    Update::Kept { lines, .. } => {
+                        if self.lines.is_empty() && self.live == Live::Opening {
+                            self.lines = merge::tidy(lines);
+                        }
                     }
                     Update::More { lines, .. } => {
                         merge::append(&mut self.lines, lines);
@@ -650,6 +656,23 @@ mod tests {
 
     fn ids(rows: &[&Conversation]) -> Vec<String> {
         rows.iter().map(|row| row.run_id.clone()).collect()
+    }
+
+    #[test]
+    fn a_conversation_opens_on_the_lines_kept_of_it_and_they_never_replace_newer_ones() {
+        let kept = |run: &str| Event::Stream(Update::Kept { run: run.into(), lines: vec![line("before")] });
+        let mut state = State::default();
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 1)])));
+        state.apply(Event::Selected("a".into()));
+        state.apply(kept("b"));
+        assert!(texts(&state).is_empty());
+        state.apply(kept("a"));
+        // Still being opened: nothing is sent to it, nor read above, until the server answered.
+        assert_eq!(state.want_older(), Effect::None);
+        assert_eq!((texts(&state), &state.live, state.channel.is_none()), (vec!["before"], &Live::Opening, true));
+        state.apply(opened("a", &["now"], None));
+        state.apply(kept("a"));
+        assert_eq!(texts(&state), ["now"]);
     }
 
     #[test]

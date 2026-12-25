@@ -4,6 +4,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use web_time::Instant;
 
 use crate::ahead::{Ahead, Read};
@@ -161,6 +162,11 @@ impl<P: Platform, C: Clock> Reads<P, C> {
                 }
             }
             Effect::Follow(run) => {
+                if let Some(Ok(page)) = self.client.kept().first_page(self.workspace.clone(), run.clone(), None).now_or_never() {
+                    if !say(Event::Stream(stream::Update::Kept { run: run.clone(), lines: page.events.lines() })) {
+                        return;
+                    }
+                }
                 let first = self.ahead.take(&run).await;
                 stream::follow(self.client, self.clock, self.workspace, run, machine, first, |update| say(Event::Stream(update))).await;
             }

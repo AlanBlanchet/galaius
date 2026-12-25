@@ -1504,7 +1504,7 @@ impl Galaius {
         let copy = self.language.copy();
         let block = block.id(("line", key)).child(body).children(self.media(item.media.iter(), cx)).context_menu(move |menu, _, _| {
             let copied = copied.clone();
-            menu.item(PopupMenuItem::new(copy).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
+            menu.item(PopupMenuItem::element(move |_, _| div().flex_1().cursor_pointer().child(copy)).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))))
         });
         // A line arriving live fades in (once: its key keeps the animation's state); the ones there at opening are just there.
         if index >= self.arrived_from {
@@ -1606,7 +1606,8 @@ impl Galaius {
                 // 7595fe80: keyed by the conversation, it had played out before lines read later arrived).
                 div()
                     .size_full()
-                    .opacity(entering).top(px(TRAVEL * (1.0 - entering)))
+                    // Nothing of it stands over the places its lines will take.
+                    .opacity(if opening && empty { 0.0 } else { entering }).top(px(TRAVEL * (1.0 - entering)))
                     .child(
                         list(
                             self.lines.clone(),

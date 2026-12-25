@@ -128,7 +128,7 @@ impl Galaius {
                     // A phone's head holds its keys too.
                     .when(self.phone, |head| head.child(div().flex_1()).when(!self.every, |head| head.child(started(cx))).child(find(cx)).child(if self.every { bins(cx) } else { order(cx) })),
             )
-            .when(self.phone && (self.finding || every), |list| list.child(div().flex_none().px(size.s12).pb(size.s8).flex().items_center().gap(size.s4).children(only(cx)).child(Input::new(&self.search).large().cleanable(true))))
+            .when(self.phone && (self.finding || every), |list| list.child(div().flex_none().px(size.s12).pb(size.s8).flex().items_center().gap(size.s4).children(only(cx)).child(self.emptied(Input::new(&self.search).large(), &self.search, language, cx))))
             .when(!self.phone, |list| list.child(
                 div()
                     .flex_none()
@@ -139,7 +139,7 @@ impl Galaius {
                     .gap(size.s4)
                     .children(only(cx))
                     .child(if self.finding || every {
-                        div().flex_1().min_w_0().pl(size.s4).child(Input::new(&self.search).large().cleanable(true)).into_any_element()
+                        div().flex_1().min_w_0().pl(size.s4).child(self.emptied(Input::new(&self.search).large(), &self.search, language, cx)).into_any_element()
                     } else {
                         div().flex_1().pl(px(40.0)).flex().child(div().relative().child(find(cx)).child(self.spots.at(Spot::Search))).into_any_element()
                     })

@@ -212,7 +212,11 @@ impl<P: Place> Sheet<P> {
             }
             Err(Error::SignedOut) => cx.emit(Leads::SignedOut),
             // What it had stays.
-            Err(error) => drop(self.errors.insert(key.to_owned(), error)),
+            Err(error) => {
+                // Which read it was: the page says only why.
+                log::warn!("not read: {} ({:?})", key.split('|').next().unwrap_or_default(), error.status());
+                self.errors.insert(key.to_owned(), error);
+            }
         }
         cx.notify();
     }
@@ -584,7 +588,7 @@ impl<P: Place> Sheet<P> {
         }
         let written = match &self.written[&field.name] {
             Written::Text(text) => Textarea::new(text).large().appearance(false).into_any_element(),
-            Written::Line(line) if field.writing == Writing::Search => Input::new(line).large().appearance(false).cleanable(true).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak))).into_any_element(),
+            Written::Line(line) if field.writing == Writing::Search => self.emptied(Input::new(line).large().appearance(false).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak))), line, self.ground.language, cx).into_any_element(),
             Written::Line(line) => Input::new(line).large().appearance(false).into_any_element(),
         };
         let boxed = div().w_full().rounded(size.radius_control).border_1().border_color(if field.problem.is_empty() { colour.border_strong } else { colour.danger }).bg(colour.panel);
@@ -818,6 +822,8 @@ impl<P: Place> Sheet<P> {
             })
             .collect();
         let name = div().min_w_0().when(!narrow, |name| name.truncate()).text_color(colour.text_strong);
+        // It takes no room of its own: what is under the title does not move when it goes.
+        let mut updating = self.updates().then(|| self.updating("sheet-updating", self.ground.language));
         div()
             .w_full()
             .flex()
@@ -839,11 +845,12 @@ impl<P: Place> Sheet<P> {
                                 .child(name.font_family(self.ground.theme.heading_font.clone()).map(|name| if trailed { name.text_size(size.heading).line_height(size.heading_line) } else { name.text_size(size.title).line_height(size.title_line) }).child(page.title.clone()))
                                 .when(!page.note.is_empty(), |words| words.child(div().flex().flex_wrap().items_center().gap_x(size.s8).children(self.words(&page.note)))),
                         )
+                        .children(updating.take())
                         .children(keys),
                 )
             })
+            .children(updating)
             .children(refusal)
-            .children(self.updates().then(|| div().flex().child(self.updating("sheet-updating", self.ground.language))))
             .when(!tabs.is_empty(), |head| head.child(div().w_full().flex().flex_wrap().border_b_1().border_color(colour.border).children(tabs)))
     }
 

@@ -14,15 +14,16 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
 
 #[test]
 fn what_can_be_pressed_shows_the_hand() {
-    // A menu's own lines are the component's: it draws them, pointer included.
-    let own = |line: &str| line.contains(".on_click(") && !line.contains("PopupMenuItem");
+    // A menu's lines take their press from the component, and their pointer from what is drawn in them.
+    let menu = |line: &str| line.contains("PopupMenuItem::element(") && line.contains("cursor_pointer()");
+    let own = |line: &str| line.contains(".on_click(") || line.contains("cursor_pointer()") || line.contains("cleanable(true)");
     let mut found = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
     assert!(found.len() > 30, "the window's sources are read");
     let mut missing = Vec::new();
     for path in found {
         let source = std::fs::read_to_string(&path).unwrap();
-        missing.extend(source.lines().enumerate().filter(|(_, line)| own(line) || line.contains("cursor_pointer()")).map(|(at, _)| format!("{}:{}", path.display(), at + 1)));
+        missing.extend(source.lines().enumerate().filter(|(_, line)| own(line) && !menu(line)).map(|(at, _)| format!("{}:{}", path.display(), at + 1)));
     }
     assert!(missing.is_empty(), "a press is given by `Pressed::on_press`, which puts the hand over it: {missing:#?}");
 }

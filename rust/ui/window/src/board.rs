@@ -614,12 +614,12 @@ impl<T: Card> Render for Board<T> {
                                 }))))
                                 .child(div().text_color(colour.text).child(if self.helping { T::help(language) } else { T::about(language) })),
                         )
+                        .children(coming.then(|| self.updating("board-updating", language)))
                         .when(!narrow, |head| head.child(self.record_key(icon.clone(), record, kept, cx))),
                 )
-                .child(div().w_full().max_w(px(FIELD)).h(px(42.0)).flex().items_center().rounded(size.radius_control).border_1().border_color(colour.border).bg(colour.panel).child(Input::new(&self.search).large().appearance(false).cleanable(true).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak)))))
+                .child(div().w_full().max_w(px(FIELD)).h(px(42.0)).flex().items_center().rounded(size.radius_control).border_1().border_color(colour.border).bg(colour.panel).child(self.emptied(Input::new(&self.search).large().appearance(false).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak))), &self.search, language, cx)))
                 .when(narrow, |page| page.child(div().flex().child(self.record_key(icon, record, kept, cx))))
                 // A failed read is said here; the rows it had stay.
-                .children(coming.then(|| div().flex().child(self.updating("board-updating", language))))
                 .children(failed)
                 .when(!none || !known, |page| page.child(title(language.yours())))
                 .map(|page| match (known, cards.is_empty()) {
