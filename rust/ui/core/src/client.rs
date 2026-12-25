@@ -249,6 +249,11 @@ pub trait Ask {
         None
     }
 
+    /// The version it changes: refused once there is a newer one.
+    fn over(&self) -> Option<&str> {
+        None
+    }
+
     /// Its answer read from the reply.
     fn read(reply: Reply) -> Result<Self::Answer, Error> {
         reply.json()
@@ -269,18 +274,24 @@ pub struct Plain<A> {
     path: String,
     body: Option<Body>,
     key: Option<String>,
+    over: Option<String>,
     of: PhantomData<fn() -> A>,
 }
 
 impl<A> Plain<A> {
     pub fn read(path: String) -> Self {
-        Self { path, body: None, key: None, of: PhantomData }
+        Self { path, body: None, key: None, over: None, of: PhantomData }
     }
 
     /// Posted, it is one write however often it is sent.
     pub fn write(path: String, body: Body) -> Self {
         let key = matches!(body, Body::Json(_) | Body::Empty).then(|| random(18));
-        Self { path, body: Some(body), key, of: PhantomData }
+        Self { path, body: Some(body), key, over: None, of: PhantomData }
+    }
+
+    /// The same on that version alone.
+    pub fn over(self, version: &str) -> Self {
+        Self { over: Some(version.to_owned()), ..self }
     }
 }
 
@@ -297,6 +308,10 @@ impl<A: Answer> Ask for Plain<A> {
 
     fn key(&self) -> Option<&str> {
         self.key.as_deref()
+    }
+
+    fn over(&self) -> Option<&str> {
+        self.over.as_deref()
     }
 }
 
@@ -396,7 +411,9 @@ impl<P: Platform> Client<P> {
     }
 
     fn sent<A: Ask + 'static>(&self, ask: &A) -> Pending<Result<A::Answer, Error>> {
-        self.platform.call(self.call(&ask.path(), ask.body(), ask.key()), |reply| A::read(reply.taken()?))
+        let mut call = self.call(&ask.path(), ask.body(), ask.key());
+        call.headers.extend(ask.over().map(|version| ("if-match", version.to_owned())));
+        self.platform.call(call, |reply| A::read(reply.taken()?))
     }
 
     fn call(&self, path: &str, body: Option<Body>, key: Option<&str>) -> Call {

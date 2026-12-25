@@ -445,6 +445,10 @@ impl<P: Place> Sheet<P> {
             .rounded(size.radius_control)
             .when(line.lit, |row| row.bg(colour.primary_ground))
             .when(going, |row| row.opacity(0.6))
+            .when(!line.about.is_empty(), |row| {
+                let about = line.about.clone();
+                row.tooltip(move |_, cx| cx.new(|_| Said(about.clone(), px(0.0))).into())
+            })
             .children(face)
             .child(
                 div()
@@ -596,7 +600,8 @@ impl<P: Place> Sheet<P> {
         };
         let panel = part.shape == Shape::Panel;
         let mut items = Vec::new();
-        for item in &part.items[..shown] {
+        // Nothing said takes no room.
+        for item in part.items[..shown].iter().filter(|item| !matches!(item, Item::Words(word) if word.words.is_empty())) {
             let boxed = !matches!(item, Item::Line(_));
             let drawn = match (cards, item) {
                 (Some(_), Item::Line(line)) if part.shape == Shape::Tiles => self.face_card(line, cx),

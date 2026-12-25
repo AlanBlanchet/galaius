@@ -61,12 +61,6 @@ galaius_ui_core::words! {
         more_folders: "{} dossiers", "{} folders";
         on_pcs: "{} sur {} PC", "{} on {} PCs";
         on_one: "{} sur {} PC", "{} on {} PC";
-        only_you: "vous seul", "only you";
-        everyone: "toute l’organisation", "the whole organisation";
-        so_many_people: "{} personnes", "{} people";
-        one_person: "{} personne", "{} person";
-        and_invited: "{} + {} invitation", "{} + {} invitation";
-        and_more_invited: "{} + {} invitations", "{} + {} invitations";
     }
 }
 
@@ -112,19 +106,7 @@ fn summary(project: &Project, placed: Option<&[Placement]>, access: Option<&Proj
         let folders = fill(if stand.folders == 1 { language.one_folder() } else { language.more_folders() }, stand.folders);
         fill(&fill(if stand.pcs == 1 { language.on_one() } else { language.on_pcs() }, folders), stand.pcs)
     });
-    let people = access.map(|access| {
-        let people = match access.people.len() {
-            _ if access.access.audience == "company" => return language.everyone().to_owned(),
-            0 | 1 if access.waiting_count == 0 => return language.only_you().to_owned(),
-            1 => fill(language.one_person(), 1),
-            many => fill(language.so_many_people(), many),
-        };
-        match access.waiting_count {
-            0 => people,
-            1 => fill(&fill(language.and_invited(), people), 1),
-            many => fill(&fill(language.and_more_invited(), people), many),
-        }
-    });
+    let people = access.map(|access| sharing::reach(access, language));
     folders.into_iter().chain(people).collect::<Vec<_>>().join(" · ")
 }
 

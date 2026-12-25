@@ -378,6 +378,8 @@ pub struct Line<D> {
     pub face: Face,
     pub title: String,
     pub words: Vec<Word>,
+    /// Said on hover: what it means.
+    pub about: String,
     /// At its right: how it stands.
     pub aside: Vec<Word>,
     pub meters: Vec<Meter>,
@@ -392,7 +394,14 @@ pub struct Line<D> {
 
 impl<D> Default for Line<D> {
     fn default() -> Self {
-        Self { face: Face::None, title: String::new(), words: Vec::new(), aside: Vec::new(), meters: Vec::new(), marks: Vec::new(), keys: Vec::new(), act: Act::Rest, lit: false, under: Vec::new() }
+        Self { face: Face::None, title: String::new(), words: Vec::new(), about: String::new(), aside: Vec::new(), meters: Vec::new(), marks: Vec::new(), keys: Vec::new(), act: Act::Rest, lit: false, under: Vec::new() }
+    }
+}
+
+impl<D> Line<D> {
+    /// `page` as this one's own: its name, its words, its keys at the head.
+    pub fn headed(self, page: Page<D>) -> Page<D> {
+        Page { face: self.face, title: self.title, note: self.words, keys: self.keys, ..page }
     }
 }
 

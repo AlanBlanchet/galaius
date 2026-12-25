@@ -21,6 +21,12 @@ const OFFERED: usize = 12;
 
 galaius_ui_core::words! {
     pub trait SharingWords {
+        only_you: "vous seul", "only you";
+        one_person: "{} personne", "{} person";
+        so_many_people: "{} personnes", "{} people";
+        and_invited: "{} + {} invitation", "{} + {} invitation";
+        and_more_invited: "{} + {} invitations", "{} + {} invitations";
+        everyone: "toute l’organisation", "the whole organisation";
         see: "Voir", "See";
         use_it: "Utiliser", "Use";
         here_edit: "Modifier", "Edit";
@@ -95,7 +101,22 @@ pub fn reads<D: Shares>(project: &str, adding: bool) -> Vec<Read<D>> {
     [access].into_iter().chain(chart).collect()
 }
 
-fn right_word(right: Right, language: Language) -> &'static str {
+/// Who reaches it, in a few words.
+pub fn reach(access: &ProjectAccess, language: Language) -> String {
+    let people = match access.people.len() {
+        _ if access.access.audience == "company" => return language.everyone().to_owned(),
+        0 | 1 if access.waiting_count == 0 => return language.only_you().to_owned(),
+        1 => fill(language.one_person(), 1),
+        many => fill(language.so_many_people(), many),
+    };
+    match access.waiting_count {
+        0 => people,
+        1 => fill(&fill(language.and_invited(), people), 1),
+        many => fill(&fill(language.and_more_invited(), people), many),
+    }
+}
+
+pub(super) fn right_word(right: Right, language: Language) -> &'static str {
     match right {
         Right::See => language.see(),
         Right::Use => language.use_it(),
@@ -104,7 +125,7 @@ fn right_word(right: Right, language: Language) -> &'static str {
     }
 }
 
-fn held(verb: &str, language: Language) -> String {
+pub(super) fn held(verb: &str, language: Language) -> String {
     let word = right_word(Right::of(verb), language).to_lowercase();
     fill(language.can(), if reviewed(verb) { fill(language.after_review(), &word) } else { word })
 }
@@ -123,7 +144,7 @@ fn from(row: &Row, language: Language) -> String {
     }
 }
 
-fn mail_words(mail: Mail, language: Language) -> &'static str {
+pub(super) fn mail_words(mail: Mail, language: Language) -> &'static str {
     match mail {
         Mail::Sent => language.mail_sent(),
         Mail::Later => language.mail_later(),

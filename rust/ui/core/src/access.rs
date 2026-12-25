@@ -157,12 +157,20 @@ pub struct Invitation {
     pub mail: Mail,
 }
 
+/// Someone who reaches a project, by any way.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Reached {
+    pub account_id: String,
+    #[serde(default)]
+    pub name: String,
+}
+
 /// Who has a project.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct ProjectAccess {
     pub access: Access,
     #[serde(default)]
-    pub people: Vec<serde::de::IgnoredAny>,
+    pub people: Vec<Reached>,
     #[serde(default)]
     pub waiting: Vec<Invitation>,
     #[serde(default)]

@@ -13,6 +13,7 @@ pub mod identity;
 pub mod library;
 pub mod lists;
 pub mod making;
+pub mod members;
 pub mod merge;
 pub mod org;
 pub mod pcs;
