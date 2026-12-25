@@ -37,8 +37,9 @@ use crate::step::{self, Fields};
 use crate::theme::Theme;
 use crate::words::{fill, Language, Words as _};
 
-/// How close to an end of what is read a page is asked: the list's last row, the conversation's first line.
+/// How close to an end of what is read a page is asked: the list's last row, the conversation's first one.
 const PAGE_AHEAD: usize = 30;
+const ROWS_AHEAD: usize = 6;
 /// How often what the window shows is kept for the next start, when it changed.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(3);
 const ROW_HEIGHT: f32 = 64.0;
@@ -220,9 +221,9 @@ pub struct Galaius {
     /// His message on its way: to which run, its words, how many lines the stream held when he pressed. Shown at once under
     /// the stream until the server's copy of it is read (visual-critic 7c0953a5: his words vanished for 6.4 s).
     pending: Option<(String, String, usize)>,
-    /// The stream gliding to its end after a live block came below (where its offset was at the last frame): the block
+    /// The stream gliding to its end after a live block came below (for how many frames): the block
     /// eases into view instead of the column jumping its height in one frame (visual-critic 7c0953a5: 106-168 px).
-    glide: Option<(Pixels, u8)>,
+    glide: Option<u8>,
     /// The motion clock: wall time, moving at most `FRAME_STEP` a frame; and when it last moved.
     clock: Duration,
     clock_at: Option<Instant>,
@@ -539,7 +540,12 @@ impl Galaius {
         let (before, prepended) = (self.state.lines.len(), self.state.prepended);
         let tail = self.state.lines.last().map(|line| (line.kind, line.text.len()));
         // An older page goes above what he reads: the line at the top of his view, and how far into its row.
-        let reading = matches!(event, Event::Older { .. }).then(|| self.reading_at()).flatten();
+        // Following the end, there is nothing to keep: the end is where he reads.
+        let follows = self.lines.is_following_tail() || self.glide.is_some();
+        let reading = (matches!(event, Event::Older { .. }) && !follows).then(|| self.reading_at()).flatten();
+        // The same conversation read whole again (its agent taken up again): the line he reads, known by its moment.
+        let read = matches!(event, Event::Stream(Update::Opened { .. })).then(|| if follows { None } else { self.reading_at() }).flatten();
+        let read = read.and_then(|(key, offset)| Some((self.state.lines.get((key + prepended).checked_sub(LINE_BASE)?)?.at, offset)));
         self.state.hold_order = holds_order(self.pointing, self.walked_at, Instant::now());
         let stood = self.state.open_state(Utc::now());
         let effect = self.state.apply(event);
@@ -608,6 +614,12 @@ impl Galaius {
             self.unseen = 0;
             self.arrived_from = after;
             self.rows_changed(true);
+            self.glide = None;
+            match read.and_then(|(at, offset)| Some((self.state.lines.iter().rposition(|line| line.at == at)?, offset))) {
+                Some((line, offset)) => self.keep_reading(self.state.line_key(line), offset),
+                None if follows || selected => self.lines.set_follow_mode(FollowMode::Tail),
+                None => {}
+            }
         } else {
             // His next message folds the work above it, whatever he had opened.
             if self.state.lines.get(before + above..).is_some_and(|arrived| arrived.iter().any(|line| line.kind == ItemKind::Sent)) {
@@ -622,7 +634,7 @@ impl Galaius {
             } else if after > before && self.glide.is_none() {
                 // Following the end: the new block goes in below where he reads, then the view glides to it.
                 self.lines.pause_following_tail();
-                self.glide = Some((-self.lines.scroll_px_offset_for_scrollbar().y, 0));
+                self.glide = Some(0);
             }
             self.rows_changed(false);
             if let Some((key, offset)) = reading.filter(|_| above > 0) {
@@ -1183,12 +1195,8 @@ impl Galaius {
     /// One frame of the glide to the stream's end: a quarter of the way left (3 px at least), then following the end again;
     /// his own scroll up ends it where he put it.
     fn glide_on(&mut self, window: &mut Window) {
-        let Some((was, frames)) = self.glide else { return };
+        let Some(frames) = self.glide else { return };
         let at = -self.lines.scroll_px_offset_for_scrollbar().y;
-        if at < was - px(1.0) {
-            self.glide = None;
-            return;
-        }
         let left = self.lines.max_offset_for_scrollbar().y - at;
         // The new block is measured at the layout after it came: never ended before that.
         if left <= px(0.5) && frames >= 2 {
@@ -1198,7 +1206,7 @@ impl Galaius {
         }
         let step = (left * 0.25).max(px(3.0)).min(left.max(px(0.0)));
         self.lines.scroll_by(step);
-        self.glide = Some((at + step, frames.saturating_add(1)));
+        self.glide = Some(frames.saturating_add(1));
         window.request_animation_frame();
     }
 
@@ -1830,10 +1838,10 @@ impl Galaius {
         let history = self.state.history.clone();
         div()
             .relative()
-            .flex_1()
-            .w_full()
-            .on_drop(cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx)))
+            .size_full()
             .overflow_hidden()
+            // His own scroll ends a glide where he put it.
+            .on_scroll(cx.listener(|view, _: &ScrollEvent, _, _| view.glide = None))
             .child(
                 // Its content comes in rising as it fades in (keyed by each coming in: it plays once; visual-critic
                 // 7595fe80: keyed by the conversation, it had played out before lines read later arrived).
@@ -1845,9 +1853,8 @@ impl Galaius {
                             self.lines.clone(),
                             cx.processor(|view, index: usize, _window, cx| {
                                 let Some(row) = view.rows_shown.get(index).copied() else { return Empty.into_any_element() };
-                                let first = row.lines().start;
-                                // Near its first line read, the page above is asked.
-                                if first < PAGE_AHEAD {
+                                // Near its first row read, the page above is asked.
+                                if index < ROWS_AHEAD {
                                     let older = view.state.want_older();
                                     view.run(older, cx);
                                 }
