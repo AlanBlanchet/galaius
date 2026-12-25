@@ -270,7 +270,7 @@ impl Place for Crew {
         let Some(spot) = Spot::of(on) else { return Page::default() };
         let here = book.here.get(&spot.project);
         let name = here.map(|here| here.project.name.clone()).or_else(|| book.projects.iter().find(|project| project.id == spot.project).map(|project| project.name.clone())).unwrap_or_default();
-        let mut page = Page { above: vec![Key::new(name.clone(), Act::Project(Named { id: spot.project.clone(), name }))], title: language.a_team().into(), ..Page::default() };
+        let mut page = Page { above: vec![Key::new(name.clone(), Act::Project(Named { id: spot.project.clone(), name }))], title: language.a_team().into(), tabs: super::pages_of(&spot.project, on.address, language), ..Page::default() };
         let Some(here) = here else {
             let failed = on.errors.keys().any(|key| key.starts_with("here|"));
             page.parts.push(Part { waits: !failed, ..Part::default() });

@@ -321,7 +321,7 @@ impl Place for Files {
         let root = data.folders.get(&spot.key(""));
         // Everything is read again after a deed.
         let refresh = Key::new(language.refresh(), Act::send("refresh", |_| Box::pin(async { Ok(After::default()) }))).icon(IconName::RefreshCw).small();
-        let mut page = Page { above, title, keys: vec![refresh], ..Page::default() };
+        let mut page = Page { above, title, keys: vec![refresh], tabs: super::pages_of(&spot.project, on.address, language), ..Page::default() };
         let pcs: &[At] = root.map(|root| root.pcs.as_slice()).unwrap_or_default();
         if pcs.len() > 1 {
             let on_now = root.and_then(|root| root.pc.as_ref()).map(|pc| pc.id.as_str());

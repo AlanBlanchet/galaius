@@ -856,7 +856,7 @@ impl<P: Place> Sheet<P> {
             .flex_col()
             .gap(size.s12)
             .when(trailed, |head| head.child(div().flex().items_center().gap(size.s8).children(above).child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(page.title.clone()))))
-            .when(!trailed || !matches!(page.face, Face::None) || !keys.is_empty() || !page.note.is_empty(), |head| {
+            .when(!trailed || !matches!(page.face, Face::None) || !keys.is_empty() || !page.note.is_empty() || !page.tabs.is_empty(), |head| {
                 head.child(
                     div()
                         .flex()

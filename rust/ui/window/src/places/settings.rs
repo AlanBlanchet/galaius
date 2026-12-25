@@ -283,6 +283,7 @@ impl Place for Settings {
         let over = on.said("people").map(|_| sharing::dialog(on, &id, &project.name, Act::go(at(&id))));
         Page {
             above: vec![Key::new(project.name.clone(), Act::Project(named(project)))],
+            tabs: super::pages_of(&project.id, on.address, language),
             face: Face::Tile(project.name.clone(), project.colour.clone()),
             title: language.title().into(),
             note: vec![Word::quiet(summary(project, data.placed.as_deref(), access, language))],

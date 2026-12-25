@@ -2325,14 +2325,16 @@ pub(crate) fn step_words(item: &TranscriptItem) -> String {
         return about.lines().next().unwrap_or("").to_owned();
     }
     if let Ok(serde_json::Value::Object(arguments)) = serde_json::from_str::<serde_json::Value>(input) {
-        if let Some(value) = arguments.values().find_map(serde_json::Value::as_str) {
-            return value.lines().next().unwrap_or("").to_owned();
+        let said: Vec<_> = arguments.values().filter_map(serde_json::Value::as_str).collect();
+        if !said.is_empty() {
+            let read = said.into_iter().find(|value| !kinds::machine_name(value)).unwrap_or("");
+            return read.lines().next().unwrap_or("").to_owned();
         }
     }
     // `key='value' other='…'`: the first value; unquoted (`actions=[…]`): what follows the `=`, on one line.
     if let Some((_, rest)) = input.split_once("='") {
         if let Some((value, _)) = rest.split_once('\'') {
-            return value.to_owned();
+            return if kinds::machine_name(value) { String::new() } else { value.to_owned() };
         }
     }
     if let Some((key, rest)) = input.split_once('=') {
@@ -2569,6 +2571,9 @@ mod tests {
         assert_eq!(step_words(&item), "journalctl -u galaius");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "file_path='/srv/app/main.rs' limit='40'".into(), ..item.clone() }), "/srv/app/main.rs");
+        for only_an_id in ["{\"file\":\"1cctHJjqah2FEnDHnkbACwll\"}", "file_id='f:1cctHJjqah2FEnDHnkbACwll' page='2'"] {
+            assert_eq!(step_words(&TranscriptItem { text: String::new(), input: only_an_id.into(), ..item.clone() }), "");
+        }
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "{\"pattern\":\"TODO\",\"path\":\"src\"}".into(), ..item.clone() }), "TODO");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "questions=[{'question': 'Which door?', 'options': []}]".into(), ..item.clone() }), "Which door?");
         assert_eq!(plain("## Cause : **4,1 s** dans `door`"), "Cause : 4,1 s dans door");

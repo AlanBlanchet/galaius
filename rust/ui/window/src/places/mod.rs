@@ -3,15 +3,17 @@
 
 use std::rc::Rc;
 
-use galaius_ui_core::client::said_of;
+use galaius_ui_core::client::{encode, said_of};
 use galaius_ui_core::lists::Named;
 use galaius_ui_core::platform::Platform as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
 use crate::board::{Leads, Press};
 use crate::sheet::view::{Ground, Room, Sheet};
-use crate::sheet::Place;
+use crate::sheet::{Act, Key, Place};
 use crate::view::{Galaius, Screen};
+use crate::words::{Language, Words as _};
 
 mod actions;
 pub(crate) mod billing;
@@ -87,6 +89,12 @@ pub const SHEETS: [Made; 18] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(p
 /// Whether a page that is data is still the platform's own to draw: its key says so.
 pub fn on_web(address: &str) -> bool {
     !SHEETS.iter().any(|made| (made.draws)(address))
+}
+
+/// A project's own pages drawn here, the one at `address` lit: each opens from the others.
+fn pages_of<D: 'static>(project: &str, address: &str, language: Language) -> Vec<Key<D>> {
+    let pages = [("files", "files=", IconName::Folder, language.files()), ("team", "team=1", IconName::ContactRound, language.team()), ("settings", "settings=1", IconName::Settings, language.settings())];
+    pages.map(|(page, said, icon, words)| Key::new(words, Act::go(format!("{CHAT}?project={}&{said}", encode(project)))).icon(icon).lit(said_of(address, page).is_some())).into()
 }
 
 /// The page of `address` without what follows it.
