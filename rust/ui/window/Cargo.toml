@@ -13,6 +13,7 @@ gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre"
 async-channel = "2"
 # The renderer says which GPU and backend it drew on (its `log` lines).
 log = { version = "0.4", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "wasmbind"] }
 image = { version = "0.25", default-features = false }
@@ -30,7 +31,7 @@ gpui-kit = { version = "1.1.0", default-features = false, features = ["speech"] 
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["AudioBuffer", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioProcessingEvent", "ClipboardEvent", "DataTransfer", "Document", "DomException", "DragEvent", "Element", "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "Navigator", "Node", "ScriptProcessorNode", "Window"] }
+web-sys = { version = "0.3", features = ["AudioBuffer", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioProcessingEvent", "ClipboardEvent", "DataTransfer", "Document", "DomException", "DragEvent", "Element", "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "MediaDeviceInfo", "MediaDeviceKind", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "Navigator", "Node", "ScriptProcessorNode", "Window"] }
 
 [build-dependencies]
 # Windows: the icon resource (the SDK's resource compiler).

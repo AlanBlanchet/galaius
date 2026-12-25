@@ -11,6 +11,7 @@ use gpui_kit::*;
 use crate::about::Card;
 use crate::kit::Drawn;
 use crate::launch::{Launch, Started};
+use crate::tour::Spot;
 use crate::view::{error_words, Galaius, Words, EDITOR};
 use crate::words::{fill, Language, Words as _};
 
@@ -213,6 +214,7 @@ impl Galaius {
         let key = div()
             .id("computer")
             .relative()
+            .child(self.spots.at(Spot::Computer))
             .min_w_0()
             .h(size.s32)
             .px(size.s12)

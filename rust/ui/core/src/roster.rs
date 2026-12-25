@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::api::Conversation;
-use crate::library::Agent;
+use crate::library::{Agent, Prompt, PromptKey};
 use crate::lists::{Listed as _, Project, Waiting};
 
 /// One project's line.
@@ -62,7 +62,15 @@ pub struct Tint {
 /// The hues a face takes: a step apart, none that reads as a warning or as another product's violet.
 const HUES: [u16; 16] = [0, 17, 34, 51, 119, 136, 153, 170, 187, 204, 221, 238, 255, 272, 323, 340];
 
+/// The hues of the colours an agent's own text may give it, by the names it says them in.
+const CHOSEN: [(&str, u16); 8] = [("red", 27), ("orange", 52), ("yellow", 88), ("green", 148), ("cyan", 205), ("blue", 255), ("purple", 300), ("pink", 352)];
+
 impl Tint {
+    /// Of the colour `name`, where it is one an agent can be given.
+    pub fn chosen(name: &str) -> Option<Self> {
+        CHOSEN.iter().find(|(known, _)| *known == name).map(|(_, hue)| Self { hue: *hue, dark: false })
+    }
+
     fn at(place: usize) -> Self {
         Self { hue: HUES[place % HUES.len()], dark: place % 2 == 1 }
     }
@@ -78,8 +86,10 @@ fn hash(text: &str) -> usize {
 }
 
 /// The colours of his agents, told apart: those whose names start alike lie as far from each other as the hues allow, in
-/// the first language they are named in, then in the others where trading places there helps.
-pub fn tints(agents: &[Agent]) -> HashMap<String, Tint> {
+/// the first language they are named in, then in the others where trading places there helps. One whose own text (`prompts`)
+/// gives it a colour takes that one.
+pub fn tints(agents: &[Agent], prompts: &[Prompt]) -> HashMap<String, Tint> {
+    let given: HashMap<&PromptKey, Tint> = prompts.iter().filter_map(|prompt| Some((&prompt.key, Tint::chosen(prompt.colour()?)?))).collect();
     let mut agents: Vec<(&Agent, Vec<&str>)> = agents.iter().map(|agent| (agent, [agent.name_fr.as_deref().unwrap_or_default(), &agent.name].into_iter().filter(|name| !name.is_empty()).collect())).collect();
     agents.sort_by_key(|(agent, _)| &agent.id);
     let initial = |one: usize, language: usize| {
@@ -121,7 +131,10 @@ pub fn tints(agents: &[Agent]) -> HashMap<String, Tint> {
         }
     }
     let names = |agent: &Agent| [Some(agent.id.clone()), agent.role_key.clone()].into_iter().flatten();
-    agents.iter().zip(places).flat_map(|((agent, _), place)| names(agent).map(move |name| (name, Tint::at(place)))).collect()
+    agents.iter().zip(places).flat_map(|((agent, _), place)| {
+        let tint = agent.prompt.as_ref().and_then(|prompt| given.get(prompt)).copied().unwrap_or_else(|| Tint::at(place));
+        names(agent).map(move |name| (name, tint))
+    }).collect()
 }
 
 /// The letters `name` may take: those of its first two words, else its first one with each later consonant, then vowel.
@@ -167,10 +180,21 @@ mod tests {
             ("a9", "Researcher", "Chercheur web"), ("b1", "Rust engineer", "Conseiller Rust"),
         ];
         let agents: Vec<Agent> = named.iter().map(|(id, name, french)| serde_json::from_value(serde_json::json!({ "id": id, "name": name, "name_fr": french, "role_key": format!("role-{id}") })).unwrap()).collect();
-        let tints = tints(&agents);
+        let tints = super::tints(&agents, &[]);
         for (id, hue, dark) in [("a1", 119, false), ("a3", 255, false), ("a2", 34, false), ("a7", 136, true), ("a8", 187, false), ("a9", 238, true), ("b1", 323, false), ("a4", 51, true), ("a5", 340, true), ("a6", 255, false), ("main", 153, false)] {
             assert_eq!((tints[id], tints[&format!("role-{id}")]), (Tint { hue, dark }, Tint { hue, dark }), "{id}");
         }
+    }
+
+    #[test]
+    fn a_colour_its_own_text_gives_an_agent_is_its_colour() {
+        let agent = |id: &str, slug: &str| serde_json::from_value(serde_json::json!({ "id": id, "name": id, "role_key": format!("role-{id}"), "prompt": { "namespace": "mine", "slug": slug, "revision": 4 } })).unwrap();
+        let prompt = |slug: &str, content: &str| Prompt { key: PromptKey { namespace: "mine".into(), slug: slug.into() }, name: String::new(), content: content.into() };
+        let agents: Vec<Agent> = vec![agent("one", "one"), agent("two", "two"), agent("three", "three")];
+        let prompts = [prompt("one", "---\nname: one\ncolor: purple\n---\nWords."), prompt("two", "---\nname: two\n---\ncolor: red"), prompt("three", "---\ncolor: mauve\n---\n")];
+        let (chosen, plain) = (tints(&agents, &prompts), tints(&agents, &[]));
+        assert_eq!((chosen["one"], chosen["role-one"]), (Tint { hue: 300, dark: false }, Tint { hue: 300, dark: false }));
+        assert_eq!((chosen["two"], chosen["three"]), (plain["two"], plain["three"]));
     }
 
     #[test]

@@ -14,6 +14,7 @@ use gpui_kit::*;
 use crate::kit::Drawn;
 use crate::places::NEW;
 use crate::ring;
+use crate::tour::Spot;
 use crate::view::{ago, error_words, stands, Galaius, Words, PAGE_AHEAD};
 use crate::words::{fill, Words as _};
 
@@ -119,7 +120,7 @@ impl Galaius {
                     .child(if self.finding || searching {
                         div().flex_1().min_w_0().pl(size.s4).child(Input::new(&self.search).large().cleanable(true)).into_any_element()
                     } else {
-                        div().flex_1().pl(px(40.0)).child(find(cx)).into_any_element()
+                        div().flex_1().pl(px(40.0)).flex().child(div().relative().child(find(cx)).child(self.spots.at(Spot::Search))).into_any_element()
                     })
                     .when(!self.every, |keys| keys.child(order(cx)))
                     .child(bins(cx))
@@ -156,7 +157,13 @@ impl Galaius {
             .shadow_lg()
             .child(div().text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(language.chat()))
             .child(div().text_color(colour.text).child(language.about_chat()))
-            .child(div().flex().child(self.button("guide-close", language.close_it(), false).h(px(36.0)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| close(view, cx)))))
+            .child(
+                div()
+                    .flex()
+                    .gap(size.s8)
+                    .child(self.button("guide-tour", language.show_around(), true).h(px(36.0)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.show_around(cx))))
+                    .child(self.button("guide-close", language.close_it(), false).h(px(36.0)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| close(view, cx)))),
+            )
             .on_mouse_down_out(cx.listener(move |view, _: &MouseDownEvent, _, cx| close(view, cx)));
         // Beside the list, over what is open; a phone has no beside.
         let at = div().absolute().top(px(-4.0));
@@ -217,7 +224,7 @@ impl Galaius {
                 .child(self.icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 16.0, colour.text_strong))
         });
         let tasks = self.state.total;
-        div()
+        let list = div()
             .id("projects")
             .flex_1()
             .min_h_0()
@@ -231,6 +238,8 @@ impl Galaius {
             .children((tasks != Some(0) && !self.phone).then(|| {
                 let count = tasks.map_or("…".into(), |tasks| language.counted(tasks as usize, language.one_task(), language.many_tasks()));
                 self.line_box("every", false)
+                    .relative()
+                    .child(self.spots.at(Spot::Agents))
                     .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(true, cx)))
                     .mt(size.s4)
                     .pl(size.s16)
@@ -238,8 +247,8 @@ impl Galaius {
                     .text_color(colour.text_weak)
                     .child(self.icon(IconName::Bot, 14.0, colour.text_weak))
                     .child(div().min_w_0().child(div().truncate().line_height(px(18.0)).font_weight(FontWeight::MEDIUM).child(language.launched_by_agents())).child(div().text_size(size.caption).line_height(px(18.0)).child(count)))
-            }))
-            .into_any_element()
+            }));
+        div().relative().flex_1().min_h_0().flex().flex_col().child(self.spots.at(Spot::Projects)).child(list).into_any_element()
     }
 
     /// The ground of a line of the list.

@@ -97,6 +97,20 @@ galaius_ui_core::words! {
         find_connector: "Rechercher : mail, signature, GitHub…", "Search: mail, signature, GitHub…";
         yours: "Les vôtres", "Yours";
         about_connectors: "Vos e-mails, fichiers et services que vos agents peuvent utiliser. Vous vous connectez chez le service lui-même ; rien n’est copié chez nous.", "Your mail, files and services your agents can use. You sign in at the service itself; nothing is copied to us.";
+        show_around: "Faites-moi visiter", "Show me around";
+        tour_projects: "Vos projets", "Your projects";
+        tour_projects_says: "Une ligne par projet : ouvrez-en un pour retrouver sa conversation ; ce que vous y demandez tourne dans ses dossiers.", "One line per project: open one to find its conversation; what you ask there runs in its folders.";
+        tour_search: "Retrouver une conversation", "Find a conversation";
+        tour_search_says: "Chaque agent lancé est une conversation. Tapez un mot pour en retrouver une et la reprendre.", "Every agent run is a conversation. Type a word to find an old one and carry on in it.";
+        tour_agents_says: "Ce que vos agents ont lancé eux-mêmes, à part de vos conversations.", "What your agents started themselves, apart from your own conversations.";
+        tour_box: "Dites quoi faire", "Say what to do";
+        tour_box_says: "Écrivez-le et envoyez : un agent démarre sur votre PC, dans le dossier du projet, et répond ici.", "Write it and send it: an agent starts on your PC, in the project's folder, and answers here.";
+        tour_computer: "Quel PC", "Which PC";
+        tour_computer_says: "Auto prend votre meilleur PC prêt pour ce projet ; ou choisissez-en un.", "Auto takes your best PC ready for this project; or pick one.";
+        tour_next: "Suivant", "Next";
+        tour_before: "Précédent", "Back";
+        tour_skip: "Passer", "Skip";
+        tour_done: "Terminer", "Done";
         what_is_this: "À quoi sert cette page", "What this page is for";
         who_opened: "Qui a ouvert mes données", "Who opened my data";
         every_sort: "Tous", "All";
@@ -183,6 +197,7 @@ galaius_ui_core::words! {
         undo: "Annuler", "Undo";
         not_deleted: "Pas supprimée : {}", "Not deleted: {}";
         answer_it: "Répondre", "Answer";
+        answer_in_editor: "Répondez dans votre éditeur", "Answer it in your editor";
         connected_there: "{} : connecté", "{}: connected";
         away_there: "{} : non connecté", "{}: not connected";
         effort: "Réflexion", "Thinking";
@@ -302,6 +317,7 @@ galaius_ui_core::words! {
         next_step: "Étape suivante", "Next step";
         step_of: "Étape {} sur {}", "Step {} of {}";
         dictate: "Dicter ({})", "Dictate ({})";
+        voice_no_sound: "aucun son", "no sound";
         voice_recording: "Enregistrement · appuyez pour arrêter", "Recording · press to stop";
         voice_writing: "Transcription par {}…", "Transcribing with {}…";
         voice_done: "Transcrit", "Transcribed";

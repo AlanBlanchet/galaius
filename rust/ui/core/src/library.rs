@@ -156,6 +156,15 @@ pub struct Prompt {
     pub content: String,
 }
 
+impl Prompt {
+    /// The colour its head gives the agent that carries it (`color: red`).
+    pub fn colour(&self) -> Option<&str> {
+        let head = self.content.trim_start().strip_prefix("---")?.split("\n---").next()?;
+        let said = head.lines().find_map(|line| line.strip_prefix("color:"))?;
+        Some(said.trim().trim_matches(['"', '\''])).filter(|colour| !colour.is_empty())
+    }
+}
+
 /// An agent of his.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Agent {
@@ -173,6 +182,9 @@ pub struct Agent {
     pub summary_fr: Option<String>,
     #[serde(default)]
     pub reports_to: Option<String>,
+    /// The text that says what it is.
+    #[serde(default)]
+    pub prompt: Option<PromptKey>,
 }
 
 impl Agent {

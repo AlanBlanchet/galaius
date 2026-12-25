@@ -2329,6 +2329,7 @@ dependencies = [
  "js-sys",
  "log",
  "resvg",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

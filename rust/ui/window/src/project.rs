@@ -306,7 +306,7 @@ impl Galaius {
         [
             ("meeting", IconName::Users, language.meeting(), page("meet=1")),
             ("files", IconName::Folder, language.files(), page("files=")),
-            ("team", IconName::Bot, language.team(), page("team=1")),
+            ("team", IconName::ContactRound, language.team(), page("team=1")),
             ("settings", IconName::Settings, language.settings(), page("settings=1")),
         ]
     }

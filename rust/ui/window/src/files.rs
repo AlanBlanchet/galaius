@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use galaius_ui_core::api::{Attached, Media, MediaKind, Upload};
-use galaius_ui_core::client::Error;
 use galaius_ui_core::platform::Platform;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;

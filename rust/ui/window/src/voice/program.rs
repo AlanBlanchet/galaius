@@ -5,22 +5,26 @@ use std::io::Read as _;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use galaius_ui_core::platform::Pending;
 use gpui_kit::component::speech::{AudioFormat, AudioInput, AudioSink, SpeechError};
 use gpui_kit::{App, Subscription};
 
-/// The recorders known, and how each is told to write plain samples out.
-const RECORDERS: [(&str, &[&str], &str, &str); 2] = [
-    ("parecord", &["--raw", "--format=s16le", "--latency-msec=50"], "--rate=", "--channels="),
-    ("arecord", &["-q", "-t", "raw", "-f", "S16_LE"], "--rate=", "--channels="),
+use super::{Microphone, Picked};
+
+/// The recorders known, how each is told to write plain samples out, and which microphone to read (a name only the first knows).
+const RECORDERS: [(&str, &[&str], &str, &str, Option<&str>); 2] = [
+    ("parecord", &["--raw", "--format=s16le", "--latency-msec=50"], "--rate=", "--channels=", Some("--device=")),
+    ("arecord", &["-q", "-t", "raw", "-f", "S16_LE"], "--rate=", "--channels=", None),
 ];
 /// Read at once, at most.
 const CHUNK: usize = 8192;
 
-pub(super) struct Recorder;
+pub(super) struct Recorder(pub Picked);
 
-fn opened(format: AudioFormat) -> Result<Child, SpeechError> {
-    let start = |(name, words, rate, channels): &(&str, &[&str], &str, &str)| {
-        Command::new(name).args(*words).arg(format!("{rate}{}", format.sample_rate())).arg(format!("{channels}{}", format.channels())).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()
+fn opened(format: AudioFormat, picked: Option<&str>) -> Result<Child, SpeechError> {
+    let start = |(name, words, rate, channels, device): &(&str, &[&str], &str, &str, Option<&str>)| {
+        let device = device.zip(picked).map(|(device, picked)| format!("{device}{picked}"));
+        Command::new(name).args(*words).arg(format!("{rate}{}", format.sample_rate())).arg(format!("{channels}{}", format.channels())).args(device).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()
     };
     RECORDERS.iter().find_map(start).ok_or(SpeechError::Unsupported)
 }
@@ -42,8 +46,8 @@ struct Recording {
 
 /// Starts the recorder, hands on what it hears until it ends or `recording` is over, and gives why it ended. The start
 /// waits for a program read from the disk: never on the drawing thread.
-fn record(format: AudioFormat, recording: &Mutex<Recording>, heard: &async_channel::Sender<Result<Vec<i16>, SpeechError>>) -> SpeechError {
-    let Ok(mut recorder) = opened(format) else { return SpeechError::Unsupported };
+fn record(format: AudioFormat, picked: Option<&str>, recording: &Mutex<Recording>, heard: &async_channel::Sender<Result<Vec<i16>, SpeechError>>) -> SpeechError {
+    let Ok(mut recorder) = opened(format, picked) else { return SpeechError::Unsupported };
     let Some(mut sound) = recorder.stdout.take() else { return SpeechError::Unsupported };
     {
         let mut recording = recording.lock().unwrap_or_else(PoisonError::into_inner);
@@ -73,9 +77,9 @@ impl AudioInput for Recorder {
         let recording = Arc::new(Mutex::new(Recording::default()));
         let (heard, hears) = async_channel::unbounded();
         std::thread::spawn({
-            let recording = recording.clone();
+            let (recording, picked) = (recording.clone(), self.0.borrow().clone());
             move || {
-                let why = record(format, &recording, &heard);
+                let why = record(format, picked.as_deref(), &recording, &heard);
                 let _ = heard.send_blocking(Err(why));
             }
         });
@@ -99,8 +103,40 @@ impl AudioInput for Recorder {
     }
 }
 
+/// The microphones `listed` names (`pactl list sources`), `default` said first among them; what a speaker plays is none.
+fn named(listed: &str, default: &str) -> Vec<Microphone> {
+    let field = |block: &str, name: &str| block.lines().find_map(|line| Some(line.trim().strip_prefix(name)?.trim().to_owned()));
+    let one = |block: &str| {
+        let (id, name, plays) = (field(block, "Name:")?, field(block, "Description:")?, field(block, "Monitor of Sink:")?);
+        (plays == "n/a").then(|| Microphone { default: id == default, id, name })
+    };
+    let mut all: Vec<Microphone> = listed.split("Source #").filter_map(one).collect();
+    all.sort_by_key(|microphone| !microphone.default);
+    all
+}
+
+/// The microphones of this computer; none where its sound system does not say them.
+pub(super) fn microphones() -> Pending<Vec<Microphone>> {
+    let said = |words: &[&str]| Some(String::from_utf8_lossy(&Command::new("pactl").args(words).env("LC_ALL", "C.UTF-8").output().ok()?.stdout).into_owned());
+    let (tell, told) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let default = said(&["get-default-source"]).unwrap_or_default();
+        let _ = tell.send_blocking(named(&said(&["list", "sources"]).unwrap_or_default(), default.trim()));
+    });
+    Box::pin(async move { told.recv().await.unwrap_or_default() })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_microphones_are_the_sources_no_speaker_plays_the_default_first() {
+        let source = |id: &str, name: &str, plays: &str| format!("Source #4\n\tState: SUSPENDED\n\tName: {id}\n\tDescription: {name}\n\tMonitor of Sink: {plays}\n");
+        let listed = [source("card.monitor", "Monitor of Card", "card"), source("card", "Card", "n/a"), source("headset", "Casque Stéréo", "n/a")].concat();
+        let named: Vec<_> = super::named(&listed, "headset").into_iter().map(|microphone| (microphone.id, microphone.name, microphone.default)).collect();
+        assert_eq!(named, [("headset".to_owned(), "Casque Stéréo".to_owned(), true), ("card".to_owned(), "Card".to_owned(), false)]);
+        assert!(super::named("", "").is_empty());
+    }
+
     #[test]
     fn a_sample_cut_in_two_waits_for_its_other_half() {
         let mut bytes = vec![1, 0, 255];

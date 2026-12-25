@@ -316,13 +316,15 @@ impl Galaius {
         }));
     }
 
-    /// The question this conversation waits on, its answers lettered: a press opens it, where he answers.
+    /// The question this conversation waits on, its answers lettered: a press opens it, where he answers. One his editor asks is
+    /// answered there.
     pub(crate) fn open_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let open = self.state.selected_conversation()?;
         let asked = self.waiting.read(cx).rows().iter().find(|item: &&Waiting| item.what == "question" && item.waits() && item.anchor.as_ref().is_some_and(|anchor| open.is(&anchor.run)))?.clone();
-        let answers = asked.answers.iter().zip('A'..).map(|(answer, letter)| div().flex().gap(size.s12).pl(size.s8).child(div().flex_none().w(px(16.0)).child(letter.to_string())).child(div().min_w_0().child(answer.label.clone())));
+        let answers = asked.answers.iter().zip('A'..).map(|(answer, letter)| div().flex().gap(size.s12).pl(size.s8).child(div().flex_none().w(px(16.0)).child(letter.to_string())).child(div().min_w_0().child(answer.label.clone()).when(!answer.detail.is_empty(), |words| words.child(div().font_weight(FontWeight::NORMAL).text_color(colour.text).child(answer.detail.clone())))));
         let answers: Vec<_> = answers.collect();
+        let editor = session(open.open_as()).is_some();
         let (left, right) = self.column();
         Some(
             div()
@@ -342,14 +344,19 @@ impl Galaius {
                         .border_1()
                         .border_color(colour.border_strong)
                         .bg(colour.raised)
-                        .cursor_pointer()
-                        .hover(move |style| style.border_color(colour.primary_border))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colour.text_strong)
                         .child(div().flex().items_center().gap(size.s8).child(self.icon(IconName::CircleQuestionMark, 16.0, colour.primary_text)).child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(asked.name().to_owned())))
                         .children(answers)
-                        .child(div().text_color(colour.primary_text).child(self.language.answer_it()))
-                        .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Read(Box::new(asked.clone())), String::new(), window, cx))),
+                        .map(|card| {
+                            if editor {
+                                return card.child(div().font_weight(FontWeight::BOLD).child(self.language.answer_in_editor()));
+                            }
+                            card.child(div().text_color(colour.primary_text).child(self.language.answer_it()))
+                                .cursor_pointer()
+                                .hover(move |style| style.border_color(colour.primary_border))
+                                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Read(Box::new(asked.clone())), String::new(), window, cx)))
+                        }),
                 )
                 .into_any_element(),
         )

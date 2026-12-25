@@ -10,7 +10,7 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike as _, Utc};
 use galaius_ui_core::api::{self, Conversation, ItemKind, RunState, TranscriptItem};
 use galaius_ui_core::client::{self, Client, Error, Refusal, Server};
-use galaius_ui_core::library::Agent;
+use galaius_ui_core::library::{Agent, Prompt};
 use galaius_ui_core::pcs;
 use galaius_ui_core::lists::{Connector, Listed, Machine, Named, Project, Waiting};
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
@@ -47,6 +47,7 @@ use crate::step;
 use crate::texts::Texts;
 use crate::theme::Theme;
 use crate::viewer::Viewer;
+use crate::tour::{Spot, Spots};
 use crate::voice::Voice;
 use crate::words::{fill, Language, Words as _};
 
@@ -213,7 +214,7 @@ pub struct Galaius {
     /// The platform's mark, drawn for this theme.
     pub(crate) mark: Arc<Image>,
     pub(crate) here: Here,
-    server: Server,
+    pub(crate) server: Server,
     /// What reads his workspace, once he is signed in.
     pub(crate) reads: Option<HisReads>,
     /// The sign-in under way.
@@ -245,6 +246,9 @@ pub struct Galaius {
     /// The works he opened or folded himself.
     folds: shown::Folds,
     pub(crate) texts: Texts,
+    /// The place of the page he is being shown, and where each stands.
+    pub(crate) touring: Option<usize>,
+    pub(crate) spots: Spots,
     pub(crate) facts: Facts,
     pub(crate) output: Output,
     /// The answer just copied (its line's key): its key says so for `SAID_COPIED`.
@@ -426,6 +430,8 @@ impl Galaius {
             rows_shown: Vec::new(),
             folds: shown::Folds::new(),
             texts: Texts::default(),
+            touring: None,
+            spots: Spots::default(),
             facts: Facts::default(),
             output: Output::default(),
             copied_line: None,
@@ -467,6 +473,7 @@ impl Galaius {
             tried_at: None,
         };
         view.rows_changed(true);
+        view.recall_microphone();
         #[cfg(not(target_family = "wasm"))]
         view.attend(window, cx);
         view.sign_in(false, cx);
@@ -596,9 +603,15 @@ impl Galaius {
         let Some(reads) = self.reads.clone() else { return };
         cx.spawn(async move |view, cx| {
             let Ok(agents) = reads.get::<Vec<Agent>>(&["agents"], "").await else { return };
+            let told = view.update(cx, |view, cx| {
+                view.theme.tints = Arc::new(roster::tints(&agents, &[]));
+                view.roles = agents.iter().filter_map(|agent| Some((agent.id.clone(), agent.role_key.clone()?))).collect();
+                view.manner(cx);
+            });
+            // Their texts are many and long: the faces do not wait for them.
+            let (Ok(()), Ok(prompts)) = (told, reads.get::<Vec<Prompt>>(&["prompts"], "").await) else { return };
             let _ = view.update(cx, |view, cx| {
-                view.theme.tints = Arc::new(roster::tints(&agents));
-                view.roles = agents.into_iter().filter_map(|agent| Some((agent.id, agent.role_key?))).collect();
+                view.theme.tints = Arc::new(roster::tints(&agents, &prompts));
                 view.manner(cx);
             });
         })
@@ -1288,11 +1301,17 @@ impl Galaius {
     }
 
     /// The key that copies an answer, on its first line; pressed, it says so.
+    /// What an answer leaves at its right for its copy key; words on their way to be one leave it too, so they never wrap again.
+    fn copy_room(&self) -> Pixels {
+        px(if self.phone { 32.0 } else { 72.0 })
+    }
+
     fn copy_key(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let key = self.state.line_key(index);
         let copied = self.copied_line == Some(key);
-        let (icon, words) = if copied { (IconName::Check, self.language.copied_answer()) } else { (IconName::Copy, self.language.copy_answer()) };
+        let (icon, words) = if copied { (IconName::Check, self.language.copied_answer()) } else { (IconName::Copy, self.language.copy()) };
+        let whole = self.language.copy_answer();
         div()
             .id(("copy", key))
             .flex()
@@ -1306,7 +1325,8 @@ impl Galaius {
             .cursor_pointer()
             .hover(move |style| style.bg(colour.hover).text_color(colour.text_strong))
             .child(self.icon(icon, 14.0, if copied { colour.success } else { colour.text_weak }))
-            .child(words)
+            .when(!self.phone, |key| key.child(words))
+            .tooltip(move |_, cx| cx.new(|_| Words(whole.into(), px(0.0))).into())
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 let Some(line) = view.state.lines.get(index) else { return };
                 cx.write_to_clipboard(ClipboardItem::new_string(line.text.clone()));
@@ -1356,18 +1376,20 @@ impl Galaius {
         let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
         let body = match item.kind {
             ItemKind::Sent => self.bubble(self.asked_on(item.at), self.prose(index).map_or_else(|| Empty.into_any_element(), IntoElement::into_any_element)).into_any_element(),
-            // The turn's answer, its copy key under it.
+            // The turn's answer, its copy key at the right of its first line.
             ItemKind::Final => div()
+                .relative()
                 .w_full()
-                .flex()
-                .flex_col()
-                .gap(theme.size.s4)
-                .child(div().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).children(self.prose(index)))
-                .child(div().flex().ml(-theme.size.s8).child(self.copy_key(index, cx)))
+                .pr(self.copy_room())
+                .text_size(theme.size.body)
+                .line_height(px(ANSWER_LINE))
+                .text_color(colour.text_strong)
+                .children(self.prose(index))
+                .child(div().absolute().top_0().right_0().child(self.copy_key(index, cx)))
                 .into_any_element(),
             ItemKind::Said | ItemKind::Stated if within => div().w_full().pl(theme.size.s24).text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).children(self.prose(index)).into_any_element(),
             // At the answer's size: a live one becoming the answer never re-wraps (visual-critic 02b78485 #4).
-            ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).children(self.prose(index)).into_any_element(),
+            ItemKind::Said | ItemKind::Stated => div().w_full().pr(self.copy_room()).text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).children(self.prose(index)).into_any_element(),
             ItemKind::Step => return self.steps(index, index + 1, cx),
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).children(self.prose(index)).into_any_element(),
             ItemKind::Check => div().text_size(theme.size.caption).text_color(colour.text_weak).child(check_words(&item.text, self.language)).into_any_element(),
@@ -1631,6 +1653,7 @@ impl Galaius {
             .child(
                 div()
                     .relative()
+                    .child(self.spots.at(Spot::Box))
                     .children(spoken)
                     .w_full()
                     .p(size.s12)
@@ -1970,7 +1993,7 @@ impl Render for Galaius {
                     room.close(window, cx);
                     return;
                 }
-                if std::mem::take(&mut view.menu) || std::mem::take(&mut view.guiding) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
+                if std::mem::take(&mut view.menu) || view.touring.take().is_some() || std::mem::take(&mut view.guiding) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
                     return cx.notify();
                 }
                 view.search.update(cx, |search, cx| search.set_value("", window, cx));
@@ -1994,6 +2017,7 @@ impl Render for Galaius {
             .line_height(theme.size.small_line)
             .child(body)
             .children(self.viewer(window, cx))
+            .children(self.tour(window, cx))
             .when(self.bench.is_some(), |window| {
                 // Painted last: the frame's work is done.
                 let view = cx.entity();

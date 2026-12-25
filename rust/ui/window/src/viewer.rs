@@ -201,6 +201,31 @@ impl Galaius {
         div().w_full().px(size.s8).flex().items_center().border_b_1().border_color(colour.border_weak).child(name)
     }
 
+    /// What a step was given, from line `first` of all of it: what a name holds stands beside it, under it on a phone.
+    fn told(&self, told: &[Argument], first: usize, named: bool) -> Vec<Div> {
+        let (size, key) = (self.theme.size, self.viewer.as_ref().map_or(0, |viewer| viewer.key));
+        let (mut lines, mut at) = (Vec::new(), 0);
+        while let Some(argument) = told.get(at) {
+            let held = told[at + 1..].iter().take_while(|under| under.depth > argument.depth).count();
+            let row = first + at;
+            let words = if argument.words.is_empty() {
+                (held > 0).then(|| div().flex_1().min_w_0().flex().flex_col().gap(size.s4).children(self.told(&told[at + 1..=at + held], row + 1, named)).into_any_element())
+            } else {
+                Some(self.written(format!("step-in-{key}-{row}"), &argument.words).into_any_element())
+            };
+            let mark = argument.mark.clone().map(|mark| div().flex_none().w(px(20.0)).child(mark));
+            let name = (named && !argument.name.is_empty()).then(|| div().flex_none().when(argument.depth == 0 && argument.mark.is_none() && !self.phone, |name| name.min_w(px(96.0))).font_family(self.theme.code_font.clone()).text_size(size.caption).child(argument.name.clone()));
+            let line = div().w_full().flex().children(mark);
+            lines.push(if self.phone {
+                line.child(div().flex_1().min_w_0().flex().flex_col().children(name).children(words.map(|words| div().flex().child(words))))
+            } else {
+                line.items_baseline().gap(size.s8).children(name).children(words)
+            });
+            at += 1 + held;
+        }
+        lines
+    }
+
     /// Its tool, and what went in.
     fn step_input(&self, title: &str, cx: &mut Context<Self>) -> AnyElement {
         let (Some(viewer), Some(at)) = (self.viewer.as_ref(), self.viewed()) else { return Empty.into_any_element() };
@@ -216,17 +241,7 @@ impl Galaius {
         told.retain(|argument| !(step::says_why(&argument.name) && argument.words.trim() == title));
         let alone = told.len() == 1 && !told[0].words.is_empty();
         let copied = if alone { told[0].words.clone() } else { given };
-        let words = told.iter().enumerate().map(|(row, argument)| {
-            let words = (!argument.words.is_empty()).then(|| self.written(format!("step-in-{}-{row}", viewer.key), &argument.words));
-            let mark = argument.mark.clone().map(|mark| div().flex_none().w(px(20.0)).child(mark));
-            let name = (!alone && !argument.name.is_empty()).then(|| div().flex_none().when(argument.depth == 0 && argument.mark.is_none() && !self.phone, |name| name.min_w(px(96.0))).font_family(self.theme.code_font.clone()).text_size(size.caption).child(argument.name.clone()));
-            let line = div().w_full().pl(px(28.0 * argument.depth as f32)).flex().children(mark);
-            if self.phone {
-                line.child(div().flex_1().min_w_0().flex().flex_col().children(name).children(words.map(|words| div().flex().child(words))))
-            } else {
-                line.items_baseline().gap(size.s8).children(name).children(words)
-            }
-        });
+        let words = self.told(&told, 0, !alone);
         let copy = self.link("step-copy", language.copy()).px(size.s16).py(size.s8).text_size(size.small).font_weight(FontWeight::BOLD).text_color(colour.text_strong).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
         let run = self.state.selected.clone().unwrap_or_default();
         let page = self.link("step-run", language.run_page()).text_decoration_1().on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&format!("#run/{run}"), window, cx)));
