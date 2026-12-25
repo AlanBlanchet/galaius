@@ -487,8 +487,9 @@ def test_a_client_that_asked_nothing_for_a_while_costs_no_python_server_until_it
             assert left(30), "nothing is held there"
         for own, named in (({}, {}), ({"session": "shop"}, {"name": "shop"})):
             client.tool("navigate", url="data:text/html,<p>here</p>", **own)
+            client.tool("get_page_state", **own)
             assert not left(8), "a browser session it calls is open there"
-            client.tool("session", action="close", **named)
+            client.call("tools/call", {"name": "session", "arguments": {"action": "close", **named}})
             assert left(30)
     finally:
         client.close()
@@ -574,7 +575,7 @@ def test_a_session_callers_name_is_theirs_together_wherever_it_is_driven(told, e
         acting(one, PAGE)
         listed = one.tool("session", action="list")
         assert listed.count("  shop") == 1 and " (yours)" in listed and listed.count("auto-close") == 1, listed
-        assert "closed" in one.tool("session", action="close", name="shop")
+        assert "closed" in one.call("tools/call", {"name": "session", "arguments": {"action": "close", "name": "shop"}})["result"]["content"][0]["text"]
     finally:
         one.close()
         other.close()

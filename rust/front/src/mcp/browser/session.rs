@@ -193,10 +193,9 @@ impl Session {
                     *held(&self.state.used) = Instant::now();
                     match answer {
                         Ok(answer) => self.tell(Told::Answer(line.key().unwrap_or_default(), answer)),
-                        // Another caller's session, which this one may not call here: refused, or served by a session of that server's.
-                        Err(Fault::Unopened(_)) if self.live.is_some() || self.kept.is_some() => self.tell(Told::Over(line, None)),
+                        // Whole, whoever opened it: that server judges its caller, and a name never means two sessions.
                         Err(Fault::Unopened(why)) => {
-                            say(&format!("no browser could be opened here ({why}): the Python server tries"));
+                            say(&format!("the browser session {} goes on in the Python server ({why})", self.name));
                             return self.over(line);
                         }
                         Err(_) => {}
@@ -207,10 +206,6 @@ impl Session {
                 }
                 Some(Order::Hand(asker, line)) => {
                     self.asker = asker;
-                    if self.vouched().is_err() {
-                        self.tell(Told::Over(line, None));
-                        continue;
-                    }
                     return self.over(line);
                 }
                 Some(_) => {}
