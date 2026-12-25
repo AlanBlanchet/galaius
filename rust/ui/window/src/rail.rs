@@ -2,7 +2,7 @@
 //! is not drawn here yet opens the platform's page of it.
 
 use galaius_ui_core::lists::{Listed as _, Machine};
-use galaius_ui_core::platform::Platform;
+use galaius_ui_core::platform::Platform as _;
 use galaius_ui_core::tokens::Theme as Mode;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
@@ -10,6 +10,7 @@ use gpui_kit::*;
 
 use crate::board::Tone;
 use crate::kit::{Drawn, Mark};
+use crate::places::{CHAT, SHEETS};
 use crate::view::{Galaius, Screen};
 use crate::words::{Language, Words as _};
 
@@ -17,8 +18,8 @@ use crate::words::{Language, Words as _};
 #[derive(Clone, Copy)]
 pub enum Goes {
     Here(Screen),
-    /// The platform's page.
-    Page(&'static str),
+    /// The page at an address, drawn here or the platform's.
+    To(&'static str),
 }
 
 pub struct Place {
@@ -36,10 +37,10 @@ const PLACES: [Place; 7] = [
     Place { icon: IconName::House, name: |language| language.home(), goes: Goes::Here(Screen::Home), mark: |_, _| None, wide: false, phone: true },
     Place { icon: IconName::MessageSquareText, name: |language| language.chat(), goes: Goes::Here(Screen::Chat), mark: |_, _| None, wide: true, phone: true },
     Place { icon: IconName::Link, name: |language| language.connectors(), goes: Goes::Here(Screen::Connectors), mark: connectors, wide: true, phone: false },
-    Place { icon: IconName::LibraryBig, name: |language| language.library(), goes: Goes::Page("#prompts"), mark: |_, _| None, wide: true, phone: true },
-    Place { icon: IconName::Monitor, name: |language| language.computers(), goes: Goes::Page("#data"), mark: |view, cx| computers(view.machines.read(cx).rows()), wide: true, phone: true },
-    Place { icon: IconName::Building, name: |language| language.organisation(), goes: Goes::Page("#company"), mark: |_, _| None, wide: true, phone: false },
-    Place { icon: IconName::Wallet, name: |language| language.billing(), goes: Goes::Page("#company/subscriptions"), mark: |_, _| None, wide: true, phone: false },
+    Place { icon: IconName::LibraryBig, name: |language| language.library(), goes: Goes::To("#prompts"), mark: |_, _| None, wide: true, phone: true },
+    Place { icon: IconName::Monitor, name: |language| language.computers(), goes: Goes::To("#data"), mark: |view, cx| computers(view.machines.read(cx).rows()), wide: true, phone: true },
+    Place { icon: IconName::Building, name: |language| language.organisation(), goes: Goes::To("#company"), mark: |_, _| None, wide: true, phone: false },
+    Place { icon: IconName::Wallet, name: |language| language.billing(), goes: Goes::To("#company/subscriptions"), mark: |_, _| None, wide: true, phone: false },
 ];
 
 /// The platform's name, beside its mark.
@@ -66,13 +67,27 @@ fn computers(machines: &[Machine]) -> Option<Mark> {
 }
 
 impl Galaius {
-    fn go(&mut self, goes: Goes, cx: &mut Context<Self>) {
+    /// The place he is on is the one that leads to `goes`.
+    fn is_at(&self, goes: Goes) -> bool {
+        match (goes, self.screen) {
+            (Goes::To(address), Screen::Sheet(at)) => SHEETS[at].under == address,
+            (Goes::Here(Screen::Chat), Screen::Sheet(at)) => SHEETS[at].under == CHAT,
+            (Goes::Here(screen), now) => screen == now,
+            (Goes::To(_), _) => false,
+        }
+    }
+
+    fn go(&mut self, goes: Goes, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = false;
         match goes {
             // Pressed again, the chat leaves the conversation for his projects.
             Goes::Here(Screen::Chat) if self.screen == Screen::Chat => self.back(cx),
             Goes::Here(screen) => self.show(screen, cx),
-            Goes::Page(page) => self.here.open(&self.here.server().page(page)),
+            // Back where he left it; pressed again, its first page.
+            Goes::To(address) => match (0..SHEETS.len()).filter(|at| SHEETS[*at].under == address).find(|at| self.rooms.contains_key(at)) {
+                Some(at) if !self.is_at(goes) => self.come(at, None, window, cx),
+                _ => self.go_to(address, window, cx),
+            },
         }
         cx.notify();
     }
@@ -81,7 +96,7 @@ impl Galaius {
     fn place_key(&self, at: usize, phone: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let (place, name) = (&PLACES[at], (PLACES[at].name)(self.language));
-        let here = matches!(place.goes, Goes::Here(screen) if screen == self.screen);
+        let here = self.is_at(place.goes);
         let tint = if here { colour.on_primary } else { colour.text_strong };
         let goes = place.goes;
         div()
@@ -97,7 +112,7 @@ impl Galaius {
             .text_color(if here { colour.text_strong } else { colour.text_weak })
             .group("place")
             .map(|key| if phone { key.flex_1().gap(px(2.0)) } else { key.w_full().h(size.rail_key).gap(px(2.0)) })
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(goes, cx)))
+            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go(goes, window, cx)))
             .child(
                 div()
                     .relative()
@@ -216,7 +231,7 @@ impl Galaius {
             .filter(|(_, place)| phone && !place.phone)
             .map(|(at, place)| {
                 let goes = place.goes;
-                line(("beyond", at).into()).child(self.icon(place.icon, 18.0, colour.text)).child((place.name)(language)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(goes, cx))).into_any_element()
+                line(("beyond", at).into()).child(self.icon(place.icon, 18.0, colour.text)).child((place.name)(language)).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go(goes, window, cx))).into_any_element()
             })
             .collect();
         let card = div()
@@ -243,7 +258,7 @@ impl Galaius {
             )
             .children(beyond)
             .child(div().flex().gap(size.s4).children(modes))
-            .child(line("my-account".into()).child(self.icon(IconName::UserRound, 18.0, colour.text)).child(language.my_account()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.go(Goes::Page(ACCOUNT), cx))));
+            .child(line("my-account".into()).child(self.icon(IconName::UserRound, 18.0, colour.text)).child(language.my_account()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go(Goes::To(ACCOUNT), window, cx))));
         let held = div().absolute().map(|held| if phone { held.right(size.s8).bottom(size.bar) } else { held.left(size.rail - size.s8).bottom(size.s16) });
         held.child(deferred(card).with_priority(2))
     }

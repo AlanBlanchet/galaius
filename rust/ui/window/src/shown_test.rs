@@ -9,7 +9,7 @@ fn line(kind: ItemKind, tool: Option<&str>) -> TranscriptItem {
 }
 
 fn drawn(lines: &[TranscriptItem], folds: &Folds) -> Vec<Row> {
-    rows(lines, folds, |at| at)
+    rows(lines, folds, false, |at| at)
 }
 
 /// `m` his message, `s` a step, `r` another tool's, `f` the answer, any other letter words.
@@ -51,10 +51,20 @@ fn a_turn_without_a_step_has_no_work_and_empty_words_no_row() {
 }
 
 #[test]
+fn what_a_step_prints_has_its_room_under_the_work_going_on() {
+    let last = |kinds: &str, folds: &Folds| rows(&turns(kinds), folds, true, |at| at).pop();
+    assert_eq!(last("msa", &Folds::new()), Some(Row::Output { end: 3 }));
+    // Answered, folded, or nothing done yet: none.
+    assert_eq!(last("msf", &Folds::new()), Some(Row::Line(2)));
+    assert_eq!(last("ms", &Folds::from([(1, false)])), Some(Row::Work { first: 1, end: 2, open: false }));
+    assert_eq!(last("msfm", &Folds::new()), Some(Row::Line(3)));
+}
+
+#[test]
 fn the_change_keeps_the_rows_both_versions_start_and_end_with() {
     let ids = |lines: &[TranscriptItem], shift: usize| {
         let key = |at: usize| at + 100 - shift;
-        rows(lines, &Folds::new(), key).into_iter().map(|row| identity(row, key)).collect::<Vec<_>>()
+        rows(lines, &Folds::new(), false, key).into_iter().map(|row| identity(row, key)).collect::<Vec<_>>()
     };
     let before = ids(&turns("mfms"), 0);
     // A step arriving at the end: its work's head and its own row change, the rows before them are kept.

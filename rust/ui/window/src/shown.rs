@@ -18,6 +18,8 @@ pub enum Row {
     Work { first: usize, end: usize, open: bool },
     /// Steps `lines[first..end]`, all of one kind, inside an open work.
     Steps { first: usize, end: usize },
+    /// Under a work going on, whose last line is before line `end`: what its step at work prints, in room of one height.
+    Output { end: usize },
 }
 
 impl Row {
@@ -26,6 +28,7 @@ impl Row {
         match self {
             Self::Line(at) => at..at + 1,
             Self::Work { first, end, .. } | Self::Steps { first, end } => first..end,
+            Self::Output { end } => end..end,
         }
     }
 }
@@ -49,8 +52,9 @@ fn says(line: &TranscriptItem) -> bool {
 
 /// The rows of `lines`. A work runs from the first line after his message (or an answer) to the last step before the next
 /// one; the words after its last step are rows of their own: the agent's latest words are never folded away. The work under
-/// his newest message is open by itself, any other folded, unless he said otherwise (`folds`).
-pub fn rows(lines: &[TranscriptItem], folds: &Folds, key: impl Fn(usize) -> usize) -> Vec<Row> {
+/// his newest message is open by itself, any other folded, unless he said otherwise (`folds`). `going`: its agent is at
+/// work, and what it prints has its room under the work it is in.
+pub fn rows(lines: &[TranscriptItem], folds: &Folds, going: bool, key: impl Fn(usize) -> usize) -> Vec<Row> {
     let mut rows = Vec::with_capacity(lines.len());
     let newest = lines.iter().rposition(|line| line.kind == ItemKind::Sent).unwrap_or(0);
     let mut at = 0;
@@ -75,6 +79,10 @@ pub fn rows(lines: &[TranscriptItem], folds: &Folds, key: impl Fn(usize) -> usiz
             rows.extend(says(&lines[at]).then_some(Row::Line(at)));
             at += 1;
         }
+    }
+    let last = rows.iter().rev().find_map(|row| if let Row::Work { end, open, .. } = *row { Some((end, open)) } else { None });
+    if last.is_some_and(|(end, open)| going && open && lines[end..].iter().all(works)) {
+        rows.push(Row::Output { end: lines.len() });
     }
     rows
 }
@@ -106,6 +114,7 @@ pub fn identity(row: Row, key: impl Fn(usize) -> usize) -> Identity {
         Row::Line(at) => (0, key(at), 0),
         Row::Work { first, end, open } => (1 + u8::from(open), key(first), key(end - 1)),
         Row::Steps { first, end } => (3, key(first), key(end - 1)),
+        Row::Output { .. } => (4, 0, 0),
     }
 }
 

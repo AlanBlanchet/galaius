@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunsOn, Teammate, Worker, Workers};
 use galaius_ui_core::client::encode;
 use galaius_ui_core::lists::{Listed as _, Named};
-use galaius_ui_core::platform::Platform;
 use galaius_ui_core::roster;
 use galaius_ui_core::state::Live;
 use gpui_kit::assets::IconName;
@@ -48,6 +47,11 @@ pub struct Beside {
 }
 
 impl Beside {
+    /// The agent he talks to is done: it is none of the ones at work.
+    pub(crate) fn rests(&mut self) {
+        self.workers.retain(|worker| worker.role.as_deref() != Some(LEAD));
+    }
+
     /// A page's first request by its place, counted from the oldest: what `next` says.
     fn start(next: Option<&str>) -> usize {
         next.and_then(|next| next.parse().ok()).unwrap_or(0)
@@ -302,7 +306,7 @@ impl Galaius {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let waits = self.waiting.read(cx).waiting() > 0;
         let tile = |key: Stateful<Div>| key.bg(colour.panel).border_1().border_color(colour.border_weak);
-        let pages = project.map(|project| self.pages(&project.id)).into_iter().flatten().map(|(id, icon, words, page)| self.glyph(id, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page)))));
+        let pages = project.map(|project| self.pages(&project.id)).into_iter().flatten().map(|(id, icon, words, page)| self.glyph(id, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))));
         let pages: Vec<_> = pages.collect();
         div()
             .flex_none()
@@ -375,14 +379,14 @@ impl Galaius {
                 head.children(led.map(|(id, icon, words, page)| {
                     let mark = if id == "team" { self.seats().into_any_element() } else { self.icon(icon, 20.0, colour.text_strong).into_any_element() };
                     div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(mark).child(words).on_click(cx.listener(
-                        move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page)),
+                        move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx),
                     ))
                 }))
                 .child(self.glyph("share", IconName::UserPlus, language.share()).on_click(cx.listener({
                     let page = page.clone();
-                    move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page))
+                    move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx)
                 })))
-                .child(self.glyph(settings, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page)))))
+                .child(self.glyph(settings, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))))
             })
             .child(if self.phone { div().flex_1() } else { div().w(size.s16).flex_none() })
             .children(first.filter(|_| waits > 0).map(|first| {

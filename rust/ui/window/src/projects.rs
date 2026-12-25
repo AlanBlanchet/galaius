@@ -3,7 +3,6 @@
 use chrono::{DateTime, Utc};
 use galaius_ui_core::api::{Conversation, RunState, BY_AGENTS};
 use galaius_ui_core::lists::{Listed as _, Named, Project};
-use galaius_ui_core::platform::Platform;
 use galaius_ui_core::roster;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -13,11 +12,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::kit::Drawn;
+use crate::places::NEW;
 use crate::view::{ago, error_words, stands, Galaius, Words, PAGE_AHEAD};
 use crate::words::{fill, Words as _};
 
-/// The page that makes a project.
-const NEW: &str = "#chat?new=1";
 /// How much wider than a ring the icon of its arc is.
 const ARC: f32 = 1.24;
 /// A line's height.
@@ -71,7 +69,7 @@ impl Galaius {
                         })))
                     })
                     .child(div().min_w_0().truncate().text_color(colour.text_strong).map(|name| if self.phone { name.text_size(size.heading).line_height(size.heading_line).font_family(self.theme.heading_font.clone()) } else { name.flex_1().text_size(size.body).font_weight(FontWeight::SEMIBOLD) }).child(named))
-                    .when(!self.every, |head| head.child(self.glyph("new", IconName::Plus, language.new_project()).on_click(cx.listener(|view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(NEW))))))
+                    .when(!self.every, |head| head.child(self.glyph("new", IconName::Plus, language.new_project()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(NEW, window, cx)))))
                     // A phone's head holds its keys too.
                     .when(self.phone, |head| head.child(div().flex_1()).child(find(cx)).when(!self.every, |head| head.child(order(cx)))),
             )
@@ -158,6 +156,7 @@ impl Galaius {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.projects_at)
             .pb(size.s8)
             .children(rows)
             .children(without)

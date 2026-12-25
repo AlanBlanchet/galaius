@@ -12,12 +12,15 @@ mod kit;
 mod launch;
 mod meter;
 mod opened;
+mod output;
 #[cfg(not(target_family = "wasm"))]
 mod place;
 mod places;
 mod project;
 mod projects;
+mod rail;
 mod room;
+mod sheet;
 mod shell;
 mod shown;
 mod step;

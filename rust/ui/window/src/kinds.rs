@@ -80,6 +80,11 @@ pub fn kind(tool: Option<&str>) -> &'static Kind {
     &KINDS[place(tool)]
 }
 
+/// Whether a step runs a command.
+pub fn runs(tool: Option<&str>) -> bool {
+    place(tool) == 0
+}
+
 /// Whether two steps read as one line: the same kind, and for a tool of no kind the same words.
 pub fn alike(one: Option<&str>, other: Option<&str>) -> bool {
     let (a, b) = (place(one), place(other));
@@ -154,7 +159,7 @@ impl Told {
 }
 
 /// A step among its run's: its moment, its tool, and its place among the calls sharing both.
-type Which = (u64, String, usize);
+pub type Which = (u64, String, usize);
 
 /// What the open conversation's record says of its steps.
 #[derive(Default)]
@@ -166,7 +171,7 @@ pub struct Facts {
     clock: Option<Task<()>>,
 }
 
-fn which<'a>(steps: impl Iterator<Item = (f64, Option<&'a str>)>) -> Vec<Which> {
+pub fn which<'a>(steps: impl Iterator<Item = (f64, Option<&'a str>)>) -> Vec<Which> {
     let mut seen = HashMap::<(u64, String), usize>::new();
     steps
         .map(|(at, tool)| {
@@ -179,7 +184,7 @@ fn which<'a>(steps: impl Iterator<Item = (f64, Option<&'a str>)>) -> Vec<Which> 
 }
 
 /// The steps `lines[first..end]`, each known by its place among the ones of its moment.
-fn steps_of(lines: &[TranscriptItem], first: usize, end: usize) -> Vec<Which> {
+pub fn steps_of(lines: &[TranscriptItem], first: usize, end: usize) -> Vec<Which> {
     let Some(at) = lines.get(first).map(|line| line.at) else { return Vec::new() };
     let from = lines[..first].iter().rposition(|line| line.at != at).map_or(0, |line| line + 1);
     let steps = which(lines[from..end].iter().filter(|line| line.kind == ItemKind::Step).map(|line| (line.at, line.tool.as_deref())));

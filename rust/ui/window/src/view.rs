@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,8 +35,10 @@ use crate::kinds::{self, Facts};
 use crate::kit::Drawn;
 use crate::launch::Launch;
 use crate::opened::{Did, Opened};
+use crate::output::Output;
 use crate::project::Beside;
-use crate::room::{self, Room};
+use crate::room::{self, Room as Share};
+use crate::sheet::view::Room;
 use crate::shown::{self, Row};
 use crate::step::{self, Fields};
 use crate::theme::Theme;
@@ -166,6 +169,8 @@ pub enum Screen {
     #[default]
     Chat,
     Connectors,
+    /// One of the places drawn from data (`places::SHEETS`), by its number.
+    Sheet(usize),
 }
 
 pub struct Galaius {
@@ -176,6 +181,10 @@ pub struct Galaius {
     pub(crate) projects: Entity<Feed<Project>>,
     pub(crate) machines: Entity<Feed<Machine>>,
     pub(crate) connectors: Entity<Board<Connector>>,
+    /// The places he has been on, each where he left it.
+    pub(crate) rooms: HashMap<usize, Rc<dyn Room>>,
+    /// Where he is in his projects' list.
+    pub(crate) projects_at: ScrollHandle,
     /// The project's page is open, its first conversation not started yet.
     pub(crate) in_project: bool,
     pub(crate) beside: Beside,
@@ -241,6 +250,7 @@ pub struct Galaius {
     /// The works he opened or folded himself.
     folds: shown::Folds,
     pub(crate) facts: Facts,
+    pub(crate) output: Output,
     /// The answer just copied (its line's key): its key says so for `SAID_COPIED`.
     copied_line: Option<usize>,
     row_ids: Vec<shown::Identity>,
@@ -248,7 +258,7 @@ pub struct Galaius {
     /// How the pane is shared as shown at the last frame (a new column width measures the stream's rows again), and the
     /// column's slide under way (from where, to where, since when), and the pane's width at the last frame (a resize
     /// moves the column at once, never slides it).
-    room: Room,
+    room: Share,
     slide: Option<(f32, f32, Duration)>,
     pane_was: f32,
     /// Numbers the motions: the conversation's content coming in (`entered`), each drawer's.
@@ -367,6 +377,8 @@ impl Galaius {
             projects: Self::feed(cx),
             machines: Self::feed(cx),
             connectors,
+            rooms: HashMap::new(),
+            projects_at: ScrollHandle::new(),
             in_project: false,
             beside: Beside::default(),
             deleting: None,
@@ -411,6 +423,7 @@ impl Galaius {
             rows_shown: Vec::new(),
             folds: shown::Folds::new(),
             facts: Facts::default(),
+            output: Output::default(),
             copied_line: None,
             row_ids: Vec::new(),
             drawer: None,
@@ -474,6 +487,8 @@ impl Galaius {
         match leads {
             Leads::To(press, title) => self.lead(press.clone(), title.clone(), window, cx),
             Leads::SignedOut => self.sign_in(true, cx),
+            Leads::Go(address) => self.go_to(address, window, cx),
+            Leads::Changed => self.follow(cx),
         }
     }
 
@@ -502,12 +517,18 @@ impl Galaius {
                 self.show(Screen::Chat, cx);
                 self.receive(opened, cx);
             }
+            Press::Project(project) => self.enter(project, cx),
             Press::Allow(_) | Press::Page(_) => {}
         }
     }
 
     /// `screen` in the window.
     pub(crate) fn show(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if let Screen::Sheet(at) = self.screen {
+            if screen != self.screen {
+                self.rooms.get(&at).into_iter().for_each(|room| room.leave(cx));
+            }
+        }
         self.screen = screen;
         self.menu = false;
         cx.notify();
@@ -578,6 +599,7 @@ impl Galaius {
                     view.reads = Some(Reads::new(client, Timer(cx.background_executor().clone()), bootstrap.current_workspace_id.clone()));
                     view.receive(Event::SignedIn(bootstrap), cx);
                     view.follow(cx);
+                    view.dress_rooms(cx);
                     view.wear(cx);
                     view.read_images(cx);
                     if let Some(open) = view.state.selected.clone() {
@@ -621,6 +643,7 @@ impl Galaius {
         if let Some(read) = &self.read {
             read.update(cx, |read, _| (read.theme, read.language) = (theme.clone(), language));
         }
+        self.dress_rooms(cx);
         self.list_changed(cx);
         cx.refresh_windows();
     }
@@ -679,6 +702,9 @@ impl Galaius {
         // Its row says so too (the list is a view of its own).
         if self.state.open_state(Utc::now()) != stood {
             self.list_changed(cx);
+            if !self.open_at_work() {
+                self.beside.rests();
+            }
         }
         if selected {
             self.chosen_at = Some(Instant::now());
@@ -700,7 +726,7 @@ impl Galaius {
             self.attached.clear();
             self.said = None;
             self.launch = None;
-            self.facts = Facts::default();
+            (self.facts, self.output) = (Facts::default(), Output::default());
             self.in_project = false;
             if let Some(open) = self.state.selected.clone() {
                 self.read_beside(open, cx);
@@ -754,6 +780,7 @@ impl Galaius {
         }
         self.snapshot_due = true;
         self.read_facts(cx);
+        self.read_output(cx);
         self.keep_time(cx);
         self.run(effect, cx);
         cx.notify();
@@ -856,7 +883,7 @@ impl Galaius {
     /// of it, a conversation opened).
     fn rows_changed(&mut self, fresh: bool) {
         let state = &self.state;
-        let rows = shown::rows(&state.lines, &self.folds, |at| state.line_key(at));
+        let rows = shown::rows(&state.lines, &self.folds, self.open_at_work(), |at| state.line_key(at));
         let ids: Vec<shown::Identity> = rows.iter().map(|row| shown::identity(*row, |at| state.line_key(at))).collect();
         if fresh {
             self.lines.reset(rows.len());
@@ -1070,9 +1097,9 @@ impl Galaius {
 
     /// How the pane is shared at this frame: the drawer's room, the column sliding to its place beside it over `ENTER`
     /// (its width never changes with the drawer: `room::share`), at once when the pane itself was resized.
-    pub(crate) fn shown_room(&mut self, pane: f32, window: &mut Window) -> Room {
+    pub(crate) fn shown_room(&mut self, pane: f32, window: &mut Window) -> Share {
         let target = room::share(pane, self.drawer.as_ref().is_some_and(|drawer| !drawer.closing));
-        let width = |room: &Room| pane - room.left - room.right;
+        let width = |room: &Share| pane - room.left - room.right;
         let resized = std::mem::replace(&mut self.pane_was, pane) != pane;
         if (width(&target) - width(&self.room)).abs() > 0.5 {
             // A new column width (the pane resized): every row measured again.
@@ -1087,7 +1114,7 @@ impl Galaius {
             Some((from, to, since)) if self.progress(since, ENTER) < 1.0 => {
                 window.request_animation_frame();
                 let left = from + (to - from) * ease_out_cubic(self.progress(since, ENTER));
-                Room { left, right: pane - left - width(&target), ..target }
+                Share { left, right: pane - left - width(&target), ..target }
             }
             _ => {
                 self.slide = None;
@@ -1657,6 +1684,7 @@ impl Galaius {
                                     Row::Line(at) => view.line(at, shown::within(&view.rows_shown, index), cx),
                                     Row::Work { first, end, open } => view.work(first, end, open, cx),
                                     Row::Steps { first, end } => view.steps(first, end, cx),
+                                    Row::Output { .. } => view.output_room(),
                                 }
                             }),
                         )
@@ -2051,6 +2079,7 @@ impl Render for Galaius {
                         None => div().size_full().flex().flex_col().child(self.waits_page(cx)).into_any_element(),
                     },
                     Screen::Connectors => self.connectors.clone().into_any_element(),
+                    Screen::Sheet(at) => self.rooms.get(&at).map(|room| room.view().into_any_element()).unwrap_or_else(|| Empty.into_any_element()),
                 };
                 let screen = div().flex_1().min_w_0().min_h_0().child(screen);
                 if self.phone {
@@ -2219,6 +2248,17 @@ fn step_words(item: &TranscriptItem) -> String {
         }
     }
     input.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
+}
+
+/// The command a step runs; empty for a step that runs none.
+pub(crate) fn step_command(item: &TranscriptItem) -> String {
+    if !kinds::runs(item.tool.as_deref()) {
+        return String::new();
+    }
+    let input = item.input.trim();
+    let whole = serde_json::from_str::<serde_json::Value>(input).ok().and_then(|input| input["command"].as_str().map(str::to_owned));
+    // `command='…' timeout=…`: what the quotes hold.
+    whole.or_else(|| input.strip_prefix("command='").map(|rest| rest.split_once("' ").map_or(rest.trim_end_matches('\''), |(command, _)| command).to_owned())).unwrap_or_else(|| input.to_owned())
 }
 
 /// How a conversation stands, in a word: a limit it stopped on before that it stopped.

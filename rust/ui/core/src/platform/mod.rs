@@ -51,7 +51,9 @@ impl Reply {
     }
 
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, Error> {
-        serde_json::from_slice(&self.body).map_err(|why| Error::Unreadable(why.to_string()))
+        // Nothing said reads as nothing.
+        let body = if self.body.is_empty() { b"null" } else { self.body.as_slice() };
+        serde_json::from_slice(body).map_err(|why| Error::Unreadable(why.to_string()))
     }
 }
 
