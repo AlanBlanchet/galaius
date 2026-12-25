@@ -359,32 +359,40 @@ impl<P: Platform> Client<P> {
         Ok(bootstrap)
     }
 
-    /// `ask`'s answer; asked now, whenever it is awaited.
+    /// `ask`'s answer; asked now, whenever it is awaited. Once the program that keeps the session has renewed it, the one
+    /// before is never sent again: used past the server's grace, it ends the whole session.
     pub fn ask<A: Ask + 'static>(&self, ask: A) -> Pending<Result<A::Answer, Error>> {
-        let (client, held, sent) = (self.clone(), self.session.borrow().token.clone(), self.sent(&ask));
+        let (client, held) = (self.clone(), self.session.borrow().token.clone());
+        let renewed = !self.platform.keeps_session() && self.successor(&held).is_some();
+        let sent = (!renewed).then(|| self.sent(&ask));
         Box::pin(async move {
-            match sent.await {
-                Err(Error::SignedOut) if client.succeeded(&held).await => client.sent(&ask).await,
-                answer => answer,
+            if let Some(sent) = sent {
+                match sent.await {
+                    Err(Error::SignedOut) => {}
+                    answer => return answer,
+                }
             }
+            client.follow(&held).await?;
+            client.sent(&ask).await
         })
     }
 
-    /// Whether the session of token `held` has a successor, renewed by the program that keeps it: this client goes on with it.
-    async fn succeeded(&self, held: &str) -> bool {
-        let server = self.session.borrow().server.clone();
-        let Some(kept) = self.platform.session(&server).filter(|kept| kept.token != held) else { return false };
-        // Another call saw it first.
-        if self.session.borrow().token == kept.token {
-            return true;
-        }
-        // Taken once the server has answered it: what a write proves itself with comes with that first read.
-        let next = Self::of(self.platform.clone(), kept);
-        let taken = next.open().await.is_ok();
-        if taken {
+    /// The session kept in the place of the one of token `held`, renewed by the program that keeps it.
+    fn successor(&self, held: &str) -> Option<Session> {
+        self.platform.session(&self.session.borrow().server).filter(|kept| kept.token != held)
+    }
+
+    /// Goes on with the successor of the session of token `held`; signed out when there is none.
+    async fn follow(&self, held: &str) -> Result<(), Error> {
+        let kept = self.successor(held).ok_or(Error::SignedOut)?;
+        // Another call may have followed it first.
+        if self.session.borrow().token != kept.token {
+            // Taken once the server has answered it: what a write proves itself with comes with that first read.
+            let next = Self::of(self.platform.clone(), kept);
+            next.open().await?;
             self.session.replace(next.session.borrow().clone());
         }
-        taken
+        Ok(())
     }
 
     fn sent<A: Ask + 'static>(&self, ask: &A) -> Pending<Result<A::Answer, Error>> {
@@ -485,7 +493,7 @@ mod tests {
         assert_eq!(back, session);
     }
 
-    /// A place whose session another program keeps: the server takes the token `new` alone.
+    /// A place whose session another program keeps, and the cookies sent from it: the server takes the token `new` alone.
     #[derive(Clone, Default)]
     struct Lodger(std::sync::Arc<std::sync::Mutex<(Option<Session>, Vec<String>)>>);
 
@@ -493,7 +501,7 @@ mod tests {
         fn call<T: Send + 'static>(&self, call: Call, read: impl FnOnce(Reply) -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
             let cookie = call.headers.iter().find(|(name, _)| *name == "cookie").map(|(_, value)| value.clone()).unwrap_or_default();
             let known = cookie == "name=new";
-            self.0.lock().unwrap().1.push(call.url);
+            self.0.lock().unwrap().1.push(cookie);
             let body = br#"{"account":{"account_id":"a","email":"a@example.com"},"workspaces":[],"current_workspace_id":"w","csrf_token":"proof","session_expires_at":"2030-01-01T00:00:00Z"}"#;
             let answer = read(Reply { status: if known { 200 } else { 401 }, body: if known { body.to_vec() } else { Vec::new() }, cookies: None });
             Box::pin(std::future::ready(answer))
@@ -547,14 +555,19 @@ mod tests {
         // Nothing newer kept: it is over.
         place.0.lock().unwrap().0 = Some(named("old"));
         assert_eq!(ask(&client).now_or_never().unwrap().unwrap_err(), Error::SignedOut);
-        // A successor: two calls sent with the old one both come through, the next goes with the new one at once.
-        place.0.lock().unwrap().0 = Some(named("new"));
+        // A successor: a call already sent with the old one still comes through, the next goes with the new one at once.
         let (first, second) = (ask(&client), ask(&client.clone()));
+        place.0.lock().unwrap().0 = Some(named("new"));
         assert!(first.now_or_never().unwrap().is_ok() && second.now_or_never().unwrap().is_ok());
         assert_eq!((client.session.borrow().token.as_str(), client.session.borrow().csrf_token.as_str()), ("new", "proof"));
         place.0.lock().unwrap().1.clear();
         assert!(ask(&client).now_or_never().unwrap().is_ok());
         assert_eq!(place.0.lock().unwrap().1.len(), 1);
+        // Renewed while this client asked nothing: the old one, which would end the session, is never sent.
+        let idle = Client::of(place.clone(), named("old"));
+        place.0.lock().unwrap().1.clear();
+        assert!(ask(&idle).now_or_never().unwrap().is_ok());
+        assert!(place.0.lock().unwrap().1.iter().all(|sent| sent == "name=new"));
         // Over for good: nothing of the kept session is forgotten here (`Lodger::remove` would panic).
         place.0.lock().unwrap().0 = Some(named("gone"));
         assert!(Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, |_| {}).now_or_never().unwrap().is_err());
