@@ -4,7 +4,9 @@
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
+use crate::client::{encode, said_of, Body};
 use crate::lists::{Connector, Listed, Source};
+use crate::signing::web;
 
 /// How one of his stands.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,6 +42,86 @@ pub struct Standing {
     pub mute: bool,
     /// A mail waits on it.
     pub holds: bool,
+    /// The sign-in that repairs it.
+    pub way: Option<Way>,
+}
+
+/// A sign-in of his, at a connector's own site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Way {
+    /// A product of a provider's (Google, Microsoft), asked for `rights`. `account`: that one of his again; None: any.
+    Provider { kind: String, rights: Vec<String>, account: Option<String> },
+    /// A service, by its key.
+    Service(String),
+}
+
+impl Way {
+    /// Where it is begun, and with what: pressed in a window that stays, its page shown in his browser.
+    pub fn begins(&self, workspace: &str) -> (String, Body) {
+        let under = format!("/workspaces/{}", encode(workspace));
+        match self {
+            Self::Provider { kind, rights, account } => (format!("{under}/data/sources/{}/connect", encode(kind)), Body::Json(serde_json::json!({ "rights": rights, "account": account, "app": true }))),
+            Self::Service(key) => (format!("{under}/services/{}/sign-in", encode(key)), Body::Empty),
+        }
+    }
+
+    /// Whether its answer is taken in the browser's own session of his: the server ends one by itself only for an account
+    /// that is his already, which the provider names in its answer. A service names nobody.
+    pub fn needs_session(&self) -> bool {
+        !matches!(self, Self::Provider { account: Some(_), .. })
+    }
+}
+
+/// A sign-in begun: the page to answer on, and what its end is asked with.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Begun {
+    #[serde(default)]
+    authorization_url: Option<String>,
+    #[serde(default)]
+    pub consent: Option<String>,
+}
+
+impl Begun {
+    /// None: he was signed in already.
+    pub fn page(&self) -> Option<&str> {
+        self.authorization_url.as_deref().filter(|page| web(page))
+    }
+}
+
+/// How a consent begun here stands (`GET …/data/consents/{id}`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Consent {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    address: Option<String>,
+}
+
+/// Why a consent gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fell {
+    /// He refused, or its provider did.
+    Denied,
+    /// It was answered for another account than the one asked.
+    OtherAccount,
+    /// Accepted, the right asked left unticked.
+    NotGranted,
+    Failed,
+}
+
+impl Consent {
+    /// None: its provider has not answered. Else whether it gave what was asked, or why not.
+    pub fn ended(&self) -> Option<Result<(), Fell>> {
+        let why = self.address.as_deref().and_then(|address| said_of(address.split('#').next().unwrap_or_default(), "google_link_error"));
+        match (self.state.as_str(), why.as_deref()) {
+            ("waiting", _) => None,
+            ("ended", None) => Some(Ok(())),
+            (_, Some("denied")) => Some(Err(Fell::Denied)),
+            (_, Some("other_account")) => Some(Err(Fell::OtherAccount)),
+            (_, Some("not_granted")) => Some(Err(Fell::NotGranted)),
+            _ => Some(Err(Fell::Failed)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -49,7 +131,15 @@ struct Right {
     provider: String,
     #[serde(default)]
     effect: String,
+    #[serde(default)]
+    scopes: Vec<String>,
+    /// The one it stands for, asked alone.
+    #[serde(default)]
+    instead_of: Option<String>,
 }
+
+/// The scope of the files he chooses himself.
+const PICKED: &str = "https://www.googleapis.com/auth/drive.file";
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct Account {
@@ -153,9 +243,46 @@ impl Saved {
 }
 
 impl Sources {
+    /// The rights `entry` is asked first: a drive's writing, a mailbox's reading and sending, else its plain reading.
+    fn first(&self, entry: &Source) -> Vec<&Right> {
+        let own: Vec<&Right> = self.rights.iter().filter(|right| right.provider == entry.provider && entry.rights.contains(&right.id)).collect();
+        let wanted: Vec<&Right> = own.iter().copied().filter(|right| match right.effect.as_str() {
+            _ if right.scopes.iter().any(|scope| scope == PICKED) => true,
+            // His agents save there first; reading is one more press.
+            _ if entry.kind == "google_drive" => right.effect == "write",
+            "read" => right.instead_of.is_none(),
+            "send" => entry.category.as_deref() == Some("mail"),
+            _ => false,
+        }).collect();
+        if wanted.is_empty() { own.into_iter().take(1).collect() } else { wanted }
+    }
+
+    /// The sign-in that links an account of his to `entry`, when its provider is signed in to.
+    pub fn joins(&self, entry: &Source) -> Option<Way> {
+        let rights: Vec<String> = self.first(entry).into_iter().map(|right| right.id.clone()).collect();
+        (entry.connection.is_none() && entry.setup.is_none() && !rights.is_empty()).then(|| Way::Provider { kind: entry.kind.clone(), rights, account: None })
+    }
+
     /// The send rights `entry`'s mailbox on `account` lacks.
-    fn mute(&self, entry: &Source, account: &Account) -> bool {
-        entry.category.as_deref() == Some("mail") && self.rights.iter().any(|right| right.effect == "send" && right.provider == account.provider && entry.rights.contains(&right.id) && !account.chosen.contains(&right.id))
+    fn lacks(&self, entry: &Source, account: &Account) -> Vec<String> {
+        self.first(entry).into_iter().filter(|right| right.effect == "send" && !account.chosen.contains(&right.id)).map(|right| right.id.clone()).collect()
+    }
+
+    /// The sign-in that repairs `entry` on `account`: what it never had, all it had again, or its sending alone.
+    fn repairs(&self, entry: &Source, account: &Account, stands: Stands) -> Option<Way> {
+        let first = || self.first(entry).into_iter().map(|right| right.id.clone()).collect::<Vec<_>>();
+        let lacks = self.lacks(entry, account);
+        let rights = match stands {
+            Stands::Unallowed => first(),
+            Stands::Ended | Stands::Partial => {
+                let had = if account.chosen.is_empty() { first() } else { account.chosen.clone() };
+                let more: Vec<String> = lacks.into_iter().filter(|right| !had.contains(right)).collect();
+                [had, more].concat()
+            }
+            Stands::Connected => lacks,
+            _ => Vec::new(),
+        };
+        (entry.connection.is_none() && !rights.is_empty()).then(|| Way::Provider { kind: entry.kind.clone(), rights, account: Some(account.account.clone()) })
     }
 
     fn standing(&self, read: &Read, entry: &Source, saved: Option<&Saved>, now: DateTime<Utc>) -> Standing {
@@ -175,7 +302,7 @@ impl Sources {
             _ => saved.map_or(Stands::Connected, |saved| saved.stands(now)),
         };
         let works = stands == Stands::Connected;
-        Standing { stands, ends: account.and_then(|account| account.ends_at).filter(|end| works && *end > now), mute: works && account.is_some_and(|account| self.mute(entry, account)), holds: false }
+        Standing { stands, ends: account.and_then(|account| account.ends_at).filter(|end| works && *end > now), mute: works && account.is_some_and(|account| !self.lacks(entry, account).is_empty()), holds: false, way: account.and_then(|account| self.repairs(entry, account, stands)) }
     }
 }
 
@@ -230,7 +357,10 @@ pub fn his(allowed: &[Connector], places: &Sources, saved: &[Saved], name: impl 
         }
     }
     // A service he signed in to by its name. An address his agents call is his organisation's, and shown there.
-    rows.extend(left.into_iter().filter(|row| !row.id.starts_with("api:") && (row.connected || row.account.is_some())).cloned());
+    // The tools it brought are the same one, named again.
+    let services: Vec<&str> = left.iter().filter(|row| row.id.starts_with("service:")).map(|row| row.name.as_str()).collect();
+    let again = |row: &Connector| row.id.starts_with("member:") && services.contains(&row.name.as_str());
+    rows.extend(left.iter().filter(|row| !row.id.starts_with("api:") && !again(row) && (row.connected || row.account.is_some())).map(|row| (*row).clone()));
     rows.sort_by_key(|row| (!row.standing.as_ref().is_some_and(|standing| standing.holds), !row.waits()));
     rows
 }
@@ -271,6 +401,7 @@ mod tests {
             {"id": "api:9", "name": "Pages", "connected": true},
             {"id": "account:g.1.gmail", "name": "Gmail", "account": "a@example.com", "connected": true, "kinds": [{"kind": "read", "label": "Read", "level": "allowed", "choices": []}]},
             {"id": "service:sign", "service": "sign", "name": "Sign", "account": null, "connected": true},
+            {"id": "member:lib:1", "service": "service", "name": "Sign", "account": null, "connected": true},
             {"id": "service:never", "service": "never", "name": "Never", "account": null, "connected": false},
         ]));
         let saved: Vec<Saved> = read(json!([
@@ -281,6 +412,41 @@ mod tests {
         let rows = his(&allowed, places, &saved, |entry| entry.name.clone(), mail, "2026-12-25T12:00:00Z".parse().unwrap());
         assert_eq!(rows.iter().find(|row| row.name == "Gmail").unwrap().kinds.len(), 1);
         rows.into_iter().map(|row| { let standing = row.standing.unwrap_or_default(); (row.name, row.account.unwrap_or_default(), standing.stands, standing.mute, standing.holds) }).collect()
+    }
+
+    #[test]
+    fn a_press_asks_its_provider_for_what_it_lacks_and_nothing_else() {
+        let refused = json!({"state": "ready", "problem": {"kind": "reconnect"}});
+        let way = |places: &Sources, entry: usize, read: usize| places.standing(&places.sources[read], &places.catalog[entry], None, "2026-12-25T12:00:00Z".parse().unwrap()).way;
+        let asks = |kind: &str, rights: &[&str], account: Option<&str>| Some(Way::Provider { kind: kind.into(), rights: rights.iter().map(|right| (*right).to_owned()).collect(), account: account.map(str::to_owned) });
+        let (his, mail, drive) = (Some("a@example.com"), (0, 1), (1, 0));
+        let of = |places: Sources, (entry, read): (usize, usize)| way(&places, entry, read);
+        // It reads and may not send: sending alone. It may: nothing. Never allowed: its first rights. Refused: all it had.
+        assert_eq!(of(places(&["read"], json!({"state": "ready"})), mail), asks("gmail", &["send"], his));
+        assert_eq!(of(places(&["read", "send"], json!({"state": "ready"})), mail), None);
+        assert_eq!(of(places(&["read"], json!({"state": "needs_consent"})), drive), asks("drive", &["drive"], his));
+        assert_eq!(of(places(&["read", "drive"], refused), drive), asks("drive", &["read", "drive"], his));
+        // Not his yet: its first rights, whichever account he takes. One he saves with its address has no sign-in.
+        let whole = places(&[], json!({"state": "ready"}));
+        assert_eq!((whole.joins(&whole.catalog[0]), whole.joins(&whole.catalog[3])), (asks("gmail", &["read", "send"], None), None));
+        assert_eq!(Way::Service("sign".into()).begins("w"), ("/workspaces/w/services/sign/sign-in".into(), Body::Empty));
+    }
+
+    #[test]
+    fn only_an_account_of_his_named_by_its_provider_ends_with_no_session_in_the_browser() {
+        let provider = |account: Option<&str>| Way::Provider { kind: "gmail".into(), rights: vec!["send".into()], account: account.map(str::to_owned) };
+        assert_eq!([provider(Some("a@example.com")), provider(None), Way::Service("sign".into())].map(|way| way.needs_session()), [false, true, true]);
+        // Pressed in a window that stays: the server is told so.
+        assert_eq!(provider(Some("a@example.com")).begins("w").1, Body::Json(json!({"rights": ["send"], "account": "a@example.com", "app": true})));
+    }
+
+    #[test]
+    fn a_consent_ends_with_what_its_provider_gave() {
+        let end = |state: &str, address: Option<&str>| read::<Consent>(json!({"state": state, "address": address})).ended();
+        assert_eq!([end("waiting", None), end("over", None), end("ended", Some("https://app.example/?consent_kind=gmail#data"))], [None, Some(Err(Fell::Failed)), Some(Ok(()))]);
+        let told = ["denied", "other_account", "not_granted", "signed_out"].map(|why| end("ended", Some(&format!("https://app.example/?google_link_error={why}#data"))));
+        assert_eq!(told, [Fell::Denied, Fell::OtherAccount, Fell::NotGranted, Fell::Failed].map(|why| Some(Err(why))));
+        assert_eq!((read::<Begun>(json!({"state": "connected"})).page(), read::<Begun>(json!({"authorization_url": "https://sign.example"})).page()), (None, Some("https://sign.example")));
     }
 
     #[test]

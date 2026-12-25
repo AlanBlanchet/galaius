@@ -459,9 +459,17 @@ pub struct Service {
     /// Where registering at it stands, told to who may do it: `not_set_up`, `in_progress`, `refused`.
     #[serde(default)]
     pub setup: Option<String>,
+    /// What he does at the service before signing in to it: its page tells it.
+    #[serde(default, rename = "first_en")]
+    pub first: Option<String>,
 }
 
 impl Service {
+    /// His sign-in may be opened at once.
+    pub fn opens(&self) -> bool {
+        self.first.as_ref().is_none_or(String::is_empty) && matches!(self.state.as_str(), "sign_in" | "sign_in_again")
+    }
+
     /// The server has no way to sign in to it yet.
     pub fn closed(&self) -> bool {
         self.state == "registration_required"
@@ -506,6 +514,8 @@ pub struct Source {
     pub id: String,
     pub kind: String,
     pub name: String,
+    #[serde(default)]
+    pub provider: String,
     #[serde(default)]
     pub connection: Option<SavedAs>,
     /// What this server lacks to sign in to it.

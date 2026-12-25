@@ -4,6 +4,7 @@
 mod aboard;
 mod about;
 mod bench;
+mod away;
 mod board;
 mod feed;
 mod files;
