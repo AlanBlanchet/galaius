@@ -30,6 +30,8 @@ pub struct Shelf<S> {
     store: S,
     folder: String,
     owner: String,
+    /// Says whose the kept answers are. Gone with the session: an answer still on its way is not kept after it.
+    mark: String,
     last: Arc<Mutex<HashMap<String, Last>>>,
 }
 
@@ -50,11 +52,21 @@ fn folder(server: &Server) -> String {
 }
 
 impl<S: Store> Shelf<S> {
-    /// `owner`'s, what is too old taken away.
+    /// `owner`'s: what is of anyone else, or too old, taken away.
     pub fn of(store: S, server: &Server, owner: &str) -> Self {
         let folder = folder(server);
-        store.clear(&folder, LASTS);
-        Self { store, folder, owner: owner.to_owned(), last: Arc::default() }
+        let shelf = Self { mark: format!("{:016x}", sum(owner)), store, folder, owner: owner.to_owned(), last: Arc::default() };
+        shelf.store.clear(&shelf.folder, if shelf.is_his() { LASTS } else { Duration::ZERO });
+        let _ = shelf.store.write(&shelf.marked(), shelf.mark.as_bytes());
+        shelf
+    }
+
+    fn marked(&self) -> String {
+        format!("{}owner", self.folder)
+    }
+
+    fn is_his(&self) -> bool {
+        self.store.read(&self.marked()).is_some_and(|mark| mark == self.mark.as_bytes())
     }
 
     /// Everything kept from `server`, whoever it is of, gone.
@@ -106,7 +118,7 @@ impl<S: Store> Slot<S> {
         let reply = reply.taken()?;
         let now = Last { version: reply.version.clone(), sum: sum(&reply.body) };
         // The same again: nothing is written.
-        if reply.body.len() <= LARGEST && self.last().is_none_or(|last| (last.sum, &last.version) != (now.sum, &now.version)) {
+        if reply.body.len() <= LARGEST && self.last().is_none_or(|last| (last.sum, &last.version) != (now.sum, &now.version)) && self.shelf.is_his() {
             let line = now.version.as_deref().filter(|version| !version.contains('\n')).unwrap_or_default();
             if self.shelf.store.write(&self.key, &[line.as_bytes(), b"\n", &reply.body].concat()).is_ok() {
                 self.note(now);

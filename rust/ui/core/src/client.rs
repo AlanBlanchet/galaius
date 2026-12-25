@@ -395,6 +395,11 @@ impl<P: Platform> Client<P> {
         }
         let resumed = resumed.or_else(|| platform.session(&server).filter(|_| kept || !again).map(|session| Self::of(platform.clone(), session)));
         if let Some(client) = resumed {
+            // The program that keeps the session may have renewed it since: the one before is never sent again.
+            let held = client.session.borrow().token.clone();
+            if let Some(next) = client.successor(&held).filter(|_| !kept) {
+                client.session.replace(next);
+            }
             match client.open().await {
                 Err(Error::SignedOut) if kept => Session::end(&platform, &server),
                 Err(Error::SignedOut) => {}
@@ -597,18 +602,25 @@ mod tests {
         }
     }
 
+    /// The folder of the kept answers, which are this program's own.
+    const ANSWERS: &str = ".kept/";
+
     impl Store for Lodger {
-        fn read(&self, _: &str) -> Option<Vec<u8>> {
+        fn read(&self, key: &str) -> Option<Vec<u8>> {
+            if key.contains(ANSWERS) {
+                return None;
+            }
             serde_json::to_vec(self.0.lock().unwrap().0.as_ref()?).ok()
         }
-        fn write(&self, _: &str, _: &[u8]) -> io::Result<()> {
-            panic!("the session is another program's to write");
+        fn write(&self, key: &str, _: &[u8]) -> io::Result<()> {
+            assert!(key.contains(ANSWERS), "the session is another program's to write");
+            Ok(())
         }
         fn remove(&self, _: &str) {
             panic!("the session is another program's to forget");
         }
-        fn clear(&self, _: &str, older: Duration) {
-            assert!(!older.is_zero(), "what is kept with the session goes with it alone");
+        fn clear(&self, folder: &str, _: Duration) {
+            assert!(folder.contains(ANSWERS), "the session is another program's to forget");
         }
     }
 
@@ -660,6 +672,11 @@ mod tests {
         place.0.lock().unwrap().1.clear();
         assert!(ask(&idle).now_or_never().unwrap().is_ok());
         assert!(place.0.lock().unwrap().1.iter().all(|sent| sent == "name=new"));
+        // Nor by a window that checks again who he is.
+        let waited = Client::of(place.clone(), named("old"));
+        place.0.lock().unwrap().1.clear();
+        let entered = Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, Some(waited), |_| {});
+        assert!(entered.now_or_never().unwrap().is_ok() && place.0.lock().unwrap().1.iter().all(|sent| sent == "name=new"));
         // Over for good: nothing of the kept session is forgotten here (`Lodger::remove` would panic).
         place.0.lock().unwrap().0 = Some(named("gone"));
         assert!(Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, None, |_| {}).now_or_never().unwrap().is_err());

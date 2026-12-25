@@ -13,7 +13,7 @@ impl Store for Memory {
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
         let mut held = self.0.lock().unwrap();
         held.0.insert(key.into(), bytes.into());
-        held.1 += 1;
+        held.1 += usize::from(!key.ends_with("owner"));
         Ok(())
     }
     fn remove(&self, key: &str) {
@@ -71,8 +71,20 @@ fn an_unchanged_answer_that_is_gone_is_asked_whole_the_next_time() {
 fn nobody_reads_the_answers_of_another() {
     let (store, server) = (Memory::default(), Server::from("https://galaius.example"));
     let of = |owner: &str, language| Shelf::of(store.clone(), &server, owner).slot("/projects", language);
+    let answers = || store.0.lock().unwrap().0.keys().filter(|key| !key.ends_with("owner")).count();
     of("me", Language::English).taken(answer(200, "[]", None)).unwrap();
-    assert!(of("you", Language::English).held().is_none() && of("me", Language::French).held().is_none());
+    assert!(of("me", Language::French).held().is_none() && of("me", Language::English).held().is_some());
+    // Another account signs in: nothing of the one before stays, and its last answers on their way are not kept.
+    let mine = of("me", Language::English);
+    assert!(of("you", Language::English).held().is_none());
+    assert_eq!(answers(), 0);
+    mine.taken(answer(200, "[1]", None)).unwrap();
+    assert_eq!(answers(), 0);
+    // He signs out: the same.
+    let yours = of("you", Language::English);
+    yours.taken(answer(200, "[2]", None)).unwrap();
+    assert_eq!(answers(), 1);
     Shelf::end(&store, &server);
-    assert!(of("me", Language::English).held().is_none());
+    yours.taken(answer(200, "[3]", None)).unwrap();
+    assert!(store.0.lock().unwrap().0.is_empty());
 }
