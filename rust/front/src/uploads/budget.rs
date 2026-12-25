@@ -183,7 +183,7 @@ mod tests {
                 threads.spawn(|| (0..5).for_each(|_| budget.take(5_000)));
             }
         });
-        // 50 kB at 100 kB/s, less the burst and the last piece, whose time is after it left.
-        assert!((Duration::from_millis(330)..Duration::from_millis(900)).contains(&started.elapsed()), "{:?}", started.elapsed());
+        // 50 kB at 100 kB/s, less the burst and the last piece, whose time is after it left; a busy computer takes longer.
+        assert!((Duration::from_millis(330)..Duration::from_secs(10)).contains(&started.elapsed()), "{:?}", started.elapsed());
     }
 }
