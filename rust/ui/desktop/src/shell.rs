@@ -522,11 +522,12 @@ impl App {
                     Showing::Loading => {}
                 }
             }
-            Heard::Late if !opened.drawn => {
+            Heard::Late { .. } if opened.drawn => {}
+            Heard::Late { over: false } => self.show(window),
+            Heard::Late { over: true } => {
                 eprintln!("galaius-desktop: the Rust screens drew nothing in time");
                 self.give_up(window, view);
             }
-            Heard::Late => {}
             Heard::Ended => {
                 let (well, drawn) = (opened.end(), opened.drawn);
                 self.opened = None;
