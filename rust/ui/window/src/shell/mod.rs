@@ -9,6 +9,8 @@ use gpui_kit::App;
 
 #[cfg(not(target_family = "wasm"))]
 mod native;
+#[cfg(not(target_family = "wasm"))]
+pub mod stand;
 #[cfg(target_family = "wasm")]
 mod web;
 

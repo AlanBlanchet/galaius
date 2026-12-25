@@ -29,6 +29,7 @@ use crate::dropped;
 use crate::remembered::{data_folder, Remembered, Screens};
 use crate::rules::{self, Goes, Said};
 use crate::screens::{Heard, Opened};
+use crate::stood::Stood;
 use crate::words::{Language, Words as _};
 use crate::{instance, pages, update};
 
@@ -42,6 +43,8 @@ const HOME: &str = "home";
 /// How often the session the hidden web page renews is looked at while the Rust window lives on it: well within the time
 /// the server still takes the one before.
 const SESSION_LOOK: Duration = Duration::from_secs(60);
+/// How long the web page's window has to be drawn before the Rust screens' one closes behind it.
+const TAKEN_OVER: Duration = Duration::from_millis(250);
 
 /// What the window's loop is told, from the web view, the tray, the sign-in and the server's first answer.
 #[derive(Debug)]
@@ -122,6 +125,8 @@ struct App {
     /// The screens he chose, and their window while it is open (None: closed, or the web page is chosen).
     screens: Screens,
     opened: Option<Opened>,
+    /// Where he has the app on his screen.
+    stood: Stood,
     /// Numbers those windows.
     round: u64,
     /// They could not be shown in this start: the web page is, until he chooses them again.
@@ -442,9 +447,10 @@ impl App {
     /// The Rust screens' window, opened or already there, on `place` if any.
     fn open_window(&mut self, place: Option<String>, window: &Window, view: &WebView) {
         if self.opened.is_none() {
+            self.stood.note(window);
             self.round += 1;
             let (round, proxy) = (self.round, self.proxy.clone());
-            match Opened::start(&self.server, self.theme, round, move |heard| drop(proxy.send_event(Told::Window(round, heard)))) {
+            match Opened::start(&self.server, self.theme, self.stood.stand(), round, move |heard| drop(proxy.send_event(Told::Window(round, heard)))) {
                 Ok(opened) => self.opened = Some(opened),
                 Err(error) => {
                     eprintln!("galaius-desktop: the Rust screens did not start ({error})");
@@ -518,6 +524,9 @@ impl App {
                 }
             }
             Heard::Word(WindowSaid::Front { front }) => opened.front = front,
+            // Behind the web page it is not where he looks.
+            Heard::Word(WindowSaid::Stands { stand }) if opened.drawn && !window.is_visible() => self.stood.moved(stand),
+            Heard::Word(WindowSaid::Stands { .. }) => {}
             Heard::Word(WindowSaid::At { place }) => self.keep_place(rules::place(Some(&place))),
             Heard::Word(WindowSaid::Elsewhere { place }) => {
                 if self.offered.take().as_ref() != Some(&place) {
@@ -568,7 +577,14 @@ impl App {
         let place = rules::place(kept_place(&self.server).and_then(|path| std::fs::read_to_string(path).ok()).as_deref());
         match screens {
             Screens::Web => {
-                (self.opened, self.once_in, self.waiting) = (None, false, false);
+                (self.once_in, self.waiting) = (false, false);
+                // Its window goes once the page is there: his screen is never empty between the two.
+                if let Some(opened) = self.opened.take() {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(TAKEN_OVER);
+                        drop(opened);
+                    });
+                }
                 self.show(window);
                 self.go(place, view);
             }
@@ -582,7 +598,8 @@ impl App {
 
     /// The page out of sight. Behind the Rust screens it leaves the conversation it was on: what ends on a page it holds
     /// open is marked read, and he is not reading it there.
-    fn hide(&self, window: &Window, view: &WebView) {
+    fn hide(&mut self, window: &Window, view: &WebView) {
+        self.stood.note(window);
         window.set_visible(false);
         if self.opened.is_some() && self.showing == Showing::Platform {
             self.open_place(view, HOME);
@@ -590,7 +607,15 @@ impl App {
     }
 
     fn show(&self, window: &Window) {
+        let hidden = !window.is_visible();
+        if hidden {
+            self.stood.put(window);
+        }
         window.set_visible(true);
+        // X11 brings a window back where it was, whatever it was told while hidden.
+        if hidden && cfg!(target_os = "linux") {
+            self.stood.put(window);
+        }
         window.set_minimized(false);
         window.set_focus();
     }
@@ -918,10 +943,15 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         .with_title("Galaius")
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(LogicalSize::new(380.0, 560.0))
-        .with_visible(!rust)
+        .with_visible(false)
         .with_window_icon(pixels.clone().and_then(|pixels| Icon::from_rgba(pixels, ICON_SIDE, ICON_SIDE).ok()))
         .build(&event_loop)
         .map_err(|error| format!("no window ({error})"))?;
+    let stood = Stood::recalled(&window);
+    if !rust {
+        stood.put(&window);
+        window.set_visible(true);
+    }
     // Where a start's time goes, said on stderr until the platform is drawn: the window, the web view, each page asked.
     let mark = move |what: &str| eprintln!("galaius-desktop: {what} {} ms after the program started", started.elapsed().as_millis());
     mark("the window stands");
@@ -1136,6 +1166,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         place: None,
         screens,
         opened: None,
+        stood,
         round: 0,
         failed: false,
         unsaid: false,
@@ -1174,7 +1205,10 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
                 }
             }
             // He looks elsewhere: the session is written down as it is now (a start after a power cut still enters).
-            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => app.keep_held(&view),
+            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => {
+                app.stood.note(&window);
+                app.keep_held(&view);
+            }
             Event::UserEvent(told) => {
                 *flow = app.told(told, &window, &view, tray.is_some());
                 if let Some(tray) = &tray {
@@ -1200,6 +1234,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             _target.set_activation_policy_at_runtime(if docked { ActivationPolicy::Regular } else { ActivationPolicy::Accessory });
         }
         if *flow == ControlFlow::Exit {
+            app.stood.note(&window);
             tray.take();
             instance::release();
             if let Some(word) = app.next.take() {

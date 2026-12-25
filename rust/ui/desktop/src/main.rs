@@ -15,6 +15,7 @@ mod rules;
 mod screens;
 mod shell;
 mod signed;
+mod stood;
 mod update;
 mod words;
 

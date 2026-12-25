@@ -2408,12 +2408,14 @@ dependencies = [
  "image",
  "js-sys",
  "log",
+ "raw-window-handle",
  "resvg",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+ "x11rb",
 ]
 
 [[package]]
