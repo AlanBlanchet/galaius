@@ -14,9 +14,11 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::api::{Bootstrap, FirstPage, OldPage, StreamPage};
 use crate::platform::{Call, Kept, Pending, Platform, Reply, Store};
+use crate::shelf::{Shelf, Slot};
 use crate::state::Snapshot;
 use crate::tokens::Theme;
 use crate::words::Language;
@@ -167,10 +169,22 @@ impl Session {
         self.expires_at > Utc::now()
     }
 
+    /// Tells this session from every other without saying it; None: the browser holds it, and nothing here tells whose it is.
+    pub fn mark(&self) -> Option<String> {
+        (!self.token.is_empty()).then(|| URL_SAFE_NO_PAD.encode(&Sha256::digest(self.token.as_bytes())[..16]))
+    }
+
+    /// A new sign-in, kept for the next start. Whoever it is of, nothing the one before was shown stays.
+    pub fn begin(&self, store: &impl Store, server: &Server) {
+        Self::end(store, server);
+        let _ = self.save(store, server);
+    }
+
     /// The session gone, and what the window showed with it: the next person signing in sees none of it.
     pub fn end(store: &impl Store, server: &Server) {
         Self::forget(store, server);
         Snapshot::forget(store, server);
+        Shelf::end(store, server);
     }
 }
 
@@ -257,6 +271,11 @@ pub trait Ask {
         None
     }
 
+    /// Whether its last answer is kept, for a screen to open on while it is asked again.
+    fn keeps(&self) -> bool {
+        false
+    }
+
     /// Its answer read from the reply.
     fn read(reply: Reply) -> Result<Self::Answer, Error> {
         reply.json()
@@ -316,6 +335,10 @@ impl<A: Answer> Ask for Plain<A> {
     fn over(&self) -> Option<&str> {
         self.over.as_deref()
     }
+
+    fn keeps(&self) -> bool {
+        self.body.is_none()
+    }
 }
 
 /// An address made of `parts`, each as an address carries it.
@@ -332,18 +355,73 @@ pub struct Client<P> {
     session: Rc<RefCell<Session>>,
     /// What the server words its answers in.
     language: Rc<Cell<Language>>,
+    /// His last answers, once it is known who he is.
+    shelf: Rc<RefCell<Option<Shelf<P>>>>,
+    /// It asks that shelf alone, never the server.
+    kept_only: bool,
 }
 
+/// How long the kept session must still last for its reads to go before the server has said who he is: one about to be
+/// renewed is renewed first.
+const SURE: chrono::Duration = chrono::Duration::hours(1);
+
 impl<P: Platform> Client<P> {
+    /// The session kept from an earlier start, gone on with as `owner`'s before its server has confirmed it (`enter` then
+    /// does): his screens' reads leave with the first of all, not after its answer.
+    pub fn resume(platform: P, server: &Server, owner: &str, language: Language) -> Option<Self> {
+        let session = platform.session(server).filter(|session| session.expires_at - Utc::now() > SURE)?;
+        let client = Self::of(platform, session);
+        client.language.set(language);
+        client.is_of(owner);
+        Some(client)
+    }
+
+    /// The same, answered by what is kept of his alone, at once: an answer never kept is an error.
+    pub fn kept(&self) -> Self {
+        Self { kept_only: true, ..self.clone() }
+    }
+
+    /// The session its server last answered (`Session::mark`).
+    pub fn mark(&self) -> Option<String> {
+        self.session.borrow().mark()
+    }
+
+    /// Whose account it is, as far as it is known.
+    pub fn owner(&self) -> Option<String> {
+        self.shelf.borrow().as_ref().map(|shelf| shelf.owner().to_owned())
+    }
+
+    /// Whose it is: his answers are kept from now on.
+    fn is_of(&self, owner: &str) {
+        let server = self.session.borrow().server.clone();
+        let mut shelf = self.shelf.borrow_mut();
+        if shelf.as_ref().is_none_or(|shelf| shelf.owner() != owner) {
+            *shelf = Some(Shelf::of(self.platform.clone(), &server, owner));
+        }
+    }
+
+    fn slot(&self, ask: &impl Ask) -> Option<Slot<P>> {
+        if !ask.keeps() {
+            return None;
+        }
+        self.shelf.borrow().as_ref().map(|shelf| shelf.slot(&ask.path(), self.language.get()))
+    }
+
     /// Signed in: the session kept from an earlier start, else (or when `again`) a new one, and what the server says of its
     /// person.
-    pub async fn enter(platform: P, server: Server, theme: Theme, again: bool, shown: impl Fn(&str) + Send + 'static) -> Result<(Self, Bootstrap), Error> {
+    /// `resumed`: the client that already goes on with the kept one, confirmed here.
+    pub async fn enter(platform: P, server: Server, theme: Theme, again: bool, resumed: Option<Self>, shown: impl Fn(&str) + Send + 'static) -> Result<(Self, Bootstrap), Error> {
         let kept = platform.keeps_session();
         if again && kept {
             Session::end(&platform, &server);
         }
-        if let Some(session) = platform.session(&server).filter(|_| kept || !again) {
-            let client = Self::of(platform.clone(), session);
+        let resumed = resumed.or_else(|| platform.session(&server).filter(|_| kept || !again).map(|session| Self::of(platform.clone(), session)));
+        if let Some(client) = resumed {
+            // The program that keeps the session may have renewed it since: the one before is never sent again.
+            let held = client.session.borrow().token.clone();
+            if let Some(next) = client.successor(&held).filter(|_| !kept) {
+                client.session.replace(next);
+            }
             match client.open().await {
                 Err(Error::SignedOut) if kept => Session::end(&platform, &server),
                 Err(Error::SignedOut) => {}
@@ -357,7 +435,7 @@ impl<P: Platform> Client<P> {
     }
 
     fn of(platform: P, session: Session) -> Self {
-        Self { language: Rc::new(Cell::new(platform.language())), platform, session: Rc::new(RefCell::new(session)) }
+        Self { language: Rc::new(Cell::new(platform.language())), platform, session: Rc::new(RefCell::new(session)), shelf: Rc::default(), kept_only: false }
     }
 
     /// Who signed in, their session renewed when it ends within the hour.
@@ -371,7 +449,8 @@ impl<P: Platform> Client<P> {
         if let Some(chosen) = bootstrap.account.locale.as_deref() {
             self.language.set(Language::of(chosen));
         }
-        if self.platform.keeps_session() && bootstrap.session_expires_at - Utc::now() < chrono::Duration::hours(1) {
+        self.is_of(&bootstrap.account.account_id);
+        if self.platform.keeps_session() && bootstrap.session_expires_at - Utc::now() < SURE {
             self.renew().await?;
         }
         Ok(bootstrap)
@@ -380,6 +459,10 @@ impl<P: Platform> Client<P> {
     /// `ask`'s answer; asked now, whenever it is awaited. Once the program that keeps the session has renewed it, the one
     /// before is never sent again: used past the server's grace, it ends the whole session.
     pub fn ask<A: Ask + 'static>(&self, ask: A) -> Pending<Result<A::Answer, Error>> {
+        if self.kept_only {
+            let held = self.slot(&ask).and_then(|slot| slot.held()).ok_or_else(|| Error::Unreadable("nothing is kept of it".into()));
+            return Box::pin(std::future::ready(held.and_then(A::read)));
+        }
         let (client, held) = (self.clone(), self.session.borrow().token.clone());
         let renewed = !self.platform.keeps_session() && self.successor(&held).is_some();
         let sent = (!renewed).then(|| self.sent(&ask));
@@ -408,6 +491,10 @@ impl<P: Platform> Client<P> {
             // Taken once the server has answered it: what a write proves itself with comes with that first read.
             let next = Self::of(self.platform.clone(), kept);
             next.open().await?;
+            // Another account's: nothing of what this one shows is its own, so it ends here as a session that is over does.
+            if self.owner().is_some_and(|owner| next.owner().as_deref() != Some(owner.as_str())) {
+                return Err(Error::SignedOut);
+            }
             self.session.replace(next.session.borrow().clone());
         }
         Ok(())
@@ -416,7 +503,14 @@ impl<P: Platform> Client<P> {
     fn sent<A: Ask + 'static>(&self, ask: &A) -> Pending<Result<A::Answer, Error>> {
         let mut call = self.call(&ask.path(), ask.body(), ask.key());
         call.headers.extend(ask.over().map(|version| ("if-match", version.to_owned())));
-        self.platform.call(call, |reply| A::read(reply.taken()?))
+        let slot = self.slot(ask);
+        call.headers.extend(slot.as_ref().and_then(Slot::version).map(|version| ("if-none-match", version)));
+        self.platform.call(call, move |reply| {
+            A::read(match slot {
+                Some(slot) => slot.taken(reply)?,
+                None => reply.taken()?,
+            })
+        })
     }
 
     fn call(&self, path: &str, body: Option<Body>, key: Option<&str>) -> Call {
@@ -519,30 +613,41 @@ mod tests {
         assert_eq!(back, session);
     }
 
-    /// A place whose session another program keeps, and the cookies sent from it: the server takes the token `new` alone.
+    /// A place whose session another program keeps, and the cookies sent from it: the server takes the tokens `new`, and
+    /// `other` of another account.
     #[derive(Clone, Default)]
     struct Lodger(std::sync::Arc<std::sync::Mutex<(Option<Session>, Vec<String>)>>);
 
     impl crate::platform::Transport for Lodger {
         fn call<T: Send + 'static>(&self, call: Call, read: impl FnOnce(Reply) -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
             let cookie = call.headers.iter().find(|(name, _)| *name == "cookie").map(|(_, value)| value.clone()).unwrap_or_default();
-            let known = cookie == "name=new";
+            let (known, id) = (cookie == "name=new" || cookie == "name=other", if cookie == "name=other" { "b" } else { "a" });
             self.0.lock().unwrap().1.push(cookie);
-            let body = br#"{"account":{"account_id":"a","email":"a@example.com"},"workspaces":[],"current_workspace_id":"w","csrf_token":"proof","session_expires_at":"2030-01-01T00:00:00Z"}"#;
-            let answer = read(Reply { status: if known { 200 } else { 401 }, body: if known { body.to_vec() } else { Vec::new() }, cookies: None });
+            let body = format!(r#"{{"account":{{"account_id":"{id}","email":"a@example.com"}},"workspaces":[],"current_workspace_id":"w","csrf_token":"proof","session_expires_at":"2030-01-01T00:00:00Z"}}"#);
+            let answer = read(Reply { status: if known { 200 } else { 401 }, body: if known { body.into_bytes() } else { Vec::new() }, cookies: None, version: None });
             Box::pin(std::future::ready(answer))
         }
     }
 
+    /// The folder of the kept answers, which are this program's own.
+    const ANSWERS: &str = ".kept/";
+
     impl Store for Lodger {
-        fn read(&self, _: &str) -> Option<Vec<u8>> {
+        fn read(&self, key: &str) -> Option<Vec<u8>> {
+            if key.contains(ANSWERS) {
+                return None;
+            }
             serde_json::to_vec(self.0.lock().unwrap().0.as_ref()?).ok()
         }
-        fn write(&self, _: &str, _: &[u8]) -> io::Result<()> {
-            panic!("the session is another program's to write");
+        fn write(&self, key: &str, _: &[u8]) -> io::Result<()> {
+            assert!(key.contains(ANSWERS), "the session is another program's to write");
+            Ok(())
         }
         fn remove(&self, _: &str) {
             panic!("the session is another program's to forget");
+        }
+        fn clear(&self, folder: &str, _: Duration) {
+            assert!(folder.contains(ANSWERS), "the session is another program's to forget");
         }
     }
 
@@ -594,8 +699,19 @@ mod tests {
         place.0.lock().unwrap().1.clear();
         assert!(ask(&idle).now_or_never().unwrap().is_ok());
         assert!(place.0.lock().unwrap().1.iter().all(|sent| sent == "name=new"));
+        // Nor by a window that checks again who he is.
+        let waited = Client::of(place.clone(), named("old"));
+        place.0.lock().unwrap().1.clear();
+        let entered = Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, Some(waited), |_| {});
+        assert!(entered.now_or_never().unwrap().is_ok() && place.0.lock().unwrap().1.iter().all(|sent| sent == "name=new"));
+        // Another account signed in beside this window: its session answers nothing of what this one shows, and is not taken.
+        let mine = Client::of(place.clone(), named("new"));
+        assert!(mine.open().now_or_never().unwrap().is_ok());
+        place.0.lock().unwrap().0 = Some(named("other"));
+        assert_eq!(ask(&mine).now_or_never().unwrap().unwrap_err(), Error::SignedOut);
+        assert_eq!((mine.owner().as_deref(), mine.mark()), (Some("a"), named("new").mark()));
         // Over for good: nothing of the kept session is forgotten here (`Lodger::remove` would panic).
         place.0.lock().unwrap().0 = Some(named("gone"));
-        assert!(Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, |_| {}).now_or_never().unwrap().is_err());
+        assert!(Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, None, |_| {}).now_or_never().unwrap().is_err());
     }
 }

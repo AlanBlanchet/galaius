@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use galaius_ui_core::api::{Conversation, RunState, BY_AGENTS};
 use galaius_ui_core::lists::{Listed as _, Named, Project};
 use galaius_ui_core::roster;
+use galaius_ui_core::state::Effect;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::Scrollbar;
@@ -15,7 +16,7 @@ use crate::kit::{Drawn, Pressed as _};
 use crate::places::NEW;
 use crate::ring;
 use crate::tour::Spot;
-use crate::view::{ago, error_words, stands, Galaius, Words, PAGE_AHEAD};
+use crate::view::{ago, error_words, stands, Galaius, Words, LATE, PAGE_AHEAD};
 use crate::words::{fill, Words as _};
 
 /// A line's height.
@@ -122,11 +123,12 @@ impl Galaius {
                     .items_center()
                     .gap(size.s4)
                     .child(div().min_w_0().truncate().text_color(colour.text_strong).map(|name| if self.phone { name.text_size(size.heading).line_height(size.heading_line).font_family(self.theme.heading_font.clone()) } else { name.flex_1().text_size(size.body).font_weight(FontWeight::SEMIBOLD) }).child(language.all_projects()))
+                    .children(self.late(cx).then(|| self.updating("list-updating", language)))
                     .child(self.glyph("new", IconName::Plus, language.new_project()).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(NEW, window, cx))))
                     // A phone's head holds its keys too.
                     .when(self.phone, |head| head.child(div().flex_1()).when(!self.every, |head| head.child(started(cx))).child(find(cx)).child(if self.every { bins(cx) } else { order(cx) })),
             )
-            .when(self.phone && (self.finding || every), |list| list.child(div().flex_none().px(size.s12).pb(size.s8).flex().items_center().gap(size.s4).children(only(cx)).child(Input::new(&self.search).large().cleanable(true))))
+            .when(self.phone && (self.finding || every), |list| list.child(div().flex_none().px(size.s12).pb(size.s8).flex().items_center().gap(size.s4).children(only(cx)).child(self.emptied(Input::new(&self.search).large(), &self.search, language, cx))))
             .when(!self.phone, |list| list.child(
                 div()
                     .flex_none()
@@ -137,7 +139,7 @@ impl Galaius {
                     .gap(size.s4)
                     .children(only(cx))
                     .child(if self.finding || every {
-                        div().flex_1().min_w_0().pl(size.s4).child(Input::new(&self.search).large().cleanable(true)).into_any_element()
+                        div().flex_1().min_w_0().pl(size.s4).child(self.emptied(Input::new(&self.search).large(), &self.search, language, cx)).into_any_element()
                     } else {
                         div().flex_1().pl(px(40.0)).flex().child(div().relative().child(find(cx)).child(self.spots.at(Spot::Search))).into_any_element()
                     })
@@ -147,11 +149,26 @@ impl Galaius {
             ))
             // A failed read is said on this one line: the rows keep their place.
             .children(error.map(|words| {
-                let whole = words.clone();
-                div().id("list-error").flex_none().px(size.s16).pb(size.s8).truncate().text_size(size.caption).text_color(colour.warning).child(words).tooltip(move |_, cx| cx.new(|_| Words(whole.clone(), px(0.0))).into())
+                self.unread("list-error", words, language, cx.listener(|view, _: &ClickEvent, _, cx| view.ask_again(cx))).flex_none().px(size.s16).pb(size.s8).text_size(size.caption)
             }))
             .child(if every { self.conversations(window, cx) } else { self.project_lines(cx) })
             .into_any_element()
+    }
+
+    /// What he sees of his lists is still what was kept of them, and that lasts.
+    pub(crate) fn late(&self, cx: &App) -> bool {
+        let kept = self.listed_after.is_none() && self.state.list_error.is_none() && !self.state.conversations.is_empty();
+        let feeds = [(self.projects.read(cx).aged(), self.projects.read(cx).error()), (self.waiting.read(cx).aged(), self.waiting.read(cx).error())];
+        self.reads.is_some() && self.opened.elapsed() > LATE && (kept || feeds.iter().any(|(aged, error)| *aged && error.is_none()))
+    }
+
+    /// His lists read again, at his press.
+    pub(crate) fn ask_again(&mut self, cx: &mut Context<Self>) {
+        self.state.list_error = None;
+        self.run(Effect::List { follow: None }, cx);
+        self.follow(cx);
+        self.list_changed(cx);
+        cx.notify();
     }
 
     /// What this page is for.
@@ -218,7 +235,8 @@ impl Galaius {
         let now = Utc::now();
         let (projects, waiting) = (self.projects.read(cx).rows().to_vec(), self.waiting.read(cx).rows().to_vec());
         if !self.projects.read(cx).known() {
-            return self.places(LINE).into_any_element();
+            // Failed: said over them, never drawn as on its way.
+            return if self.projects.read(cx).error().is_some() { div().flex_1().into_any_element() } else { self.places(LINE).into_any_element() };
         }
         let mut lines = roster::lines(&projects, &self.state.conversations, &waiting);
         if self.by_name {

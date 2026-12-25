@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use galaius_ui_core::client::Error;
 use galaius_ui_core::lists::{All, Listed};
 use gpui_kit::*;
@@ -19,6 +20,8 @@ pub struct Feed<T> {
     /// None: not read yet.
     rows: Option<Vec<T>>,
     error: Option<Error>,
+    /// Its rows are the ones kept from an earlier start: the server has not said yet what they are now.
+    aged: bool,
     /// The rows he sent away and where they stood, until the server says so too: a read meanwhile still holds them.
     leaving: Vec<(usize, T)>,
     reading: Task<()>,
@@ -28,7 +31,7 @@ impl<T: Listed> EventEmitter<Over> for Feed<T> {}
 
 impl<T: Listed> Feed<T> {
     pub fn new() -> Self {
-        Self { reads: None, rows: None, error: None, leaving: Vec::new(), reading: Task::ready(()) }
+        Self { reads: None, rows: None, error: None, aged: false, leaving: Vec::new(), reading: Task::ready(()) }
     }
 
     pub fn rows(&self) -> &[T] {
@@ -37,6 +40,10 @@ impl<T: Listed> Feed<T> {
 
     pub fn known(&self) -> bool {
         self.rows.is_some()
+    }
+
+    pub fn aged(&self) -> bool {
+        self.aged
     }
 
     pub fn error(&self) -> Option<&Error> {
@@ -52,11 +59,23 @@ impl<T: Listed> Feed<T> {
         self.rows().iter().filter(|row| row.waits()).count()
     }
 
+    /// Not read yet: the rows its server said last stand meanwhile, when they are kept.
+    pub fn stand(&mut self, reads: &HisReads, cx: &mut Context<Self>) {
+        if self.rows.is_some() {
+            return;
+        }
+        if let Some(Ok(rows)) = reads.kept().ask(All::<T>::of(reads.workspace())).now_or_never() {
+            (self.rows, self.aged) = (Some(rows.into()), true);
+            cx.notify();
+        }
+    }
+
     /// Read now, and `again` and again (else that once). Another person's rows are gone at once.
     pub fn follow(&mut self, reads: HisReads, again: bool, cx: &mut Context<Self>) {
-        if self.reads.as_ref().is_some_and(|held| held.workspace() != reads.workspace()) {
+        if self.reads.as_ref().is_some_and(|held| !held.is_as(&reads)) {
             self.rows = None;
         }
+        self.stand(&reads, cx);
         self.reads = Some(reads.clone());
         self.reading = cx.spawn(async move |feed, cx| loop {
             let read = reads.ask(All::<T>::of(reads.workspace())).await;
@@ -71,8 +90,9 @@ impl<T: Listed> Feed<T> {
     pub fn read(&mut self, read: Result<Vec<T>, Error>, cx: &mut Context<Self>) {
         match read {
             Ok(mut rows) => {
+                let aged = std::mem::take(&mut self.aged);
                 rows.retain(|row| self.leaving.iter().all(|(_, left)| left.id() != row.id()));
-                if self.error.take().is_none() && self.rows.as_ref() == Some(&rows) {
+                if self.error.take().is_none() && self.rows.as_ref() == Some(&rows) && !aged {
                     return;
                 }
                 self.rows = Some(rows);

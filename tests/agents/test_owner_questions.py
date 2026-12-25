@@ -4,6 +4,7 @@ and closes on the one message of his that carries its answer id (owner 2026-11-0
 
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,8 @@ from galaius.agents import registry as reg
 from galaius.agents.catalog import relations
 from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.machine.connection.store import MachineFile
+from galaius.machine.projects.workspace_copy import WorkspaceRefused, WorkspaceTransfers
+from galaius.media.files import NewsFiles
 from tests.support import ScriptedProvider, install_provider, register_run, use_policy
 
 SUBJECT = "base de données preprod (serveur galaius)"
@@ -205,12 +208,19 @@ MACHINE = "7f0f6c54-54f4-4a0c-8a3e-0f7f4b6f2f10"
 CHARTS = "Graphic charts of the site", "Ten charts are ready to read.", "You pick the one to build.", "only_he_can"
 
 
+#: What reached Galaius, by key.
+SENT: list[tuple[str, bytes]] = []
+
+
 @pytest.fixture
 def folder(tmp_path, monkeypatch) -> Path:
     """The telling run's working folder, on a computer linked to an account."""
     register_run("main-1", name="main")
     _asking(monkeypatch, "main-1")
-    monkeypatch.setattr(MachineFile, "read", staticmethod(lambda _path: SimpleNamespace(machine_id=MACHINE, server_url="https://app.example")))
+    monkeypatch.setattr(MachineFile, "read", staticmethod(lambda _path: SimpleNamespace(machine_id=MACHINE, server_url="https://app.example",
+                                                                                         endpoint=lambda path: f"https://app.example{path}", authorization={})))
+    monkeypatch.setattr(WorkspaceTransfers, "push_file", lambda _self, key, source: SENT.append((key, source.read_bytes())))
+    SENT.clear()
     (own := tmp_path / "own").mkdir()
     monkeypatch.chdir(own)
     return own
@@ -239,6 +249,23 @@ async def test_a_news_comes_with_its_files_kept_for_the_web(folder, names):
         (folder / name).write_bytes(b"changed afterwards")
         assert reg.RunFiles.path("main-1", file.key).read_bytes() == name.encode() and file.size == len(name.encode())
         assert reg.RunFiles.handed_over("main-1", file.key, MACHINE)
+    assert "kept by Galaius" in said and "NOT kept" not in said and [key for key, _bytes in SENT] == [file.key for file in news.files]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sent", "why"), [
+    pytest.param(lambda: time.sleep(30), "still being sent", id="a slow line"),
+    pytest.param(lambda: (_ for _ in ()).throw(WorkspaceRefused("transfer_failed", "its hourly limit is spent")), "its hourly limit is spent", id="refused"),
+    pytest.param(lambda: (_ for _ in ()).throw(httpx.ConnectError("no route")), "Galaius was not reached", id="offline"),
+])
+async def test_a_file_galaius_does_not_hold_yet_is_said_so_and_the_news_goes(folder, monkeypatch, sent, why):
+    """Owner 2026-12-25: a news' PDF did not open; its agent had been told it was there."""
+    monkeypatch.setattr(WorkspaceTransfers, "push_file", lambda _self, _key, _source: sent())
+    monkeypatch.setattr(NewsFiles, "SENT_WITHIN", 0.2)
+    (folder / "deck.pdf").write_bytes(b"%PDF deck")
+    said = await tools_agents.tell_owner(*CHARTS, files=["deck.pdf"])
+    assert said.startswith("Told the owner") and f"NOT kept by Galaius yet: deck.pdf ({why})" in said
+    assert [file.name for file in reg.get_run("main-1").asking[0].files] == ["deck.pdf"]
 
 
 @pytest.mark.asyncio

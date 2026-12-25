@@ -12,6 +12,7 @@ pub mod merge;
 pub mod places;
 pub mod platform;
 pub mod reads;
+pub mod shelf;
 #[cfg(not(target_family = "wasm"))]
 pub mod signin;
 pub mod state;

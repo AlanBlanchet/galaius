@@ -4,9 +4,12 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt as _, StreamExt as _};
 use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunsOn, Teammate, Turn, TurnAsked, Worker, Workers};
-use galaius_ui_core::client::encode;
+use galaius_ui_core::client::{encode, Error};
 use galaius_ui_core::lists::{Listed as _, Named};
+use galaius_ui_core::platform::Pending;
 use galaius_ui_core::roster;
 use galaius_ui_core::state::Live;
 use gpui_kit::assets::IconName;
@@ -18,7 +21,7 @@ use crate::about::Card;
 use crate::kit::{Drawn, Pressed as _};
 use crate::places::on_web;
 use crate::room;
-use crate::view::{since, state_words, whole_ask, Galaius, Pane, Words};
+use crate::view::{error_words, HisReads, since, state_words, whole_ask, Galaius, Pane, Words};
 use crate::words::{fill, Words as _};
 
 /// How often what stands beside a conversation is read again.
@@ -38,8 +41,10 @@ pub struct Beside {
     /// What is planned for the newest one, and whether each line of it is asked for.
     pub(crate) turn: Option<Turn>,
     pub(crate) every_line: bool,
-    /// Its requests are read, its agents too.
+    /// Its requests are read; its agents too; why the last read of either failed.
+    known_asked: bool,
     known: bool,
+    unread: Option<Error>,
     every_worker: bool,
     pub(crate) every_news: bool,
     reading: Option<Task<()>>,
@@ -53,6 +58,13 @@ pub struct Beside {
     pub(crate) reads_aboard: Option<Task<()>>,
     /// The card open over the page.
     pub(crate) card: Option<Card>,
+}
+
+/// One answer about what stands beside a conversation.
+enum Heard {
+    Requests(Result<RequestPage, Error>),
+    Turn(Result<Turn, Error>),
+    Workers(Result<Vec<Worker>, Error>),
 }
 
 impl Beside {
@@ -107,14 +119,30 @@ impl Galaius {
         self.in_project = true;
         self.read_aboard(cx);
         self.show(crate::view::Screen::Chat, cx);
-        // Its conversation may be further down than the list is read.
+        self.seek_main(project, cx);
+    }
+
+    /// The conversation of `project`, further down than the list is read: opened when it is found.
+    fn seek_main(&mut self, project: Named, cx: &mut Context<Self>) {
+        self.seeking = None;
         let (Some(reads), true) = (self.reads.clone(), self.project(&project.id, cx).is_some_and(|project| project.last_activity_at.is_some())) else { return };
         let asked = reads.ask(galaius_ui_core::api::Listing { workspace: reads.workspace().to_owned(), project: Some(project.id.clone()), query: String::new(), before: None });
+        self.seeking = Some(None);
+        cx.notify();
         cx.spawn(async move |view, cx| {
-            let Ok(rows) = asked.await else { return };
+            let rows = asked.await;
             let _ = view.update(cx, |view, cx| {
                 let waits = view.in_project && view.state.selected.is_none() && view.state.project.as_ref().is_some_and(|held| held.id == project.id);
-                if let Some(row) = roster::main(&project.id, &rows).filter(|_| waits).cloned() {
+                if !waits {
+                    return;
+                }
+                cx.notify();
+                let rows = match rows {
+                    Ok(rows) => rows,
+                    Err(error) => return view.seeking = Some(Some(error)),
+                };
+                view.seeking = None;
+                if let Some(row) = roster::main(&project.id, &rows).cloned() {
                     let run = row.open_as().to_owned();
                     view.state.visiting = Some(row);
                     view.receive(galaius_ui_core::state::Event::Selected(run), cx);
@@ -122,6 +150,19 @@ impl Galaius {
             });
         })
         .detach();
+    }
+
+    /// A project he opened whose conversation is looked for, or could not be.
+    pub(crate) fn sought(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (language, seeking) = (self.language, self.seeking.as_ref().filter(|_| self.in_project && self.state.selected.is_none())?);
+        let Some(error) = seeking else { return Some(self.skeleton().into_any_element()) };
+        let why = fill(language.not_updated(), error_words(error, false, language));
+        let again = cx.listener(|view, _: &ClickEvent, _, cx| {
+            if let Some(project) = view.state.project.clone() {
+                view.seek_main(project, cx);
+            }
+        });
+        Some(div().absolute().inset_0().p(self.theme.size.s16).flex().items_center().justify_center().child(self.unread("project-unread", why, language, again)).into_any_element())
     }
 
     /// The open conversation left for his projects.
@@ -138,71 +179,87 @@ impl Galaius {
         self.beside = Beside::default();
         self.read_about(cx);
         self.read_aboard(cx);
+        // Its last answers first, then each of the server's as it comes: one that is slow holds back none of the others.
+        if let Some(reads) = self.reads.clone() {
+            let (requests, turn, workers) = self.ask_beside(&reads.kept(), &run);
+            for heard in [requests.map(Heard::Requests).now_or_never(), turn.map(Heard::Turn).now_or_never(), workers.map(Heard::Workers).now_or_never()].into_iter().flatten() {
+                self.hears(heard, true, cx);
+            }
+        }
         self.beside.reading = Some(cx.spawn(async move |view, cx| loop {
-            let Ok(asked) = view.read_with(cx, |view, _| {
-                let reads = view.reads.clone()?;
-                let open = view.state.selected_conversation();
-                let at_work = open.map(|open| open.at_work.clone()).unwrap_or_default();
-                let machine = open.and_then(|open| open.machine_id.clone().or(open.host_id.clone()));
-                let workspace = reads.workspace().to_owned();
-                let requests = reads.ask(Requests { workspace: workspace.clone(), run: run.clone(), before: None });
-                let turn = reads.ask(TurnAsked { workspace: workspace.clone(), run: run.clone() });
-                let crew = {
-                    let run = run.clone();
-                    async move {
-                        if at_work.is_empty() {
-                            return Ok(Vec::new());
-                        }
-                        // Its PC says who works; one that does not answer: what the server keeps of them.
-                        if let Some(machine) = machine {
-                            if let Ok(workers) = reads.ask(Workers { workspace: workspace.clone(), machine, runs: at_work }).await {
-                                return Ok(workers);
-                            }
-                        }
-                        reads.ask(Crew { workspace, run }).await
-                    }
-                };
-                Some((requests, turn, crew))
-            }) else {
-                return;
-            };
+            let Ok(asked) = view.read_with(cx, |view, _| Some(view.ask_beside(view.reads.as_ref()?, &run))) else { return };
             if let Some((requests, turn, workers)) = asked {
-                let requests = requests.await;
-                let workers = workers.await;
-                let turn = turn.await;
-                let told = view.update(cx, |view, cx| {
-                    let beside = &mut view.beside;
-                    beside.known = true;
-                    if let Ok(page) = requests {
-                        beside.asks(page);
+                let mut answers: FuturesUnordered<_> = [requests.map(Heard::Requests).boxed_local(), turn.map(Heard::Turn).boxed_local(), workers.map(Heard::Workers).boxed_local()].into_iter().collect();
+                while let Some(heard) = answers.next().await {
+                    if view.update(cx, |view, cx| view.hears(heard, false, cx)).is_err() {
+                        return;
                     }
-                    if let Ok(turn) = turn {
-                        beside.turn = Some(turn);
-                    }
-                    if let Ok(mut workers) = workers {
-                        workers.retain(|worker| worker.stands().is_some_and(|state| !state.ended()));
-                        // The agent he talks to first, then the others in the order they began.
-                        let open = view.state.selected_conversation().cloned();
-                        let leads = |worker: &Worker| open.as_ref().is_some_and(|open| open.is(&worker.run_id));
-                        let going = open.as_ref().is_some_and(|open| !view.state.state_of(open, Utc::now()).ended());
-                        workers.retain(|worker| !leads(worker));
-                        workers.sort_by(|one, other| one.started_at.unwrap_or(0.0).total_cmp(&other.started_at.unwrap_or(0.0)).then_with(|| one.run_id.cmp(&other.run_id)));
-                        if let Some(open) = open.filter(|_| going) {
-                            workers.insert(0, Worker { run_id: open.open_as().to_owned(), name: String::new(), role: Some(LEAD.into()), task: beside.asked.last().map(|asked| asked.words.clone()), state: Some(RunState::Working), status: None, started_at: None, last_at: Some(open.moved_at().timestamp() as f64), label: None, uses: None });
-                        }
-                        beside.workers = workers;
-                    }
-                    // What goes on has its rows at the conversation's end and over its work.
-                    view.rows_changed(false);
-                    view.keep_time(cx);
-                    cx.notify();
-                });
-                if told.is_err() {
-                    return;
                 }
             }
             cx.background_executor().timer(EVERY).await;
         }));
+    }
+
+    /// What he asked in `run`, what is planned for the newest of it, and who works on it.
+    fn ask_beside(&self, reads: &HisReads, run: &str) -> (Pending<Result<RequestPage, Error>>, Pending<Result<Turn, Error>>, Pending<Result<Vec<Worker>, Error>>) {
+        let (workspace, run) = (reads.workspace().to_owned(), run.to_owned());
+        let open = self.state.selected_conversation();
+        let at_work = open.map(|open| open.at_work.clone()).unwrap_or_default();
+        let machine = open.and_then(|open| open.machine_id.clone().or(open.host_id.clone()));
+        let requests = reads.ask(Requests { workspace: workspace.clone(), run: run.clone(), before: None });
+        let turn = reads.ask(TurnAsked { workspace: workspace.clone(), run: run.clone() });
+        let reads = reads.clone();
+        let workers = async move {
+            if at_work.is_empty() {
+                return Ok(Vec::new());
+            }
+            // Its PC says who works; one that does not answer: what the server keeps of them.
+            if let Some(machine) = machine {
+                if let Ok(workers) = reads.ask(Workers { workspace: workspace.clone(), machine, runs: at_work }).await {
+                    return Ok(workers);
+                }
+            }
+            reads.ask(Crew { workspace, run }).await
+        };
+        (requests, turn, Box::pin(workers))
+    }
+
+    /// `kept`: from an earlier time, so nothing kept is no failure.
+    fn hears(&mut self, heard: Heard, kept: bool, cx: &mut Context<Self>) {
+        let beside = &mut self.beside;
+        match heard {
+            Heard::Requests(Ok(page)) => {
+                (beside.known_asked, beside.unread) = (true, None);
+                beside.asks(page);
+                let task = beside.asked.last().map(|asked| asked.words.clone());
+                if let Some(lead) = beside.workers.first_mut().filter(|worker| worker.role.as_deref() == Some(LEAD)) {
+                    lead.task = task;
+                }
+            }
+            Heard::Turn(Ok(turn)) => beside.turn = Some(turn),
+            Heard::Workers(Ok(workers)) => self.at_work(workers),
+            Heard::Requests(Err(error)) | Heard::Workers(Err(error)) if !kept => beside.unread = Some(error),
+            _ => return,
+        }
+        // What goes on has its rows at the conversation's end and over its work.
+        self.rows_changed(false);
+        self.keep_time(cx);
+        cx.notify();
+    }
+
+    fn at_work(&mut self, mut workers: Vec<Worker>) {
+        self.beside.known = true;
+        workers.retain(|worker| worker.stands().is_some_and(|state| !state.ended()));
+        // The agent he talks to first, then the others in the order they began.
+        let open = self.state.selected_conversation().cloned();
+        let leads = |worker: &Worker| open.as_ref().is_some_and(|open| open.is(&worker.run_id));
+        let going = open.as_ref().is_some_and(|open| !self.state.state_of(open, Utc::now()).ended());
+        workers.retain(|worker| !leads(worker));
+        workers.sort_by(|one, other| one.started_at.unwrap_or(0.0).total_cmp(&other.started_at.unwrap_or(0.0)).then_with(|| one.run_id.cmp(&other.run_id)));
+        if let Some(open) = open.filter(|_| going) {
+            workers.insert(0, Worker { run_id: open.open_as().to_owned(), name: String::new(), role: Some(LEAD.into()), task: self.beside.asked.last().map(|asked| asked.words.clone()), state: Some(RunState::Working), status: None, started_at: None, last_at: Some(open.moved_at().timestamp() as f64), label: None, uses: None });
+        }
+        self.beside.workers = workers;
     }
 
     fn read_earlier(&mut self, cx: &mut Context<Self>) {
@@ -493,7 +550,14 @@ impl Galaius {
             .collect();
         let (many, waiting) = (beside.workers.len(), beside.waiting());
         let count = (many > 0).then(|| if waiting > 0 { format!("{many} · {}", fill(language.in_wait(), waiting)) } else { many.to_string() });
-        let known = beside.known;
+        let (known_asked, known, failed) = (beside.known_asked, beside.known, beside.unread.is_some());
+        let unread = beside.unread.as_ref().map(|error| fill(language.not_updated(), error_words(error, false, language)));
+        let unread = unread.map(|why| self.unread("side-unread", why, language, cx.listener(|view, _: &ClickEvent, _, cx| {
+            if let Some(open) = view.state.selected.clone() {
+                view.read_beside(open, cx);
+                cx.notify();
+            }
+        })));
         div()
             .id("side-asked")
             .size_full()
@@ -501,10 +565,13 @@ impl Galaius {
             .flex()
             .flex_col()
             .child(self.side_title(language.your_requests(), None).pb(size.s4))
-            .when(known && asked.is_empty(), |side| side.child(div().text_color(colour.text_weak).child(language.nothing_requested())))
+            .children(unread)
+            .when(!known_asked && !failed, |side| side.child(div().w_full().h(px(76.0)).overflow_hidden().child(self.places(32.0))))
+            .when(known_asked && asked.is_empty(), |side| side.child(div().text_color(colour.text_weak).child(language.nothing_requested())))
             .children(asked)
             .when(beside.earlier.is_some(), |side| side.child(div().flex().pl(px(20.0)).pt(size.s4).child(self.link("earlier", language.earlier()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.read_earlier(cx))))))
             .child(self.side_title(language.at_work(), count).pt(size.s16).pb(size.s8))
+            .when(!known && !failed, |side| side.child(div().w_full().h(px(76.0)).overflow_hidden().child(self.places(32.0))))
             .when(known && many == 0, |side| side.child(div().text_color(colour.text_weak).child(language.nobody())))
             .children(workers)
             .when(many > shown, |side| {

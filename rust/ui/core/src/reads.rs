@@ -4,6 +4,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use web_time::Instant;
 
 use crate::ahead::{Ahead, Read};
@@ -42,12 +43,29 @@ pub struct Reads<P, C> {
     client: Client<P>,
     clock: C,
     workspace: String,
+    /// The account they are of, as it was known when they began.
+    owner: Option<String>,
     ahead: Rc<Ahead>,
 }
 
 impl<P: Platform, C: Clock> Reads<P, C> {
     pub fn new(client: Client<P>, clock: C, workspace: String) -> Self {
-        Self { client, clock, workspace, ahead: Rc::default() }
+        Self { owner: client.owner(), client, clock, workspace, ahead: Rc::default() }
+    }
+
+    /// The same reads, answered at once by what is kept of his: what a screen opens on before the server's answer.
+    pub fn kept(&self) -> Self {
+        Self { client: self.client.kept(), ..self.clone() }
+    }
+
+    /// Whether what `other` read may stand here: the same account's, of the same workspace.
+    pub fn is_as(&self, other: &Self) -> bool {
+        (&self.owner, &self.workspace) == (&other.owner, &other.workspace)
+    }
+
+    /// The session its server last answered (`Session::mark`).
+    pub fn mark(&self) -> Option<String> {
+        self.client.mark()
     }
 
     pub fn workspace(&self) -> &str {
@@ -149,6 +167,11 @@ impl<P: Platform, C: Clock> Reads<P, C> {
                 }
             }
             Effect::Follow(run) => {
+                if let Some(Ok(page)) = self.client.kept().first_page(self.workspace.clone(), run.clone(), None).now_or_never() {
+                    if !say(Event::Stream(stream::Update::Kept { run: run.clone(), lines: page.events.lines() })) {
+                        return;
+                    }
+                }
                 let first = self.ahead.take(&run).await;
                 stream::follow(self.client, self.clock, self.workspace, run, machine, first, |update| say(Event::Stream(update))).await;
             }

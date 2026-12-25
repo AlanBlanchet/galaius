@@ -7,10 +7,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{Account, Bootstrap, Channel, Conversation, ItemKind, RunState, TranscriptItem, TranscriptPage};
-use crate::client::{Error, LIST_PAGE};
+use crate::client::{Error, Server, Session, LIST_PAGE};
 use crate::lists::Named;
 use crate::merge;
-use crate::platform::Kept;
+use crate::platform::{Kept, Store};
 use crate::stream::Update;
 
 /// The conversations opened lately whose lines are kept: opened again, they show at once while the stream is read.
@@ -76,6 +76,23 @@ pub struct Snapshot {
     pub total: Option<u64>,
     pub selected: Option<String>,
     pub held: Vec<Held>,
+    /// The session it was shown with (`Session::mark`): the only one it is shown to before its server says whose it is.
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
+impl Snapshot {
+    /// What stands at once for `session`: only what was shown with that very one. A web page beside this program may have
+    /// put another account's in its place.
+    pub fn of_session(store: &impl Store, server: &Server, session: &Session) -> Option<Self> {
+        let mark = session.mark()?;
+        Self::load(store, server).filter(|shown| shown.session.as_deref() == Some(mark.as_str()))
+    }
+
+    /// What stands once the server has said who he is.
+    pub fn of_person(store: &impl Store, server: &Server, who: &Bootstrap) -> Option<Self> {
+        Self::load(store, server).filter(|shown| shown.workspace.as_deref() == Some(who.current_workspace_id.as_str()) && shown.account.as_ref().is_some_and(|account| account.account_id == who.account.account_id))
+    }
 }
 
 /// Kept beside the session it was shown with (readable by its user alone), so it is never shown under another settings
@@ -251,7 +268,15 @@ impl State {
             total: self.total,
             selected: self.selected.clone(),
             held,
+            session: None,
         }
+    }
+
+    /// His list as an earlier start left it, nothing being shown yet.
+    pub fn recall(&mut self, snapshot: Snapshot) {
+        (self.account, self.workspace) = (snapshot.account, snapshot.workspace);
+        (self.conversations, self.total) = (snapshot.conversations, snapshot.total);
+        self.held = snapshot.held.into_iter().take(HELD).collect();
     }
 
     /// `run` opened from another screen, which names it `title`.
@@ -266,8 +291,9 @@ impl State {
         match event {
             Event::SignedIn(bootstrap) => {
                 self.phase = Phase::Ready;
-                if self.workspace.as_deref() != Some(bootstrap.current_workspace_id.as_str()) {
-                    // A snapshot of another workspace (or account) is not his list here.
+                let same = self.account.as_ref().is_some_and(|account| account.account_id == bootstrap.account.account_id);
+                if !same || self.workspace.as_deref() != Some(bootstrap.current_workspace_id.as_str()) {
+                    // What another account was shown, or another workspace's list, is not his here.
                     self.conversations.clear();
                     self.total = None;
                     self.held.clear();
@@ -367,7 +393,7 @@ impl State {
             }
             Event::Stream(update) => {
                 let about = match &update {
-                    Update::Opened { run, .. } | Update::More { run, .. } | Update::Failed { run, .. } => run,
+                    Update::Opened { run, .. } | Update::Kept { run, .. } | Update::More { run, .. } | Update::Failed { run, .. } => run,
                 };
                 if self.selected.as_deref() != Some(about.as_str()) {
                     return Effect::None; // a follower of a conversation he left
@@ -379,6 +405,12 @@ impl State {
                         self.channel = Some(channel);
                         self.prepended = 0;
                         self.live = Live::Following;
+                    }
+                    // What stands was read in this start, or is the same: never older lines over newer ones.
+                    Update::Kept { lines, .. } => {
+                        if self.lines.is_empty() && self.live == Live::Opening {
+                            self.lines = merge::tidy(lines);
+                        }
                     }
                     Update::More { lines, .. } => {
                         merge::append(&mut self.lines, lines);
@@ -652,6 +684,23 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_opens_on_the_lines_kept_of_it_and_they_never_replace_newer_ones() {
+        let kept = |run: &str| Event::Stream(Update::Kept { run: run.into(), lines: vec![line("before")] });
+        let mut state = State::default();
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 1)])));
+        state.apply(Event::Selected("a".into()));
+        state.apply(kept("b"));
+        assert!(texts(&state).is_empty());
+        state.apply(kept("a"));
+        // Still being opened: nothing is sent to it, nor read above, until the server answered.
+        assert_eq!(state.want_older(), Effect::None);
+        assert_eq!((texts(&state), &state.live, state.channel.is_none()), (vec!["before"], &Live::Opening, true));
+        state.apply(opened("a", &["now"], None));
+        state.apply(kept("a"));
+        assert_eq!(texts(&state), ["now"]);
+    }
+
+    #[test]
     fn a_conversation_that_went_on_opens_where_it_went_on() {
         let mut state = State::default();
         state.visiting = Some(Conversation { latest: Some("now".into()), ..Conversation::named("first".into(), "Shop".into()) });
@@ -861,22 +910,55 @@ mod tests {
         let mut state = State::starting(Some(snapshot));
         assert_eq!((state.phase.clone(), state.conversations.len(), texts(&state), state.history.clone()), (Phase::Ready, 2, vec!["hello"], History::From(42)));
         assert_eq!(state.live, Live::Opening);
+        let account = |id: &str| Account { account_id: id.into(), email: "x@example.com".into(), display_name: None, locale: None };
         let bootstrap = |workspace: &str| Bootstrap {
-            account: Account { account_id: "x".into(), email: "x@example.com".into(), display_name: None, locale: None },
+            account: account("x"),
             workspaces: vec![],
             current_workspace_id: workspace.into(),
             csrf_token: String::new(),
             session_expires_at: Utc::now(),
         };
-        state.workspace = Some("w".into());
+        (state.workspace, state.account) = (Some("w".into()), Some(account("x")));
         assert_eq!(state.apply(Event::SignedIn(bootstrap("w"))), Effect::List { follow: Some("a".into()) });
         assert_eq!((state.selected.as_deref(), texts(&state)), (Some("a"), vec!["hello"]));
-        // Another workspace's snapshot is not shown as this one's list.
-        let mut other = State::starting(Some(first.snapshot()));
-        other.workspace = Some("w".into());
-        other.apply(Event::SignedIn(bootstrap("elsewhere")));
-        assert!(other.conversations.is_empty() && other.selected.is_none() && other.lines.is_empty());
+        // Another workspace's snapshot is not shown as this one's list, nor another account's in the same one.
+        for (workspace, id) in [("elsewhere", "x"), ("w", "y")] {
+            let mut other = State::starting(Some(first.snapshot()));
+            (other.workspace, other.account) = (Some("w".into()), Some(account(id)));
+            other.apply(Event::SignedIn(bootstrap(workspace)));
+            assert!(other.conversations.is_empty() && other.selected.is_none() && other.lines.is_empty());
+        }
         assert_eq!(State::starting(None).phase, Phase::Starting);
+    }
+
+    #[test]
+    fn a_start_shows_the_last_snapshot_to_the_session_it_was_shown_with_alone() {
+        #[derive(Clone, Default)]
+        struct One(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Store for One {
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                Some(self.0.lock().unwrap().clone())
+            }
+            fn write(&self, _: &str, bytes: &[u8]) -> std::io::Result<()> {
+                *self.0.lock().unwrap() = bytes.into();
+                Ok(())
+            }
+            fn remove(&self, _: &str) {}
+            fn clear(&self, _: &str, _: std::time::Duration) {}
+        }
+        let (store, server) = (One::default(), Server::from("https://galaius.example"));
+        let with = |token: &str| Session { token: token.into(), ..Session::of_page(&server) };
+        let account = |id: &str| Account { account_id: id.into(), email: "x@example.com".into(), display_name: None, locale: None };
+        let who = |id: &str| Bootstrap { account: account(id), workspaces: vec![], current_workspace_id: "w".into(), csrf_token: String::new(), session_expires_at: Utc::now() };
+        let shown = |session: Option<String>| Snapshot { session, account: Some(account("me")), workspace: Some("w".into()), ..State::default().snapshot() };
+        shown(with("one").mark()).save(&store, &server).unwrap();
+        assert!(!String::from_utf8(store.0.lock().unwrap().clone()).unwrap().contains("one"), "the session itself is not written");
+        // Renewed or another account's, a session tells by itself of no one: the server's word is waited for.
+        assert_eq!(["one", "two", ""].map(|token| Snapshot::of_session(&store, &server, &with(token)).is_some()), [true, false, false]);
+        assert_eq!(["me", "you"].map(|id| Snapshot::of_person(&store, &server, &who(id)).is_some()), [true, false]);
+        // One written before sessions were told apart, and one shown with none.
+        shown(None).save(&store, &server).unwrap();
+        assert!(Snapshot::of_session(&store, &server, &with("")).is_none());
     }
 
     #[test]

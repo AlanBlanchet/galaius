@@ -55,7 +55,7 @@ impl Transport for Web {
             let answer: Response = JsFuture::from(sent?).await?.unchecked_into();
             let status = answer.status();
             let body = JsFuture::from(answer.array_buffer()?).await?;
-            read(Reply { status, body: js_sys::Uint8Array::new(&body).to_vec(), cookies: None })
+            read(Reply { status, body: js_sys::Uint8Array::new(&body).to_vec(), cookies: None, version: answer.headers().get("etag").ok().flatten() })
         }
         .boxed_local()
     }
@@ -73,6 +73,13 @@ impl Store for Web {
 
     fn remove(&self, key: &str) {
         let _ = storage().map(|storage| storage.remove_item(key));
+    }
+
+    /// What is kept here ends with the tab: only « everything » has something to forget.
+    fn clear(&self, folder: &str, older: Duration) {
+        let Some(storage) = storage().filter(|_| older.is_zero()) else { return };
+        let keys: Vec<String> = (0..storage.length().unwrap_or_default()).filter_map(|at| storage.key(at).ok().flatten()).filter(|key| key.starts_with(folder)).collect();
+        keys.iter().for_each(|key| drop(storage.remove_item(key)));
     }
 }
 

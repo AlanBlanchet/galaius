@@ -19,7 +19,7 @@ mod native;
 mod web;
 
 #[cfg(not(target_family = "wasm"))]
-pub use native::Native as Here;
+pub use native::{send_now, Native as Here};
 #[cfg(target_family = "wasm")]
 pub use web::Web as Here;
 
@@ -42,7 +42,12 @@ pub struct Reply {
     pub body: Vec<u8>,
     /// The cookies it set, `name=value` each; None where the browser keeps them to itself.
     pub cookies: Option<Vec<String>>,
+    /// The version it says this answer is: asked again with it, the same answer comes back as « unchanged » (`UNCHANGED`).
+    pub version: Option<String>,
 }
+
+/// The status of an answer that is still the version the call named.
+pub const UNCHANGED: u16 = 304;
 
 impl Reply {
     /// The answer when the server did what was asked, else why it did not.
@@ -72,6 +77,8 @@ pub trait Store: Clone + Send + Sync + 'static {
     fn read(&self, key: &str) -> Option<Vec<u8>>;
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()>;
     fn remove(&self, key: &str);
+    /// Every key under `folder` (`x/`) written at least `older` ago, forgotten.
+    fn clear(&self, folder: &str, older: Duration);
 }
 
 /// A thing kept once per server: where it goes, and how it is read back, written and forgotten.

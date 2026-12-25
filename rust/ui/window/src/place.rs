@@ -33,6 +33,7 @@ impl Galaius {
         cx.spawn_in(window, async move |view, cx| {
             while let Ok(Some(open)) = asks.recv().await {
                 let _ = cx.update(|window, _| window.activate_window());
+                let _ = view.update(cx, |view, cx| view.comes_back(cx));
                 let Asked::Open { place: Some(place) } = open else { continue };
                 // Which workspace is his is known once he is signed in.
                 while view.read_with(cx, |view, _| view.reads.is_none()).unwrap_or(false) {

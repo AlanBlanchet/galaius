@@ -38,7 +38,7 @@ impl Galaius {
     pub(crate) fn waits_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let feed = self.waiting.read(cx);
-        let (known, items, error) = (feed.known(), feed.rows().to_vec(), feed.error().cloned());
+        let (known, aged, items, error) = (feed.known(), feed.aged(), feed.rows().to_vec(), feed.error().cloned());
         let (asked, news): (Vec<Waiting>, Vec<Waiting>) = items.into_iter().partition(|item| item.waits());
         let mut groups: Vec<(Option<Named>, Vec<Waiting>)> = Vec::new();
         for item in asked {
@@ -91,9 +91,9 @@ impl Galaius {
                     .flex()
                     .flex_col()
                     .gap(size.s16)
-                    .child(div().font_family(self.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(language.for_you()))
-                    .children(error.map(|error| div().text_color(colour.warning).child(fill(language.not_updated(), error_words(&error, false, language)))))
-                    .when(!known, |page| page.child(self.places(36.0)))
+                    .child(div().font_family(self.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).flex().items_center().gap(size.s12).child(language.for_you()).children((aged && error.is_none() && self.late(cx)).then(|| self.updating("waits-updating", language))))
+                    .children(error.as_ref().map(|error| self.unread("waits-error", fill(language.not_updated(), error_words(error, false, language)), language, cx.listener(|view, _: &ClickEvent, _, cx| view.ask_again(cx)))))
+                    .when(!known && error.is_none(), |page| page.child(self.places(36.0)))
                     .when(known && empty, |page| page.child(div().text_color(colour.text_weak).child(language.nothing_waits())))
                     .children(groups)
                     .children(told),
@@ -107,7 +107,7 @@ impl Galaius {
         let (opened, thrown) = (item.clone(), item.id.clone());
         let when = ago(item.created_at, Utc::now(), language);
         let sign = div().flex().items_center().gap(size.s4).text_size(size.caption).line_height(px(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(self.icon(sign(item), 16.0, colour.primary_text)).child(div().min_w_0().truncate().child(first));
-        let words = div().text_color(colour.text_strong).line_height(px(18.0)).line_clamp(2).child(plain(item.name()));
+        let words = div().text_color(colour.text_strong).line_height(px(18.0)).line_clamp(2).text_ellipsis().child(plain(item.name()));
         let when = div().flex_none().text_size(size.caption).line_height(px(18.0)).text_color(colour.text_weak).child(when);
         div()
             .id(("wait", at))
@@ -170,7 +170,7 @@ impl Galaius {
                                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(kind(item, language)))
                                     .child(div().flex_none().text_color(colour.text_weak).child(ago(item.created_at, Utc::now(), language))),
                             )
-                            .child(div().text_color(colour.text_strong).line_clamp(2).group_hover("side-wait", |style| style.underline()).child(plain(item.name()))),
+                            .child(div().text_color(colour.text_strong).line_clamp(2).text_ellipsis().group_hover("side-wait", |style| style.underline()).child(plain(item.name()))),
                     )
                     .child(self.bin(("side-throw", at), language.delete()).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();

@@ -209,6 +209,8 @@ galaius_ui_core::words! {
         effort_max: "Max", "Max";
         manage_subscriptions: "Gérer les abonnements", "Manage subscriptions";
         not_changed: "Non changé : {}", "Not changed: {}";
+        updating: "Mise à jour…", "Updating…";
+        kept_shown: "Ce que cet appareil a gardé ; le serveur n’a pas encore répondu.", "What this computer kept; the server has not answered yet.";
         not_updated: "Liste non mise à jour : {}", "List not updated: {}";
         searching: "Recherche dans toutes les conversations…", "Searching every conversation…";
         none_found: "Aucune conversation ne contient « {} ».", "No conversation contains “{}”.";
@@ -247,6 +249,7 @@ galaius_ui_core::words! {
         no_conversation: "Aucune conversation pour l’instant.", "No conversation yet.";
         resuming: "Message envoyé · l’agent reprend…", "Message sent · the agent is resuming…";
         retry: "Réessayer", "Try again";
+        empty_it: "Effacer", "Clear";
         reading_older: "Lecture des messages précédents…", "Reading earlier messages…";
         older_unread: "Messages précédents non lus · Réessayer", "Earlier messages not read · Try again";
         one_new: "{} nouvelle ligne ↓", "{} new line ↓";

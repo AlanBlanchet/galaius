@@ -558,7 +558,10 @@ impl<T: Card> Render for Board<T> {
         let narrow = window.viewport_size().width <= size.phone;
         let feed = self.feed.read(cx);
         let (known, workspace) = (feed.known(), feed.reads().map(|reads| reads.workspace().to_owned()).unwrap_or_default());
-        let error = feed.error().map(|error| fill(language.not_updated(), error_words(error, false, language)));
+        let (offers, places) = (self.offers.read(cx), self.places.read(cx));
+        let error = feed.error().or(offers.error()).or(places.error()).map(|error| fill(language.not_updated(), error_words(error, false, language)));
+        // What he could add comes too: said while it does.
+        let coming = feed.reads().is_some() && error.is_none() && (feed.aged() || known && !(offers.known() && places.known()));
         let sought = self.search.read(cx).value().trim().to_lowercase();
         let found = |name: &str, finds: &[String]| sought.is_empty() || name.to_lowercase().contains(&sought) || finds.iter().any(|word| word.to_lowercase().contains(&sought));
         // The ones he never had stand among the others.
@@ -579,6 +582,12 @@ impl<T: Card> Render for Board<T> {
         let (icon, record, kept) = T::record(language);
         let title = |words: &'static str| div().pt(size.s4).text_size(size.body).line_height(size.body_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(words);
         let edge = if narrow { size.s16 } else { size.s24 * 2.0 };
+        let missed = error.is_some();
+        let failed = error.map(|why| self.unread("board-unread", why, language, cx.listener(|board, _: &ClickEvent, _, cx| {
+            if let Some(reads) = board.feed.read(cx).reads().cloned() {
+                board.follow(&reads, cx);
+            }
+        })));
         div().id("board").flex_1().min_w_0().h_full().overflow_y_scroll().child(
             div()
                 .w_full()
@@ -605,15 +614,16 @@ impl<T: Card> Render for Board<T> {
                                 }))))
                                 .child(div().text_color(colour.text).child(if self.helping { T::help(language) } else { T::about(language) })),
                         )
+                        .children(coming.then(|| self.updating("board-updating", language)))
                         .when(!narrow, |head| head.child(self.record_key(icon.clone(), record, kept, cx))),
                 )
-                .child(div().w_full().max_w(px(FIELD)).h(px(42.0)).flex().items_center().rounded(size.radius_control).border_1().border_color(colour.border).bg(colour.panel).child(Input::new(&self.search).large().appearance(false).cleanable(true).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak)))))
+                .child(div().w_full().max_w(px(FIELD)).h(px(42.0)).flex().items_center().rounded(size.radius_control).border_1().border_color(colour.border).bg(colour.panel).child(self.emptied(Input::new(&self.search).large().appearance(false).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak))), &self.search, language, cx)))
                 .when(narrow, |page| page.child(div().flex().child(self.record_key(icon, record, kept, cx))))
                 // A failed read is said here; the rows it had stay.
-                .children(error.map(|words| div().text_color(colour.warning).child(words)))
+                .children(failed)
                 .when(!none || !known, |page| page.child(title(language.yours())))
                 .map(|page| match (known, cards.is_empty()) {
-                    (false, _) => page.child(self.places(76.0)),
+                    (false, _) => page.when(!missed, |page| page.child(self.places(76.0))),
                     (true, true) if none => page,
                     (true, true) => page.child(div().text_color(colour.text_weak).child(T::empty(language))),
                     _ => page.child(div().w_full().flex().flex_wrap().gap(size.s8).children(cards).when(odd, |cards| cards.child(div().flex_1().flex_basis(px(LEAST))))),

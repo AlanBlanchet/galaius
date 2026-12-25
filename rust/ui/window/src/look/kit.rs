@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -67,6 +68,21 @@ pub trait Drawn {
         ring::working(edge, tint).into_any_element()
     }
 
+    /// Beside a name: what stands under it is what was kept, the server is being asked.
+    fn updating(&self, id: impl Into<ElementId>, language: Language) -> Stateful<Div> {
+        let (size, colour) = (&self.theme().size, self.theme().colour);
+        let words = div().text_size(size.caption).line_height(size.caption_line).font_weight(FontWeight::NORMAL).text_color(colour.text_weak).child(language.updating());
+        div().id(id).flex_none().flex().items_center().gap(size.s4).child(self.turning(14.0, colour.text_weak)).child(words).tooltip(move |_, cx| cx.new(|_| Said(language.kept_shown().into(), px(0.0))).into())
+    }
+
+    /// A read that did not come, and the key that asks it again (`again`: what its press does).
+    fn unread(&self, id: &'static str, why: String, language: Language, again: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+        let (size, colour) = (&self.theme().size, self.theme().colour);
+        let whole = why.clone();
+        let words = div().id((id, 0usize)).min_w_0().truncate().text_color(colour.warning).child(why).tooltip(move |_, cx| cx.new(|_| Said(whole.clone(), px(0.0))).into());
+        div().min_w_0().flex().items_center().gap(size.s12).child(words).child(self.link((id, 1usize), language.retry()).flex_none().on_press(again))
+    }
+
     /// A key: `strong`, the one to press.
     fn button(&self, id: impl Into<ElementId>, words: impl Into<SharedString>, strong: bool) -> Stateful<Div> {
         let (size, colour) = (&self.theme().size, self.theme().colour);
@@ -106,6 +122,16 @@ pub trait Drawn {
             .hover(move |style| style.bg(colour.strong))
             .tooltip(move |_, cx| cx.new(|_| Said(words.into(), px(0.0))).into())
             .child(self.icon(icon, edge, tint))
+    }
+
+    /// `field` drawn, with the key that empties it once something is written in it.
+    fn emptied(&self, field: Input, of: &Entity<InputState>, language: Language, cx: &App) -> Input {
+        if of.read(cx).value().is_empty() {
+            return field;
+        }
+        let state = of.clone();
+        let key = self.glyph_of(("empty", of.entity_id()), IconName::X, 16.0, self.theme().colour.text_weak, language.empty_it()).size(px(28.0));
+        field.suffix(key.on_press(move |_, window, cx| state.update(cx, |state, cx| state.clean(window, cx))))
     }
 
     /// The round key that throws a row away.

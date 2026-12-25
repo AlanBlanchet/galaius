@@ -242,16 +242,17 @@ fn prompts(on: &On<Library>, page: &mut Page<Library>) {
         if next.sources.is_empty() {
             next.sources = vec![Source::Mine, Source::Company];
         }
-        Key::new(fill(words, count(source)), Act::set(move |data: &mut Library| (data.asked, data.more) = (Some(next.clone()), 0))).lit(asked.sources.contains(&source))
+        Key::new(if found.is_empty() { fill(words, "").trim_end().to_owned() } else { fill(words, count(source)) }, Act::set(move |data: &mut Library| (data.asked, data.more) = (Some(next.clone()), 0))).lit(asked.sources.contains(&source))
     });
     let chips = chips.chain([Key::new(language.lib_community(), Act::go(COMMUNITY)).icon(IconName::Globe)]).collect();
-    let total = found.first().map(|page| page.total).unwrap_or_default();
+    // How many is said once it is read.
+    let total = found.first().map(|page| page.total);
     let sorts = Sort::ALL.into_iter().zip([(language.popular(), IconName::Star), (language.recent(), IconName::RefreshCw), (language.here_by_name(), IconName::ArrowDownUp), (language.longest(), IconName::ScrollText)]).map(|(sort, (words, icon))| {
         let next = Asked { sort, ..asked.clone() };
         Key::new(words, Act::set(move |data: &mut Library| (data.asked, data.more) = (Some(next.clone()), 0))).icon(icon).small().lit(asked.sort == sort)
     });
     let search = Item::Field(Field { writing: Writing::Search, wide: 640.0, ..Field::new(FIND_PROMPT, "", language.find_prompt()) });
-    page.parts.push(Part { title: language.prompts().into(), count: Some(total), keys: sorts.collect(), items: vec![Item::Choice(String::new(), chips), search], shape: Shape::Plain, ..Part::default() });
+    page.parts.push(Part { title: language.prompts().into(), count: total, keys: sorts.collect(), items: vec![Item::Choice(String::new(), chips), search], shape: Shape::Plain, ..Part::default() });
     let items: Vec<_> = found.iter().flat_map(|page| &page.items).map(|item| prompt_card(item, language)).collect();
     let empty = !found.is_empty() && items.is_empty();
     let hint = if !empty { "" } else if asked.sought.is_empty() { language.no_prompt() } else { language.no_match() };
