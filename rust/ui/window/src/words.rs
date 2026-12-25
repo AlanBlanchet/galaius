@@ -28,6 +28,7 @@ galaius_ui_core::words! {
         attach: "Joindre un fichier", "Attach a file";
         back: "Retour", "Back";
         meeting: "Réunion", "Meeting";
+        on_the_web: "S’ouvre dans la page web", "Opens in the web page";
         files: "Fichiers", "Files";
         team: "Équipe", "Team";
         your_requests: "Vos demandes", "Your requests";
@@ -88,9 +89,9 @@ galaius_ui_core::words! {
         on_subscription: "Sur votre {} : aucun frais API", "On your {}: no API charge";
         on_own_hardware: "Sur votre propre matériel : aucun frais", "On your own hardware: no charge";
         on_a_bill: "{} : chaque message est facturé", "{}: each message is billed";
-        seconds_ago: "il y a {} s", "{} s ago";
         minutes_ago: "il y a {} min", "{} min ago";
-        hours_ago: "il y a {} h", "{} h ago";
+        days: "{} j", "{} d";
+        some_ago: "il y a {}", "{} ago";
         months: "janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.", "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec";
         news_of_all: "Nouvelles", "News";
         your_agents_may: "Ce que vos agents peuvent utiliser", "What your agents may use";
@@ -243,7 +244,6 @@ galaius_ui_core::words! {
         stop: "Arrêter", "Stop";
         stopping: "Arrêt…", "Stopping…";
         not_stopped: "L’agent n’a pas été arrêté : {}", "The agent was not stopped: {}";
-        file_not_read: "Le fichier « {} » n’a pas pu être lu.", "The file “{}” could not be read.";
         pasted: "Image collée", "Pasted picture";
         sent: "Envoyé", "Sent";
         send: "Envoyer", "Send";

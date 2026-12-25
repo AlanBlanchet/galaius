@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 galaius-ui-core = { path = "../core" }
+galaius-pages = { path = "../pages" }
 # Without its default `web-threads`: they need a nightly compiler and a page isolated from every other origin.
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 async-channel = "2"
@@ -30,7 +31,7 @@ gpui-kit = { version = "1.1.0", default-features = false, features = ["speech"] 
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["AudioBuffer", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioProcessingEvent", "ClipboardEvent", "DataTransfer", "Document", "DomException", "DragEvent", "Element", "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "Navigator", "Node", "ScriptProcessorNode", "Window"] }
+web-sys = { version = "0.3", features = ["AudioBuffer", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioProcessingEvent", "Blob", "ClipboardEvent", "CssStyleDeclaration", "DataTransfer", "Document", "DomException", "DragEvent", "Element", "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "HtmlMediaElement", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "Navigator", "Node", "ScriptProcessorNode", "Url", "Window"] }
 
 [build-dependencies]
 # Windows: the icon resource (the SDK's resource compiler).

@@ -1,4 +1,4 @@
-//! `GALAIUS_WINDOW_BENCH=<file>` (a tab: `?window_bench=1`): once a long conversation is open, the window plays what he does
+//! `GALAIUS_WINDOW_BENCH=<file>` (a tab: `?window_bench=1`): once a long conversation, or a file, is open, the window plays what he does
 //! in it, as events of a mouse, and measures its own work for each frame it draws: from its first word built to its last
 //! element painted. The copy to the screen is left out (a private display makes it the larger part). Written to the file and to the log.
 
@@ -18,6 +18,8 @@ const LENGTH: Duration = Duration::from_secs(6);
 const BUDGET: Duration = Duration::from_millis(16);
 /// Between two openings or closings of the last work.
 const TICK: Duration = Duration::from_millis(500);
+/// How far one turn of the wheel goes, in a conversation and in a file: through all of its pages.
+const TURNS: (f32, f32) = (48.0, 160.0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -102,7 +104,7 @@ pub fn play(view: WeakEntity<Galaius>, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
         let Some(held) = view.upgrade() else { return };
         let turn = held.update(cx, |view, _| {
-            let (ready, lines) = (view.settled(), view.state.lines.len());
+            let (ready, lines) = (view.settled() || view.reads(), view.state.lines.len());
             let bench = view.bench.as_mut()?;
             if !ready {
                 return Some(None);
@@ -117,8 +119,10 @@ pub fn play(view: WeakEntity<Galaius>, window: &mut Window) {
         let pane = held.read(cx).pane_middle(window);
         match turn {
             Some((Part::Wheel, tick)) => {
-                let up = (tick / 90) % 2 == 0;
-                let delta = ScrollDelta::Pixels(point(px(0.0), px(if up { 48.0 } else { -48.0 })));
+                let file = held.read(cx).reads();
+                // A conversation opens at its end, a file at its start.
+                let (up, turn) = if file { (tick >= 280, TURNS.1) } else { ((tick / 90) % 2 == 0, TURNS.0) };
+                let delta = ScrollDelta::Pixels(point(px(0.0), px(if up { turn } else { -turn })));
                 window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position: pane, delta, ..Default::default() }), cx);
             }
             Some((Part::Pointer, tick)) => {

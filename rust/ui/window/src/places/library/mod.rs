@@ -1,18 +1,26 @@
-//! His library: his agents and their teams, one agent's page, one team's, the prompts and one prompt's words. What is
-//! written, bound and shared opens the platform's own page of it.
+//! His library: his agents and their teams, one agent's page, one team's, the prompts and one prompt's.
 
 use std::collections::HashMap;
 
 use galaius_ui_core::client::{encode, uuid, Body};
-use galaius_ui_core::library::{tokens, Agent, Asked, Carried, Installed, Item as Listed, Jobs, Page as Found, Prompt, PromptKey, Size, Sort, Source};
+use galaius_ui_core::community::Published;
+use galaius_ui_core::graph::{AtOnce, Graph};
+use galaius_ui_core::library::{tokens, Agent, Asked, Installed, Item as Listed, Jobs, Page as Found, Prompt, PromptKey, Size, Sort, Source};
 use galaius_ui_core::teams::{levels_once, Changed, Level, Team, Tool};
 use gpui_kit::assets::IconName;
-use serde_json::json;
+use galaius_ui_core::making::Placement;
+use serde_json::{json, Value};
 
+use super::actions::ACTIONS;
+use super::community::{entry_page, COMMUNITY};
 use super::teams::{self, card, card_line, cards, logo, making, press, press_then, reached, Book, Holds, Row, TeamWords as _, PAUSE, TEAM};
-use super::{page_of, CHAT};
-use crate::sheet::{finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Question, Read, Shape, Tone, Word, Writing};
+use super::workflows::WORKFLOWS;
+use super::{page_of, roster};
+use crate::sheet::{finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Question, Read, Shape, Word, Writing};
 use crate::words::{fill, Language, Words as _};
+
+mod agent;
+mod prompt;
 
 pub const PROMPTS: &str = "#prompts";
 pub const AGENTS: &str = "#prompts/agents";
@@ -25,9 +33,9 @@ const CARD: f32 = 280.0;
 galaius_ui_core::words! {
     trait Says {
         prompts: "Prompts", "Prompts";
-        actions: "Actions", "Actions";
-        workflows: "Workflows", "Workflows";
-        community: "Communauté", "Community";
+        lib_actions: "Actions", "Actions";
+        lib_workflows: "Workflows", "Workflows";
+        lib_community: "Communauté", "Community";
         mine: "Les miens {}", "Mine {}";
         company: "Entreprise {}", "Company {}";
         official: "Officiels {}", "Official {}";
@@ -102,6 +110,19 @@ pub struct Library {
     prompts: HashMap<PromptKey, Prompt>,
     sizes: HashMap<String, Size>,
     jobs: Option<Jobs>,
+    graph: Option<Graph>,
+    /// His prompts that are public.
+    published: Option<Vec<Published>>,
+    /// The newest run of an agent, by its id (None: it never ran).
+    last: HashMap<String, Option<String>>,
+    models: Option<Vec<Value>>,
+    /// Where a run is started: its project, the computer (None: any), and what is happening to it.
+    run_in: Option<String>,
+    run_on: Option<String>,
+    places: HashMap<String, Vec<Placement>>,
+    starting: Option<String>,
+    /// How many of the agent he writes work at once.
+    at_once: AtOnce,
 }
 
 impl Holds for Library {
@@ -121,14 +142,19 @@ enum At {
     Prompt(PromptKey),
     Agents,
     Agent(String),
+    /// A new one, blank.
+    Blank,
     Team(String),
 }
 
 fn at(address: &str) -> Option<At> {
     let said = |name| galaius_ui_core::client::said_of(address, name);
-    let id = |of: &str| page_of(address).strip_prefix(of).filter(|id| !id.is_empty() && !id.contains('/') && *id != "new").map(str::to_owned);
+    let page = page_of(address);
+    let page = if page.starts_with(AGENT) { page.trim_end_matches(agent::MODEL) } else { page };
+    let id = |of: &str| page.strip_prefix(of).filter(|id| !id.is_empty() && !id.contains('/')).map(str::to_owned);
     match page_of(address) {
         PROMPTS if said("open").is_some() => None,
+        page if page == format!("{AGENT}new") => Some(At::Blank),
         PROMPTS => Some(said("prompt").and_then(|key| PromptKey::of(&key)).map_or(At::Prompts, At::Prompt)),
         AGENTS | "#prompts/teams" => Some(At::Agents),
         _ => id(TEAM).map(At::Team).or_else(|| id(AGENT).map(At::Agent)),
@@ -154,28 +180,43 @@ impl Library {
         }
         (pages, next)
     }
+
+    /// Where the run he starts goes: the project he chose, else his first.
+    fn project_to_run(&self) -> Option<&String> {
+        self.run_in.as_ref().or(self.book.projects.first().map(|project| &project.id))
+    }
+}
+
+/// The library's parts, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shelf {
+    Agents,
+    Prompts,
+    Actions,
+    Workflows,
+    Community,
 }
 
 /// Where the library's parts are, the one he is in lit: beside the page, over it on a phone.
-fn parts(on: &On<Library>, page: &mut Page<Library>, lit: usize) {
+pub fn parts<D: 'static>(on: &On<D>, page: &mut Page<D>, lit: Shelf) {
     let language = on.language;
+    page.face = Face::Icon(IconName::LibraryBig);
     let all = [
-        (language.agents(), AGENTS, IconName::Bot, true),
-        (language.prompts(), PROMPTS, IconName::FileText, true),
-        (language.actions(), "#tools", IconName::Zap, false),
-        (language.workflows(), "#workflows", IconName::Workflow, false),
-        (language.community(), "#prompts/community", IconName::Globe, false),
+        (Shelf::Agents, language.agents(), AGENTS, IconName::Bot),
+        (Shelf::Prompts, language.prompts(), PROMPTS, IconName::FileText),
+        (Shelf::Actions, language.lib_actions(), ACTIONS, IconName::Zap),
+        (Shelf::Workflows, language.lib_workflows(), WORKFLOWS, IconName::Workflow),
+        (Shelf::Community, language.lib_community(), COMMUNITY, IconName::Globe),
     ];
-    let act = |address: &str, here: bool| if here { Act::go(address) } else { Act::web(address) };
     if on.narrow {
-        page.tabs = all.iter().enumerate().map(|(at, (words, address, icon, here))| Key::new(*words, act(address, *here)).icon(*icon).lit(at == lit)).collect();
+        page.tabs = all.into_iter().map(|(shelf, words, address, icon)| Key::new(words, Act::go(address)).icon(icon).lit(shelf == lit)).collect();
         return;
     }
-    let items = all.iter().enumerate().map(|(at, (words, address, icon, here))| Item::Line(Line { face: Face::Icon(*icon), title: (*words).into(), lit: at == lit, act: act(address, *here), ..Line::default() }));
+    let items = all.into_iter().map(|(shelf, words, address, icon)| Item::Line(Line { face: Face::Icon(icon), title: words.into(), lit: shelf == lit, act: Act::go(address), ..Line::default() }));
     page.aside = Some(Part { items: items.collect(), ..Part::default() });
 }
 
-fn above(language: Language) -> Key<Library> {
+pub fn above<D: 'static>(language: Language) -> Key<D> {
     Key::new(language.library(), Act::go(AGENTS))
 }
 
@@ -203,7 +244,7 @@ fn prompts(on: &On<Library>, page: &mut Page<Library>) {
         }
         Key::new(fill(words, count(source)), Act::set(move |data: &mut Library| (data.asked, data.more) = (Some(next.clone()), 0))).lit(asked.sources.contains(&source))
     });
-    let chips = chips.chain([Key::new(language.community(), Act::web("#prompts/community")).icon(IconName::Globe)]).collect();
+    let chips = chips.chain([Key::new(language.lib_community(), Act::go(COMMUNITY)).icon(IconName::Globe)]).collect();
     let total = found.first().map(|page| page.total).unwrap_or_default();
     let sorts = Sort::ALL.into_iter().zip([(language.popular(), IconName::Star), (language.recent(), IconName::RefreshCw), (language.here_by_name(), IconName::ArrowDownUp), (language.longest(), IconName::ScrollText)]).map(|(sort, (words, icon))| {
         let next = Asked { sort, ..asked.clone() };
@@ -228,10 +269,9 @@ fn prompts(on: &On<Library>, page: &mut Page<Library>) {
 fn prompt_card(item: &Listed, language: Language) -> Item<Library> {
     let users = item.used_by.len();
     let users = if users > 0 { language.counted(users, language.one_agent(), language.some_agents()) } else { String::new() };
-    let act = match item.address() {
-        Some(address) if at(&address).is_some() => Act::go(address),
-        Some(address) => Act::web(address),
-        None => Act::Rest,
+    let act = match &item.community_id {
+        Some(id) => Act::go(entry_page(id)),
+        None => item.address().map_or(Act::Rest, Act::Go),
     };
     Item::Line(Line { title: item.name.clone(), words: vec![Word::quiet(fill(language.in_tokens(), tokens(item.tokens, language))), Word::quiet(users)], act, ..Line::default() })
 }
@@ -256,29 +296,6 @@ fn write(on: &On<Library>) -> Over<Library> {
         keys: vec![Key::new(language.save_prompt(), send).strong().off(!ready)],
         close: Act::go(PROMPTS),
         waits: false,
-    }
-}
-
-/// Its words without what is written at its head for the programs that read it.
-fn body_of(content: &str) -> &str {
-    let rest = content.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n").map(|(_, body)| body));
-    rest.unwrap_or(content).trim_start()
-}
-
-fn prompt(on: &On<Library>, key: &PromptKey, page: &mut Page<Library>) {
-    let (data, language) = (on.data, on.language);
-    page.above = vec![above(language), Key::new(language.prompts(), Act::go(PROMPTS))];
-    let held = data.prompts.get(key);
-    let listed = data.pages.values().flat_map(|page| &page.items).find(|item| item.key.as_ref() == Some(key));
-    page.title = listed.map(|item| item.name.clone()).or_else(|| held.map(|prompt| prompt.name.clone())).filter(|name| !name.is_empty()).unwrap_or_else(|| key.slug.clone());
-    page.keys = vec![Key::new(language.here_edit(), Act::web(key.address())).icon(IconName::Pencil)];
-    page.note.extend(listed.map(|item| Word::quiet(fill(language.in_tokens(), tokens(item.tokens, language)))));
-    let waits = held.is_none() && !on.errors.keys().any(|key| key.starts_with("prompt|"));
-    page.parts.push(Part { items: held.map(|prompt| Item::Prose(body_of(&prompt.content).to_owned())).into_iter().collect(), waits, ..Part::default() });
-    let users: Vec<_> = listed.into_iter().flat_map(|item| &item.used_by).filter_map(|id| data.book.agents.iter().flatten().find(|agent| agent.id == *id)).map(|agent| agent_tile(on, agent)).collect();
-    if listed.is_some() {
-        let hint = if users.is_empty() { language.here_nobody() } else { "" };
-        page.parts.push(Part { title: language.used_by().into(), count: Some(users.len()).filter(|count| *count > 0), hint: hint.into(), items: users, shape: Shape::Tiles, ..Part::default() });
     }
 }
 
@@ -321,7 +338,7 @@ fn add(on: &On<Library>) -> Over<Library> {
     let (data, language, sought) = (on.data, on.language, on.field("find-job"));
     let mut items = vec![Item::Field(Field { writing: Writing::Search, wide: 640.0, ..Field::new("find-job", "", language.find_job()) })];
     if finds(sought, &[language.blank(), language.blank_means()]) {
-        items.push(Item::Line(Line { face: Face::Icon(IconName::Plus), title: language.blank().into(), words: vec![Word::quiet(language.blank_means())], act: Act::web(format!("{AGENT}new")), ..Line::default() }));
+        items.push(Item::Line(Line { face: Face::Icon(IconName::Plus), title: language.blank().into(), words: vec![Word::quiet(language.blank_means())], act: Act::go(format!("{AGENT}new")), ..Line::default() }));
     }
     for (job, one) in data.jobs.iter().flat_map(Jobs::offered).filter(|(job, one)| finds(sought, &[job.name(language), one.name(language), one.says(language)])) {
         let (role, tag) = (one.role_key.clone(), language.tag());
@@ -338,64 +355,6 @@ fn add(on: &On<Library>) -> Over<Library> {
         items.push(Item::Words(Word::quiet(language.no_job())));
     }
     Over { title: language.create_agent().into(), items, close: Act::go(AGENTS), waits: data.jobs.is_none() && !on.errors.contains_key("jobs"), ..Over::default() }
-}
-
-/// A program an agent runs in, by its own name.
-fn runtime(name: &str, language: Language) -> &str {
-    match name {
-        "platform" => language.platform(),
-        "claude_code" => "Claude Code",
-        "codex" => "Codex",
-        other => other,
-    }
-}
-
-fn carried(one: &Carried, aside: &str, language: Language) -> Item<Library> {
-    let act = one.key.as_ref().map_or(Act::Rest, |key| Act::go(key.address()));
-    let words = vec![Word::quiet(aside), Word::of(Tone::Asks, one.reason.clone().unwrap_or_default())];
-    Item::Line(Line { title: one.name.clone(), words, aside: vec![Word::quiet(fill(language.in_tokens(), tokens(one.tokens, language)))], act, ..Line::default() })
-}
-
-fn agent(on: &On<Library>, id: &str, page: &mut Page<Library>) {
-    let (data, language) = (on.data, on.language);
-    page.above = vec![above(language)];
-    let all = data.book.agents.as_deref().unwrap_or_default();
-    let Some(one) = all.iter().find(|agent| agent.id == id) else {
-        page.title = language.agents().into();
-        let known = data.book.agents.is_some();
-        page.parts.push(Part { waits: !known && !on.errors.contains_key("agents"), hint: if known { language.no_agent_there().into() } else { String::new() }, ..Part::default() });
-        return;
-    };
-    let (face, name) = data.book.face(&one.id, &one.name, one.main(), language);
-    let there = agent_page(id);
-    (page.face, page.title, page.note) = (face, name, vec![Word::quiet(one.says(language))]);
-    page.keys = vec![
-        Key::new(language.run(), Act::web(there.clone())).icon(IconName::SquareTerminal).strong(),
-        Key::new(language.here_conversations(), Act::web(format!("{CHAT}?project=*&by=agents&agent={}", encode(id)))).icon(IconName::MessageSquare),
-        Key::new(language.edit_instructions(), Act::web(format!("{there}/instructions"))).icon(IconName::Pencil),
-    ];
-    let size = data.sizes.get(id);
-    let waits = size.is_none() && !on.errors.keys().any(|key| key.starts_with("size|"));
-    let sent = size.iter().flat_map(|size| &size.runtimes).map(|sent| {
-        let over = if sent.left_out > 0 { "+" } else { "" };
-        Key::new(format!("{} · {}", runtime(&sent.runtime, language), fill(language.in_tokens(), format!("{}{over}", tokens(sent.always_tokens, language)))), Act::Rest)
-    });
-    let mut items = vec![Item::Choice(String::new(), sent.collect())];
-    items.extend(size.iter().flat_map(|size| &size.parts).map(|part| carried(part, if part.slot == "own" { language.own_words() } else { language.always() }, language)));
-    page.parts.push(Part { title: language.prompts().into(), items: if size.is_some() { items } else { Vec::new() }, waits, ..Part::default() });
-    let needed: Vec<_> = size.iter().flat_map(|size| &size.on_demand).map(|part| carried(part, "", language)).collect();
-    if !needed.is_empty() {
-        page.parts.push(Part { title: language.when_needed().into(), count: Some(needed.len()), items: needed, first: 4, ..Part::default() });
-    }
-    let model = size.and_then(|size| size.model.clone()).map_or_else(|| language.any_model().to_owned(), |model| galaius_ui_core::api::model_name(&model));
-    page.parts.push(Part { items: vec![Item::Line(Line { face: Face::Icon(IconName::Cpu), title: language.model().into(), words: vec![Word::quiet(model)], keys: vec![Key::new(language.choose_model(), Act::web(format!("{there}/model")))], ..Line::default() })], ..Part::default() });
-    let boss: Vec<_> = one.reports_to.iter().filter_map(|boss| all.iter().find(|agent| agent.id == *boss)).map(|agent| agent_tile(on, agent)).collect();
-    let under: Vec<_> = all.iter().filter(|agent| agent.reports_to.as_deref() == Some(id)).map(|agent| agent_tile(on, agent)).collect();
-    for (title, items) in [(language.works_with(), boss), (language.works_under(), under)] {
-        if !items.is_empty() {
-            page.parts.push(Part { title: title.into(), items, shape: Shape::Tiles, ..Part::default() });
-        }
-    }
 }
 
 // ---- one team -----------------------------------------------------------------------------------------------------
@@ -556,6 +515,8 @@ impl Place for Library {
             }
             At::Prompt(key) => {
                 let asked = key.clone();
+                all.push(roster::read(|data: &mut Library, graph| data.graph = Some(graph)));
+                all.push(Read::maybe("published", |reads| reads.get(&["community", "published"], ""), |data: &mut Library, published: Vec<Published>| data.published = Some(published)));
                 let sought = Asked { sought: String::new(), sources: vec![Source::Mine, Source::Company], ..Asked::default() };
                 all.push(Read::of(format!("prompt|{}", key.said()), move |reads| reads.get(&["prompts", &asked.namespace, &asked.slug], ""), move |data: &mut Library, prompt: Prompt| drop(data.prompts.insert(key.clone(), prompt))));
                 // Who uses it and its size are the list's to say.
@@ -566,29 +527,43 @@ impl Place for Library {
             }
             At::Agents if on.said("new").is_some() => all.push(Read::of("jobs", |reads| reads.get(&["org", "jobs", "catalog"], ""), |data: &mut Library, jobs: Jobs| data.jobs = Some(jobs))),
             At::Agent(id) => {
+                all.push(roster::read(|data: &mut Library, graph| data.graph = Some(graph)));
+                let (asked, held) = (id.clone(), id.clone());
+                all.push(Read::maybe(format!("last|{id}"), move |reads| reads.get(&["agents", &asked, "models"], ""), move |data: &mut Library, said: Value| {
+                    let run = said["last_launch"]["run_id"].as_str().map(str::to_owned);
+                    data.last.insert(held.clone(), run);
+                }));
+                if page_of(on.address).ends_with(agent::MODEL) {
+                    all.push(Read::of("models", |reads| reads.get(&["models"], ""), |data: &mut Library, models: Vec<Value>| data.models = Some(models)));
+                }
+                if let Some(project) = on.data.project_to_run().filter(|_| on.said("run").is_some()) {
+                    let (asked, held) = (project.clone(), project.clone());
+                    all.push(Read::of(format!("places|{project}"), move |reads| reads.get(&["projects", &asked, "placements"], ""), move |data: &mut Library, places: Vec<Placement>| drop(data.places.insert(held.clone(), places))));
+                }
                 let (asked, held) = (id.clone(), id.clone());
                 all.push(Read::of(format!("size|{id}"), move |reads| reads.get(&["agents", &asked, "system-prompt"], ""), move |data: &mut Library, size: Size| drop(data.sizes.insert(held.clone(), size))));
             }
-            At::Agents | At::Team(_) => {}
+            At::Agents | At::Blank | At::Team(_) => {}
         }
         all
     }
 
     fn page(on: &On<Self>) -> Page<Self> {
-        let mut page = Page { face: Face::Icon(IconName::LibraryBig), ..Page::default() };
+        let mut page = Page::default();
         let Some(at) = at(on.address) else { return page };
-        parts(on, &mut page, usize::from(matches!(at, At::Prompts | At::Prompt(_))));
+        parts(on, &mut page, if matches!(at, At::Prompts | At::Prompt(_)) { Shelf::Prompts } else { Shelf::Agents });
         match at {
             At::Prompts => {
                 page.title = on.language.prompts().into();
                 prompts(on, &mut page);
             }
-            At::Prompt(key) => prompt(on, &key, &mut page),
+            At::Prompt(key) => prompt::page(on, &key, &mut page),
             At::Agents => {
                 page.title = on.language.agents().into();
                 agents(on, &mut page);
             }
-            At::Agent(id) => agent(on, &id, &mut page),
+            At::Agent(id) => agent::page(on, &id, &mut page),
+            At::Blank => agent::blank(on, &mut page),
             At::Team(id) => team(on, &id, &mut page),
         }
         page
@@ -604,15 +579,10 @@ mod tests {
         let key = PromptKey { namespace: "agents".into(), slug: "one".into() };
         assert_eq!(at(&key.address()), Some(At::Prompt(key)));
         assert_eq!([at("#prompts"), at("#prompts?new=1"), at("#prompts/teams"), at("#prompts/teams/t?agent=a"), at("#agents/a")], [Some(At::Prompts), Some(At::Prompts), Some(At::Agents), Some(At::Team("t".into())), Some(At::Agent("a".into()))]);
-        for web in ["#prompts/community", "#prompts?open=community:9", "#agents", "#agents/new", "#agents/a/model", "#tools"] {
+        assert_eq!([at("#agents/new?under=a"), at("#agents/a/model"), at("#agents/a?run=1")], [Some(At::Blank), Some(At::Agent("a".into())), Some(At::Agent("a".into()))]);
+        for web in ["#prompts/community", "#prompts?open=community:9", "#agents", "#agents/a/b", "#tools"] {
             assert_eq!(at(web), None, "{web}");
         }
-    }
-
-    #[test]
-    fn a_prompt_is_read_without_its_heading_for_programs() {
-        assert_eq!(body_of("---\nname: x\n---\n\n# Title\n"), "# Title\n");
-        assert_eq!(body_of("# Title\n---\nrest"), "# Title\n---\nrest");
     }
 
     #[test]

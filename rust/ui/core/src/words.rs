@@ -89,8 +89,9 @@ macro_rules! words {
             }
         }
 
+        // By its whole name: a drawing kit brings a `test` of its own.
         #[cfg(test)]
-        #[test]
+        #[::core::prelude::v1::test]
         fn every_word_exists_in_both_languages() {
             use $crate::words::Language::{English, French};
             for ((name, one), (_, other)) in $trait::all(French).iter().zip(&$trait::all(English)) {

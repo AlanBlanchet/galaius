@@ -632,7 +632,7 @@ impl Place for Organisation {
         if let Some(group) = chosen.take_if(|_| on.narrow) {
             return group.headed(page);
         }
-        let mut keys = vec![Key::new(language.rename_it(), Act::web(COMPANY)).icon(IconName::Pencil).small()];
+        let mut keys = vec![Key::new(language.rename_it(), Act::go(super::company::DETAILS)).icon(IconName::Pencil).small()];
         keys.extend(chart.viewer.may_manage_members.then(|| Key::new(language.add_someone(), Act::go(invites())).icon(IconName::Plus).strong()));
         Page { title: chart.root().map_or_else(|| language.organisation().to_owned(), |root| root.name.clone()), note: vec![Word::quiet(note.join(" · "))], keys, chosen, ..page }
     }

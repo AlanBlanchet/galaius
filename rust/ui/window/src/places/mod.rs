@@ -13,18 +13,26 @@ use crate::sheet::view::{Ground, Room, Sheet};
 use crate::sheet::Place;
 use crate::view::{Galaius, Screen};
 
+mod actions;
 pub(crate) mod billing;
+mod community;
+mod company;
 mod crew;
 mod files;
+mod integrations;
 mod library;
 mod making;
 mod organisation;
 mod pcs;
 mod people;
+mod roster;
 mod settings;
 mod sharing;
 mod teams;
+mod tokens;
+mod workflows;
 
+pub use billing::SUBSCRIPTIONS;
 pub use making::NEW;
 
 /// A place drawn here.
@@ -65,7 +73,12 @@ pub const PROJECTS: &str = "#chat?project=*";
 const CONNECTORS: &str = "#connectors";
 
 /// Every place drawn as data; a new one is a line.
-pub const SHEETS: [Made; 9] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT), made::<settings::Settings>(CHAT), made::<files::Files>(CHAT), made::<organisation::Organisation>(organisation::COMPANY), made::<people::People>(organisation::COMPANY)];
+pub const SHEETS: [Made; 15] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT), made::<settings::Settings>(CHAT), made::<files::Files>(CHAT), made::<organisation::Organisation>(organisation::COMPANY), made::<people::People>(organisation::COMPANY), made::<community::Community>(library::PROMPTS), made::<actions::Actions>(library::PROMPTS), made::<workflows::Workflows>(library::PROMPTS), made::<company::Filed>(organisation::COMPANY), made::<integrations::Integrations>(organisation::COMPANY), made::<tokens::Tokens>(organisation::COMPANY)];
+
+/// Whether a page that is data is still the platform's own to draw: its key says so.
+pub fn on_web(address: &str) -> bool {
+    !SHEETS.iter().any(|made| (made.draws)(address))
+}
 
 /// The page of `address` without what follows it.
 pub fn page_of(address: &str) -> &str {
@@ -107,10 +120,13 @@ impl Galaius {
             let name = self.project(&id, cx).map(|project| project.name).unwrap_or_default();
             self.enter(Named { id, name }, cx);
         } else {
-            if address == PROJECTS {
+            if address.starts_with(PROJECTS) {
                 self.back(cx);
             }
             self.show(Screen::Chat, cx);
+            if let Some(pc) = said_of(address, "pc") {
+                self.beside.aboard.picked = Some(pc);
+            }
         }
         true
     }
@@ -154,7 +170,7 @@ mod tests {
 
     #[test]
     fn no_two_places_draw_the_same_page() {
-        let pages = ["#chat", "#chat?new=1", "#chat?project=p&settings=1", "#chat?project=p&files=", "#chat?project=p&team=1", "#data", "#data?pc=m", "#company", "#company?org=g:x", "#company/people", "#company/people?invite", "#company/details", "#company/subscriptions", "#company/subscriptions?add=", "#credits", "#prompts", "#agents", "#connectors"];
+        let pages = ["#chat", "#chat?new=1", "#chat?project=p&settings=1", "#chat?project=p&files=", "#chat?project=p&team=1", "#data", "#data?pc=m", "#company", "#company?org=g:x", "#company/people", "#company/people?invite", "#company/details", "#company/subscriptions", "#company/subscriptions?add=", "#credits", "#prompts", "#agents", "#agents/new", "#prompts/community", "#prompts?open=community:1", "#prompts?prompt=a/b&edit=1", "#tools?give=x", "#company/integrations", "#company/integrations/http", "#company/models", "#company/keys", "#workflows", "#connectors"];
         for page in pages {
             assert!(SHEETS.iter().filter(|made| (made.draws)(page)).count() <= 1, "{page}");
         }

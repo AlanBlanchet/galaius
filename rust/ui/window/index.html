@@ -6,6 +6,8 @@
 <title>Galaius</title>
 <link data-trunk rel="icon" href="brand/icon.svg" type="image/svg+xml">
 <link data-trunk rel="rust" data-bin="galaius-window" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-simd">
+<!-- What draws a PDF's pages, fetched the first time one opens. -->
+<link data-trunk rel="rust" href="../pages/Cargo.toml" data-bin="galaius-pages" data-type="worker" data-loader-shim data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue --enable-simd">
 <style>html, body { margin: 0; height: 100%; overflow: hidden; background: #e8ebf0 }
 .said { box-sizing: border-box; display: grid; place-content: center; padding: 24px; font: 16px/1.5 system-ui, sans-serif; color: #10151c }
 .said a { color: inherit }

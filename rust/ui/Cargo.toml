@@ -2,7 +2,7 @@
 # release build pinned to its own compiler) never changes with it. Compiler: `rust-toolchain.toml` (GPUI needs 1.100).
 [workspace]
 resolver = "2"
-members = ["core", "window", "desktop"]
+members = ["core", "pages", "window", "desktop"]
 
 [workspace.package]
 edition = "2021"
@@ -22,4 +22,42 @@ opt-level = "s"
 
 # A dependency's debug information made one compiler of the kit take gigabytes: none, for the crates that are not ours.
 [profile.dev.package."*"]
+debug = false
+
+# What draws a PDF's pages: unoptimised, one page took seconds in a program built to be tried.
+[profile.dev.package.hayro]
+opt-level = 3
+debug = false
+[profile.dev.package.hayro-interpret]
+opt-level = 3
+debug = false
+[profile.dev.package.hayro-syntax]
+opt-level = 3
+debug = false
+[profile.dev.package.hayro-font]
+opt-level = 3
+debug = false
+[profile.dev.package.vello_cpu]
+opt-level = 3
+debug = false
+[profile.dev.package.vello_common]
+opt-level = 3
+debug = false
+[profile.dev.package.fearless_simd]
+opt-level = 3
+debug = false
+[profile.dev.package.skrifa]
+opt-level = 3
+debug = false
+[profile.dev.package.pic-scale]
+opt-level = 3
+debug = false
+[profile.dev.package.moxcms]
+opt-level = 3
+debug = false
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+debug = false
+[profile.dev.package.galaius-pages]
+opt-level = 3
 debug = false

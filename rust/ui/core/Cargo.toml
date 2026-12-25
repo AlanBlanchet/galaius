@@ -22,11 +22,11 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # The clock a browser tab has too (the standard one everywhere else).
 web-time = "1"
+sha2 = "0.10"
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 ureq = { version = "3", features = ["json"] }
-sha2 = "0.10"
 futures-channel = "0.3"
 
 [target.'cfg(target_family = "wasm")'.dependencies]

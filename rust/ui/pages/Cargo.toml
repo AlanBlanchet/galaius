@@ -1,0 +1,21 @@
+[package]
+name = "galaius-pages"
+version = "0.1.0"
+description = "A PDF's pages as pictures, drawn beside the window: a thread of the program, or a worker of the browser tab, fetched the first time a PDF opens."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "galaius-pages"
+path = "src/main.rs"
+
+[dependencies]
+async-channel = "2"
+# Pure Rust, with the standard fonts a PDF may leave out: nothing of the computer's is asked for.
+hayro = "0.10"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["DedicatedWorkerGlobalScope", "Event", "MessageEvent", "Worker"] }
