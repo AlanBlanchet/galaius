@@ -60,7 +60,7 @@ starts, and stays connected for as long as its client lives, so a call finds a s
 
 With it on, a relay's server is `mcp serve`, one per runtime, in front of the Python one: it starts that one at the first call it does not answer
 itself, and lets it go once it holds nothing of a client's (`mcp/serve.rs`). It answers itself what a caller does in its own browser session
-(`mcp/browser`): `run_actions` whose every step and argument it knows, and closing that session. It speaks to Playwright's driver
+(`mcp/browser`): `run_actions` whose every step and argument it knows, `navigate`, and closing that session. It speaks to Playwright's driver
 (`driver.rs`) as Playwright's Python client does, and runs in the page the scripts the Python modules hold.
 
 - **Who may.** At a session's first call `python -m galaius.mcp.own_browser` reads the caller's hello and prints what its browser opens with, or `null`:
