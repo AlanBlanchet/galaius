@@ -2134,7 +2134,7 @@ impl Render for Galaius {
                 if self.phone {
                     // What is open has a head of its own.
                     let open = self.screen == Screen::Chat && (self.state.selected.is_some() || self.in_project);
-                    div().size_full().flex().flex_col().when(!open, |body| body.child(self.phone_head())).child(screen.w_full()).when(!open, |body| body.child(self.phone_bar(cx))).into_any_element()
+                    div().size_full().flex().flex_col().when(!open, |body| body.child(self.phone_head(cx))).child(screen.w_full()).when(!open, |body| body.child(self.phone_bar(cx))).into_any_element()
                 } else {
                     div().size_full().flex().child(self.rail(cx)).child(screen.h_full()).into_any_element()
                 }

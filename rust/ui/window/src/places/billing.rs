@@ -18,7 +18,7 @@ use crate::words::{fill, Language, Words as _};
 pub const SUBSCRIPTIONS: &str = "#company/subscriptions";
 /// The keys his agents' models run on, among the organisation's.
 const MODELS: &str = "#company/models";
-const CREDITS: &str = "#credits";
+pub(super) const CREDITS: &str = "#credits";
 
 const FIND: &str = "find-provider";
 const SECRET: &str = "provider-key";

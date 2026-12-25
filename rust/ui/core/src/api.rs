@@ -708,16 +708,17 @@ impl Worker {
     /// What it is, in his words: « App engineer ».
     pub fn called(&self) -> String {
         let role = self.role.as_deref().unwrap_or(&self.name);
-        self.label.clone().unwrap_or_else(|| {
+        self.label.clone().filter(|label| !label.trim().is_empty()).unwrap_or_else(|| {
             let words = role.replace(['-', '_'], " ");
             let mut letters = words.chars();
             letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
         })
     }
 
-    /// What it does.
+    /// What it does, without the file its order is written in (« … — /home/… »).
     pub fn does(&self) -> &str {
-        self.task.as_deref().unwrap_or(if self.role.is_some() && self.role.as_ref() != Some(&self.name) { &self.name } else { "" })
+        let said = self.task.as_deref().unwrap_or(if self.role.is_some() && self.role.as_ref() != Some(&self.name) { &self.name } else { "" });
+        said.split_once(" — /").map_or(said, |(said, _)| said)
     }
 }
 
@@ -1289,5 +1290,12 @@ mod tests {
         let ended = |text: &str| TranscriptItem { at: 1.0, kind: ItemKind::Final, text: text.into(), tool: None, input: String::new(), message_id: None, media: vec![] };
         assert_eq!(["", " [no reply]\n", "No.", "[no reply] but"].map(|text| ended(text).silent()), [true, true, false, false]);
         assert_eq!(["Sent.\n\n[no reply]\n", "One.\nTwo.", "[no reply]"].map(|text| ended(text).plain().text), ["Sent.", "One.\nTwo.", "[no reply]"]);
+    }
+
+    #[test]
+    fn a_worker_is_said_in_words() {
+        let worker = |label: &str, name: &str| -> Worker { serde_json::from_value(serde_json::json!({"run_id": "r", "role": "backend-engineer", "label": label, "name": name})).unwrap() };
+        assert_eq!((worker("", "Fix it — /tmp/orders/fix.md").called().as_str(), worker("", "Fix it — /tmp/orders/fix.md").does()), ("Backend engineer", "Fix it"));
+        assert_eq!((worker("API engineer", "Fix it").called().as_str(), worker("", "Fix it — all of it").does()), ("API engineer", "Fix it — all of it"));
     }
 }

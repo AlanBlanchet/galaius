@@ -53,6 +53,8 @@ pub struct On<'a, D> {
     pub errors: &'a HashMap<String, Error>,
     /// Who signed in, and the workspace he is in.
     pub me: &'a str,
+    /// His name, where he gave one.
+    pub called: &'a str,
     pub workspace: &'a str,
 }
 
@@ -347,6 +349,7 @@ pub enum Item<D> {
     Choice(String, Vec<Key<D>>),
     Keys(Vec<Key<D>>),
     Meter(Meter),
+    Chart(Chart),
 }
 
 /// Words, how they are lit, and whether they stand in a frame of their own.
@@ -428,6 +431,16 @@ pub struct Meter {
     pub part: f32,
     pub words: String,
     pub tone: Tone,
+}
+
+/// How many, one after the other.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Chart {
+    /// Each by its name.
+    pub points: Vec<(String, f64)>,
+    /// Said under its two ends.
+    pub from: String,
+    pub to: String,
 }
 
 impl<D> Clone for Key<D> {

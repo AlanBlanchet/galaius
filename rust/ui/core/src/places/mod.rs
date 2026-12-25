@@ -8,6 +8,7 @@ pub mod file;
 pub mod flows;
 pub mod folder;
 pub mod graph;
+pub mod home;
 pub mod library;
 pub mod links;
 pub mod making;

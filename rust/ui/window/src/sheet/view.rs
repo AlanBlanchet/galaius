@@ -11,13 +11,14 @@ use galaius_ui_core::client::Error;
 use galaius_ui_core::platform::{Here, Platform};
 use galaius_ui_core::roster;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Act, Deed, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Page, Part, Place, Put, Shape, Tone, Word, Writing};
+use super::{Act, Chart, Deed, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Page, Part, Place, Put, Shape, Tone, Word, Writing};
 use crate::board::{Leads, Press};
 use crate::brand::{Logos, Worn};
 use crate::kit::{Drawn, Pressed as _};
@@ -38,6 +39,7 @@ const TILE_FACE: f32 = 48.0;
 const MARK: f32 = 20.0;
 const MARKS: usize = 5;
 const METER: f32 = 88.0;
+const CHART: f32 = 200.0;
 /// The question he answers first.
 const QUESTION: f32 = 460.0;
 /// What stands over the page.
@@ -53,6 +55,8 @@ pub struct Ground {
     pub reads: Option<HisReads>,
     /// Who signed in.
     pub me: String,
+    /// His name, where he gave one.
+    pub called: String,
     /// The pictures people and organisations gave themselves, by their ids.
     pub portraits: Portraits,
 }
@@ -164,7 +168,7 @@ impl<P: Place> Sheet<P> {
 
     fn on<R>(&self, narrow: bool, cx: &App, of: impl FnOnce(&On<P::Data>) -> R) -> R {
         let fields = self.fields(cx);
-        of(&On { data: &self.data, address: &self.address, language: self.ground.language, now: Utc::now(), narrow, fields: &fields, busy: &self.busy, errors: &self.errors, me: &self.ground.me, workspace: self.ground.reads.as_ref().map_or("", HisReads::workspace) })
+        of(&On { data: &self.data, address: &self.address, language: self.ground.language, now: Utc::now(), narrow, fields: &fields, busy: &self.busy, errors: &self.errors, me: &self.ground.me, called: &self.ground.called, workspace: self.ground.reads.as_ref().map_or("", HisReads::workspace) })
     }
 
     fn fields(&self, cx: &App) -> HashMap<String, String> {
@@ -434,6 +438,16 @@ impl<P: Place> Sheet<P> {
         words.iter().filter(|word| !word.words.is_empty()).map(|word| self.word(word)).collect()
     }
 
+    fn chart(&mut self, chart: &Chart) -> Div {
+        let (size, colour) = (self.ground.theme.size, self.ground.theme.colour);
+        let id = self.id("chart");
+        let drawn = AreaChart::new(chart.points.clone()).id(id).x(|(name, _)| SharedString::from(name.clone())).y(|(_, many)| *many).stroke(colour.primary).fill(colour.primary_ground).linear().x_axis(false).y_axis(true).y_tick_count(3).appear(false);
+        div()
+            .w_full()
+            .child(div().w_full().h(px(CHART)).child(drawn))
+            .child(div().w_full().flex().justify_between().text_size(size.caption).text_color(colour.text_weak).child(chart.from.clone()).child(chart.to.clone()))
+    }
+
     fn meter(&self, meter: &Meter) -> Div {
         let (size, colour) = (self.ground.theme.size, self.ground.theme.colour);
         let tint = if meter.tone == Tone::Quiet { colour.primary } else { meter.tone.tint(&colour) };
@@ -681,6 +695,7 @@ impl<P: Place> Sheet<P> {
                 div().flex().flex_col().gap(size.s8).child(div().flex().flex_wrap().items_center().gap(size.s8).children(keys)).children(refusal).into_any_element()
             }
             Item::Meter(meter) => self.meter(meter).into_any_element(),
+            Item::Chart(chart) => self.chart(chart).into_any_element(),
         }
     }
 
