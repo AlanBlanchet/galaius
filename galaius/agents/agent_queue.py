@@ -1772,8 +1772,8 @@ def _settle_unanswered(run_id: str, item: QueueItem) -> bool:
     """`item` settled as unanswered (`NO_RESPONSE`) when the turn it opened got no response from its provider and did nothing: the run
     is then a cut one, which comes back by itself (`registry.cut_resume`) or on the next message, its turn taking `item` up again;
     never sent again here, beside that. False: another ending, this one's own to settle."""
-    run = reg.get_run(run_id)
-    if run is None or reg.cut_cause(run) != "no_response":
+    run = reg.get_run(run_id)   # it still reads `starting` here, `item` in flight: its stream alone says how its turn ended, never its status
+    if run is None or run.stopped_by is not None or run.held_at is not None or not reg.no_response(run):
         return False
     with reg.record_lock(run_id):
         current = item_locked(run_id, item.id)

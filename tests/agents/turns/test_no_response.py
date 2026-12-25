@@ -41,6 +41,8 @@ def driven(monkeypatch: pytest.MonkeyPatch, base: Path, tmp_path: Path) -> Drive
     monkeypatch.setattr(reg, "NETWORK_RESUME_BACKOFF", (0.0,) * len(reg.NETWORK_RESUME_BACKOFF))   # its length is what bounds the tries
     monkeypatch.setattr(agent_queue, "RESUME_BACKOFF", (0.0, 0.0))
     monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    # Under a live dispatcher a run reads `starting` until its item is settled: how its turn ended is read off its stream alone.
+    monkeypatch.setattr(reg, "_in_flight", lambda run: any(item.state == "running" for item in agent_queue.items(run.run_id)))
     reg.cut_resume_since(now=0.0)
 
     async def launch(program: str, turns: list[str]) -> str:
