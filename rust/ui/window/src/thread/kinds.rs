@@ -66,9 +66,13 @@ fn names(pattern: &str, call: &str) -> bool {
     }
 }
 
-/// The server a call was made to and the call's own name (`mcp__<server>__<call>`).
+/// The server a call was made to and the call's own name (`mcp__<server>__<call>`; a service of his reached through a server
+/// is that service: `mcp__<server>__ext__<service>__<call>`).
 fn call(tool: &str) -> (Option<&str>, &str) {
-    tool.strip_prefix("mcp__").and_then(|named| named.split_once("__")).map_or((None, tool), |(server, call)| (Some(server), call.rsplit("__").next().unwrap_or(call)))
+    tool.strip_prefix("mcp__").and_then(|named| named.split_once("__")).map_or((None, tool), |(server, call)| {
+        let service = call.strip_prefix("ext__").and_then(|named| named.split_once("__")).map_or(server, |(service, _)| service);
+        (Some(service), call.rsplit("__").next().unwrap_or(call))
+    })
 }
 
 fn place(tool: Option<&str>) -> usize {
@@ -96,11 +100,20 @@ pub fn words(tool: Option<&str>, language: Language) -> String {
     let kind = kind(tool);
     match call(tool.unwrap_or("")).0 {
         Some(server) if std::ptr::eq(kind, &KINDS[KINDS.len() - 1]) => {
-            let mut letters = server.chars();
-            letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>().replace('_', " ")).unwrap_or_default()
+            let named = server.split('_').map(|word| {
+                let mut letters = word.chars();
+                letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default()
+            });
+            named.collect::<Vec<_>>().join(" ")
         }
         _ => (kind.words)(language).to_owned(),
     }
+}
+
+/// Whether `words` are only a name a machine gave something (« f:1cctHJjqah2FEnDHnkbACwll »): nothing to read.
+pub fn machine_name(words: &str) -> bool {
+    let of = |is: fn(&char) -> bool| words.chars().any(|letter| is(&letter));
+    words.len() >= 20 && words.chars().all(|letter| letter.is_ascii_alphanumeric() || "-_:".contains(letter)) && of(char::is_ascii_digit) && of(char::is_ascii_uppercase) && of(char::is_ascii_lowercase)
 }
 
 /// `1284` → « 1,284 » (« 1 284 » in French).
@@ -276,7 +289,7 @@ impl Galaius {
 mod tests {
     use galaius_ui_core::api::{StepFact, TranscriptItem};
 
-    use super::{alike, steps_of, words, Language, Size, Told};
+    use super::{alike, steps_of, machine_name, words, Language, Size, Told};
     use Language::{English, French};
 
     fn step(at: f64, tool: &str) -> TranscriptItem {
@@ -293,11 +306,15 @@ mod tests {
             ("mcp__galaius__take_screenshot", "Browser", "Navigateur"),
             ("mcp__galaius__agent_spawn", "Agent", "Agent"),
             ("TaskUpdate", "Plan", "Plan"),
-            ("mcp__google_drive__list", "Google drive", "Google drive"),
+            ("mcp__google_drive__list", "Google Drive", "Google Drive"),
+            ("mcp__galaius__ext__google_drive__me_example_com_read", "Google Drive", "Google Drive"),
+            ("mcp__galaius__ext__galaius__note_save", "Galaius", "Galaius"),
             ("Odd", "Tool", "Outil"),
         ] {
             assert_eq!(named(tool), (english.to_owned(), french.to_owned()), "{tool}");
         }
+        assert!(machine_name("f:1cctHJjqah2FEnDHnkbACwll-jmwopeRp"));
+        assert!(!machine_name("src/places/overview_of_December2026.rs") && !machine_name("https://example.com/A1b2c3d4e5") && !machine_name("overview_of_the_month_2026") && !machine_name("Invoices"));
         assert!(alike(Some("Grep"), Some("Glob")) && !alike(Some("Read"), Some("Write")));
         assert!(!alike(Some("mcp__notion__find"), Some("mcp__drive__find")));
     }

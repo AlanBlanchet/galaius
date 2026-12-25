@@ -2,7 +2,7 @@
 
 use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
-use super::{change, identity, planned, rows, within, Folds, Row};
+use super::{change, his_nearest, identity, planned, rows, told, within, Folds, Row};
 
 fn line(kind: ItemKind, tool: Option<&str>) -> TranscriptItem {
     TranscriptItem { at: 0.0, kind, text: String::new(), tool: tool.map(str::to_owned), input: String::new(), message_id: None, media: Vec::new() }
@@ -105,4 +105,29 @@ fn what_is_planned_stands_for_the_head_of_the_newest_work_and_all_after_it_is_it
     let mut none = Vec::new();
     planned(&mut none, &[]);
     assert_eq!(none, [Row::Plan { first: 0, end: 0, open: true }]);
+}
+
+#[test]
+fn a_news_stands_where_it_was_told_and_never_inside_a_work() {
+    let mut lines = turns("mssfm");
+    lines.iter_mut().enumerate().for_each(|(at, line)| line.at = at as f64);
+    // Told during the work, after everything, and before the first line.
+    let news = [(9, -1.0), (7, 1.5), (8, 9.0)];
+    let with = |whole| {
+        let mut shown = drawn(&lines, &Folds::from([(1, true)]));
+        told(&mut shown, &lines, &news, whole);
+        shown
+    };
+    let work = [Row::Line(0), Row::Work { first: 1, end: 3, open: true }, Row::Steps { first: 1, end: 3 }, Row::Told { before: 3, key: 7 }, Row::Line(3), Row::Line(4), Row::Told { before: 5, key: 8 }];
+    assert_eq!(with(false), work);
+    assert_eq!(with(true), [&[Row::Told { before: 0, key: 9 }], &work[..]].concat());
+}
+
+#[test]
+fn his_messages_are_gone_through_one_by_one() {
+    let lines = turns("msfmsf");
+    let rows = drawn(&lines, &Folds::new());
+    let last = rows.iter().rposition(|row| *row == Row::Line(3));
+    assert_eq!((his_nearest(&rows, &lines, rows.len(), false), his_nearest(&rows, &lines, last.unwrap(), false), his_nearest(&rows, &lines, 0, false)), (last, Some(0), None));
+    assert_eq!((his_nearest(&rows, &lines, 0, true), his_nearest(&rows, &lines, last.unwrap(), true), his_nearest(&[], &[], 0, true)), (last, None, None));
 }

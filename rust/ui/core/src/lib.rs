@@ -20,4 +20,4 @@ pub mod stream;
 pub mod tokens;
 pub mod words;
 
-pub use places::{access, actions, billing, community, file, flows, folder, graph, library, links, making, members, org, pcs, roster, runs, secrets, teams, uses};
+pub use places::{access, actions, billing, community, file, flows, folder, graph, home, library, links, making, members, org, pcs, reach, roster, runs, secrets, teams, uses};

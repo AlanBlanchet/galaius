@@ -1,14 +1,16 @@
 //! What is open: a project's conversation in the middle, what waits on him there on its left, what he asked and who works
 //! on its right, and the line atop that names it and counts them.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash as _, Hasher as _};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _};
-use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunWhole, RunsOn, Teammate, Turn, TurnAsked, Whose, Worker, Workers};
+use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunWhole, RunsOn, Teammate, Told, Turn, TurnAsked, Whose, Worker, Workers};
 use galaius_ui_core::client::{encode, Error};
-use galaius_ui_core::lists::{Listed as _, Named};
+use galaius_ui_core::lists::{Listed as _, Named, Waiting, WaitingPage};
 use galaius_ui_core::platform::Pending;
 use galaius_ui_core::roster;
 use galaius_ui_core::state::Live;
@@ -18,6 +20,7 @@ use gpui_kit::*;
 
 use crate::aboard::Aboard;
 use crate::about::Card;
+use crate::board::{Leads, Press};
 use crate::kit::{Drawn, Pressed as _};
 use crate::places::on_web;
 use crate::room;
@@ -47,6 +50,8 @@ pub struct Beside {
     pub(crate) every_line: bool,
     /// Its requests are read; its agents too; why the last read of either failed.
     known_asked: bool,
+    /// What its agents told him, the oldest first.
+    told: Vec<Waiting>,
     known: bool,
     unread: Option<Error>,
     every_worker: bool,
@@ -71,6 +76,17 @@ enum Heard {
     Requests(Result<RequestPage, Error>),
     Turn(Result<Turn, Error>),
     Workers(Result<Vec<Worker>, Error>),
+    Told(Result<WaitingPage, Error>),
+}
+
+/// What stands beside a conversation, asked: his requests, its plan, who works on it, what he was told.
+type Asked = [Pending<Heard>; 4];
+
+/// An id as a row's key.
+fn key_of(id: &str) -> usize {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish() as usize
 }
 
 impl Beside {
@@ -103,6 +119,11 @@ impl Beside {
         let missing = before.saturating_sub(Self::start(page.next.as_deref()));
         self.asked.splice(0..0, page.items.into_iter().rev().take(missing));
         self.earlier = page.next;
+    }
+
+    /// Each news told in `run` and when, for its place among the lines.
+    pub(crate) fn told_places(&self, run: Option<&str>) -> Vec<(usize, f64)> {
+        if self.of.as_deref() != run { Vec::new() } else { self.told.iter().map(|news| (key_of(&news.id), news.told_at())).collect() }
     }
 
     pub(crate) fn waiting(&self) -> usize {
@@ -193,15 +214,14 @@ impl Galaius {
         self.read_aboard(cx);
         // Its last answers first, then each of the server's as it comes: one that is slow holds back none of the others.
         if let Some(reads) = self.reads.clone() {
-            let (requests, turn, workers) = self.ask_beside(&reads.kept(), &run);
-            for heard in [requests.map(Heard::Requests).now_or_never(), turn.map(Heard::Turn).now_or_never(), workers.map(Heard::Workers).now_or_never()].into_iter().flatten() {
+            for heard in self.ask_beside(&reads.kept(), &run).into_iter().filter_map(|heard| heard.now_or_never()) {
                 self.hears(heard, true, cx);
             }
         }
         self.beside.reading = Some(cx.spawn(async move |view, cx| loop {
             let Ok(asked) = view.read_with(cx, |view, _| Some(view.ask_beside(view.reads.as_ref()?, &run))) else { return };
-            if let Some((requests, turn, workers)) = asked {
-                let mut answers: FuturesUnordered<_> = [requests.map(Heard::Requests).boxed_local(), turn.map(Heard::Turn).boxed_local(), workers.map(Heard::Workers).boxed_local()].into_iter().collect();
+            if let Some(asked) = asked {
+                let mut answers: FuturesUnordered<_> = asked.into_iter().collect();
                 while let Some(heard) = answers.next().await {
                     if view.update(cx, |view, cx| view.hears(heard, false, cx)).is_err() {
                         return;
@@ -212,14 +232,14 @@ impl Galaius {
         }));
     }
 
-    /// What he asked in `run`, what is planned for the newest of it, and who works on it.
-    fn ask_beside(&self, reads: &HisReads, run: &str) -> (Pending<Result<RequestPage, Error>>, Pending<Result<Turn, Error>>, Pending<Result<Vec<Worker>, Error>>) {
+    fn ask_beside(&self, reads: &HisReads, run: &str) -> Asked {
         let (workspace, run) = (reads.workspace().to_owned(), run.to_owned());
         let open = self.state.page();
         let at_work = open.map(|open| open.at_work.clone()).unwrap_or_default();
         let machine = open.and_then(|open| open.machine_id.clone().or(open.host_id.clone()));
         let requests = reads.ask(Requests { workspace: workspace.clone(), run: run.clone(), before: None });
         let turn = reads.ask(TurnAsked { workspace: workspace.clone(), run: run.clone() });
+        let told = reads.ask(Told { workspace: workspace.clone(), run: run.clone() });
         let reads = reads.clone();
         let workers = async move {
             if at_work.is_empty() {
@@ -240,7 +260,7 @@ impl Galaius {
             workers.extend(futures_util::future::join_all(left_out).await.into_iter().flatten().map(|run| run.worker()));
             Ok(workers)
         };
-        (requests, turn, Box::pin(workers))
+        [requests.map(Heard::Requests).boxed_local(), turn.map(Heard::Turn).boxed_local(), workers.map(Heard::Workers).boxed_local(), told.map(Heard::Told).boxed_local()]
     }
 
     /// `kept`: from an earlier time, so nothing kept is no failure.
@@ -256,6 +276,14 @@ impl Galaius {
                 }
             }
             Heard::Turn(Ok(turn)) => beside.turn = Some(turn),
+            Heard::Told(Ok(page)) => {
+                let told: Vec<Waiting> = page.items.into_iter().rev().collect();
+                if beside.told == told {
+                    return;
+                }
+                beside.told = told;
+                self.rows_changed(false);
+            }
             Heard::Workers(Ok(workers)) => self.at_work(workers),
             Heard::Requests(Err(error)) | Heard::Workers(Err(error)) if !kept => beside.unread = Some(error),
             _ => return,
@@ -310,6 +338,32 @@ impl Galaius {
         self.lines.pause_following_tail();
         self.lines.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.0) });
         cx.notify();
+    }
+
+    /// A news where it was told: its kind, what it says and the files it comes with; pressed, it opens whole.
+    pub(crate) fn news(&self, key: usize, cx: &mut Context<Self>) -> AnyElement {
+        const NAMED: usize = 2;
+        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
+        let Some(news) = self.beside.told.iter().find(|news| key_of(&news.id) == key).cloned() else { return Empty.into_any_element() };
+        let (left, right) = self.column();
+        let names = news.files.iter().take(NAMED).map(|file| file.name.clone()).collect::<Vec<_>>().join(", ");
+        let more = news.files.len().saturating_sub(NAMED);
+        let files = news.files.first().map(|first| {
+            let more = (more > 0).then(|| div().flex_none().text_color(colour.text_weak).child(fill(language.and_more(), more)));
+            div().w_full().pl(size.s24).flex().items_center().gap(size.s8).text_size(size.caption).child(self.icon(crate::reader::icon(&first.name), 16.0, colour.text_weak)).child(div().min_w_0().truncate().child(names)).children(more)
+        });
+        let head = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(size.s8)
+            .child(self.icon(crate::waits::sign(&news), 16.0, colour.primary_text))
+            .child(div().flex_none().text_size(size.caption).font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(crate::opened::kind(&news, language)))
+            .child(div().flex_1().min_w_0().truncate().text_color(colour.text_strong).when(!news.read, |title| title.font_weight(FontWeight::SEMIBOLD)).child(news.told_line()))
+            .child(self.icon(IconName::ChevronRight, 16.0, colour.text_weak));
+        let line = div().id(("told", key)).w_full().px(size.s12).py(size.s8).flex().flex_col().gap(size.s4).rounded(size.radius_control).border_1().border_color(colour.border).bg(colour.panel).hover(move |style| style.bg(colour.hover));
+        let line = line.child(head).children(files).on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.led(&Leads::To(Press::Read(Box::new(news.clone())), String::new()), window, cx)));
+        div().w_full().pl(left).pr(right).py(size.s4).child(line).into_any_element()
     }
 
     /// The project what is open belongs to.

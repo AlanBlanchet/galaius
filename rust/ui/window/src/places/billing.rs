@@ -18,7 +18,7 @@ use crate::words::{fill, Language, Words as _};
 pub const SUBSCRIPTIONS: &str = "#company/subscriptions";
 /// The keys his agents' models run on, among the organisation's.
 const MODELS: &str = "#company/models";
-const CREDITS: &str = "#credits";
+pub(super) const CREDITS: &str = "#credits";
 
 const FIND: &str = "find-provider";
 const SECRET: &str = "provider-key";
@@ -211,7 +211,8 @@ impl Billing {
 
     fn cards(&self) -> Vec<Card> {
         let providers: Vec<String> = self.logins.iter().flatten().filter_map(|login| login.provider.program.as_ref().map(|program| program.provider.clone())).collect();
-        billing::cards(self.accounts.as_deref(), self.subscriptions.as_deref().unwrap_or_default(), &providers)
+        let cards = billing::cards(self.accounts.as_deref(), self.subscriptions.as_deref().unwrap_or_default(), &providers);
+        billing::signed_in(cards, self.logins.as_deref().unwrap_or_default())
     }
 }
 

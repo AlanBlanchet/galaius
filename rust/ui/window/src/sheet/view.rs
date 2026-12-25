@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use chrono::Utc;
 use futures_util::FutureExt as _;
@@ -10,13 +11,14 @@ use galaius_ui_core::client::Error;
 use galaius_ui_core::platform::{Here, Platform};
 use galaius_ui_core::roster;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Act, Deed, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Page, Part, Place, Put, Shape, Tone, Word, Writing};
+use super::{Act, Chart, Deed, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Page, Part, Place, Put, Shape, Tone, Word, Writing};
 use crate::board::{Leads, Press};
 use crate::brand::{Logos, Worn};
 use crate::kit::{Drawn, Pressed as _};
@@ -37,6 +39,7 @@ const TILE_FACE: f32 = 48.0;
 const MARK: f32 = 20.0;
 const MARKS: usize = 5;
 const METER: f32 = 88.0;
+const CHART: f32 = 200.0;
 /// The question he answers first.
 const QUESTION: f32 = 460.0;
 /// What stands over the page.
@@ -52,7 +55,13 @@ pub struct Ground {
     pub reads: Option<HisReads>,
     /// Who signed in.
     pub me: String,
+    /// His name, where he gave one.
+    pub called: String,
+    /// The pictures people and organisations gave themselves, by their ids.
+    pub portraits: Portraits,
 }
+
+pub type Portraits = Arc<HashMap<String, Arc<Image>>>;
 
 enum Written {
     Line(Entity<InputState>),
@@ -159,7 +168,7 @@ impl<P: Place> Sheet<P> {
 
     fn on<R>(&self, narrow: bool, cx: &App, of: impl FnOnce(&On<P::Data>) -> R) -> R {
         let fields = self.fields(cx);
-        of(&On { data: &self.data, address: &self.address, language: self.ground.language, now: Utc::now(), narrow, fields: &fields, busy: &self.busy, errors: &self.errors, me: &self.ground.me, workspace: self.ground.reads.as_ref().map_or("", HisReads::workspace) })
+        of(&On { data: &self.data, address: &self.address, language: self.ground.language, now: Utc::now(), narrow, fields: &fields, busy: &self.busy, errors: &self.errors, me: &self.ground.me, called: &self.ground.called, workspace: self.ground.reads.as_ref().map_or("", HisReads::workspace) })
     }
 
     fn fields(&self, cx: &App) -> HashMap<String, String> {
@@ -429,6 +438,16 @@ impl<P: Place> Sheet<P> {
         words.iter().filter(|word| !word.words.is_empty()).map(|word| self.word(word)).collect()
     }
 
+    fn chart(&mut self, chart: &Chart) -> Div {
+        let (size, colour) = (self.ground.theme.size, self.ground.theme.colour);
+        let id = self.id("chart");
+        let drawn = AreaChart::new(chart.points.clone()).id(id).x(|(name, _)| SharedString::from(name.clone())).y(|(_, many)| *many).stroke(colour.primary).fill(colour.primary_ground).linear().x_axis(false).y_axis(true).y_tick_count(3).appear(false);
+        div()
+            .w_full()
+            .child(div().w_full().h(px(CHART)).child(drawn))
+            .child(div().w_full().flex().justify_between().text_size(size.caption).text_color(colour.text_weak).child(chart.from.clone()).child(chart.to.clone()))
+    }
+
     fn meter(&self, meter: &Meter) -> Div {
         let (size, colour) = (self.ground.theme.size, self.ground.theme.colour);
         let tint = if meter.tone == Tone::Quiet { colour.primary } else { meter.tone.tint(&colour) };
@@ -449,7 +468,12 @@ impl<P: Place> Sheet<P> {
         Some(match face {
             Face::None => return None,
             Face::Icon(icon) => div().flex_none().w(px(edge)).flex().justify_center().child(self.icon(*icon, edge * 0.75, colour.text)).into_any_element(),
+            Face::Own(id, icon) => match self.ground.portraits.get(id) {
+                Some(picture) => img(picture.clone()).flex_none().size(px(edge)).rounded(px(6.0)).bg(rgb(0xffffff)).border_1().border_color(colour.border).object_fit(ObjectFit::Contain).into_any_element(),
+                None => self.icon(*icon, edge * 0.75, colour.text).into_any_element(),
+            },
             Face::Tile(name, accent) => self.tile(letters(name, name), accent.as_deref(), edge).into_any_element(),
+            Face::Person(key, _) if self.ground.portraits.contains_key(key) => img(self.ground.portraits[key].clone()).flex_none().size(px(edge)).rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
             Face::Person(key, name) => self.face(key, letters(key, name), edge).into_any_element(),
             Face::Role(role, name) => match self.ground.worn.role(role) {
                 Some(picture) => self.face(role, "", edge).child(img(picture).flex_none().size(px((edge * 0.62).round()))).into_any_element(),
@@ -481,7 +505,7 @@ impl<P: Place> Sheet<P> {
             .id(self.id("tile"))
             .relative()
             .w_full()
-            .h(px(136.0))
+            .h(px(152.0))
             .p(size.s8)
             .pt(size.s12)
             .flex()
@@ -671,6 +695,7 @@ impl<P: Place> Sheet<P> {
                 div().flex().flex_col().gap(size.s8).child(div().flex().flex_wrap().items_center().gap(size.s8).children(keys)).children(refusal).into_any_element()
             }
             Item::Meter(meter) => self.meter(meter).into_any_element(),
+            Item::Chart(chart) => self.chart(chart).into_any_element(),
         }
     }
 
@@ -797,7 +822,8 @@ impl<P: Place> Sheet<P> {
         let refusal = self.refusal(page.keys.iter().map(|key| &key.act));
         let keys = self.keys(&page.keys, cx);
         let face = match &page.face {
-            Face::Icon(icon) if !trailed => Some(div().flex_none().size(size.tile).rounded_full().flex().items_center().justify_center().bg(colour.primary_ground).border_1().border_color(colour.border).child(self.icon(*icon, 20.0, colour.primary_text)).into_any_element()),
+            Face::Own(id, _) if self.ground.portraits.contains_key(id) => self.face_of(&page.face, f32::from(size.tile), cx),
+            Face::Icon(icon) | Face::Own(_, icon) if !trailed => Some(div().flex_none().size(size.tile).rounded_full().flex().items_center().justify_center().bg(colour.primary_ground).border_1().border_color(colour.border).child(self.icon(*icon, 20.0, colour.primary_text)).into_any_element()),
             face => self.face_of(face, 32.0, cx),
         };
         let tabs: Vec<_> = page
@@ -830,7 +856,7 @@ impl<P: Place> Sheet<P> {
             .flex_col()
             .gap(size.s12)
             .when(trailed, |head| head.child(div().flex().items_center().gap(size.s8).children(above).child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(page.title.clone()))))
-            .when(!trailed || !matches!(page.face, Face::None) || !keys.is_empty() || !page.note.is_empty(), |head| {
+            .when(!trailed || !matches!(page.face, Face::None) || !keys.is_empty() || !page.note.is_empty() || !page.tabs.is_empty(), |head| {
                 head.child(
                     div()
                         .flex()
@@ -944,7 +970,7 @@ impl<P: Place> Render for Sheet<P> {
         self.draws += 1;
         self.enters.clear();
         let page = self.on(narrow, cx, P::page);
-        let edge = size.s16;
+        let edge = if narrow { size.s16 } else { size.s24 * 2.0 };
         let failed = self.failed("unread", cx);
         let head = self.head(&page, narrow, cx);
         // On a phone the list, or the one he chose in it.
@@ -969,7 +995,7 @@ impl<P: Place> Render for Sheet<P> {
                         .w_full()
                         .max_w(size.page + edge * 2.0)
                         .px(edge)
-                        .pt(if narrow { size.s16 } else { size.s24 })
+                        .pt(if narrow { size.s16 } else { size.s32 })
                         .pb(size.s32)
                         .flex()
                         .flex_col()

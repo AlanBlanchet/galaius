@@ -3,15 +3,17 @@
 
 use std::rc::Rc;
 
-use galaius_ui_core::client::said_of;
+use galaius_ui_core::client::{encode, said_of};
 use galaius_ui_core::lists::Named;
 use galaius_ui_core::platform::Platform as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
 use crate::board::{Leads, Press};
 use crate::sheet::view::{Ground, Room, Sheet};
-use crate::sheet::Place;
+use crate::sheet::{Act, Key, Place};
 use crate::view::{Galaius, Screen};
+use crate::words::{Language, Words as _};
 
 mod actions;
 pub(crate) mod billing;
@@ -19,11 +21,11 @@ mod community;
 mod company;
 mod crew;
 mod files;
-mod integrations;
 mod library;
 mod making;
 mod opened;
 mod organisation;
+mod overview;
 mod pcs;
 mod people;
 mod roster;
@@ -31,7 +33,6 @@ mod run;
 mod settings;
 mod sharing;
 mod teams;
-mod tokens;
 mod workflows;
 
 pub use billing::SUBSCRIPTIONS;
@@ -73,15 +74,25 @@ const fn made<P: Place>(under: &'static str) -> Made {
 pub const CHAT: &str = "#chat";
 /// Every project of his.
 pub const PROJECTS: &str = "#chat?project=*";
+/// What waits on him, alone on its page.
+const FOR_YOU: &str = "#for-you";
+/// The page his logo opens.
+pub const OVERVIEW: &str = "#home";
 /// The services his agents act on.
 const CONNECTORS: &str = "#connectors";
 
 /// Every place drawn as data; a new one is a line.
-pub const SHEETS: [Made; 17] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT), made::<settings::Settings>(CHAT), made::<files::Files>(CHAT), made::<organisation::Organisation>(organisation::COMPANY), made::<people::People>(organisation::COMPANY), made::<community::Community>(library::PROMPTS), made::<actions::Actions>(library::PROMPTS), made::<workflows::Workflows>(library::PROMPTS), made::<company::Filed>(organisation::COMPANY), made::<integrations::Integrations>(organisation::COMPANY), made::<tokens::Tokens>(organisation::COMPANY), made::<run::Runs>(CHAT), made::<opened::Opened>(CONNECTORS)];
+pub const SHEETS: [Made; 18] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT), made::<settings::Settings>(CHAT), made::<files::Files>(CHAT), made::<organisation::Organisation>(organisation::COMPANY), made::<people::People>(organisation::COMPANY), made::<community::Community>(library::PROMPTS), made::<actions::Actions>(library::PROMPTS), made::<workflows::Workflows>(library::PROMPTS), made::<company::Filed>(organisation::COMPANY), made::<company::integrations::Integrations>(organisation::COMPANY), made::<company::tokens::Tokens>(organisation::COMPANY), made::<run::Runs>(CHAT), made::<opened::Opened>(CONNECTORS), made::<overview::Overview>(OVERVIEW)];
 
 /// Whether a page that is data is still the platform's own to draw: its key says so.
 pub fn on_web(address: &str) -> bool {
     !SHEETS.iter().any(|made| (made.draws)(address))
+}
+
+/// A project's own pages drawn here, the one at `address` lit: each opens from the others.
+fn pages_of<D: 'static>(project: &str, address: &str, language: Language) -> Vec<Key<D>> {
+    let pages = [("files", "files=", IconName::Folder, language.files()), ("team", "team=1", IconName::ContactRound, language.team()), ("settings", "settings=1", IconName::Settings, language.settings())];
+    pages.map(|(page, said, icon, words)| Key::new(words, Act::go(format!("{CHAT}?project={}&{said}", encode(project)))).icon(icon).lit(said_of(address, page).is_some())).into()
 }
 
 /// The page of `address` without what follows it.
@@ -92,8 +103,8 @@ pub fn page_of(address: &str) -> &str {
 impl Galaius {
     /// What the window gives its places.
     fn ground(&self) -> Ground {
-        let me = self.state.account.as_ref().map(|account| account.account_id.clone()).unwrap_or_default();
-        Ground { here: self.here, theme: self.theme.clone(), worn: self.worn.clone(), language: self.language, reads: self.reads.clone(), me }
+        let (me, called) = self.state.account.as_ref().map(|account| (account.account_id.clone(), account.display_name.clone().unwrap_or_default())).unwrap_or_default();
+        Ground { here: self.here, theme: self.theme.clone(), worn: self.worn.clone(), language: self.language, reads: self.reads.clone(), me, called, portraits: self.portraits.clone() }
     }
 
     /// Its theme, its language and what reads his workspace, given to each of its places.
@@ -116,6 +127,8 @@ impl Galaius {
             self.come(at, Some(address.to_owned()), window, cx);
         } else if address == CONNECTORS {
             self.show(Screen::Connectors, cx);
+        } else if address == FOR_YOU {
+            self.show(Screen::Home, cx);
         } else if page_of(address) != CHAT || ["files", "team", "settings", "meet"].iter().any(|page| said_of(address, page).is_some()) {
             return false;
         } else if let Some(run) = said_of(address, "run") {
@@ -123,6 +136,10 @@ impl Galaius {
         } else if let Some(id) = said_of(address, "project").filter(|project| project != "*") {
             let name = self.project(&id, cx).map(|project| project.name).unwrap_or_default();
             self.enter(Named { id, name }, cx);
+            // Words he began elsewhere, in the box he writes in here.
+            if let Some(words) = said_of(address, "say") {
+                self.write_in(&self.writes_at(), words, window, cx);
+            }
         } else {
             if address.starts_with(PROJECTS) {
                 self.back(cx);

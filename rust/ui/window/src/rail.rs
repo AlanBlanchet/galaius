@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use crate::board::Tone;
 use crate::kit::{Drawn, Mark, Pressed as _};
-use crate::places::{CHAT, SHEETS};
+use crate::places::{CHAT, OVERVIEW, SHEETS};
 use crate::view::{Galaius, Screen};
 use crate::words::{Language, Words as _};
 
@@ -52,7 +52,7 @@ const PLATFORM: &str = "galaius";
 const ACCOUNT: &str = "#account";
 
 fn connectors(view: &Galaius, cx: &App) -> Option<Mark> {
-    let count = view.connectors.read(cx).feed().read(cx).waiting();
+    let count = view.connectors.read(cx).waiting(cx);
     (count > 0).then_some(Mark { tone: Tone::Asks, count })
 }
 
@@ -132,7 +132,7 @@ impl Galaius {
 
     /// His own face: his photo, else his letters.
     pub(crate) fn me(&self, edge: f32) -> AnyElement {
-        if let Some(photo) = &self.photo {
+        if let Some(photo) = self.state.account.as_ref().and_then(|account| self.portraits.get(&account.account_id)) {
             return img(photo.clone()).flex_none().size(px(edge)).rounded_full().object_fit(ObjectFit::Cover).into_any_element();
         }
         let (id, name) = self.state.account.as_ref().map(|account| (account.account_id.as_str(), account.name())).unwrap_or_default();
@@ -140,11 +140,21 @@ impl Galaius {
         self.disc(self.theme.colour.primary.into(), edge).text_color(self.theme.colour.on_primary).font_weight(FontWeight::MEDIUM).child(letters).into_any_element()
     }
 
+    fn own_logo(&self) -> Option<std::sync::Arc<Image>> {
+        self.reads.as_ref().and_then(|reads| self.portraits.get(reads.workspace())).cloned()
+    }
+
     /// His organisation's logo, else the platform's mark.
     fn logo(&self, wide: f32, high: f32) -> impl IntoElement {
+        let own = self.own_logo();
         // The mark's file keeps a margin around it: drawn past its box by as much.
-        let past = if self.logo.is_some() { 0.0 } else { high * MARGIN };
-        div().flex_none().w(px(wide)).h(px(high)).flex().items_center().justify_center().child(img(self.logo.clone().unwrap_or_else(|| self.mark.clone())).flex_none().h(px(high + past)).max_w(px(wide + past)).object_fit(ObjectFit::Contain))
+        let past = if own.is_some() { 0.0 } else { high * MARGIN };
+        div().flex_none().w(px(wide)).h(px(high)).flex().items_center().justify_center().child(img(own.unwrap_or_else(|| self.mark.clone())).flex_none().h(px(high + past)).max_w(px(wide + past)).object_fit(ObjectFit::Contain))
+    }
+
+    /// The logo is the way to his Overview.
+    fn home_key(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        div().id("overview").on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.go(Goes::To(OVERVIEW), window, cx)))
     }
 
     /// His face with, on its corner, that he is signed in.
@@ -177,7 +187,7 @@ impl Galaius {
             .border_r_1()
             .border_color(colour.border_weak)
             // The logo, then the first place: its tile is centred at the page's own head.
-            .child(div().h(px(76.0)).pt(px(15.0)).child(self.logo(48.0, 34.0)))
+            .child(div().h(px(76.0)).pt(px(15.0)).child(self.home_key(cx).child(self.logo(48.0, 34.0))))
             .children((0..PLACES.len()).filter(|at| PLACES[*at].wide).map(|at| self.place_key(at, false, cx)).collect::<Vec<_>>())
             .child(div().flex_1())
             .child(self.me_key(cx).pb(size.s16).child(self.me_here(40.0)))
@@ -185,9 +195,9 @@ impl Galaius {
     }
 
     /// A phone's head: the logo alone.
-    pub(crate) fn phone_head(&self) -> impl IntoElement {
+    pub(crate) fn phone_head(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (size, colour) = (self.theme.size, self.theme.colour);
-        div().flex_none().h(px(48.0)).w_full().px(size.s12).flex().items_center().gap(size.s8).bg(colour.panel).border_b_1().border_color(colour.border_weak).child(self.logo(if self.logo.is_some() { 34.0 } else { 24.0 }, 24.0)).when(self.logo.is_none(), |head| head.child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(PLATFORM)))
+        div().flex_none().h(px(48.0)).w_full().px(size.s12).flex().items_center().gap(size.s8).bg(colour.panel).border_b_1().border_color(colour.border_weak).child(self.home_key(cx).child(self.logo(if self.own_logo().is_some() { 34.0 } else { 24.0 }, 24.0))).when(self.own_logo().is_none(), |head| head.child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(PLATFORM)))
     }
 
     /// His places along a phone's foot, his face the last.

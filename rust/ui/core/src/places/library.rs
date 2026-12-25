@@ -91,6 +91,18 @@ impl PromptKey {
         said.split_once('/').map(|(namespace, slug)| Self { namespace: namespace.into(), slug: slug.into() })
     }
 
+    /// `name` as a person says it; one that only a program would write gives its short name's words instead.
+    pub fn called(&self, name: &str) -> String {
+        let name = name.trim();
+        let word = |letter: char| letter.is_ascii_lowercase() || letter.is_ascii_digit();
+        if !name.is_empty() && !name.split(['-', '_', '.']).all(|part| !part.is_empty() && part.chars().all(word)) {
+            return name.to_owned();
+        }
+        let words = self.slug.split(['-', '_']).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+        let mut letters = words.chars();
+        letters.next().map_or_else(|| self.namespace.clone(), |first| first.to_uppercase().chain(letters).collect())
+    }
+
     pub fn address(&self) -> String {
         format!("#prompts?prompt={}", encode(&self.said()))
     }
@@ -389,6 +401,12 @@ pub fn tokens(count: u64, language: Language) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_is_called_in_words() {
+        let called = |slug: &str, name| PromptKey { namespace: "p".into(), slug: slug.into() }.called(name);
+        assert_eq!([called("user-profile_core", "user-profile-core"), called("mail", "Mail in his name"), called("ui", ""), called("", ""), called("écrit", "a.b")], ["User profile core", "Mail in his name", "Ui", "p", "Écrit"]);
+    }
 
     #[test]
     fn new_words_keep_a_prompts_head_and_all_the_server_said_of_it() {

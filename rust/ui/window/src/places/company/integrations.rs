@@ -6,8 +6,8 @@ use galaius_ui_core::links::{secure, Address, Link, SHAPES};
 use gpui_kit::assets::IconName;
 use serde_json::json;
 
-use super::organisation::COMPANY;
-use super::page_of;
+use super::super::organisation::COMPANY;
+use super::super::page_of;
 use crate::sheet::{done, Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Question, Read, Shape, Tone, Word, Writing};
 use crate::words::{fill, Language, Words as _};
 
@@ -260,7 +260,7 @@ impl Place for Integrations {
         let keys = Address::ALL.into_iter().map(|kind| Key::new(words_of(kind, language).0, writes(kind, None)).icon(IconName::Plus)).collect();
         let items = links.into_iter().map(|(one, kind)| link(on, one, kind)).collect();
         page.parts.push(Part { title: language.in_web().into(), about: language.web_means().into(), hint: hint.into(), items, keys, waits: data.links.is_none() && !on.errors.contains_key("links"), ..Part::default() });
-        page.parts.push(Part { items: vec![Item::Words(Word::quiet(language.more_in())), Item::Keys(vec![Key::new(language.open_connectors(), Act::go(super::CONNECTORS)).icon(IconName::Plug)])], shape: Shape::Plain, ..Part::default() });
+        page.parts.push(Part { items: vec![Item::Words(Word::quiet(language.more_in())), Item::Keys(vec![Key::new(language.open_connectors(), Act::go(super::super::CONNECTORS)).icon(IconName::Plug)])], shape: Shape::Plain, ..Part::default() });
         page.over = if let Some(kind) = written(on.address) {
             let id = on.said("connection");
             let was = id.as_ref().and_then(|id| data.links.iter().flatten().find(|one| one.id == *id));

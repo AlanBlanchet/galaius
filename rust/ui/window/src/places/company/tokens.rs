@@ -5,8 +5,8 @@ use galaius_ui_core::links::{NewToken, Token};
 use gpui_kit::assets::IconName;
 use serde_json::json;
 
-use super::organisation::COMPANY;
-use super::page_of;
+use super::super::organisation::COMPANY;
+use super::super::page_of;
 use crate::sheet::{Act, After, Errand, Face, Item, Key, Line, On, Page, Part, Place, Question, Read, Tone, Word};
 use crate::view::moment;
 use crate::words::{fill, Language, Words as _};
