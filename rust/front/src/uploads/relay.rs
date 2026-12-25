@@ -119,7 +119,7 @@ impl Relay {
                 let _ = io::copy(&mut back, &mut client);
                 let _ = client.shutdown(Shutdown::Write);
             });
-            let _ = self.up(&asked[ends..], &mut from, &mut server, &place, turn);
+            let _ = up(&self.budget, turn, &asked[ends..], &mut from, &mut server, &place);
             let _ = server.shutdown(Shutdown::Write);
         });
         self.carrying.fetch_sub(1, Ordering::Relaxed);
@@ -142,27 +142,28 @@ impl Relay {
             _ => Err("405 Method Not Allowed"),
         }
     }
+}
 
-    fn up(&self, first: &[u8], from: &mut TcpStream, server: &mut TcpStream, place: &str, turn: Turn) -> io::Result<()> {
-        let mut piece = vec![0; PIECE];
-        let mut send = |bytes: &[u8]| {
-            self.budget.take(turn, bytes.len());
-            server.write_all(bytes)?;
-            if let Some(trip) = round_trip(server) {
-                self.budget.heard(place, trip);
-            }
-            Ok::<(), io::Error>(())
-        };
-        if !first.is_empty() {
-            send(first)?;
+/// Everything `from` says goes to `server`, at `place`, `first` ahead of it, each piece when the budget lets `turn` send it.
+pub fn up(budget: &Budget, turn: Turn, first: &[u8], from: &mut impl Read, server: &mut TcpStream, place: &str) -> io::Result<()> {
+    let mut piece = vec![0; PIECE];
+    let mut send = |bytes: &[u8]| {
+        budget.take(turn, bytes.len());
+        server.write_all(bytes)?;
+        if let Some(trip) = round_trip(server) {
+            budget.heard(place, trip);
         }
-        loop {
-            match from.read(&mut piece) {
-                Ok(0) => return Ok(()),
-                Ok(read) => send(&piece[..read])?,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error),
-            }
+        Ok::<(), io::Error>(())
+    };
+    if !first.is_empty() {
+        send(first)?;
+    }
+    loop {
+        match from.read(&mut piece) {
+            Ok(0) => return Ok(()),
+            Ok(read) => send(&piece[..read])?,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
     }
 }
@@ -172,7 +173,7 @@ fn answer(client: &mut TcpStream, said: &str) -> io::Result<()> {
 }
 
 /// Each address of the place in its order, the first that answers.
-fn reached(place: &str) -> Option<TcpStream> {
+pub fn reached(place: &str) -> Option<TcpStream> {
     place.to_socket_addrs().ok()?.find_map(|address| TcpStream::connect_timeout(&address, REACHED_WITHIN).ok())
 }
 

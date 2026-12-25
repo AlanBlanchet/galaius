@@ -71,7 +71,7 @@ fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Started by galaius from the active runtime: these need no Python CLI beside the program.
     #[cfg(target_os = "linux")]
-    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, dispatch::hub::Serve, dispatch::park::Park, mcp::relay::McpRelay, mcp::serve::McpServe, link::MachineLink, tray::MachineTray, uploads::Paced, uploads::Relayed, uploads::Awaited)
+    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, dispatch::hub::Serve, dispatch::park::Park, mcp::relay::McpRelay, mcp::serve::McpServe, link::MachineLink, tray::MachineTray, uploads::Paced, uploads::Relayed, uploads::Awaited, uploads::Through)
     {
         return code;
     }

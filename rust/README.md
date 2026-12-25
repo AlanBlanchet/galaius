@@ -51,7 +51,8 @@ once they no longer do. The person's own conversations go first, the runs
 their agents start next, what `git` sends over https last, with the copies galaius keeps of a
 conversation (`uploads turn`, asked before each piece); each of those behind still sends a piece every two seconds. The
 relay ends with its run. A run in a fence, or behind a proxy of the person's own, is not
-paced; what an agent starts through ssh is not either.
+paced; what an agent starts through ssh is not either, unless it goes `uploads through`
+(an ssh `ProxyCommand`), which any program that uploads over ssh can name.
 
 ## The line
 

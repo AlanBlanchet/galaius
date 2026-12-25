@@ -11,7 +11,7 @@ mod budget;
 mod relay;
 
 use std::ffi::OsString;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ use crate::agents::ask::fresh_id;
 use crate::process::leading;
 use crate::resident::{number, Resident};
 use budget::{Budget, Turn};
-use relay::Relay;
+use relay::{reached, up, Relay};
 
 /// The name the CLI signs in to its relay with, by which a galaius process knows such an address (`galaius.host.uploads`).
 const USER: &str = "galaius-uploads";
@@ -120,6 +120,46 @@ impl Resident for Awaited {
     fn run(self) -> ExitCode {
         budget(self.kbit).take(self.turn, self.bytes);
         ExitCode::SUCCESS
+    }
+}
+
+/// `uploads through <kbit/s> <person|agents|last> <host:port>`: its input to that place and what comes back to its output, as
+/// `ssh -o ProxyCommand` asks: what a program sends over ssh takes its turn too.
+pub struct Through {
+    kbit: u64,
+    turn: Turn,
+    place: String,
+}
+
+impl Resident for Through {
+    const CALL: [&'static str; 2] = ["uploads", "through"];
+    const TAKES: &'static str = "<kbit/s> <person|agents|last> <host:port>";
+
+    fn read(words: &[OsString]) -> Result<Self, String> {
+        let [kbit, whose, place] = words else { return Err(Self::usage()) };
+        Ok(Self { kbit: number(kbit)?, turn: turn(whose)?, place: place.to_str().ok_or_else(Self::usage)?.to_owned() })
+    }
+
+    fn run(self) -> ExitCode {
+        let Some(mut server) = reached(&self.place) else {
+            eprintln!("ERROR: galaius-front: {} does not answer", self.place);
+            return ExitCode::FAILURE;
+        };
+        let _ = server.set_nodelay(true);
+        let Ok(mut back) = server.try_clone() else { return ExitCode::FAILURE };
+        std::thread::spawn(move || {
+            let _ = up(&budget(self.kbit), self.turn, &[], &mut std::io::stdin().lock(), &mut server, &self.place);
+            let _ = server.shutdown(Shutdown::Write);
+        });
+        // Not `io::stdout`: it holds a line back until its end.
+        let mut out = std::fs::File::from(match rustix::io::fcntl_dupfd_cloexec(std::io::stdout(), 3) {
+            Ok(out) => out,
+            Err(_) => return ExitCode::FAILURE,
+        });
+        // Read as `dyn`, so it is copied by hand: from a socket to a pipe `copy` splices, and a splice that waits for the socket holds
+        // the pipe, whose reader then waits with it for good.
+        let back: &mut dyn std::io::Read = &mut back;
+        ExitCode::from(u8::from(std::io::copy(back, &mut out).is_err()))
     }
 }
 

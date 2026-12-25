@@ -2,8 +2,11 @@
 
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -52,3 +55,25 @@ def test_the_agent_is_the_process_started_with_a_relay_of_its_own(tmp_path):
     pid, (own, proxy, direct, turn) = started()
     assert own == pid and turn == "the turn" and direct == "localhost,127.0.0.1,::1" and uploads.without_relay({"HTTPS_PROXY": proxy}) == {}
     assert started(HTTPS_PROXY="http://proxy.example:3128")[1][1:3] == ["http://proxy.example:3128", None]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not FRONT.is_file(), reason="the native front is built apart")
+def test_what_goes_through_arrives_whole_no_faster_than_the_budget_and_ends_with_the_other_side(tmp_path):
+    """As `ssh -o ProxyCommand` runs it: input to the place, the place's words to the output, over once the place is done."""
+    door, sent = socket.create_server(("127.0.0.1", 0)), bytes(range(256)) * 400
+
+    def said_back(link: socket.socket) -> None:
+        with link, link.makefile("rb") as heard:
+            link.sendall(b"SSH-2.0-here\r\n")
+            link.sendall(heard.read())
+
+    def answers() -> None:   # each one: other programs of the computer open its ports too
+        while True:
+            threading.Thread(target=said_back, args=door.accept()[:1], daemon=True).start()
+
+    threading.Thread(target=answers, daemon=True).start()
+    started = time.monotonic()
+    done = subprocess.run([str(FRONT), "uploads", "through", "1600", "last", f"127.0.0.1:{door.getsockname()[1]}"], input=sent, capture_output=True, timeout=30,
+                          env=os.environ | {"XDG_RUNTIME_DIR": str(tmp_path)})
+    assert (done.returncode, done.stdout) == (0, b"SSH-2.0-here\r\n" + sent)
+    assert time.monotonic() - started > len(sent) / 200_000 - 0.2   # 1600 kbit/s, less the burst
