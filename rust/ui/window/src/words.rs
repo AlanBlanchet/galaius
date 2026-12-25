@@ -48,6 +48,7 @@ galaius_ui_core::words! {
         search: "Rechercher une conversation", "Search a conversation";
         write: "Écrire à l’agent…", "Write to the agent…";
         not_sent: "Message non envoyé : {}", "Message not sent: {}";
+        not_changed: "Non changé : {}", "Not changed: {}";
         not_updated: "Liste non mise à jour : {}", "List not updated: {}";
         searching: "Recherche dans toutes les conversations…", "Searching every conversation…";
         none_found: "Aucune conversation ne contient « {} ».", "No conversation contains “{}”.";

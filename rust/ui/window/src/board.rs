@@ -179,6 +179,8 @@ pub struct Board<T> {
     error: Option<Error>,
     /// The rows whose answer is on its way.
     answering: HashSet<String>,
+    /// The row whose last change the server refused, and why: said on it until the next one.
+    refused: Option<(String, Error)>,
     list: ListState,
     reading: Task<()>,
 }
@@ -193,7 +195,7 @@ impl<T> Drawn for Board<T> {
 
 impl<T: Card> Board<T> {
     pub fn new(here: Here, theme: Theme, language: Language) -> Self {
-        Self { here, theme, language, reads: None, rows: None, error: None, answering: HashSet::new(), list: ListState::new(0, ListAlignment::Top, px(400.0)), reading: Task::ready(()) }
+        Self { here, theme, language, reads: None, rows: None, error: None, answering: HashSet::new(), refused: None, list: ListState::new(0, ListAlignment::Top, px(400.0)), reading: Task::ready(()) }
     }
 
     /// How many of its rows wait on him.
@@ -258,6 +260,7 @@ impl<T: Card> Board<T> {
                 if !self.answering.insert(allow.connector.clone()) {
                     return;
                 }
+                self.refused = None;
                 let (id, sent) = (allow.connector.clone(), reads.ask(allow));
                 cx.spawn(async move |view, cx| {
                     let sent = sent.await;
@@ -266,9 +269,10 @@ impl<T: Card> Board<T> {
                     let _ = view.update(cx, |view, cx| {
                         view.answering.remove(&id);
                         view.read(rows.map(Into::into), cx);
-                        if let Err(error) = sent {
-                            view.error = Some(error);
-                        }
+                        view.refused = sent.err().map(|error| (id, error));
+                        // Its height changed.
+                        let rows = view.rows.take();
+                        view.show(rows);
                     });
                 })
                 .detach();
@@ -305,6 +309,7 @@ impl<T: Card> Board<T> {
             div().flex().flex_wrap().items_center().gap(size.s8).child(div().flex_1().min_w(px(160.0)).text_color(colour.text).child(name)).child(div().flex().rounded(size.radius_control).border_1().border_color(colour.border).children(choices))
         });
         let dials: Vec<_> = dials.collect();
+        let refused = self.refused.as_ref().filter(|(id, _)| id == row.id()).map(|(_, error)| fill(self.language.not_changed(), error_words(error, false, self.language)));
         let keys = line.keys.into_iter().enumerate().map(|(key, (words, press, advised))| {
             let title = line.title.clone();
             self.button(("key", at * 16 + key), words, advised).when(answering, |button| button.opacity(0.4)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
@@ -343,6 +348,7 @@ impl<T: Card> Board<T> {
                     )
                     .children(line.words.into_iter().map(|words| div().text_color(colour.text).child(words)))
                     .when(!dials.is_empty(), |card| card.child(div().pt(size.s8).flex().flex_col().gap(size.s8).when(answering, |dials| dials.opacity(0.5)).children(dials)))
+                    .children(refused.map(|why| div().text_color(colour.danger).child(why)))
                     .when(!keys.is_empty(), |card| card.child(div().pt(size.s8).flex().flex_wrap().gap(size.s8).children(keys))),
             )
             .when_some(line.press, |card, press| {
