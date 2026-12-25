@@ -1233,7 +1233,7 @@ impl Galaius {
         }
         let name = self.state.account.as_ref().map(|account| account.name().to_owned()).unwrap_or_default();
         let initials: String = name.split(|letter: char| !letter.is_alphanumeric()).filter(|part| !part.is_empty()).take(2).filter_map(|part| part.chars().next()).flat_map(char::to_uppercase).collect();
-        face.bg(colour.primary).text_color(colour.on_primary).text_size(px(10.0)).font_weight(FontWeight::BOLD).child(if initials.is_empty() { "V".to_owned() } else { initials })
+        face.bg(colour.primary).text_color(colour.on_primary).text_size(px(10.0)).font_weight(FontWeight::BOLD).child(if initials.is_empty() { self.language.you().chars().take(1).collect() } else { initials })
     }
 
     /// Who speaks, over a turn's first row.

@@ -53,6 +53,10 @@ galaius_ui_core::words! {
         none_found: "Aucune conversation ne contient « {} ».", "No conversation contains “{}”.";
         loading_more: "Chargement des conversations…", "Loading conversations…";
         you: "Vous", "You";
+        bytes: "o", "B";
+        kilobytes: "ko", "KB";
+        megabytes: "Mo", "MB";
+        gigabytes: "Go", "GB";
         agent: "Agent", "Agent";
         one_step: "{} étape", "{} step";
         steps: "{} étapes", "{} steps";

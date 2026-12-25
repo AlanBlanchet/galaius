@@ -14,7 +14,7 @@ use crate::board::Tone;
 use crate::kit::Drawn;
 use crate::shell::{self, Given, Shell};
 use crate::view::{error_words, Galaius, Screen};
-use crate::words::{fill, Words as _};
+use crate::words::{fill, Language, Words as _};
 
 /// The largest a picture is drawn in the stream, and the place kept for one still being read.
 const PICTURE: (f32, f32) = (480.0, 320.0);
@@ -55,12 +55,12 @@ fn extension(format: ImageFormat) -> &'static str {
 }
 
 /// A size in words: `812 B`, `4.2 MB`.
-fn size_words(bytes: u64) -> String {
+fn size_words(bytes: u64, language: Language) -> String {
     let (value, unit) = match bytes {
-        0..=999 => return format!("{bytes} B"),
-        1_000..=999_999 => (bytes as f64 / 1e3, "KB"),
-        1_000_000..=999_999_999 => (bytes as f64 / 1e6, "MB"),
-        _ => (bytes as f64 / 1e9, "GB"),
+        0..=999 => return format!("{bytes} {}", language.bytes()),
+        1_000..=999_999 => (bytes as f64 / 1e3, language.kilobytes()),
+        1_000_000..=999_999_999 => (bytes as f64 / 1e6, language.megabytes()),
+        _ => (bytes as f64 / 1e9, language.gigabytes()),
     };
     if value < 10.0 { format!("{value:.1} {unit}") } else { format!("{value:.0} {unit}") }
 }
@@ -159,7 +159,7 @@ impl Galaius {
             .hover(move |style| style.bg(colour.hover))
             .child(self.icon(IconName::File, 16.0, colour.info))
             .child(div().min_w_0().truncate().text_color(colour.text_strong).child(name.to_owned()))
-            .children(bytes.map(|bytes| div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(size_words(bytes))))
+            .children(bytes.map(|bytes| div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(size_words(bytes, self.language))))
     }
 
     /// He picks files for his next message.
@@ -288,7 +288,7 @@ impl Galaius {
 
 #[cfg(test)]
 mod tests {
-    use super::{format, size_words};
+    use super::{format, size_words, Language};
     use gpui_kit::ImageFormat;
 
     #[test]
@@ -297,6 +297,6 @@ mod tests {
         assert_eq!(format(b"RIFF1234WEBPVP8 "), Some(ImageFormat::Webp));
         assert_eq!([ImageFormat::Png, ImageFormat::Svg].map(super::extension), ["png", "svg"]);
         assert_eq!((format(b"%PDF-1.7"), format(b"")), (None, None));
-        assert_eq!([12, 4_200, 48_000, 104_857_600].map(size_words), ["12 B", "4.2 KB", "48 KB", "105 MB"]);
+        assert_eq!([12, 4_200, 48_000, 104_857_600].map(|bytes| size_words(bytes, Language::English)), ["12 B", "4.2 KB", "48 KB", "105 MB"]);
     }
 }
