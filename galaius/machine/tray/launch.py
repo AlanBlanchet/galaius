@@ -30,15 +30,21 @@ class TrayLauncher:
     def lock_path() -> Path:
         return PresenceFiles.default().folder / "tray.lock"
 
-    @classmethod
-    def _open(cls) -> int:
-        PRIVATE_FILES.directory(cls.lock_path().parent)
-        return os.open(cls.lock_path(), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+    @staticmethod
+    def app_lock_path() -> Path:
+        """Held by the desktop app for as long as its own icon carries this computer's state and menu (an app too old for
+        that never takes it): the system frees it with the app, so none that crashed keeps this icon away."""
+        return PresenceFiles.default().folder / "app-tray.lock"
+
+    @staticmethod
+    def _open(path: Path) -> int:
+        PRIVATE_FILES.directory(path.parent)
+        return os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
 
     @classmethod
     def hold(cls) -> int | None:
         """The icon's lock, taken within `handover_seconds`, kept until the process ends; None: another icon runs."""
-        descriptor = cls._open()
+        descriptor = cls._open(cls.lock_path())
         deadline = time.monotonic() + cls.handover_seconds
         while not FILE_LOCK.try_acquire(descriptor):
             if time.monotonic() >= deadline:
@@ -49,8 +55,18 @@ class TrayLauncher:
 
     @classmethod
     def running(cls) -> bool:
+        return cls._held(cls.lock_path())
+
+    @classmethod
+    def app_carries(cls) -> bool:
+        """Whether the desktop app's icon stands for this one now."""
+        return cls._held(cls.app_lock_path())
+
+    @classmethod
+    def _held(cls, path: Path) -> bool:
+        """Whether a process holds the lock at `path` now (a look that frees it at once)."""
         try:
-            descriptor = cls._open()
+            descriptor = cls._open(path)
         except OSError:
             return False
         try:

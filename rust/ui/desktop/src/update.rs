@@ -117,24 +117,25 @@ pub fn started_well() {
     }
 }
 
-/// The computer's own Galaius program is asked to set the later version up: it proves the installer on this computer
-/// (who built it, from which source), which this app cannot. Whether it did; false too where there is no such program.
-pub fn by_pc_program() -> bool {
+/// The computer's own Galaius program, run with `words` until it ends; None where there is no such program.
+pub fn pc_program(words: &[&str]) -> Option<std::process::Output> {
     let program = if cfg!(windows) { "galaius.exe" } else { "galaius" };
     // A program opened from the desktop's menu may not have the person's own folder on its path.
     let own = dirs::home_dir().map(|home| home.join(".local").join("bin").join(program));
-    [Some(PathBuf::from(program)), own]
-        .into_iter()
-        .flatten()
-        .find_map(|program| {
-            std::process::Command::new(program)
-                .args(["upgrade", "desktop"])
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output()
-                .ok()
-        })
-        .is_some_and(|done| done.status.success() && String::from_utf8_lossy(&done.stdout).contains(" set up in "))
+    [Some(PathBuf::from(program)), own].into_iter().flatten().find_map(|program| {
+        let mut command = std::process::Command::new(program);
+        command.args(words).stdin(std::process::Stdio::null());
+        // No console beside the app (CREATE_NO_WINDOW).
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        command.output().ok()
+    })
+}
+
+/// The computer's own Galaius program is asked to set the later version up: it proves the installer on this computer
+/// (who built it, from which source), which this app cannot. Whether it did; false too where there is no such program.
+pub fn by_pc_program() -> bool {
+    pc_program(&["upgrade", "desktop"]).is_some_and(|done| done.status.success() && String::from_utf8_lossy(&done.stdout).contains(" set up in "))
 }
 
 /// Looks for a later version once, off the window's thread, and keeps it for the next start. Says what it did on stderr.
