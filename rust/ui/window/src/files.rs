@@ -10,10 +10,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::board::Tone;
 use crate::kit::Drawn;
 use crate::shell::{self, Given, Shell};
-use crate::view::{error_words, Galaius};
-use crate::words::{fill, Words as _};
+use crate::view::{error_words, Galaius, Screen};
+use crate::words::{fill, Language, Words as _};
 
 /// The largest a picture is drawn in the stream, and the place kept for one still being read.
 const PICTURE: (f32, f32) = (480.0, 320.0);
@@ -37,7 +38,7 @@ pub struct Attachment {
 }
 
 /// The format of a picture's bytes, by their first ones.
-fn format(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn format(bytes: &[u8]) -> Option<ImageFormat> {
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => Some(ImageFormat::Png),
         [0xff, 0xd8, ..] => Some(ImageFormat::Jpeg),
@@ -48,13 +49,18 @@ fn format(bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
+/// How a picture's file name ends (`png`, `svg`).
+fn extension(format: ImageFormat) -> &'static str {
+    format.mime_type().split('/').nth(1).and_then(|kind| kind.split('+').next()).unwrap_or("png")
+}
+
 /// A size in words: `812 B`, `4.2 MB`.
-fn size_words(bytes: u64) -> String {
+fn size_words(bytes: u64, language: Language) -> String {
     let (value, unit) = match bytes {
-        0..=999 => return format!("{bytes} B"),
-        1_000..=999_999 => (bytes as f64 / 1e3, "KB"),
-        1_000_000..=999_999_999 => (bytes as f64 / 1e6, "MB"),
-        _ => (bytes as f64 / 1e9, "GB"),
+        0..=999 => return format!("{bytes} {}", language.bytes()),
+        1_000..=999_999 => (bytes as f64 / 1e3, language.kilobytes()),
+        1_000_000..=999_999_999 => (bytes as f64 / 1e6, language.megabytes()),
+        _ => (bytes as f64 / 1e9, language.gigabytes()),
     };
     if value < 10.0 { format!("{value:.1} {unit}") } else { format!("{value:.0} {unit}") }
 }
@@ -127,7 +133,7 @@ impl Galaius {
             if let Err(error) = handed {
                 log::warn!("a file was not handed over: {error}");
                 let _ = view.update(cx, |view, cx| {
-                    view.said = Some(fill(view.language.file_not_read(), &name));
+                    view.said = Some((Tone::Bad, fill(view.language.file_not_read(), &name)));
                     cx.notify();
                 });
             }
@@ -153,7 +159,7 @@ impl Galaius {
             .hover(move |style| style.bg(colour.hover))
             .child(self.icon(IconName::File, 16.0, colour.info))
             .child(div().min_w_0().truncate().text_color(colour.text_strong).child(name.to_owned()))
-            .children(bytes.map(|bytes| div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(size_words(bytes))))
+            .children(bytes.map(|bytes| div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(size_words(bytes, self.language))))
     }
 
     /// He picks files for his next message.
@@ -162,16 +168,56 @@ impl Galaius {
         self.give(picked, cx);
     }
 
-    /// The files dropped on the conversation, for his next message.
+    /// The files dropped on the window, for his next message.
     pub fn drop_files(&mut self, dropped: &ExternalPaths, cx: &mut Context<Self>) {
         let read = shell::Here::dropped(dropped.paths().to_vec(), cx);
         self.give(read, cx);
     }
 
+    /// What the clipboard holds that is no words: a picture, copied files. Whether there was any.
+    pub fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        if item.entries().iter().any(|entry| matches!(entry, ClipboardEntry::String(words) if !words.text().trim().is_empty())) {
+            return false;
+        }
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(picture) => {
+                    let name = format!("{}.{}", self.language.pasted(), extension(picture.format));
+                    self.attach(Given { name, bytes: picture.bytes.clone() }, cx);
+                }
+                ClipboardEntry::ExternalPaths(paths) => self.drop_files(paths, cx),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        item.entries().iter().any(|entry| !matches!(entry, ClipboardEntry::String(_)))
+    }
+
+    /// The files the page itself hears of (a browser's drops and pastes), attached as they come.
+    pub fn hear_files(cx: &mut Context<Self>) {
+        let Some(arriving) = shell::Here::arriving() else { return };
+        cx.spawn(async move |view, cx| {
+            while let Ok(file) = arriving.recv().await {
+                if view.update(cx, |view, cx| view.take_files(vec![file], cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Files for his next message, wherever in the window he let them go: the conversation shows, with its box.
+    fn take_files(&mut self, files: Vec<Given>, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        self.show(Screen::Chat, cx);
+        files.into_iter().for_each(|file| self.attach(file, cx));
+    }
+
     fn give(&mut self, given: galaius_ui_core::platform::Pending<Vec<Given>>, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
             let given = given.await;
-            let _ = view.update(cx, |view, cx| given.into_iter().for_each(|file| view.attach(file, cx)));
+            let _ = view.update(cx, |view, cx| view.take_files(given, cx));
         })
         .detach();
     }
@@ -224,8 +270,7 @@ impl Galaius {
 
     /// The key that adds files, beside the box.
     pub fn attach_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colour = self.theme.colour;
-        self.button("attach", "", false).px(px(12.0)).child(self.icon(IconName::Paperclip, 18.0, colour.text)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
+        self.glyph("attach", IconName::Paperclip, self.language.attach()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
     }
 
     /// The files on the server, as his message names them.
@@ -241,14 +286,15 @@ impl Galaius {
 
 #[cfg(test)]
 mod tests {
-    use super::{format, size_words};
+    use super::{format, size_words, Language};
     use gpui_kit::ImageFormat;
 
     #[test]
     fn a_picture_is_known_by_its_first_bytes_and_a_size_reads_as_words() {
         assert_eq!(format(b"\x89PNG\r\n"), Some(ImageFormat::Png));
         assert_eq!(format(b"RIFF1234WEBPVP8 "), Some(ImageFormat::Webp));
+        assert_eq!([ImageFormat::Png, ImageFormat::Svg].map(super::extension), ["png", "svg"]);
         assert_eq!((format(b"%PDF-1.7"), format(b"")), (None, None));
-        assert_eq!([12, 4_200, 48_000, 104_857_600].map(size_words), ["12 B", "4.2 KB", "48 KB", "105 MB"]);
+        assert_eq!([12, 4_200, 48_000, 104_857_600].map(|bytes| size_words(bytes, Language::English)), ["12 B", "4.2 KB", "48 KB", "105 MB"]);
     }
 }

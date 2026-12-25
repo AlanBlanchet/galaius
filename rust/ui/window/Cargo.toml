@@ -26,7 +26,7 @@ resvg = { version = "0.49", default-features = false }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Document", "Element", "EventTarget", "File", "FileList", "HtmlElement", "HtmlInputElement", "Window"] }
+web-sys = { version = "0.3", features = ["ClipboardEvent", "DataTransfer", "Document", "DragEvent", "Element", "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "Navigator", "Node", "Window"] }
 
 [build-dependencies]
 # Windows: the icon resource (the SDK's resource compiler).

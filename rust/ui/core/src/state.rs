@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Account, Bootstrap, Channel, Conversation, RunState, TranscriptItem, TranscriptPage};
+use crate::api::{Account, Bootstrap, Channel, Conversation, ItemKind, RunState, TranscriptItem, TranscriptPage};
 use crate::client::{Error, LIST_PAGE};
 use crate::lists::Named;
 use crate::merge;
@@ -91,7 +91,7 @@ pub struct State {
     pub workspace: Option<String>,
     /// His list as read so far: its top page (read again and again) and the pages under it read as he scrolls.
     pub conversations: Vec<Conversation>,
-    /// The project whose conversations the list holds; None: all of his.
+    /// The project he is in: the open conversation's, or the one his next conversation starts in.
     pub project: Option<Named>,
     /// The open conversation when no list row says it (opened from another screen): its name, as that screen says it.
     pub visiting: Option<Conversation>,
@@ -205,6 +205,11 @@ impl Default for State {
     }
 }
 
+/// How much later than the list's last word on a run a line of its stream must be to say more than it.
+const LINE_SLACK: chrono::Duration = chrono::Duration::seconds(2);
+/// How long a line may be ahead of the list, which is read every few seconds.
+const STREAM_AHEAD: chrono::Duration = chrono::Duration::seconds(90);
+
 /// Where the lines' own keys start counting: room under it for every older page (30 bits: a browser counts in 32).
 pub const LINE_BASE: usize = 1 << 30;
 
@@ -239,22 +244,10 @@ impl State {
         }
     }
 
-    /// The list becomes the one of `project` (None: all of his): its rows are read anew, the open conversation stays.
-    pub fn list_of(&mut self, project: Option<Named>) -> Effect {
-        // A row the new list may not hold still names the open conversation.
-        self.visiting = self.selected_conversation().cloned();
-        self.project = project;
-        self.conversations.clear();
-        (self.total, self.found, self.list_end, self.reading_more, self.list_error) = (None, None, false, false, None);
-        self.query.clear();
-        Effect::List { follow: None }
-    }
-
     /// `run` opened from another screen, which names it `title`.
     pub fn visit(&mut self, run: String, title: String) -> Event {
-        let now = Utc::now();
         if self.conversation(&run).is_none() {
-            self.visiting = Some(Conversation { run_id: run.clone(), title, state: RunState::Other, started_at: now, updated_at: now, last: String::new(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: None });
+            self.visiting = Some(Conversation::named(run.clone(), title));
         }
         Event::Selected(run)
     }
@@ -309,14 +302,7 @@ impl State {
                 rows.sort_by_key(|conversation| std::cmp::Reverse(conversation.moved_at()));
                 rows.extend(under);
                 self.place(rows);
-                // A first list opens the conversation at work, else the newest.
-                match &self.selected {
-                    Some(_) => Effect::None,
-                    None => {
-                        let first = self.conversations.iter().find(|conversation| !conversation.state.ended()).or(self.conversations.first());
-                        first.map(|conversation| conversation.run_id.clone()).map_or(Effect::None, |run| self.apply(Event::Selected(run)))
-                    }
-                }
+                Effect::None
             }
             Event::ListedMore(page) => {
                 self.reading_more = false;
@@ -501,6 +487,27 @@ impl State {
         self.conversation(self.selected.as_deref()?)
     }
 
+    /// Where `row` stands: as the list says, but the open one's own stream when it is ahead of the list (the list tells a
+    /// run taken up again seconds after its first line is here). A line older than `STREAM_AHEAD` is ahead of nothing: the
+    /// list was read since.
+    pub fn state_of(&self, row: &Conversation, now: DateTime<Utc>) -> RunState {
+        let newest = self.lines.last().filter(|_| self.selected.as_deref() == Some(row.run_id.as_str()));
+        let Some((line, at)) = newest.and_then(|line| Some((line, DateTime::<Utc>::from_timestamp_millis((line.at * 1000.0) as i64)?))) else { return row.state };
+        if at <= row.updated_at + LINE_SLACK || now - at > STREAM_AHEAD {
+            return row.state;
+        }
+        match line.kind {
+            ItemKind::Final => RunState::Done,
+            ItemKind::Said | ItemKind::Stated | ItemKind::Step => RunState::Working,
+            _ => row.state,
+        }
+    }
+
+    /// Where the open conversation stands.
+    pub fn open_state(&self, now: DateTime<Utc>) -> Option<RunState> {
+        self.selected_conversation().map(|row| self.state_of(row, now))
+    }
+
     /// A line's own key for the view (its place counted from the lines the conversation opened on): an older page put
     /// above never hands a line another one's drawing state.
     pub fn line_key(&self, index: usize) -> usize {
@@ -580,7 +587,7 @@ mod tests {
 
     fn row(run: &str, state: RunState, minute: u32) -> Conversation {
         let at = Utc.with_ymd_and_hms(2026, 12, 1, 10, minute, 0).unwrap();
-        Conversation { run_id: run.into(), title: run.into(), state, started_at: at, updated_at: at, last: String::new(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: None }
+        Conversation { state, started_at: at, updated_at: at, ..Conversation::named(run.into(), run.into()) }
     }
 
     fn line(text: &str) -> TranscriptItem {
@@ -600,12 +607,10 @@ mod tests {
     }
 
     #[test]
-    fn the_first_list_opens_the_conversation_at_work_newest_first() {
+    fn a_list_reads_newest_first_and_opens_nothing_by_itself() {
         let mut state = State::default();
         let effect = state.apply(Event::Listed(Ok(vec![row("old-working", RunState::Working, 1), row("new-done", RunState::Done, 9)])));
-        assert_eq!(effect, Effect::Follow("old-working".into()));
-        assert_eq!(state.conversations[0].run_id, "new-done");
-        assert_eq!(state.apply(Event::Listed(Ok(vec![row("x", RunState::Working, 5)]))), Effect::None);
+        assert_eq!((effect, state.conversations[0].run_id.as_str(), state.selected.is_none()), (Effect::None, "new-done", true));
     }
 
     #[test]
@@ -620,6 +625,7 @@ mod tests {
         assert_eq!(state.matching("logs SERVEUR"), [1]);
         assert_eq!(state.matching("déploie logs"), Vec::<usize>::new());
         assert_eq!(state.matching("DEPLOIE"), [0]);
+        state.apply(Event::Selected("a".into()));
         let all = state.shown();
         assert_eq!(state.selected.as_deref(), Some("a"));
         assert_eq!(state.neighbour(&all, 1).as_deref(), Some("b"));
@@ -690,16 +696,30 @@ mod tests {
     }
 
     #[test]
-    fn a_projects_list_replaces_the_rows_and_keeps_the_open_conversation() {
+    fn the_open_conversations_stream_says_its_state_while_the_list_is_behind() {
         let mut state = State::default();
         state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Done, 2)])));
-        assert_eq!(state.list_of(Some(Named { id: "p".into(), name: "Site".into() })), Effect::List { follow: None });
-        assert_eq!((state.conversations.len(), state.selected.as_deref(), state.selected_conversation().map(|row| row.title.as_str())), (0, Some("a"), Some("a")));
-        state.apply(Event::Listed(Ok(vec![row("c", RunState::Done, 1)])));
-        assert_eq!((ids(&state.shown()), state.selected.as_deref()), (vec!["c".to_owned()], Some("a")));
-        // Opened from another screen: named as that screen says it, until a list holds its row.
+        state.apply(Event::Selected("a".into()));
+        let ended = state.conversations[0].updated_at;
+        let line = |kind, after: i64| TranscriptItem { at: (ended.timestamp() + after) as f64, kind, text: "x".into(), tool: None, input: String::new(), message_id: None, media: Vec::new() };
+        let mut said = |kind, after, now: i64| {
+            state.lines = vec![line(kind, after)];
+            state.open_state(ended + chrono::Duration::seconds(now)).unwrap()
+        };
+        assert_eq!(said(ItemKind::Step, 10, 12), RunState::Working);
+        assert_eq!(said(ItemKind::Final, 10, 12), RunState::Done);
+        // Its own last lines, an old line, and his message change nothing.
+        assert_eq!((said(ItemKind::Step, 1, 2), said(ItemKind::Step, 10, 600), said(ItemKind::Sent, 10, 12)), (RunState::Done, RunState::Done, RunState::Done));
+        assert_eq!(state.state_of(&state.conversations[1], ended + chrono::Duration::seconds(12)), RunState::Done);
+    }
+
+    #[test]
+    fn a_conversation_opened_from_another_screen_is_named_as_it_says_until_its_row_is_read() {
+        let mut state = State::default();
         let opened = state.visit("far".into(), "A question".into());
         assert_eq!((state.apply(opened), state.selected_conversation().map(|row| row.title.as_str())), (Effect::Follow("far".into()), Some("A question")));
+        state.apply(Event::Listed(Ok(vec![row("far", RunState::Done, 1)])));
+        assert_eq!(state.selected_conversation().map(|row| row.title.as_str()), Some("far"));
     }
 
     #[test]
@@ -767,6 +787,7 @@ mod tests {
     fn a_start_shows_the_last_snapshot_at_once_and_reads_it_again() {
         let mut first = State::default();
         first.apply(Event::Listed(Ok(vec![row("a", RunState::Working, 3), row("b", RunState::Done, 2)])));
+        first.apply(Event::Selected("a".into()));
         first.apply(opened("a", &["hello"], Some(42)));
         let snapshot: Snapshot = serde_json::from_str(&serde_json::to_string(&first.snapshot()).unwrap()).unwrap();
         let mut state = State::starting(Some(snapshot));
@@ -794,7 +815,7 @@ mod tests {
     fn a_lost_session_asks_for_a_sign_in_and_a_failed_list_keeps_its_rows() {
         let mut state = State::default();
         state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 1)])));
-        assert_eq!(state.apply(Event::Listed(Err(Error::Refused(502)))), Effect::None);
+        assert_eq!(state.apply(Event::Listed(Err(Error::Refused(502.into())))), Effect::None);
         assert_eq!((state.conversations.len(), state.list_error.is_some()), (1, true));
         assert_eq!(state.apply(Event::Listed(Err(Error::SignedOut))), Effect::SignIn);
         assert_eq!(state.phase, Phase::SigningIn);
@@ -806,7 +827,7 @@ mod tests {
         state.apply(Event::Selected("a".into()));
         state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Network("x".into()), retry: Some(std::time::Duration::from_secs(1)) }));
         assert!(matches!(state.live, Live::Retrying(_)));
-        state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Refused(404), retry: None }));
+        state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Refused(404.into()), retry: None }));
         assert!(matches!(state.live, Live::Stopped(_)));
     }
 }

@@ -25,15 +25,24 @@ pub struct Given {
 }
 
 pub trait Shell {
-    /// Before anything is drawn: where the program's words and failures go.
-    fn begin();
+    /// Before anything is drawn: where the program's words and failures go. False: this place cannot draw the window, and
+    /// its person was told.
+    fn begin() -> bool;
+
+    /// The window did not open: its person told, where nothing else would say it.
+    fn undrawn() {}
 
     /// The files he picks in the system's own chooser (none when he closes it).
     fn pick(cx: &App) -> Pending<Vec<Given>>;
 
-    /// The files dropped on the window, read. A browser gives a page no path: nothing there.
+    /// The files dropped on the window, read. A browser gives a page no path: its files come through `arriving`.
     fn dropped(_: Vec<PathBuf>, _: &App) -> Pending<Vec<Given>> {
         Box::pin(std::future::ready(Vec::new()))
+    }
+
+    /// The files he drops or pastes that the window's own events do not carry, as they come. None: they carry them all.
+    fn arriving() -> Option<async_channel::Receiver<Given>> {
+        None
     }
 
     /// The window's icon, straight (not premultiplied) RGBA. None where the page has its own.

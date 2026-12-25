@@ -1,7 +1,7 @@
 //! The /v1 client a galaius UI reads through: one signed-in session, every question a type of its own (`Ask`, in `api`)
 //! that names its path and its answer.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -18,6 +18,7 @@ use crate::api::{Bootstrap, FirstPage, OldPage, StreamPage};
 use crate::platform::{Call, Kept, Pending, Platform, Reply, Store};
 use crate::state::Snapshot;
 use crate::tokens::Theme;
+use crate::words::Language;
 
 /// How long the server holds a stream read for news (s; it caps the hold at 25).
 pub const HOLD_SECONDS: u32 = 25;
@@ -32,22 +33,34 @@ pub const LIST_PAGE: u32 = 200;
 pub enum Error {
     /// The session is over (or never was): sign in again.
     SignedOut,
-    /// The server answered this status.
-    Refused(u16),
-    /// The same, with the sentence it wrote for him.
-    Told(u16, String),
+    /// The server said no.
+    Refused(Refusal),
     /// No answer (offline, timed out).
     Network(String),
     /// An answer this client cannot read.
     Unreadable(String),
 }
 
+/// The server's no: its status, the name it gives the reason (« machine_offline »; empty: none), and the sentence it wrote
+/// for him, when it wrote one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    pub code: String,
+    pub said: Option<String>,
+}
+
+impl From<u16> for Refusal {
+    fn from(status: u16) -> Self {
+        Self { status, ..Self::default() }
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignedOut => f.write_str("signed out"),
-            Self::Refused(status) => write!(f, "the server answered {status}"),
-            Self::Told(status, words) => write!(f, "the server answered {status}: {words}"),
+            Self::Refused(Refusal { status, code, said }) => write!(f, "the server answered {status} {code} {}", said.as_deref().unwrap_or_default()),
             Self::Network(why) => write!(f, "no answer from the server ({why})"),
             Self::Unreadable(why) => write!(f, "an answer this window cannot read ({why})"),
         }
@@ -57,21 +70,24 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl Error {
-    /// What the server answered instead: its status, and its sentence for him when it wrote one (`said`, else `message`).
+    /// What the server answered instead: its status, its `code`, and its sentence for him (`said`, else `message`), each
+    /// where the answer says it (at its top, or under `detail`).
     pub fn refusal(status: u16, body: &[u8]) -> Self {
         let answer: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
-        let words = [&answer, &answer["detail"]].into_iter().flat_map(|from| [&from["said"], &from["message"]]).filter_map(|words| words.as_str()).find(|words| !words.trim().is_empty());
-        match (status, words) {
-            (401, _) => Self::SignedOut,
-            (status, Some(words)) => Self::Told(status, words.to_owned()),
-            (status, None) => Self::Refused(status),
+        let word = |names: &[&str]| {
+            let found = [&answer, &answer["detail"]].into_iter().flat_map(|from| names.iter().map(move |name| &from[*name]));
+            found.filter_map(|word| word.as_str()).find(|word| !word.trim().is_empty()).map(str::to_owned)
+        };
+        match status {
+            401 => Self::SignedOut,
+            status => Self::Refused(Refusal { status, code: word(&["code"]).unwrap_or_default(), said: word(&["said", "message"]) }),
         }
     }
 
     /// The status the server answered.
     pub fn status(&self) -> Option<u16> {
         match self {
-            Self::Refused(status) | Self::Told(status, _) => Some(*status),
+            Self::Refused(refusal) => Some(refusal.status),
             Self::SignedOut => Some(401),
             Self::Network(_) | Self::Unreadable(_) => None,
         }
@@ -91,6 +107,15 @@ impl Server {
     pub fn origin(&self) -> &str {
         let after_scheme = self.0.find("://").map_or(0, |at| at + 3);
         self.0[after_scheme..].find('/').map_or(&self.0, |end| &self.0[..after_scheme + end])
+    }
+
+    /// The page at `place`: an address of its own, or one of this server's (`/x`, `#x`).
+    pub fn page(&self, place: &str) -> String {
+        match place.chars().next() {
+            Some('/') => format!("{}{place}", self.origin()),
+            Some('#') => format!("{}/{place}", self.0),
+            _ => place.to_owned(),
+        }
     }
 
     /// The host part, as a file name.
@@ -180,6 +205,8 @@ struct Renewal {
 pub enum Body {
     /// Posted.
     Json(serde_json::Value),
+    /// Put: it takes the place of what was there.
+    Put(serde_json::Value),
     /// A file's own bytes, put as they are.
     File(Vec<u8>),
     /// Posted with nothing to say.
@@ -191,6 +218,7 @@ impl Body {
     fn sent(self) -> (&'static str, Option<&'static str>, Vec<u8>) {
         match self {
             Self::Json(value) => ("POST", Some("application/json"), value.to_string().into_bytes()),
+            Self::Put(value) => ("PUT", Some("application/json"), value.to_string().into_bytes()),
             Self::File(bytes) => ("PUT", Some("application/octet-stream"), bytes),
             Self::Empty => ("POST", None, Vec::new()),
         }
@@ -226,6 +254,8 @@ pub struct Client<P> {
     platform: P,
     /// Shared by every copy of the client: a successor one of them reads serves them all.
     session: Rc<RefCell<Session>>,
+    /// What the server words its answers in.
+    language: Rc<Cell<Language>>,
 }
 
 impl<P: Platform> Client<P> {
@@ -251,7 +281,7 @@ impl<P: Platform> Client<P> {
     }
 
     fn of(platform: P, session: Session) -> Self {
-        Self { platform, session: Rc::new(RefCell::new(session)) }
+        Self { language: Rc::new(Cell::new(platform.language())), platform, session: Rc::new(RefCell::new(session)) }
     }
 
     /// Who signed in, their session renewed when it ends within the hour.
@@ -261,6 +291,9 @@ impl<P: Platform> Client<P> {
             let mut session = self.session.borrow_mut();
             session.csrf_token.clone_from(&bootstrap.csrf_token);
             session.expires_at = bootstrap.session_expires_at;
+        }
+        if let Some(chosen) = bootstrap.account.locale.as_deref() {
+            self.language.set(Language::of(chosen));
         }
         if self.platform.keeps_session() && bootstrap.session_expires_at - Utc::now() < chrono::Duration::hours(1) {
             self.renew().await?;
@@ -302,7 +335,7 @@ impl<P: Platform> Client<P> {
 
     fn call(&self, path: &str, body: Option<Body>, key: Option<&str>) -> Call {
         let session = self.session.borrow();
-        let mut headers = vec![("accept", "application/json".to_owned()), ("cookie", format!("{}={}", session.cookie, session.token))];
+        let mut headers = vec![("accept", "application/json".to_owned()), ("accept-language", self.language.get().tag().to_owned()), ("cookie", format!("{}={}", session.cookie, session.token))];
         let write = body.map(Body::sent);
         if let Some((_, kind, _)) = &write {
             headers.extend([("x-csrf-token", session.csrf_token.clone()), ("origin", session.server.origin().to_owned())]);
@@ -355,7 +388,8 @@ pub fn uuid() -> String {
     [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
 }
 
-pub(crate) fn encode(value: &str) -> String {
+/// `value` as an address carries it.
+pub fn encode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
@@ -368,6 +402,7 @@ mod tests {
         let public = Server::from("https://galaius.example/plateform/");
         assert_eq!((public.as_str(), public.origin(), public.file_name().as_str()), ("https://galaius.example/plateform", "https://galaius.example", "galaius.example"));
         let local = Server::from("http://127.0.0.1:8817");
+        assert_eq!(["/x?y", "#connectors/z", "https://example.com/a"].map(|place| public.page(place)), ["https://galaius.example/x?y", "https://galaius.example/plateform/#connectors/z", "https://example.com/a"]);
         assert_eq!((local.origin(), local.file_name().as_str()), ("http://127.0.0.1:8817", "127.0.0.1_8817"));
     }
 

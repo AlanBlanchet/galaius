@@ -128,8 +128,8 @@ mod tests {
     #[test]
     fn a_lost_session_or_run_is_not_tried_again() {
         assert!(!retries(&Error::SignedOut));
-        assert!(!retries(&Error::Refused(404)));
-        assert!(retries(&Error::Refused(502)));
+        assert!(!retries(&Error::Refused(404.into())));
+        assert!(retries(&Error::Refused(502.into())));
         assert!(retries(&Error::Network("reset".into())));
     }
 }

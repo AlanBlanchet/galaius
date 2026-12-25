@@ -5,11 +5,12 @@ use std::time::Duration;
 use galaius_ui_core::api::{self, Launched};
 use galaius_ui_core::client::{self, Error};
 use galaius_ui_core::platform::Clock as _;
-use galaius_ui_core::state::{Effect, Lane};
+use galaius_ui_core::state::Effect;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::view::{error_words, Galaius, Screen, Timer};
+use crate::board::Tone;
+use crate::view::{error_words, Galaius, Timer};
 use crate::words::{fill, Words as _};
 
 /// How often a start its server holds (its project being put on a computer, that computer away) is asked about.
@@ -24,19 +25,6 @@ pub enum Launch {
 }
 
 impl Galaius {
-    /// A new conversation: its box in the pane, in the project his list shows; without one, his projects to choose from.
-    pub fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.launch = None;
-        if self.state.project.is_none() {
-            return self.show(Screen::Projects, cx);
-        }
-        self.state.leave();
-        self.lanes.remove(&Lane::Follow);
-        self.closed();
-        self.composer.update(cx, |composer, cx| composer.focus(window, cx));
-        cx.notify();
-    }
-
     /// His first words sent: the conversation opens once its agent has started.
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_owned();
@@ -115,7 +103,6 @@ impl Galaius {
             .h_full()
             .flex()
             .flex_col()
-            .on_drop(cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx)))
             .child(
                 div().flex_1().flex().flex_col().items_center().justify_center().gap(size.s12).px(size.s24)
                     .child(img(self.mark.clone()).size(size.mark_large))
@@ -138,7 +125,7 @@ impl Galaius {
             let _ = view.update(cx, |view, cx| {
                 view.stopping = None;
                 if let Err(error) = stopped {
-                    view.said = Some(fill(view.language.not_stopped(), error_words(&error, false, view.language)));
+                    view.said = Some((Tone::Bad, fill(view.language.not_stopped(), error_words(&error, false, view.language))));
                 }
                 view.run(Effect::List { follow: None }, cx);
                 cx.notify();

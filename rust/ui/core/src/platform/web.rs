@@ -76,7 +76,22 @@ impl Store for Web {
     }
 }
 
+/// Where every page of the server keeps the theme he chose.
+const PAGE_THEME: &str = "galaius:theme";
+
+fn page_storage() -> Option<web_sys::Storage> {
+    window().local_storage().ok().flatten()
+}
+
 impl Platform for Web {
+    fn theme_kept(&self) -> Option<String> {
+        page_storage()?.get_item(PAGE_THEME).ok().flatten()
+    }
+
+    fn keep_theme(&self, theme: Theme) {
+        let _ = page_storage().map(|storage| storage.set_item(PAGE_THEME, theme.name()));
+    }
+
     /// The one that served the page.
     fn server(&self) -> Server {
         Server::from(window().location().origin().unwrap_or_default())

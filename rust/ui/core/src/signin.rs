@@ -13,8 +13,9 @@ use sha2::{Digest, Sha256};
 use crate::api::WindowSession;
 pub use crate::client::random;
 use crate::client::{Error, Server, Session};
-use crate::platform::{Here, Kept};
+use crate::platform::{Here, Kept, Platform};
 use crate::tokens::{Theme, Tokens};
+use crate::words::Language;
 
 /// How long the window waits for the browser's answer.
 pub const PATIENCE: Duration = Duration::from_secs(10 * 60);
@@ -36,12 +37,11 @@ impl Pkce {
         URL_SAFE_NO_PAD.encode(Sha256::digest(self.verifier.as_bytes()))
     }
 
-    /// The page the browser opens; `theme`: the window's, so its consent card is drawn in the same one; the installed
+    /// The page the browser opens; `theme` and `language`: the window's, so its consent card is drawn as the window is; the installed
     /// desktop app says so (`app=desktop`): the browser that allows it then offers « Open desktop app ».
-    pub fn page(&self, server: &Server, port: u16, theme: Theme) -> String {
+    pub fn page(&self, server: &Server, port: u16, theme: Theme, language: Language) -> String {
         let app = if installed_app() { "&app=desktop" } else { "" };
-        // The window speaks French: its consent card too, whatever the browser's language.
-        format!("{}/v1/auth/window?port={port}&state={}&challenge={}&theme={}&lang=fr{app}", server.as_str(), self.state, self.challenge(), theme.name())
+        format!("{}/v1/auth/window?port={port}&state={}&challenge={}&theme={}&lang={}{app}", server.as_str(), self.state, self.challenge(), theme.name(), language.tag())
     }
 }
 
@@ -73,8 +73,13 @@ pub fn code_of(request_line: &str, state: &str) -> Option<String> {
     code.filter(|_| matched)
 }
 
-const DONE: &str = "Galaius est ouvert dans sa fenêtre. Vous pouvez fermer cet onglet.";
-const REFUSED: &str = "La fenêtre Galaius n’a pas pu se connecter : elle dit pourquoi et propose de réessayer.";
+crate::words! {
+    /// The tab's last words.
+    trait Words {
+        signed_in: "Galaius est ouvert dans sa fenêtre. Vous pouvez fermer cet onglet.", "Galaius is open in its window. You can close this tab.";
+        not_signed_in: "La fenêtre Galaius n’a pas pu se connecter : elle dit pourquoi et propose de réessayer.", "The Galaius window could not sign in: it says why and offers to try again.";
+    }
+}
 
 /// The tab's last words, in the window's theme and tokens: a dark window is never followed by a white tab, nor a light one
 /// by a black tab.
@@ -100,8 +105,8 @@ fn answer(stream: &mut TcpStream, status: &str, body: &str) {
 pub fn sign_in(server: &Server, theme: Theme, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Session, Error> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| Error::Network(error.to_string()))?;
     let port = listener.local_addr().map_err(|error| Error::Network(error.to_string()))?.port();
-    let pkce = Pkce::new();
-    open(&pkce.page(server, port, theme)).map_err(|error| Error::Network(format!("the browser did not open: {error}")))?;
+    let (pkce, language) = (Pkce::new(), Here::default().language());
+    open(&pkce.page(server, port, theme, language)).map_err(|error| Error::Network(format!("the browser did not open: {error}")))?;
     listener.set_nonblocking(true).map_err(|error| Error::Network(error.to_string()))?;
     let deadline = Instant::now() + PATIENCE;
     let (mut stream, code) = loop {
@@ -130,8 +135,8 @@ pub fn sign_in(server: &Server, theme: Theme, open: impl FnOnce(&str) -> std::io
     // The tab is answered once the code is traded: it says what the window will say.
     let granted = exchange(server, &code, &pkce.verifier);
     match &granted {
-        Ok(_) => answer(&mut stream, "200 OK", &page(DONE, theme)),
-        Err(_) => answer(&mut stream, "200 OK", &page(REFUSED, theme)),
+        Ok(_) => answer(&mut stream, "200 OK", &page(language.signed_in(), theme)),
+        Err(_) => answer(&mut stream, "200 OK", &page(language.not_signed_in(), theme)),
     }
     let granted = granted?;
     let session = Session { server: server.clone(), cookie: granted.cookie, token: granted.token, csrf_token: granted.csrf_token, expires_at: granted.session_expires_at };
@@ -177,16 +182,16 @@ mod tests {
     #[test]
     fn the_page_carries_port_state_challenge_and_the_windows_theme() {
         let pkce = Pkce::new();
-        let page = pkce.page(&Server::from("https://galaius.example"), 41234, Theme::Dark);
+        let page = pkce.page(&Server::from("https://galaius.example"), 41234, Theme::Dark, Language::English);
         assert!(page.starts_with("https://galaius.example/v1/auth/window?port=41234&state="));
-        assert!(page.ends_with(&format!("&challenge={}&theme=dark&lang=fr", pkce.challenge())));
+        assert!(page.ends_with(&format!("&challenge={}&theme=dark&lang=en", pkce.challenge())));
     }
 
     #[test]
     fn the_last_tab_is_drawn_in_the_windows_theme() {
         let tokens = Tokens::built_in();
         for theme in [Theme::Dark, Theme::Light] {
-            let tab = page(DONE, theme);
+            let tab = page(Language::English.signed_in(), theme);
             assert!(tab.contains(&format!("background:{}", tokens.text(theme, "surface", "page").unwrap())), "{tab}");
             assert!(tab.contains(&format!("data-theme={}", theme.name())) && !tab.contains("prefers-color-scheme"));
         }

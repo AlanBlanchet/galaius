@@ -283,7 +283,7 @@ new MutationObserver(()=>{{if(document.querySelector('link[rel="manifest"]')&&!d
 fn sign_in_words(error: &Error, language: Language) -> String {
     match error {
         Error::Network(_) => language.no_browser(),
-        Error::SignedOut | Error::Refused(_) | Error::Told(..) => language.refused(),
+        Error::SignedOut | Error::Refused(_) => language.refused(),
         Error::Unreadable(_) => language.unreadable(),
     }
     .to_owned()

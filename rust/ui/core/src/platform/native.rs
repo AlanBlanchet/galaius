@@ -149,6 +149,7 @@ impl Platform for Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::Refusal;
 
     #[test]
     fn a_file_handed_over_never_leaves_the_folder_nor_writes_over_his() {
@@ -164,7 +165,7 @@ mod tests {
     #[test]
     fn a_status_becomes_signed_out_or_refused() {
         assert_eq!(Error::refusal(401, b""), Error::SignedOut);
-        assert_eq!(Error::refusal(404, b"{\"code\":\"not_found\"}"), Error::Refused(404));
-        assert_eq!(Error::refusal(409, br#"{"detail":{"code":"pc_refused","said":"This computer is full."}}"#), Error::Told(409, "This computer is full.".into()));
+        assert_eq!(Error::refusal(404, b"{\"code\":\"not_found\"}"), Error::Refused(Refusal { code: "not_found".into(), ..404.into() }));
+        assert_eq!(Error::refusal(409, br#"{"detail":{"code":"pc_refused","said":"This computer is full."}}"#), Error::Refused(Refusal { status: 409, code: "pc_refused".into(), said: Some("This computer is full.".into()) }));
     }
 }

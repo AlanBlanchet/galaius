@@ -2,6 +2,8 @@
 //! conversation list and stream windows). Only the fields a view draws are modelled; every other field is passed over,
 //! and a word this client does not know yet reads as `Other` instead of failing the whole answer.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -89,9 +91,63 @@ pub struct Conversation {
     /// Why it ended, when it says (`usage_limit`, `capped`, `stopped`…): a row says that, never the vendor's status line.
     #[serde(default)]
     pub ended_why: Option<String>,
+    /// The projects it is in, by id.
+    #[serde(default)]
+    pub projects: Vec<String>,
+    /// An agent started it, not a person.
+    #[serde(default)]
+    pub by_agents: bool,
+    /// He may read it, not write in it.
+    #[serde(default)]
+    pub read_only: bool,
+    /// The runs it went on through, the newest by its id.
+    #[serde(default)]
+    pub parts: Vec<Part>,
+    #[serde(default)]
+    pub latest: Option<String>,
+    /// The runs at work under it.
+    #[serde(default)]
+    pub at_work: Vec<String>,
+}
+
+/// One of the runs a conversation went on through.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Part {
+    pub run_id: String,
 }
 
 impl Conversation {
+    /// `run`, which another screen names `title`: all that is known of it until its row is read.
+    pub fn named(run: String, title: String) -> Self {
+        let now = Utc::now();
+        Self {
+            run_id: run,
+            title,
+            state: RunState::Other,
+            started_at: now,
+            updated_at: now,
+            last: String::new(),
+            last_at: None,
+            machine_name: None,
+            machine_id: None,
+            pc_removed: false,
+            pc_off: false,
+            agents: None,
+            ended_why: None,
+            projects: Vec::new(),
+            by_agents: false,
+            read_only: false,
+            parts: Vec::new(),
+            latest: None,
+            at_work: Vec::new(),
+        }
+    }
+
+    /// Whether `run` is it, or one of the runs it went on through.
+    pub fn is(&self, run: &str) -> bool {
+        self.run_id == run || self.latest.as_deref() == Some(run) || self.parts.iter().any(|part| part.run_id == run)
+    }
+
     /// When it last moved: its last line, else its record.
     pub fn moved_at(&self) -> DateTime<Utc> {
         self.last_at.unwrap_or(self.updated_at)
@@ -286,6 +342,24 @@ impl Channel {
     }
 }
 
+/// Steps asked in one read of a run's record.
+const FACTS: usize = 500;
+
+/// What a run's record says of one of its steps: how it went (None: still at work), and its size.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct StepFact {
+    pub at: f64,
+    pub kind: String,
+    pub tool: Option<String>,
+    pub ok: Option<bool>,
+    /// A step that never ran: a rule or its person said no.
+    pub refused: bool,
+    pub lines: Option<u64>,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
 /// The questions a UI asks: each a struct of what it needs, its path and the type of its answer.
 macro_rules! asks {
     ($($(#[$doc:meta])* $name:ident { $($field:ident: $type:ty),* $(,)? } -> $answer:ty = |$ask:ident| $path:expr;)*) => {$(
@@ -316,7 +390,91 @@ impl Ask for Boot {
     }
 }
 
+/// What he asked in a conversation, and where it stands.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Request {
+    pub words: String,
+    /// `answered`, `working`, `not_sent`; None: unanswered.
+    #[serde(default)]
+    pub state: Option<String>,
+    pub entry: Entry,
+}
+
+/// Where a message stands in its conversation.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Entry {
+    pub run: String,
+    pub at: f64,
+}
+
+/// A page of his requests, the newest last; `next`: where the page before it starts.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct RequestPage {
+    pub items: Vec<Request>,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+/// An agent at work on a computer.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Worker {
+    pub run_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub state: Option<RunState>,
+    #[serde(default)]
+    pub started_at: Option<f64>,
+    #[serde(default)]
+    pub last_at: Option<f64>,
+}
+
+/// Which pictures his organisations and people have (`kind` → id → the picture's digest).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Images {
+    #[serde(default)]
+    workspace: BTreeMap<String, String>,
+    #[serde(default)]
+    account: BTreeMap<String, String>,
+}
+
+impl Images {
+    /// The logo of organisation `id`.
+    pub fn logo(&self, id: &str) -> Option<Bytes> {
+        Self::at("workspace", id, LOGO_EDGE, self.workspace.get(id)?)
+    }
+
+    /// The photo of person `id`.
+    pub fn photo(&self, id: &str) -> Option<Bytes> {
+        Self::at("account", id, PHOTO_EDGE, self.account.get(id)?)
+    }
+
+    fn at(kind: &str, id: &str, edge: u32, digest: &str) -> Option<Bytes> {
+        Some(Bytes(format!("/images/{kind}/{}/{edge}?v={}", encode(id), encode(digest))))
+    }
+}
+
+/// The sizes they are read at, drawn at half (px).
+const LOGO_EDGE: u32 = 160;
+const PHOTO_EDGE: u32 = 80;
+/// The requests of one page.
+const REQUESTS: u32 = 4;
+
 asks! {
+    /// Which pictures there are.
+    AllImages {} -> Images = |_ask| "/images".to_owned();
+    /// What he asked in `run`, `before` a page's `next` (None: the newest).
+    Requests { workspace: String, run: String, before: Option<String> } -> RequestPage
+        = |ask| {
+            let before = ask.before.as_deref().map(|before| format!("&before={}", encode(before))).unwrap_or_default();
+            format!("/workspaces/{}/project-conversations/{}/requests?limit={REQUESTS}{before}", encode(&ask.workspace), encode(&ask.run))
+        };
+    /// The agents `runs` on one computer.
+    Workers { workspace: String, machine: String, runs: Vec<String> } -> Vec<Worker>
+        = |ask| format!("/workspaces/{}/machines/{}/agents?{}", encode(&ask.workspace), encode(&ask.machine), ask.runs.iter().map(|run| format!("run={}", encode(run))).collect::<Vec<_>>().join("&"));
     /// His conversations as his « Tous » list says them, latest activity first: the page at or past `before` (the last
     /// row's `updated_at`; None: the top), only the ones holding every word of `query` (the server searches every one), of
     /// one `project` or of all.
@@ -337,6 +495,9 @@ asks! {
             let seen = ask.seen.as_deref().filter(|seen| !seen.is_empty()).map(|seen| format!("&seen={}", encode(seen))).unwrap_or_default();
             format!("{}/events?cursor={}&wait={HOLD_SECONDS}{seen}", ask.channel.path(&ask.workspace, &ask.run), ask.cursor)
         };
+    /// How the steps of `run` since `since` went and their sizes, without their texts.
+    StepFacts { workspace: String, run: String, since: f64 } -> Vec<StepFact>
+        = |ask| format!("/workspaces/{}/agent-runs/{}/steps?since={}&limit={FACTS}", encode(&ask.workspace), encode(&ask.run), ask.since);
     /// Where a start the server holds stands.
     HeldLaunch { workspace: String, project: String, launch: String } -> Launched
         = |ask| format!("/workspaces/{}/projects/{}/launches/{}", encode(&ask.workspace), encode(&ask.project), encode(&ask.launch));
@@ -349,7 +510,14 @@ asks! {
         };
 }
 
-/// His message to `run` on the channel its stream is read on: the server keeps it (202) and the run's stream then shows it.
+/// A message the server kept (202): whether it `waits` for something (« offline »: its computer to be back).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Kept {
+    #[serde(default)]
+    pub waits: String,
+}
+
+/// His message to `run` on the channel its stream is read on: the server keeps it and the run's stream then shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub workspace: String,
@@ -361,7 +529,7 @@ pub struct Message {
 }
 
 impl Ask for Message {
-    type Answer = ();
+    type Answer = Kept;
 
     fn path(&self) -> String {
         format!("{}/messages", self.channel.path(&self.workspace, &self.run))
@@ -378,10 +546,6 @@ impl Ask for Message {
 
     fn key(&self) -> Option<&str> {
         Some(&self.key)
-    }
-
-    fn read(_: Reply) -> Result<(), Error> {
-        Ok(())
     }
 }
 

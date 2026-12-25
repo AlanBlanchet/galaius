@@ -31,23 +31,16 @@ pub struct Reads<P, C> {
     client: Client<P>,
     clock: C,
     workspace: String,
-    /// The project whose conversations are listed; None: every one.
-    project: Option<String>,
     ahead: Rc<Ahead>,
 }
 
 impl<P: Platform, C: Clock> Reads<P, C> {
     pub fn new(client: Client<P>, clock: C, workspace: String) -> Self {
-        Self { client, clock, workspace, project: None, ahead: Rc::default() }
+        Self { client, clock, workspace, ahead: Rc::default() }
     }
 
     pub fn workspace(&self) -> &str {
         &self.workspace
-    }
-
-    /// The same reads, their lists those of one project (None: of every one).
-    pub fn within(self, project: Option<String>) -> Self {
-        Self { project, ..self }
     }
 
     /// `ask`'s answer; asked now, whenever it is awaited.
@@ -67,7 +60,7 @@ impl<P: Platform, C: Clock> Reads<P, C> {
     /// What `effect` asks, until it is all read (or `say` answers false: nobody listens). `machine`: the PC a followed run
     /// ran on, as its row says.
     pub async fn run(self, effect: Effect, machine: Option<String>, say: impl Fn(Event) -> bool) {
-        let list = |query: &str, before| Listing { workspace: self.workspace.clone(), project: self.project.clone(), query: query.to_owned(), before };
+        let list = |query: &str, before| Listing { workspace: self.workspace.clone(), project: None, query: query.to_owned(), before };
         match effect {
             Effect::None | Effect::SignIn => {}
             Effect::List { .. } => self.list(say).await,
@@ -94,7 +87,7 @@ impl<P: Platform, C: Clock> Reads<P, C> {
     }
 
     fn count(&self, query: &str) -> Pending<Result<<Counting as Ask>::Answer, Error>> {
-        self.ask(Counting { workspace: self.workspace.clone(), project: self.project.clone(), query: query.to_owned() })
+        self.ask(Counting { workspace: self.workspace.clone(), project: None, query: query.to_owned() })
     }
 
     /// The list's top page, again and again.
@@ -106,7 +99,7 @@ impl<P: Platform, C: Clock> Reads<P, C> {
             while self.ahead.out() && held.elapsed() < LIST_HOLD {
                 self.clock.rest(LIST_LOOK).await;
             }
-            let read = self.ask(Listing { workspace: self.workspace.clone(), project: self.project.clone(), query: String::new(), before: None }).await;
+            let read = self.ask(Listing { workspace: self.workspace.clone(), project: None, query: String::new(), before: None }).await;
             let signed_out = matches!(read, Err(Error::SignedOut));
             let now_top = read.as_ref().ok().and_then(|rows| rows.first()).map(|row| (row.run_id.clone(), row.updated_at));
             if !say(Event::Listed(read)) || signed_out {

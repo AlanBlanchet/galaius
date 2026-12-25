@@ -6,7 +6,17 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::board::Tone;
 use crate::theme::Theme;
+use crate::view::Words as Said;
+use crate::words::{Language, Words as _};
+
+/// What stands at a place's corner: how many, else (0) a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    pub tone: Tone,
+    pub count: usize,
+}
 
 /// A view that draws with the window's theme.
 pub trait Drawn {
@@ -36,17 +46,122 @@ pub trait Drawn {
         let (size, colour) = (&self.theme().size, self.theme().colour);
         div()
             .id(id)
-            .h(px(44.0))
+            .h(px(40.0))
             .px(size.s16)
             .flex()
             .items_center()
             .justify_center()
             .rounded(size.radius_control)
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(FontWeight::BOLD)
             .cursor_pointer()
-            .when(strong, |button| button.bg(colour.primary).text_color(colour.on_primary).hover(|style| style.opacity(0.88)))
-            .when(!strong, |button| button.border_1().border_color(colour.border).text_color(colour.text_strong).hover(move |style| style.bg(colour.hover)))
+            .when(strong, |button| {
+                let lip = Rgba { r: colour.primary.r * 0.62, g: colour.primary.g * 0.62, b: colour.primary.b * 0.62, a: 1.0 };
+                button.bg(colour.primary).text_color(colour.on_primary).shadow(vec![BoxShadow { color: lip.into(), offset: point(px(0.0), px(3.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: false }]).hover(move |style| style.bg(colour.primary_hover))
+            })
+            .when(!strong, |button| button.bg(colour.panel).border_1().border_color(colour.border_strong).text_color(colour.text_strong).hover(move |style| style.bg(colour.hover)))
             .child(words.into())
+    }
+
+    /// A key that is its icon alone, `words` said on hover.
+    fn glyph(&self, id: impl Into<ElementId>, icon: IconName, words: &'static str) -> Stateful<Div> {
+        let (size, colour) = (&self.theme().size, self.theme().colour);
+        div()
+            .id(id)
+            .flex_none()
+            .size(px(36.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(size.radius_control)
+            .cursor_pointer()
+            .hover(move |style| style.bg(colour.strong))
+            .tooltip(move |_, cx| cx.new(|_| Said(words.into(), px(0.0))).into())
+            .child(self.icon(icon, 20.0, colour.text_strong))
+    }
+
+    /// The round key that throws a row away.
+    fn bin(&self, id: impl Into<ElementId>, words: &'static str) -> Stateful<Div> {
+        let colour = self.theme().colour;
+        div()
+            .id(id)
+            .flex_none()
+            .size(px(32.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_1()
+            .border_dashed()
+            .border_color(colour.border_strong)
+            .cursor_pointer()
+            .hover(move |style| style.bg(colour.danger_ground))
+            .tooltip(move |_, cx| cx.new(|_| Said(words.into(), px(0.0))).into())
+            .child(self.icon(IconName::Trash, 18.0, colour.text_weak))
+    }
+
+    /// Words that lead somewhere, in a line.
+    fn link(&self, id: impl Into<ElementId>, words: impl Into<SharedString>) -> Stateful<Div> {
+        let colour = self.theme().colour;
+        div().id(id).flex_none().cursor_pointer().text_color(colour.primary_text).hover(|style| style.underline()).child(words.into())
+    }
+
+    /// The round tile of a project: its letters on its accent.
+    fn tile(&self, letters: impl Into<SharedString>, accent: Option<&str>, edge: f32) -> Div {
+        let (theme, colour) = (self.theme(), self.theme().colour);
+        let ground = accent.and_then(|name| theme.accent(name));
+        let tint = if ground.is_some() { rgb(0xffffff) } else { colour.text };
+        self.disc(ground.unwrap_or_else(|| colour.strong.into()), edge).text_color(tint).child(letters.into())
+    }
+
+    /// The round face of someone known by `key`.
+    fn face(&self, key: &str, letters: impl Into<SharedString>, edge: f32) -> Div {
+        self.disc(self.theme().face(key), edge).text_color(rgb(0xffffff)).child(letters.into())
+    }
+
+    fn disc(&self, ground: Background, edge: f32) -> Div {
+        div().flex_none().size(px(edge)).rounded_full().bg(ground).flex().items_center().justify_center().text_size(px((edge * 0.4).max(9.0))).line_height(px(edge)).font_weight(FontWeight::BOLD)
+    }
+
+    /// How many wait on him, in words.
+    fn waits(&self, many: usize, language: Language) -> Div {
+        let (size, colour) = (&self.theme().size, self.theme().colour);
+        let words = language.counted(many, language.one_waits(), language.many_wait());
+        div().flex_none().px(px(5.0)).rounded(px(6.0)).bg(colour.primary).text_color(colour.on_primary).text_size(size.caption).line_height(size.caption_line).font_weight(FontWeight::SEMIBOLD).child(words)
+    }
+
+    /// What stands at the top right corner of what holds it.
+    fn mark(&self, mark: Mark) -> Div {
+        let colour = self.theme().colour;
+        let (ground, ink) = match mark.tone {
+            Tone::Asks | Tone::Bad => (colour.warning_strong, colour.on_warning),
+            Tone::Good => (colour.success_strong, colour.on_success),
+            Tone::Quiet => (colour.border_strong, colour.text_strong),
+        };
+        let edge = if mark.count == 0 { 14.0 } else { 20.0 };
+        let words = match mark.count {
+            0 => String::new(),
+            1..=99 => mark.count.to_string(),
+            _ => "99+".into(),
+        };
+        div()
+            .absolute()
+            .top(px(-6.0))
+            .right(px(-6.0))
+            .h(px(edge))
+            .min_w(px(edge))
+            .px(px(if words.is_empty() { 0.0 } else { 4.0 }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_2()
+            .border_color(colour.panel)
+            .bg(ground)
+            .text_color(ink)
+            .text_size(px(11.0))
+            .line_height(px(14.0))
+            .font_weight(FontWeight::BOLD)
+            .child(words)
     }
 
     /// The places of rows not read yet, `height` each, so a list never opens blank.
