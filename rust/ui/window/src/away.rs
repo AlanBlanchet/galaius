@@ -191,13 +191,17 @@ impl Render for Away {
         let (words, again) = self.says();
         div()
             .w_full()
+            // A press beside its key is not one on the card under it.
+            .block_mouse_except_scroll()
+            .flex()
+            .flex_col()
+            .gap(size.s4)
             .text_size(size.caption)
             .line_height(size.caption_line)
             .text_color(if again { colour.danger } else { colour.text })
             .child(words)
             .when(again, |said| {
-                said.child(div().flex().child(self.link("again", self.language.retry()).font_weight(FontWeight::BOLD).on_press(cx.listener(|away, _: &ClickEvent, _, cx| {
-                    // The card under it is not pressed too.
+                said.child(div().flex().child(self.button("again", self.language.retry(), false).h(size.s32).px(size.s12).on_press(cx.listener(|away, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     away.begin(cx);
                 }))))
