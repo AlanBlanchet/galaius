@@ -156,6 +156,11 @@ impl Book {
         (Face::Role(role.unwrap_or_else(|| id.to_owned()), called.clone()), called)
     }
 
+    /// What the last press did, said on the page's one line.
+    pub fn tell(&mut self, words: String) {
+        self.said = Some(Said { words, undo: None, failed: false });
+    }
+
     fn landed(&mut self, changed: Changed, words: String) {
         self.said = Some(Said { words, undo: changed.undo, failed: false });
         self.listed.get_or_insert_default().teams = changed.teams;

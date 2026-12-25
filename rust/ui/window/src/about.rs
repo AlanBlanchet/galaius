@@ -6,7 +6,6 @@ use std::time::Duration;
 use chrono::Local;
 use galaius_ui_core::api::{model_name, Conversation, Effort, Forget, RunsOn, RunsOnAsked, Team, Teammate, EFFORTS};
 use galaius_ui_core::lists::{Listed as _, Named, Waiting};
-use galaius_ui_core::platform::Platform;
 use galaius_ui_core::state::Effect;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
@@ -32,7 +31,7 @@ pub enum Card {
 }
 
 /// The levels of `EFFORTS` a press gives, by name.
-fn levels(language: Language) -> [(&'static str, &'static str); 4] {
+pub(crate) fn levels(language: Language) -> [(&'static str, &'static str); 4] {
     [("low", language.effort_low()), ("medium", language.effort_medium()), ("high", language.effort_high()), ("max", language.effort_max())]
 }
 
@@ -221,7 +220,7 @@ impl Galaius {
                 }))
             });
             let keys: Vec<_> = keys.collect();
-            let subscriptions = self.link("subscriptions", language.manage_subscriptions()).on_click(cx.listener(|view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page("#company/subscriptions"))));
+            let subscriptions = self.link("subscriptions", language.manage_subscriptions()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(crate::places::SUBSCRIPTIONS, window, cx)));
             let card = div()
                 .w(px(320.0))
                 .text_size(size.body)

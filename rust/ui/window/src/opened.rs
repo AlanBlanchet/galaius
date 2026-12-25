@@ -220,7 +220,7 @@ impl Opened {
 
     fn go(&mut self, press: Press, cx: &mut Context<Self>) {
         match press {
-            Press::Page(page) => self.here.open(&self.here.server().page(&page)),
+            Press::Page(page) => cx.emit(Leads::Go(page)),
             other => cx.emit(Leads::To(other, self.item.name().to_owned())),
         }
     }

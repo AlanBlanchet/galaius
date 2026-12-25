@@ -723,12 +723,15 @@ impl Ask for Message {
 }
 
 /// A conversation started in one of his projects with his first words; `request` makes a repeated press start it once.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Launch {
     pub workspace: String,
     pub project: String,
     pub text: String,
     pub files: Vec<Attached>,
+    /// The agent it starts with (None: the main one), and the computer it runs on (None: the server chooses).
+    pub agent: Option<String>,
+    pub machine: Option<String>,
     pub request: String,
 }
 
@@ -741,6 +744,11 @@ impl Ask for Launch {
 
     fn body(&self) -> Option<Body> {
         let mut said = serde_json::json!({ "text": self.text, "request_id": self.request });
+        for (field, value) in [("agent_id", &self.agent), ("machine_id", &self.machine)] {
+            if let Some(value) = value {
+                said[field] = value.as_str().into();
+            }
+        }
         if !self.files.is_empty() {
             said["files"] = serde_json::json!(self.files);
         }

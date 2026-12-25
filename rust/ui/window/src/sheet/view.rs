@@ -20,6 +20,7 @@ use crate::board::{Leads, Press};
 use crate::brand::{Logos, Worn};
 use crate::kit::Drawn;
 use crate::reader::{fenced, File, Reader, With};
+use crate::shell::{self, Shell as _};
 use crate::theme::Theme;
 use crate::view::{error_words, faithful, HisReads, Words as Said};
 use crate::words::{fill, Language, Words as _};
@@ -228,7 +229,9 @@ impl<P: Place> Sheet<P> {
             return;
         }
         let (news, told) = async_channel::unbounded::<Put<P::Data>>();
-        let sent = (deed.send)(Errand { reads, fields: self.fields(cx), news });
+        // Asked during his press: a browser opens its chooser at no other time.
+        let picked = deed.given.then(|| shell::Here::pick(cx));
+        let fields = self.fields(cx);
         cx.spawn(async move |sheet, cx| {
             while let Ok(put) = told.recv().await {
                 let heard = sheet.update(cx, |sheet, cx| {
@@ -242,7 +245,18 @@ impl<P: Place> Sheet<P> {
         })
         .detach();
         cx.spawn_in(window, async move |sheet, cx| {
-            let sent = sent.await;
+            let given = match picked {
+                Some(picked) => picked.await.into_iter().next(),
+                None => None,
+            };
+            if deed.given && given.is_none() {
+                let _ = sheet.update(cx, |sheet, cx| {
+                    sheet.busy.remove(&deed.key);
+                    cx.notify();
+                });
+                return;
+            }
+            let sent = (deed.send)(Errand { reads, fields, given, news }).await;
             let _ = sheet.update_in(cx, |sheet, window, cx| {
                 sheet.busy.remove(&deed.key);
                 match sent {

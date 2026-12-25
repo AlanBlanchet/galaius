@@ -1,20 +1,15 @@
 //! What he starts and what he stops: a new conversation in one of his projects, and the run of an open one.
 
-use std::time::Duration;
-
-use galaius_ui_core::api::{self, Launched};
-use galaius_ui_core::client::{self, Error};
-use galaius_ui_core::platform::Clock as _;
+use galaius_ui_core::api;
+use galaius_ui_core::client;
+use galaius_ui_core::reads::NoStart;
 use galaius_ui_core::state::Effect;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::board::Tone;
-use crate::view::{error_words, Galaius, Timer};
+use crate::view::{error_words, Galaius};
 use crate::words::{fill, Words as _};
-
-/// How often a start its server holds (its project being put on a computer, that computer away) is asked about.
-const HELD_AGAIN: Duration = Duration::from_secs(2);
 
 /// Where the conversation he is starting stands.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,37 +29,18 @@ impl Galaius {
         }
         let files = self.files_sent();
         self.launch = Some(Launch::Going(None));
-        let (workspace, timer) = (reads.workspace().to_owned(), Timer(cx.background_executor().clone()));
-        let asked = reads.ask(api::Launch { workspace: workspace.clone(), project: project.id.clone(), text: text.clone(), files, request: client::uuid() });
+        let launch = api::Launch { workspace: reads.workspace().to_owned(), project: project.id, text: text.clone(), files, request: client::uuid(), ..api::Launch::default() };
         cx.spawn_in(window, async move |view, cx| {
-            let mut answer = asked.await;
-            // Held by the server: followed until its run is there, or it says why it will not be.
-            let started = loop {
-                match answer {
-                    Ok(Launched { run_id: Some(run), .. }) => break Ok(run),
-                    Ok(Launched { launch_id: Some(launch), state, said, .. }) if !Launched::over(&state) => {
-                        let told = view.update(cx, |view, cx| {
-                            view.launch = Some(Launch::Going(said));
-                            cx.notify();
-                        });
-                        if told.is_err() {
-                            return;
-                        }
-                        timer.rest(HELD_AGAIN).await;
-                        let held = reads.ask(api::HeldLaunch { workspace: workspace.clone(), project: project.id.clone(), launch: launch.clone() }).await;
-                        // A read that did not come is asked again: the start goes on without it.
-                        answer = match held {
-                            Err(Error::Network(_)) => Ok(Launched { run_id: None, launch_id: Some(launch), state, said: None }),
-                            other => other,
-                        };
-                    }
-                    Ok(Launched { said, .. }) => break Err(said),
-                    Err(error) => match view.read_with(cx, |view, _| error_words(&error, false, view.language)) {
-                        Ok(words) => break Err(Some(words)),
-                        Err(_) => return,
-                    },
-                }
+            let (told, mut teller) = (view.clone(), cx.clone());
+            let teller = std::cell::RefCell::new(&mut teller);
+            let tell = |said: Option<String>| {
+                let shown = told.update(*teller.borrow_mut(), |view, cx| {
+                    view.launch = Some(Launch::Going(said));
+                    cx.notify();
+                });
+                shown.is_ok()
             };
+            let started = reads.start(launch, tell).await;
             let _ = view.update_in(cx, |view, window, cx| {
                 match started {
                     Ok(run) => {
@@ -76,7 +52,10 @@ impl Galaius {
                         view.run(Effect::List { follow: None }, cx);
                     }
                     Err(why) => {
-                        let why = why.unwrap_or_else(|| view.language.not_started().to_owned());
+                        let why = match why {
+                            NoStart::Said(said) => said.unwrap_or_else(|| view.language.not_started().to_owned()),
+                            NoStart::Failed(error) => error_words(&error, false, view.language),
+                        };
                         view.launch = Some(Launch::Refused(why));
                     }
                 }

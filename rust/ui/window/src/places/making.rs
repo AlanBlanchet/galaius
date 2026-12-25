@@ -1,18 +1,19 @@
 //! A new project: from its name alone, its folder made on a computer of his, or from a folder already there.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use galaius_ui_core::client::{encode, Body, Error};
 use galaius_ui_core::lists::{Named, Project};
 use galaius_ui_core::making::{self, Folder, PcFolders, Placement, Suggested};
-use galaius_ui_core::pcs::{names, Identity};
+use galaius_ui_core::pcs::{names, parts, Identity, Inside, Level};
 use galaius_ui_core::platform::Pending;
 use gpui_kit::assets::IconName;
 use serde_json::json;
 
 use super::{page_of, CHAT, PROJECTS};
-use crate::sheet::{finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Page, Part, Place, Read, Shape, Tone, Word, Writing};
-use crate::view::ago;
+use crate::sheet::{finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Read, Shape, Tone, Word, Writing};
+use crate::view::{ago, HisReads};
 use crate::words::{fill, Language, Words as _};
 
 /// The page that makes a project.
@@ -51,6 +52,9 @@ galaius_ui_core::words! {
         repository: "dépôt git", "git repository";
         folder_named: "dossier {}", "folder {}";
         opened_then: "ouvert aux agents à la création du projet", "opened to agents when the project is made";
+        up_one: "Remonter", "Up one folder";
+        nothing_in_it: "Aucun dossier dedans.", "No folder inside.";
+        take_folder: "Prendre « {} »", "Take “{}”";
         another: "Autre dossier sur {}…", "Another folder on {}…";
         none_there: "Tous les dossiers ouverts aux agents ici sont déjà dans un projet.", "Every folder open to agents here is already in a project.";
         no_such_folder: "Aucun dossier de ce PC ne porte ce nom.", "No folder of this PC has that name.";
@@ -78,6 +82,12 @@ pub struct Making {
     pc: Option<String>,
     /// The folder pressed: on which computer, where.
     chosen: Option<(String, String)>,
+    /// Where he looks for another folder: on which computer, where in it.
+    looking: Option<(String, String)>,
+    /// What is in each folder he looked into.
+    inside: HashMap<(String, String), Vec<String>>,
+    /// The folders he found that way, by computer.
+    found: Vec<(String, Folder)>,
     /// What the computer says while it makes the folder.
     said: Option<String>,
     /// Made, its folder not: the project, the computer, why.
@@ -217,18 +227,62 @@ fn line(pc: &PcFolders, at: &Folder, on: &On<Making>) -> Line<Making> {
         let wrong = problem(&name, &data.projects, language);
         let known: Vec<&str> = data.projects.iter().flat_map(|project| project.rules.iter().filter_map(|rule| rule.path.as_deref())).chain(data.known.iter().map(String::as_str)).collect();
         let (colour, rule) = (making::colour(&data.projects), making::rule(&known, &pc.roots, &at.path));
-        let named = name.clone();
+        let (named, machine, closed) = (name.clone(), pc.machine_id.clone(), (!at.open).then(|| at.path.clone()));
         let make = Act::send("from-folder", move |errand| {
-            let made = create(named.clone(), colour, json!([{ "kind": "folder", "path": rule }]), &errand);
-            Box::pin(async move { made.await.map(go_on) })
+            let (named, rule, machine, closed) = (named.clone(), rule.clone(), machine.clone(), closed.clone());
+            Box::pin(async move {
+                // Opened to agents first: the project would start on a folder none of them reaches.
+                if let Some(path) = closed {
+                    errand.reads.set_folder(&machine, &path, Some(Level::Edit)).await?;
+                }
+                create(named, colour, json!([{ "kind": "folder", "path": rule }]), &errand).await.map(go_on)
+            })
         });
         let make = if wrong.is_empty() { make } else { Act::Rest };
         under.push(Item::Field(Field { first: at.name.clone(), problem: if making { String::new() } else { wrong.into() }, enter: make.clone(), ..Field::new(field, language.project_name(), language.name_hint()) }));
         under.push(Item::Keys(vec![Key::new(if making { language.creating() } else { language.create() }, make).strong().off(!wrong.is_empty())]));
     }
-    // Agents do not reach it yet: opening it to them is its computer's page's.
-    let act = if at.open { Act::set(move |data: &mut Making| data.chosen = if data.chosen.as_ref() == Some(&key) { None } else { Some(key.clone()) }) } else { Act::web(NEW) };
+    let act = Act::set(move |data: &mut Making| data.chosen = if data.chosen.as_ref() == Some(&key) { None } else { Some(key.clone()) });
     Line { face: Face::Icon(IconName::Folder), title: at.name.clone(), words: vec![Word::quiet(words)], act, lit, under, ..Line::default() }
+}
+
+fn look(machine: &str, at: String) -> Act<Making> {
+    let machine = machine.to_owned();
+    Act::set(move |data: &mut Making| data.looking = Some((machine.clone(), at.clone())))
+}
+
+/// The folders of a computer, one inside the other, until he takes one.
+fn looking(on: &On<Making>, pc: &PcFolders, at: &str) -> Over<Making> {
+    let (data, language, machine) = (on.data, on.language, &pc.machine_id);
+    let trail = [data.named(pc)].into_iter().chain(parts(at).into_iter().map(str::to_owned)).collect::<Vec<_>>().join(" › ");
+    let mut items = vec![Item::Words(Word::quiet(trail))];
+    if !at.is_empty() {
+        items.push(Item::Keys(vec![Key::new(language.up_one(), look(machine, at.rsplit_once('/').map_or(String::new(), |(up, _)| up.to_owned()))).icon(IconName::ArrowLeft)]));
+    }
+    let inside = data.inside.get(&(machine.clone(), at.to_owned()));
+    let field = format!("{FIND}|{machine}|{at}");
+    let sought = on.field(&field).to_owned();
+    items.push(Item::Field(Field { writing: Writing::Search, wide: 640.0, ..Field::new(field, "", language.find()) }));
+    items.extend(inside.into_iter().flatten().filter(|one| finds(&sought, &[one])).map(|one| {
+        let path = if at.is_empty() { one.clone() } else { format!("{at}/{one}") };
+        Item::Line(Line { face: Face::Icon(IconName::Folder), title: one.clone(), act: look(machine, path), ..Line::default() })
+    }));
+    if inside.is_some_and(Vec::is_empty) {
+        items.push(Item::Words(Word::quiet(language.nothing_in_it())));
+    }
+    let name = parts(at).last().copied().unwrap_or_default().to_owned();
+    let (key, words) = ((machine.clone(), at.to_owned()), fill(language.take_folder(), &name));
+    let open = pc.roots.iter().any(|root| at == root || at.starts_with(&format!("{}/", root.trim_end_matches('/'))));
+    let folder = Folder { path: at.to_owned(), name: name.clone(), folder: name, repository: None, open };
+    let take = Act::set(move |data: &mut Making| {
+        let listed = data.pcs.iter().flatten().filter(|pc| pc.machine_id == key.0).flat_map(|pc| &pc.folders).any(|one| one.path == key.1);
+        if !listed && !data.found.contains(&(key.0.clone(), folder.clone())) {
+            data.found.push((key.0.clone(), folder.clone()));
+        }
+        (data.chosen, data.looking) = (Some(key.clone()), None);
+    });
+    let failed = on.errors.keys().any(|key| key.starts_with("inside|"));
+    Over { title: fill(language.another(), data.named(pc)), items, keys: vec![Key::new(words, take).strong().off(at.is_empty())], close: Act::set(|data: &mut Making| data.looking = None), waits: inside.is_none() && !failed }
 }
 
 impl Place for Making {
@@ -239,18 +293,25 @@ impl Place for Making {
     }
 
     fn reads(on: &On<Self>) -> Vec<Read<Self>> {
+        let looked = on.data.looking.iter().map(|(machine, at)| {
+            let (key, id) = ((machine.clone(), at.clone()), machine.clone());
+            let query = format!("?path={}", encode(at));
+            Read::of(format!("inside|{machine}|{at}"), move |reads: HisReads| reads.get(&["machines", &id, "places", "browse"], &query), move |data: &mut Self, inside: Inside| drop(data.inside.insert(key.clone(), inside.folders())))
+        });
         // One that is on its way back is looked for again soon.
         let back = on.data.pcs.iter().flatten().any(|pc| pc.state == "reconnecting");
-        vec![
+        let all = vec![
             Read::of("folders", |reads| reads.get(&["projects", "folders"], ""), |data: &mut Self, pcs| data.pcs = Some(pcs)).every(if back { 5 } else { 15 }),
             Read::of("identities", |reads| reads.get(&["machines", "identities"], ""), |data: &mut Self, all| data.identities = all),
             Read::of("projects", |reads| reads.get(&["projects"], ""), |data: &mut Self, projects| data.projects = projects),
             Read::of("suggestions", |reads| reads.get(&["projects", "suggestions"], ""), |data: &mut Self, known: Vec<Suggested>| data.known = known.into_iter().map(|one| one.path).collect()),
-        ]
+        ];
+        all.into_iter().chain(looked).collect()
     }
 
     fn page(on: &On<Self>) -> Page<Self> {
         let (data, language) = (on.data, on.language);
+        let over = data.looking.as_ref().and_then(|(machine, at)| data.pcs.iter().flatten().find(|pc| pc.machine_id == *machine).map(|pc| looking(on, pc, at)));
         let mut parts = vec![scratch(on)];
         let pcs: Vec<&PcFolders> = data.pcs.iter().flatten().collect();
         let many = pcs.iter().map(|pc| pc.folders.len()).sum::<usize>() >= FIND_FROM;
@@ -265,12 +326,13 @@ impl Place for Making {
         parts.push(Part { title: language.folders().into(), hint: language.from_folder().into(), items, shape: Shape::Plain, waits: data.pcs.is_none() && !on.errors.contains_key("folders"), ..Part::default() });
         let sought = if many { on.field(FIND) } else { "" };
         for pc in pcs.iter().filter(|pc| pc.state != "offline") {
-            let found: Vec<&Folder> = pc.folders.iter().filter(|at| finds(sought, &[&at.name, &at.folder])).collect();
+            let taken = data.found.iter().filter(|(machine, _)| *machine == pc.machine_id).map(|(_, at)| at);
+            let found: Vec<&Folder> = taken.chain(&pc.folders).filter(|at| finds(sought, &[&at.name, &at.folder])).collect();
             let mut items: Vec<Item<Self>> = found.iter().map(|at| Item::Line(line(pc, at, on))).collect();
             if items.is_empty() {
                 items.push(Item::Words(Word::quiet(if sought.is_empty() || pc.folders.is_empty() { silent(pc, language) } else { language.no_such_folder() })));
             }
-            let other = pc.listed().then(|| Key::new(fill(language.another(), data.named(pc)), Act::web(NEW)).icon(IconName::Folder));
+            let other = pc.listed().then(|| Key::new(fill(language.another(), data.named(pc)), look(&pc.machine_id, String::new())).icon(IconName::Folder));
             parts.push(Part { icon: Some(IconName::Monitor), title: data.named(pc), count: pc.listed().then_some(pc.folders.len()), keys: other.into_iter().filter(|_| !on.narrow).collect(), items, first: if sought.is_empty() { FOLDED } else { 0 }, ..Part::default() });
         }
         let away: Vec<Item<Self>> = pcs
@@ -284,6 +346,6 @@ impl Place for Making {
         if !away.is_empty() {
             parts.push(Part { hint: language.offline().into(), items: away, first: 3, ..Part::default() });
         }
-        Page { above: vec![Key::new(language.projects(), Act::go(PROJECTS))], title: language.new_project().into(), parts, ..Page::default() }
+        Page { above: vec![Key::new(language.projects(), Act::go(PROJECTS))], title: language.new_project().into(), parts, over, ..Page::default() }
     }
 }

@@ -14,6 +14,7 @@ use gpui_kit::assets::IconName;
 
 pub use crate::board::Tone;
 use crate::reader::File;
+use crate::shell::Given;
 use crate::view::HisReads;
 use crate::words::Language;
 
@@ -152,17 +153,22 @@ impl<D: 'static> Act<D> {
 
     /// `send` under `key`: one at a time, its refusal said beside the key that was pressed, and everything read again after it.
     pub fn send(key: impl Into<String>, send: impl Fn(Errand<D>) -> Pending<Result<After<D>, Error>> + 'static) -> Self {
-        Self::Send(Rc::new(Deed { key: key.into(), question: None, send: Box::new(send) }))
+        Self::Send(Rc::new(Deed { key: key.into(), question: None, given: false, send: Box::new(send) }))
+    }
+
+    /// The same with a file he picks first (`Errand::given`): none picked, nothing is sent.
+    pub fn given(key: impl Into<String>, send: impl Fn(Errand<D>) -> Pending<Result<After<D>, Error>> + 'static) -> Self {
+        Self::Send(Rc::new(Deed { key: key.into(), question: None, given: true, send: Box::new(send) }))
     }
 
     /// The same, once he said yes to `question`.
     pub fn ask(key: impl Into<String>, question: Question, send: impl Fn(Errand<D>) -> Pending<Result<After<D>, Error>> + 'static) -> Self {
-        Self::Send(Rc::new(Deed { key: key.into(), question: Some(question), send: Box::new(send) }))
+        Self::Send(Rc::new(Deed { key: key.into(), question: Some(question), given: false, send: Box::new(send) }))
     }
 
     /// `deed` done only once he said yes to `question`.
     pub fn asked(deed: Rc<Deed<D>>, question: Question) -> Self {
-        Self::Send(Rc::new(Deed { key: deed.key.clone(), question: Some(question), send: Box::new(move |errand| (deed.send)(errand)) }))
+        Self::Send(Rc::new(Deed { key: deed.key.clone(), question: Some(question), given: deed.given, send: Box::new(move |errand| (deed.send)(errand)) }))
     }
 
     fn deed(&self) -> Option<&Rc<Deed<D>>> {
@@ -177,6 +183,8 @@ impl<D: 'static> Act<D> {
 pub struct Deed<D> {
     pub key: String,
     pub question: Option<Question>,
+    /// It goes with a file he picks.
+    given: bool,
     send: Sends<D>,
 }
 
@@ -197,6 +205,8 @@ pub struct Question {
 pub struct Errand<D> {
     pub reads: HisReads,
     pub fields: HashMap<String, String>,
+    /// The file he picked for it.
+    pub given: Option<Given>,
     news: async_channel::Sender<Put<D>>,
 }
 

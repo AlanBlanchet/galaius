@@ -368,7 +368,7 @@ impl Galaius {
             }
         })
         .detach();
-        let connectors = cx.new(|cx| Board::new(here, worn.clone(), theme.clone(), language, window, cx));
+        let connectors = cx.new(|cx| Board::new(worn.clone(), theme.clone(), language, window, cx));
         cx.subscribe_in(&connectors, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
         // Its place counts the ones that need him.
         cx.observe(&connectors, |_, _, cx| cx.notify()).detach();
