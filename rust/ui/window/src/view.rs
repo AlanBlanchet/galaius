@@ -313,11 +313,8 @@ impl Galaius {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(language.search()));
         cx.subscribe(&search, |view, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                view.list_changed(cx);
                 view.query = search.read(cx).value().to_string();
-                let effect = view.state.search(&view.query);
-                view.run(effect, cx);
-                cx.notify();
+                view.seek(cx);
             }
         })
         .detach();
@@ -517,10 +514,7 @@ impl Galaius {
         self.waiting.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
         self.projects.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
         self.machines.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
-        let connectors = self.connectors.read(cx).feed().clone();
-        let offers = self.connectors.read(cx).offers().clone();
-        offers.update(cx, |feed, cx| feed.follow(reads.clone(), false, cx));
-        connectors.update(cx, |feed, cx| feed.follow(reads, true, cx));
+        self.connectors.update(cx, |board, cx| board.follow(&reads, cx));
     }
 
     /// The open conversation left: none is.
@@ -2099,13 +2093,11 @@ impl Render for Galaius {
                 if view.drawer.as_ref().is_some_and(|drawer| !drawer.closing) {
                     return view.close_drawer(cx);
                 }
-                view.list_changed(cx);
                 view.search.update(cx, |search, cx| search.set_value("", window, cx));
                 view.query.clear();
                 view.finding = false;
                 // The whole list again (visual-critic 7595fe80: Escape emptied the field and kept the results).
-                let effect = view.state.search("");
-                view.run(effect, cx);
+                view.seek(cx);
                 view.open_steps.clear();
                 window.focus(&view.focus, cx);
                 cx.notify();

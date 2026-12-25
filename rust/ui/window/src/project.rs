@@ -41,26 +41,30 @@ pub struct Beside {
 }
 
 impl Beside {
-    /// Its last requests, read again: they take the place of the ones they overlap.
+    /// A page's first request by its place, counted from the oldest: what `next` says.
+    fn start(next: Option<&str>) -> usize {
+        next.and_then(|next| next.parse().ok()).unwrap_or(0)
+    }
+
+    /// Its last requests, read again: they join the held ones by their places (the time of one changes between two reads).
     fn asks(&mut self, page: RequestPage) {
-        let since = page.items.iter().map(|request| request.entry.at).fold(f64::INFINITY, f64::min);
-        let read = self.asked.len();
-        self.asked.retain(|request| request.entry.at < since);
-        // None overlaps: others may stand between the two, read by « Earlier ».
-        if self.asked.is_empty() || self.asked.len() == read {
-            self.asked.clear();
-            self.earlier = page.next;
+        let (held, start) = (Self::start(self.earlier.as_deref()), Self::start(page.next.as_deref()));
+        match start.checked_sub(held).filter(|kept| *kept <= self.asked.len() && !page.items.is_empty()) {
+            Some(kept) => self.asked.truncate(kept),
+            // Others stand between the two: « Earlier » reads them.
+            None => {
+                self.asked.clear();
+                self.earlier = page.next;
+            }
         }
         self.asked.extend(page.items.into_iter().rev());
     }
 
-    /// The ones before them, the newest first as they are read.
-    fn asked_earlier(&mut self, mut page: RequestPage) {
-        let first = self.asked.first().map_or(f64::INFINITY, |request| request.entry.at);
-        page.items.retain(|request| request.entry.at < first);
-        page.items.reverse();
+    /// The ones before them.
+    fn asked_earlier(&mut self, page: RequestPage, before: usize) {
+        let missing = before.saturating_sub(Self::start(page.next.as_deref()));
+        self.asked.splice(0..0, page.items.into_iter().rev().take(missing));
         self.earlier = page.next;
-        self.asked.splice(0..0, page.items);
     }
 
     fn waiting(&self) -> usize {
@@ -186,7 +190,7 @@ impl Galaius {
                     return;
                 }
                 match asked {
-                    Ok(page) => view.beside.asked_earlier(page),
+                    Ok(page) => view.beside.asked_earlier(page, Beside::start(Some(&before))),
                     // Asked again at his next press.
                     Err(_) => view.beside.earlier = Some(before),
                 }
@@ -484,30 +488,29 @@ mod tests {
     use super::Beside;
     use galaius_ui_core::api::{Entry, Request, RequestPage};
 
-    /// A page as it is read: the newest first.
-    fn page(ats: impl DoubleEndedIterator<Item = u32>, next: Option<&str>) -> RequestPage {
-        let items = ats.rev().map(|at| Request { words: format!("request {at}"), state: None, entry: Entry { run: "run".into(), at: f64::from(at) } }).collect();
-        RequestPage { items, next: next.map(Into::into) }
+    /// A page as it is read: the newest first, at times that changed since the last read.
+    fn page(places: std::ops::Range<usize>, read: f64) -> RequestPage {
+        let next = (places.start > 0).then(|| places.start.to_string());
+        RequestPage { items: places.rev().map(|at| Request { words: at.to_string(), state: None, entry: Entry { run: "run".into(), at: at as f64 + read } }).collect(), next }
     }
 
-    fn shown(beside: &Beside) -> Vec<u32> {
-        beside.asked.iter().map(|request| request.entry.at as u32).collect()
+    fn shown(beside: &Beside) -> Vec<usize> {
+        beside.asked.iter().map(|request| request.words.parse().unwrap()).collect()
     }
 
     #[test]
     fn each_request_stands_once_the_newest_last_however_often_they_are_read() {
         let mut beside = Beside::default();
-        beside.asks(page(5..9, Some("5")));
-        beside.asks(page(5..9, Some("5")));
+        beside.asks(page(5..9, 0.0));
+        beside.asks(page(5..9, 0.7));
         assert_eq!(shown(&beside), [5, 6, 7, 8]);
-        beside.asked_earlier(page(3..6, Some("3")));
-        beside.asks(page(6..10, Some("6")));
-        beside.asks(page(7..11, Some("7")));
-        assert_eq!(shown(&beside), [3, 4, 5, 6, 7, 8, 9, 10]);
-        assert_eq!(beside.earlier.as_deref(), Some("3"));
-        beside.asks(page(20..24, Some("20")));
+        beside.asked_earlier(page(2..5, 0.0), 5);
+        beside.asks(page(6..10, 1.4));
+        beside.asks(page(7..11, 2.1));
+        assert_eq!((shown(&beside), beside.earlier.as_deref()), ((2..11).collect(), Some("2")));
+        beside.asks(page(20..24, 0.0));
         assert_eq!((shown(&beside), beside.earlier.as_deref()), (vec![20, 21, 22, 23], Some("20")));
-        beside.asks(page(0..0, None));
+        beside.asks(page(0..0, 0.0));
         assert!(shown(&beside).is_empty() && beside.earlier.is_none());
     }
 }

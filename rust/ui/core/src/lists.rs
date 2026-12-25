@@ -302,6 +302,9 @@ pub struct Reach {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Connector {
     pub id: String,
+    /// The service's key, for its mark.
+    #[serde(default)]
+    pub service: String,
     pub name: String,
     #[serde(default)]
     pub account: Option<String>,
@@ -340,6 +343,9 @@ pub struct Service {
     pub finds: Vec<String>,
     #[serde(default)]
     pub state: String,
+    /// Where registering at it stands, told to who may do it: `not_set_up`, `in_progress`, `refused`.
+    #[serde(default)]
+    pub setup: Option<String>,
 }
 
 impl Service {
@@ -356,6 +362,76 @@ impl Listed for Service {
     fn id(&self) -> &str {
         &self.key
     }
+}
+
+/// What a catalog entry is saved as.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SavedAs {
+    pub kind: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+/// A place his agents may read once he connects it: a mailbox, a drive, a bucket (`GET /v1/workspaces/{w}/data/sources`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Source {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    #[serde(default)]
+    pub connection: Option<SavedAs>,
+    /// What this server lacks to sign in to it.
+    #[serde(default)]
+    pub setup: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+impl Source {
+    /// Its short name: the service's own where one signs in to it.
+    pub fn key(&self) -> &str {
+        self.connection.as_ref().filter(|saved| saved.kind == "service_connector").and_then(|saved| saved.provider.as_deref()).unwrap_or(&self.id)
+    }
+}
+
+page!(SourcePage { catalog } of Source);
+
+impl Listed for Source {
+    type Page = SourcePage;
+    const PATH: &'static str = "data/sources";
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// What a connector is for.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Sort {
+    pub id: &'static str,
+    /// The words a service of it is found by.
+    finds: &'static [&'static str],
+}
+
+pub const SORTS: [Sort; 11] = [
+    Sort { id: "mail", finds: &["mail"] },
+    Sort { id: "files", finds: &["files"] },
+    Sort { id: "signature", finds: &["signature"] },
+    Sort { id: "messaging", finds: &["chat", "messages"] },
+    Sort { id: "money", finds: &["invoice", "bank", "accounting", "payment"] },
+    Sort { id: "sales", finds: &["crm", "support"] },
+    Sort { id: "code", finds: &["code", "hosting", "errors", "database"] },
+    Sort { id: "tasks", finds: &["tasks", "calendar"] },
+    Sort { id: "notes", finds: &["wiki", "spreadsheet"] },
+    Sort { id: "design", finds: &["design", "web"] },
+    Sort { id: "automation", finds: &["automation"] },
+];
+
+/// The sort of a connector: the one its catalog entry says, else the first one of whose words it is found by.
+pub fn sort_of(category: Option<&str>, finds: &[String]) -> &'static str {
+    let said = SORTS.iter().find(|sort| Some(sort.id) == category);
+    let found = || SORTS.iter().find(|sort| sort.finds.iter().any(|word| finds.iter().any(|found| found.strip_prefix(word).is_some_and(|rest| matches!(rest, "" | "s")))));
+    said.or_else(found).map_or("notes", |sort| sort.id)
 }
 
 /// How far agents may take one kind of action of a connector, as he sets it (`PUT …/connector-permissions/{id}`).

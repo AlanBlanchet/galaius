@@ -681,11 +681,15 @@ fn list_path(workspace: &str, project: Option<&str>) -> String {
     }
 }
 
-/// A list read's query: its words, its page's cursor, its size.
+/// The search that finds the conversations his agents started.
+pub const BY_AGENTS: &str = "by:agents";
+
+/// A list read's query: its words, its page's cursor, its size. A word `by:…` says whose conversations.
 fn list_query(query: &str, before: Option<DateTime<Utc>>, limit: Option<u32>) -> String {
     let before = before.map(|before| before.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
-    let words = Some(query.trim()).filter(|words| !words.is_empty());
-    let parts = [limit.map(|limit| format!("limit={limit}")), before.map(|before| format!("before={}", encode(&before))), words.map(|words| format!("q={}", encode(words)))];
+    let (by, words): (Vec<&str>, Vec<&str>) = query.trim().split(' ').partition(|word| word.starts_with("by:"));
+    let (by, words) = (by.first().map(|by| format!("by={}", encode(&by[3..]))), Some(words.join(" ")).filter(|words| !words.is_empty()));
+    let parts = [limit.map(|limit| format!("limit={limit}")), before.map(|before| format!("before={}", encode(&before))), words.map(|words| format!("q={}", encode(&words))), by];
     parts.into_iter().flatten().collect::<Vec<_>>().join("&")
 }
 
@@ -719,6 +723,7 @@ mod tests {
         assert_eq!(list_query("", None, Some(200)), "limit=200");
         assert_eq!(list_query("  déploie  logs ", Some(at), Some(200)), "limit=200&before=2026-12-02T04%3A10%3A00.000005Z&q=d%C3%A9ploie++logs");
         assert_eq!(list_query("x", None, None), "q=x");
+        assert_eq!((list_query(BY_AGENTS, None, None).as_str(), list_query("by:agents x y", None, None).as_str()), ("by=agents", "q=x+y&by=agents"));
         let counting = |project: Option<&str>| Counting { workspace: "w".into(), project: project.map(str::to_owned), query: "x".into() }.path();
         assert_eq!((counting(None).as_str(), counting(Some("p")).as_str()), ("/workspaces/w/project-conversations/count?q=x", "/workspaces/w/projects/p/conversations/count?q=x"));
     }
