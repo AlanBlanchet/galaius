@@ -20,6 +20,7 @@ mod reader;
 mod sheet;
 mod shell;
 mod thread;
+mod tour;
 mod view;
 mod voice;
 mod waits;
@@ -32,7 +33,7 @@ use crate::look::{brand, kit, ring, theme};
 use crate::shell::Shell;
 #[cfg(not(target_family = "wasm"))]
 use crate::shell::stand::{opens_on, settle};
-use crate::thread::{kinds, output, room, shown, step, viewer};
+use crate::thread::{kinds, output, room, shown, step, texts, viewer};
 
 /// Opens the window and draws until it closes.
 pub fn run() -> std::process::ExitCode {

@@ -6,12 +6,32 @@ use gpui_kit::{App, Subscription};
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{AudioContext, AudioProcessingEvent, DomException, MediaStream, MediaStreamConstraints, MediaStreamTrack, ScriptProcessorNode};
+use web_sys::{AudioContext, AudioProcessingEvent, DomException, MediaDeviceInfo, MediaDeviceKind, MediaDevices, MediaStream, MediaStreamConstraints, MediaStreamTrack, ScriptProcessorNode};
+
+use super::{Microphone as Named, Picked};
 
 /// The samples the browser hands over at once.
 const CHUNK: u32 = 4096;
 
-pub(super) struct Microphone;
+pub(super) struct Microphone(pub Picked);
+
+fn devices() -> Option<MediaDevices> {
+    web_sys::window()?.navigator().media_devices().ok()
+}
+
+/// The microphones the browser names: none before it was allowed one.
+pub(super) fn microphones() -> Pending<Vec<Named>> {
+    Box::pin(async move {
+        let Some(asked) = devices().and_then(|devices| devices.enumerate_devices().ok()) else { return Vec::new() };
+        let Ok(found) = JsFuture::from(asked).await else { return Vec::new() };
+        js_sys::Array::from(&found)
+            .iter()
+            .filter_map(|device| device.dyn_into::<MediaDeviceInfo>().ok())
+            .filter(|device| device.kind() == MediaDeviceKind::Audioinput && !device.device_id().is_empty() && !device.label().is_empty() && device.device_id() != "communications")
+            .map(|device| Named { default: device.device_id() == "default", id: device.device_id(), name: device.label() })
+            .collect()
+    })
+}
 
 /// The microphone open, closed when dropped.
 struct Open {
@@ -69,12 +89,16 @@ impl Slower {
 }
 
 /// `asked` for now, while the browser still sees his press.
-fn asked() -> Result<Pending<Result<MediaStream, SpeechError>>, SpeechError> {
-    let devices = web_sys::window().and_then(|window| window.navigator().media_devices().ok()).ok_or(SpeechError::Unsupported)?;
+fn asked(picked: Option<&str>) -> Result<Pending<Result<MediaStream, SpeechError>>, SpeechError> {
+    let devices = devices().ok_or(SpeechError::Unsupported)?;
     let wants = MediaStreamConstraints::new();
     let clean = js_sys::Object::new();
     for word in ["echoCancellation", "noiseSuppression"] {
         let _ = js_sys::Reflect::set(&clean, &word.into(), &JsValue::TRUE);
+    }
+    // The one he picked where it is plugged in, else the browser's own.
+    if let Some(picked) = picked {
+        let _ = js_sys::Reflect::set(&clean, &"deviceId".into(), &picked.into());
     }
     wants.set_audio(&clean);
     let stream = devices.get_user_media_with_constraints(&wants).map_err(|_| SpeechError::Unsupported)?;
@@ -100,7 +124,7 @@ fn listen(stream: MediaStream, format: AudioFormat, heard: async_channel::Sender
 
 impl AudioInput for Microphone {
     fn start(&self, format: AudioFormat, sink: AudioSink, cx: &mut App) -> Result<Subscription, SpeechError> {
-        let stream = asked()?;
+        let stream = asked(self.0.borrow().as_deref())?;
         let (heard, hears) = async_channel::unbounded();
         let over = hears.clone();
         cx.spawn(async move |cx| {

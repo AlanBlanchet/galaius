@@ -1,20 +1,30 @@
 //! A computer's window: its log on stderr, and its icon (the mark on its light tile, readable on any taskbar).
 
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 
 use galaius_ui_core::platform::{Here, Pending, Platform};
-use gpui_kit::{App, PathPromptOptions};
+use gpui_kit::{App, BackgroundExecutor, PathPromptOptions};
 
-use super::{Given, Shell};
+use super::{Coming, Shell};
 
 const ICON: &[u8] = include_bytes!("../../brand/icon.svg");
 /// The icon's side in px: what window managers scale from.
 const ICON_SIDE: u32 = 128;
 
 /// The window's log on stderr: its own words, the warnings and errors of every part, and the renderer's on the GPU it
-/// picked (visual-critic 6d12db26: the log never named it).
-struct Said;
+/// picked (visual-critic 6d12db26: the log never named it). Written by a thread of its own: a busy disk held the drawing thread
+/// up to 1.6 s for one line.
+struct Said(Sender<String>);
+
+impl Said {
+    fn begin() -> Result<(), log::SetLoggerError> {
+        let (say, said) = channel::<String>();
+        std::thread::spawn(move || said.iter().for_each(|line| eprintln!("{line}")));
+        log::set_boxed_logger(Box::new(Self(say)))
+    }
+}
 
 impl log::Log for Said {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
@@ -24,23 +34,21 @@ impl log::Log for Said {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            eprintln!("galaius-window: {} ms [{} {}] {}", Here::default().since_start().as_millis(), record.level(), record.target(), record.args());
+            let _ = self.0.send(format!("galaius-window: {} ms [{} {}] {}", Here::default().since_start().as_millis(), record.level(), record.target(), record.args()));
         }
     }
 
     fn flush(&self) {}
 }
 
-/// The files at `paths`; a folder, or one that does not read, is left out and logged.
-fn read(paths: Vec<PathBuf>) -> Vec<Given> {
-    let given = |path: PathBuf| match std::fs::read(&path) {
-        Ok(bytes) => Some(Given { name: path.file_name()?.to_string_lossy().into_owned(), bytes }),
-        Err(why) => {
-            log::warn!("{} not read: {why}", path.display());
-            None
-        }
+/// The files at `paths`, each read off the drawing thread.
+fn coming(paths: Vec<PathBuf>, executor: &BackgroundExecutor) -> Vec<Coming> {
+    let one = |path: PathBuf| {
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        let bytes = executor.spawn(async move { std::fs::read(&path).inspect_err(|why| log::warn!("{} not read: {why}", path.display())).ok() });
+        Some(Coming { name, bytes: Box::pin(bytes) })
     };
-    paths.into_iter().filter_map(given).collect()
+    paths.into_iter().filter_map(one).collect()
 }
 
 /// Nothing plays in a program's own window.
@@ -56,13 +64,13 @@ pub struct Desktop;
 
 impl Shell for Desktop {
     fn begin() -> bool {
-        if log::set_logger(&Said).is_ok() {
+        if Said::begin().is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
         true
     }
 
-    fn pick(cx: &App) -> Pending<Vec<Given>> {
+    fn pick(cx: &App) -> Pending<Vec<Coming>> {
         let asked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
         let executor = cx.background_executor().clone();
         Box::pin(async move {
@@ -74,12 +82,12 @@ impl Shell for Desktop {
                 }
                 Err(_) => Vec::new(),
             };
-            executor.spawn(async move { read(paths) }).await
+            coming(paths, &executor)
         })
     }
 
-    fn dropped(paths: Vec<PathBuf>, cx: &App) -> Pending<Vec<Given>> {
-        Box::pin(cx.background_executor().spawn(async move { read(paths) }))
+    fn dropped(paths: Vec<PathBuf>, cx: &App) -> Vec<Coming> {
+        coming(paths, cx.background_executor())
     }
 
     fn icon() -> Option<Arc<image::RgbaImage>> {

@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use crate::board::Press;
 use crate::kinds;
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::ring;
 use crate::shown::Row;
 use crate::view::{day, lasted, plain, since, step_words, Galaius, Words as Said};
@@ -190,7 +190,7 @@ impl Galaius {
         let counts = if counts.is_empty() && !lines.is_empty() { language.counted(lines.len(), language.plan_line(), language.plan_lines()) } else { counts };
         let seconds = turn.and_then(|turn| turn.worked(now));
         let from = turn.and_then(|turn| turn.request.as_ref()).map(|request| request.entry.at).filter(|_| self.beside.every_line || seconds.is_none());
-        let key = |id: &'static str| div().id(id).h(px(32.0)).px(size.s8).flex().items_center().gap(size.s4).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.hover));
+        let key = |id: &'static str| div().id(id).h(px(32.0)).px(size.s8).flex().items_center().gap(size.s4).rounded(size.radius_control).hover(move |style| style.bg(colour.hover));
         let more = hidden > 0;
         let meta = div()
             .w_full()
@@ -204,7 +204,7 @@ impl Galaius {
                 let counts = div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(counts);
                 let counts = if more {
                     let icon = if whole { IconName::ChevronDown } else { IconName::ChevronRight };
-                    key("plan-lines").child(counts).child(self.icon(icon, 16.0, colour.text)).tooltip(move |_, cx| cx.new(|_| Said(language.each_line().into(), px(0.0))).into()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.each_line(cx))).into_any_element()
+                    key("plan-lines").child(counts).child(self.icon(icon, 16.0, colour.text)).tooltip(move |_, cx| cx.new(|_| Said(language.each_line().into(), px(0.0))).into()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.each_line(cx))).into_any_element()
                 } else {
                     counts.into_any_element()
                 };
@@ -222,7 +222,7 @@ impl Galaius {
                         .child(language.details())
                         .child(self.icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 16.0, colour.text_strong))
                         .tooltip(move |_, cx| cx.new(|_| Said(language.everything_done().into(), px(0.0))).into())
-                        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.fold(first, open, cx))),
+                        .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.fold(first, open, cx))),
                 )
             });
         let shown: Vec<_> = if whole { (0..lines.len()).collect() } else { rest };
@@ -249,9 +249,8 @@ impl Galaius {
                         let words = language.counted(hidden, language.one_more_line(), language.more_lines());
                         card.child(
                             self.plan_row("plan-more")
-                                .cursor_pointer()
                                 .hover(move |style| style.bg(colour.hover))
-                                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.each_line(cx)))
+                                .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.each_line(cx)))
                                 .child(self.standing_mark(Standing::Todo))
                                 .child(div().flex_1().min_w_0().truncate().text_color(colour.text).child(words))
                                 .child(self.icon(IconName::ChevronRight, 16.0, colour.text)),
@@ -337,11 +336,11 @@ impl Galaius {
         });
         let Some(run) = run else { return row.into_any_element() };
         let (named, name) = (line.who.clone(), line.who.clone());
-        row.cursor_pointer()
+        row
             .hover(move |style| style.bg(colour.hover))
             .tooltip(move |_, cx| cx.new(|_| Said(name.clone(), px(0.0))).into())
             .child(self.icon(IconName::ChevronRight, 16.0, colour.text))
-            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Conversation(run.clone()), named.clone(), window, cx)))
+            .on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Conversation(run.clone()), named.clone(), window, cx)))
             .into_any_element()
     }
 
@@ -425,12 +424,11 @@ impl Galaius {
                         .text_size(size.small)
                         .line_height(relative(1.4))
                         .text_color(colour.text_strong)
-                        .cursor_pointer()
                         .occlude()
                         .child(div().flex_1().min_w_0().line_clamp(2).child(words))
                         .child(self.icon(IconName::ArrowUp, 16.0, colour.primary_text))
                         .tooltip(move |_, cx| cx.new(|_| Said(language.back_to_request().into(), px(0.0))).into())
-                        .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                             view.lines.pause_following_tail();
                             view.lines.scroll_to(ListOffset { item_ix: his, offset_in_item: px(0.0) });
                             cx.notify();

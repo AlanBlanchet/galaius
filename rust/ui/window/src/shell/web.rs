@@ -8,9 +8,9 @@ use gpui_kit::{canvas, px, AnyElement, App, Pixels, ScrollHandle};
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{Blob, ClipboardEvent, DataTransfer, DragEvent, File, HtmlCanvasElement, HtmlInputElement, HtmlMediaElement, Url};
+use web_sys::{Blob, ClipboardEvent, DragEvent, File, FileList, HtmlCanvasElement, HtmlInputElement, HtmlMediaElement, Url};
 
-use super::{Given, Shell};
+use super::{Coming, Shell};
 use crate::words::Words as _;
 
 /// How high a sound's player stands, and a film's.
@@ -74,10 +74,10 @@ impl Playing {
 
 pub struct Tab;
 
-/// A file's bytes, as its page reads them.
-async fn read(file: File) -> Option<Given> {
-    let bytes = JsFuture::from(file.array_buffer()).await.ok()?;
-    Some(Given { name: file.name(), bytes: js_sys::Uint8Array::new(&bytes).to_vec() })
+/// A file, its bytes as its page reads them.
+fn coming(file: File) -> Coming {
+    let (name, bytes) = (file.name(), JsFuture::from(file.array_buffer()));
+    Coming { name, bytes: Box::pin(async move { Some(js_sys::Uint8Array::new(&bytes.await.ok()?).to_vec()) }) }
 }
 
 fn page() -> Option<web_sys::Document> {
@@ -96,9 +96,8 @@ fn gpu() -> Option<JsValue> {
     js_sys::Reflect::get(&navigator, &"gpu".into()).ok().filter(JsValue::is_truthy)
 }
 
-/// The files `given` holds: taken now, a page reads their list only while the event lasts.
-fn files(given: Option<DataTransfer>) -> Vec<File> {
-    let files = given.and_then(|given| given.files());
+/// The ones `files` holds: taken now, a page reads their list only while the event lasts.
+fn files(files: Option<FileList>) -> Vec<File> {
     (0..files.as_ref().map_or(0, |files| files.length())).filter_map(|at| files.as_ref()?.item(at)).collect()
 }
 
@@ -151,7 +150,7 @@ impl Shell for Tab {
         Playing::new(name, &bytes, film)
     }
 
-    fn pick(_: &App) -> Pending<Vec<Given>> {
+    fn pick(_: &App) -> Pending<Vec<Coming>> {
         let page = web_sys::window().and_then(|window| window.document());
         let Some(input) = page.and_then(|page| page.create_element("input").ok()).and_then(|input| input.dyn_into::<HtmlInputElement>().ok()) else {
             return Box::pin(std::future::ready(Vec::new()));
@@ -170,40 +169,28 @@ impl Shell for Tab {
         Box::pin(async move {
             let _ = chose.recv().await;
             drop(done);
-            let mut given = Vec::new();
-            let files = input.files();
-            for at in 0..files.as_ref().map_or(0, |files| files.length()) {
-                if let Some(file) = files.as_ref().and_then(|files| files.item(at)) {
-                    given.extend(read(file).await);
-                }
-            }
-            given
+            files(input.files()).into_iter().map(coming).collect()
         })
     }
 
     /// Dropped anywhere on the page, or pasted: a paste that carries words is the words'.
-    fn arriving() -> Option<async_channel::Receiver<Given>> {
+    fn arriving() -> Option<async_channel::Receiver<Coming>> {
         let page = web_sys::window()?;
         let (send, arriving) = async_channel::unbounded();
         let take = move |files: Vec<File>| {
             for file in files {
-                let send = send.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    if let Some(given) = read(file).await {
-                        let _ = send.try_send(given);
-                    }
-                });
+                let _ = send.try_send(coming(file));
             }
         };
         let pasted = take.clone();
         let drop = Closure::<dyn Fn(DragEvent)>::new(move |event: DragEvent| {
             event.prevent_default();
-            take(files(event.data_transfer()));
+            take(files(event.data_transfer().and_then(|given| given.files())));
         });
         let paste = Closure::<dyn Fn(ClipboardEvent)>::new(move |event: ClipboardEvent| {
             let given = event.clipboard_data();
             if given.as_ref().and_then(|given| given.get_data("text/plain").ok()).is_none_or(|words| words.is_empty()) {
-                pasted(files(given));
+                pasted(files(given.and_then(|given| given.files())));
             }
         });
         for (name, heard) in [("drop", drop.as_ref()), ("paste", paste.as_ref())] {

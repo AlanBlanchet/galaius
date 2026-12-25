@@ -6,4 +6,5 @@ pub mod plan;
 pub mod room;
 pub mod shown;
 pub mod step;
+pub mod texts;
 pub mod viewer;

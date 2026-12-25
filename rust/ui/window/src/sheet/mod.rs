@@ -14,7 +14,6 @@ use gpui_kit::assets::IconName;
 
 pub use crate::board::Tone;
 use crate::reader::File;
-use crate::shell::Given;
 use crate::view::HisReads;
 use crate::words::Language;
 
@@ -205,8 +204,8 @@ pub struct Question {
 pub struct Errand<D> {
     pub reads: HisReads,
     pub fields: HashMap<String, String>,
-    /// The file he picked for it.
-    pub given: Option<Given>,
+    /// The file he picked for it, read.
+    pub given: Option<Vec<u8>>,
     news: async_channel::Sender<Put<D>>,
 }
 
@@ -269,6 +268,8 @@ pub struct Page<D> {
     /// The one he chose there, over its parts.
     pub chosen: Option<Line<D>>,
     pub parts: Vec<Part<D>>,
+    /// What stands at the right of its parts, under them on a phone.
+    pub side: Vec<Part<D>>,
     /// What stands over the page until he closes it.
     pub over: Option<Over<D>>,
 }
@@ -290,7 +291,7 @@ impl<D> Default for Over<D> {
 
 impl<D> Default for Page<D> {
     fn default() -> Self {
-        Self { above: Vec::new(), face: Face::None, title: String::new(), note: Vec::new(), keys: Vec::new(), tabs: Vec::new(), aside: None, chosen: None, parts: Vec::new(), over: None }
+        Self { above: Vec::new(), face: Face::None, title: String::new(), note: Vec::new(), keys: Vec::new(), tabs: Vec::new(), aside: None, chosen: None, parts: Vec::new(), side: Vec::new(), over: None }
     }
 }
 

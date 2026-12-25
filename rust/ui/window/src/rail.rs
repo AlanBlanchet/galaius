@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::board::Tone;
-use crate::kit::{Drawn, Mark};
+use crate::kit::{Drawn, Mark, Pressed as _};
 use crate::places::{CHAT, SHEETS};
 use crate::view::{Galaius, Screen};
 use crate::words::{Language, Words as _};
@@ -106,14 +106,13 @@ impl Galaius {
             .flex()
             .flex_col()
             .items_center()
-            .cursor_pointer()
             .text_size(size.caption)
             .line_height(size.caption_line)
             .font_weight(FontWeight::MEDIUM)
             .text_color(if here { colour.text_strong } else { colour.text_weak })
             .group("place")
             .map(|key| if phone { key.flex_1().gap(px(2.0)) } else { key.w_full().h(size.rail_key).gap(px(2.0)) })
-            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go(goes, window, cx)))
+            .on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.go(goes, window, cx)))
             .child(
                 div()
                     .relative()
@@ -156,7 +155,7 @@ impl Galaius {
     }
 
     fn me_key(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        div().id("me").cursor_pointer().on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+        div().id("me").on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
             view.menu = !view.menu;
             cx.notify();
         }))
@@ -213,7 +212,7 @@ impl Galaius {
     fn account_menu(&self, phone: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let account = self.state.account.as_ref();
-        let line = |id: ElementId| div().id(id).w_full().h(px(40.0)).px(size.s12).flex().items_center().gap(size.s12).rounded(size.radius_control).cursor_pointer().text_color(colour.text_strong).hover(move |style| style.bg(colour.hover));
+        let line = |id: ElementId| div().id(id).w_full().h(px(40.0)).px(size.s12).flex().items_center().gap(size.s12).rounded(size.radius_control).text_color(colour.text_strong).hover(move |style| style.bg(colour.hover));
         let modes = [(Mode::Light, IconName::Sun, language.light()), (Mode::Dark, IconName::Moon, language.dark())].map(|(mode, icon, words)| {
             let chosen = self.theme.mode == mode;
             div()
@@ -225,11 +224,10 @@ impl Galaius {
                 .justify_center()
                 .gap(size.s8)
                 .rounded(size.radius_control)
-                .cursor_pointer()
                 .text_color(if chosen { colour.primary_text } else { colour.text })
                 .when(chosen, |key| key.bg(colour.primary_ground).font_weight(FontWeight::SEMIBOLD))
                 .when(!chosen, |key| key.hover(move |style| style.bg(colour.hover)))
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.light(mode, cx)))
+                .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.light(mode, cx)))
                 .child(self.icon(icon, 16.0, if chosen { colour.primary_text } else { colour.text }))
                 .child(words)
         });
@@ -239,7 +237,7 @@ impl Galaius {
             .filter(|(_, place)| phone && !place.phone)
             .map(|(at, place)| {
                 let goes = place.goes;
-                line(("beyond", at).into()).child(self.icon(place.icon, 18.0, colour.text)).child((place.name)(language)).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go(goes, window, cx))).into_any_element()
+                line(("beyond", at).into()).child(self.icon(place.icon, 18.0, colour.text)).child((place.name)(language)).on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.go(goes, window, cx))).into_any_element()
             })
             .collect();
         let card = div()
@@ -266,7 +264,7 @@ impl Galaius {
             )
             .children(beyond)
             .child(div().flex().gap(size.s4).children(modes))
-            .child(line("my-account".into()).child(self.icon(IconName::UserRound, 18.0, colour.text)).child(language.my_account()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go(Goes::To(ACCOUNT), window, cx))));
+            .child(line("my-account".into()).child(self.icon(IconName::UserRound, 18.0, colour.text)).child(language.my_account()).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.go(Goes::To(ACCOUNT), window, cx))));
         let held = div().absolute().map(|held| if phone { held.right(size.s8).bottom(size.bar) } else { held.left(size.rail - size.s8).bottom(size.s16) });
         held.child(deferred(card).with_priority(2))
     }

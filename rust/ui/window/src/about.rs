@@ -13,7 +13,7 @@ use gpui_kit::*;
 
 use crate::aboard::session;
 use crate::board::{Press, Tone};
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::project::LEAD;
 use crate::view::{error_words, state_words, Galaius};
 use crate::words::{fill, Language, Words as _};
@@ -37,8 +37,12 @@ pub(crate) fn levels(language: Language) -> [(&'static str, &'static str); 4] {
     [("low", language.effort_low()), ("medium", language.effort_medium()), ("high", language.effort_high()), ("max", language.effort_max())]
 }
 
+pub(crate) fn effort_words(effort: &str, language: Language) -> String {
+    levels(language).into_iter().find(|(level, _)| *level == effort).map_or_else(|| model_name(effort), |(_, words)| words.into())
+}
+
 /// A program's name as he knows it.
-fn program(provider: &str) -> String {
+pub(crate) fn program(provider: &str) -> String {
     match provider {
         "claude" => "Claude Code".into(),
         "codex" => "Codex".into(),
@@ -137,10 +141,9 @@ impl Galaius {
             .bg(colour.panel)
             .border_1()
             .border_color(colour.border_weak)
-            .cursor_pointer()
             .hover(move |style| style.bg(colour.hover))
             .child(self.icon(IconName::Info, 16.0, colour.text_strong))
-            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Details, cx)))
+            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Details, cx)))
             .children(card)
     }
 
@@ -158,7 +161,7 @@ impl Galaius {
                 .gap(size.s8)
                 .text_color(colour.text)
                 .child(language.deleting())
-                .child(back.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                .child(back.on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     view.deleting.remove(&run);
                     cx.notify();
@@ -166,7 +169,7 @@ impl Galaius {
                 .into_any_element();
         }
         self.glyph(key("delete"), IconName::Trash, language.delete())
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 view.delete(run.clone(), cx);
             }))
@@ -248,12 +251,11 @@ impl Galaius {
                 .rounded(size.radius_control)
                 .border_1()
                 .border_color(colour.border)
-                .cursor_pointer()
                 .hover(move |style| style.bg(colour.hover))
                 .child(mark)
                 .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name))
                 .child(self.effort_bars(effort.as_deref()))
-                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Model, cx)))
+                .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Model, cx)))
                 .children(card)
                 .into_any_element(),
         )
@@ -271,13 +273,13 @@ impl Galaius {
         let locked = session(open.open_as()).is_some();
         let keys = levels(language).into_iter().enumerate().map(|(at, (level, words))| {
             let lit = effort.as_deref() == Some(level);
-            self.button(("effort", at), words, false).flex_1().h(size.s32).px(size.s4).when(lit, |key| key.bg(colour.primary_ground).border_color(colour.primary_border).text_color(colour.text_strong)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            self.button(("effort", at), words, false).flex_1().h(size.s32).px(size.s4).when(lit, |key| key.bg(colour.primary_ground).border_color(colour.primary_border).text_color(colour.text_strong)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 view.think(level, cx);
             }))
         });
         let keys: Vec<_> = keys.collect();
-        let subscriptions = self.link("subscriptions", language.manage_subscriptions()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(crate::places::SUBSCRIPTIONS, window, cx)));
+        let subscriptions = self.link("subscriptions", language.manage_subscriptions()).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(crate::places::SUBSCRIPTIONS, window, cx)));
         Some(
             div()
                 .flex()
@@ -295,26 +297,35 @@ impl Galaius {
         let (Some(reads), Some(open)) = (self.reads.clone(), self.state.selected_conversation().cloned()) else { return };
         let run = open.open_as().to_owned();
         let Some(machine) = open.host_id.or(open.machine_id) else { return };
+        // Lit at the press; as it was, if its computer refuses.
+        let was = self.beside.runs_on.clone();
+        self.beside.runs_on.iter_mut().for_each(|on| on.effort = Some(level.to_owned()));
+        cx.notify();
         let asked = reads.ask(Effort { workspace: reads.workspace().to_owned(), machine, run, level: level.to_owned() });
         self.beside.about = Some(cx.spawn(async move |view, cx| {
             let set: Result<RunsOn, _> = asked.await;
             let _ = view.update(cx, |view, cx| {
                 match set {
                     Ok(runs_on) => view.beside.runs_on = Some(runs_on),
-                    Err(error) => view.said = Some((Tone::Bad, fill(view.language.not_changed(), error_words(&error, false, view.language)))),
+                    Err(error) => {
+                        view.beside.runs_on = was;
+                        view.said = Some((Tone::Bad, fill(view.language.not_changed(), error_words(&error, false, view.language))));
+                    }
                 }
                 cx.notify();
             });
         }));
     }
 
-    /// The question this conversation waits on, its answers lettered: a press opens it, where he answers.
+    /// The question this conversation waits on, its answers lettered: a press opens it, where he answers. One his editor asks is
+    /// answered there.
     pub(crate) fn open_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let open = self.state.selected_conversation()?;
         let asked = self.waiting.read(cx).rows().iter().find(|item: &&Waiting| item.what == "question" && item.waits() && item.anchor.as_ref().is_some_and(|anchor| open.is(&anchor.run)))?.clone();
-        let answers = asked.answers.iter().zip('A'..).map(|(answer, letter)| div().flex().gap(size.s12).pl(size.s8).child(div().flex_none().w(px(16.0)).child(letter.to_string())).child(div().min_w_0().child(answer.label.clone())));
+        let answers = asked.answers.iter().zip('A'..).map(|(answer, letter)| div().flex().gap(size.s12).pl(size.s8).child(div().flex_none().w(px(16.0)).child(letter.to_string())).child(div().min_w_0().child(answer.label.clone()).when(!answer.detail.is_empty(), |words| words.child(div().font_weight(FontWeight::NORMAL).text_color(colour.text).child(answer.detail.clone())))));
         let answers: Vec<_> = answers.collect();
+        let editor = session(open.open_as()).is_some();
         let (left, right) = self.column();
         Some(
             div()
@@ -334,14 +345,18 @@ impl Galaius {
                         .border_1()
                         .border_color(colour.border_strong)
                         .bg(colour.raised)
-                        .cursor_pointer()
-                        .hover(move |style| style.border_color(colour.primary_border))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(colour.text_strong)
                         .child(div().flex().items_center().gap(size.s8).child(self.icon(IconName::CircleQuestionMark, 16.0, colour.primary_text)).child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(asked.name().to_owned())))
                         .children(answers)
-                        .child(div().text_color(colour.primary_text).child(self.language.answer_it()))
-                        .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Read(Box::new(asked.clone())), String::new(), window, cx))),
+                        .map(|card| {
+                            if editor {
+                                return card.child(div().font_weight(FontWeight::BOLD).child(self.language.answer_in_editor()));
+                            }
+                            card.child(div().text_color(colour.primary_text).child(self.language.answer_it()))
+                                .hover(move |style| style.border_color(colour.primary_border))
+                                .on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Read(Box::new(asked.clone())), String::new(), window, cx)))
+                        }),
                 )
                 .into_any_element(),
         )

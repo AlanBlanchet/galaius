@@ -15,5 +15,7 @@ pub mod members;
 pub mod org;
 pub mod pcs;
 pub mod roster;
+pub mod runs;
 pub mod secrets;
 pub mod teams;
+pub mod uses;

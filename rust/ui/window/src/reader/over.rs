@@ -7,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{File, Reader, With};
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::theme::Theme;
 use crate::words::Words as _;
 
@@ -53,7 +53,7 @@ impl Render for Over {
         let card = div()
             .id("file")
             .occlude()
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .keeps_presses()
             .size_full()
             .max_w(px(WIDE))
             .p(size.s16)
@@ -68,7 +68,7 @@ impl Render for Over {
                     .items_center()
                     .gap(size.s12)
                     .child(div().flex_1().min_w_0().truncate().font_family(self.with.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(name))
-                    .child(self.glyph("close", IconName::X, self.with.language.close()).on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Closed)))),
+                    .child(self.glyph("close", IconName::X, self.with.language.close()).on_press(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Closed)))),
             )
             .child(div().id("file-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(self.reader.clone()))
             .child(div().flex_none().flex().justify_end().child(save));
@@ -83,7 +83,7 @@ impl Render for Over {
             .flex()
             .justify_center()
             .bg(black().opacity(0.45))
-            .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Closed)))
+            .on_press_beside(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Closed)))
             .child(card)
     }
 }

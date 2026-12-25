@@ -15,7 +15,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::files::{format, size_words};
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::shell::{Here as Shell, Playing, Shell as _};
 use crate::theme::Theme;
 use crate::view::{faithful, HisReads};
@@ -276,7 +276,7 @@ impl Reader {
         let (size, colour, language) = (self.with.theme.size, self.with.theme.colour, self.with.language);
         let going = matches!(self.saving, Saving::Going);
         let icon = if going { self.turning(16.0, colour.text_strong) } else { self.icon(IconName::Download, 16.0, colour.text_strong).into_any_element() };
-        let key = self.button("save", "", false).h(px(36.0)).px(size.s12).flex_none().when(going, |key| key.opacity(0.6)).child(div().mr(size.s8).child(icon)).child(language.download()).on_click(cx.listener(|reader, _: &ClickEvent, _, cx| reader.save(cx)));
+        let key = self.button("save", "", false).h(px(36.0)).px(size.s12).flex_none().when(going, |key| key.opacity(0.6)).child(div().mr(size.s8).child(icon)).child(language.download()).on_press(cx.listener(|reader, _: &ClickEvent, _, cx| reader.save(cx)));
         div()
             .flex_none()
             .flex()
@@ -305,7 +305,7 @@ impl Render for Reader {
                 .gap(size.s12)
                 .child(self.icon(IconName::TriangleAlert, 16.0, colour.warning))
                 .child(why.clone())
-                .when(*again, |line| line.child(self.link("again", language.retry()).on_click(cx.listener(|reader, _: &ClickEvent, window, cx| reader.read(window, cx)))))
+                .when(*again, |line| line.child(self.link("again", language.retry()).on_press(cx.listener(|reader, _: &ClickEvent, window, cx| reader.read(window, cx)))))
                 .into_any_element(),
             Body::Facts(weight) => {
                 let ending = ending(&self.file.name).to_uppercase();
@@ -315,7 +315,7 @@ impl Render for Reader {
             Body::Pages(pages) => pages.clone().into_any_element(),
             Body::Plays(Some(playing)) => playing.draw(&self.scroll),
             Body::Plays(None) => {
-                let key = self.button("play", "", true).h(px(36.0)).px(size.s12).child(self.icon(IconName::Play, 16.0, colour.on_primary).mr(size.s8)).child(language.play()).when(matches!(self.saving, Saving::Going), |key| key.opacity(0.6)).on_click(cx.listener(|reader, _: &ClickEvent, _, cx| reader.save(cx)));
+                let key = self.button("play", "", true).h(px(36.0)).px(size.s12).child(self.icon(IconName::Play, 16.0, colour.on_primary).mr(size.s8)).child(language.play()).when(matches!(self.saving, Saving::Going), |key| key.opacity(0.6)).on_press(cx.listener(|reader, _: &ClickEvent, _, cx| reader.save(cx)));
                 div().flex().flex_wrap().items_center().gap(size.s12).child(key).child(self.quiet(language.played_by())).into_any_element()
             }
             Body::Document(html, more) => {
@@ -325,7 +325,7 @@ impl Render for Reader {
             Body::Book(sheets, on) => {
                 let tabs = sheets.iter().enumerate().map(|(at, (name, ..))| {
                     let lit = at == *on;
-                    self.button(("sheet", at), name.clone(), false).h(px(32.0)).px(size.s12).when(lit, |tab| tab.bg(colour.primary_ground).border_color(colour.primary_border)).on_click(cx.listener(move |reader, _: &ClickEvent, _, cx| {
+                    self.button(("sheet", at), name.clone(), false).h(px(32.0)).px(size.s12).when(lit, |tab| tab.bg(colour.primary_ground).border_color(colour.primary_border)).on_press(cx.listener(move |reader, _: &ClickEvent, _, cx| {
                         if let Body::Book(_, on) = &mut reader.body {
                             *on = at;
                         }
@@ -348,7 +348,7 @@ impl Render for Reader {
                 let (shown, more) = first_lines(words, *lines);
                 let shown = if *prose { faithful(shown) } else { fenced(shown, "") };
                 let more = more.then(|| {
-                    div().flex().child(self.button("more", language.see_more(), false).h(px(36.0)).on_click(cx.listener(|reader, _: &ClickEvent, _, cx| {
+                    div().flex().child(self.button("more", language.see_more(), false).h(px(36.0)).on_press(cx.listener(|reader, _: &ClickEvent, _, cx| {
                         if let Body::Words { lines, .. } = &mut reader.body {
                             *lines += LINES;
                         }

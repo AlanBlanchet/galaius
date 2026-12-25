@@ -12,14 +12,16 @@ use std::time::Duration;
 
 use galaius_ui_core::api::{Hears, HearsAsked, Said, Transcribe};
 use galaius_ui_core::client::{self, Error, Refusal};
+use galaius_ui_core::platform::{Kept, Pending};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::speech::{AudioFormat, RecognitionSession, SpeechError, SpeechEvent, SpeechRecognizer, SpeechSink, SpeechState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 use web_time::Instant;
 
 use crate::board::Tone;
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::places::billing::usd;
 use crate::view::{error_words, Galaius, Words};
 use crate::words::{fill, Language, Words as _};
@@ -32,10 +34,42 @@ const LONGEST: usize = 600 * RATE;
 const UNHEARD_SECONDS: usize = 60;
 /// Louder than this (dBFS) is a voice near the microphone, not a room's hum.
 const VOICE: f32 = -45.0;
+/// Quieter than this (dBFS) is no microphone at all, and this much of it is said: it is muted, unplugged, or the wrong one.
+const DEAD: f32 = -85.0;
+const DEAD_LONG: usize = 2 * RATE;
 /// How long a use and its cost stay said.
 const SAID_FOR: Duration = Duration::from_secs(12);
 /// What the server answers is asked again after this.
 const STALE: Duration = Duration::from_secs(30);
+
+/// A microphone, as its computer or his browser names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Microphone {
+    id: String,
+    name: String,
+    default: bool,
+}
+
+/// The one he picked (its id); None: the default one.
+type Picked = Rc<RefCell<Option<String>>>;
+
+/// His pick, kept for the next start.
+#[derive(Serialize, Deserialize)]
+struct Pick(Option<String>);
+
+impl Kept for Pick {
+    const SUFFIX: &'static str = ".microphone.json";
+}
+
+/// The microphones he can pick among; none where the program that records has no choice to give.
+fn microphones() -> Pending<Vec<Microphone>> {
+    #[cfg(target_os = "linux")]
+    return program::microphones();
+    #[cfg(target_family = "wasm")]
+    return tab::microphones();
+    #[cfg(not(any(target_os = "linux", target_family = "wasm")))]
+    Box::pin(std::future::ready(Vec::new()))
+}
 
 /// What the microphone heard.
 #[derive(Default)]
@@ -43,14 +77,25 @@ struct Take {
     samples: Vec<i16>,
     /// Where the last voice ends (None: none yet).
     voiced: Option<usize>,
+    /// Where the last sound of any kind ends.
+    sounded: usize,
 }
 
 impl Take {
     fn push(&mut self, samples: &[i16]) {
         self.samples.extend_from_slice(samples);
-        if loudness(samples) > VOICE {
+        let loud = loudness(samples);
+        if loud > VOICE {
             self.voiced = Some(self.samples.len());
         }
+        if loud > DEAD {
+            self.sounded = self.samples.len();
+        }
+    }
+
+    /// Whether what it gives is no sound at all.
+    fn dead(&self) -> bool {
+        self.samples.len() - self.sounded >= DEAD_LONG
     }
 
     fn unheard(&self) -> bool {
@@ -95,13 +140,13 @@ impl SpeechRecognizer for Keeps {
     fn start(&self, sink: SpeechSink, cx: &mut App) -> Result<Box<dyn RecognitionSession>, SpeechError> {
         *self.0.borrow_mut() = Take::default();
         sink.ready(cx);
-        Ok(Box::new(Kept(self.0.clone(), sink)))
+        Ok(Box::new(Heard(self.0.clone(), sink)))
     }
 }
 
-struct Kept(Rc<RefCell<Take>>, SpeechSink);
+struct Heard(Rc<RefCell<Take>>, SpeechSink);
 
-impl RecognitionSession for Kept {
+impl RecognitionSession for Heard {
     fn push_audio(&mut self, samples: &[i16], _: &mut App) {
         self.0.borrow_mut().push(samples);
     }
@@ -135,27 +180,39 @@ pub(crate) struct Voice {
     /// A recording the server has not written down, and what makes sending it again the same use.
     held: Option<(Vec<u8>, String)>,
     task: Option<Task<()>>,
+    /// The microphones there are, the one he picked, and whether he is picking.
+    microphones: Vec<Microphone>,
+    picked: Picked,
+    picking: bool,
 }
 
 impl Voice {
     pub(crate) fn new(cx: &mut Context<Galaius>) -> Self {
         let take = Rc::new(RefCell::new(Take::default()));
         let keeps = Keeps(take.clone());
+        let picked = Picked::default();
+        let reads = picked.clone();
         let speech = cx.new(|cx| {
             let speech = SpeechState::new(cx).recognizer(keeps);
             #[cfg(target_os = "linux")]
-            let speech = speech.input(program::Recorder);
+            let speech = speech.input(program::Recorder(reads));
             #[cfg(target_family = "wasm")]
-            let speech = speech.input(tab::Microphone);
+            let speech = speech.input(tab::Microphone(reads));
             speech
         });
         cx.observe(&speech, |view, _, cx| view.heard(cx)).detach();
         cx.subscribe(&speech, |view, _, event: &SpeechEvent, cx| view.spoke(event, cx)).detach();
-        Self { speech, take, hears: None, asked: None, second: 0, told: None, stopped_itself: false, place: String::new(), held: None, task: None }
+        Self { speech, take, hears: None, asked: None, second: 0, told: None, stopped_itself: false, place: String::new(), held: None, task: None, microphones: Vec::new(), picked, picking: false }
     }
 
     fn recording(&self, cx: &App) -> bool {
         self.speech.read(cx).status().is_capturing()
+    }
+
+    /// The microphone that records, among the ones there are: the one he picked while it is plugged in, else the default one.
+    fn in_use(&self) -> Option<&Microphone> {
+        let picked = self.picked.borrow();
+        self.microphones.iter().find(|microphone| Some(&microphone.id) == picked.as_ref()).or_else(|| self.microphones.iter().find(|microphone| microphone.default)).or(self.microphones.first())
     }
 
     /// Who writes the words down, in the server's words.
@@ -342,11 +399,84 @@ impl Galaius {
         } else if self.voice.recording(cx) {
             self.voice.speech.update(cx, |speech, cx| speech.stop(cx));
         } else if !matches!(self.voice.told, Some(Told::Sending)) {
-            (self.voice.told, self.voice.held, self.voice.second, self.voice.stopped_itself) = (None, None, 0, false);
+            (self.voice.told, self.voice.held, self.voice.stopped_itself) = (None, None, false);
             self.voice.place = self.writes_at();
-            self.voice.speech.update(cx, |speech, cx| speech.start(cx));
+            self.listen(cx);
         }
         cx.notify();
+    }
+
+    /// Records on the microphone he picked, the others read beside.
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        (self.voice.picking, self.voice.second) = (false, 0);
+        self.voice.speech.update(cx, |speech, cx| speech.start(cx));
+        cx.spawn(async move |view, cx| {
+            let there = microphones().await;
+            let _ = view.update(cx, |view, cx| {
+                view.voice.microphones = there;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The microphone he picked before this start.
+    pub(crate) fn recall_microphone(&self) {
+        *self.voice.picked.borrow_mut() = Pick::load(&self.here, &self.server).and_then(|pick| pick.0);
+    }
+
+    /// `microphone` from now on: a recording under way begins again on it.
+    fn pick_microphone(&mut self, microphone: &Microphone, cx: &mut Context<Self>) {
+        let changes = self.voice.in_use() != Some(microphone);
+        let picked = (!microphone.default).then(|| microphone.id.clone());
+        *self.voice.picked.borrow_mut() = picked.clone();
+        let (here, server) = (self.here, self.server.clone());
+        cx.background_executor().spawn(async move { drop(Pick(picked).save(&here, &server)) }).detach();
+        if changes && self.voice.recording(cx) {
+            self.voice.speech.update(cx, |speech, cx| speech.cancel(cx));
+            self.listen(cx);
+        }
+        self.voice.picking = false;
+        cx.notify();
+    }
+
+    /// While it records: which microphone hears him, marked when it hears nothing; pressed, the others.
+    fn microphone_key(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        let in_use = self.voice.in_use()?.clone();
+        let dead = self.voice.take.borrow().dead();
+        let lines = self.voice.microphones.iter().enumerate().map(|(at, microphone)| {
+            let (lit, picked) = (*microphone == in_use, microphone.clone());
+            div()
+                .id(("microphone", at))
+                .px(size.s8)
+                .py(size.s4)
+                .flex()
+                .items_center()
+                .gap(size.s8)
+                .rounded(size.radius_control)
+                .hover(move |style| style.bg(colour.hover))
+                .child(div().flex_1().min_w_0().truncate().child(microphone.name.clone()))
+                .child(div().flex_none().size(px(16.0)).when(lit, |mark| mark.child(self.icon(IconName::Check, 16.0, colour.primary_text))))
+                .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.pick_microphone(&picked, cx)))
+        });
+        let lines: Vec<_> = if self.voice.picking { lines.collect() } else { Vec::new() };
+        let several = self.voice.microphones.len() > 1;
+        let key = div()
+            .id("microphone-in-use")
+            .flex()
+            .items_center()
+            .gap(size.s4)
+            .text_size(size.caption)
+            .text_color(if dead { colour.warning } else { colour.text })
+            .child(div().min_w_0().truncate().child(if dead { format!("{} · {}", in_use.name, self.language.voice_no_sound()) } else { in_use.name.clone() }))
+            .when(several, |key| {
+                key.child(self.icon(if self.voice.picking { IconName::ChevronDown } else { IconName::ChevronRight }, 14.0, colour.text)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
+                    view.voice.picking = !view.voice.picking;
+                    cx.notify();
+                }))
+            });
+        Some(div().flex().flex_col().gap(size.s4).children(lines).child(key).into_any_element())
     }
 
     /// The microphone's key; none while the server has nothing to write words down with.
@@ -363,14 +493,13 @@ impl Galaius {
             .items_center()
             .justify_center()
             .rounded_full()
-            .cursor_pointer()
             .when(recording, |key| key.bg(colour.danger_ground).border_1().border_color(colour.danger))
             .when(!recording, |key| key.hover(move |style| style.bg(colour.hover)))
             .when(!hears.ready || matches!(self.voice.told, Some(Told::Sending)), |key| key.opacity(0.5))
             .child(self.icon(IconName::Mic, 20.0, if recording { colour.danger } else { colour.text_strong }))
             // Recording, the bubble over the box says it.
             .when(!recording, |key| key.tooltip(move |_, cx| cx.new(|_| Words(words.clone(), px(0.0))).into()))
-            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.press_voice(cx)));
+            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.press_voice(cx)));
         Some(key.into_any_element())
     }
 
@@ -387,14 +516,28 @@ impl Galaius {
         };
         let over = !recording && !matches!(self.voice.told, Some(Told::Sending));
         let again = over && self.voice.held.is_some();
+        let microphone = if recording { self.microphone_key(cx) } else { None };
+        let said = div()
+            .flex()
+            .items_center()
+            .gap(size.s8)
+            .when(recording, |bubble| bubble.child(div().flex_none().size(px(10.0)).rounded_full().bg(colour.danger)).child(div().flex_none().font_weight(FontWeight::BOLD).child(clock_words(self.voice.second))))
+            .child(div().min_w_0().child(words))
+            .when(again, |bubble| bubble.child(self.link("voice-again", language.voice_again()).flex_none().on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.write_down(cx)))))
+            .when(over, |bubble| {
+                bubble.child(self.glyph_of("voice-close", IconName::X, 16.0, colour.text, language.close_it()).size(px(28.0)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
+                    (view.voice.told, view.voice.held) = (None, None);
+                    cx.notify();
+                })))
+            });
         let bubble = div()
             .occlude()
             .max_w(px(360.0))
             .px(size.s12)
             .py(size.s8)
             .flex()
-            .items_center()
-            .gap(size.s8)
+            .flex_col()
+            .gap(size.s4)
             .rounded(size.radius_container)
             .bg(colour.panel)
             .border_1()
@@ -403,15 +546,8 @@ impl Galaius {
             .text_size(size.small)
             .line_height(size.small_line)
             .text_color(if tone == Tone::Bad { tone.tint(&colour) } else { colour.text_strong })
-            .when(recording, |bubble| bubble.child(div().flex_none().size(px(10.0)).rounded_full().bg(colour.danger)).child(div().flex_none().font_weight(FontWeight::BOLD).child(clock_words(self.voice.second))))
-            .child(div().min_w_0().child(words))
-            .when(again, |bubble| bubble.child(self.link("voice-again", language.voice_again()).flex_none().on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.write_down(cx)))))
-            .when(over, |bubble| {
-                bubble.child(self.glyph_of("voice-close", IconName::X, 16.0, colour.text, language.close_it()).size(px(28.0)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                    (view.voice.told, view.voice.held) = (None, None);
-                    cx.notify();
-                })))
-            });
+            .child(said)
+            .children(microphone);
         Some(div().absolute().right_0().bottom_full().mb(size.s8).child(deferred(bubble).with_priority(1)).into_any_element())
     }
 }

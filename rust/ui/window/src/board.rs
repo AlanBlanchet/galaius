@@ -14,7 +14,8 @@ use gpui_kit::*;
 
 use crate::brand::{Logos, Worn};
 use crate::feed::{Feed, Over};
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
+use crate::places::OPENED;
 use crate::theme::{Colours, Theme};
 use crate::view::{error_words, HisReads};
 use crate::words::{fill, Language, Words as _};
@@ -38,6 +39,8 @@ pub enum Press {
     Project(Named),
     /// A page of the platform, in his browser.
     Page(String),
+    /// A page, wherever it is drawn.
+    Go(String),
 }
 
 /// How a card's mark is lit.
@@ -224,7 +227,7 @@ impl Card for Connector {
     }
 
     fn record(language: Language) -> (IconName, &'static str, &'static str) {
-        (IconName::ShieldCheck, language.who_opened(), "#connectors")
+        (IconName::ShieldCheck, language.who_opened(), OPENED)
     }
 
     fn title(language: Language) -> &'static str {
@@ -372,8 +375,8 @@ impl<T: Card> Board<T> {
 
     fn record_key(&self, icon: IconName, words: &'static str, page: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let (size, colour) = (self.theme.size, self.theme.colour);
-        let key = div().id("record").flex_none().h(px(34.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.hover));
-        key.font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.into()), "", cx)))
+        let key = div().id("record").flex_none().h(px(34.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).hover(move |style| style.bg(colour.hover));
+        key.font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Go(page.into()), "", cx)))
     }
 
     /// How one stands, in a word.
@@ -394,7 +397,7 @@ impl<T: Card> Board<T> {
                 .text_color(if lit { colour.text_strong } else { colour.text })
                 .font_weight(if lit { FontWeight::BOLD } else { FontWeight::MEDIUM })
                 .when(lit, |key| key.bg(colour.primary_ground).border_color(colour.primary_border))
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     view.sort = id;
                     cx.notify();
                 }))
@@ -421,7 +424,7 @@ impl<T: Card> Board<T> {
             .child(self.mark_of(&offered.mark, &offered.name, cx))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(offered.name.clone()))
             .children(offered.note.map(|note| self.chip(note, colour.text_weak, colour.panel)))
-            .children(offered.key.map(|words| self.button(("offer", at), words, false).flex_none().h(size.s32).px(size.s8).text_color(colour.text).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.clone()), "", cx)))))
+            .children(offered.key.map(|words| self.button(("offer", at), words, false).flex_none().h(size.s32).px(size.s8).text_color(colour.text).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.clone()), "", cx)))))
     }
 
     pub fn speak(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
@@ -453,7 +456,7 @@ impl<T: Card> Board<T> {
                 })
                 .detach();
             }
-            Press::Page(place) => cx.emit(Leads::Go(place)),
+            Press::Page(place) | Press::Go(place) => cx.emit(Leads::Go(place)),
             other => cx.emit(Leads::To(other, title.to_owned())),
         }
         cx.notify();
@@ -478,7 +481,7 @@ impl<T: Card> Board<T> {
                     .line_height(size.caption_line)
                     .when(*chosen, |key| key.bg(colour.primary_ground).text_color(colour.text_strong).font_weight(FontWeight::BOLD))
                     .when(!chosen, |key| {
-                        key.text_color(colour.text_weak).cursor_pointer().hover(move |style| style.bg(colour.hover)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        key.text_color(colour.text_weak).hover(move |style| style.bg(colour.hover)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
                             view.press(press.clone(), "", cx);
                         }))
@@ -492,7 +495,7 @@ impl<T: Card> Board<T> {
         let title = line.title.clone();
         let keys = line.keys.into_iter().enumerate().map(|(key, (words, press, advised))| {
             let title = title.clone();
-            self.button(("key", at * 16 + key), words, advised).h(px(34.0)).px(size.s8).when(answering, |button| button.opacity(0.4)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            self.button(("key", at * 16 + key), words, advised).h(px(34.0)).px(size.s8).when(answering, |button| button.opacity(0.4)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 // Its key alone: the card under it is not pressed too.
                 cx.stop_propagation();
                 view.press(press.clone(), &title, cx);
@@ -522,7 +525,7 @@ impl<T: Card> Board<T> {
             .border_1()
             .border_color(colour.border)
             .when(!line.dials.is_empty(), |card| {
-                card.cursor_pointer().hover(move |style| style.border_color(colour.border_strong)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                card.hover(move |style| style.border_color(colour.border_strong)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     view.open = if view.open.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
                     cx.notify();
                 }))
@@ -596,7 +599,7 @@ impl<T: Card> Render for Board<T> {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().flex().items_center().gap(size.s12).child(div().font_family(self.theme.heading_font.clone()).text_size(size.title).line_height(size.title_line).text_color(colour.text_strong).child(T::title(language))).child(self.glyph_of("help", IconName::CircleQuestionMark, 16.0, colour.text_weak, language.what_is_this()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                .child(div().flex().items_center().gap(size.s12).child(div().font_family(self.theme.heading_font.clone()).text_size(size.title).line_height(size.title_line).text_color(colour.text_strong).child(T::title(language))).child(self.glyph_of("help", IconName::CircleQuestionMark, 16.0, colour.text_weak, language.what_is_this()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                                     view.helping = !view.helping;
                                     cx.notify();
                                 }))))
@@ -618,7 +621,7 @@ impl<T: Card> Render for Board<T> {
                 .when(more, |list| list.child(title(others_title)).child(self.sorts(sorts, cx)))
                 .when(more && others.is_empty(), |list| list.child(div().text_color(colour.text_weak).child(language.none_of_sort())))
                 .when(!others.is_empty(), |list| list.child(div().w_full().flex().flex_wrap().gap(size.s8).children(others).children((0..FILL).map(|_| div().flex_1().flex_basis(px(OFFERED))))))
-                .child(div().pt(size.s8).flex().child(self.link("others", language.all_connectors()).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.into()), "", cx))))),
+                .child(div().pt(size.s8).flex().child(self.link("others", language.all_connectors()).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.into()), "", cx))))),
         )
     }
 }

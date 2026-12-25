@@ -115,7 +115,7 @@ fn named(on: &On<Filed>, page: &mut Page<Filed>) {
     let path = move |to: &[String]| address(&to.iter().map(String::as_str).collect::<Vec<_>>());
     let put = to.clone();
     let choose = Act::given("logo", move |errand: Errand<Filed>| {
-        let bytes = errand.given.as_ref().map(|given| given.bytes.clone()).unwrap_or_default();
+        let bytes = errand.given.clone().unwrap_or_default();
         done(errand.reads.send::<Done>(path(&put), Body::File(bytes)))
     });
     let mut keys = vec![Key::new(language.choose_logo(), choose).icon(IconName::Upload)];

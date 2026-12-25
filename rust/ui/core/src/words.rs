@@ -62,6 +62,21 @@ pub fn plain(words: &str) -> String {
     words.chars().map(unmarked).flat_map(char::to_lowercase).collect()
 }
 
+/// `id` as words: « makeFolder », « make_folder » → « Make folder ».
+pub fn spoken(id: &str) -> String {
+    let (mut words, mut before) = (String::new(), ' ');
+    for letter in id.chars() {
+        if letter.is_uppercase() && before.is_lowercase() {
+            words.push(' ');
+        }
+        words.extend(if matches!(letter, '_' | '-' | '.') { ' ' } else { letter }.to_lowercase());
+        before = letter;
+    }
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(|| id.to_owned(), |first| first.to_uppercase().chain(letters).collect())
+}
+
 /// A UI's words as a trait of `Language`: each its name, then French, then English.
 #[macro_export]
 macro_rules! words {
@@ -105,6 +120,11 @@ macro_rules! words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_id_reads_as_words() {
+        assert_eq!(["makeFolder", "research-scientist", "readURL", "__"].map(super::spoken), ["Make folder", "Research scientist", "Read url", "__"]);
+    }
 
     #[test]
     fn french_where_the_page_or_the_system_says_so_english_elsewhere() {

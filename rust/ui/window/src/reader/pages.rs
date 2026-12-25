@@ -16,7 +16,7 @@ use gpui_kit::*;
 
 use super::long::{long, pinned, Placed, Seen};
 use super::says::Says as _;
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::theme::Theme;
 use crate::words::Language;
 
@@ -374,7 +374,7 @@ impl Pages {
                     .child(div().text_color(colour.text_weak).child(format!("/ {}", self.shapes.len())))
             })
             .child(div().flex_1())
-            .child(key("smaller", IconName::Minus, language.smaller()).on_click(cx.listener(|pages, _: &ClickEvent, window, cx| pages.step(false, window, cx))))
+            .child(key("smaller", IconName::Minus, language.smaller()).on_press(cx.listener(|pages, _: &ClickEvent, window, cx| pages.step(false, window, cx))))
             .child(
                 div()
                     .id("level")
@@ -385,14 +385,13 @@ impl Pages {
                     .items_center()
                     .justify_center()
                     .rounded(size.radius_control)
-                    .cursor_pointer()
                     .hover(move |style| style.bg(colour.strong))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colour.text_strong)
                     .child(level)
-                    .on_click(cx.listener(|pages, _: &ClickEvent, window, cx| pages.zoom_to(None, window, cx))),
+                    .on_press(cx.listener(|pages, _: &ClickEvent, window, cx| pages.zoom_to(None, window, cx))),
             )
-            .child(key("larger", IconName::Plus, language.larger()).on_click(cx.listener(|pages, _: &ClickEvent, window, cx| pages.step(true, window, cx))))
+            .child(key("larger", IconName::Plus, language.larger()).on_press(cx.listener(|pages, _: &ClickEvent, window, cx| pages.step(true, window, cx))))
     }
 }
 
