@@ -607,6 +607,7 @@ impl Galaius {
     pub(crate) fn dress(&mut self, worn: Worn, mode: Mode, cx: &mut Context<Self>) {
         let Ok(theme) = worn.theme(mode) else { return };
         worn.load(cx);
+        crate::warm_faces(&theme, cx);
         theme.apply(cx);
         self.mark = worn.mark(mode);
         (self.worn, self.theme) = (worn, theme);

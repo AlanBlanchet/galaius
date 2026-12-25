@@ -703,6 +703,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_worker_reads_alike_from_its_computer_and_from_the_server() {
+        let read = |row: serde_json::Value| serde_json::from_value::<Worker>(row).unwrap();
+        let there = read(serde_json::json!({"run_id": "r", "name": "app-engineer", "role": "app-engineer", "status": "running", "state": "working", "task": "Draw it", "started_at": 1.5, "last_at": null}));
+        let kept = read(serde_json::json!({"run_id": "r", "name": "Draw it", "role": "app-engineer", "label": "App engineer", "status": "working", "started_at": "1970-01-01T00:00:01.500Z"}));
+        for worker in [there, kept] {
+            assert_eq!((worker.called().as_str(), worker.does(), worker.stands(), worker.started_at), ("App engineer", "Draw it", Some(RunState::Working), Some(1.5)));
+        }
+    }
+
+    #[test]
     fn a_list_read_carries_its_words_cursor_and_size() {
         use chrono::TimeZone;
         let at = Utc.with_ymd_and_hms(2026, 12, 2, 4, 10, 0).unwrap() + chrono::Duration::microseconds(5);

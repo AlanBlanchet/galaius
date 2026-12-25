@@ -609,6 +609,14 @@ mod tests {
     }
 
     #[test]
+    fn a_conversation_that_went_on_opens_where_it_went_on() {
+        let mut state = State::default();
+        state.visiting = Some(Conversation { latest: Some("now".into()), ..Conversation::named("first".into(), "Shop".into()) });
+        assert!(matches!(state.apply(Event::Selected("first".into())), Effect::Follow(run) if run == "now"));
+        assert_eq!(state.selected_conversation().map(|open| open.run_id.as_str()), Some("first"));
+    }
+
+    #[test]
     fn a_list_reads_newest_first_and_opens_nothing_by_itself() {
         let mut state = State::default();
         let effect = state.apply(Event::Listed(Ok(vec![row("old-working", RunState::Working, 1), row("new-done", RunState::Done, 9)])));
