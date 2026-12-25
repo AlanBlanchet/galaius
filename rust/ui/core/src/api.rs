@@ -454,6 +454,72 @@ pub struct RequestPage {
     pub next: Option<String>,
 }
 
+/// How one line of what is planned stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    Todo,
+    Doing,
+    Waiting,
+    Done,
+    Ended,
+    Stopped,
+    #[serde(other)]
+    Other,
+}
+
+/// One line of what is planned for his newest request.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Planned {
+    pub words: String,
+    pub state: Standing,
+    /// What it waits for, and the wait as its agent said it.
+    #[serde(default)]
+    pub waits_on: String,
+    #[serde(default)]
+    pub caption: String,
+    /// When its state began.
+    #[serde(default, deserialize_with = "moment")]
+    pub since: Option<f64>,
+    /// Who does it, and the conversation it is done in.
+    #[serde(default)]
+    pub who: String,
+    #[serde(default)]
+    pub run: Option<String>,
+}
+
+/// What works on his newest request.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Turn {
+    /// The seconds it was worked on, true at the request's `worked_as_of`.
+    #[serde(default)]
+    pub clock_s: Option<f64>,
+    #[serde(default)]
+    pub request: Option<Worked>,
+    #[serde(default)]
+    pub lines: Vec<Planned>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Worked {
+    pub entry: Entry,
+    #[serde(default, deserialize_with = "moment")]
+    pub worked_as_of: Option<f64>,
+    /// Someone acts on it now: the seconds go on.
+    #[serde(default)]
+    pub acting: Option<bool>,
+}
+
+impl Turn {
+    /// The seconds it was worked on at `now`; None until some are.
+    pub fn worked(&self, now: f64) -> Option<f64> {
+        let (seconds, request) = (self.clock_s?, self.request.as_ref()?);
+        let acting = request.acting.unwrap_or(false);
+        let gone = request.worked_as_of.filter(|_| acting).map_or(0.0, |at| (now - at).max(0.0));
+        (acting || seconds >= 1.0).then_some(seconds + gone)
+    }
+}
+
 /// An agent at work on a computer.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Worker {
@@ -552,6 +618,9 @@ asks! {
             let before = ask.before.as_deref().map(|before| format!("&before={}", encode(before))).unwrap_or_default();
             format!("/workspaces/{}/project-conversations/{}/requests?limit={REQUESTS}{before}", encode(&ask.workspace), encode(&ask.run))
         };
+    /// What works on the newest request of `run`.
+    TurnAsked { workspace: String, run: String } -> Turn
+        = |ask| format!("/workspaces/{}/project-conversations/{}/turn", encode(&ask.workspace), encode(&ask.run));
     /// The agents `runs` on one computer.
     Workers { workspace: String, machine: String, runs: Vec<String> } -> Vec<Worker>
         = |ask| format!("/workspaces/{}/machines/{}/agents?{}", encode(&ask.workspace), encode(&ask.machine), ask.runs.iter().map(|run| format!("run={}", encode(run))).collect::<Vec<_>>().join("&"));

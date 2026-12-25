@@ -16,6 +16,7 @@ mod output;
 #[cfg(not(target_family = "wasm"))]
 mod place;
 mod places;
+mod plan;
 mod project;
 mod projects;
 mod rail;

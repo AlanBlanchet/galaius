@@ -41,6 +41,11 @@ pub trait Drawn {
         svg().path(icon.path()).flex_none().size(px(size)).text_color(tint)
     }
 
+    /// What is at work: a ring that turns.
+    fn turning(&self, edge: f32, tint: Rgba) -> AnyElement {
+        self.icon(IconName::LoaderCircle, edge, tint).into_any_element()
+    }
+
     /// A key: `strong`, the one to press.
     fn button(&self, id: impl Into<ElementId>, words: impl Into<SharedString>, strong: bool) -> Stateful<Div> {
         let (size, colour) = (&self.theme().size, self.theme().colour);
