@@ -6,8 +6,8 @@ set -e
 #    Added lines only; terms live in <git-common-dir>/info/private-terms (.githooks/private-terms.sh).
 . "$(dirname "$0")/private-terms.sh"
 _terms="$(private_terms)" || exit 1
-_added="$(git diff --cached --no-color -U0 | grep -E '^\+' | grep -Ev '^\+\+\+' || true)"
-_private="$(printf '%s\n' "$_added" | grep -E '/ho''me/[a-z_][a-z0-9_-]*/|"slash''_commands"' || true)"
+_added="$(git diff --cached --no-color -U0 | LC_ALL=C grep -aE '^\+' | LC_ALL=C grep -aEv '^\+\+\+' || true)"
+_private="$(printf '%s\n' "$_added" | LC_ALL=C grep -aE '/ho''me/[a-z_][a-z0-9_-]*/|"slash''_commands"' || true)"
 _private="${_private}$(printf '%s\n' "$_added" | private_hits "$_terms")"
 if [ -n "$(printf '%s' "$_private" | tr -d '[:space:]')" ]; then
     echo "[hook] FAIL: private material in a public repository commit:"

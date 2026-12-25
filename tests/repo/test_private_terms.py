@@ -98,9 +98,11 @@ def test_push_reads_what_base64_holds(work: Path, text: str, reason: str) -> Non
     assert "[in base64 " in result.stderr, "the refusal names the run to look for"
 
 
-def test_push_reads_a_line_holding_a_byte_that_is_no_text(work: Path) -> None:
+def test_a_line_holding_a_byte_that_is_no_text_is_read(work: Path) -> None:
     (work / "file.txt").write_bytes(b"caf\xe9 " + TERM.encode() + b"\n")
     git(work, "add", "file.txt")
+    staged = git(work, "commit", "-m", "clean")
+    assert staged.returncode != 0 and "private material" in staged.stdout + staged.stderr
     assert git(work, "commit", "-q", "--no-verify", "-m", "clean").returncode == 0
     result = git(work, "push", "origin", "HEAD:refs/heads/main")
     assert result.returncode != 0 and "private term in a diff" in result.stderr
