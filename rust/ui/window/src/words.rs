@@ -295,6 +295,9 @@ galaius_ui_core::words! {
         stopping: "Arrêt…", "Stopping…";
         not_stopped: "L’agent n’a pas été arrêté : {}", "The agent was not stopped: {}";
         file_not_read: "Le fichier « {} » n’a pas pu être lu.", "The file “{}” could not be read.";
+        file_is_folder: "« {} » est un dossier : compressez-le en zip, ou déposez ses fichiers.", "“{}” is a folder: zip it, or drop its files.";
+        file_too_large: "« {} » est trop lourd : 100 Mo au plus par fichier.", "“{}” is too large: 100 MB at most per file.";
+        let_go: "Lâchez n’importe où : ça va dans votre message", "Let go anywhere: it goes into your message";
         pasted: "Image collée", "Pasted picture";
         sent: "Envoyé", "Sent";
         send: "Envoyer", "Send";

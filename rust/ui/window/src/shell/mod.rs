@@ -24,10 +24,20 @@ pub use native::Playing;
 #[cfg(target_family = "wasm")]
 pub use web::Playing;
 
-/// A file he gives: named at once, while its bytes are read. None: they do not read.
+/// A file he gives: named at once, while its bytes are read, or why it cannot go into his message.
 pub struct Coming {
     pub name: String,
-    pub bytes: Pending<Option<Vec<u8>>>,
+    pub bytes: Pending<Result<Vec<u8>, Left>>,
+}
+
+/// Why a file he gave is left out of his message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// A browser does not tell a page that what it was given is one: there it is a file that does not read.
+    #[cfg_attr(target_family = "wasm", expect(dead_code))]
+    Folder,
+    Large,
+    Unread,
 }
 
 pub trait Shell {

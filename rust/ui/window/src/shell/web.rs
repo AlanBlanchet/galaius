@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 
+use galaius_ui_core::api::FILE_BYTES;
 use galaius_ui_core::platform::{Here, Pending, Platform};
 use gpui_kit::prelude::*;
 use gpui_kit::{canvas, px, AnyElement, App, Pixels, ScrollHandle};
@@ -10,7 +11,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, ClipboardEvent, DragEvent, File, FileList, HtmlCanvasElement, HtmlInputElement, HtmlMediaElement, Url};
 
-use super::{Coming, Shell};
+use super::{Coming, Left, Shell};
 use crate::words::Words as _;
 
 /// How high a sound's player stands, and a film's.
@@ -76,8 +77,10 @@ pub struct Tab;
 
 /// A file, its bytes as its page reads them.
 fn coming(file: File) -> Coming {
-    let (name, bytes) = (file.name(), JsFuture::from(file.array_buffer()));
-    Coming { name, bytes: Box::pin(async move { Some(js_sys::Uint8Array::new(&bytes.await.ok()?).to_vec()) }) }
+    // Asked now: a page reads a file it was given only while the event lasts.
+    let bytes = (file.size() <= FILE_BYTES as f64).then(|| JsFuture::from(file.array_buffer()));
+    let read = async move { Ok(js_sys::Uint8Array::new(&bytes.ok_or(Left::Large)?.await.map_err(|_| Left::Unread)?).to_vec()) };
+    Coming { name: file.name(), bytes: Box::pin(read) }
 }
 
 fn page() -> Option<web_sys::Document> {
