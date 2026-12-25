@@ -95,7 +95,7 @@ pub struct State {
     pub project: Option<Named>,
     /// The open conversation when no list row says it (opened from another screen): its name, as that screen says it.
     pub visiting: Option<Conversation>,
-    /// How many rows his list holds in all (`/count`).
+    /// How many tasks his agents started (`/count?by=agents`).
     pub total: Option<u64>,
     /// The list's last page is read.
     pub list_end: bool,
@@ -444,11 +444,8 @@ impl State {
         !self.query.trim().is_empty() && !matches!(&self.found, Some((query, _, _)) if *query == self.query)
     }
 
-    /// How many rows the list holds in all, as its header says it (a search: the server's count for its words).
+    /// How many rows the server counts for the search's words.
     pub fn shown_total(&self) -> Option<u64> {
-        if self.query.trim().is_empty() {
-            return self.total;
-        }
         match &self.found {
             Some((query, _, total)) if *query == self.query => *total,
             _ => None,

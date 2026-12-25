@@ -189,7 +189,8 @@ impl Opened {
 }
 
 impl Render for Opened {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let edge = if window.viewport_size().width <= self.theme.size.phone { self.theme.size.s24 } else { self.theme.size.s24 + self.theme.size.s32 };
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let item = &self.item;
         let (news, choices) = (!item.waits(), item.choices());
@@ -223,8 +224,8 @@ impl Render for Opened {
                 div()
                     .flex_none()
                     .w_full()
-                    .max_w(px(WIDE) + size.s24 * 2.0)
-                    .px(size.s16)
+                    .max_w(px(WIDE) + edge * 2.0)
+                    .px(edge - size.s8)
                     .pt(size.s8)
                     .flex()
                     .items_center()
@@ -233,7 +234,7 @@ impl Render for Opened {
                     .child(key("delete", IconName::Trash, language.delete()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.answer(Some(DELETE.into()), None, cx)))),
             )
             .child(
-                div().id("opened").flex_1().min_h_0().overflow_y_scroll().px(size.s24).pt(size.s4).pb(size.s24).child(
+                div().id("opened").flex_1().min_h_0().overflow_y_scroll().px(edge).pt(size.s4).pb(size.s24).child(
                     div()
                         .w_full()
                         .max_w(px(WIDE))

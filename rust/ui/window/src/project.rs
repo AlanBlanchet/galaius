@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, Worker, Workers};
+use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunsOn, Teammate, Worker, Workers};
 use galaius_ui_core::client::encode;
 use galaius_ui_core::lists::{Listed as _, Named};
 use galaius_ui_core::roster;
@@ -13,6 +13,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::about::Card;
 use crate::kit::Drawn;
 use crate::room;
 use crate::view::{since, state_words, whole_ask, Galaius, Pane, Words};
@@ -21,7 +22,7 @@ use crate::words::{fill, Language, Words as _};
 /// How often what stands beside a conversation is read again.
 const EVERY: Duration = Duration::from_secs(15);
 /// The role of the agent he talks to.
-const LEAD: &str = "main";
+pub(crate) const LEAD: &str = "main";
 /// The agents at work shown until he asks for every one.
 const WORKERS: usize = 3;
 
@@ -37,6 +38,12 @@ pub struct Beside {
     every_worker: bool,
     pub(crate) every_news: bool,
     reading: Option<Task<()>>,
+    /// Its project's team, what its next turn runs on, and the read of both.
+    pub(crate) team: Vec<Teammate>,
+    pub(crate) runs_on: Option<RunsOn>,
+    pub(crate) about: Option<Task<()>>,
+    /// The card open over the page.
+    pub(crate) card: Option<Card>,
 }
 
 impl Beside {
@@ -45,26 +52,30 @@ impl Beside {
         self.workers.retain(|worker| worker.role.as_deref() != Some(LEAD));
     }
 
-    /// Its last requests, read again: they take the place of the ones they overlap.
+    /// A page's first request by its place, counted from the oldest: what `next` says.
+    fn start(next: Option<&str>) -> usize {
+        next.and_then(|next| next.parse().ok()).unwrap_or(0)
+    }
+
+    /// Its last requests, read again: they join the held ones by their places (the time of one changes between two reads).
     fn asks(&mut self, page: RequestPage) {
-        let since = page.items.iter().map(|request| request.entry.at).fold(f64::INFINITY, f64::min);
-        let read = self.asked.len();
-        self.asked.retain(|request| request.entry.at < since);
-        // None overlaps: others may stand between the two, read by « Earlier ».
-        if self.asked.is_empty() || self.asked.len() == read {
-            self.asked.clear();
-            self.earlier = page.next;
+        let (held, start) = (Self::start(self.earlier.as_deref()), Self::start(page.next.as_deref()));
+        match start.checked_sub(held).filter(|kept| *kept <= self.asked.len() && !page.items.is_empty()) {
+            Some(kept) => self.asked.truncate(kept),
+            // Others stand between the two: « Earlier » reads them.
+            None => {
+                self.asked.clear();
+                self.earlier = page.next;
+            }
         }
         self.asked.extend(page.items.into_iter().rev());
     }
 
-    /// The ones before them, the newest first as they are read.
-    fn asked_earlier(&mut self, mut page: RequestPage) {
-        let first = self.asked.first().map_or(f64::INFINITY, |request| request.entry.at);
-        page.items.retain(|request| request.entry.at < first);
-        page.items.reverse();
+    /// The ones before them.
+    fn asked_earlier(&mut self, page: RequestPage, before: usize) {
+        let missing = before.saturating_sub(Self::start(page.next.as_deref()));
+        self.asked.splice(0..0, page.items.into_iter().rev().take(missing));
         self.earlier = page.next;
-        self.asked.splice(0..0, page.items);
     }
 
     fn waiting(&self) -> usize {
@@ -121,6 +132,7 @@ impl Galaius {
     /// What stands beside `run`, read now and again while it is open.
     pub(crate) fn read_beside(&mut self, run: String, cx: &mut Context<Self>) {
         self.beside = Beside::default();
+        self.read_about(cx);
         self.beside.reading = Some(cx.spawn(async move |view, cx| loop {
             let Ok(asked) = view.read_with(cx, |view, _| {
                 let reads = view.reads.clone()?;
@@ -190,7 +202,7 @@ impl Galaius {
                     return;
                 }
                 match asked {
-                    Ok(page) => view.beside.asked_earlier(page),
+                    Ok(page) => view.beside.asked_earlier(page, Beside::start(Some(&before))),
                     // Asked again at his next press.
                     Err(_) => view.beside.earlier = Some(before),
                 }
@@ -271,6 +283,7 @@ impl Galaius {
             .flex_col()
             .child(Pane::cached(&self.stream_pane, StyleRefinement::default().flex_1().w_full().min_h_0()))
             .children(self.pending_bubble())
+            .children(self.open_question(cx))
             .child(self.composer_bar(cx))
             .children(drawer)
             .into_any_element()
@@ -364,10 +377,15 @@ impl Galaius {
             .when_some(project.filter(|_| !self.phone), |head, project| {
                 let [led @ .., (settings, icon, words, page)] = self.pages(&project.id);
                 head.children(led.map(|(id, icon, words, page)| {
-                    div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words).on_click(cx.listener(
+                    let mark = if id == "team" { self.seats().into_any_element() } else { self.icon(icon, 20.0, colour.text_strong).into_any_element() };
+                    div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(mark).child(words).on_click(cx.listener(
                         move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx),
                     ))
                 }))
+                .child(self.glyph("share", IconName::UserPlus, language.share()).on_click(cx.listener({
+                    let page = page.clone();
+                    move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx)
+                })))
                 .child(self.glyph(settings, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))))
             })
             .child(if self.phone { div().flex_1() } else { div().w(size.s16).flex_none() })
@@ -378,7 +396,9 @@ impl Galaius {
             }))
             .when(working > 0, |head| head.child(chip("at-work", colour.primary, words(working))))
             .children(stands.map(|(tint, words)| chip("stands", tint, words)))
+            .children(open.map(|open| self.details_key(open, project, cx)))
             .when(cut, |head| head.child(chip("live", live_tint, live).when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone(), px(0.0))).into()))))
+            .children(open.filter(|open| !self.phone && !open.read_only).map(|open| div().flex_1().flex().justify_end().child(self.delete_key(open, cx))))
     }
 
     /// The face of an agent of `role`: its role's picture, else its letters.
@@ -488,30 +508,29 @@ mod tests {
     use super::Beside;
     use galaius_ui_core::api::{Entry, Request, RequestPage};
 
-    /// A page as it is read: the newest first.
-    fn page(ats: impl DoubleEndedIterator<Item = u32>, next: Option<&str>) -> RequestPage {
-        let items = ats.rev().map(|at| Request { words: format!("request {at}"), state: None, entry: Entry { run: "run".into(), at: f64::from(at) } }).collect();
-        RequestPage { items, next: next.map(Into::into) }
+    /// A page as it is read: the newest first, at times that changed since the last read.
+    fn page(places: std::ops::Range<usize>, read: f64) -> RequestPage {
+        let next = (places.start > 0).then(|| places.start.to_string());
+        RequestPage { items: places.rev().map(|at| Request { words: at.to_string(), state: None, entry: Entry { run: "run".into(), at: at as f64 + read } }).collect(), next }
     }
 
-    fn shown(beside: &Beside) -> Vec<u32> {
-        beside.asked.iter().map(|request| request.entry.at as u32).collect()
+    fn shown(beside: &Beside) -> Vec<usize> {
+        beside.asked.iter().map(|request| request.words.parse().unwrap()).collect()
     }
 
     #[test]
     fn each_request_stands_once_the_newest_last_however_often_they_are_read() {
         let mut beside = Beside::default();
-        beside.asks(page(5..9, Some("5")));
-        beside.asks(page(5..9, Some("5")));
+        beside.asks(page(5..9, 0.0));
+        beside.asks(page(5..9, 0.7));
         assert_eq!(shown(&beside), [5, 6, 7, 8]);
-        beside.asked_earlier(page(3..6, Some("3")));
-        beside.asks(page(6..10, Some("6")));
-        beside.asks(page(7..11, Some("7")));
-        assert_eq!(shown(&beside), [3, 4, 5, 6, 7, 8, 9, 10]);
-        assert_eq!(beside.earlier.as_deref(), Some("3"));
-        beside.asks(page(20..24, Some("20")));
+        beside.asked_earlier(page(2..5, 0.0), 5);
+        beside.asks(page(6..10, 1.4));
+        beside.asks(page(7..11, 2.1));
+        assert_eq!((shown(&beside), beside.earlier.as_deref()), ((2..11).collect(), Some("2")));
+        beside.asks(page(20..24, 0.0));
         assert_eq!((shown(&beside), beside.earlier.as_deref()), (vec![20, 21, 22, 23], Some("20")));
-        beside.asks(page(0..0, None));
+        beside.asks(page(0..0, 0.0));
         assert!(shown(&beside).is_empty() && beside.earlier.is_none());
     }
 }

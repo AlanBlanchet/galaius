@@ -7,7 +7,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::ahead::{Ahead, Read};
-use crate::api::{Before, Counting, Listing};
+use crate::api::{Before, Counting, Listing, BY_AGENTS};
 use crate::client::{address, Answer, Ask, Body, Client, Error, Plain};
 use crate::platform::{Clock, Pending, Platform};
 use crate::state::{Effect, Event};
@@ -125,7 +125,7 @@ impl<P: Platform, C: Clock> Reads<P, C> {
             }
             // The count after the rows (the rows draw first): when the top row moved, or once in a while.
             if std::mem::replace(&mut top, now_top.clone()) != now_top || counted.is_none_or(|at| at.elapsed() >= COUNT_EVERY) {
-                if let Ok(total) = self.count("").await {
+                if let Ok(total) = self.count(BY_AGENTS).await {
                     say(Event::Counted(total.count));
                     counted = Some(Instant::now());
                 }

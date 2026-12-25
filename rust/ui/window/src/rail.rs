@@ -44,6 +44,8 @@ const PLACES: [Place; 7] = [
 ];
 
 /// The platform's name, beside its mark.
+/// The margin the mark's file keeps around it, by its height.
+const MARGIN: f32 = 10.0 / 54.0;
 const PLATFORM: &str = "galaius";
 /// His account, on the platform.
 const ACCOUNT: &str = "#account";
@@ -140,7 +142,9 @@ impl Galaius {
 
     /// His organisation's logo, else the platform's mark.
     fn logo(&self, wide: f32, high: f32) -> impl IntoElement {
-        img(self.logo.clone().unwrap_or_else(|| self.mark.clone())).flex_none().w(px(wide)).h(px(high)).object_fit(ObjectFit::Contain)
+        // The mark's file keeps a margin around it: drawn past its box by as much.
+        let past = if self.logo.is_some() { 0.0 } else { high * MARGIN };
+        div().flex_none().w(px(wide)).h(px(high)).flex().items_center().justify_center().child(img(self.logo.clone().unwrap_or_else(|| self.mark.clone())).flex_none().h(px(high + past)).max_w(px(wide + past)).object_fit(ObjectFit::Contain))
     }
 
     fn me_key(&self, cx: &mut Context<Self>) -> Stateful<Div> {

@@ -225,9 +225,9 @@ impl Body {
             Self::Json(value) => ("POST", Some("application/json"), value.to_string().into_bytes()),
             Self::Put(value) => ("PUT", Some("application/json"), value.to_string().into_bytes()),
             Self::Patch(value) => ("PATCH", Some("application/json"), value.to_string().into_bytes()),
-            Self::Delete => ("DELETE", None, Vec::new()),
             Self::File(bytes) => ("PUT", Some("application/octet-stream"), bytes),
             Self::Empty => ("POST", None, Vec::new()),
+            Self::Delete => ("DELETE", None, Vec::new()),
         }
     }
 }
