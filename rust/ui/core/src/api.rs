@@ -91,6 +91,9 @@ pub struct Conversation {
     pub pc_off: bool,
     #[serde(default)]
     pub agents: Option<u32>,
+    /// The program it runs (`claude`, `codex`).
+    #[serde(default)]
+    pub provider: Option<String>,
     /// Why it ended, when it says (`usage_limit`, `capped`, `stopped`…): a row says that, never the vendor's status line.
     #[serde(default)]
     pub ended_why: Option<String>,
@@ -137,6 +140,7 @@ impl Conversation {
             pc_removed: false,
             pc_off: false,
             agents: None,
+            provider: None,
             ended_why: None,
             projects: Vec::new(),
             by_agents: false,
@@ -528,6 +532,12 @@ asks! {
     /// Every agent a conversation started, as the server keeps them: where its PC does not say.
     Crew { workspace: String, run: String } -> Vec<Worker>
         = |ask| format!("/workspaces/{}/project-conversations/{}/agents", encode(&ask.workspace), encode(&ask.run));
+    /// Who works on a project.
+    Team { workspace: String, project: String } -> ProjectTeam
+        = |ask| format!("/workspaces/{}/projects/{}/team", encode(&ask.workspace), encode(&ask.project));
+    /// What the next turn of `run` runs on.
+    RunsOnAsked { workspace: String, machine: String, run: String } -> RunsOn
+        = |ask| format!("{}/choice", Channel::Pc(ask.machine.clone()).path(&ask.workspace, &ask.run));
     /// His conversations as his « Tous » list says them, latest activity first: the page at or past `before` (the last
     /// row's `updated_at`; None: the top), only the ones holding every word of `query` (the server searches every one), of
     /// one `project` or of all.
@@ -649,6 +659,104 @@ impl Launched {
     }
 }
 
+/// A conversation deleted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Forget {
+    pub workspace: String,
+    pub run: String,
+}
+
+impl Ask for Forget {
+    type Answer = ();
+
+    fn path(&self) -> String {
+        format!("/workspaces/{}/project-conversations/{}", encode(&self.workspace), encode(&self.run))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Delete)
+    }
+
+    fn read(_: Reply) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// How hard an agent may think, the least first.
+pub const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// What a conversation's next turn runs on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RunsOn {
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The subscription's name, and the address of the account.
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub account: String,
+    /// One of `EFFORTS`; None: its role's.
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub next_model: Option<String>,
+}
+
+/// The effort of a conversation's next turns, as he sets it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effort {
+    pub workspace: String,
+    pub machine: String,
+    pub run: String,
+    pub level: String,
+}
+
+impl Ask for Effort {
+    type Answer = RunsOn;
+
+    fn path(&self) -> String {
+        format!("{}/effort", Channel::Pc(self.machine.clone()).path(&self.workspace, &self.run))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Put(serde_json::json!({ "effort": self.level })))
+    }
+}
+
+/// A model's id as a name: « claude-opus-5-5 » → « Opus 5.5 ».
+pub fn model_name(id: &str) -> String {
+    let own = id.rsplit('/').next().unwrap_or(id);
+    let own = own.strip_prefix("claude-").unwrap_or(own);
+    let figures = |part: &str| part.chars().all(|letter| letter.is_ascii_digit());
+    let mut words: Vec<String> = Vec::new();
+    // A date of eight figures says nothing to him.
+    for part in own.split('-').filter(|part| !part.is_empty() && !(part.len() == 8 && figures(part))) {
+        match words.last_mut() {
+            Some(last) if figures(part) && last.chars().all(|letter| letter.is_ascii_digit() || letter == '.') => *last = format!("{last}.{part}"),
+            _ if part.contains(|letter: char| "aeiouyAEIOUY".contains(letter)) => words.push(part[..1].to_uppercase() + &part[1..]),
+            _ => words.push(part.to_uppercase()),
+        }
+    }
+    if words.is_empty() { id.to_owned() } else { words.join(" ") }
+}
+
+/// An agent of a project's team.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Teammate {
+    pub id: String,
+    pub name: String,
+    /// The one he talks to.
+    #[serde(default)]
+    pub main: bool,
+}
+
+/// Who works on a project.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProjectTeam {
+    #[serde(default)]
+    pub agents: Vec<Teammate>,
+}
+
 /// An agent at work told to stop.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stop {
@@ -726,6 +834,11 @@ mod tests {
         assert_eq!((list_query(BY_AGENTS, None, None).as_str(), list_query("by:agents x y", None, None).as_str()), ("by=agents", "q=x+y&by=agents"));
         let counting = |project: Option<&str>| Counting { workspace: "w".into(), project: project.map(str::to_owned), query: "x".into() }.path();
         assert_eq!((counting(None).as_str(), counting(Some("p")).as_str()), ("/workspaces/w/project-conversations/count?q=x", "/workspaces/w/projects/p/conversations/count?q=x"));
+    }
+
+    #[test]
+    fn a_model_is_named_as_he_knows_it() {
+        assert_eq!(["claude-opus-5-5", "anthropic/claude-haiku-4-5-20251001", "gpt-5.2-codex", "codex"].map(model_name), ["Opus 5.5", "Haiku 4.5", "GPT 5.2 Codex", "Codex"]);
     }
 
     #[test]

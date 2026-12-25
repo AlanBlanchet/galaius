@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, Worker, Workers};
+use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunsOn, Teammate, Worker, Workers};
 use galaius_ui_core::client::encode;
 use galaius_ui_core::lists::{Listed as _, Named};
 use galaius_ui_core::platform::Platform;
@@ -14,6 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::about::Card;
 use crate::kit::Drawn;
 use crate::room;
 use crate::view::{since, state_words, whole_ask, Galaius, Pane, Words};
@@ -22,7 +23,7 @@ use crate::words::{fill, Language, Words as _};
 /// How often what stands beside a conversation is read again.
 const EVERY: Duration = Duration::from_secs(15);
 /// The role of the agent he talks to.
-const LEAD: &str = "main";
+pub(crate) const LEAD: &str = "main";
 /// The agents at work shown until he asks for every one.
 const WORKERS: usize = 3;
 
@@ -38,6 +39,12 @@ pub struct Beside {
     every_worker: bool,
     pub(crate) every_news: bool,
     reading: Option<Task<()>>,
+    /// Its project's team, what its next turn runs on, and the read of both.
+    pub(crate) team: Vec<Teammate>,
+    pub(crate) runs_on: Option<RunsOn>,
+    pub(crate) about: Option<Task<()>>,
+    /// The card open over the page.
+    pub(crate) card: Option<Card>,
 }
 
 impl Beside {
@@ -121,6 +128,7 @@ impl Galaius {
     /// What stands beside `run`, read now and again while it is open.
     pub(crate) fn read_beside(&mut self, run: String, cx: &mut Context<Self>) {
         self.beside = Beside::default();
+        self.read_about(cx);
         self.beside.reading = Some(cx.spawn(async move |view, cx| loop {
             let Ok(asked) = view.read_with(cx, |view, _| {
                 let reads = view.reads.clone()?;
@@ -271,6 +279,7 @@ impl Galaius {
             .flex_col()
             .child(Pane::cached(&self.stream_pane, StyleRefinement::default().flex_1().w_full().min_h_0()))
             .children(self.pending_bubble())
+            .children(self.open_question(cx))
             .child(self.composer_bar(cx))
             .children(drawer)
             .into_any_element()
@@ -364,10 +373,15 @@ impl Galaius {
             .when_some(project.filter(|_| !self.phone), |head, project| {
                 let [led @ .., (settings, icon, words, page)] = self.pages(&project.id);
                 head.children(led.map(|(id, icon, words, page)| {
-                    div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words).on_click(cx.listener(
+                    let mark = if id == "team" { self.seats().into_any_element() } else { self.icon(icon, 20.0, colour.text_strong).into_any_element() };
+                    div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(mark).child(words).on_click(cx.listener(
                         move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page)),
                     ))
                 }))
+                .child(self.glyph("share", IconName::UserPlus, language.share()).on_click(cx.listener({
+                    let page = page.clone();
+                    move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page))
+                })))
                 .child(self.glyph(settings, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page)))))
             })
             .child(if self.phone { div().flex_1() } else { div().w(size.s16).flex_none() })
@@ -378,7 +392,9 @@ impl Galaius {
             }))
             .when(working > 0, |head| head.child(chip("at-work", colour.primary, words(working))))
             .children(stands.map(|(tint, words)| chip("stands", tint, words)))
+            .children(open.map(|open| self.details_key(open, project, cx)))
             .when(cut, |head| head.child(chip("live", live_tint, live).when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone(), px(0.0))).into()))))
+            .children(open.filter(|open| !self.phone && !open.read_only).map(|open| div().flex_1().flex().justify_end().child(self.delete_key(open, cx))))
     }
 
     /// The face of an agent of `role`: its role's picture, else its letters.

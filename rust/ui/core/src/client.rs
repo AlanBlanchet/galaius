@@ -211,6 +211,8 @@ pub enum Body {
     File(Vec<u8>),
     /// Posted with nothing to say.
     Empty,
+    /// What is there is deleted.
+    Delete,
 }
 
 impl Body {
@@ -221,6 +223,7 @@ impl Body {
             Self::Put(value) => ("PUT", Some("application/json"), value.to_string().into_bytes()),
             Self::File(bytes) => ("PUT", Some("application/octet-stream"), bytes),
             Self::Empty => ("POST", None, Vec::new()),
+            Self::Delete => ("DELETE", None, Vec::new()),
         }
     }
 }

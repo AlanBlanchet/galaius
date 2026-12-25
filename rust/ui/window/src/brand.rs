@@ -31,7 +31,7 @@ gpui_kit::assets::icon_assets!(
     [
         Archive, ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, Bot, Building, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, CircleQuestionMark, CircleStop, Close, Cloud, Copy, Database, ExternalLink, Eye, EyeOff, File, Folder, HardDrive, House, Inbox, Info,
         KeyRound, LibraryBig, Link, LoaderCircle, LogOut, Mail, MessageCircle, MessageSquareText, Minus, Monitor, Moon, Paperclip, Pause, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Square, SquarePen, SquareTerminal, Sun, Trash,
-        TriangleAlert, UserRound, Users, Wallet
+        TriangleAlert, UserPlus, UserRound, Users, Wallet
     ]
 );
 

@@ -27,7 +27,7 @@ use web_time::Instant;
 
 use crate::bench::{self, Bench};
 use crate::board::{Board, Leads, Press, Tone};
-use crate::brand::Worn;
+use crate::brand::{Logos, Worn};
 use crate::feed::{Feed, Over};
 use crate::files::{self, Attachment, Picture};
 use crate::kinds::{self, Facts};
@@ -179,6 +179,9 @@ pub struct Galaius {
     /// The project's page is open, its first conversation not started yet.
     pub(crate) in_project: bool,
     pub(crate) beside: Beside,
+    /// The conversation being deleted, while he can take it back.
+    pub(crate) deleting: Option<(String, Task<()>)>,
+    pub(crate) logos: Entity<Logos>,
     /// The list holds every conversation; its lines are ordered by name; the conversations of no project are shown in it.
     pub(crate) every: bool,
     pub(crate) by_name: bool,
@@ -366,6 +369,8 @@ impl Galaius {
             connectors,
             in_project: false,
             beside: Beside::default(),
+            deleting: None,
+            logos: cx.new(|_| Logos::default()),
             every: false,
             by_name: false,
             loose: false,
@@ -1117,7 +1122,7 @@ impl Galaius {
     }
 
     /// The column's insets as the pane is shared at this frame.
-    fn column(&self) -> (Pixels, Pixels) {
+    pub(crate) fn column(&self) -> (Pixels, Pixels) {
         (px(self.room.left), px(self.room.right))
     }
 
@@ -1747,7 +1752,8 @@ impl Galaius {
         }));
         let row = div().flex().items_center().gap(size.s8);
         let at_work = self.open_at_work();
-        let computer = self.state.selected_conversation().and_then(|open| open.machine_name.clone());
+        let computer = self.state.selected_conversation().and_then(|open| self.computer_chip(open, cx));
+        let model = self.model_key(cx);
         let what = self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone())));
         let what = what.or_else(|| match &self.launch {
             Some(Launch::Refused(why)) if apart => Some((Tone::Bad, why.clone())),
@@ -1784,9 +1790,10 @@ impl Galaius {
                             return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().child(self.choose_key(cx)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).child(send));
                         }
                         card.child(field).child(
-                            row.children(computer.filter(|_| !self.phone).map(|name| self.chip_of(IconName::Monitor, name)))
+                            row.children(computer.filter(|_| !self.phone))
                                 .child(self.attach_key(cx))
                                 .child(div().flex_1())
+                                .children(model)
                                 .when(at_work, |row| row.child(self.stop_key(cx)))
                                 .child(send),
                         )
@@ -2187,6 +2194,10 @@ pub(crate) fn state_words(state: RunState, language: Language) -> &'static str {
 /// A step as one line: the words the stream gives it, else what it acts on (its first argument's value: the path, the
 /// pattern, the address), else its input's first line.
 fn step_words(item: &TranscriptItem) -> String {
+    let asked = [&item.text, &item.input].into_iter().filter(|said| said.contains("[{")).find_map(|said| step::question(said));
+    if let Some(asked) = asked {
+        return asked;
+    }
     if !item.text.trim().is_empty() {
         return item.text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned();
     }
@@ -2384,6 +2395,7 @@ mod tests {
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "file_path='/srv/app/main.rs' limit='40'".into(), ..item.clone() }), "/srv/app/main.rs");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "{\"pattern\":\"TODO\",\"path\":\"src\"}".into(), ..item.clone() }), "TODO");
+        assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "questions=[{'question': 'Which door?', 'options': []}]".into(), ..item.clone() }), "Which door?");
         assert_eq!(plain("## Cause : **4,1 s** dans `door`"), "Cause : 4,1 s dans door");
         assert_eq!(plain("- une étape"), "une étape");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "actions=[{'type': 'click'}]".into(), ..item.clone() }), "[{'type': 'click'}]");
