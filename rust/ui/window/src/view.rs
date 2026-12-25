@@ -58,6 +58,15 @@ const ROWS_AHEAD: usize = 6;
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(3);
 /// How often the look is asked again.
 const WORN_EVERY: Duration = Duration::from_secs(600);
+/// What stands from an earlier start is said to be so once the server takes longer than this.
+pub(crate) const LATE: Duration = Duration::from_millis(700);
+/// How long his first screen has the line to itself at most, and how often it is looked at.
+const FIRST_ALONE: Duration = Duration::from_secs(5);
+const FIRST_LOOK: Duration = Duration::from_millis(50);
+/// A line that brings his lists within this is a quick one.
+const QUICK: Duration = Duration::from_secs(2);
+/// The session's check that got no answer is made again after this.
+const CHECK_AGAIN: Duration = Duration::from_secs(10);
 /// How narrow and wide he can drag the list.
 const LIST_RANGE: (f32, f32) = (240.0, 520.0);
 /// Between the box he writes in and the edges of a pane without a reading column.
@@ -179,6 +188,8 @@ pub struct Galaius {
     pub(crate) projects_at: ScrollHandle,
     /// The project's page is open, its first conversation not started yet.
     pub(crate) in_project: bool,
+    /// Its conversation is being looked for on the server; or why it could not be.
+    pub(crate) seeking: Option<Option<Error>>,
     pub(crate) beside: Beside,
     /// The conversation being deleted, while he can take it back.
     pub(crate) deleting: HashMap<String, Task<()>>,
@@ -219,6 +230,10 @@ pub struct Galaius {
     pub(crate) reads: Option<HisReads>,
     /// The sign-in under way.
     entering: Task<()>,
+    /// The kept session is being checked; whether a read of his meanwhile found it over.
+    checking: Option<bool>,
+    /// What waits for his first screen to be read.
+    beyond: Task<()>,
     /// The reads under way, one per lane: a new one there ends the one before it.
     pub(crate) lanes: HashMap<Lane, Task<()>>,
     /// The conversation he is starting, and the one he told to stop.
@@ -233,7 +248,7 @@ pub struct Galaius {
     filled: bool,
     pub(crate) lines: ListState,
     pub(crate) rows: UniformListScrollHandle,
-    opened: Instant,
+    pub(crate) opened: Instant,
     pub(crate) listed_after: Option<Duration>,
     /// When the open conversation was chosen, until its lines are read: its log line says how long the read took.
     chosen_at: Option<Instant>,
@@ -385,6 +400,7 @@ impl Galaius {
             rooms: HashMap::new(),
             projects_at: ScrollHandle::new(),
             in_project: false,
+            seeking: None,
             beside: Beside::default(),
             deleting: HashMap::new(),
             clearing: false,
@@ -412,6 +428,8 @@ impl Galaius {
             server,
             reads: None,
             entering: Task::ready(()),
+            checking: None,
+            beyond: Task::ready(()),
             lanes: HashMap::new(),
             launch: None,
             request: None,
@@ -558,12 +576,17 @@ impl Galaius {
     }
 
     /// Every list of his, read from now on; his connectors now, and again and again while he is on them.
-    fn follow(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn follow(&mut self, cx: &mut Context<Self>) {
         let Some(reads) = self.reads.clone() else { return };
-        self.waiting.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
-        self.projects.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
-        self.machines.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
+        self.follow_lists(&reads, cx);
         self.connectors.update(cx, |board, cx| board.follow(&reads, cx));
+    }
+
+    /// The ones his first screen is made of.
+    fn follow_lists(&mut self, reads: &HisReads, cx: &mut Context<Self>) {
+        self.projects.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
+        self.waiting.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
+        self.machines.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
     }
 
     /// The open conversation left: none is.
@@ -573,13 +596,13 @@ impl Galaius {
             self.lanes.remove(&Lane::Follow);
             self.closed();
         }
-        (self.in_project, self.launch, self.beside) = (false, None, Beside::default());
+        (self.in_project, self.seeking, self.launch, self.beside) = (false, None, None, Beside::default());
         cx.notify();
     }
 
     /// His organisation's logo and his photo, where they have one.
-    fn read_images(&mut self, cx: &mut Context<Self>) {
-        let (Some(reads), Some(account)) = (self.reads.clone(), self.state.account.as_ref().map(|account| account.account_id.clone())) else { return };
+    fn read_images(&mut self, reads: HisReads, cx: &mut Context<Self>) {
+        let Some(account) = self.state.account.as_ref().map(|account| account.account_id.clone()) else { return };
         cx.spawn(async move |view, cx| {
             let Ok(images) = reads.ask(api::AllImages {}).await else { return };
             let read = |of: Option<api::Bytes>| {
@@ -600,8 +623,7 @@ impl Galaius {
     }
 
     /// The colours his agents' faces are told apart by.
-    fn read_tints(&mut self, cx: &mut Context<Self>) {
-        let Some(reads) = self.reads.clone() else { return };
+    fn read_tints(&mut self, reads: HisReads, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
             let Ok(agents) = reads.get::<Vec<Agent>>(&["agents"], "").await else { return };
             let told = view.update(cx, |view, cx| {
@@ -621,8 +643,31 @@ impl Galaius {
 
     /// Signs in: the kept session, else (or when `again`) a new one. Every read under way ends with the old one.
     fn sign_in(&mut self, again: bool, cx: &mut Context<Self>) {
+        // A read that found the session over while it is being checked: what the check says decides.
+        if let Some(lost) = &mut self.checking {
+            *lost |= again;
+            return;
+        }
         self.lanes.clear();
         self.sign_in_page = None;
+        // Known here: his reads leave now, beside the check, and not one round trip after it.
+        let his = self.state.workspace.clone().zip(self.state.account.as_ref().map(|account| account.account_id.clone())).filter(|_| !again);
+        let resumed = his.and_then(|(workspace, account)| {
+            let client = Client::resume(self.here, &self.server, &account, self.language)?;
+            self.reads = Some(Reads::new(client.clone(), Timer(cx.background_executor().clone()), workspace));
+            Some(client)
+        });
+        if resumed.is_some() {
+            let follow = self.state.selected.clone();
+            self.run(Effect::List { follow }, cx);
+            self.begin(cx);
+        }
+        self.check(again, resumed, cx);
+    }
+
+    /// Whether the session holds, and whose it is. `resumed`: what already reads with it.
+    fn check(&mut self, again: bool, resumed: Option<Client<Here>>, cx: &mut Context<Self>) {
+        self.checking = Some(false);
         // The page that asks him, shown and opened again on demand.
         let (page, asked) = async_channel::unbounded();
         cx.spawn(async move |view, cx| {
@@ -634,23 +679,77 @@ impl Galaius {
             }
         })
         .detach();
-        let entered = Client::enter(self.here, self.server.clone(), self.theme.mode, again, move |url| drop(page.try_send(url.to_owned())));
+        let entered = Client::enter(self.here, self.server.clone(), self.theme.mode, again, resumed.clone(), move |url| drop(page.try_send(url.to_owned())));
         self.entering = cx.spawn(async move |view, cx| {
             let entered = entered.await;
-            let _ = view.update(cx, |view, cx| match entered {
-                Ok((client, bootstrap)) => {
-                    view.reads = Some(Reads::new(client, Timer(cx.background_executor().clone()), bootstrap.current_workspace_id.clone()));
-                    view.receive(Event::SignedIn(bootstrap), cx);
-                    view.follow(cx);
-                    view.dress_rooms(cx);
-                    view.wear(cx);
-                    view.read_images(cx);
-                    view.read_tints(cx);
-                    if let Some(open) = view.state.selected.clone() {
-                        view.read_beside(open, cx);
+            let _ = view.update(cx, |view, cx| {
+                let lost = view.checking.take() == Some(true);
+                match entered {
+                    Ok((client, bootstrap)) => {
+                        let known = resumed.is_some() && !lost;
+                        let same = view.state.workspace.as_deref() == Some(bootstrap.current_workspace_id.as_str()) && view.state.account.as_ref().is_some_and(|account| account.account_id == bootstrap.account.account_id);
+                        if known && same {
+                            // Every read already goes on: only who he is was still to be heard.
+                            drop(view.state.apply(Event::SignedIn(bootstrap)));
+                            view.list_changed(cx);
+                            return cx.notify();
+                        }
+                        view.reads = Some(Reads::new(client, Timer(cx.background_executor().clone()), bootstrap.current_workspace_id.clone()));
+                        view.receive(Event::SignedIn(bootstrap), cx);
+                        view.begin(cx);
                     }
+                    // What stands stays, its own reads saying what does not come: asked again in a while.
+                    Err(error) if resumed.is_some() && !lost && error != Error::SignedOut => {
+                        view.entering = cx.spawn(async move |view, cx| {
+                            cx.background_executor().timer(CHECK_AGAIN).await;
+                            let _ = view.update(cx, |view, cx| view.check(false, resumed, cx));
+                        });
+                    }
+                    Err(error) => view.receive(Event::SignInFailed(error), cx),
                 }
-                Err(error) => view.receive(Event::SignInFailed(error), cx),
+            });
+        });
+    }
+
+    /// His screens begin to read: what he looks at first, alone on the line; the rest once that is there, or is late.
+    fn begin(&mut self, cx: &mut Context<Self>) {
+        let Some(reads) = self.reads.clone() else { return };
+        self.follow_lists(&reads, cx);
+        self.dress_rooms(cx);
+        // Drawn with what is kept of them until they are read.
+        self.connectors.update(cx, |board, cx| board.feed().update(cx, |feed, cx| feed.stand(&reads, cx)));
+        self.read_images(reads.kept(), cx);
+        self.read_tints(reads.kept(), cx);
+        cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(LATE).await;
+            let _ = view.update(cx, |view, cx| {
+                view.list_changed(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        self.beyond = cx.spawn(async move |view, cx| {
+            let begun = Instant::now();
+            while begun.elapsed() < FIRST_ALONE {
+                cx.background_executor().timer(FIRST_LOOK).await;
+                let there = view.read_with(cx, |view, cx| {
+                    let read = view.state.selected.is_none() || view.state.live != Live::Opening;
+                    view.listed_after.is_some() && read && !view.projects.read(cx).aged() && !view.waiting.read(cx).aged()
+                });
+                match there {
+                    Ok(false) => {}
+                    Ok(true) => break,
+                    Err(_) => return,
+                }
+            }
+            let _ = view.update(cx, |view, cx| {
+                if let Some(open) = view.state.selected.clone() {
+                    view.read_beside(open, cx);
+                }
+                view.connectors.update(cx, |board, cx| board.follow(&reads, cx));
+                view.wear(cx);
+                view.read_images(reads.clone(), cx);
+                view.read_tints(reads, cx);
             });
         });
     }
@@ -727,7 +826,10 @@ impl Galaius {
             let after = self.opened.elapsed();
             self.listed_after = Some(after);
             log::info!("{} conversations shown {} ms after the window opened", self.state.conversations.len(), after.as_millis());
-            self.read_first_ahead(cx);
+            // On a slow line nothing is read that he has not asked for.
+            if after < QUICK {
+                self.read_first_ahead(cx);
+            }
         }
         let after = self.state.lines.len();
         let above = self.state.prepended.saturating_sub(prepended);
@@ -1489,6 +1591,7 @@ impl Galaius {
             _ => None,
         };
         let history = self.state.history.clone();
+        let sought = self.sought(cx);
         div()
             .relative()
             .size_full()
@@ -1534,6 +1637,7 @@ impl Galaius {
             // Opening with nothing kept: its lines' places drawn at once, pulsing until they come (the header's chip
             // says « Ouverture… »), never a blank pane.
             .when(opening && empty, |pane| pane.child(self.skeleton()))
+            .children(sought)
             // Its lines could not be read: said, with a way to try again (never an empty pane without words).
             .when_some(unread, |pane, (run, why)| {
                                 pane.child(
@@ -1616,7 +1720,7 @@ impl Galaius {
             () => language.send(),
         };
         let send = if self.phone { self.button("send", "", open).w(px(44.0)).px(px(0.0)).rounded_full().child(self.icon(IconName::ArrowUp, 20.0, if open { colour.on_primary } else { colour.text_weak })) } else { self.button("send", words, open).min_w(px(112.0)) };
-        let send = send.flex_none().when(!open, |key| key.border_0().bg(colour.primary_ground).text_color(colour.text_weak)).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx)));
+        let send = send.flex_none().when(!open, |key| key.border_0().bg(colour.primary_ground).text_color(colour.text_weak)).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx))).when(!open, |key| key.cursor_default());
         let field = div().flex_1().min_w_0().child(Textarea::new(&self.composer).appearance(false).large().on_paste({
             let view = cx.weak_entity();
             move |item, _, cx| view.update(cx, |view, cx| view.paste(item, cx)).unwrap_or(false)
@@ -1749,7 +1853,7 @@ impl Galaius {
     }
 
     /// Where a conversation's lines will be, while they are read: a speaker and lines of words, in the reading column.
-    fn skeleton(&self) -> impl IntoElement {
+    pub(crate) fn skeleton(&self) -> impl IntoElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let (left, right) = self.column();
         let bar = |width: f32, height: f32| div().h(px(height)).w(relative(width)).rounded(px(height / 2.0)).bg(colour.raised);

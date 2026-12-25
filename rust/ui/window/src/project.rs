@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunsOn, Teammate, Turn, TurnAsked, Worker, Workers};
-use galaius_ui_core::client::encode;
+use galaius_ui_core::client::{encode, Error};
 use galaius_ui_core::lists::{Listed as _, Named};
 use galaius_ui_core::roster;
 use galaius_ui_core::state::Live;
@@ -17,7 +17,7 @@ use crate::aboard::Aboard;
 use crate::about::Card;
 use crate::kit::{Drawn, Pressed as _};
 use crate::room;
-use crate::view::{since, state_words, whole_ask, Galaius, Pane, Words};
+use crate::view::{error_words, since, state_words, whole_ask, Galaius, Pane, Words};
 use crate::words::{fill, Words as _};
 
 /// How often what stands beside a conversation is read again.
@@ -37,8 +37,10 @@ pub struct Beside {
     /// What is planned for the newest one, and whether each line of it is asked for.
     pub(crate) turn: Option<Turn>,
     pub(crate) every_line: bool,
-    /// Its requests are read, its agents too.
+    /// Its requests are read; its agents too; why the last read of either failed.
+    known_asked: bool,
     known: bool,
+    unread: Option<Error>,
     every_worker: bool,
     pub(crate) every_news: bool,
     reading: Option<Task<()>>,
@@ -106,14 +108,30 @@ impl Galaius {
         self.in_project = true;
         self.read_aboard(cx);
         self.show(crate::view::Screen::Chat, cx);
-        // Its conversation may be further down than the list is read.
+        self.seek_main(project, cx);
+    }
+
+    /// The conversation of `project`, further down than the list is read: opened when it is found.
+    fn seek_main(&mut self, project: Named, cx: &mut Context<Self>) {
+        self.seeking = None;
         let (Some(reads), true) = (self.reads.clone(), self.project(&project.id, cx).is_some_and(|project| project.last_activity_at.is_some())) else { return };
         let asked = reads.ask(galaius_ui_core::api::Listing { workspace: reads.workspace().to_owned(), project: Some(project.id.clone()), query: String::new(), before: None });
+        self.seeking = Some(None);
+        cx.notify();
         cx.spawn(async move |view, cx| {
-            let Ok(rows) = asked.await else { return };
+            let rows = asked.await;
             let _ = view.update(cx, |view, cx| {
                 let waits = view.in_project && view.state.selected.is_none() && view.state.project.as_ref().is_some_and(|held| held.id == project.id);
-                if let Some(row) = roster::main(&project.id, &rows).filter(|_| waits).cloned() {
+                if !waits {
+                    return;
+                }
+                cx.notify();
+                let rows = match rows {
+                    Ok(rows) => rows,
+                    Err(error) => return view.seeking = Some(Some(error)),
+                };
+                view.seeking = None;
+                if let Some(row) = roster::main(&project.id, &rows).cloned() {
                     let run = row.open_as().to_owned();
                     view.state.visiting = Some(row);
                     view.receive(galaius_ui_core::state::Event::Selected(run), cx);
@@ -121,6 +139,19 @@ impl Galaius {
             });
         })
         .detach();
+    }
+
+    /// A project he opened whose conversation is looked for, or could not be.
+    pub(crate) fn sought(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (language, seeking) = (self.language, self.seeking.as_ref().filter(|_| self.in_project && self.state.selected.is_none())?);
+        let Some(error) = seeking else { return Some(self.skeleton().into_any_element()) };
+        let why = fill(language.not_updated(), error_words(error, false, language));
+        let again = cx.listener(|view, _: &ClickEvent, _, cx| {
+            if let Some(project) = view.state.project.clone() {
+                view.seek_main(project, cx);
+            }
+        });
+        Some(div().absolute().inset_0().p(self.theme.size.s16).flex().items_center().justify_center().child(self.unread("project-unread", why, language, again)).into_any_element())
     }
 
     /// The open conversation left for his projects.
@@ -171,14 +202,20 @@ impl Galaius {
                 let turn = turn.await;
                 let told = view.update(cx, |view, cx| {
                     let beside = &mut view.beside;
-                    beside.known = true;
-                    if let Ok(page) = requests {
-                        beside.asks(page);
+                    beside.unread = None;
+                    match requests {
+                        Ok(page) => {
+                            beside.known_asked = true;
+                            beside.asks(page);
+                        }
+                        Err(error) => beside.unread = Some(error),
                     }
                     if let Ok(turn) = turn {
                         beside.turn = Some(turn);
                     }
+                    let workers = workers.map_err(|error| beside.unread = Some(error));
                     if let Ok(mut workers) = workers {
+                        beside.known = true;
                         workers.retain(|worker| worker.stands().is_some_and(|state| !state.ended()));
                         // The agent he talks to first, then the others in the order they began.
                         let open = view.state.selected_conversation().cloned();
@@ -492,7 +529,14 @@ impl Galaius {
             .collect();
         let (many, waiting) = (beside.workers.len(), beside.waiting());
         let count = (many > 0).then(|| if waiting > 0 { format!("{many} · {}", fill(language.in_wait(), waiting)) } else { many.to_string() });
-        let known = beside.known;
+        let (known_asked, known, failed) = (beside.known_asked, beside.known, beside.unread.is_some());
+        let unread = beside.unread.as_ref().map(|error| fill(language.not_updated(), error_words(error, false, language)));
+        let unread = unread.map(|why| self.unread("side-unread", why, language, cx.listener(|view, _: &ClickEvent, _, cx| {
+            if let Some(open) = view.state.selected.clone() {
+                view.read_beside(open, cx);
+                cx.notify();
+            }
+        })));
         div()
             .id("side-asked")
             .size_full()
@@ -500,10 +544,13 @@ impl Galaius {
             .flex()
             .flex_col()
             .child(self.side_title(language.your_requests(), None).pb(size.s4))
-            .when(known && asked.is_empty(), |side| side.child(div().text_color(colour.text_weak).child(language.nothing_requested())))
+            .children(unread)
+            .when(!known_asked && !failed, |side| side.child(div().w_full().h(px(76.0)).overflow_hidden().child(self.places(32.0))))
+            .when(known_asked && asked.is_empty(), |side| side.child(div().text_color(colour.text_weak).child(language.nothing_requested())))
             .children(asked)
             .when(beside.earlier.is_some(), |side| side.child(div().flex().pl(px(20.0)).pt(size.s4).child(self.link("earlier", language.earlier()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.read_earlier(cx))))))
             .child(self.side_title(language.at_work(), count).pt(size.s16).pb(size.s8))
+            .when(!known && !failed, |side| side.child(div().w_full().h(px(76.0)).overflow_hidden().child(self.places(32.0))))
             .when(known && many == 0, |side| side.child(div().text_color(colour.text_weak).child(language.nobody())))
             .children(workers)
             .when(many > shown, |side| {

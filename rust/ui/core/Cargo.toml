@@ -25,7 +25,9 @@ web-time = "1"
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-ureq = { version = "3", features = ["json"] }
+# One connection for every read (HTTP/2), its answers compressed; the certificates and the cipher library `ureq` has in the desktop crate.
+reqwest = { version = "0.12", default-features = false, features = ["gzip", "http2", "rustls-tls-webpki-roots", "system-proxy"] }
+tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
 sha2 = "0.10"
 futures-channel = "0.3"
 

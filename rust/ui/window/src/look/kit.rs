@@ -67,6 +67,21 @@ pub trait Drawn {
         ring::working(edge, tint).into_any_element()
     }
 
+    /// Beside a name: what stands under it is what was kept, the server is being asked.
+    fn updating(&self, id: impl Into<ElementId>, language: Language) -> Stateful<Div> {
+        let (size, colour) = (&self.theme().size, self.theme().colour);
+        let words = div().text_size(size.caption).line_height(size.caption_line).font_weight(FontWeight::NORMAL).text_color(colour.text_weak).child(language.updating());
+        div().id(id).flex_none().flex().items_center().gap(size.s4).child(self.turning(14.0, colour.text_weak)).child(words).tooltip(move |_, cx| cx.new(|_| Said(language.kept_shown().into(), px(0.0))).into())
+    }
+
+    /// A read that did not come, and the key that asks it again (`again`: what its press does).
+    fn unread(&self, id: &'static str, why: String, language: Language, again: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+        let (size, colour) = (&self.theme().size, self.theme().colour);
+        let whole = why.clone();
+        let words = div().id((id, 0usize)).min_w_0().truncate().text_color(colour.warning).child(why).tooltip(move |_, cx| cx.new(|_| Said(whole.clone(), px(0.0))).into());
+        div().min_w_0().flex().items_center().gap(size.s12).child(words).child(self.link((id, 1usize), language.retry()).flex_none().on_press(again))
+    }
+
     /// A key: `strong`, the one to press.
     fn button(&self, id: impl Into<ElementId>, words: impl Into<SharedString>, strong: bool) -> Stateful<Div> {
         let (size, colour) = (&self.theme().size, self.theme().colour);

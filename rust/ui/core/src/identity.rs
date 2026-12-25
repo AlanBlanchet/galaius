@@ -68,6 +68,10 @@ impl Ask for Wears {
     fn path(&self) -> String {
         "/identity".into()
     }
+
+    fn keeps(&self) -> bool {
+        true
+    }
 }
 
 /// A file its look names.
@@ -79,6 +83,10 @@ impl Ask for Part {
 
     fn path(&self) -> String {
         format!("/identity/{}", encode(&self.0))
+    }
+
+    fn keeps(&self) -> bool {
+        true
     }
 
     fn read(reply: Reply) -> Result<Vec<u8>, Error> {

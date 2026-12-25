@@ -1,9 +1,9 @@
-//! A computer: calls on threads of their own, files readable by their user alone, the sign-in through the system browser.
+//! A computer: every call on one line to its server, files readable by their user alone, the sign-in through the system browser.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_channel::oneshot;
 use futures_util::FutureExt;
@@ -15,10 +15,39 @@ use crate::tokens::Theme;
 use crate::words::Language;
 
 /// The largest answer read.
-const ANSWER_LIMIT: u64 = 64 << 20;
+const ANSWER_LIMIT: usize = 64 << 20;
+/// How long a connection may take to stand.
+const CONNECT_LIMIT: Duration = Duration::from_secs(20);
+/// The bytes on their way at once, to one answer and to all: on a far server the smaller default holds an answer back.
+const WINDOW: u32 = 4 << 20;
+/// A silent line is asked whether it still stands this often, and is given up after `GONE`: a computer that slept, or
+/// changed network, reads on a new one.
+const PULSE: Duration = Duration::from_secs(15);
+const GONE: Duration = Duration::from_secs(20);
 
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(CALL_LIMIT)).http_status_as_error(false).build().into());
 static STARTED: OnceLock<Instant> = OnceLock::new();
+
+/// The line to the server. One connection carries every call (HTTP/2) and stays open: on a slow line each new one costs
+/// three round trips before its first byte.
+struct Line {
+    calls: reqwest::Client,
+    runtime: tokio::runtime::Runtime,
+}
+
+static LINE: LazyLock<Line> = LazyLock::new(|| Line {
+    calls: reqwest::Client::builder()
+        .timeout(CALL_LIMIT)
+        .connect_timeout(CONNECT_LIMIT)
+        .pool_idle_timeout(None)
+        .http2_initial_stream_window_size(WINDOW)
+        .http2_initial_connection_window_size(WINDOW)
+        .http2_keep_alive_interval(PULSE)
+        .http2_keep_alive_timeout(GONE)
+        .http2_keep_alive_while_idle(true)
+        .build()
+        .expect("the program's own certificates"),
+    runtime: tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("calls").enable_all().build().expect("threads for the calls"),
+});
 
 #[derive(Debug, Clone, Copy)]
 pub struct Native;
@@ -30,13 +59,14 @@ impl Default for Native {
     }
 }
 
-impl From<ureq::Error> for Error {
-    fn from(error: ureq::Error) -> Self {
-        match error {
-            ureq::Error::StatusCode(status) => Self::refusal(status, &[]),
-            ureq::Error::Json(why) => Self::Unreadable(why.to_string()),
-            other => Self::Network(other.to_string()),
+impl From<reqwest::Error> for Error {
+    fn from(error: reqwest::Error) -> Self {
+        // The cause is under the call's own words (« error sending request »).
+        let mut why: &dyn std::error::Error = &error;
+        while let Some(under) = why.source() {
+            why = under;
         }
+        Self::Network(why.to_string())
     }
 }
 
@@ -44,23 +74,63 @@ impl From<ureq::Error> for Error {
 fn aside<T: Send + 'static>(work: impl FnOnce() -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
     let (done, answer) = oneshot::channel();
     std::thread::spawn(move || done.send(work()));
+    ended(answer)
+}
+
+fn ended<T: Send + 'static>(answer: oneshot::Receiver<Result<T, Error>>) -> Pending<Result<T, Error>> {
     async move { answer.await.unwrap_or_else(|_| Err(Error::Network("the call ended without an answer".into()))) }.boxed_local()
 }
 
-fn send(call: Call) -> Result<Reply, Error> {
-    let mut request = ureq::http::Request::builder().uri(&call.url).method(call.write.as_ref().map_or("GET", |(method, _)| method));
-    for (name, value) in &call.headers {
-        request = request.header(*name, value);
+async fn send(call: Call) -> Result<Reply, Error> {
+    let method = call.write.as_ref().map_or("GET", |(method, _)| method);
+    let mut request = LINE.calls.request(reqwest::Method::from_bytes(method.as_bytes()).map_err(|why| Error::Network(why.to_string()))?, &call.url);
+    for (name, value) in call.headers {
+        request = request.header(name, value);
     }
-    let request = request.body(call.write.map(|(_, bytes)| bytes).unwrap_or_default()).map_err(|error| Error::Network(error.to_string()))?;
-    let mut answer = AGENT.run(request)?;
-    let cookies = answer.headers().get_all("set-cookie").iter().filter_map(|value| Some(value.to_str().ok()?.split(';').next()?.to_owned())).collect();
-    Ok(Reply { status: answer.status().as_u16(), body: answer.body_mut().with_config().limit(ANSWER_LIMIT).read_to_vec()?, cookies: Some(cookies) })
+    if let Some((_, bytes)) = call.write {
+        request = request.body(bytes);
+    }
+    let mut answer = request.send().await?;
+    let said = |name: &str| answer.headers().get_all(name).iter().filter_map(|value| Some(value.to_str().ok()?.to_owned())).collect::<Vec<_>>();
+    let cookies = said("set-cookie").iter().filter_map(|value| Some(value.split(';').next()?.to_owned())).collect();
+    let (status, version) = (answer.status().as_u16(), said("etag").pop());
+    let mut body = Vec::new();
+    while let Some(part) = answer.chunk().await? {
+        if body.len() + part.len() > ANSWER_LIMIT {
+            return Err(Error::Unreadable("an answer past the largest one read".into()));
+        }
+        body.extend_from_slice(&part);
+    }
+    Ok(Reply { status, body, cookies: Some(cookies), version })
+}
+
+/// The same awaited on this thread: what is asked beside the drawing.
+pub fn send_now(call: Call) -> Result<Reply, Error> {
+    LINE.runtime.block_on(send(call))
+}
+
+/// A read nobody waits for any more: it ends, and leaves the line to the others.
+struct Awaited(tokio::task::AbortHandle);
+
+impl Drop for Awaited {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 impl Transport for Native {
     fn call<T: Send + 'static>(&self, call: Call, read: impl FnOnce(Reply) -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
-        aside(move || send(call).and_then(read))
+        let (done, answer) = oneshot::channel();
+        // A write goes on to its end.
+        let reads = call.write.is_none();
+        let going = LINE.runtime.spawn(async move { drop(done.send(send(call).await.and_then(read))) });
+        let awaited = reads.then(|| Awaited(going.abort_handle()));
+        async move {
+            let answer = ended(answer).await;
+            drop(awaited);
+            answer
+        }
+        .boxed_local()
     }
 }
 
@@ -75,6 +145,17 @@ impl Store for Native {
 
     fn remove(&self, key: &str) {
         let _ = path(key).map(std::fs::remove_file);
+    }
+
+    fn clear(&self, folder: &str, older: Duration) {
+        let Some(files) = path(folder).and_then(|folder| std::fs::read_dir(folder).ok()) else { return };
+        let now = SystemTime::now();
+        for file in files.flatten() {
+            let age = file.metadata().and_then(|about| about.modified()).ok().and_then(|at| now.duration_since(at).ok()).unwrap_or_default();
+            if age >= older {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
     }
 }
 

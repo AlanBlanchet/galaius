@@ -43,6 +43,10 @@ impl<T: Listed> Ask for All<T> {
     fn path(&self) -> String {
         format!("/workspaces/{}/{}", encode(&self.workspace), T::PATH)
     }
+
+    fn keeps(&self) -> bool {
+        true
+    }
 }
 
 /// An answer that names its rows' field, as the rows.

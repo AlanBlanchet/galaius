@@ -236,17 +236,22 @@ pub enum MediaKind {
 impl Media {
     /// What asks for its bytes, as `run` shows it.
     pub fn bytes(&self, run: &str) -> Bytes {
-        Bytes(if self.src.is_empty() { format!("/agent-runs/{}/media/{}", encode(run), encode(&self.name)) } else { self.src.trim_start_matches("/v1").to_owned() })
+        Bytes::at(if self.src.is_empty() { format!("/agent-runs/{}/media/{}", encode(run), encode(&self.name)) } else { self.src.trim_start_matches("/v1").to_owned() })
     }
 }
 
 /// The bytes at an address under `/v1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Bytes(String);
+pub struct Bytes(String, bool);
 
 impl Bytes {
     pub fn at(path: String) -> Self {
-        Self(path)
+        Self(path, false)
+    }
+
+    /// The same, small and drawn at every start: kept.
+    pub fn kept(path: String) -> Self {
+        Self(path, true)
     }
 }
 
@@ -255,6 +260,10 @@ impl Ask for Bytes {
 
     fn path(&self) -> String {
         self.0.clone()
+    }
+
+    fn keeps(&self) -> bool {
+        self.1
     }
 
     fn read(reply: Reply) -> Result<Vec<u8>, Error> {
@@ -471,9 +480,13 @@ pub struct StepsRead {
     pub steps: Vec<StepRead>,
 }
 
-/// The questions a UI asks: each a struct of what it needs, its path and the type of its answer.
+/// The questions a UI asks: each a struct of what it needs, its path and the type of its answer. `@kept`: its last answer
+/// is kept (`Ask::keeps`); with a field in brackets, only while that one says nothing.
 macro_rules! asks {
-    ($($(#[$doc:meta])* $name:ident { $($field:ident: $type:ty),* $(,)? } -> $answer:ty = |$ask:ident| $path:expr;)*) => {$(
+    (@keeps $ask:ident) => { false };
+    (@keeps $ask:ident kept) => { true };
+    (@keeps $ask:ident kept $unless:ident) => { $ask.$unless.is_none() };
+    ($($(#[$doc:meta])* $(@$kept:ident $(($unless:ident))?)? $name:ident { $($field:ident: $type:ty),* $(,)? } -> $answer:ty = |$ask:ident| $path:expr;)*) => {$(
         $(#[$doc])*
         #[derive(Debug, Clone, PartialEq)]
         pub struct $name { $(pub $field: $type),* }
@@ -484,6 +497,11 @@ macro_rules! asks {
             fn path(&self) -> String {
                 let $ask = self;
                 $path
+            }
+
+            fn keeps(&self) -> bool {
+                let _ask = self;
+                asks!(@keeps _ask $($kept $($unless)?)?)
             }
         }
     )*};
@@ -673,7 +691,7 @@ impl Images {
     }
 
     fn at(kind: &str, id: &str, edge: u32, digest: &str) -> Option<Bytes> {
-        Some(Bytes(format!("/images/{kind}/{}/{edge}?v={}", encode(id), encode(digest))))
+        Some(Bytes::kept(format!("/images/{kind}/{}/{edge}?v={}", encode(id), encode(digest))))
     }
 }
 
@@ -685,42 +703,42 @@ const REQUESTS: u32 = 4;
 
 asks! {
     /// Which pictures there are.
-    AllImages {} -> Images = |_ask| "/images".to_owned();
+    @kept AllImages {} -> Images = |_ask| "/images".to_owned();
     /// What he asked in `run`, `before` a page's `next` (None: the newest).
-    Requests { workspace: String, run: String, before: Option<String> } -> RequestPage
+    @kept(before) Requests { workspace: String, run: String, before: Option<String> } -> RequestPage
         = |ask| {
             let before = ask.before.as_deref().map(|before| format!("&before={}", encode(before))).unwrap_or_default();
             format!("/workspaces/{}/project-conversations/{}/requests?limit={REQUESTS}{before}", encode(&ask.workspace), encode(&ask.run))
         };
     /// The ways into his chats.
-    ChannelsAsked {} -> crate::lists::Channels = |_ask| "/account/channels".to_owned();
+    @kept ChannelsAsked {} -> crate::lists::Channels = |_ask| "/account/channels".to_owned();
     /// Whether what he says can be written down.
-    HearsAsked { workspace: String } -> Hears = |ask| format!("/workspaces/{}/transcriptions/ready", encode(&ask.workspace));
+    @kept HearsAsked { workspace: String } -> Hears = |ask| format!("/workspaces/{}/transcriptions/ready", encode(&ask.workspace));
     /// What works on the newest request of `run`.
-    TurnAsked { workspace: String, run: String } -> Turn
+    @kept TurnAsked { workspace: String, run: String } -> Turn
         = |ask| format!("/workspaces/{}/project-conversations/{}/turn", encode(&ask.workspace), encode(&ask.run));
     /// The agents `runs` on one computer.
     Workers { workspace: String, machine: String, runs: Vec<String> } -> Vec<Worker>
         = |ask| format!("/workspaces/{}/machines/{}/agents?{}", encode(&ask.workspace), encode(&ask.machine), ask.runs.iter().map(|run| format!("run={}", encode(run))).collect::<Vec<_>>().join("&"));
     /// Every agent a conversation started, as the server keeps them: where its PC does not say.
-    Crew { workspace: String, run: String } -> Vec<Worker>
+    @kept Crew { workspace: String, run: String } -> Vec<Worker>
         = |ask| format!("/workspaces/{}/project-conversations/{}/agents", encode(&ask.workspace), encode(&ask.run));
     /// His computers, for one project.
-    Placements { workspace: String, project: String } -> Vec<Placement>
+    @kept Placements { workspace: String, project: String } -> Vec<Placement>
         = |ask| format!("/workspaces/{}/projects/{}/placements", encode(&ask.workspace), encode(&ask.project));
     /// Who works on a project.
-    Team { workspace: String, project: String } -> ProjectTeam
+    @kept Team { workspace: String, project: String } -> ProjectTeam
         = |ask| format!("/workspaces/{}/projects/{}/team", encode(&ask.workspace), encode(&ask.project));
     /// What the next turn of `run` runs on.
-    RunsOnAsked { workspace: String, machine: String, run: String } -> RunsOn
+    @kept RunsOnAsked { workspace: String, machine: String, run: String } -> RunsOn
         = |ask| format!("{}/choice", Channel::Pc(ask.machine.clone()).path(&ask.workspace, &ask.run));
     /// His conversations as his « Tous » list says them, latest activity first: the page at or past `before` (the last
     /// row's `updated_at`; None: the top), only the ones holding every word of `query` (the server searches every one), of
     /// one `project` or of all.
-    Listing { workspace: String, project: Option<String>, query: String, before: Option<DateTime<Utc>> } -> Vec<Conversation>
+    @kept(before) Listing { workspace: String, project: Option<String>, query: String, before: Option<DateTime<Utc>> } -> Vec<Conversation>
         = |ask| format!("{}?{}", list_path(&ask.workspace, ask.project.as_deref()), list_query(&ask.query, ask.before, Some(LIST_PAGE)));
     /// How many rows that list holds in all.
-    Counting { workspace: String, project: Option<String>, query: String } -> ConversationCount
+    @kept Counting { workspace: String, project: Option<String>, query: String } -> ConversationCount
         = |ask| format!("{}/count?{}", list_path(&ask.workspace, ask.project.as_deref()), list_query(&ask.query, None, None));
     /// A conversation's newest page, found by its id.
     FirstPage { workspace: String, run: String } -> StreamPage
@@ -741,7 +759,7 @@ asks! {
     LatestSteps { workspace: String, run: String, since: f64, limit: usize } -> StepsRead
         = |ask| format!("/workspaces/{}/agent-runs/{}?since={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.since, ask.limit);
     /// All that is known of `run`, with `limit` of its steps from number `from` on.
-    RunWhole { workspace: String, run: String, from: usize, limit: usize } -> crate::runs::Run
+    @kept RunWhole { workspace: String, run: String, from: usize, limit: usize } -> crate::runs::Run
         = |ask| format!("/workspaces/{}/agent-runs/{}?from={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.from, ask.limit);
     /// Step `index` of `run`, its texts whole.
     WholeStep { workspace: String, run: String, index: usize } -> StepRead

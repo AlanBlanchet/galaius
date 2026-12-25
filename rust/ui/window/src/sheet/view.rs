@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use chrono::Utc;
+use futures_util::FutureExt as _;
 use galaius_ui_core::client::Error;
 use galaius_ui_core::platform::{Here, Platform};
 use galaius_ui_core::roster;
@@ -20,7 +21,7 @@ use crate::board::{Leads, Press};
 use crate::brand::{Logos, Worn};
 use crate::kit::{Drawn, Pressed as _};
 use crate::theme::Theme;
-use crate::view::{error_words, faithful, HisReads, Words as Said};
+use crate::view::{error_words, faithful, HisReads, Words as Said, LATE};
 use crate::words::{fill, Language, Words as _};
 
 /// The list beside a place's parts, a line's face, and how wide a meter is.
@@ -80,6 +81,11 @@ pub struct Sheet<P: Place> {
     data: P::Data,
     reading: HashMap<String, Task<()>>,
     errors: HashMap<String, Error>,
+    /// The reads that answered; true: with what is kept from an earlier time, the server not having said yet what is so now.
+    answered: HashMap<String, bool>,
+    /// What stands from an earlier time is said to be so: the server takes its time.
+    late: bool,
+    waking: Task<()>,
     written: HashMap<String, Written>,
     /// What closes what stands over the page, as last drawn.
     close: Act<P::Data>,
@@ -120,6 +126,9 @@ impl<P: Place> Sheet<P> {
             data: P::Data::default(),
             reading: HashMap::new(),
             errors: HashMap::new(),
+            answered: HashMap::new(),
+            late: false,
+            waking: Task::ready(()),
             written: HashMap::new(),
             close: Act::Rest,
             enters: HashMap::new(),
@@ -155,7 +164,18 @@ impl<P: Place> Sheet<P> {
     /// What it reads where he is: the ones not under way begin, the ones of another page end.
     fn settle(&mut self, cx: &mut Context<Self>) {
         let Some(reads) = self.ground.reads.clone() else { return };
-        let wanted = self.on(self.narrow, cx, P::reads);
+        // What a read said last stands until its server answers; what stands may lead to more reads.
+        let wanted = loop {
+            let wanted = self.on(self.narrow, cx, P::reads);
+            let kept: Vec<_> = wanted.iter().filter(|read| !self.answered.contains_key(&read.key)).filter_map(|read| Some((read.key.clone(), (read.ask)(reads.kept()).now_or_never()?.ok()?))).collect();
+            if kept.is_empty() {
+                break wanted;
+            }
+            for (key, put) in kept {
+                self.answered.insert(key, true);
+                put(&mut self.data);
+            }
+        };
         self.reading.retain(|key, _| wanted.iter().any(|read| read.key == *key));
         self.errors.retain(|key, _| wanted.iter().any(|read| read.key == *key));
         for read in wanted {
@@ -181,6 +201,7 @@ impl<P: Place> Sheet<P> {
         match answer {
             Ok(put) => {
                 self.errors.remove(key);
+                self.answered.insert(key.to_owned(), false);
                 put(&mut self.data);
                 self.settle(cx);
             }
@@ -189,6 +210,27 @@ impl<P: Place> Sheet<P> {
             Err(error) => drop(self.errors.insert(key.to_owned(), error)),
         }
         cx.notify();
+    }
+
+    /// Something it asked for has neither come nor failed.
+    fn comes(&self) -> bool {
+        self.errors.is_empty() || self.reading.keys().any(|key| !self.answered.contains_key(key) && !self.errors.contains_key(key))
+    }
+
+    /// What it shows is from an earlier time, and the server has been asked for a while.
+    fn updates(&self) -> bool {
+        self.late && self.reading.keys().any(|key| self.answered.get(key) == Some(&true) && !self.errors.contains_key(key))
+    }
+
+    /// Why what he looks at is not what the server says now, with a way to ask again.
+    fn failed(&self, id: &'static str, cx: &mut Context<Self>) -> Option<Div> {
+        let language = self.ground.language;
+        let why = fill(language.not_updated(), error_words(self.errors.values().next()?, false, language));
+        Some(self.unread(id, why, language, cx.listener(|sheet, _: &ClickEvent, _, cx| {
+            sheet.errors.clear();
+            sheet.again(cx);
+            cx.notify();
+        })))
     }
 
     fn again(&mut self, cx: &mut Context<Self>) {
@@ -656,7 +698,7 @@ impl<P: Place> Sheet<P> {
             })
             .children(refusal.map(|why| why.when(panel, |why| why.px(size.s12).pb(size.s8))))
             .when(!part.hint.is_empty(), |drawn| drawn.child(div().when(panel, |hint| hint.px(size.s12).pb(size.s8)).text_color(colour.text_weak).child(part.hint.clone())))
-            .when(part.waits, |drawn| drawn.child(div().w_full().h(px(152.0)).overflow_hidden().child(self.places(52.0))))
+            .when(part.waits && self.comes(), |drawn| drawn.child(div().w_full().h(px(152.0)).overflow_hidden().child(self.places(52.0))))
             .child(if cards.is_some() {
                 // The last ones alone in their line keep a card's width.
                 let least = cards.unwrap_or_default();
@@ -757,6 +799,7 @@ impl<P: Place> Sheet<P> {
                 )
             })
             .children(refusal)
+            .children(self.updates().then(|| div().flex().child(self.updating("sheet-updating", self.ground.language))))
             .when(!tabs.is_empty(), |head| head.child(div().w_full().flex().flex_wrap().border_b_1().border_color(colour.border).children(tabs)))
     }
 
@@ -828,7 +871,8 @@ impl<P: Place> Sheet<P> {
             .border_color(colour.border)
             .shadow_lg()
             .child(div().flex().items_center().gap(size.s12).child(div().flex_1().min_w_0().truncate().font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(over.title.clone())).child(close))
-            .child(div().id("over-items").min_h_0().overflow_y_scroll().flex().flex_col().gap(size.s12).when(over.waits, |list| list.child(div().w_full().h(px(152.0)).overflow_hidden().child(self.places(52.0)))).children(items))
+            .child(div().id("over-items").min_h_0().overflow_y_scroll().flex().flex_col().gap(size.s12).when(over.waits && self.comes(), |list| list.child(div().w_full().h(px(152.0)).overflow_hidden().child(self.places(52.0)))).children(items))
+            .children(self.failed("over-unread", cx))
             .children(refusal)
             .when(!keys.is_empty(), |card| card.child(div().flex().flex_wrap().justify_end().gap(size.s8).children(keys)));
         self.layer("over-page", over.close.clone(), card, cx)
@@ -837,7 +881,7 @@ impl<P: Place> Sheet<P> {
 
 impl<P: Place> Render for Sheet<P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (size, colour, language) = (self.ground.theme.size, self.ground.theme.colour, self.ground.language);
+        let size = self.ground.theme.size;
         let narrow = window.viewport_size().width <= size.phone;
         if self.narrow != narrow {
             self.narrow = narrow;
@@ -847,7 +891,7 @@ impl<P: Place> Render for Sheet<P> {
         self.enters.clear();
         let page = self.on(narrow, cx, P::page);
         let edge = size.s16;
-        let error = self.errors.values().next().map(|error| fill(language.not_updated(), error_words(error, false, language)));
+        let failed = self.failed("unread", cx);
         let head = self.head(&page, narrow, cx);
         // On a phone the list, or the one he chose in it.
         let alone = page.chosen.is_none() && page.parts.is_empty();
@@ -877,13 +921,7 @@ impl<P: Place> Render for Sheet<P> {
                         .flex_col()
                         .gap(size.s24)
                         .child(head)
-                        .children(error.map(|words| {
-                            div().flex().items_center().gap(size.s12).text_color(colour.warning).child(words).child(self.link("again", language.retry()).on_press(cx.listener(|sheet, _: &ClickEvent, _, cx| {
-                                sheet.errors.clear();
-                                sheet.again(cx);
-                                cx.notify();
-                            })))
-                        }))
+                        .children(failed)
                         .child(div().w_full().flex().gap(size.s16).children(aside.map(|aside| div().flex_none().w(if narrow { relative(1.0).into() } else { DefiniteLength::from(px(ASIDE)) }).child(aside))).when(!narrow || !alone, |row| row.child(parts))),
                 ),
             )
@@ -920,6 +958,14 @@ impl<P: Place> Room for Entity<Sheet<P>> {
         self.update(cx, |sheet, cx| {
             let address = address.unwrap_or_else(|| sheet.address.clone());
             sheet.reading.clear();
+            sheet.late = false;
+            sheet.waking = cx.spawn(async move |sheet, cx| {
+                cx.background_executor().timer(LATE).await;
+                let _ = sheet.update(cx, |sheet, cx| {
+                    sheet.late = true;
+                    cx.notify();
+                });
+            });
             sheet.go(address, cx);
         });
     }
@@ -942,7 +988,7 @@ impl<P: Place> Room for Entity<Sheet<P>> {
         self.update(cx, |sheet, cx| {
             // Another person holds nothing of the one before.
             if sheet.ground.reads.as_ref().zip(ground.reads.as_ref()).is_some_and(|(held, now)| held.workspace() != now.workspace()) {
-                (sheet.data, sheet.errors) = (P::Data::default(), HashMap::new());
+                (sheet.data, sheet.errors, sheet.answered) = (P::Data::default(), HashMap::new(), HashMap::new());
             }
             if sheet.ground.language != ground.language {
                 sheet.written.clear();

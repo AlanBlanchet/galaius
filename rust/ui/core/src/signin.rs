@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::api::WindowSession;
 pub use crate::client::random;
 use crate::client::{Error, Server, Session};
-use crate::platform::{Here, Kept, Platform};
+use crate::platform::{send_now, Call, Here, Kept, Platform};
 use crate::tokens::{Theme, Tokens};
 use crate::words::Language;
 
@@ -146,7 +146,8 @@ pub fn sign_in(server: &Server, theme: Theme, open: impl FnOnce(&str) -> std::io
 
 fn exchange(server: &Server, code: &str, verifier: &str) -> Result<WindowSession, Error> {
     let body = format!("{{\"code\":{},\"verifier\":{}}}", serde_json::Value::from(code), serde_json::Value::from(verifier));
-    Ok(ureq::post(&format!("{}/v1/auth/window/token", server.as_str())).header("content-type", "application/json").send(body.as_bytes())?.body_mut().read_json()?)
+    let url = format!("{}/v1/auth/window/token", server.as_str());
+    send_now(Call { url, headers: vec![("content-type", "application/json".into())], write: Some(("POST", body.into_bytes())) })?.taken()?.json()
 }
 
 /// The system browser on `url`.

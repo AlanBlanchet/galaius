@@ -39,6 +39,11 @@ impl<P: Platform, C: Clock> Reads<P, C> {
         Self { client, clock, workspace, ahead: Rc::default() }
     }
 
+    /// The same reads, answered at once by what is kept of his: what a screen opens on before the server's answer.
+    pub fn kept(&self) -> Self {
+        Self { client: self.client.kept(), ..self.clone() }
+    }
+
     pub fn workspace(&self) -> &str {
         &self.workspace
     }
