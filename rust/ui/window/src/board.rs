@@ -128,17 +128,34 @@ fn connector_page(id: &str) -> String {
     format!("#connectors/{}", id.replace(':', "%3A"))
 }
 
-/// The marks no picture is given of: the generic kinds, and the names whose logo is not ours to show.
-const DRAWN: [(&str, IconName); 9] = [
+/// The marks no picture is given of: the generic kinds, and the names whose logo waits for its owner's leave.
+const DRAWN: [(&str, IconName); 26] = [
     ("object_storage.azure_blob", IconName::Database),
     ("object_storage.s3_compatible", IconName::Archive),
     ("mail_server", IconName::Inbox),
     ("ssh_server", IconName::SquareTerminal),
     ("workspace_storage", IconName::HardDrive),
     ("onedrive", IconName::Cloud),
-    ("sharepoint", IconName::Building2),
-    ("microsoft", IconName::Building2),
+    ("sharepoint", IconName::Building),
+    ("microsoft", IconName::Building),
     ("hubspot", IconName::Users),
+    ("asana", IconName::ListChecks),
+    ("calendly", IconName::CalendarClock),
+    ("canva", IconName::Palette),
+    ("clickup", IconName::ListChecks),
+    ("cloudflare", IconName::ShieldCheck),
+    ("docusign", IconName::Signature),
+    ("figma", IconName::Shapes),
+    ("intercom", IconName::MessageSquare),
+    ("make", IconName::Workflow),
+    ("monday", IconName::SquareKanban),
+    ("paypal", IconName::Wallet),
+    ("pennylane", IconName::Receipt),
+    ("pipedrive", IconName::Funnel),
+    ("qonto", IconName::Landmark),
+    ("sentry", IconName::Bug),
+    ("stripe", IconName::CreditCard),
+    ("vercel", IconName::Globe),
 ];
 
 /// A place's name; the ones that are no one's product, in his language.

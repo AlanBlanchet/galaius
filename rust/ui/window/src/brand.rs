@@ -29,9 +29,10 @@ const FACES: [(&str, &[u8]); 2] = built_in!("../brand/fonts/": "mono/regular.ttf
 gpui_kit::assets::icon_assets!(
     pub Icons,
     [
-        Archive, ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, Bot, Building, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, CircleQuestionMark, CircleStop, Close, Cloud, Copy, Database, ExternalLink, Eye, EyeOff, File, Folder, HardDrive, House, Inbox, Info,
-        KeyRound, LibraryBig, Link, LoaderCircle, LogOut, Mail, MessageCircle, MessageSquareText, Minus, Monitor, Moon, Paperclip, Pause, Plug, Plus, RefreshCw, Search, Settings, ShieldCheck, Square, SquarePen, SquareTerminal, Sun, Trash,
-        TriangleAlert, UserPlus, UserRound, Users, Wallet
+        Archive, ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, Bot, Bug, Building, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, CircleQuestionMark, CircleStop, Close, Cloud, Copy, CreditCard,
+        Database, ExternalLink, Eye, EyeOff, File, Folder, Funnel, Globe, HardDrive, House, Inbox, Info, KeyRound, Landmark, LibraryBig, Link, ListChecks, LoaderCircle, LogOut, Mail, MessageCircle,
+        MessageSquare, MessageSquareText, Minus, Monitor, Moon, Palette, Paperclip, Pause, Plug, Plus, Receipt, RefreshCw, Search, Settings, Shapes, ShieldCheck, Signature, Square, SquareKanban, SquarePen,
+        SquareTerminal, Sun, Trash, TriangleAlert, UserPlus, UserRound, Users, Wallet, Workflow
     ]
 );
 
