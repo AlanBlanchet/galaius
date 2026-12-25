@@ -65,7 +65,7 @@ fn noted(record: &Signature, language: Language) -> Option<String> {
     Some(fill(words, &record.service))
 }
 
-/// Where it stands, and what his press does.
+/// Where it stands (none before it left: the item's own kind says it), and what his press does.
 fn stands(record: &Signature, language: Language) -> (String, Option<String>) {
     let service = record.service.as_str();
     let named = |words: &str| Some(fill(words, service));
@@ -74,9 +74,9 @@ fn stands(record: &Signature, language: Language) -> (String, Option<String>) {
             record.mail_waits().map_or_else(|| language.sign_yours().to_owned(), |mail| fill(language.sign_before_mail(), &mail.to)),
             named(language.sign_yours_how()),
         ),
-        Step::Joins => (language.to_sign().into(), Some(language.sign_once_joined().into())),
-        Step::Opens => (language.to_sign().into(), named(language.sign_drop_there())),
-        Step::Sends => (language.to_sign().into(), named(language.sign_leaves_here())),
+        Step::Joins => (String::new(), Some(language.sign_once_joined().into())),
+        Step::Opens => (String::new(), named(language.sign_drop_there())),
+        Step::Sends => (String::new(), named(language.sign_leaves_here())),
         Step::YoursFirst => (language.sign_waits_you().into(), None),
         Step::Others => (language.sign_waits().into(), None),
         Step::FileMissing => (language.sign_waits_file().into(), None),
@@ -304,7 +304,7 @@ impl Opened {
             _ => {}
         }
         if step.takes_file() {
-            keys.push(key("give", language.sign_give().into(), step != Step::Yours).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.pick_signed(window, cx))));
+            keys.push(key("give", language.sign_give().into(), step == Step::FileMissing).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.pick_signed(window, cx))));
         }
         if signing.unproven.is_some() {
             keys.push(key("anyway", language.sign_anyway().into(), false).on_press(cx.listener(|view, _: &ClickEvent, window, cx| {
@@ -317,11 +317,11 @@ impl Opened {
             keys.push(deed("stop", if step == Step::Yours { language.sign_not_needed() } else { language.stop() }, false, Deed::Stop, cx));
         }
         let (title, how) = stands(record, language);
-        let title = if record.test { format!("{title} · {}", language.sign_test()) } else { title };
+        let title = [title, record.test.then(|| language.sign_test().to_owned()).unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
         let signers = record.signers.iter().map(|signer| if signer.email.is_empty() { signer.name.clone() } else { format!("{} ({})", signer.name, signer.email) }).collect::<Vec<_>>().join(", ");
         let tint = if step == Step::Signed { colour.success } else { colour.text_strong };
         Some(
-            bar.child(div().font_weight(FontWeight::BOLD).text_color(tint).child(title))
+            bar.when(!title.is_empty(), |bar| bar.child(div().font_weight(FontWeight::BOLD).text_color(tint).child(title)))
                 .when(!signers.is_empty(), |bar| bar.child(quiet(fill(language.sign_who(), signers))))
                 .when(!keys.is_empty(), |bar| bar.child(div().flex().flex_wrap().gap(size.s8).children(keys)))
                 .children(how.map(quiet))

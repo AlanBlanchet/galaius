@@ -332,7 +332,10 @@ pub fn his(allowed: &[Connector], places: &Sources, saved: &[Saved], name: impl 
         }
     }
     // A service he signed in to by its name. An address his agents call is his organisation's, and shown there.
-    rows.extend(left.into_iter().filter(|row| !row.id.starts_with("api:") && (row.connected || row.account.is_some())).cloned());
+    // The tools it brought are the same one, named again.
+    let services: Vec<&str> = left.iter().filter(|row| row.id.starts_with("service:")).map(|row| row.name.as_str()).collect();
+    let again = |row: &Connector| row.id.starts_with("member:") && services.contains(&row.name.as_str());
+    rows.extend(left.iter().filter(|row| !row.id.starts_with("api:") && !again(row) && (row.connected || row.account.is_some())).map(|row| (*row).clone()));
     rows.sort_by_key(|row| (!row.standing.as_ref().is_some_and(|standing| standing.holds), !row.waits()));
     rows
 }
@@ -373,6 +376,7 @@ mod tests {
             {"id": "api:9", "name": "Pages", "connected": true},
             {"id": "account:g.1.gmail", "name": "Gmail", "account": "a@example.com", "connected": true, "kinds": [{"kind": "read", "label": "Read", "level": "allowed", "choices": []}]},
             {"id": "service:sign", "service": "sign", "name": "Sign", "account": null, "connected": true},
+            {"id": "member:lib:1", "service": "service", "name": "Sign", "account": null, "connected": true},
             {"id": "service:never", "service": "never", "name": "Never", "account": null, "connected": false},
         ]));
         let saved: Vec<Saved> = read(json!([

@@ -149,6 +149,14 @@ impl Galaius {
         self.seek_main(project, cx);
     }
 
+    /// The list came once he had opened `project`: on its conversation, if he is still there and it has one.
+    pub(crate) fn found(&mut self, project: Named, cx: &mut Context<Self>) {
+        let there = self.in_project && self.state.selected.is_none() && self.state.project.as_ref() == Some(&project);
+        if there && roster::main(&project.id, &self.state.conversations).is_some() {
+            self.enter(project, cx);
+        }
+    }
+
     /// The conversation of `project`, further down than the list is read: opened when it is found.
     fn seek_main(&mut self, project: Named, cx: &mut Context<Self>) {
         self.seeking = None;

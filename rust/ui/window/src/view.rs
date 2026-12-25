@@ -905,6 +905,10 @@ impl Galaius {
             let after = self.opened.elapsed();
             self.listed_after = Some(after);
             log::info!("{} conversations shown {} ms after the window opened", self.state.conversations.len(), after.as_millis());
+            // He opened a project before its conversations were known: the one it has, not a new one.
+            if let Some(project) = self.state.project.clone().filter(|_| self.in_project && self.state.selected.is_none()) {
+                cx.spawn(async move |view, cx| view.update(cx, |view, cx| view.found(project, cx))).detach();
+            }
             // On a slow line nothing is read that he has not asked for.
             if after < QUICK {
                 self.read_first_ahead(cx);
