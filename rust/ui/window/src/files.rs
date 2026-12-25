@@ -120,7 +120,7 @@ impl Galaius {
         element.cursor_pointer().on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
             cx.stop_propagation();
             let Some(run) = view.state.selected.clone() else { return };
-            view.read_file(File { name: pressed.label.clone(), bytes: pressed.bytes(&run), size: pressed.size, at: None }, window, cx);
+            view.read_file(File { name: pressed.label.clone(), bytes: pressed.bytes(&run), size: pressed.size, at: None, drawn: None }, window, cx);
         }))
     }
 

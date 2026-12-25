@@ -42,8 +42,6 @@ galaius_ui_core::words! {
         older: "{} versions", "{} versions";
         download: "Télécharger", "Download";
         see_more: "Afficher la suite", "Show more";
-        see_there: "Ouvrir sur la page web", "Open on the web page";
-        not_words: "Ce fichier ne se lit pas ici.", "This file is not read here.";
     }
 }
 
@@ -256,11 +254,9 @@ fn file(on: &On<Files>, spot: &Spot, page: &mut Page<Files>) {
             })
         };
         items.extend(more.map(|more| Item::Keys(vec![Key::new(language.see_more(), more)])));
-    } else if !matches!(shown, Shown::Sound | Shown::Video | Shown::Office) {
-        items.push(Item::File(File { name: name_of(&spot.path).to_owned(), bytes: whole(on.workspace, spot, opened.words.is_some(), ""), size: Some(content.size), at: content.modified_at }));
     } else {
-        items.push(Item::Words(Word::quiet(language.not_words())));
-        items.push(Item::Keys(vec![Key::new(language.see_there(), Act::web(on.address)).icon(IconName::ExternalLink)]));
+        let drawn = (shown == Shown::Office).then(|| Bytes::at(format!("{}{}", address(&["workspaces", on.workspace, "projects", &spot.project, "files", "view"]), spot.asks(&spot.path, ""))));
+        items.push(Item::File(File { name: name_of(&spot.path).to_owned(), bytes: whole(on.workspace, spot, opened.words.is_some(), ""), size: Some(content.size), at: content.modified_at, drawn }));
     }
     page.parts.push(Part { items, ..Part::default() });
 }

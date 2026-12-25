@@ -146,7 +146,7 @@ impl Opened {
 
     /// The file he chose, read where the server keeps it; None: another site does.
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let file = self.files.get(self.chosen).and_then(|file| Some(File { name: file.name.clone(), bytes: Bytes::of(&file.url, &self.here.server())?, size: file.size, at: None }));
+        let file = self.files.get(self.chosen).and_then(|file| Some(File { name: file.name.clone(), bytes: Bytes::of(&file.url, &self.here.server())?, size: file.size, at: None, drawn: None }));
         self.reader = file.map(|file| {
             let with = With { here: self.here, theme: self.theme.clone(), language: self.language, reads: self.reads.clone() };
             let (scroll, over) = (self.scroll.clone(), self.over.clone());

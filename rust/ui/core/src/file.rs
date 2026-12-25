@@ -1,5 +1,7 @@
 //! What a file is by its name: how it is shown, and a table's rows. One table, whoever holds the file.
 
+use serde::Deserialize;
+
 /// How a file is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
@@ -61,6 +63,42 @@ impl Shown {
     }
 }
 
+/// A project's office file as the server drew it (`…/files/view`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Drawing {
+    pub state: String,
+    /// Why there is none.
+    #[serde(default)]
+    pub said: String,
+    #[serde(default)]
+    pub body: Option<Body>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Body {
+    /// A document, as a page's own marks.
+    Document {
+        html: String,
+        #[serde(default)]
+        truncated: bool,
+    },
+    #[serde(rename = "sheet")]
+    Book { sheets: Vec<Leaf> },
+    None { reason: String },
+    #[serde(other)]
+    Later,
+}
+
+/// One sheet of a workbook.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Leaf {
+    pub name: String,
+    pub rows: Vec<Vec<String>>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// The rows of a table written as text (RFC 4180: a quoted field holds separators, line ends and doubled quotes).
 pub fn rows(text: &str, separator: char) -> Vec<Vec<String>> {
     let (mut rows, mut row, mut field, mut quoted) = (Vec::new(), Vec::new(), String::new(), false);
@@ -92,7 +130,15 @@ pub fn rows(text: &str, separator: char) -> Vec<Vec<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ending, rows, Shown};
+    use super::{ending, rows, Body, Drawing, Shown};
+
+    #[test]
+    fn an_office_file_is_what_its_server_drew() {
+        let read = |words: &str| serde_json::from_str::<Drawing>(words).unwrap().body;
+        assert_eq!(read(r#"{"state":"ready","body":{"kind":"document","html":"<p>a</p>","blocked_images":1}}"#), Some(Body::Document { html: "<p>a</p>".into(), truncated: false }));
+        assert!(matches!(read(r#"{"state":"ready","body":{"kind":"sheet","sheets":[{"name":"One","rows":[["a","b"]],"columns":2}]}}"#), Some(Body::Book { sheets }) if sheets[0].rows == [["a", "b"]]));
+        assert_eq!([read(r#"{"state":"ready","body":{"kind":"none","reason":"too_large"}}"#), read(r#"{"state":"ready","body":{"kind":"mail"}}"#), read(r#"{"state":"pc_off","said":"Off"}"#)], [Some(Body::None { reason: "too_large".into() }), Some(Body::Later), None]);
+    }
 
     #[test]
     fn a_name_says_how_its_file_is_shown() {

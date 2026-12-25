@@ -1,14 +1,76 @@
 //! A browser tab: its console, the icon its page names, and the page's own file chooser.
 
+use std::rc::Rc;
+
 use galaius_ui_core::platform::{Here, Pending, Platform};
-use gpui_kit::App;
+use gpui_kit::prelude::*;
+use gpui_kit::{canvas, px, AnyElement, App, Pixels, ScrollHandle};
 use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{ClipboardEvent, DataTransfer, DragEvent, File, HtmlCanvasElement, HtmlInputElement};
+use web_sys::{Blob, ClipboardEvent, DataTransfer, DragEvent, File, HtmlCanvasElement, HtmlInputElement, HtmlMediaElement, Url};
 
 use super::{Given, Shell};
 use crate::words::Words as _;
+
+/// How high a sound's player stands, and a film's.
+const SOUND: f32 = 54.0;
+const FILM: f32 = 480.0;
+
+/// The browser's own player over the place the window keeps for it. It leaves with the last one who holds it.
+pub struct Playing {
+    player: Rc<Held>,
+    film: bool,
+}
+
+struct Held {
+    player: HtmlMediaElement,
+    address: String,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.player.pause();
+        self.player.remove();
+        let _ = Url::revoke_object_url(&self.address);
+    }
+}
+
+impl Playing {
+    fn new(name: &str, bytes: &[u8], film: bool) -> Option<Self> {
+        let page = page()?;
+        let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+        let address = Url::create_object_url_with_blob(&Blob::new_with_u8_array_sequence(&parts).ok()?).ok()?;
+        let player = page.create_element(if film { "video" } else { "audio" }).ok()?.dyn_into::<HtmlMediaElement>().ok()?;
+        player.set_controls(true);
+        player.set_src(&address);
+        let _ = player.set_attribute("aria-label", name);
+        let _ = player.set_attribute("style", "position:fixed;visibility:hidden");
+        page.body()?.append_child(&player).ok()?;
+        Some(Self { player: Rc::new(Held { player, address }), film })
+    }
+
+    /// Its place, cut to what `scroll` shows of it.
+    pub fn draw(&self, scroll: &ScrollHandle) -> AnyElement {
+        let (held, scroll, film) = (self.player.clone(), scroll.clone(), self.film);
+        canvas(
+            move |bounds, _, _| {
+                let sight = scroll.bounds();
+                let cut = |from: Pixels, to: Pixels| f32::from(from - to).max(0.0);
+                let style = held.player.style();
+                for (name, value) in [("left", bounds.left()), ("top", bounds.top()), ("width", bounds.size.width), ("height", bounds.size.height)] {
+                    let _ = style.set_property(name, &format!("{}px", f32::from(value)));
+                }
+                let _ = style.set_property("clip-path", &format!("inset({}px 0 {}px 0)", cut(sight.top(), bounds.top()), cut(bounds.bottom(), sight.bottom())));
+                let _ = style.set_property("visibility", "visible");
+            },
+            |_, (), _, _| {},
+        )
+        .w_full()
+        .h(px(if film { FILM } else { SOUND }))
+        .into_any_element()
+    }
+}
 
 pub struct Tab;
 
@@ -79,6 +141,14 @@ impl Shell for Tab {
         body.set_inner_html("");
         body.set_class_name("said");
         let _ = body.append_child(&said);
+    }
+
+    fn plays() -> bool {
+        true
+    }
+
+    fn play(name: &str, bytes: Vec<u8>, film: bool) -> Option<Playing> {
+        Playing::new(name, &bytes, film)
     }
 
     fn pick(_: &App) -> Pending<Vec<Given>> {
