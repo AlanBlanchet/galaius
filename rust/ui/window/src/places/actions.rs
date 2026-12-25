@@ -7,7 +7,7 @@ use galaius_ui_core::library::Agent;
 use gpui_kit::assets::IconName;
 use serde_json::{json, Value};
 
-use super::library::{above, parts, Shelf};
+use super::library::{parts, Shelf};
 use super::roster::{self, amend};
 use super::teams::{self, Book, Holds, TeamWords as _};
 use crate::sheet::{finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Question, Read, Shape, Tone, Word, Writing};
@@ -228,11 +228,11 @@ impl Place for Actions {
 
     fn page(on: &On<Self>) -> Page<Self> {
         let (data, language, sought) = (on.data, on.language, on.field(FIND));
-        let mut page = Page { face: Face::Icon(IconName::Zap), title: language.the_actions().into(), note: vec![Word::quiet(language.what_they_do())], above: vec![above(language)], ..Page::default() };
+        let mut page = Page { title: language.the_actions().into(), ..Page::default() };
         parts(on, &mut page, Shelf::Actions);
         page.parts.extend(teams::said(on));
         let search = Item::Field(Field { writing: Writing::Search, wide: 640.0, ..Field::new(FIND, "", language.find_action()) });
-        page.parts.push(Part { items: vec![search], shape: Shape::Plain, ..Part::default() });
+        page.parts.push(Part { hint: language.what_they_do().into(), items: vec![search], shape: Shape::Plain, ..Part::default() });
         let Some(catalog) = &data.catalog else {
             page.parts.push(Part { waits: !on.errors.contains_key("catalog"), ..Part::default() });
             return page;

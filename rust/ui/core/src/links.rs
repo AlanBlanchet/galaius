@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
@@ -133,6 +134,31 @@ impl Address {
 /// Whether `words` are an address such a service may have.
 pub fn secure(words: &str) -> bool {
     words.trim().strip_prefix("https://").is_some_and(|rest| !rest.is_empty() && !rest.contains(char::is_whitespace))
+}
+
+/// What lets a script act in his workspace (`GET …/api-keys`), known by its first letters.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Token {
+    pub id: String,
+    pub prefix: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub revoked_at: Option<DateTime<Utc>>,
+}
+
+impl Token {
+    /// What a token may be given, by name.
+    pub const SCOPES: [&'static str; 3] = ["read", "write", "execute"];
+}
+
+/// One just made: the only time its whole is said. It has no `Debug`, so that no log can hold it.
+#[derive(Clone, Deserialize)]
+pub struct NewToken {
+    pub key: Token,
+    pub secret: String,
 }
 
 #[cfg(test)]

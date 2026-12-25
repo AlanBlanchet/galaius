@@ -12,7 +12,7 @@ use super::library::{above, parts, Shelf};
 use super::page_of;
 use super::teams::PAUSE;
 use crate::sheet::{Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Read, Shape, Tone, Word, Writing};
-use crate::view::since;
+use crate::view::{lasted, since};
 use crate::words::{fill, Language};
 
 pub const COMMUNITY: &str = "#prompts/community";
@@ -36,14 +36,14 @@ galaius_ui_core::words! {
         a_connection: "Connexion d’outils", "Tool connection";
         a_workflow: "Workflow", "Workflow";
         entries: "{} entrées", "{} entries";
-        refreshed: "mises à jour il y a {}", "refreshed {} ago";
+        refreshed: "mises à jour {}", "refreshed {}";
         not_refreshed: "pas mises à jour depuis {}", "not refreshed for {}";
         none_match: "Rien dans la communauté ne correspond.", "Nothing in the community matches.";
         co_more: "Afficher la suite", "Show more";
         ran_here: "{} exécution ici", "{} run here";
         ran_here_many: "{} exécutions ici", "{} runs here";
         starred: "{} étoiles", "{} stars";
-        changed: "Modifié il y a {}", "Changed {} ago";
+        changed: "Modifié {}", "Changed {}";
         co_start: "Lancer", "Launch";
         start_it: "Lancer {}", "Launch {}";
         add_it: "Ajouter à ma bibliothèque", "Add to my library";
@@ -215,11 +215,11 @@ fn card(entry: &Entry, on: &On<Community>) -> Item<Community> {
 fn list(on: &On<Community>, page: &mut Page<Community>) {
     let (data, language) = (on.data, on.language);
     page.title = language.the_community().into();
-    if let Some(index) = &data.index {
-        let old = index.refreshed().map(|at| fill(if index.stale { language.not_refreshed() } else { language.refreshed() }, since(at, on.now, language)));
+    let held = data.index.as_ref().map(|index| {
+        let old = index.refreshed().map(|at| if index.stale { fill(language.not_refreshed(), lasted((on.now - at).num_seconds().max(0), language)) } else { fill(language.refreshed(), since(at, on.now, language)) });
         let count = fill(language.entries(), compact(index.entries, language == Language::French));
-        page.note = vec![Word::of(if index.stale { Tone::Asks } else { Tone::Quiet }, std::iter::once(count).chain(old).collect::<Vec<_>>().join(" · "))];
-    }
+        Word::of(if index.stale { Tone::Asks } else { Tone::Quiet }, std::iter::once(count).chain(old).collect::<Vec<_>>().join(" · "))
+    });
     let now = data.asked(on.field(FIND));
     // What was on screen stays there until the next answer is.
     let asked = if data.pages.contains_key(&now.query(0)) { now } else { data.shown.clone().unwrap_or(now) };
@@ -232,7 +232,7 @@ fn list(on: &On<Community>, page: &mut Page<Community>) {
     let sorts = Sort::ALL.into_iter().zip([(language.by_popular(), IconName::Star), (language.by_tested(), IconName::CircleCheck), (language.by_recent(), IconName::RefreshCw)]);
     let sorts = sorts.filter(|(sort, _)| *sort != Sort::Tested || data.tested).map(|(sort, (words, icon))| Key::new(words, Act::set(move |data: &mut Community| (data.sort, data.more) = (sort, 0))).icon(icon).small().lit(data.sort == sort));
     let search = Item::Field(Field { writing: Writing::Search, wide: 640.0, ..Field::new(FIND, "", language.find_any()) });
-    page.parts.push(Part { keys: sorts.collect(), items: vec![Item::Choice(String::new(), kinds.collect()), search], shape: Shape::Plain, ..Part::default() });
+    page.parts.push(Part { keys: sorts.collect(), items: [Item::Choice(String::new(), kinds.collect()), search].into_iter().chain(held.map(Item::Words)).collect(), shape: Shape::Plain, ..Part::default() });
     if !data.picked.is_empty() {
         let mut keys: Vec<_> = data.picked.iter().map(|entry| Key { small: false, words: entry.name.clone(), icon: Some(IconName::X), off: false, ..compared(entry, on) }).collect();
         keys.push(Key::new(fill(language.compare_all(), data.picked.len()), Act::set(|data: &mut Community| data.comparing = true)).strong().off(data.picked.len() < 2));
@@ -284,7 +284,8 @@ fn side_by_side(on: &On<Community>) -> Over<Community> {
 
 fn entry(on: &On<Community>, id: &str, page: &mut Page<Community>) {
     let (data, language) = (on.data, on.language);
-    page.above.push(Key::new(language.the_community(), Act::go(COMMUNITY)));
+    page.above = vec![above(language), Key::new(language.the_community(), Act::go(COMMUNITY))];
+    page.face = Face::Icon(IconName::Globe);
     let detail = data.read.get(id);
     let listed = data.pages.values().flatten().chain(&data.picked).find(|entry| entry.id == id);
     let failed = on.errors.get(&format!("entry|{id}"));
@@ -407,7 +408,7 @@ impl Place for Community {
             }
             Some(None) => {
                 all.push(Read::maybe("index", |reads| reads.get(&["community", "index"], ""), |data: &mut Self, index: Option<Index>| data.index = index));
-                all.push(Read::of("tested", |reads| reads.get(&["community", "entries"], "?sort=track_record&limit=1"), |data: &mut Self, first: Vec<Entry>| data.tested = first.first().is_some_and(Entry::proven)));
+                all.push(Read::of("tested", |reads| reads.get(&["community", "entries"], "?sort=track_record"), |data: &mut Self, first: Vec<Entry>| data.tested = first.first().is_some_and(Entry::proven)));
                 let asked = on.data.asked(on.field(FIND));
                 let (read, next) = on.data.chain(&asked);
                 let reach = |query: String, first: bool| {
@@ -438,7 +439,7 @@ impl Place for Community {
     }
 
     fn page(on: &On<Self>) -> Page<Self> {
-        let mut page = Page { face: Face::Icon(IconName::Globe), above: vec![above(on.language)], ..Page::default() };
+        let mut page = Page::default();
         parts(on, &mut page, Shelf::Community);
         match at(on.address) {
             Some(Some(id)) => entry(on, &id, &mut page),

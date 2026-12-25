@@ -282,7 +282,7 @@ fn looking(on: &On<Making>, pc: &PcFolders, at: &str) -> Over<Making> {
         (data.chosen, data.looking) = (Some(key.clone()), None);
     });
     let failed = on.errors.keys().any(|key| key.starts_with("inside|"));
-    Over { title: fill(language.another(), data.named(pc)), items, keys: vec![Key::new(words, take).strong().off(at.is_empty())], close: Act::set(|data: &mut Making| data.looking = None), waits: inside.is_none() && !failed }
+    Over { title: fill(language.another(), data.named(pc)), items, keys: (!at.is_empty()).then(|| Key::new(words, take).strong()).into_iter().collect(), close: Act::set(|data: &mut Making| data.looking = None), waits: inside.is_none() && !failed }
 }
 
 impl Place for Making {
@@ -333,7 +333,9 @@ impl Place for Making {
                 items.push(Item::Words(Word::quiet(if sought.is_empty() || pc.folders.is_empty() { silent(pc, language) } else { language.no_such_folder() })));
             }
             let other = pc.listed().then(|| Key::new(fill(language.another(), data.named(pc)), look(&pc.machine_id, String::new())).icon(IconName::Folder));
-            parts.push(Part { icon: Some(IconName::Monitor), title: data.named(pc), count: pc.listed().then_some(pc.folders.len()), keys: other.into_iter().filter(|_| !on.narrow).collect(), items, first: if sought.is_empty() { FOLDED } else { 0 }, ..Part::default() });
+            let (keys, below) = other.into_iter().partition(|_| !on.narrow);
+            items.extend(Some(below).filter(|below: &Vec<_>| !below.is_empty()).map(Item::Keys));
+            parts.push(Part { icon: Some(IconName::Monitor), title: data.named(pc), count: pc.listed().then_some(pc.folders.len()), keys, items, first: if sought.is_empty() { FOLDED } else { 0 }, ..Part::default() });
         }
         let away: Vec<Item<Self>> = pcs
             .iter()

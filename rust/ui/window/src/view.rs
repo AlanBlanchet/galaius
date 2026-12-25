@@ -2395,12 +2395,13 @@ impl Render for Words {
     }
 }
 
-/// How long something took, in his words.
+/// How long something took, in his words: « 42 s », « 3 h », « 5 d ».
 pub(crate) fn lasted(seconds: i64, language: Language) -> String {
     match seconds {
         0..=59 => fill(language.seconds(), seconds),
         60..=3599 => fill(language.minutes(), seconds / 60),
-        _ => fill(language.hours(), seconds / 3600),
+        3600..=172_799 => fill(language.hours(), seconds / 3600),
+        _ => fill(language.days(), seconds / 86_400),
     }
 }
 
@@ -2426,7 +2427,7 @@ pub(crate) fn day(date: chrono::NaiveDate, language: Language) -> String {
 }
 
 /// When a line was written (s since 1970): « 24 Dec 2026, 18:39 ».
-fn moment(at: f64, language: Language) -> String {
+pub(crate) fn moment(at: f64, language: Language) -> String {
     let Some(at) = DateTime::<Utc>::from_timestamp(at as i64, 0).map(|at| at.with_timezone(&chrono::Local)) else { return String::new() };
     let month = language.months().split(' ').nth(at.month0() as usize).unwrap_or_default();
     format!("{} {month} {}, {}", at.day(), at.year(), at.format("%H:%M"))
@@ -2434,16 +2435,12 @@ fn moment(at: f64, language: Language) -> String {
 
 /// How long since, in his words: what is at work now.
 pub(crate) fn since(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -> String {
-    match (now - at).num_seconds().max(0) {
-        seconds @ 0..=59 => fill(language.seconds_ago(), seconds),
-        seconds @ 60..=3599 => fill(language.minutes_ago(), seconds / 60),
-        seconds => fill(language.hours_ago(), seconds / 3600),
-    }
+    fill(language.some_ago(), lasted((now - at).num_seconds().max(0), language))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, check_words, faithful, holds_order, reader_text, plain, stands, step_whole, step_words, whole_ask, WALK_HOLD};
+    use super::{ago, check_words, faithful, holds_order, reader_text, plain, since, stands, step_whole, step_words, whole_ask, WALK_HOLD};
     use web_time::Instant;
     use crate::words::Language::{English, French};
     use chrono::{TimeZone, Utc};
@@ -2455,6 +2452,14 @@ mod tests {
         let said = |language| [5, 120, 7200, 90_000, 400_000, -30].map(|back| ago(now - chrono::Duration::seconds(back), now, language));
         assert_eq!(said(French), ["à l’instant", "2 min", "10:00", "hier", "18 déc.", "à l’instant"]);
         assert_eq!(said(English), ["just now", "2 min", "10:00", "yesterday", "Dec 18", "just now"]);
+    }
+
+    #[test]
+    fn how_long_it_has_been_says_days_past_the_second() {
+        let now = Utc::now();
+        let said = |language| [0, 90, 7200, 172_799, 172_800].map(|back| since(now - chrono::Duration::seconds(back), now, language));
+        assert_eq!(said(French), ["il y a 0 s", "il y a 1 min", "il y a 2 h", "il y a 47 h", "il y a 2 j"]);
+        assert_eq!(said(English), ["0 s ago", "1 min ago", "2 h ago", "47 h ago", "2 d ago"]);
     }
 
     #[test]

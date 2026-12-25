@@ -6,7 +6,7 @@ use galaius_ui_core::flows::{Archive, Flow, Runs, Stands, Template, Used};
 use gpui_kit::assets::IconName;
 use serde_json::json;
 
-use super::library::{above, parts, Shelf};
+use super::library::{parts, Shelf};
 use crate::sheet::{done, finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Page, Part, Place, Read, Shape, Tone, Word, Writing};
 use crate::view::since;
 use crate::words::{fill, Language};
@@ -36,7 +36,6 @@ galaius_ui_core::words! {
         ended_well: "Réussi", "Succeeded";
         ended_badly: "Échoué", "Failed";
         was_stopped: "Arrêté", "Stopped";
-        ago: "il y a {}", "{} ago";
         lacks: "Il manque : {}", "Missing: {}";
         opens_board: "Son tableau s’ouvre sur la page web.", "Its board opens on the web page.";
     }
@@ -68,7 +67,7 @@ fn stands(on: &On<Workflows>, flow: &Flow) -> Option<Word> {
         Stands::Cancelled => (Tone::Quiet, language.was_stopped()),
         Stands::Other => return None,
     };
-    Some(Word::of(tone, format!("{words} · {}", fill(language.ago(), since(ran.created_at, on.now, language)))))
+    Some(Word::of(tone, format!("{words} · {}", since(ran.created_at, on.now, language))))
 }
 
 fn card(on: &On<Workflows>, flow: &Flow, away: bool) -> Item<Workflows> {
@@ -119,7 +118,7 @@ impl Place for Workflows {
 
     fn page(on: &On<Self>) -> Page<Self> {
         let (data, language, sought) = (on.data, on.language, on.field(FIND));
-        let mut page = Page { face: Face::Icon(IconName::Workflow), title: language.the_workflows().into(), above: vec![above(language)], ..Page::default() };
+        let mut page = Page { title: language.the_workflows().into(), ..Page::default() };
         parts(on, &mut page, Shelf::Workflows);
         page.keys.push(Key::new(language.new_flow(), Act::web(WORKFLOWS)).icon(IconName::Plus).strong());
         let ready: Vec<_> = data.templates.iter().filter(|one| one.proven()).collect();

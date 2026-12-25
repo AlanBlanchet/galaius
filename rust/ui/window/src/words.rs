@@ -65,9 +65,9 @@ galaius_ui_core::words! {
         step_for: "{} depuis {}…", "{} for {}…";
         agents_going: "{} agents travaillent…", "{} agents are working…";
         one_agent_going: "Un agent travaille…", "One agent is working…";
-        seconds_ago: "il y a {} s", "{} s ago";
         minutes_ago: "il y a {} min", "{} min ago";
-        hours_ago: "il y a {} h", "{} h ago";
+        days: "{} j", "{} d";
+        some_ago: "il y a {}", "{} ago";
         months: "janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.", "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec";
         news_of_all: "Nouvelles", "News";
         your_agents_may: "Ce que vos agents peuvent utiliser", "What your agents may use";

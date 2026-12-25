@@ -203,7 +203,10 @@ impl<P: Place> Sheet<P> {
         self.refused = None;
         match act {
             Act::Rest => {}
-            Act::Go(address) if P::draws(address) => self.go(address.clone(), cx),
+            Act::Go(address) if P::draws(address) => {
+                P::left(&mut self.data);
+                self.go(address.clone(), cx);
+            }
             Act::Go(address) => cx.emit(Leads::Go(address.clone())),
             Act::Web(address) => self.ground.here.open(&self.ground.here.server().page(address)),
             Act::Out(address) => self.ground.here.open(address),
@@ -525,11 +528,12 @@ impl<P: Place> Sheet<P> {
             window.defer(cx, move |_, cx| drop(sheet.update(cx, |_, cx| cx.notify())));
         }
         let written = match &self.written[&field.name] {
-            Written::Text(text) => Textarea::new(text).large().into_any_element(),
+            Written::Text(text) => Textarea::new(text).large().appearance(false).into_any_element(),
             Written::Line(line) if field.writing == Writing::Search => Input::new(line).large().appearance(false).cleanable(true).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak))).into_any_element(),
             Written::Line(line) => Input::new(line).large().appearance(false).into_any_element(),
         };
-        let boxed = if field.writing == Writing::Text { div().w_full().rounded(size.radius_control).bg(colour.panel).child(written) } else { div().w_full().h(px(40.0)).flex().items_center().rounded(size.radius_control).border_1().border_color(if field.problem.is_empty() { colour.border_strong } else { colour.danger }).bg(colour.panel).child(written) };
+        let boxed = div().w_full().rounded(size.radius_control).border_1().border_color(if field.problem.is_empty() { colour.border_strong } else { colour.danger }).bg(colour.panel);
+        let boxed = if field.writing == Writing::Text { boxed.py(size.s4) } else { boxed.h(px(40.0)).flex().items_center() }.child(written);
         div()
             .w_full()
             .flex()

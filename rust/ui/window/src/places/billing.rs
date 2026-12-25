@@ -11,11 +11,13 @@ use serde_json::{json, Value};
 
 use super::page_of;
 use super::pcs::page_of_pc;
-use crate::sheet::{done, finds, Act, After, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Page, Part, Place, Question, Read, Tone, Word, Writing};
+use crate::sheet::{done, finds, Act, After, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Page, Part, Place, Question, Read, Shape, Tone, Word, Writing};
 use crate::view::ago;
 use crate::words::{fill, Language, Words as _};
 
 pub const SUBSCRIPTIONS: &str = "#company/subscriptions";
+/// The keys his agents' models run on, among the organisation's.
+const MODELS: &str = "#company/models";
 const CREDITS: &str = "#credits";
 
 const FIND: &str = "find-provider";
@@ -25,6 +27,11 @@ const CAP: &str = "month-cap";
 
 galaius_ui_core::words! {
     trait Says {
+        model_keys: "Clés de modèles", "Model keys";
+        model_keys_mean: "Les clés sur lesquelles tournent les modèles de vos agents. Une clé se paie à l’usage, sous votre limite du mois.", "Keys your agents’ models run on. A key pays per use, under your monthly limit.";
+        add_model_key: "Ajouter une clé de modèle", "Add a model key";
+        no_model_key: "Aucune clé pour l’instant.", "No key yet.";
+        see_pcs: "Programmes de vos PC", "Your PCs’ programs";
         about: "Abonnements, coûts, ce mois", "Subscriptions, costs, this month";
         subscriptions: "Abonnements", "Subscriptions";
         credits: "Crédits", "Credits";
@@ -696,6 +703,20 @@ fn accounts_page(on: &On<Billing>, page: &mut Page<Billing>) {
     page.parts.extend(families(on));
 }
 
+/// Each key a model runs on, on its own: pressed, it opens among his subscriptions, the one place a key is added or removed.
+fn models_page(on: &On<Billing>) -> Page<Billing> {
+    let (data, language) = (on.data, on.language);
+    let mut page = Page { face: Face::Icon(IconName::Cpu), title: language.model_keys().into(), note: vec![Word::quiet(language.model_keys_mean())], above: vec![Key::new(language.organisation(), Act::go(super::organisation::COMPANY))], ..Page::default() };
+    page.keys.push(Key::new(language.add_model_key(), Act::go(format!("{SUBSCRIPTIONS}?add="))).icon(IconName::Plus).strong());
+    let mut keys: Vec<One> = data.logins.iter().flatten().flat_map(|login| login.keys.iter().map(|key| key_of(on, login, key, false))).collect();
+    keys.sort_by_key(|one| galaius_ui_core::words::plain(&one.title));
+    let items: Vec<_> = keys.iter().map(|one| Item::Line(row(on, one))).collect();
+    let hint = if items.is_empty() && data.logins.is_some() { language.no_model_key() } else { "" };
+    page.parts.push(Part { hint: hint.into(), items, waits: data.logins.is_none() && !on.errors.keys().any(|key| key.starts_with("providers")), ..Part::default() });
+    page.parts.push(Part { items: vec![Item::Keys(vec![Key::new(language.credits(), Act::go(CREDITS)).icon(IconName::Wallet), Key::new(language.see_pcs(), Act::go(super::pcs::PCS)).icon(IconName::Monitor)])], shape: Shape::Plain, ..Part::default() });
+    page
+}
+
 // ---- the month's money ------------------------------------------------------------------------------------------------
 
 fn this_month(on: &On<Billing>, month: &Month) -> Part<Billing> {
@@ -808,7 +829,7 @@ impl Place for Billing {
 
     fn draws(address: &str) -> bool {
         // Back from a card's payment, the platform's own page says how it went.
-        (page_of(address) == SUBSCRIPTIONS || address == CREDITS) && galaius_ui_core::client::said_of(address, "checkout").is_none()
+        ([SUBSCRIPTIONS, MODELS].contains(&page_of(address)) || address == CREDITS) && galaius_ui_core::client::said_of(address, "checkout").is_none()
     }
 
     fn reads(on: &On<Self>) -> Vec<Read<Self>> {
@@ -829,6 +850,9 @@ impl Place for Billing {
                 Read::of("terms", |reads| reads.get(&["billing", "terms"], ""), |data: &mut Self, terms| data.terms = terms),
                 Read::of("pricing", |reads| reads.get(&["platform-pricing"], ""), |data: &mut Self, pricing| data.pricing = pricing),
             ]);
+            return reads;
+        }
+        if page_of(on.address) == MODELS {
             return reads;
         }
         let asked = data.accounts.iter().flatten().any(|account| account.usage_reading);
@@ -855,6 +879,9 @@ impl Place for Billing {
 
     fn page(on: &On<Self>) -> Page<Self> {
         let language = on.language;
+        if page_of(on.address) == MODELS {
+            return models_page(on);
+        }
         let money = page_of(on.address) == CREDITS;
         let tabs = vec![Key::new(language.subscriptions(), Act::go(SUBSCRIPTIONS)).icon(IconName::CreditCard).lit(!money), Key::new(language.credits(), Act::go(CREDITS)).icon(IconName::Wallet).lit(money)];
         let mut page = Page { face: Face::Icon(IconName::Wallet), title: language.billing().into(), note: vec![Word::quiet(language.about())], tabs, ..Page::default() };

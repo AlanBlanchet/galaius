@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use super::super::teams::TeamWords as _;
 use super::super::roster::{amends, saved};
 use super::{above, agent_tile, Library, Says as _, PROMPTS};
-use crate::sheet::{finds, Act, After, Errand, Field, Item, Key, On, Over, Page, Part, Question, Shape, Word, Writing};
+use crate::sheet::{finds, Act, After, Errand, Face, Field, Item, Key, On, Over, Page, Part, Question, Shape, Word, Writing};
 use crate::view::day;
 use crate::words::{fill, Language};
 
@@ -85,6 +85,7 @@ fn asks(key: &PromptKey, what: &str) -> Act<Library> {
 
 pub fn page(on: &On<Library>, key: &PromptKey, page: &mut Page<Library>) {
     let (data, language) = (on.data, on.language);
+    page.face = Face::Icon(IconName::FileText);
     page.above = vec![above(language), Key::new(language.prompts(), Act::go(PROMPTS))];
     let held = data.prompts.get(key);
     let listed = data.pages.values().flat_map(|page| &page.items).find(|item| item.key.as_ref() == Some(key));

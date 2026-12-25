@@ -200,6 +200,7 @@ pub enum Shelf {
 /// Where the library's parts are, the one he is in lit: beside the page, over it on a phone.
 pub fn parts<D: 'static>(on: &On<D>, page: &mut Page<D>, lit: Shelf) {
     let language = on.language;
+    page.face = Face::Icon(IconName::LibraryBig);
     let all = [
         (Shelf::Agents, language.agents(), AGENTS, IconName::Bot),
         (Shelf::Prompts, language.prompts(), PROMPTS, IconName::FileText),
@@ -548,7 +549,7 @@ impl Place for Library {
     }
 
     fn page(on: &On<Self>) -> Page<Self> {
-        let mut page = Page { face: Face::Icon(IconName::LibraryBig), ..Page::default() };
+        let mut page = Page::default();
         let Some(at) = at(on.address) else { return page };
         parts(on, &mut page, if matches!(at, At::Prompts | At::Prompt(_)) { Shelf::Prompts } else { Shelf::Agents });
         match at {
