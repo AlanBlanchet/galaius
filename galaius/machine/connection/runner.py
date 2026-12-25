@@ -20,7 +20,7 @@ from pydantic import SecretStr, ValidationError
 from galaius_core import PcFeature, PcFeatures, AGENT_IMAGES_WIRE, PROJECTS_ROOT, MachineCommand, MachineCommandResult, MachineTokenSwap
 from galaius_core.wire import fitted
 from galaius.agents.limits.subscription_watch import SubscriptionWatch
-from galaius.host.processes import share_malloc_arenas, shell_path
+from galaius.host.processes import SparedMemory, shell_path
 from galaius.host.suspend import SuspendClock
 from galaius.account.address import ServerAddress
 from galaius.account.app_language import AppLanguage
@@ -646,7 +646,7 @@ async def connect_command(server_url: str | None, workspace_id: UUID | None, mac
         os.environ["PATH"] = shell_path(os.environ.get("PATH", ""))
         # Before its first worker thread: a thread per call each kept its own C arena, 36 of them held 722 of the
         # service's 1,367 MB after 3 h (2026-11-09).
-        share_malloc_arenas()
+        SparedMemory.keep()
     runner = MachineRunner()
     try:
         if server_url is None and workspace_id is None and machine_id is None and token is None:

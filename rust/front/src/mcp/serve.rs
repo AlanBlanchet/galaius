@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::browser::own::{Opening, Own, Shown};
+use super::browser::own::{Asker, Opening, Own, Sessions, Shown};
 use super::relay::{reading, say, Ahead, Endpoint, Event, Line, Relay, Side, HELLO};
 use crate::resident::{json as read_json, Resident};
 use crate::runtime::left_behind;
@@ -78,6 +78,7 @@ struct Shared {
     /// The announcements held, one for all the clients told the same.
     announced: Mutex<HashMap<String, Weak<Ahead>>>,
     shown: Arc<Shown>,
+    sessions: Arc<Sessions>,
 }
 
 /// The lock's value whatever became of its last holder: each write here is one insert or one removal.
@@ -139,8 +140,15 @@ impl McpServe {
         held(&shared.clients).insert(number, events.clone());
         let own = ahead.as_deref().filter(|_| !self.browser.is_empty() && same_user(&stream)).map(|ahead| {
             let folder = Path::new(&self.socket).parent().unwrap_or(Path::new("/")).into();
-            let opening = Opening { asks: self.browser.clone(), shown: shared.shown.clone(), folder };
-            Own::new(session_name(number), caller.clone().into(), ahead, opening, events.clone())
+            let opening = Opening {
+                asks: self.browser.clone(),
+                shown: shared.shown.clone(),
+                sessions: shared.sessions.clone(),
+                folder,
+                python: self.python.socket.as_str().into(),
+            };
+            let asker = Asker { number, name: session_name(number), caller: caller.clone().into(), events: events.clone(), allowed: Mutex::default() };
+            Own::new(asker, ahead, opening)
         });
         caller.insert("rests".to_owned(), true.into());
         if let Some(own) = &own {

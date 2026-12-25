@@ -51,7 +51,7 @@ from galaius import editor_hook
 from galaius.inbox_hook import HEADING, OPERATOR
 from galaius.host.file_stamp import FileStamp
 from galaius.host.front import answers
-from galaius.host.processes import process_started, share_malloc_arenas
+from galaius.host.processes import SparedMemory, process_started, share_malloc_arenas
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
 
 if TYPE_CHECKING:
@@ -2121,7 +2121,7 @@ def main() -> None:
             os.execv(command[0], command)
         Ceiling.keep_shared()  # every run's messages and resumed turns go through this process
         RuntimeStore.default().register(Runtime.own(), os.getpid())  # a run can outlive an upgrade: its runtime stays until it ends
-        share_malloc_arenas()  # a thread per run: its own arena each would keep every run's peak
+        SparedMemory.keep()  # a thread per run: its own arena each would keep every run's peak
         serve(sys.argv[2], _resumed(parking.Kept.model_validate_json(sys.argv[4])) if len(sys.argv) == 5 else None)
         return
     if len(sys.argv) == 2 and sys.argv[1] == "--decide":

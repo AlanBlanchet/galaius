@@ -7,7 +7,7 @@ use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,9 +16,10 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::driver::{framed, Driver, DriverStart};
-use super::own::{Opening, Order, Told, Work};
+use super::own::{Asker, Opening, Order, State, Told, Work};
 use super::value::quoted;
 use crate::mcp::relay::{say, Event, Line};
+use crate::mcp::serve::held;
 
 /// How long the Python server has to take a session over: it may be starting.
 const TAKEN_WITHIN: Duration = Duration::from_secs(90);
@@ -114,19 +115,18 @@ struct Kept {
 
 pub struct Session {
     name: String,
-    caller: Value,
+    /// The connection whose call runs, or ran last.
+    asker: Arc<Asker>,
     opening: Opening,
     heard: Receiver<Order>,
     orders: Sender<Order>,
-    events: Sender<Event>,
-    open: Arc<AtomicBool>,
+    state: Arc<State>,
     /// Calls that came while another ran.
     waiting: VecDeque<Order>,
-    /// The id of the call being run.
-    running: Option<String>,
+    /// The call being run: its connection and its id.
+    running: Option<(u64, String)>,
     left: bool,
-    used: Instant,
-    settings: Option<Settings>,
+    settings: Option<Arc<Settings>>,
     live: Option<Live>,
     drivers: u64,
     kept: Option<Kept>,
@@ -153,20 +153,18 @@ fn logged(log: &mut VecDeque<Value>, entry: Value) {
 
 impl Session {
     /// The session and where its calls go.
-    pub fn new(name: String, caller: Value, opening: Opening, events: Sender<Event>, open: Arc<AtomicBool>) -> (Self, Sender<Order>) {
+    pub fn new(name: String, asker: Arc<Asker>, opening: Opening, state: Arc<State>) -> (Self, Sender<Order>) {
         let (orders, heard) = channel();
         let session = Self {
             name,
-            caller,
+            asker,
             opening,
             heard,
             orders: orders.clone(),
-            events,
-            open,
+            state,
             waiting: VecDeque::new(),
             running: None,
             left: false,
-            used: Instant::now(),
             settings: None,
             live: None,
             drivers: 0,
@@ -183,29 +181,42 @@ impl Session {
         (session, orders)
     }
 
-    /// Runs its calls one after the other until its client leaves, or the Python server has it.
+    /// Runs its calls one after the other until its client leaves, it is closed, or the Python server has it.
     pub fn serve(mut self) {
         while !self.left {
             match self.waiting.pop_front() {
-                Some(Order::Run(line, work)) => {
-                    self.running = line.key();
+                Some(Order::Run(asker, line, work)) => {
+                    self.running = line.key().map(|key| (asker.number, key));
+                    self.asker = asker;
                     let answer = self.answer(&line, &work);
                     self.running = None;
-                    self.used = Instant::now();
+                    *held(&self.state.used) = Instant::now();
                     match answer {
                         Ok(answer) => self.tell(Told::Answer(line.key().unwrap_or_default(), answer)),
+                        // Another caller's session, which this one may not call here: refused, or served by a session of that server's.
+                        Err(Fault::Unopened(_)) if self.live.is_some() || self.kept.is_some() => self.tell(Told::Over(line, None)),
                         Err(Fault::Unopened(why)) => {
                             say(&format!("no browser could be opened here ({why}): the Python server tries"));
                             return self.over(line);
                         }
                         Err(_) => {}
                     }
+                    if matches!(work, Work::Close) && self.live.is_none() && self.ended() {
+                        return;
+                    }
                 }
-                Some(Order::Hand(line)) => return self.over(line),
+                Some(Order::Hand(asker, line)) => {
+                    self.asker = asker;
+                    if self.vouched().is_err() {
+                        self.tell(Told::Over(line, None));
+                        continue;
+                    }
+                    return self.over(line);
+                }
                 Some(_) => {}
                 None => {
                     let idle = self.settings.as_ref().map(|settings| Duration::from_secs(settings.idle)).filter(|idle| !idle.is_zero());
-                    let until = idle.filter(|_| self.live.is_some()).map(|idle| self.used + idle);
+                    let until = idle.filter(|_| self.live.is_some()).map(|idle| *held(&self.state.used) + idle);
                     let _ = self.turn(until);
                     if until.is_some_and(|until| Instant::now() >= until && self.waiting.is_empty()) {
                         self.rest();
@@ -216,8 +227,33 @@ impl Session {
         self.close();
     }
 
+    /// Whether this session ends, closed: no call came meanwhile.
+    fn ended(&mut self) -> bool {
+        let sessions = self.opening.sessions.clone();
+        sessions.leave(&self.name, || {
+            self.waiting.extend(self.heard.try_iter());
+            self.waiting.iter().any(|order| matches!(order, Order::Run(..) | Order::Hand(..)))
+        })
+    }
+
+    /// Whether the caller may use a browser here: asked once of each, and again as a browser is opened, so a changed setting holds.
+    fn vouched(&mut self) -> Result<(), Fault> {
+        let known = held(&self.asker.allowed).clone().filter(|_| self.live.is_some());
+        let settings = match known {
+            Some(settings) => settings,
+            None => Arc::new(self.settled().map_err(Fault::Unopened)?),
+        };
+        *held(&self.asker.allowed) = Some(settings.clone());
+        self.settings = Some(settings);
+        Ok(())
+    }
+
     fn tell(&self, told: Told) {
-        let _ = self.events.send(Event::Own(told));
+        Self::tell_to(&self.asker, told);
+    }
+
+    fn tell_to(asker: &Asker, told: Told) {
+        let _ = asker.events.send(Event::Own(told));
     }
 
     /// A call's whole answer, as the Python server's own.
@@ -226,6 +262,9 @@ impl Session {
             Work::Run(_) => "run_actions",
             Work::Visit(_) => "navigate",
             Work::Close => {
+                if self.live.is_some() || self.kept.is_some() {
+                    self.vouched()?;
+                }
                 let closed = self.live.is_some() || self.kept.is_some();
                 self.close();
                 self.forget();
@@ -233,6 +272,7 @@ impl Session {
                 return Ok(line.answered(&reply(&format!("[session: {}]\n{said}", self.name), &[])));
             }
         };
+        self.vouched()?;
         let moved = self.moved();
         match self.done(work) {
             Ok((report, pictures)) => {
@@ -265,14 +305,21 @@ impl Session {
     /// The page is not where the last call left it (`core._check_session_drift`).
     fn moved(&self) -> Option<String> {
         let (was, now) = (self.left_on.as_ref()?, self.url()?);
-        (*was != now).then(|| {
+        let shared = "Another caller shares this session (or the page redirected itself), so refs and page state from before may be stale.";
+        let cause = if self.name == "default" {
+            format!("{shared} Omit session= and you get your own isolated session instead — its name comes back in every reply.")
+        } else if self.name == self.asker.name {
             format!(
-                "NOTE: this session moved on its own since your last call — you left it on {was}, it is now on {now}. Another caller \
-                 shares this session (or the page redirected itself), so refs and page state from before may be stale. This session is \
-                 yours per MCP CONNECTION, and agents sharing one connection (a subagent you spawned) share it — pass your own session= \
-                 name to split off from them."
+                "{shared} This session is yours per MCP CONNECTION, and agents sharing one connection (a subagent you spawned) share it — pass \
+                 your own session= name to split off from them."
             )
-        })
+        } else {
+            "The page most likely navigated ITSELF — an auth/route redirect, a client-side router, or a stripped #hash all do this; a named \
+             session rarely has a second caller. Refs and page state from before may be stale. (If you deliberately share this session name \
+             with another agent, it could also be them.)"
+                .to_owned()
+        };
+        (*was != now).then(|| format!("NOTE: this session moved on its own since your last call — you left it on {was}, it is now on {now}. {cause}"))
     }
 
     pub fn note(&mut self, note: &str) {
@@ -302,13 +349,15 @@ impl Session {
                     live.gone = true;
                 }
             }
-            Order::Cancel(id) if self.running.as_ref() == Some(&id) => return Err(Fault::Stopped),
-            Order::Cancel(id) => self.waiting.retain(|order| !matches!(order, Order::Run(line, _) | Order::Hand(line) if line.key().as_ref() == Some(&id))),
+            Order::Cancel(number, id) if self.running == Some((number, id.clone())) => return Err(Fault::Stopped),
+            Order::Cancel(number, id) => {
+                self.waiting.retain(|order| !matches!(order, Order::Run(asker, line, _) | Order::Hand(asker, line) if asker.number == number && line.key().as_ref() == Some(&id)));
+            }
             Order::End => {
                 self.left = true;
                 return Err(Fault::Stopped);
             }
-            call @ (Order::Run(..) | Order::Hand(_)) => self.waiting.push_back(call),
+            call @ (Order::Run(..) | Order::Hand(..)) => self.waiting.push_back(call),
         }
         Ok(())
     }
@@ -444,7 +493,7 @@ impl Session {
     }
 
     pub fn settings(&self) -> Result<&Settings, Fault> {
-        self.settings.as_ref().ok_or_else(closed)
+        self.settings.as_deref().ok_or_else(closed)
     }
 
     /// The page and its main frame.
@@ -523,7 +572,7 @@ impl Session {
         let mut asked = Command::new(program);
         let mut asked = asked.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|error| error.to_string())?;
         if let Some(mut into) = asked.stdin.take() {
-            let _ = into.write_all(self.caller.to_string().as_bytes());
+            let _ = into.write_all(self.asker.caller.to_string().as_bytes());
         }
         let said = asked.wait_with_output().map_err(|error| error.to_string())?;
         if !said.status.success() {
@@ -534,12 +583,11 @@ impl Session {
     }
 
     fn launch(&mut self) -> Result<(), Fault> {
-        let settings = self.settled().map_err(Fault::Unopened)?;
+        let settings = self.settings.clone().ok_or_else(closed)?;
         self.drivers += 1;
         let driver = Driver::started(&settings.driver, self.drivers, self.orders.clone()).map_err(|error| Fault::Unopened(error.to_string()))?;
         self.live = Some(Live { driver, browser: String::new(), context: String::new(), pages: Vec::new(), crashed: None, awaited: 0, answer: None, gone: false });
-        self.open.store(true, Ordering::Release);
-        self.settings = Some(settings);
+        self.state.open.store(true, Ordering::Release);
         self.launched().map_err(|fault| match fault {
             Fault::Stopped => fault,
             other => {
@@ -655,7 +703,7 @@ impl Session {
             live.driver.end();
         }
         self.opening.shown.gone(&self.name);
-        self.open.store(false, Ordering::Release);
+        self.state.open.store(false, Ordering::Release);
     }
 
     /// Nothing of a session closed on request is found in the next one.
@@ -670,6 +718,7 @@ impl Session {
 
     /// `line` is the Python server's, and the session with it: the live browser as it stands, or what it opens again with.
     fn over(mut self, line: Line) {
+        let asker = self.asker.clone();
         let live = self.live.as_ref().is_some_and(|live| !live.gone);
         let listener = if live { self.listener() } else { None };
         if self.live.is_some() && listener.is_none() {
@@ -697,10 +746,11 @@ impl Session {
                 "crashed": self.live.as_ref().and_then(|live| live.crashed.as_ref()),
             })
         });
-        self.tell(Told::Over(line, session));
+        Self::tell_to(&asker, Told::Over(line, session));
         if let Some((listener, path)) = listener {
             let client = self.taken(&listener);
             let _ = std::fs::remove_file(path);
+            self.pass_on(); // another connection's call would open the session anew there, had it come before
             match client {
                 Ok(client) => self.carry(client),
                 Err(error) => {
@@ -709,14 +759,19 @@ impl Session {
                 }
             }
         }
-        self.open.store(false, Ordering::Release);
-        // Calls sent here before its relay heard of it, which then says there are no more.
-        loop {
-            match self.waiting.pop_front() {
-                Some(Order::Run(line, _) | Order::Hand(line)) => self.tell(Told::Over(line, None)),
-                Some(_) => {}
-                None if self.left => return,
-                None => _ = self.turn(None),
+        self.state.open.store(false, Ordering::Release);
+        self.pass_on();
+    }
+
+    /// The calls that came before the session went over, for the Python server too, which has it now.  What its driver said meanwhile
+    /// is left for `carry`.
+    fn pass_on(&mut self) {
+        self.opening.sessions.there(&self.name);
+        self.waiting.extend(self.heard.try_iter());
+        for order in std::mem::take(&mut self.waiting) {
+            match order {
+                Order::Run(asker, line, _) | Order::Hand(asker, line) => Self::tell_to(&asker, Told::Over(line, None)),
+                other => self.waiting.push_back(other),
             }
         }
     }
@@ -744,11 +799,6 @@ impl Session {
                 Err(_) => {}
             }
             let _ = self.turn(Some(Instant::now() + Duration::from_millis(20)));
-            for call in std::mem::take(&mut self.waiting) {
-                if let Order::Run(line, _) | Order::Hand(line) = call {
-                    self.tell(Told::Over(line, None));
-                }
-            }
         };
         client.set_nonblocking(false)?;
         client.set_read_timeout(Some(GREETED_WITHIN))?;
@@ -766,11 +816,10 @@ impl Session {
         }
         self.opening.shown.gone(&self.name);
         loop {
-            match self.heard.recv() {
+            match self.waiting.pop_front().map_or_else(|| self.heard.recv(), Ok) {
                 Ok(Order::Driver(number, message)) if number == live.driver.number => {
                     let _ = client.write_all(&framed(&message)); // a client gone is heard of by the driver, which ends
                 }
-                Ok(Order::Run(line, _) | Order::Hand(line)) => self.tell(Told::Over(line, None)),
                 Ok(Order::DriverEnded(number)) if number == live.driver.number => break,
                 Ok(Order::End) => self.left = true,
                 Ok(_) => {}
@@ -804,7 +853,7 @@ fn passed(from: &mut impl Read, into: &mut impl Write) -> io::Result<()> {
     }
 }
 
-fn reply(text: &str, images: &[Value]) -> Value {
+pub fn reply(text: &str, images: &[Value]) -> Value {
     let content: Vec<Value> = std::iter::once(json!({"type": "text", "text": text})).chain(images.iter().cloned()).collect();
     json!({"content": content, "structuredContent": {"result": text}, "isError": false})
 }

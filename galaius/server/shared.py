@@ -37,7 +37,7 @@ from galaius.config.switches import switched
 from galaius.config.user import UserConfig
 from galaius.mcp.endpoint import SharedEndpoint
 from galaius.mcp_relay import HELLO, REST, SWITCH, TAKEN, Endpoint
-from galaius.host.processes import share_malloc_arenas
+from galaius.host.processes import SparedMemory
 from galaius.server import browser_sandbox
 from galaius.server.core import CONNECTION, _auto_session_name, _auto_session_names, _lifespan, _sessions, mcp
 from galaius.upgrade.store import Runtime, RuntimeStore
@@ -71,8 +71,8 @@ class SharedServerSettings(BaseModel):
     tick_seconds: float = 1.0
     #: Seconds a connection from the native server stays with nothing asked and nothing held (`REST`), and how long this server then
     #: stays with no client.
-    rest_seconds: float = 300.0
-    rested_seconds: float = 60.0
+    rest_seconds: float = 60.0
+    rested_seconds: float = 15.0
     #: Seconds a connection has to say hello.
     hello_seconds: float = 10.0
     #: What a release check claims before it runs (the check sets the real next one).
@@ -173,16 +173,19 @@ class Connection:
                 await inbound.send(SessionMessage(message))
 
     async def take(self, said: dict) -> None:
-        """The client's own browser session, driven by the native server until now, goes on here."""
+        """A browser session its client calls, its own or a named one, driven by the native server until now, goes on here."""
         self.heard = time.monotonic()
         try:
             handed = HandedBrowser.model_validate(said)
         except ValidationError as error:
             _log.warning("a browser session was handed over in a form this server does not read: %s", error)
             return
-        if (own := _auto_session_name()) == handed.session:
-            await _sessions.close(own)
-            await _sessions.get(own).take(handed)
+        mine = handed.session == _auto_session_name()
+        if not mine and _sessions.holds(handed.session):
+            _log.warning("the browser session %s was handed over while one of that name is open here, which goes on", handed.session)
+            return
+        await _sessions.close(handed.session)
+        await _sessions.get(session_name(handed.session)).take(handed)
 
     async def _write(self, outbound) -> None:
         async with outbound:
@@ -229,7 +232,7 @@ class SharedServer:
         """Started by a relay in its allowlisted environment (`galaius.mcp_relay.STARTER`), it takes its settings and keys
         from the user's config (`UserConfig.apply`), never from a client."""
         UserConfig.apply(portable=False)
-        share_malloc_arenas()  # tool calls of every client run in worker threads
+        SparedMemory.keep()  # tool calls of every client run in worker threads
         Caller.serve_many()
         Ceiling.keep_shared()  # every editor and agent of the PC holds its tools from this process
         os.chdir(Path.home())
@@ -270,7 +273,8 @@ class SharedServer:
             self.idle_since = time.monotonic()
             return False
         waits = self.settings
-        return time.monotonic() - self.idle_since > (waits.outdated_seconds if self.replaced or self.outdated() else waits.rested_seconds if self.rested else waits.idle_seconds)
+        rested = self.rested and not _sessions.active()   # a session its callers named outlives their connections
+        return time.monotonic() - self.idle_since > (waits.outdated_seconds if self.replaced or self.outdated() else waits.rested_seconds if rested else waits.idle_seconds)
 
     async def follow_active(self) -> Endpoint | None:
         """Where quiet connections move: the active runtime's shared server, once it answers; None while this

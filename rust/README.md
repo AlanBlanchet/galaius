@@ -59,13 +59,15 @@ starts, and stays connected for as long as its client lives, so a call finds a s
 (`galaius/switch`, as at an upgrade).
 
 With it on, a relay's server is `mcp serve`, one per runtime, in front of the Python one: it starts that one at the first call it does not answer
-itself, and lets it go once it holds nothing of a client's (`mcp/serve.rs`). It answers itself what a caller does in its own browser session
-(`mcp/browser`): `run_actions` whose every step and argument it knows, `navigate`, and closing that session. It speaks to Playwright's driver
+itself, and lets it go once it holds nothing of a client's (`mcp/serve.rs`). It answers itself what a caller does in a browser session,
+its own or one it names (`mcp/browser`): `run_actions` whose every step and argument it knows, `navigate`, listing and closing sessions. It speaks to Playwright's driver
 (`driver.rs`) as Playwright's Python client does, and runs in the page the scripts the Python modules hold.
 
 - **Who may.** At a session's first call `python -m galaius.mcp.own_browser` reads the caller's hello and prints what its browser opens with, or `null`:
   a community run, a read-only or fenced run's connection, another engine than Chromium, a profile kept on disk. `null`, a failure, an answer it
   cannot read: the Python server gets the call. A tool the client was not told of is never answered here.
+- **Where a session is.** One place per name for every connection (`own::Sessions`): here, with its thread, or with the Python server. A name nobody
+  gave here is opened here only while the Python server sleeps, which may hold it otherwise. A named session outlives the callers that used it.
 - **Handing over.** At the first call on that session it does not know, the Python server is told of it before the call (`galaius/browser`), connects to
   the socket the session's thread opened for it, hears the driver's objects as they stand (`Driver::replayed`), and drives the same browser from there
   (`galaius.browser.handover`), its pages and their scripts' state as they were.

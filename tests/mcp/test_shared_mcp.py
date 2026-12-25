@@ -485,10 +485,11 @@ def test_a_client_that_asked_nothing_for_a_while_costs_no_python_server_until_it
         for _ in range(2):
             assert client.tool("agent_list").startswith("Session conversation-a:") and servers(endpoint)
             assert left(30), "nothing is held there"
-        client.tool("navigate", url="data:text/html,<p>here</p>")
-        assert not left(8), "its browser session is open there"
-        client.tool("session", action="close")
-        assert left(30)
+        for own, named in (({}, {}), ({"session": "shop"}, {"name": "shop"})):
+            client.tool("navigate", url="data:text/html,<p>here</p>", **own)
+            assert not left(8), "a browser session it calls is open there"
+            client.tool("session", action="close", **named)
+            assert left(30)
     finally:
         client.close()
 
@@ -497,8 +498,8 @@ def test_a_client_that_asked_nothing_for_a_while_costs_no_python_server_until_it
 UNSURE = {"no": ["echo", "null"], "failing": ["false"], "nonsense": ["echo", "{}"], "missing": ["/nowhere/python"]}
 
 
-def acting(client: Client, *steps: dict) -> str:
-    return client.tool("run_actions", actions=[*steps])
+def acting(client: Client, *steps: dict, **arguments: str) -> str:
+    return client.tool("run_actions", actions=[*steps], **arguments)
 
 
 @pytest.fixture
@@ -551,6 +552,40 @@ def test_a_session_closed_natively_opens_again_blank(told, endpoint, tmp_path):
         acting(client, PAGE)
         assert "closed" in client.tool("session", action="close")
         assert "about:blank" in acting(client, {"type": "evaluate_js", "script": "return location.href"}) and servers(endpoint) == []
+    finally:
+        client.close()
+
+
+def test_a_session_callers_name_is_theirs_together_wherever_it_is_driven(told, endpoint, tmp_path):
+    one, other = (Client(told(), {}, tmp_path) for _ in range(2))
+    kept = {"type": "evaluate_js", "script": "return window.kept"}
+    try:
+        one.start()
+        assert "[session: shop]" in acting(one, PAGE, {"type": "evaluate_js", "script": "window.kept = 41"}, session="shop")
+        assert "  shop — idle" in one.tool("session", action="list")
+        other.start()
+        assert "41" in acting(other, kept, session="shop")
+        one.close()
+        assert "41" in acting(other, kept, session="shop") and servers(endpoint) == [], "a caller leaving closes its own session only"
+        one = Client(told(), {}, tmp_path)
+        one.start()
+        assert "Kept" in other.tool("get_page_state", session="shop") and servers(endpoint)
+        assert "41" in acting(one, kept, session="shop"), "the other callers' calls follow it to the Python server"
+        acting(one, PAGE)
+        listed = one.tool("session", action="list")
+        assert listed.count("  shop") == 1 and " (yours)" in listed and listed.count("auto-close") == 1, listed
+        assert "closed" in one.tool("session", action="close", name="shop")
+    finally:
+        one.close()
+        other.close()
+
+
+def test_a_name_no_session_may_have_is_refused_as_the_python_server_refuses_it(told, endpoint, tmp_path):
+    client = Client(told(), {}, tmp_path)
+    try:
+        client.start()
+        for name in ("../up", "nul", "com1.x", ".a", "a" * 65):
+            assert "invalid session name" in acting(client, PAGE, session=name), name
     finally:
         client.close()
 

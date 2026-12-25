@@ -135,7 +135,7 @@ impl Line {
         Self { raw: raw.to_vec(), head }
     }
 
-    fn of(body: &impl Serialize) -> Self {
+    pub fn of(body: &impl Serialize) -> Self {
         Self::parsed(&serde_json::to_vec(body).unwrap_or_default())
     }
 
@@ -654,6 +654,10 @@ impl<W: Write> Relay<W> {
         } else if line.request() {
             self.server_requests.extend(line.key());
         }
+        let line = match &mut self.own {
+            Some(own) if line.answer() => own.completed(line),
+            _ => line,
+        };
         self.tell_client(&line);
     }
 
