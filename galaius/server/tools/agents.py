@@ -10,6 +10,8 @@ connected.
 import asyncio
 import logging
 import time
+from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 from pathlib import Path
 
@@ -21,7 +23,7 @@ from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
 from galaius.machine.peer.words import pick, place
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
-from galaius_core import CRITICALITIES, NEWS, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
+from galaius_core import CRITICALITIES, NEWS, NEWS_FILES_MAX, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
 from pydantic import ValidationError
 
 from galaius.agents import lending, messaging, registry as reg
@@ -36,6 +38,8 @@ from galaius.agents.conversations import ConversationAnswers, ConversationScope
 from galaius.agents.providers import PROVIDERS, available_providers, provider_caveat_note, provider_for
 from galaius.agents.run import load_policy, run_agent
 from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine, StartNew
+from galaius.machine.connection.store import MachineFile
+from galaius.media.files import NewsFiles
 from galaius.server.core import instrumented, mcp, offloaded, shown_sites
 
 logger = logging.getLogger(__name__)
@@ -215,7 +219,8 @@ async def agent_spawn(
         A role whose own tool list does not name agent_spawn starts only what the one rule of this tool and of the terminal
         lets it (`Spawn.reach`, judged on the role and revision the start resolves to): the delegates its own revision
         declares, the checks any role may ask for (a review, a test, a search), the roles naming its role among their
-        callers by name, its own role, and community agents and skills (no holder); a refusal lists them. A role paused
+        callers by name, its own role, the agent `connector_ask` named to it as the one that has a connector it lacks, and
+        community agents and skills (no holder); a refusal lists them. A role paused
         on this PC is started by no agent. A community entry starts on this PC only (no machine).
     read: with community, absolute paths of files to hand it (a brief, a report, a page's screenshot or text): copied
         read-only into its own folder as it starts, where it reads them. Never a folder, a credential store, a hidden
@@ -650,22 +655,38 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
     return await asyncio.to_thread(_ask, subject, question, options, recommended, criticality, reason)
 
 
+#: The three reasons a news may reach the owner for (owner 2026-12-24: « Make sure to only communicate important things »): the
+#: tool refuses a call naming none, and carries no other.
+NewsReason = Literal["only_he_can", "risk", "asked_for"]
+
+
 @mcp.tool(category="agents")
 @instrumented
-async def tell_owner(subject: str, news: str, why: str, link: str | None = None) -> str:
-    """Tell the owner ONE important thing without asking him anything: a finding he should know, a concern, an idea, a strategy
-    worth his time. It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he
-    wants, from any of them, and his words reach you later as a message from him. Only the important, never progress. From an
-    editor conversation, also what your final answer says (something live, broken, answered): he does not read the editor. In a
-    Galaius conversation the answer is already there: no card for it. No time estimate, day nor hour (his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with
+async def tell_owner(subject: str, news: str, why: str, reason: NewsReason, link: str | None = None, files: list[str] | None = None, explanation: str | None = None) -> str:
+    """Tell the owner ONE important thing without asking him anything, and only for one of three reasons (`reason`): an act or a
+    decision only he can give, a real risk or loss for him, a result he asked to receive. Anything else is no news, whoever made
+    it: something is live, fixed, finished or under way, what is left to do, an idea, a finding that changes nothing for him.
+    It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he wants, from any of
+    them, and his words reach you later as a message from him. In a Galaius conversation the answer is already there: no card for
+    it; in an editor conversation, which he does not read, a result he asked for is told here too. No time estimate, day nor hour
+    (his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with
     agent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.
 
     subject: what it is about, a few words he knows (« coût des critiques visuels »).
     news: one line, the news itself.
-    why: one line, why it matters to him.
-    link: an https address to open, if any.
+    why: one line, what it changes for him, and what he has to do or that he has nothing to do.
+    reason: only_he_can (an act or a decision nobody else can give), risk (he may lose or has lost money, data, privacy, or something
+        he uses broke), asked_for (the document or the answer he asked to receive). None fits: do not tell him.
+    link: an https address to open, if any: the page itself, never the app's bare address (refused).
+    explanation: the same news for someone who saw nothing of your work, read on its page under the line (his devices ring with the line
+        alone): what it is about, what it changes for him, what he has to do (or that he has nothing to do). Short paragraphs, everyday
+        words, each thing named and explained the first time. Give one unless the line says it all.
+    files: what he reads with it, opened beside your words: a PDF, a picture, a sheet (up to 20, 100 MiB each), each by its path in your
+        working folder, whole or relative. He gets each as it is now. Never a hidden file, a credential store, a link, nor a file
+        naming or holding a secret: one refused, nothing is told. The same news again passes only with a file or an explanation it
+        did not have, and takes the place of the first.
     """
-    return await asyncio.to_thread(_tell, subject, news, why, link)
+    return await asyncio.to_thread(_tell, subject, news, why, link, tuple(files or ()), explanation)
 
 
 def _telling_run() -> str | None:
@@ -680,25 +701,47 @@ def _telling_run() -> str | None:
     return roots[-1].run_id if roots else None
 
 
-def _tell(subject: str, news: str, why: str, link: str | None) -> str:
-    """`tell_owner`'s posting: a news item (`OwnerQuestion`, kind `news`) on the asking run's record, beside its questions."""
+#: Where the app stands on its server: a link that ends there opens it on whatever it shows first.
+APP_PATHS = frozenset({"", "/plateform"})
+
+
+def _bare(link: str) -> bool:
+    """Whether `link` is the app's own address and names nothing in it (the server this computer is linked to)."""
+    try:
+        app, asked = urlsplit(MachineFile.read(MachineFile.default_config_path()).server_url), urlsplit(link.strip())
+    except (OSError, ValueError):
+        return False
+    return asked.hostname == app.hostname and asked.path.rstrip("/") in APP_PATHS and not asked.query and not asked.fragment
+
+
+def _tell(subject: str, news: str, why: str, link: str | None, files: tuple[str, ...] = (), explanation: str | None = None) -> str:
+    """`tell_owner`'s posting: a news item (`OwnerQuestion`, kind `news`) on the asking run's record, beside its questions, its files kept
+    by that run (`NewsFiles`) once nothing refuses it."""
     if (no_one := messaging.no_one()) is not None:
         return f"ERROR: {no_one}"
     if (run_id := _telling_run()) is None:
         return ("ERROR: not told: this conversation has no agent run to carry it yet (its news rides on its newest launched agent): "
                 "launch one first, or say it in your answer.")
     try:
-        posted = OwnerQuestion(subject=subject, question=news, criticality=NEWS, reason=why, link=link)
+        posted = OwnerQuestion(subject=subject, question=news, criticality=NEWS, reason=why, link=link, explanation=explanation)
         problems = posted.unclear()
     except ValidationError as error:
         problems = tuple(f"{'.'.join(map(str, problem['loc'])) or 'news'}: {problem['msg']}" for problem in error.errors())
+    if link is not None and _bare(link):
+        problems += ("link: the app's own address shows him nothing of this news: give the page it is about, or no link",)
+    if len(files) > NEWS_FILES_MAX:
+        problems += (f"files: {len(files)}, {NEWS_FILES_MAX} at most in one news",)
     if problems:
         return f"ERROR: not told: {'; '.join(problems)}."
     try:
-        reg.ask_owner(run_id, posted)
-    except reg.QuestionRefused as refused:
+        with NewsFiles.read(run_id, files) as read:
+            posted = posted.model_copy(update={"files": read.files})
+            reg.may_ask(run_id, posted)
+            read.keep()
+            reg.ask_owner(run_id, posted)
+    except (reg.QuestionRefused, ValueError, OSError) as refused:
         return f"ERROR: not told: {refused}."
-    return (f"Told the owner: news {posted.short}, a card in his conversation and a notification on his devices. Keep working; a reply "
+    return (f"Told the owner: news {posted.short}{f' with {len(posted.files)} file(s)' if posted.files else ''}, a card in his conversation and a notification on his devices. Keep working; a reply "
             f"from him arrives later as a message opening « [question {posted.short}] ».")
 
 

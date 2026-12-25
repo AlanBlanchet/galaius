@@ -926,8 +926,8 @@ def served(provider: str, model: str | None, *, subscription: UUID | None = None
 
 def lifted_after(provider: str, since: float, *, subscription: UUID | None = None) -> float | None:
     """When this provider login answered again after `since` (a refusal it gave then), whichever model answered: the
-    limit is over from that moment, whatever reset the vendor named (« session limit · resets 1:40pm » heard,
-    the same login answering well before). The server's `_lifted_at` counts the same answers. None when it has not."""
+    limit is over from that moment, whatever reset the vendor named (« session limit · resets 1:40pm » heard, the
+    same login answering well before). The server's `_lifted_at` counts the same answers. None when it has not."""
     usage = _read(time.time()).get(_login(provider, subscription))
     at = None if usage is None else usage.lifted_at
     return at if at is not None and at > since else None
@@ -936,8 +936,8 @@ def lifted_after(provider: str, since: float, *, subscription: UUID | None = Non
 def usage_heard(provider: str, usage: tuple[UsageWindow, ...], *, asked: float, subscription: UUID | None = None) -> None:
     """The vendor's own usage reading of this login, asked at `asked` (`SubscriptionWatch.ask`): every window it reports
     under its allowance lifts a usage pause heard before the question (`lifted_after`), as an answer would. A paused
-    login starts no turn, so no answer could lift it: a weekly limit heard once, then read back well
-    under it, held every turn of that login until its named reopening. A refusal heard while the reading was on
+    login starts no turn, so no answer could lift it: a weekly limit heard once, then read back
+    well under it, held every turn of that login until its named reopening. A refusal heard while the reading was on
     its way stands; a reading with a window at or past its allowance, or none, lifts nothing; a wrong lift costs one
     refused start, which pauses again."""
     if usage and subscription is None:
@@ -986,8 +986,8 @@ def _note_lift(login: str, at: float, *, past: float) -> None:
 def forget_login(provider: str, *, subscription: UUID | None = None, now: float | None = None, keep_pools: bool = False) -> None:
     """End now every block remembered against `provider`'s models under one login, and the usage hold the same
     refusals put on the login itself (`pause_login`): his « Continuer » asks the vendor again, and a hold left
-    standing refuses that question before it is asked (« en pause : limite d'usage claude jusqu'à
-    … »: the blocks ended by hand, the hold still stopped the next conversation). A login
+    standing refuses that question before it is asked (« en pause : limite d'usage claude
+    jusqu'à … »: the blocks ended by hand, the hold still stopped the next conversation). A login
     its program said was LOST is not lifted here: only signing in again, or an answer, brings that one back.
 
     `keep_pools`: a model family's pool the vendor refused (`POOLS`) stays: asking again cannot reopen it before its reset,
@@ -1030,8 +1030,8 @@ def note_login(provider: str, login: str, *, subscription: UUID | None = None, n
 
     What a vendor refuses is a fact about the account it refused, and the blocks are keyed on
     (provider, model[, subscription]) — on who was logged in, never. So signing the login folder into
-    another account left another account's refusals answering the turns after it (the account of
-    `~/.claude` changed and a typed « continue » was still refused « every model 'claude'
+    another account left another account's refusals answering the turns after it (the account
+    of `~/.claude` changed and a typed « continue » was still refused « every model 'claude'
     can run for 'aa.intelligence' is in quota cooldown »). A CHANGE voids them exactly as his
     « Continuer » does (`forget_login`); the first launch to authenticate has nothing to compare against
     and voids nothing — a PC restart must not drop a live block.

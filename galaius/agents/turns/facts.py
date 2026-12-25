@@ -2,7 +2,8 @@
 the app runs, his PCs as the server sees them (online, last seen, what stops one, its work folders), and this PC's own
 state (whether it runs agents, its projects folder and other agent folders, what agents may do there, each program's
 login), and, on a conversation's first turn on this PC after it ran on another, what of its project folder stayed there
-(`left_behind`). Each is read now, within the budget; one not read in time, or refused, says so, never a remembered value."""
+(`left_behind`). On every turn it starts, his words or not, the team of its project (`project_team.ProjectTeams`): he changes it
+between a report and the next job given. Each is read now, within the budget; one not read in time, or refused, says so, never a remembered value."""
 
 from __future__ import annotations
 
@@ -195,18 +196,25 @@ def readers(run_id: str | None = None) -> Readers:
                    left=(lambda: left_behind(run_id)) if run_id is not None else None)
 
 
-def lines(facts: TurnFacts, *, read: Readers | None = None, run_id: str | None = None) -> str:
-    """The card's lines for run `run_id`'s turn, every reader (`readers`) run at once within `facts.seconds`."""
-    if not facts.enabled:
+def lines(facts: TurnFacts, *, read: Readers | None = None, run_id: str | None = None, team: Reader | None = None, his: bool = True) -> str:
+    """The card's lines for run `run_id`'s turn, every reader (`readers`, and `team`) run at once within `facts.seconds`. Not `his` (a
+    turn no word of his starts): the team's alone."""
+    if not facts.enabled or not (his or team):
         return ""
     read = read or readers(run_id)
-    tasks: dict[str, Reader] = {"build": read.build, "pcs": read.pcs, "this_pc": read.this_pc, **{f"login:{name}": reader for name, reader in read.logins.items()},
-                                **({"left": read.left} if read.left is not None else {})}
+    tasks: dict[str, Reader] = {**({"build": read.build, "pcs": read.pcs, "this_pc": read.this_pc, **{f"login:{name}": reader for name, reader in read.logins.items()},
+                                    **({"left": read.left} if read.left is not None else {})} if his else {}),
+                                **({"team": team} if team is not None else {})}
     pool = ThreadPoolExecutor(max_workers=len(tasks))
     futures: dict[str, Future] = {key: pool.submit(reader) for key, reader in tasks.items()}
     wait(futures.values(), timeout=facts.seconds)
     pool.shutdown(wait=False, cancel_futures=True)
     said = {key: _said(future, facts.seconds) for key, future in futures.items()}
+    if "team" in futures and not (futures["team"].done() and futures["team"].exception() is None):
+        said["team"] = f"The team of this conversation's project: {said['team']}."
+    teams = (said["team"],) if said.get("team") else ()   # nothing said of a project with none
+    if not his:
+        return "\n".join(teams)
     logins = ", ".join(f"{name} {said[f'login:{name}']}" for name in read.logins) or "none"
     return "\n".join((
         f"Read at this turn ({time.strftime('%H:%M:%S')}): app build {said['build']}.",
@@ -215,6 +223,7 @@ def lines(facts: TurnFacts, *, read: Readers | None = None, run_id: str | None =
         # Said only when read: a turn of a conversation that never moved, or a read that failed, adds no line.
         *((f"This conversation moved: {moved}",) if "left" in futures and futures["left"].done() and futures["left"].exception() is None
           and (moved := futures["left"].result()) else ()),
+        *teams,
     ))
 
 

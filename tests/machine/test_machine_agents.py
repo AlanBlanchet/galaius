@@ -114,6 +114,14 @@ def _launches(monkeypatch: pytest.MonkeyPatch, run_id: UUID | None = None) -> li
     return seen
 
 
+def test_a_start_hands_its_project_to_its_first_card(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The server knows no run by its id yet when that card is drawn: the project the start names is what its team is read by."""
+    seen, project = _launches(monkeypatch), uuid4()
+    with suppress(AgentRefused):   # no record behind this stand-in's answer
+        _answer(_agents(base, tmp_path), _request("start", root="project", role="reviewer", text="read it", project=str(project)))
+    assert [launched["project_id"] for launched in seen] == [project]
+
+
 @pytest.mark.parametrize("fenced", [False, True])
 def test_a_start_carrying_files_names_each_where_its_run_reads_it_and_a_refused_start_keeps_none(
         base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fenced: bool) -> None:

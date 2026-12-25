@@ -14,7 +14,9 @@ from pathlib import Path
 
 import pytest
 
+import galaius
 import galaius.mcp_relay as relay_module
+from galaius.mcp.announcement import McpAnnouncement
 from tests.support.child_site import isolated_module
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="shared MCP server: Unix sockets")
@@ -29,11 +31,28 @@ def tmp_path():
         yield Path(folder).resolve()
 
 
+ROOT = Path(__file__).resolve().parents[2]
+FRONT = Path(os.environ.get("GALAIUS_FRONT_BIN") or ROOT / "rust" / "target" / "release" / "galaius-front")
+PYTHON_RELAY = [sys.executable, "-I", "-S", relay_module.__file__]
+
+
+@pytest.fixture(params=["python", "native"], autouse=True)
+def relay(request, monkeypatch) -> str:
+    """Every scene through both relays: the module's own and the native one (`rust/front`, `mcp relay`)."""
+    if request.param == "native":
+        if sys.platform != "linux" or not FRONT.is_file():
+            pytest.skip("the native front is built apart")
+        monkeypatch.setattr(Client, "program", [str(FRONT), "mcp", "relay"])
+    return request.param
+
+
 class Client:
     """An MCP client talking to a relay over its stdio."""
 
+    program = PYTHON_RELAY
+
     def __init__(self, endpoint: dict, environment: dict, cwd: Path) -> None:
-        self.process = subprocess.Popen([sys.executable, "-I", "-S", relay_module.__file__, json.dumps(endpoint)], stdin=subprocess.PIPE,
+        self.process = subprocess.Popen([*self.program, json.dumps(relay_module.Endpoint.parsed(endpoint).dumped())], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, **environment}, cwd=cwd)
         self.next_id = 0
 
@@ -120,7 +139,7 @@ def test_a_server_and_the_relay_connected_to_it_are_listed_as_running_their_runt
         (server,) = servers(endpoint)
         entries = [LiveProcess.model_validate_json(path.read_bytes()) for path in (tmp_path / "runtimes" / "live").glob("*.json")]
         # The relay names its runtime as two folders above its interpreter: `sys.prefix` may read the base Python under `-I -S`.
-        assert {entry.pid: entry.runtime for entry in entries} == {server: Runtime.own().path, client.process.pid: Runtime(path=Path(sys.executable).parent.parent).path}
+        assert {entry.pid: entry.runtime for entry in entries} == {server: Runtime.own().path, client.process.pid: Runtime(path=Path(client.program[0]).parent.parent).path}
     finally:
         client.close()
 
@@ -310,7 +329,7 @@ def test_a_client_an_older_supervisor_hands_over_keeps_its_session(tmp_path):
     carried = {"initialize": json.dumps(initialize), "initialized": '{"jsonrpc":"2.0","method":"notifications/initialized"}', "client_initialized": True,
                "held": [json.dumps(held)], "from_runtime": str(tmp_path)}
     endpoint = {"socket": str(tmp_path / "s.sock"), "start": ["false"], "log": str(tmp_path / "log"), "ahead": None}
-    relay = subprocess.Popen([sys.executable, "-I", "-S", relay_module.__file__, json.dumps(endpoint), json.dumps(carried)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    relay = subprocess.Popen([*Client.program, json.dumps(endpoint), json.dumps(carried)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         answers = []
         while not any(answer.get("id") == 7 for answer in answers):
@@ -320,6 +339,53 @@ def test_a_client_an_older_supervisor_hands_over_keeps_its_session(tmp_path):
     finally:
         relay.stdin.close()
         relay.wait(10)
+
+def test_a_relay_wakes_the_server_as_its_client_connects_and_answers_it_meanwhile(endpoint, tmp_path, relay):
+    announced = McpAnnouncement.installed(Path(galaius.__file__).parents[1])
+    if announced is None:   # an editable install: its snapshot read where it is
+        announced = McpAnnouncement.read(Path(galaius.__file__).parent / "data" / "mcp_announcement.json").resolved("1.2.3", "1.0")
+    ahead = tmp_path / "ahead.json"
+    ahead.write_text(announced.model_dump_json())
+    client = Client({**endpoint, "ahead": str(ahead)}, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
+    try:
+        assert client.start()["result"]["capabilities"]["tools"]["listChanged"] is True
+        listed = client.call("tools/list")["result"]["tools"]
+        assert listed == announced.lists["tools/list"]["tools"] and [*listed[0]] == [*announced.lists["tools/list"]["tools"][0]], "in the order it was written"
+        if relay == "native":   # the Python one reads its client again once the server listens
+            assert not Path(endpoint["socket"]).exists(), "answered before a server listens"
+            assert client.call("ping")["result"] == {} and not ahead.exists()
+            kept = next(line for line in Path(f"/proc/{client.process.pid}/status").read_text().splitlines() if line.startswith("RssAnon"))
+            assert int(kept.split()[1]) < 3 * 1024, kept
+        deadline = time.time() + 60
+        while not Path(endpoint["socket"]).exists() and time.time() < deadline:
+            time.sleep(0.1)
+        assert len(servers(endpoint)) == 1, "with no call asked"
+        assert client.tool("agent_list").startswith("Session conversation-a:")
+    finally:
+        client.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="a server reads its own size in /proc")
+@pytest.mark.parametrize("asked", ["true", "false"])
+def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits_for(endpoint, tmp_path, monkeypatch, asked):
+    monkeypatch.setenv("GALAIUS_NATIVE_MCP_RELAY", asked)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    first = serve(endpoint, GALAIUS_SHARED_MCP_RETIRE_MB="1", GALAIUS_SHARED_MCP_START_SECONDS="6", GALAIUS_SHARED_MCP_OUTDATED_SECONDS="1")
+    client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
+    try:
+        client.start()
+        slowest, deadline = 0.0, time.time() + (90 if asked == "true" else 12)
+        while first.poll() is None and time.time() < deadline:
+            asking = time.time()
+            assert client.tool("agent_list").startswith("Session conversation-a:"), "the same client, whichever server answers"
+            slowest = max(slowest, time.time() - asking)
+            time.sleep(0.2)
+        assert (first.poll() is not None) is (asked == "true"), "only where the native relay is asked for"
+        assert client.tool("agent_list").startswith("Session conversation-a:") and slowest < 5, slowest
+    finally:
+        client.close()
+        first.kill()
+
 
 def test_a_client_leaving_closes_its_own_browser_session_only(endpoint, tmp_path):
     serve(endpoint, GALAIUS_HEADLESS="true")

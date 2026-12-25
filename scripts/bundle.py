@@ -188,7 +188,7 @@ class Bundler(BaseModel):
             raise SystemExit(f"{path.name} is not the pinned CPython (sha256 differs)")
         return path
 
-    def build(self, target: Target, release: Release, cache: Path) -> tuple[Path, int]:
+    def build(self, target: Target, release: Release, cache: Path) -> tuple[Path, int, int]:
         work = Path(tempfile.mkdtemp(prefix=f"bundle-{target.name}-", dir=self.out))
         try:
             with tarfile.open(self.fetched(target, cache)) as archive:
@@ -209,14 +209,19 @@ class Bundler(BaseModel):
                 shutil.rmtree(folder)
             windows_launcher = (site / "pip" / "_vendor" / "distlib" / "t64.exe").read_bytes() if target.layout.launcher == "windows" else None
             self.pruned(target, root, site)
-            for launcher in Launcher.of(site):
+            launchers = Launcher.of(site)
+            for launcher in launchers:
                 launcher.write(target, root, windows_launcher)
             (target.scripts(root) / ".empty").unlink(missing_ok=True)
-            # The folder is never edited once unpacked: bytecode is checked by nothing but its presence.
-            compileall.compile_dir(root, quiet=2, workers=0, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+            # The folder is never edited once unpacked: bytecode is checked by nothing but its presence. Its source paths are written
+            # relative (`stripdir`; an import puts the real one back): each held this build's own scratch folder, so every one of the
+            # 7,589 differed from one release to the next (0.75.5 -> 0.75.6).
+            compileall.compile_dir(root, quiet=2, workers=0, stripdir=root, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
             if target.native == f"{sys.platform}-{platform.machine()}":
                 self.started(target, root, release, work / "home")
-            return self.packed(root, self.out / target.archive)
+            ours = {path.relative_to(root) for path in site.glob("galaius*")} | {Path(Launcher.commands)}
+            ours |= {target.scripts(root).relative_to(root) / target.layout.program(launcher.name) for launcher in launchers}
+            return self.packed(root, self.out / target.archive, frozenset(ours))
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -256,26 +261,36 @@ class Bundler(BaseModel):
                 path.unlink(missing_ok=True)
 
     @staticmethod
-    def packed(root: Path, path: Path) -> tuple[Path, int]:
+    def packed(root: Path, path: Path, ours: frozenset[Path] = frozenset()) -> tuple[Path, int, int]:
         """The folder's content at the archive's top, in one order, owned by nobody and timeless: the same
         release builds the same bytes. With the disk it takes once unpacked (what an installer says is needed):
-        each file in whole `BLOCK`-byte blocks and each folder one block, as `du` counts them on a default filesystem."""
+        each file in whole `BLOCK`-byte blocks and each folder one block, as `du` counts them on a default filesystem.
+        `ours` (paths under `root`, with all below them) goes last: the third number is where it begins in the archive,
+        every byte before it the same from one release to the next while CPython and the locked packages are."""
         unpacked = BLOCK  # the folder itself
+        members = sorted(root.rglob("*"))
+        changing = [member for member in members if not ours.isdisjoint((relative := member.relative_to(root), *relative.parents))]
+        held = set(changing)
         with path.open("wb") as file, gzip.GzipFile(fileobj=file, mode="wb", compresslevel=6, mtime=0) as packed, \
                 tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as archive:
-            for member in sorted(root.rglob("*")):
+
+            def add(member: Path) -> int:
                 info = archive.gettarinfo(member, arcname=str(PurePosixPath(*member.relative_to(root).parts)))
                 info.uid = info.gid = 0
                 info.uname = info.gname = ""
                 info.mtime = 0
-                if info.isreg():
-                    unpacked += -(-info.size // BLOCK) * BLOCK
-                    with member.open("rb") as content:
-                        archive.addfile(info, content)
-                else:
-                    unpacked += BLOCK if info.isdir() else 0
+                if not info.isreg():
                     archive.addfile(info)
-        return path, unpacked
+                    return BLOCK if info.isdir() else 0
+                with member.open("rb") as content:
+                    archive.addfile(info, content)
+                return -(-info.size // BLOCK) * BLOCK
+
+            unpacked += sum(add(member) for member in members if member not in held)
+            packed.flush()  # what is compressed so far, whole in the file: nothing of ours reaches those bytes
+            stable = file.tell()
+            unpacked += sum(map(add, changing))
+        return path, unpacked, stable
 
     def run(self, targets: tuple[Target, ...]) -> dict:
         if sys.version_info[:2] != self.interpreter.minor:
@@ -286,8 +301,8 @@ class Bundler(BaseModel):
         cache.mkdir(exist_ok=True)
         listed = []
         for target in targets:
-            path, unpacked = self.build(target, release, cache)
-            listed.append({"target": target.name, "file": path.name, "size": path.stat().st_size, "unpacked": unpacked,
+            path, unpacked, stable = self.build(target, release, cache)
+            listed.append({"target": target.name, "file": path.name, "size": path.stat().st_size, "unpacked": unpacked, "stable": stable,
                            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
         shutil.rmtree(cache)
         document = {"release_sha256": hashlib.sha256((self.release_dir / "release.json").read_bytes()).hexdigest(),

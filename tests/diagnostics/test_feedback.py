@@ -9,9 +9,11 @@ from galaius.host.private_files import PRIVATE_FILES
 
 
 @pytest.fixture(autouse=True)
-def no_real_browser(monkeypatch):
+def no_real_browser(monkeypatch, tmp_path):
     """Tests must never open an actual browser tab; pretend no browser is available unless
-    a test installs its own capture. Returns the real opener for tests that exercise it."""
+    a test installs its own capture. Returns the real opener for tests that exercise it.
+    Nor do they read this computer's own list of private words."""
+    monkeypatch.setattr(fb, "PRIVATE_TERMS", tmp_path / "private-terms")
     real = getattr(fb, "_open_browser", None)
     monkeypatch.setattr(fb, "_open_browser", lambda url: False, raising=False)
     return real
@@ -281,6 +283,30 @@ def test_a_report_naming_a_listed_private_term_is_refused_before_any_delivery(mo
     out = fb.report(title, body, "bug", public=True)
     assert out.startswith("Not reported") and str(terms) in out and "github.com" not in out
     assert not (tmp_path / "feedback").exists()
+
+
+@pytest.mark.parametrize("state", ["dead-link", "folder", "not-text", "no-list"])
+def test_a_public_report_leaves_only_once_the_private_terms_list_was_read(monkeypatch, tmp_path, state):
+    """A list that is there and cannot be read checked nothing: the report stays. No list at all is an ordinary computer."""
+    terms = tmp_path / "private-terms"
+    if state == "dead-link":
+        try:
+            terms.symlink_to(tmp_path / "gone")
+        except OSError:
+            pytest.skip("this account may not create links")
+    elif state == "folder":
+        terms.mkdir()
+    elif state == "not-text":
+        terms.write_bytes(b"\xff\xfe")
+    monkeypatch.setattr(fb, "PRIVATE_TERMS", terms)
+    monkeypatch.setattr(fb, "FEEDBACK_DIR", tmp_path / "feedback")
+    monkeypatch.setattr(fb.shutil, "which", lambda c: "/usr/bin/gh")
+    monkeypatch.setattr(fb.subprocess, "run", lambda *a, **k: _Ok() if state == "no-list" else pytest.fail("an unchecked report reached gh"))
+    out = fb.report("click times out", "steps", "bug", public=True)
+    if state == "no-list":
+        assert "issues/42" in out
+    else:
+        assert out.startswith("Not reported") and "cannot be read" in out and str(terms) in out and "github.com" not in out
 
 
 def test_a_clean_report_still_files_when_a_private_terms_list_exists(monkeypatch, tmp_path):

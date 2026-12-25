@@ -1,6 +1,6 @@
 [project]
 name = "galaius"
-version = "0.75.6"
+version = "0.78.2"
 description = "MCP server for browser + desktop automation with vision analysis"
 readme = "README.md"
 authors = [{ name = "Alan Blanchet", email = "alan@alan-blanchet.fr" }]
@@ -9,7 +9,7 @@ license-files = ["LICENSE"]
 keywords = ["mcp", "automation", "browser", "desktop", "playwright", "vision", "agent", "llm"]
 requires-python = ">=3.11"
 dependencies = [
-    "galaius-core @ git+https://github.com/AlanBlanchet/galaius-core.git@267e494abb33d4b5eadce68a48f892172c355e25",
+    "galaius-core @ git+https://github.com/AlanBlanchet/galaius-core.git@8a7526d0235deaa150b162cff0fe93078cf9ccbe",
     "cyclopts>=3.0",
     "rich>=13.0",
     # /dev/uinput absolute input (X11 + Wayland). Same `evdev` import either way: prebuilt wheels

@@ -106,10 +106,10 @@ _TIER_SOVEREIGN_DEFAULT_CRITERIA = "cap.vlm"
 
 
 class CriticCap(BaseModel):
-    """The roles that judge another run's work and how many rounds one of them may take on one maker's work (the maker
-    and the runs it handed off to): a critic loop past three rounds finds nothing new and spends the subscription (274
-    visual-critic runs in 71 subjects reviewed again and again over a week). A round older than `kept_days` no longer
-    counts: work reviewed again weeks later is new work."""
+    """The roles that judge another run's work and how many rounds one of them may take on one slice: the branch its maker
+    works on, whoever makes it; where no branch is known, the maker and the runs it handed off to. A critic loop past three
+    rounds finds nothing new and spends the subscription (274 visual-critic runs in 71 subjects reviewed again and again
+    over a week). A round older than `kept_days` no longer counts: work reviewed again weeks later is new work."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -414,6 +414,15 @@ class Config(BaseSettings):
     # Compile the native program (`rust/front`) on this computer for the active release, from the public commit it names, at
     # the lowest priority; Linux with cargo and a C compiler only (`galaius.upgrade.native`). Off: the Python path.
     native_build: bool = True
+    # The process every message to an agent goes through is the native program (`galaius-front hub serve`), where the active
+    # runtime holds it; off: the Python one (`agent_queue.serve`). Read when a dispatcher starts: one already running keeps its
+    # runs to their end, and new ones go to a dispatcher of the kind asked for. The config file's word wins over a variable's
+    # (`agent_queue.native_wanted`): every galaius process of the computer has to read the same one.
+    agent_native_dispatcher: bool = False
+    # Each MCP client of this computer talks to galaius through the native program (`galaius-front mcp relay`), a few MB, and
+    # the shared Python server, once grown past `SharedServerSettings.retire_mb`, hands its clients to a fresh one. Off: the Python
+    # relay (`galaius.mcp_relay`), and a server that keeps what it grew to. Read when a relay starts, and by the server as it grows.
+    native_mcp_relay: bool = False
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
     vlm_min_dim: int = VLM_MIN_DIM_DEFAULT
     detection_max_retries: int = 3  # judge-driven re-detection passes to recover missed elements
@@ -458,7 +467,7 @@ class Config(BaseSettings):
     # Tool calls that are process bookkeeping rather than the task, beyond the built-in ones (`galaius.agents.run_slowness.BOOKKEEPING`):
     # label to a regular expression matched against the call's input. `galaius conversation slow` and `doctor` count them per run.
     bookkeeping_calls: dict[str, str] = Field(default_factory=dict)
-    # How many rounds a critic role may take on one maker's work before an agent asking for another is refused
+    # How many rounds a critic role may take on one slice before an agent asking for another is refused
     # (`galaius.agents.turns.critic_rounds`). The person is never refused.
     agent_critic_cap: CriticCap = Field(default_factory=lambda: CriticCap())
     # The reviews asked after a coordinator answered the person (`galaius.agents.turns.reviews`).

@@ -290,8 +290,8 @@ def _held(subscription=None, *, hours: int = 30) -> Hold:
 
 @pytest.mark.parametrize("member", [False, True])
 def test_a_line_waiting_on_every_login_names_their_accounts_and_the_one_this_pc_no_longer_holds(tmp_path, member: bool) -> None:
-    """The member: `~/.claude` signed into the account a subscription already is, so another account seen here
-    before leaves the PC, and the line said only « limite d'usage claude jusqu'à … ». A member's run
+    """The member: `~/.claude` signed into the account a subscription already is, so another account
+    seen here before leaves the PC, and the line said only « limite d'usage claude jusqu'à … ». A member's run
     on a lent PC holds its lent subscription alone: its line names no account of the owner."""
     from uuid import uuid4
 

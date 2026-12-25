@@ -15,8 +15,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple
+from uuid import UUID
 
 from galaius.account.app_language import NAMES, AppLanguage
+from galaius.agents.gateway.project_team import ProjectTeams
 from galaius.agents.turns import record_recall
 from galaius.agents.turns import facts as turn_facts
 from galaius.agents.turns import review_marks as turn_review_marks
@@ -724,10 +726,10 @@ def report_to(run: reg.AgentRun, name: Callable[[str], str] | None = None) -> st
 
 
 @one_read()
-def card(run: reg.AgentRun, *, mid_turn: bool = False) -> str:
+def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None = None) -> str:
     """Where `run` stands as a turn of it starts: whom it works for and on what, its agents and the conversation's still at
-    work, the idle ones of a role it can hand a task to, the language of the app its words are read in (`AppLanguage`), and
-    where its final message goes."""
+    work, the idle ones of a role it can hand a task to, a coordinator's project team, the language of the app its words are
+    read in (`AppLanguage`), and where its final message goes. `project_id`: the project its start names, on its first turn."""
     first, asked = _working_for(run)
     projects: dict[str, str] = {}
 
@@ -747,7 +749,8 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False) -> str:
     also = [asker for asker in owed(run) if asker != run.parent_run_id and live(asker) != first]
     if also:
         lines.append("Also asked by: " + "; ".join(f"{placed(live(asker))} — « {_last_ask(run, asker)} »" for asker in also) + ".")
-    conversation = [other for other in reg.stored_tree(reg.conversation_of(run.parent_run_id or run.run_id)) if other.run_id != run.run_id]
+    top = reg.conversation_of(run.parent_run_id or run.run_id)
+    conversation = [other for other in reg.stored_tree(top) if other.run_id != run.run_id]
     mine = [other for other in conversation if _working(other) and (live(other.parent_run_id or '') == run.run_id or run.run_id in {live(asker) for asker in other.asked_by})]
     lines.append("Your agents still at work: " + (", ".join(placed(other.run_id) for other in mine) or "none") + ".")
     others = [other for other in conversation if _working(other) and other not in mine and other.run_id not in run.askers][:CARD_RUNS_MAX]
@@ -760,10 +763,12 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False) -> str:
         lines.append("Idle, to reuse: " + ", ".join(placed(other.run_id) for other in sorted(idle.values(), key=lambda other: other.agent or "")) + ".")
     if rows := _left_open(run):
         lines.append(rows)
-    if (words := _his_words(run)) and run.community is None and run.agent in Config().agent_turn_reviews.coordinators:
-        if recalled := _recalled(run, words):
+    if run.community is None and run.agent in coordinators:
+        if (words := _his_words(run)) and (recalled := _recalled(run, words)):
             lines.append(recalled)
-        if not mid_turn and (facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id)):   # read once, as the turn starts
+        # Read once, as the turn starts. The team is asked of the conversation's top run: the one the server knows first.
+        if not mid_turn and (facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id, his=bool(words),
+                                                       team=lambda: ProjectTeams.read(top, project_id).said())):
             lines.append(facts)
     if (language := AppLanguage.default().held()) is not None:
         lines.append(f"App language: {NAMES[language]}.")
