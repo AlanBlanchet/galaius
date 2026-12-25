@@ -114,9 +114,9 @@ impl Galaius {
     }
 
     /// The pane where a conversation starts.
-    pub fn starting(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn starting(&mut self, project: &str, cx: &mut Context<Self>) -> AnyElement {
         let width = f32::from(self.pane_width);
-        self.shown_room(width, window);
+        self.shown_room(width);
         let (size, colour) = (self.theme.size, self.theme.colour);
         let (said, tint) = match &self.launch {
             Some(Launch::Going(said)) => (Some(said.clone().unwrap_or_else(|| self.language.starting().to_owned())), colour.text_weak),

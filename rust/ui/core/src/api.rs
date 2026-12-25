@@ -419,8 +419,11 @@ pub struct StepFact {
 }
 
 /// A step as its run's page reads it: with the texts it was given and returned.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct StepRead {
+    /// Its number in its run.
+    #[serde(default)]
+    pub index: usize,
     pub at: f64,
     pub kind: String,
     #[serde(default)]
@@ -429,12 +432,17 @@ pub struct StepRead {
     #[serde(default)]
     pub ok: Option<bool>,
     #[serde(default)]
+    pub input: Option<StepText>,
+    #[serde(default)]
     pub output: Option<StepText>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct StepText {
     pub text: String,
+    /// Longer than said here.
+    #[serde(default)]
+    pub clipped: bool,
 }
 
 /// A stretch of a run's steps.
@@ -713,6 +721,9 @@ asks! {
     /// The first `limit` steps of `run` since `since`, with their texts.
     LatestSteps { workspace: String, run: String, since: f64, limit: usize } -> StepsRead
         = |ask| format!("/workspaces/{}/agent-runs/{}?since={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.since, ask.limit);
+    /// Step `index` of `run`, its texts whole.
+    WholeStep { workspace: String, run: String, index: usize } -> StepRead
+        = |ask| format!("/workspaces/{}/agent-runs/{}/steps/{}", encode(&ask.workspace), encode(&ask.run), ask.index);
     /// Where a start the server holds stands.
     HeldLaunch { workspace: String, project: String, launch: String } -> Launched
         = |ask| format!("/workspaces/{}/projects/{}/launches/{}", encode(&ask.workspace), encode(&ask.project), encode(&ask.launch));

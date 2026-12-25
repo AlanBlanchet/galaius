@@ -51,25 +51,30 @@ impl Galaius {
     /// Who works in its project and what its next turn runs on, read as it opens.
     pub(crate) fn read_about(&mut self, cx: &mut Context<Self>) {
         let (Some(reads), Some(open)) = (self.reads.clone(), self.state.selected_conversation().cloned()) else { return };
+        self.read_team(cx);
         let workspace = reads.workspace().to_owned();
-        let team = self.its_project(Some(&open), cx).map(|project| reads.ask(Team { workspace: workspace.clone(), project: project.id }));
         let runs_on = open.host_id.clone().or(open.machine_id.clone()).filter(|_| session(open.open_as()).is_none()).map(|machine| reads.ask(RunsOnAsked { workspace, machine, run: open.open_as().to_owned() }));
         self.beside.about = Some(cx.spawn(async move |view, cx| {
-            if let Some(Ok(team)) = match team {
-                Some(team) => Some(team.await),
-                None => None,
-            } {
-                let _ = view.update(cx, |view, cx| {
-                    view.beside.team = team.agents;
-                    cx.notify();
-                });
-            }
             if let Some(Ok(runs_on)) = match runs_on {
                 Some(runs_on) => Some(runs_on.await),
                 None => None,
             } {
                 let _ = view.update(cx, |view, cx| {
                     view.beside.runs_on = Some(runs_on);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    /// Who works on what is open: read as it opens, and as he comes back to it.
+    pub(crate) fn read_team(&mut self, cx: &mut Context<Self>) {
+        let (Some(reads), Some(project)) = (self.reads.clone(), self.its_project(self.state.selected_conversation(), cx)) else { return };
+        let team = reads.ask(Team { workspace: reads.workspace().to_owned(), project: project.id });
+        self.beside.reads_team = Some(cx.spawn(async move |view, cx| {
+            if let Ok(team) = team.await {
+                let _ = view.update(cx, |view, cx| {
+                    view.beside.team = team.agents;
                     cx.notify();
                 });
             }

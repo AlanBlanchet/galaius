@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use galaius_ui_core::api::{ItemKind, LatestSteps, StepRead, TranscriptItem};
+use galaius_ui_core::api::{ItemKind, LatestSteps, StepRead, StepsRead, TranscriptItem};
 use galaius_ui_core::secrets::masked;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -30,8 +30,14 @@ pub struct Output {
     reading: Option<Task<()>>,
 }
 
+/// The steps read, each by its place in the conversation.
+pub(crate) fn placed(read: StepsRead) -> impl Iterator<Item = (Which, StepRead)> {
+    let steps: Vec<StepRead> = read.steps.into_iter().filter(|step| step.kind == "tool").collect();
+    which(steps.iter().map(|step| (step.at, step.tool.as_deref()))).into_iter().zip(steps)
+}
+
 /// What a tool returned, as a person reads it: a list of texts is its texts.
-fn readable(text: &str) -> String {
+pub(crate) fn readable(text: &str) -> String {
     let texts = |list: Vec<serde_json::Value>| list.iter().map(|part| part["text"].as_str().map(str::to_owned)).collect::<Option<Vec<_>>>();
     let list = if text.trim_start().starts_with('[') { serde_json::from_str(text).ok() } else { None };
     list.and_then(texts).filter(|texts| !texts.is_empty()).map_or_else(|| text.to_owned(), |texts| texts.join("\n\n"))
@@ -83,8 +89,7 @@ impl Galaius {
                 Some(asked) => Some(asked.await),
                 None => None,
             } {
-                let steps: Vec<StepRead> = read.steps.into_iter().filter(|step| step.kind == "tool").collect();
-                let read = which(steps.iter().map(|step| (step.at, step.tool.as_deref()))).into_iter().zip(steps).collect();
+                let read = placed(read).collect();
                 let told = view.update(cx, |view, cx| {
                     if view.output.read != read {
                         view.output.read = read;
@@ -154,7 +159,7 @@ mod tests {
     #[test]
     fn of_two_steps_at_work_the_last_with_something_to_show_speaks() {
         let line = |at: f64| serde_json::from_value::<TranscriptItem>(serde_json::json!({"at": at, "kind": "step", "text": "", "tool": "Read"})).unwrap();
-        let step = |at: f64, ok: Option<bool>, said: &str| StepRead { at, kind: "tool".into(), tool: Some("Read".into()), ok, output: Some(StepText { text: said.into() }) };
+        let step = |at: f64, ok: Option<bool>, said: &str| StepRead { at, kind: "tool".into(), tool: Some("Read".into()), ok, output: Some(StepText { text: said.into(), clipped: false }), ..StepRead::default() };
         let read = [step(1.0, Some(true), "done"), step(2.0, None, "half"), step(3.0, None, "")];
         let held = Output { read: which(read.iter().map(|step| (step.at, step.tool.as_deref()))).into_iter().zip(read).collect(), reading: None };
         let lines = [line(1.0), line(2.0), line(3.0)];

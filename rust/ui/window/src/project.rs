@@ -44,6 +44,7 @@ pub struct Beside {
     reading: Option<Task<()>>,
     /// Its project's team, what its next turn runs on, and the read of both.
     pub(crate) team: Vec<Teammate>,
+    pub(crate) reads_team: Option<Task<()>>,
     pub(crate) runs_on: Option<RunsOn>,
     pub(crate) about: Option<Task<()>>,
     /// Where his next message goes, and the read of it.
@@ -253,7 +254,7 @@ impl Galaius {
     }
 
     /// What is open, whole: its head, and under it what waits, the conversation, what he asked and who works.
-    pub(crate) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let open = self.state.selected_conversation().cloned();
         let project = self.its_project(open.as_ref(), cx);
@@ -264,8 +265,8 @@ impl Galaius {
         let right = (side > px(0.0)).then(|| div().flex_none().relative().left(-size.s16).w(side).h_full().pr(size.s16).child(self.asked_side(cx)));
         let middle = match (&self.read, &open, project) {
             (Some(read), ..) => read.clone().into_any_element(),
-            (None, Some(_), _) => self.talk(window, cx),
-            (None, None, Some(project)) => self.starting(&project.name, window, cx),
+            (None, Some(_), _) => self.talk(cx),
+            (None, None, Some(project)) => self.starting(&project.name, cx),
             (None, None, None) => div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak).child(self.pill(self.language.reading())).into_any_element(),
         };
         div()
@@ -277,14 +278,13 @@ impl Galaius {
             .into_any_element()
     }
 
-    /// The conversation's lines and the box under them; a group's steps beside both.
-    fn talk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The conversation's lines and the box under them.
+    fn talk(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.lines.is_following_tail() {
             self.unseen = 0;
         }
         let pane = f32::from(self.pane_width);
-        let room = self.shown_room(pane, window);
-        let drawer = self.drawer(px(room.drawer.max(room::DRAWER.0.min(pane))), room.over, cx);
+        self.shown_room(pane);
         div()
             .relative()
             .flex_1()
@@ -296,7 +296,6 @@ impl Galaius {
             .children(self.pending_bubble())
             .children(self.open_question(cx))
             .child(self.composer_bar(cx))
-            .children(drawer)
             .into_any_element()
     }
 
@@ -418,6 +417,7 @@ impl Galaius {
 
     /// The face of an agent of `role`: its role's picture, else its letters.
     pub(crate) fn role_face(&self, role: &str, name: &str, edge: f32) -> Div {
+        let role = self.roles.get(role).map_or(role, String::as_str);
         let Some(picture) = self.worn.role(role) else {
             return self.face(role, roster::letters([(role, name)]).into_values().next().unwrap_or_default(), edge);
         };

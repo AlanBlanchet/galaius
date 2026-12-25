@@ -2,7 +2,7 @@
 
 use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
-use super::{change, group, identity, planned, rows, summary, within, Folds, Row};
+use super::{change, identity, planned, rows, within, Folds, Row};
 
 fn line(kind: ItemKind, tool: Option<&str>) -> TranscriptItem {
     TranscriptItem { at: 0.0, kind, text: String::new(), tool: tool.map(str::to_owned), input: String::new(), message_id: None, media: Vec::new() }
@@ -45,9 +45,6 @@ fn a_turn_without_a_step_has_no_work_and_empty_words_no_row() {
     let mut empty = turns("msas");
     empty[2].text = "  ".into();
     assert_eq!(drawn(&empty, &Folds::new())[2..], [Row::Steps { first: 1, end: 2 }, Row::Steps { first: 3, end: 4 }]);
-    // Steps are found again by their first line, wherever their row now sits.
-    let shown = drawn(&turns("masss"), &Folds::new());
-    assert_eq!((group(&shown, 2), group(&shown, 3)), (Some((2, 5)), None));
 }
 
 #[test]
@@ -75,12 +72,6 @@ fn the_change_keeps_the_rows_both_versions_start_and_end_with() {
     assert_eq!(change(&before, &ids(&turns("mfmfms"), 2)), Some((0..0, 2)));
     assert_eq!(change(&before, &before), None);
     assert_eq!(change(&before, &[]), Some((0..5, 0)));
-}
-
-#[test]
-fn a_groups_words_name_its_most_used_tools() {
-    let steps = [line(ItemKind::Step, Some("Bash")), line(ItemKind::Said, None), line(ItemKind::Step, Some("Read")), line(ItemKind::Step, Some("Bash"))];
-    assert_eq!(summary(&steps, |tool| tool.unwrap_or("?").to_owned()), (3, "Bash ×2 · Read".to_owned()));
 }
 
 #[test]

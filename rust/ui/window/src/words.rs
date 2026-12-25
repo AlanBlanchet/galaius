@@ -291,6 +291,16 @@ galaius_ui_core::words! {
         file: "Fichier", "File";
         plan: "Plan", "Plan";
         tool: "Outil", "Tool";
+        input: "Entrée", "Input";
+        output: "Sortie", "Output";
+        run_page: "Page de l’exécution", "Run page";
+        no_answer_yet: "pas encore de réponse", "no answer yet";
+        none_recorded: "aucune enregistrée", "none recorded";
+        reading_step: "Lecture de l’entrée et de la sortie…", "Reading its input and output…";
+        step_unknown: "Cette étape n’est pas dans le relevé de l’exécution.", "This step is not in the run's record.";
+        previous_step: "Étape précédente", "Previous step";
+        next_step: "Étape suivante", "Next step";
+        step_of: "Étape {} sur {}", "Step {} of {}";
         dictate: "Dicter ({})", "Dictate ({})";
         voice_recording: "Enregistrement · appuyez pour arrêter", "Recording · press to stop";
         voice_writing: "Transcription par {}…", "Transcribing with {}…";
