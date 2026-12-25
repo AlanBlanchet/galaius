@@ -7,7 +7,8 @@ use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::client::{encode, Ask, Body, Error};
+use crate::client::{decode, encode, said_of, Ask, Body, Error, Server};
+use crate::file::{ending, Shown};
 use crate::platform::Reply;
 
 /// A thing the server lists whole.
@@ -83,6 +84,20 @@ pub struct Choice {
 pub struct Joined {
     pub name: String,
     pub url: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+impl Joined {
+    /// The file a link of `server`'s leads to, where its address ends on the name of one that is shown. A page is no file.
+    fn linked(link: &str, server: &Server) -> Option<Self> {
+        let place = link.strip_prefix(server.origin()).unwrap_or(link);
+        let path = place.split('?').next()?;
+        let name = said_of(place, "name").unwrap_or_else(|| decode(path.rsplit('/').next().unwrap_or_default()));
+        let ending = ending(&name);
+        let file = place.starts_with('/') && !place.starts_with("//") && !place.contains('#') && (1..=5).contains(&ending.len()) && ending.chars().all(|letter| letter.is_ascii_alphanumeric());
+        (file && Shown::of(&name).anywhere()).then(|| Self { name, url: place.to_owned(), size: None })
+    }
 }
 
 /// Where an item stands in its conversation.
@@ -127,6 +142,9 @@ pub struct Waiting {
     pub about: String,
     #[serde(default)]
     pub asked: Option<String>,
+    /// What a news tells at length.
+    #[serde(default)]
+    pub explanation: Option<String>,
     /// How far a yes goes (an access asked for).
     #[serde(default)]
     pub reach: Option<String>,
@@ -153,6 +171,12 @@ impl Waiting {
     /// What it is about, where its words do not begin with it.
     pub fn about(&self) -> Option<&str> {
         Some(self.about.as_str()).filter(|about| !about.trim().is_empty()).or(self.title.as_deref()).filter(|about| *about != self.text)
+    }
+
+    /// What it comes with, read here: its files, then its link when that is one.
+    pub fn joined(&self, server: &Server) -> Vec<Joined> {
+        let link = self.opens.as_deref().and_then(|link| Joined::linked(link, server)).filter(|link| !self.files.iter().any(|file| file.url == link.url));
+        self.files.iter().cloned().chain(link).collect()
     }
 
     /// Whether one of its sentences is a question.
@@ -494,5 +518,19 @@ mod tests {
     fn an_answer_names_its_item_its_key_and_the_workspace() {
         let answer = Answered { id: "a".into(), key: Some("0".into()), text: None, workspace: "w".into() };
         assert_eq!((answer.path().as_str(), answer.body()), ("/news/answer", Some(Body::Json(serde_json::json!({"id": "a", "key": "0", "workspace": "w"})))));
+    }
+
+    #[test]
+    fn a_news_comes_with_its_files_and_the_file_it_links_to() {
+        let server = Server::from("https://galaius.example/plateform");
+        let news = |opens: Option<&str>| Waiting { opens: opens.map(str::to_owned), ..serde_json::from_value(serde_json::json!({"id": "n", "text": "Done.", "created_at": "2026-01-02T03:04:05Z", "what": "news", "files": [{"name": "a.pdf", "url": "/v1/x/a.pdf"}]})).unwrap() };
+        let names = |opens| news(opens).joined(&server).into_iter().map(|file| file.name).collect::<Vec<_>>();
+        assert_eq!(names(None), ["a.pdf"]);
+        assert_eq!(names(Some("https://galaius.example/v1/y/The%20plan+1.md?kept=1")), ["a.pdf", "The plan+1.md"]);
+        assert_eq!(names(Some("/v1/media/k3?name=b%20c.csv")), ["a.pdf", "b c.csv"]);
+        // The same file twice, a page of the app, another site, a kind nothing here draws.
+        for none in ["/v1/x/a.pdf", "#chat?project=p.md", "/plateform/#a.md", "https://example.org/b.pdf", "//example.org/b.pdf", "/v1/x/b.zip", "/v1/x/b"] {
+            assert_eq!(names(Some(none)), ["a.pdf"], "{none}");
+        }
     }
 }

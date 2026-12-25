@@ -215,7 +215,6 @@ galaius_ui_core::words! {
         stop: "Arrêter", "Stop";
         stopping: "Arrêt…", "Stopping…";
         not_stopped: "L’agent n’a pas été arrêté : {}", "The agent was not stopped: {}";
-        file_not_read: "Le fichier « {} » n’a pas pu être lu.", "The file “{}” could not be read.";
         pasted: "Image collée", "Pasted picture";
         sent: "Envoyé", "Sent";
         send: "Envoyer", "Send";

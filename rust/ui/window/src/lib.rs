@@ -20,6 +20,7 @@ mod plan;
 mod project;
 mod projects;
 mod rail;
+mod reader;
 mod room;
 mod sheet;
 mod shell;

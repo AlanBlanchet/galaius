@@ -29,9 +29,9 @@ fn a_file_shows_as_what_it_is() {
     let text = file(json!({ "path": "a", "size": 10, "kind": "text", "text": "ab", "truncated": true, "offset": 0, "end": 2, "content_type": "text/plain", "data": null }));
     assert_eq!(text.text(), Some(Text { words: "ab".into(), from: 0, to: 2, more: true }));
     let picture = file(json!({ "path": "a", "size": 3, "kind": "image", "text": null, "truncated": false, "content_type": "image/png", "data": "aGV5" }));
-    assert_eq!((picture.text(), picture.picture()), (None, Some(b"hey".to_vec())));
+    assert_eq!((picture.ready(), picture.text()), (true, None));
     let other = file(json!({ "path": "a", "size": 3, "kind": "later", "text": null, "truncated": false }));
-    assert_eq!((other.text(), other.picture()), (None, None));
+    assert_eq!((other.ready(), other.text()), (true, None));
 }
 
 #[test]

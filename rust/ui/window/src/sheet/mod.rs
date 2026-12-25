@@ -4,7 +4,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -12,9 +11,9 @@ use galaius_ui_core::client::{said_of, Error};
 use galaius_ui_core::lists::Named;
 use galaius_ui_core::platform::Pending;
 use gpui_kit::assets::IconName;
-use gpui_kit::Image;
 
 pub use crate::board::Tone;
+use crate::reader::File;
 use crate::view::HisReads;
 use crate::words::Language;
 
@@ -330,8 +329,8 @@ pub enum Item<D> {
     Prose(String),
     /// Words to take as they are, and what they are written in.
     Code(String, String),
-    /// A picture, as large as its place lets it be.
-    Picture(Arc<Image>),
+    /// A file, read here whatever it is.
+    File(File),
     Field(Field<D>),
     /// One of several: its name, then each, the one in force lit.
     Choice(String, Vec<Key<D>>),

@@ -179,6 +179,8 @@ pub struct Galaius {
     pub(crate) waiting: Entity<Feed<Waiting>>,
     /// The one of them he reads, in the conversation's place.
     pub(crate) read: Option<Entity<Opened>>,
+    /// The file he reads over the page.
+    pub(crate) file: Option<Entity<crate::reader::Over>>,
     pub(crate) projects: Entity<Feed<Project>>,
     pub(crate) machines: Entity<Feed<Machine>>,
     pub(crate) connectors: Entity<Board<Connector>>,
@@ -375,6 +377,7 @@ impl Galaius {
             screen: Screen::default(),
             waiting: Self::feed(cx),
             read: None,
+            file: None,
             projects: Self::feed(cx),
             machines: Self::feed(cx),
             connectors,
@@ -642,7 +645,10 @@ impl Galaius {
         let worn = self.worn.clone();
         self.connectors.update(cx, |board, _| (board.theme, board.worn) = (theme.clone(), worn));
         if let Some(read) = &self.read {
-            read.update(cx, |read, _| (read.theme, read.language) = (theme.clone(), language));
+            read.update(cx, |read, cx| read.dress(theme.clone(), language, cx));
+        }
+        if let Some(file) = &self.file {
+            file.update(cx, |file, cx| file.dress(theme.clone(), language, cx));
         }
         self.dress_rooms(cx);
         self.list_changed(cx);
@@ -2013,6 +2019,11 @@ impl Galaius {
         self.state.live == Live::Following && self.state.lines.len() > 20
     }
 
+    /// Whether something he reads is open in the conversation's place.
+    pub(crate) fn reads(&self) -> bool {
+        self.read.is_some()
+    }
+
     /// The middle of the conversation's lines in the window.
     pub(crate) fn pane_middle(&self, window: &Window) -> Point<Pixels> {
         point(self.pane_left + self.pane_width / 2.0, window.viewport_size().height / 2.0)
@@ -2124,6 +2135,9 @@ impl Render for Galaius {
                 view.find(window, cx);
             }))
             .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
+                if view.file.take().is_some() {
+                    return cx.notify();
+                }
                 // A step's floated input closes first; then the drawer; then the search.
                 if !view.open_steps.is_empty() {
                     view.open_steps.clear();
@@ -2162,6 +2176,7 @@ impl Render for Galaius {
             .text_size(theme.size.small)
             .line_height(theme.size.small_line)
             .child(body)
+            .children(self.file.clone())
             .when(self.bench.is_some(), |window| {
                 // Painted last: the frame's work is done.
                 let view = cx.entity();

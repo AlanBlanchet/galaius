@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{encode, Ask, Body, Error, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
+use crate::client::{encode, Ask, Body, Error, Server, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
 use crate::platform::Reply;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -240,6 +240,12 @@ pub struct Bytes(String);
 impl Bytes {
     pub fn at(path: String) -> Self {
         Self(path)
+    }
+
+    /// The same by its whole address; None: `server` does not hold it.
+    pub fn of(address: &str, server: &Server) -> Option<Self> {
+        let place = address.strip_prefix(server.origin()).unwrap_or(address);
+        place.strip_prefix("/v1").filter(|path| path.starts_with('/')).map(|path| Self(path.to_owned()))
     }
 }
 

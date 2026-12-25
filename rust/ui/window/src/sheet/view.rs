@@ -19,6 +19,7 @@ use super::{Act, Deed, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Pa
 use crate::board::{Leads, Press};
 use crate::brand::{Logos, Worn};
 use crate::kit::Drawn;
+use crate::reader::{fenced, File, Reader, With};
 use crate::theme::Theme;
 use crate::view::{error_words, faithful, HisReads, Words as Said};
 use crate::words::{fill, Language, Words as _};
@@ -34,8 +35,6 @@ const TILE_FACE: f32 = 48.0;
 const MARK: f32 = 20.0;
 const MARKS: usize = 5;
 const METER: f32 = 88.0;
-/// The highest a picture is drawn.
-const PICTURE: f32 = 640.0;
 /// The question he answers first.
 const QUESTION: f32 = 460.0;
 /// What stands over the page.
@@ -95,6 +94,9 @@ pub struct Sheet<P: Place> {
     copied: Option<String>,
     /// Where he was on each page of it.
     scrolls: HashMap<String, ScrollHandle>,
+    /// The files it shows, and the draw each was last seen in.
+    readers: Vec<(File, Entity<Reader>, usize)>,
+    draws: usize,
     logos: Entity<Logos>,
     /// The window is a phone's.
     narrow: bool,
@@ -129,6 +131,8 @@ impl<P: Place> Sheet<P> {
             whole: HashSet::new(),
             copied: None,
             scrolls: HashMap::new(),
+            readers: Vec::new(),
+            draws: 0,
             logos,
             narrow: false,
             drawn: 0,
@@ -581,7 +585,7 @@ impl<P: Place> Sheet<P> {
             Item::Head(words) => div().pt(size.s8).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(words.clone()).into_any_element(),
             Item::Prose(words) => div().w_full().min_w_0().text_color(colour.text).child(TextView::markdown(self.id("prose"), faithful(words)).selectable(true)).into_any_element(),
             Item::Code(words, language) => div().w_full().min_w_0().child(TextView::markdown(self.id("code"), fenced(words, language)).selectable(true)).into_any_element(),
-            Item::Picture(picture) => div().w_full().flex().child(img(picture.clone()).flex_none().max_w_full().max_h(px(PICTURE)).object_fit(ObjectFit::ScaleDown).rounded(size.radius_control)).into_any_element(),
+            Item::File(file) => self.file(file, window, cx),
             Item::Field(field) => self.field(field, window, cx),
             Item::Choice(name, keys) => self.choice(name, keys, cx),
             Item::Keys(keys) => {
@@ -591,6 +595,20 @@ impl<P: Place> Sheet<P> {
             }
             Item::Meter(meter) => self.meter(meter).into_any_element(),
         }
+    }
+
+    /// `file` as it was read when it was first shown here.
+    fn file(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some((_, reader, seen)) = self.readers.iter_mut().find(|(held, ..)| held == file) {
+            *seen = self.draws;
+            return reader.clone().into_any_element();
+        }
+        let Some(reads) = self.ground.reads.clone() else { return Empty.into_any_element() };
+        let with = With { here: self.ground.here, theme: self.ground.theme.clone(), language: self.ground.language, reads };
+        let scroll = self.scrolls.entry(self.address.clone()).or_default().clone();
+        let reader = cx.new(|cx| Reader::new(file.clone(), with, scroll, Rc::default(), window, cx));
+        self.readers.push((file.clone(), reader.clone(), self.draws));
+        reader.into_any_element()
     }
 
     fn part(&mut self, part: &Part<P::Data>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -839,6 +857,9 @@ impl<P: Place> Render for Sheet<P> {
             self.settle(cx);
         }
         self.drawn = 0;
+        // A file no longer shown is let go.
+        self.readers.retain(|(.., seen)| *seen == self.draws);
+        self.draws += 1;
         self.enters.clear();
         let page = self.on(narrow, cx, P::page);
         let edge = size.s16;
@@ -919,6 +940,7 @@ impl<P: Place> Room for Entity<Sheet<P>> {
     fn leave(&self, cx: &mut App) {
         self.update(cx, |sheet, _| {
             sheet.reading.clear();
+            sheet.readers.clear();
             sheet.question = None;
             // What stood over the page does not wait for his return.
             match std::mem::replace(&mut sheet.close, Act::Rest) {
@@ -935,9 +957,13 @@ impl<P: Place> Room for Entity<Sheet<P>> {
             // Another person holds nothing of the one before.
             if sheet.ground.reads.as_ref().zip(ground.reads.as_ref()).is_some_and(|(held, now)| held.workspace() != now.workspace()) {
                 (sheet.data, sheet.errors) = (P::Data::default(), HashMap::new());
+                sheet.readers.clear();
             }
             if sheet.ground.language != ground.language {
                 sheet.written.clear();
+            }
+            for (_, reader, _) in &sheet.readers {
+                reader.update(cx, |reader, cx| reader.dress(ground.theme.clone(), ground.language, cx));
             }
             sheet.ground = ground;
             // Read with the session of now.
@@ -958,23 +984,5 @@ impl<P: Place> Room for Entity<Sheet<P>> {
             sheet.press(&close, window, cx);
             !matches!(close, Act::Rest)
         })
-    }
-}
-
-/// `words` as a block of code: its fence longer than any they hold.
-fn fenced(words: &str, language: &str) -> String {
-    let held = words.split(|letter| letter != '`').map(str::len).max().unwrap_or_default();
-    let fence = "`".repeat(held.max(2) + 1);
-    format!("{fence}{language}\n{words}\n{fence}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fenced;
-
-    #[test]
-    fn code_that_holds_a_fence_stays_whole() {
-        assert_eq!(fenced("a", "rust"), "```rust\na\n```");
-        assert_eq!(fenced("```\nb\n```", ""), "````\n```\nb\n```\n````");
     }
 }

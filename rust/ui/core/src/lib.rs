@@ -8,6 +8,7 @@ pub mod billing;
 pub mod client;
 #[cfg(not(target_family = "wasm"))]
 pub mod host;
+pub mod file;
 pub mod folder;
 pub mod identity;
 pub mod library;
