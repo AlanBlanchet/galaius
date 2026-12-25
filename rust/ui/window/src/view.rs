@@ -201,6 +201,8 @@ pub struct Galaius {
     /// The list's search is open; the projects his next conversation may go to; what his face opens.
     pub(crate) finding: bool,
     choosing: bool,
+    /// The computer his next conversation runs on (None: the server chooses).
+    pub(crate) run_on: Option<Named>,
     pub(crate) menu: bool,
     /// His organisation's logo and his photo, where they have one.
     pub(crate) logo: Option<Arc<Image>>,
@@ -392,6 +394,7 @@ impl Galaius {
             loose: false,
             finding: false,
             choosing: false,
+            run_on: None,
             menu: false,
             logo: None,
             photo: None,
@@ -1795,6 +1798,12 @@ impl Galaius {
         let at_work = self.open_at_work();
         let computer = self.state.selected_conversation().and_then(|open| self.computer_chip(open, cx));
         let model = self.model_key(cx);
+        let there = self.run_on.as_ref().filter(|_| starting).map(|pc| {
+            self.chip_of(IconName::Monitor, fill(language.on_that(), &pc.name)).id("run-on").cursor_pointer().child(self.icon(IconName::X, 12.0, colour.text)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                view.run_on = None;
+                cx.notify();
+            }))
+        });
         let what = self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone())));
         let what = what.or_else(|| match &self.launch {
             Some(Launch::Refused(why)) if apart => Some((Tone::Bad, why.clone())),
@@ -1828,10 +1837,11 @@ impl Galaius {
                     .children(self.attachments(cx))
                     .map(|card| {
                         if apart {
-                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().child(self.choose_key(cx)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).child(send));
+                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().flex_wrap().gap(size.s8).child(self.choose_key(cx)).children(there))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).child(send));
                         }
                         card.child(field).child(
-                            row.children(computer.filter(|_| !self.phone))
+                            row.children(there)
+                                .children(computer.filter(|_| !self.phone))
                                 .child(self.attach_key(cx))
                                 .child(div().flex_1())
                                 .children(model)

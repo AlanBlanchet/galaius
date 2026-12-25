@@ -29,7 +29,7 @@ impl Galaius {
         }
         let files = self.files_sent();
         self.launch = Some(Launch::Going(None));
-        let launch = api::Launch { workspace: reads.workspace().to_owned(), project: project.id, text: text.clone(), files, request: client::uuid(), ..api::Launch::default() };
+        let launch = api::Launch { workspace: reads.workspace().to_owned(), project: project.id, text: text.clone(), files, machine: self.run_on.as_ref().map(|pc| pc.id.clone()), request: client::uuid(), ..api::Launch::default() };
         cx.spawn_in(window, async move |view, cx| {
             let (told, mut teller) = (view.clone(), cx.clone());
             let teller = std::cell::RefCell::new(&mut teller);
@@ -44,7 +44,7 @@ impl Galaius {
             let _ = view.update_in(cx, |view, window, cx| {
                 match started {
                     Ok(run) => {
-                        view.launch = None;
+                        (view.launch, view.run_on) = (None, None);
                         view.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
                         view.attached.clear();
                         let opened = view.state.visit(run, text.lines().next().unwrap_or_default().to_owned());

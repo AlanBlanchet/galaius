@@ -28,6 +28,7 @@ galaius_ui_core::words! {
         attach: "Joindre un fichier", "Attach a file";
         back: "Retour", "Back";
         meeting: "Réunion", "Meeting";
+        on_the_web: "S’ouvre dans la page web", "Opens in the web page";
         files: "Fichiers", "Files";
         team: "Équipe", "Team";
         your_requests: "Vos demandes", "Your requests";
@@ -210,6 +211,7 @@ galaius_ui_core::words! {
         new_conversation: "Nouvelle conversation", "New conversation";
         start_in: "Nouvelle conversation dans {}", "New conversation in {}";
         start: "Lancer", "Launch";
+        on_that: "Sur {}", "On {}";
         starting: "La conversation démarre…", "The conversation is starting…";
         not_started: "La conversation n’a pas démarré.", "The conversation did not start.";
         stop: "Arrêter", "Stop";

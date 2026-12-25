@@ -15,6 +15,7 @@ use gpui_kit::*;
 
 use crate::about::Card;
 use crate::kit::Drawn;
+use crate::places::on_web;
 use crate::room;
 use crate::view::{since, state_words, whole_ask, Galaius, Pane, Words};
 use crate::words::{fill, Words as _};
@@ -311,7 +312,7 @@ impl Galaius {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let waits = self.waiting.read(cx).waiting() > 0;
         let tile = |key: Stateful<Div>| key.bg(colour.panel).border_1().border_color(colour.border_weak);
-        let pages = project.map(|project| self.pages(&project.id)).into_iter().flatten().map(|(id, icon, words, page)| self.glyph(id, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))));
+        let pages = project.map(|project| self.pages(&project.id)).into_iter().flatten().map(|(id, icon, words, page)| self.glyph(id, icon, if on_web(&page) { language.on_the_web() } else { words }).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))));
         let pages: Vec<_> = pages.collect();
         div()
             .flex_none()
@@ -387,7 +388,7 @@ impl Galaius {
                 let [led @ .., (settings, icon, words, page)] = self.pages(&project.id);
                 head.children(led.map(|(id, icon, words, page)| {
                     let mark = if id == "team" { self.seats().into_any_element() } else { self.icon(icon, 20.0, colour.text_strong).into_any_element() };
-                    div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(mark).child(words).on_click(cx.listener(
+                    div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(mark).child(words).when(on_web(&page), |key| key.child(self.icon(IconName::ExternalLink, 12.0, colour.text_weak)).tooltip(move |_, cx| cx.new(|_| Words(language.on_the_web().into(), px(0.0))).into())).on_click(cx.listener(
                         move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx),
                     ))
                 }))

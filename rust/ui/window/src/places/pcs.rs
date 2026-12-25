@@ -13,7 +13,7 @@ use gpui_kit::assets::IconName;
 use serde_json::{json, Value};
 
 use super::billing::SUBSCRIPTIONS;
-use super::page_of;
+use super::{page_of, PROJECTS};
 use crate::sheet::{done, finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Question, Read, Shape, Tone, Word, Writing};
 use crate::view::{ago, lasted};
 use crate::words::{fill, Language, Words as _};
@@ -401,7 +401,7 @@ fn runs(on: &On<Pcs>, pc: &Pc, own: &Own, name: &str) -> Part<Pcs> {
     let count = own.runs.as_ref().map(Vec::len);
     let keys = [
         (count.unwrap_or_default() > 0).then(|| Key::new(language.open(), open(id, Open::Runs)).icon(IconName::ChevronRight).small()),
-        Some(Key::new(language.write_there(), Act::web(format!("#chat?project=*&pc={}&on={}", encode(id), encode(name))))),
+        Some(Key::new(language.write_there(), Act::go(format!("{PROJECTS}&pc={}&on={}", encode(id), encode(name))))),
     ];
     Part { icon: Some(IconName::MessageSquare), title: language.runs().into(), count, keys: keys.into_iter().flatten().collect(), ..Part::default() }
 }
