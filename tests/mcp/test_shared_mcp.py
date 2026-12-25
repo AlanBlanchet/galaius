@@ -468,6 +468,7 @@ def test_a_lent_run_s_relay_never_answers_its_tools_ahead(tmp_path, monkeypatch,
     assert (relay.ahead is not None) == answered_ahead and not announced.exists()
 
 
+@pytest.mark.timeout(300)   # it waits for servers to leave, four times over
 def test_a_client_that_asked_nothing_for_a_while_costs_no_python_server_until_it_asks_again(endpoint, tmp_path, monkeypatch, relay):
     """The native server leaves the Python one once it holds nothing of the client's; a browser session open there keeps it."""
     if relay != "served":
