@@ -34,6 +34,9 @@ pub trait Place: 'static {
     fn reads(on: &On<Self::Data>) -> Vec<Read<Self::Data>>;
 
     fn page(on: &On<Self::Data>) -> Page<Self::Data>;
+
+    /// He went to another place: what only held for this visit goes.
+    fn left(_data: &mut Self::Data) {}
 }
 
 /// Where he is on a place, and what it knows.

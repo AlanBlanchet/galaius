@@ -199,7 +199,10 @@ fn about(on: &On<People>, person: &Member) -> Vec<Word> {
         _ => language.by_password(),
     };
     let seen = match person.last_seen_at {
-        Some(at) => fill(language.here_seen(), ago(at, on.now, language)),
+        Some(at) => {
+            let minutes = (on.now - at).num_minutes();
+            fill(language.here_seen(), if (1..60).contains(&minutes) { fill(language.minutes_ago(), minutes) } else { ago(at, on.now, language) })
+        }
         None if person.rights.is_empty() => String::new(),
         None => language.never_in().into(),
     };

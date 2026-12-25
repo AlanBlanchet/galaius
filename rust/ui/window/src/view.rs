@@ -2131,7 +2131,8 @@ impl Render for Galaius {
                 }
                 if let Screen::Sheet(at) = view.screen {
                     let room = view.rooms[&at].clone();
-                    return drop(room.close(window, cx));
+                    room.close(window, cx);
+                    return;
                 }
                 if std::mem::take(&mut view.menu) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
                     return cx.notify();

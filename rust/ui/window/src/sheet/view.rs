@@ -462,7 +462,7 @@ impl<P: Place> Sheet<P> {
             .children(self.words(&line.aside).into_iter().map(|word| word.flex_none().max_w(px(if narrow && !wraps { 160.0 } else { 320.0 })).truncate()))
             .children(keys);
         let row = if leads { self.pressed(row.cursor_pointer().when(!line.lit, |row| row.hover(move |style| style.bg(colour.hover))), &line.act, cx) } else { row };
-        let under: Vec<_> = line.under.iter().map(|item| self.item(item, window, cx)).collect();
+        let under: Vec<_> = self.items(&line.under, window, cx);
         div()
             .w_full()
             .when(card, |line| line.h_full())
@@ -565,6 +565,11 @@ impl<P: Place> Sheet<P> {
             .child(div().flex().flex_wrap().gap(size.s8).children(chips))
             .children(refusal)
             .into_any_element()
+    }
+
+    /// `items`, the ones with nothing to say left out.
+    fn items(&mut self, items: &[Item<P::Data>], window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        items.iter().filter(|item| !matches!(item, Item::Words(word) if word.words.is_empty())).map(|item| self.item(item, window, cx)).collect()
     }
 
     fn item(&mut self, item: &Item<P::Data>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -797,7 +802,7 @@ impl<P: Place> Sheet<P> {
         let (size, colour) = (self.ground.theme.size, self.ground.theme.colour);
         let close = Key::new(self.ground.language.close(), over.close.clone()).icon(IconName::X).small();
         let close = self.key(&close, cx);
-        let items: Vec<_> = over.items.iter().map(|item| self.item(item, window, cx)).collect();
+        let items: Vec<_> = self.items(&over.items, window, cx);
         let refusal = self.refusal(over.keys.iter().map(|key| &key.act));
         let keys = self.keys(&over.keys, cx);
         let card = div()
@@ -912,7 +917,17 @@ impl<P: Place> Room for Entity<Sheet<P>> {
     }
 
     fn leave(&self, cx: &mut App) {
-        self.update(cx, |sheet, _| sheet.reading.clear());
+        self.update(cx, |sheet, _| {
+            sheet.reading.clear();
+            sheet.question = None;
+            // What stood over the page does not wait for his return.
+            match std::mem::replace(&mut sheet.close, Act::Rest) {
+                Act::Set(set) => set(&mut sheet.data),
+                Act::Go(address) if P::draws(&address) => sheet.address = address,
+                _ => {}
+            }
+            P::left(&mut sheet.data);
+        });
     }
 
     fn dress(&self, ground: Ground, shown: bool, cx: &mut App) {

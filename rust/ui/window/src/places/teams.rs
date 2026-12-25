@@ -143,6 +143,11 @@ pub fn read_here<D: Holds>(project: &str) -> Read<D> {
 }
 
 impl Book {
+    /// What the last press did is news once.
+    pub fn left(&mut self) {
+        self.said = None;
+    }
+
     /// An agent as every place names it, with its face.
     pub fn face(&self, id: &str, name: &str, main: bool, language: Language) -> (Face, String) {
         let known = self.agents.iter().flatten().find(|agent| agent.id == id);
