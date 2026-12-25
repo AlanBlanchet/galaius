@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use chrono::Local;
+use futures_util::FutureExt as _;
 use galaius_ui_core::api::{model_name, Conversation, Effort, Forget, RunsOn, RunsOnAsked, Team, Teammate, EFFORTS};
 use galaius_ui_core::lists::{Listed as _, Named, Waiting};
 use galaius_ui_core::state::Effect;
@@ -55,25 +56,35 @@ impl Galaius {
     pub(crate) fn read_about(&mut self, cx: &mut Context<Self>) {
         let (Some(reads), Some(open)) = (self.reads.clone(), self.state.selected_conversation().cloned()) else { return };
         self.read_team(cx);
-        let workspace = reads.workspace().to_owned();
-        let runs_on = open.host_id.clone().or(open.machine_id.clone()).filter(|_| session(open.open_as()).is_none()).map(|machine| reads.ask(RunsOnAsked { workspace, machine, run: open.open_as().to_owned() }));
+        // One his editor holds goes on under the id Galaius knows it by: its computer says of that one what its next turn takes.
+        let run = [open.open_as(), &open.run_id].into_iter().find(|run| session(run).is_none());
+        let (Some(machine), Some(run)) = (open.host_id.clone().or(open.machine_id.clone()), run) else { return };
+        let asked = RunsOnAsked { workspace: reads.workspace().to_owned(), machine, run: run.to_owned() };
+        if self.beside.runs_on.is_none() {
+            self.beside.runs_on = reads.kept().ask(asked.clone()).now_or_never().and_then(Result::ok);
+        }
+        self.beside.naming = self.beside.runs_on.is_none();
+        let asked = reads.ask(asked);
         self.beside.about = Some(cx.spawn(async move |view, cx| {
-            if let Some(Ok(runs_on)) = match runs_on {
-                Some(runs_on) => Some(runs_on.await),
-                None => None,
-            } {
-                let _ = view.update(cx, |view, cx| {
+            let runs_on = asked.await;
+            let _ = view.update(cx, |view, cx| {
+                view.beside.naming = false;
+                if let Ok(runs_on) = runs_on {
                     view.beside.runs_on = Some(runs_on);
-                    cx.notify();
-                });
-            }
+                }
+                cx.notify();
+            });
         }));
     }
 
     /// Who works on what is open: read as it opens, and as he comes back to it.
     pub(crate) fn read_team(&mut self, cx: &mut Context<Self>) {
         let (Some(reads), Some(project)) = (self.reads.clone(), self.its_project(self.state.selected_conversation(), cx)) else { return };
-        let team = reads.ask(Team { workspace: reads.workspace().to_owned(), project: project.id });
+        let asked = Team { workspace: reads.workspace().to_owned(), project: project.id };
+        if let Some(Ok(team)) = reads.kept().ask(asked.clone()).now_or_never() {
+            self.beside.team = team.agents;
+        }
+        let team = reads.ask(asked);
         self.beside.reads_team = Some(cx.spawn(async move |view, cx| {
             if let Ok(team) = team.await {
                 let _ = view.update(cx, |view, cx| {
@@ -215,9 +226,9 @@ impl Galaius {
     }
 
     /// The strength it thinks at, as bars.
-    fn effort_bars(&self, effort: Option<&str>) -> Div {
+    fn effort_bars(&self, effort: &str) -> Div {
         let colour = self.theme.colour;
-        let lit = effort.and_then(|effort| EFFORTS.iter().position(|level| *level == effort)).map_or(0, |at| at + 1);
+        let lit = EFFORTS.iter().position(|level| *level == effort).map_or(0, |at| at + 1);
         let many = EFFORTS.len();
         div().flex().flex_none().items_end().gap(px(1.0)).h(px(12.0)).children((0..many).map(|at| div().w(px(2.0)).h(px(12.0 * (at + 2) as f32 / (many + 1) as f32)).rounded(px(1.0)).bg(if at < lit { colour.text_strong } else { colour.border })))
     }
@@ -253,8 +264,9 @@ impl Galaius {
                 .border_color(colour.border)
                 .hover(move |style| style.bg(colour.hover))
                 .child(mark)
-                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name))
-                .child(self.effort_bars(effort.as_deref()))
+                // Its model not said yet: a grey line stands for the name, never the program's as if it were one.
+                .map(|key| if self.beside.naming { key.child(div().w(px(72.0)).h(px(10.0)).rounded(px(4.0)).bg(colour.strong)) } else { key.child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name)) })
+                .children(effort.as_deref().map(|effort| self.effort_bars(effort)))
                 .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Model, cx)))
                 .children(card)
                 .into_any_element(),

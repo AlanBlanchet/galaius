@@ -168,7 +168,7 @@ impl<P: Platform, C: Clock> Reads<P, C> {
             }
             Effect::Follow(run) => {
                 if let Some(Ok(page)) = self.client.kept().first_page(self.workspace.clone(), run.clone(), None).now_or_never() {
-                    if !say(Event::Stream(stream::Update::Kept { run: run.clone(), lines: page.events.lines() })) {
+                    if !say(Event::Stream(stream::Update::Kept { run: run.clone(), lines: page.events.lines(true) })) {
                         return;
                     }
                 }

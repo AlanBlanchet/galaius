@@ -431,8 +431,9 @@ impl State {
                 }
                 match page {
                     Ok(page) => {
-                        self.prepended += merge::prepend(&mut self.lines, page.items);
-                        self.history = History::of(page.before);
+                        let before = page.before;
+                        self.prepended += merge::prepend(&mut self.lines, page.lines());
+                        self.history = History::of(before);
                     }
                     Err(error) => self.history = History::Failed(before, error),
                 }

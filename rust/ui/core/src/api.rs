@@ -179,9 +179,20 @@ pub enum ItemKind {
     Check,
     Error,
     Compacted,
+    /// A message its machinery sent, not a person: a task's end, a resume (`TranscriptItem::plain`).
+    Notice,
     #[serde(other)]
     Other,
 }
+
+/// Who writes to a conversation without being a person nor an agent, and what a background task's end opens with
+/// (« task-notice:completed »).
+const MACHINERY: [&str; 9] = ["cut-resume", "folder-restored", "hand-over", "limit-resume", "login-resume", "message-expiry", "placed-elsewhere", "silence-watch", "spawn-line"];
+pub const TASK_NOTICE: &str = "task-notice:";
+/// The words of « Resume », sent as his.
+const RESUMED: &str = "Resumed after your run was cut (";
+/// What an agent with nothing to say ends its turn on.
+const NO_REPLY: [&str; 3] = ["[no reply]", "No response requested.", "No response requested"];
 
 /// galaius-core `TranscriptItem`: one line of a run as a person reads it.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -202,6 +213,33 @@ pub struct TranscriptItem {
 }
 
 impl TranscriptItem {
+    /// Whether a person wrote it into the run: a sender said is another agent, or the machinery.
+    pub fn by_person(&self) -> bool {
+        self.kind == ItemKind::Sent && (self.input.is_empty() || self.input == "operator")
+    }
+
+    /// It as a person reads it: « sent » is what someone wrote to him or he wrote; the machinery's messages are notices, another
+    /// agent's a step of the work.
+    fn plain(mut self) -> Self {
+        if self.kind != ItemKind::Sent {
+            return self;
+        }
+        if self.input.starts_with(TASK_NOTICE) || MACHINERY.contains(&self.input.as_str()) || self.text.trim_start().starts_with(RESUMED) {
+            self.kind = ItemKind::Notice;
+        } else if !self.by_person() {
+            self.kind = ItemKind::Step;
+            self.tool = Some("received".into());
+            self.media.clear();
+        }
+        self
+    }
+
+    /// The end of a turn its agent said nothing in.
+    pub fn silent(&self) -> bool {
+        let said = self.text.trim();
+        matches!(self.kind, ItemKind::Said | ItemKind::Stated | ItemKind::Final) && self.media.is_empty() && (said.is_empty() || NO_REPLY.iter().any(|none| none.eq_ignore_ascii_case(said)))
+    }
+
     /// Whether its words are drawn as a document.
     pub fn reads(&self) -> bool {
         matches!(self.kind, ItemKind::Sent | ItemKind::Final | ItemKind::Said | ItemKind::Stated | ItemKind::Error)
@@ -375,9 +413,18 @@ impl StreamWindow {
     }
 
     /// Its lines: a cold mirror read says them as `transcript`, every other read as `items`.
-    pub fn lines(self) -> Vec<TranscriptItem> {
-        if self.items.is_empty() { self.transcript } else { self.items }
+    /// `opens`: a cold read; the message a run opens on is what it was asked, whoever asked.
+    pub fn lines(self, opens: bool) -> Vec<TranscriptItem> {
+        let begins = opens && self.older().is_none();
+        let lines = if self.items.is_empty() { self.transcript } else { self.items };
+        plain(lines, begins)
     }
+}
+
+/// `lines` as a person reads them; `begins`: they hold the run's start.
+fn plain(lines: Vec<TranscriptItem>, begins: bool) -> Vec<TranscriptItem> {
+    let opening = lines.iter().position(|line| line.kind != ItemKind::Other).filter(|at| begins && !lines[*at].input.starts_with(TASK_NOTICE));
+    lines.into_iter().enumerate().map(|(at, line)| if Some(at) == opening { line } else { line.plain() }).collect()
 }
 
 /// `GET …/{run}/transcript?before=`: the lines just older than a byte, oldest first, and the byte to ask next (None: the
@@ -388,6 +435,12 @@ pub struct TranscriptPage {
     pub items: Vec<TranscriptItem>,
     #[serde(default)]
     pub before: Option<i64>,
+}
+
+impl TranscriptPage {
+    pub fn lines(self) -> Vec<TranscriptItem> {
+        plain(self.items, self.before.is_none())
+    }
 }
 
 /// `GET …/project-conversations/count`: how many rows the list holds in all (its search the same).
@@ -1185,11 +1238,11 @@ mod tests {
         let mirror: StreamPage = serde_json::from_value(serde_json::json!({"machine_id": null, "held_at": null,
             "events": {"run_id": "r", "cursor": 10, "transcript": [item], "items": [], "messages": [], "seen": ""}})).unwrap();
         assert_eq!(Channel::from(mirror.machine_id.clone()), Channel::Mirror);
-        assert_eq!(mirror.events.lines().len(), 1);
+        assert_eq!(mirror.events.lines(true).len(), 1);
         let pc: StreamPage = serde_json::from_value(serde_json::json!({"machine_id": "m1", "held_at": null,
             "events": {"run_id": "r", "cursor": 3, "truncated": false, "items": [item, {"at": 2.0, "kind": "step", "text": "", "tool": "Bash", "input": "ls"}]}})).unwrap();
         assert_eq!(Channel::from(pc.machine_id.clone()), Channel::Pc("m1".into()));
-        let lines = pc.events.lines();
+        let lines = pc.events.lines(true);
         assert_eq!((lines.len(), lines[1].kind, lines[1].tool.as_deref()), (2, ItemKind::Step, Some("Bash")));
     }
 
@@ -1203,6 +1256,21 @@ mod tests {
         assert_eq!((page.items.len(), page.before), (1, Some(100346)));
         let first: TranscriptPage = serde_json::from_value(serde_json::json!({"items": [], "before": null})).unwrap();
         assert_eq!(first.before, None);
+    }
 
+    #[test]
+    fn only_what_a_person_wrote_is_said_as_his() {
+        let sent = |input: &str, text: &str| serde_json::json!({"at": 1.0, "kind": "sent", "text": text, "input": input});
+        let read = |opens: bool, items: Vec<serde_json::Value>| {
+            let window: StreamWindow = serde_json::from_value(serde_json::json!({"cursor": 1, "items": items})).unwrap();
+            window.lines(opens).iter().map(|line| line.kind).collect::<Vec<_>>()
+        };
+        use ItemKind::{Notice, Sent, Step};
+        let all = || vec![sent("7ca744be", "Build it"), sent("operator", "Go"), sent("", "Go on"), sent("task-notice:completed", "Wait for the build"), sent("limit-resume", "…"), sent("operator", "Resumed after your run was cut (usage limit). Check"), sent("session:41b6", "Done")];
+        // What a run was asked first stays its request, whoever asked; any later one of an agent is a step of the work.
+        assert_eq!(read(true, all()), [Sent, Sent, Sent, Notice, Notice, Notice, Step]);
+        assert_eq!(read(false, all()), [Step, Sent, Sent, Notice, Notice, Notice, Step]);
+        let ended = |text: &str| TranscriptItem { at: 1.0, kind: ItemKind::Final, text: text.into(), tool: None, input: String::new(), message_id: None, media: vec![] };
+        assert_eq!(["", " [no reply]\n", "No.", "[no reply] but"].map(|text| ended(text).silent()), [true, true, false, false]);
     }
 }

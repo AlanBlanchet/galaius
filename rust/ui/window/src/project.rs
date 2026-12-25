@@ -52,6 +52,8 @@ pub struct Beside {
     pub(crate) team: Vec<Teammate>,
     pub(crate) reads_team: Option<Task<()>>,
     pub(crate) runs_on: Option<RunsOn>,
+    /// What it runs on is still asked, and nothing of it is kept.
+    pub(crate) naming: bool,
     pub(crate) about: Option<Task<()>>,
     /// Where his next message goes, and the read of it.
     pub(crate) aboard: Aboard,
