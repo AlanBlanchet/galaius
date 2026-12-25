@@ -100,6 +100,8 @@ struct App {
     language: Language,
     /// The computer's Galaius program was asked for a later version in this start: once, whatever a page asks again.
     updating: bool,
+    /// The word the later version kept is opened with, once this one has ended.
+    next: Option<String>,
     /// The server's build changed since the last start: the platform's page drops what it kept once it is drawn (a
     /// page still loading has nothing to ask it of).
     stale: bool,
@@ -595,6 +597,12 @@ impl App {
 
     fn told(&mut self, told: Told, window: &Window, view: &WebView, tray: bool) -> ControlFlow {
         match told {
+            // Opened again with a later version kept: that one opens, on the same place.
+            Told::Open(place) if !window.is_visible() && self.opened.is_none() && update::waits() => {
+                self.keep_held(view);
+                self.next = Some(rules::place_word(place.as_deref()));
+                return ControlFlow::Exit;
+            }
             Told::Open(place) => self.front(place, window, view),
             Told::Choose(screens) => self.choose(screens, window, view),
             Told::Window(round, heard) => {
@@ -1116,6 +1124,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         theme,
         language,
         updating: false,
+        next: None,
         stale: false,
         showing: Showing::Loading,
         was_in: false,
@@ -1193,6 +1202,11 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         if *flow == ControlFlow::Exit {
             tray.take();
             instance::release();
+            if let Some(word) = app.next.take() {
+                // Back here only when it could not start: this version opens, as at any start.
+                update::hand_over(&[word.clone().into()]);
+                let _ = std::env::current_exe().and_then(|own| std::process::Command::new(own).arg(word).spawn());
+            }
         } else if app.opened.is_some() {
             let now = std::time::Instant::now();
             if now >= look {

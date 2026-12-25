@@ -10,7 +10,9 @@ its answer is the one Python would give; every other command line, and every dou
 | `agents wait ID… [--timeout S]` | the front while it waits, then Python (same process) says the result |
 | `line wait RUN_ID GATES PYTHON` (galaius's own) | the waiter holding a queued spawn's place, below |
 | `line gate RUN_ID GATES` (diagnostic) | what the line's gates answer now: `starts`, `places` or `memory` |
-| `hub park STATE GATES PYTHON` (galaius's own) | the dispatcher while it only waits, below |
+| `hub serve TOKEN GATES PYTHON [OOM_SCORE]` (galaius's own) | this computer's dispatcher where asked for, below |
+| `mcp relay ENDPOINT [CARRIED]` (galaius's own) | one MCP client's side of the shared server where asked for, below |
+| `hub park STATE GATES PYTHON` (galaius's own) | the Python dispatcher while it only waits, below |
 | everything else | Python |
 
 ## The line
@@ -23,13 +25,33 @@ hands the place back at once (`--once`). Two bounds keep a difference between th
 gates, it has the full waiter look anyway every `native_recheck_seconds`; refused by the full waiter, its next looks
 grow apart up to `native_backoff_max_seconds`. Held for a lost login or a usage limit, it behaves as the lean one.
 
-## The parked dispatcher
+## The dispatcher
 
-The Python dispatcher (`galaius.agents.agent_queue --serve`) execs `hub park` in its own process once, for 30 s, every
+Two programs can be the process every message to an agent goes through; `agent_native_dispatcher` (off by default) says
+which one starts, and a running dispatcher stays what it is until the runs it holds are done.
+
+Off, the Python one (`galaius.agents.agent_queue --serve`). It execs `hub park` in its own process once, for 30 s, every
 thread of it has only waited: on a running turn, or between two looks for a place (`galaius.agents.turns.parking`). The pid,
 its start time and the turns' children stay. The program collects no child; when one ends, a run is handed to the
 dispatcher, or the line's gates let a waiting run start, it execs the dispatcher back (`--resume`), which waits on the
 same children and settles them. A message handed to a parked dispatcher therefore waits for one Python start.
+
+On, `hub serve`, for as long as runs are handed to it. It starts each turn's child, keeps the end of its error output,
+collects it, and waits: for the turn's end, for a place in line, for a run at work elsewhere, for an instant
+(`dispatch::rest::Waits`). What a run needs next is asked of a decider (`dispatch::decider::Decide`), a Python process that answers one ask at a
+time (`galaius.agents.turns.deciding`), four at most, gone `decider_idle_seconds` after its last one. A decider that dies is
+replaced and asked again, each time later.
+
+Both read and write the same files; a run's queue names the one it last went through (`dispatcher_kind`).
+
+## The MCP relay
+
+Each MCP client of a computer (an agent CLI, an editor) runs a relay to the one shared galaius server
+(`galaius.server.shared`). `native_mcp_relay` (off by default) says which: off, the Python one (`galaius.mcp_relay`);
+on, `mcp relay`. Either answers the handshake and the lists from the announcement written for it while the server it woke
+starts, and stays connected for as long as its client lives, so a call finds a server up. With the setting on, a server past
+`SharedServerSettings.retire_mb` starts a fresh one beside it, and tells each quiet client to move once that one listens
+(`galaius/switch`, as at an upgrade). A server is Python.
 
 It hands everything to Python when `GALAIUS_FRONT=off`, when the runtime it sits in is not the active one (a pin made
 with `galaius upgrade use` included), off Linux, and, for a wait, when this computer sets

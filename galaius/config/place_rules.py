@@ -39,14 +39,23 @@ class LineRules(BaseModel):
 
 
 class HubRules(BaseModel):
-    """This computer's dispatcher (`galaius.agents.agent_queue`) and the keeper it parks as (`galaius.agents.turns.parking`)."""
+    """This computer's dispatcher: the native one (`rust/front`, `hub serve`), or `galaius.agents.agent_queue`'s own."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     #: The shared registry state naming the dispatcher and the runs handed to it (`agent_queue.Hubs`).
     state: str
-    #: How often the keeper looks for a turn that ended or a run handed to it.
+    #: How often the native one looks for a turn that ended or a run handed to it.
     poll_seconds: float
+    #: How often a run at work is looked at, where the dispatcher only waits for its turn to end.
+    working_seconds: float
+    #: How long it waits with no run left before it ends.
+    idle_seconds: float
+    #: How many deciders (`galaius.agents.turns.deciding`) the native one keeps at once, how long one with nothing asked
+    #: stays, and how long an ask waits for another once the one it was asked of went away (longer each time).
+    deciders_max: int
+    decider_idle_seconds: float
+    decider_retry_seconds: float
 
 
 class PlaceRules(BaseModel):

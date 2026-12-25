@@ -2,7 +2,7 @@
 //! turns clicks and network news into its events; what the state asks for runs as tasks (`Reads`), dropped to end them.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,10 +10,12 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike as _, Utc};
 use galaius_ui_core::api::{self, Conversation, ItemKind, RunState, TranscriptItem};
 use galaius_ui_core::client::{self, Client, Error, Refusal, Server};
+use galaius_ui_core::library::Agent;
 use galaius_ui_core::pcs;
 use galaius_ui_core::lists::{Connector, Listed, Machine, Named, Project, Waiting};
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
+use galaius_ui_core::roster;
 use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State, LINE_BASE};
 use galaius_ui_core::stream::Update;
 use galaius_ui_core::tokens::Theme as Mode;
@@ -41,8 +43,10 @@ use crate::project::Beside;
 use crate::room::{self, Room as Share};
 use crate::sheet::view::Room;
 use crate::shown::{self, Row};
-use crate::step::{self, Fields};
+use crate::step;
 use crate::theme::Theme;
+use crate::viewer::Viewer;
+use crate::voice::Voice;
 use crate::words::{fill, Language, Words as _};
 
 /// How close to an end of what is read a page is asked: the list's last row, the conversation's first one.
@@ -58,7 +62,7 @@ const LIST_RANGE: (f32, f32) = (240.0, 520.0);
 const GUTTER: f32 = 16.0;
 const PHONE_GUTTER: f32 = 12.0;
 /// How the id of a conversation held in his editor starts.
-const EDITOR: &str = "session:";
+pub(crate) const EDITOR: &str = "session:";
 /// How long the list keeps its order after an arrow press: the next press walks the rows he sees.
 const WALK_HOLD: Duration = Duration::from_secs(8);
 /// Read ahead, as the platform's page (its `openAhead`): a row pointed at this long, and the list's first rows a step apart.
@@ -75,30 +79,15 @@ const ANSWER_LINE: f32 = 28.0;
 const SAID_COPIED: Duration = Duration::from_secs(2);
 /// How long a line arriving live takes to fade in.
 const FADE: Duration = Duration::from_millis(180);
-/// A conversation's content and the steps drawer come in over `ENTER` (rising or sliding `TRAVEL` px as they fade in), and
-/// the drawer goes over `EXIT` (visual-critic 7595fe80: both were one-frame cuts).
+/// A conversation's content comes in over `ENTER`, rising `TRAVEL` px as it fades in.
 const ENTER: Duration = Duration::from_millis(200);
-const EXIT: Duration = Duration::from_millis(140);
 const TRAVEL: f32 = 16.0;
-/// The most the view's motion clock moves in one frame: a slow frame (a first drawer measuring its rows) delays a motion
-/// instead of skipping it (visual-critic 02b78485: the first drawer open in one frame, the column jumping 190 px).
+/// The most the view's motion clock moves in one frame: a slow frame delays a motion instead of skipping it.
 const FRAME_STEP: Duration = Duration::from_millis(33);
 
 /// Fast start, gentle landing; spread enough that a 60 Hz capture sees ten steps of its 200 ms (a quint's lands in three).
 fn ease_out_cubic(delta: f32) -> f32 {
     1.0 - (1.0 - delta).powi(3)
-}
-
-/// The steps drawer: the steps it shows (its first line's key and lines' range), its own scrolled list, and its
-/// animation's number (each opening and closing plays once).
-struct Drawer {
-    key: usize,
-    range: (usize, usize),
-    list: ListState,
-    motion: usize,
-    closing: bool,
-    /// When it began opening or closing, on the view's clock.
-    since: Duration,
 }
 
 gpui_kit::actions!(galaius_window, [NextConversation, PreviousConversation, Search, ClearSearch, FollowEnd]);
@@ -192,7 +181,11 @@ pub struct Galaius {
     pub(crate) in_project: bool,
     pub(crate) beside: Beside,
     /// The conversation being deleted, while he can take it back.
-    pub(crate) deleting: Option<(String, Task<()>)>,
+    pub(crate) deleting: HashMap<String, Task<()>>,
+    /// A bin stands on each row of his list.
+    pub(crate) clearing: bool,
+    /// What the page he is on is for, said over it.
+    pub(crate) guiding: bool,
     pub(crate) logos: Entity<Logos>,
     /// The list holds every conversation; its lines are ordered by name; the conversations of no project are shown in it.
     pub(crate) every: bool,
@@ -201,8 +194,6 @@ pub struct Galaius {
     /// The list's search is open; the projects his next conversation may go to; what his face opens.
     pub(crate) finding: bool,
     choosing: bool,
-    /// The computer his next conversation runs on (None: the server chooses).
-    pub(crate) run_on: Option<Named>,
     pub(crate) menu: bool,
     /// His organisation's logo and his photo, where they have one.
     pub(crate) logo: Option<Arc<Image>>,
@@ -232,6 +223,8 @@ pub struct Galaius {
     pub(crate) lanes: HashMap<Lane, Task<()>>,
     /// The conversation he is starting, and the one he told to stop.
     pub(crate) launch: Option<Launch>,
+    /// The words of his last start and the name it was sent under.
+    pub(crate) request: Option<(String, String)>,
     pub(crate) stopping: Option<String>,
     /// What the window shows changed since it was last kept for the next start.
     snapshot_due: bool,
@@ -248,8 +241,6 @@ pub struct Galaius {
     sign_in_page: Option<String>,
     /// When the sign-in page's address was last copied.
     copied_at: Option<Instant>,
-    /// The steps whose whole input is shown (indexes in `state.lines`).
-    open_steps: HashSet<usize>,
     /// The conversation's rows as drawn (`shown`) and their identities.
     pub(crate) rows_shown: Vec<Row>,
     /// The works he opened or folded himself.
@@ -259,15 +250,12 @@ pub struct Galaius {
     /// The answer just copied (its line's key): its key says so for `SAID_COPIED`.
     copied_line: Option<usize>,
     row_ids: Vec<shown::Identity>,
-    drawer: Option<Drawer>,
-    /// How the pane is shared as shown at the last frame (a new column width measures the stream's rows again), and the
-    /// column's slide under way (from where, to where, since when), and the pane's width at the last frame (a resize
-    /// moves the column at once, never slides it).
+    pub(crate) viewer: Option<Viewer>,
+    /// The role each of his agents holds, by its id.
+    pub(crate) roles: HashMap<String, String>,
+    /// The column as shown at the last frame: a new width measures the conversation's rows again.
     room: Share,
-    slide: Option<(f32, f32, Duration)>,
-    pane_was: f32,
-    /// Numbers the motions: the conversation's content coming in (`entered`), each drawer's.
-    motions: usize,
+    /// Numbers the conversation's content coming in.
     entered: usize,
     /// When the content began coming in, on the motion clock.
     entered_since: Duration,
@@ -284,8 +272,6 @@ pub struct Galaius {
     /// The motion clock: wall time, moving at most `FRAME_STEP` a frame; and when it last moved.
     clock: Duration,
     clock_at: Option<Instant>,
-    /// The step a press outside its card just closed: that press's click on the step's own row does not open it again.
-    closed_step: Option<(usize, Instant)>,
     /// The pointer is over the list.
     pub(crate) pointing: bool,
     /// The row under the pointer.
@@ -304,6 +290,12 @@ pub struct Galaius {
     pub(crate) stream_pane: Entity<Pane>,
     /// His message to the open conversation, being written.
     pub(crate) composer: Entity<TextareaState>,
+    /// The words not sent yet of each place he writes in, and the place the box holds the words of.
+    pub(crate) drafts: HashMap<String, String>,
+    pub(crate) voice: Voice,
+    /// Words he said, written down, on their way to the box.
+    pub(crate) said_aloud: Option<String>,
+    writing: String,
     /// A message is on its way.
     sending: bool,
     /// The pictures of the open conversation's lines, by their key.
@@ -387,14 +379,15 @@ impl Galaius {
             projects_at: ScrollHandle::new(),
             in_project: false,
             beside: Beside::default(),
-            deleting: None,
+            deleting: HashMap::new(),
+            clearing: false,
+            guiding: false,
             logos: cx.new(|_| Logos::default()),
             every: false,
             by_name: false,
             loose: false,
             finding: false,
             choosing: false,
-            run_on: None,
             menu: false,
             logo: None,
             photo: None,
@@ -414,6 +407,7 @@ impl Galaius {
             entering: Task::ready(()),
             lanes: HashMap::new(),
             launch: None,
+            request: None,
             stopping: None,
             snapshot_due: false,
             drawn: false,
@@ -426,18 +420,15 @@ impl Galaius {
             bench,
             sign_in_page: None,
             copied_at: None,
-            open_steps: HashSet::new(),
             rows_shown: Vec::new(),
             folds: shown::Folds::new(),
             facts: Facts::default(),
             output: Output::default(),
             copied_line: None,
             row_ids: Vec::new(),
-            drawer: None,
-            room: room::share(CARD_WIDTH, false),
-            slide: None,
-            pane_was: 0.0,
-            motions: 0,
+            viewer: None,
+            roles: HashMap::new(),
+            room: room::share(CARD_WIDTH),
             entered: 0,
             entered_since: Duration::ZERO,
             sent_at: None,
@@ -445,7 +436,6 @@ impl Galaius {
             glide: None,
             clock: Duration::ZERO,
             clock_at: None,
-            closed_step: None,
             pointing: false,
             hovered: None,
             walked_at: None,
@@ -457,6 +447,10 @@ impl Galaius {
             list_pane,
             stream_pane,
             composer,
+            drafts: HashMap::new(),
+            voice: Voice::new(cx),
+            said_aloud: None,
+            writing: String::new(),
             sending: false,
             pictures: HashMap::new(),
             attached: Vec::new(),
@@ -483,6 +477,10 @@ impl Galaius {
         let feed = cx.new(|_| Feed::new());
         cx.observe(&feed, |view, _, cx| {
             view.list_changed(cx);
+            // What is open was named by no project yet.
+            if view.beside.reads_team.is_none() {
+                view.read_team(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -537,6 +535,9 @@ impl Galaius {
             }
         }
         self.screen = screen;
+        if screen == Screen::Chat {
+            self.read_team(cx);
+        }
         self.menu = false;
         cx.notify();
     }
@@ -583,6 +584,20 @@ impl Galaius {
         .detach();
     }
 
+    /// The colours his agents' faces are told apart by.
+    fn read_tints(&mut self, cx: &mut Context<Self>) {
+        let Some(reads) = self.reads.clone() else { return };
+        cx.spawn(async move |view, cx| {
+            let Ok(agents) = reads.get::<Vec<Agent>>(&["agents"], "").await else { return };
+            let _ = view.update(cx, |view, cx| {
+                view.theme.tints = Arc::new(roster::tints(&agents));
+                view.roles = agents.into_iter().filter_map(|agent| Some((agent.id, agent.role_key?))).collect();
+                view.manner(cx);
+            });
+        })
+        .detach();
+    }
+
     /// Signs in: the kept session, else (or when `again`) a new one. Every read under way ends with the old one.
     fn sign_in(&mut self, again: bool, cx: &mut Context<Self>) {
         self.lanes.clear();
@@ -609,6 +624,7 @@ impl Galaius {
                     view.dress_rooms(cx);
                     view.wear(cx);
                     view.read_images(cx);
+                    view.read_tints(cx);
                     if let Some(open) = view.state.selected.clone() {
                         view.read_beside(open, cx);
                     }
@@ -633,7 +649,8 @@ impl Galaius {
 
     /// Everything drawn in `worn`, light or dark.
     pub(crate) fn dress(&mut self, worn: Worn, mode: Mode, cx: &mut Context<Self>) {
-        let Ok(theme) = worn.theme(mode) else { return };
+        let Ok(mut theme) = worn.theme(mode) else { return };
+        theme.tints = self.theme.tints.clone();
         worn.load(cx);
         crate::warm_faces(&theme, cx);
         theme.apply(cx);
@@ -726,8 +743,7 @@ impl Galaius {
         // Its content comes in: opened with kept lines, or its first lines read (never twice for one opening, the
         // kept lines being replaced by the read ones in place).
         if selected || (before == 0 && after > 0) {
-            self.motions += 1;
-            self.entered = self.motions;
+            self.entered += 1;
             self.entered_since = self.clock;
         }
         if selected {
@@ -743,12 +759,11 @@ impl Galaius {
             }
         }
         if fresh || after < before {
-            self.open_steps.clear();
             if selected {
                 self.folds.clear();
             }
             if selected || after < before {
-                self.drawer = None;
+                self.viewer = None;
             }
             self.unseen = 0;
             self.arrived_from = after;
@@ -767,7 +782,6 @@ impl Galaius {
             if above > 0 {
                 // An older page above: the line he reads stays where it is (its rows keep their identity).
                 self.arrived_from = self.arrived_from.saturating_add(above);
-                self.open_steps = self.open_steps.drain().map(|index| index + above).collect();
             } else if after > before && !self.lines.is_following_tail() {
                 self.unseen += after - before;
             } else if after > before && self.glide.is_none() {
@@ -782,7 +796,7 @@ impl Galaius {
                 log::info!("{above} older lines put above; the row read stays {} px into row {}", f32::from(top.offset_in_item), top.item_ix);
             }
             // The last line held grew in place (words still being written, an answer said then ended on): its
-            // row measured again, in the stream and the drawer.
+            // row measured again.
             let grown = before.checked_sub(1).filter(|at| self.state.lines.get(*at).map(|line| (line.kind, line.text.len())) != tail);
             if let Some(at) = grown {
                 self.line_grew(at);
@@ -804,7 +818,7 @@ impl Galaius {
         let Some(reads) = self.reads.clone() else {
             // Before the session is read (a start drawn from its snapshot): nothing is asked, and a page asked is asked again later.
             match effect {
-                Effect::ListMore(_) => self.state.reading_more = false,
+                Effect::ListMore { .. } => self.state.reading_more = false,
                 Effect::Older { before, .. } => self.state.history = History::From(before),
                 _ => {}
             }
@@ -835,6 +849,12 @@ impl Galaius {
         let text = self.composer.read(cx).value().trim().to_owned();
         if self.state.selected.is_none() {
             return self.start(window, cx);
+        }
+        if self.moves_to().is_some() {
+            return self.start(window, cx);
+        }
+        if self.go_on(window, cx) {
+            return;
         }
         let (Some(reads), Some(run), Some(channel)) = (self.reads.clone(), self.state.selected.clone(), self.state.channel.clone()) else { return };
         if (text.is_empty() && self.attached.is_empty()) || self.sending || !self.files_ready() {
@@ -870,7 +890,7 @@ impl Galaius {
                     Err(error) => {
                         view.pending = None;
                         view.attached.splice(0..0, given);
-                        view.composer.update(cx, |composer, cx| composer.set_value(text.clone(), window, cx));
+                        view.write_in(&sent_to, text.clone(), window, cx);
                         view.refused = Some((text, key, fill(view.language.not_sent(), error_words(&error, false, view.language))));
                     }
                 }
@@ -880,12 +900,47 @@ impl Galaius {
         .detach();
     }
 
+    /// Where he writes: a conversation, a new one in a project, or his home page.
+    pub(crate) fn writes_at(&self) -> String {
+        match (&self.state.selected, &self.state.project) {
+            (Some(run), _) => run.clone(),
+            (None, Some(project)) if self.in_project => format!("project:{}", project.id),
+            _ => String::new(),
+        }
+    }
+
+    /// The words of place `at`, in the box when it is there he writes.
+    pub(crate) fn write_in(&mut self, at: &str, words: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing == at {
+            self.composer.update(cx, |composer, cx| composer.set_value(words, window, cx));
+        } else {
+            self.drafts.insert(at.to_owned(), words);
+        }
+    }
+
+    /// Another place's words in the box, the ones he leaves kept.
+    fn turn_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.writes_at();
+        if place == self.writing {
+            return;
+        }
+        self.hush(cx);
+        let held = self.composer.read(cx).value().to_string();
+        let left = std::mem::replace(&mut self.writing, place.clone());
+        if held.trim().is_empty() {
+            self.drafts.remove(&left);
+        } else {
+            self.drafts.insert(left, held);
+        }
+        let words = self.drafts.remove(&place).unwrap_or_default();
+        self.composer.update(cx, |composer, cx| composer.set_value(words, window, cx));
+    }
+
     /// The open conversation left for none: nothing of it stays drawn.
     pub(crate) fn closed(&mut self) {
         self.pictures.clear();
         self.attached.clear();
-        self.open_steps.clear();
-        (self.said, self.drawer, self.unseen, self.arrived_from) = (None, None, 0, 0);
+        (self.said, self.viewer, self.unseen, self.arrived_from) = (None, None, 0, 0);
         self.rows_changed(true);
     }
 
@@ -905,7 +960,6 @@ impl Galaius {
             self.lines.splice(range, count);
         }
         (self.rows_shown, self.row_ids) = (rows, ids);
-        self.drawer_follows();
     }
 
     /// The top of his view: the key of the last line of the row there (older lines join a steps row from its start, never
@@ -926,24 +980,6 @@ impl Galaius {
         }
     }
 
-    /// The drawer after the rows changed: its group's steps as they now are (a step arriving at its end is added to its
-    /// list), closed when its group is gone (its conversation read again otherwise).
-    fn drawer_follows(&mut self) {
-        let Some(drawer) = self.drawer.as_mut() else { return };
-        let first = (drawer.key + self.state.prepended).checked_sub(LINE_BASE);
-        let Some((first, end)) = first.and_then(|first| shown::group(&self.rows_shown, first)) else {
-            self.drawer = None;
-            return;
-        };
-        let (was, now) = (drawer.range.1 - drawer.range.0, end - first);
-        if now > was {
-            drawer.list.splice(was..was, now - was);
-        } else if now < was {
-            drawer.list.reset(now);
-        }
-        drawer.range = (first, end);
-    }
-
     /// Line `at` changed in place: the row drawing it is measured again.
     fn line_grew(&mut self, at: usize) {
         for row in 0..self.rows_shown.len() {
@@ -951,38 +987,6 @@ impl Galaius {
                 self.lines.remeasure_items(row..row + 1);
             }
         }
-        if let Some(drawer) = self.drawer.as_ref().filter(|drawer| (drawer.range.0..drawer.range.1).contains(&at)) {
-            let inside = at - drawer.range.0;
-            drawer.list.remeasure_items(inside..inside + 1);
-        }
-    }
-
-    /// The drawer shows the group starting at line `first`, or closes when it showed it.
-    fn toggle_drawer(&mut self, first: usize, end: usize, cx: &mut Context<Self>) {
-        let key = self.state.line_key(first);
-        if self.drawer.as_ref().is_some_and(|drawer| drawer.key == key && !drawer.closing) {
-            return self.close_drawer(cx);
-        }
-        let at_work = end == self.state.lines.len() && self.open_at_work();
-        let list = ListState::new(end - first, ListAlignment::Top, px(400.0));
-        // A group at work shows its newest step and follows the next ones; a finished one reads from its first.
-        if at_work {
-            list.set_follow_mode(FollowMode::Tail);
-            list.scroll_to_end();
-        }
-        self.motions += 1;
-        self.open_steps.clear();
-        self.drawer = Some(Drawer { key, range: (first, end), list, motion: self.motions, closing: false, since: self.clock });
-        cx.notify();
-    }
-
-    /// The drawer slides out, then is gone.
-    fn close_drawer(&mut self, cx: &mut Context<Self>) {
-        let Some(drawer) = self.drawer.as_mut().filter(|drawer| !drawer.closing) else { return };
-        self.motions += 1;
-        (drawer.closing, drawer.motion, drawer.since) = (true, self.motions, self.clock);
-        self.open_steps.clear();
-        cx.notify();
     }
 
     /// The list draws again at the next frame (it is otherwise reused as it was).
@@ -1109,34 +1113,12 @@ impl Galaius {
         TextView::markdown(("line", self.state.line_key(index)), faithful(&reader_text(text))).selectable(true)
     }
 
-    /// How the pane is shared at this frame: the drawer's room, the column sliding to its place beside it over `ENTER`
-    /// (its width never changes with the drawer: `room::share`), at once when the pane itself was resized.
-    pub(crate) fn shown_room(&mut self, pane: f32, window: &mut Window) -> Share {
-        let target = room::share(pane, self.drawer.as_ref().is_some_and(|drawer| !drawer.closing));
-        let width = |room: &Share| pane - room.left - room.right;
-        let resized = std::mem::replace(&mut self.pane_was, pane) != pane;
-        if (width(&target) - width(&self.room)).abs() > 0.5 {
-            // A new column width (the pane resized): every row measured again.
+    /// The column in a pane `pane` px wide: a new width measures the conversation's rows again.
+    pub(crate) fn shown_room(&mut self, pane: f32) {
+        let was = std::mem::replace(&mut self.room, room::share(pane));
+        if self.room != was {
             self.lines.remeasure_items(0..self.lines.item_count());
         }
-        if resized {
-            self.slide = None;
-        } else if (target.left - self.room.left).abs() > 0.5 && self.slide.is_none_or(|(_, to, _)| to != target.left) {
-            self.slide = Some((self.room.left, target.left, self.clock));
-        }
-        let room = match self.slide {
-            Some((from, to, since)) if self.progress(since, ENTER) < 1.0 => {
-                window.request_animation_frame();
-                let left = from + (to - from) * ease_out_cubic(self.progress(since, ENTER));
-                Share { left, right: pane - left - width(&target), ..target }
-            }
-            _ => {
-                self.slide = None;
-                target
-            }
-        };
-        self.room = room;
-        room
     }
 
     /// One frame of the glide to the stream's end: a quarter of the way left (3 px at least), then following the end again;
@@ -1213,13 +1195,13 @@ impl Galaius {
     }
 
     /// The steps of one kind in a row, inside an open work: the tool, how many, and what the last one is for, in the agent's
-    /// own words; a press shows each of them whole in the drawer beside the stream.
+    /// own words; a press opens the first of them whole.
     fn steps(&self, first: usize, end: usize, cx: &mut Context<Self>) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let steps = &self.state.lines[first..end];
         let Some(last) = steps.last() else { return Empty.into_any_element() };
         let key = self.state.line_key(first);
-        let shown = self.drawer.as_ref().is_some_and(|drawer| drawer.key == key && !drawer.closing);
+        let shown = self.viewed().is_some_and(|at| (first..end).contains(&at));
         let at_work = end == self.state.lines.len() && self.open_at_work();
         let (left, right) = self.column();
         let told = self.facts.told(&self.state.lines, first, end);
@@ -1255,13 +1237,15 @@ impl Galaius {
                     .gap(theme.size.s8)
                     .px(theme.size.s8)
                     .py(theme.size.s4)
+                    // A thumb's height on a phone.
+                    .when(self.phone, |row| row.min_h(px(52.0)).px(theme.size.s12))
                     .rounded(theme.size.radius_control)
                     .text_size(theme.size.small)
                     .line_height(theme.size.small_line)
                     .cursor_pointer()
                     .bg(if shown { colour.primary_ground } else { colour.raised })
                     .hover(|style| style.bg(colour.hover))
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.toggle_drawer(first, end, cx)))
+                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.open_step(first, cx)))
                     .child(div().flex_none().size(px(8.0)).rounded_full().bg(mark))
                     .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(colour.text).child(kinds::words(last.tool.as_deref(), self.language)))
                     .when(steps.len() > 1, |row| row.child(div().flex_none().text_color(colour.text_weak).child(format!("×{}", steps.len()))))
@@ -1306,220 +1290,6 @@ impl Galaius {
                 })
                 .detach();
             }))
-    }
-
-    /// A step: its tool and words on one row; a press floats its whole input under it (nothing around it moves).
-    fn step(&self, index: usize, item: &TranscriptItem, cx: &mut Context<Self>) -> Div {
-        let (theme, colour) = (&self.theme, &self.theme.colour);
-        let open = self.open_steps.contains(&index);
-        let whole = step_whole(item);
-        // Only its row opens and closes it: the card beside the row is no part of it, so a press, a drag or a
-        // double-click in the card selects its words (the window's selection sees every press there).
-        let row = div()
-            .id(("step", self.state.line_key(index)))
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(theme.size.s8)
-            .px(theme.size.s4)
-            .rounded(theme.size.radius_control)
-            .cursor_pointer()
-            .hover(|style| style.bg(colour.hover))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                if view.closed_step.take().is_some_and(|(closed, at)| closed == index && at.elapsed() < Duration::from_millis(800)) {
-                    return;
-                }
-                if !view.open_steps.remove(&index) {
-                    view.open_steps.clear();
-                    view.open_steps.insert(index);
-                }
-                cx.notify();
-            }))
-            .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(kinds::words(item.tool.as_deref(), self.language)))
-            // What the step is for (its own words) reads as prose; only its raw input reads as code.
-            .child(div().flex_1().min_w_0().truncate().font_family(if item.text.trim().is_empty() { theme.code_font.clone() } else { theme.body_font.clone() }).text_color(colour.text_weak).child(step_words(item)));
-        div()
-            .w_full()
-            .text_size(theme.size.caption)
-            .line_height(theme.size.caption_line)
-            .child(row)
-            // Opened, its whole input floats over what is under it: nothing around it moves (visual-critic 3b65b9a3 N1).
-            .when(open && !whole.is_empty(), |step| {
-                step.child(
-                    div().absolute().top_full().left(px(16.0)).h(px(0.0)).child(
-                        deferred(
-                            anchored().snap_to_window_with_margin(px(8.0)).child(
-                                div()
-                                    .id(("step-whole", self.state.line_key(index)))
-                                    .occlude()
-                                    .mt(theme.size.s4)
-                                    // Held to the conversation's pane: at the narrowest window it never spreads over the list.
-                                    .max_w(self.card_width())
-                                    .max_h(px(360.0))
-                                    .overflow_y_scroll()
-                                    .p(theme.size.s12)
-                                    .rounded(theme.size.radius_container)
-                                    .bg(colour.panel)
-                                    .border_1()
-                                    .border_color(colour.border)
-                                    .shadow_lg()
-                                    .text_size(theme.size.caption)
-                                    .on_mouse_down_out(cx.listener(move |view, _: &MouseDownEvent, _, cx| {
-                                        view.open_steps.remove(&index);
-                                        view.closed_step = Some((index, Instant::now()));
-                                        cx.notify();
-                                    }))
-                                    .child(self.step_card(index, item, &whole)),
-                            ),
-                        )
-                        .with_priority(1),
-                    ),
-                )
-            })
-            .relative()
-    }
-
-    /// A step's card: why it runs in words, what it acts on as code, its other fields named; an input that reads as no
-    /// fields stays whole as code (visual-critic e2b7f56c: the raw call was shown).
-    fn step_card(&self, index: usize, item: &TranscriptItem, whole: &str) -> AnyElement {
-        let (theme, colour) = (&self.theme, &self.theme.colour);
-        let key = self.state.line_key(index);
-        let Some(fields) = Fields::read(&item.input) else {
-            return TextView::markdown(("step-whole-text", key), format!("```\n{whole}\n```")).selectable(true).into_any_element();
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(theme.size.s8)
-            .child(div().flex().gap(theme.size.s8).items_baseline().child(div().font_weight(FontWeight::BOLD).text_color(colour.info).child(kinds::words(item.tool.as_deref(), self.language))).when_some(
-                fields.why.clone(),
-                |head, why| head.child(div().text_size(theme.size.body).text_color(colour.text_strong).child(why)),
-            ))
-            .when_some(fields.main.clone(), |card, main| card.child(TextView::markdown(("step-main", key), format!("```\n{main}\n```")).selectable(true)))
-            .children(fields.rest.iter().enumerate().map(|(at, (name, value))| {
-                div()
-                    .flex()
-                    .gap(theme.size.s8)
-                    .child(div().flex_none().w(px(96.0)).text_color(colour.text_weak).child(step::name_words(name)))
-                    .child(div().flex_1().min_w_0().font_family(theme.code_font.clone()).text_color(colour.text).child(TextView::markdown(("step-field", key * 64 + at), faithful(value)).selectable(true)))
-            }))
-            .into_any_element()
-    }
-
-    /// One row of the drawer: a step on the rail (its dot), or the agent's words between steps, read in full.
-    fn drawer_row(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let (theme, colour) = (&self.theme, &self.theme.colour);
-        let Some(item) = self.state.lines.get(index) else { return Empty.into_any_element() };
-        let is_step = item.kind == ItemKind::Step;
-        let rail = div().absolute().top_0().bottom_0().left(px(15.0)).w(px(1.0)).bg(colour.border_weak);
-        let row = div().id(("drawer-line", self.state.line_key(index))).relative().w_full().pl(px(32.0)).pr(theme.size.s16).child(rail);
-        let row = if is_step {
-            row.py(px(3.0)).child(div().absolute().top(px(9.0)).left(px(12.0)).size(px(7.0)).rounded_full().bg(colour.info)).child(self.step(index, item, cx)).children(self.media(item.media.iter(), cx))
-        } else {
-            row.py(theme.size.s8).text_color(colour.text).child(self.prose(index, &item.text))
-        };
-        // A step arriving live fades in, as in the stream.
-        if index >= self.arrived_from {
-            row.with_animation(("drawer-arrive", self.state.line_key(index)), Animation::new(FADE).with_easing(ease_out_cubic), |row, delta| row.opacity(delta)).into_any_element()
-        } else {
-            row.into_any_element()
-        }
-    }
-
-    /// The drawer beside the stream: the group's count and tools, a way to close it, and each of its steps and the agent's
-    /// words between them in a list of its own. It slides in from the right as it fades in, and back out.
-    pub(crate) fn drawer(&self, width: Pixels, over: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let drawer = self.drawer.as_ref()?;
-        let (theme, colour) = (&self.theme, &self.theme.colour);
-        let (first, end) = drawer.range;
-        let steps = self.state.lines.get(first..end)?;
-        let (count, tools) = shown::summary(steps, |tool| kinds::words(tool, self.language));
-        let at_work = end == self.state.lines.len() && self.open_at_work();
-        let said = steps.len() - count;
-        let messages = (said > 0).then(|| self.language.counted(said, self.language.one_message(), self.language.messages()));
-        let caption = [Some(tools), messages, at_work.then(|| self.language.going_on().to_owned())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let panel = div()
-            .id("drawer")
-            .occlude()
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right_0()
-            .w(width)
-            .flex()
-            .flex_col()
-            .bg(colour.panel)
-            .border_l_1()
-            .border_color(colour.border_weak)
-            .when(!over, |panel| panel.rounded_tl(theme.size.radius_shell))
-            .shadow_lg()
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(theme.size.s12)
-                    .pl(theme.size.s16)
-                    .pr(theme.size.s8)
-                    .py(theme.size.s12)
-                    .border_b_1()
-                    .border_color(colour.border_weak)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(self.language.counted(count, self.language.one_step(), self.language.steps())))
-                            .child(div().truncate().text_size(theme.size.caption).text_color(if at_work { colour.primary_text } else { colour.text_weak }).child(caption)),
-                    )
-                    .child(
-                        div()
-                            .id("drawer-close")
-                            .flex_none()
-                            .size(px(44.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.size.radius_control)
-                            .text_color(colour.text_weak)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(colour.hover).text_color(colour.text_strong))
-                            .tooltip({
-                                let close = self.language.close();
-                                move |_, cx| cx.new(|_| Words(close.into(), px(0.0))).into()
-                            })
-                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.close_drawer(cx)))
-                            .child(self.icon(IconName::Close, 16.0, colour.text_weak)),
-                    ),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        list(
-                            drawer.list.clone(),
-                            cx.processor(|view, at: usize, _window, cx| match view.drawer.as_ref() {
-                                Some(drawer) => {
-                                    let line = drawer.range.0 + at;
-                                    view.read_pictures(line, cx);
-                                    view.drawer_row(line, cx)
-                                }
-                                None => Empty.into_any_element(),
-                            }),
-                        )
-                        .size_full()
-                        .py(theme.size.s8),
-                    )
-                    .child(Scrollbar::vertical(&drawer.list)),
-            );
-        let slide = TRAVEL * 1.5;
-        // Shown as far as its motion is on the view's clock (closing: from shown to gone).
-        let delta = ease_out_cubic(self.progress(drawer.since, if drawer.closing { EXIT } else { ENTER }));
-        let shown = if drawer.closing { 1.0 - delta } else { delta };
-        Some(panel.opacity(shown).right(px(-slide * (1.0 - shown))).into_any_element())
     }
 
     /// His words as he sent them: when, over them.
@@ -1567,13 +1337,13 @@ impl Galaius {
             ItemKind::Said | ItemKind::Stated if within => div().w_full().pl(theme.size.s24).text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)).into_any_element(),
             // At the answer's size: a live one becoming the answer never re-wraps (visual-critic 02b78485 #4).
             ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)).into_any_element(),
-            ItemKind::Step => self.step(index, item, cx).into_any_element(),
+            ItemKind::Step => return self.steps(index, index + 1, cx),
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Check => div().text_size(theme.size.caption).text_color(colour.text_weak).child(check_words(&item.text, self.language)).into_any_element(),
             ItemKind::Compacted | ItemKind::Other => div().text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element(),
         };
-        // Right-click: its words to the clipboard (a step: its whole input).
-        let copied = if item.kind == ItemKind::Step { step_whole(item) } else { item.text.clone() };
+        // Right-click: its words to the clipboard.
+        let copied = item.text.clone();
         let key = self.state.line_key(index);
         let copy = self.language.copy();
         let block = block.id(("line", key)).child(body).children(self.media(item.media.iter(), cx)).context_menu(move |menu, _, _| {
@@ -1607,9 +1377,9 @@ impl Galaius {
     }
 
     /// What is open, whole; else his projects beside what waits on him, and the box that starts a conversation.
-    fn chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn chat(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.state.selected.is_some() || self.in_project {
-            return self.page(window, cx);
+            return self.page(cx);
         }
         let theme = self.theme.clone();
         let list = |width: StyleRefinement| Pane::cached(&self.list_pane, width);
@@ -1784,10 +1554,16 @@ impl Galaius {
         // Under no conversation and in no project: he says which one it is for.
         let apart = starting && !self.in_project;
         let going = matches!(self.launch, Some(Launch::Going(_)));
-        let ready = if starting { self.state.project.is_some() } else { self.state.channel.is_some() };
+        let first = self.allows_first();
+        let ready = if starting { self.state.project.is_some() } else { self.state.channel.is_some() || first };
         let empty = self.attached.is_empty() && self.composer.read(cx).value().trim().is_empty();
         let open = ready && !self.sending && !going && self.files_ready() && !empty;
-        let words = if self.sending { language.sending() } else if starting { language.start() } else { language.send() };
+        let words = match () {
+            () if self.sending || going && !starting => language.sending(),
+            () if starting => language.start(),
+            () if first => language.allow_and_send(),
+            () => language.send(),
+        };
         let send = if self.phone { self.button("send", "", open).w(px(44.0)).px(px(0.0)).rounded_full().child(self.icon(IconName::ArrowUp, 20.0, if open { colour.on_primary } else { colour.text_weak })) } else { self.button("send", words, open).min_w(px(112.0)) };
         let send = send.flex_none().when(!open, |key| key.border_0().bg(colour.primary_ground).text_color(colour.text_weak)).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx)));
         let field = div().flex_1().min_w_0().child(Textarea::new(&self.composer).appearance(false).large().on_paste({
@@ -1796,21 +1572,18 @@ impl Galaius {
         }));
         let row = div().flex().items_center().gap(size.s8);
         let at_work = self.open_at_work();
-        let computer = self.state.selected_conversation().and_then(|open| self.computer_chip(open, cx));
+        let computer = self.computer_key(cx);
+        let marks = self.sending_marks();
+        let note = self.press_words().map(|note| div().px(size.s4).text_size(size.small).line_height(size.small_line).text_color(colour.text).child(note));
         let model = self.model_key(cx);
-        let there = self.run_on.as_ref().filter(|_| starting).map(|pc| {
-            self.chip_of(IconName::Monitor, fill(language.on_that(), &pc.name)).id("run-on").cursor_pointer().child(self.icon(IconName::X, 12.0, colour.text)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                view.run_on = None;
-                cx.notify();
-            }))
-        });
+        let (voice, spoken) = (self.voice_key(cx), self.voice_said(cx));
         let what = self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone())));
         let what = what.or_else(|| match &self.launch {
-            Some(Launch::Refused(why)) if apart => Some((Tone::Bad, why.clone())),
-            Some(Launch::Going(said)) if apart => Some((Tone::Quiet, said.clone().unwrap_or_else(|| language.starting().to_owned()))),
+            Some(Launch::Refused(why)) if apart || !starting => Some((Tone::Bad, why.clone())),
+            Some(Launch::Going(said)) if apart || (!starting && said.is_some()) => Some((Tone::Quiet, said.clone().unwrap_or_else(|| language.starting().to_owned()))),
             _ => None,
         });
-        // Under the column wherever it stands (it slides beside the drawer: the box goes with it).
+        // Under the column.
         let (left, right) = if apart { (px(if self.phone { PHONE_GUTTER } else { GUTTER }), px(if self.phone { PHONE_GUTTER } else { GUTTER })) } else { self.column() };
         div()
             .flex_none()
@@ -1825,6 +1598,8 @@ impl Galaius {
             .children(what.map(|(tone, words)| div().text_size(size.caption).text_color(tone.tint(&colour)).child(words)))
             .child(
                 div()
+                    .relative()
+                    .children(spoken)
                     .w_full()
                     .p(size.s12)
                     .flex()
@@ -1837,17 +1612,31 @@ impl Galaius {
                     .children(self.attachments(cx))
                     .map(|card| {
                         if apart {
-                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().flex_wrap().gap(size.s8).child(self.choose_key(cx)).children(there))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).child(send));
+                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().gap(size.s8).child(self.choose_key(cx)).children(computer.filter(|_| !self.phone)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).children(voice).child(send));
+                        }
+                        if self.phone {
+                            // Where it runs and what moves in it, then the box on one line with its keys.
+                            let asked = self.beside.asked.last().map(|asked| asked.entry.at);
+                            let up = asked.map(|at| self.glyph("to-request", IconName::ArrowUp, language.back_to_request()).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.to_request(at, cx))));
+                            let stop = at_work.then(|| self.stop_key(cx));
+                            let line = div().h(px(44.0)).flex().items_center().gap(size.s8);
+                            return card
+                                .gap(size.s4)
+                                .child(line.children(computer).children(up).children(stop))
+                                .child(row.child(self.attach_key(cx)).children(voice).child(field).child(send))
+                                .children(note);
                         }
                         card.child(field).child(
-                            row.children(there)
-                                .children(computer.filter(|_| !self.phone))
+                            row.children(computer)
                                 .child(self.attach_key(cx))
+                                .children(voice)
                                 .child(div().flex_1())
+                                .children(marks)
                                 .children(model)
                                 .when(at_work, |row| row.child(self.stop_key(cx)))
                                 .child(send),
                         )
+                        .children(note)
                     }),
             )
     }
@@ -1871,6 +1660,11 @@ impl Galaius {
                         cx.stop_propagation();
                         view.state.project = Some(project.clone());
                         view.choosing = false;
+                        // The computer he came from to write on it stays his choice.
+                        let picked = view.beside.aboard.picked.take();
+                        view.beside = Beside::default();
+                        view.beside.aboard.picked = picked;
+                        view.read_aboard(cx);
                         view.composer.update(cx, |composer, cx| composer.focus(window, cx));
                         cx.notify();
                     },
@@ -1902,12 +1696,6 @@ impl Galaius {
         let stopping = self.stopping.is_some() && self.stopping == self.state.selected;
         let words = if stopping { self.language.stopping() } else { self.language.stop() };
         self.glyph_of("stop", IconName::CircleStop, 22.0, colour.danger, words).size(px(40.0)).rounded_full().border_1().border_color(colour.danger).when(stopping || self.state.channel.is_none(), |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
-    }
-
-    /// A step card's width: `CARD_WIDTH`, less where the pane is narrower (its padding and the card's offset kept clear).
-    fn card_width(&self) -> Pixels {
-        let room = self.pane_width - self.theme.size.s24 * 2.0 - px(24.0);
-        if room < px(CARD_WIDTH) { room.max(px(160.0)) } else { px(CARD_WIDTH) }
     }
 
     /// Where a conversation's lines will be, while they are read: a speaker and lines of words, in the reading column.
@@ -2026,7 +1814,7 @@ impl Galaius {
 
     /// Whether the open conversation is long and read: the bench plays on it.
     pub(crate) fn settled(&self) -> bool {
-        self.state.live == Live::Following && self.state.lines.len() > 20
+        self.state.live == Live::Following && self.state.lines.len() > 10
     }
 
     /// Whether something he reads is open in the conversation's place.
@@ -2063,6 +1851,8 @@ impl Render for Galaius {
             bench.begin();
         }
         self.share(window.viewport_size().width);
+        self.turn_page(window, cx);
+        self.put_said(window, cx);
         let since = self.here.since_start().as_millis();
         if !std::mem::replace(&mut self.drawn, true) {
             log::info!("first frame {since} ms after the program started (the window's shell)");
@@ -2078,11 +1868,7 @@ impl Render for Galaius {
         if let Some(last) = self.clock_at.replace(now) {
             self.clock += (now - last).min(FRAME_STEP);
         }
-        if self.drawer.as_ref().is_some_and(|drawer| drawer.closing && self.progress(drawer.since, EXIT) >= 1.0) {
-            self.drawer = None;
-        }
-        let drawer_moving = self.drawer.as_ref().is_some_and(|drawer| self.progress(drawer.since, if drawer.closing { EXIT } else { ENTER }) < 1.0);
-        if drawer_moving || self.progress(self.entered_since, ENTER) < 1.0 {
+        if self.progress(self.entered_since, ENTER) < 1.0 {
             window.request_animation_frame();
         }
         // His language, once he is known.
@@ -2101,7 +1887,7 @@ impl Render for Galaius {
             // A kept session draws the window from its first frame: its rows come as they are read.
             Phase::Ready | Phase::Starting => {
                 let screen = match self.screen {
-                    Screen::Chat => self.chat(window, cx),
+                    Screen::Chat => self.chat(cx),
                     Screen::Home => match &self.read {
                         Some(read) => read.clone().into_any_element(),
                         None => div().size_full().flex().flex_col().child(self.waits_page(cx)).into_any_element(),
@@ -2148,29 +1934,22 @@ impl Render for Galaius {
                 if view.file.take().is_some() {
                     return cx.notify();
                 }
-                // A step's floated input closes first; then the drawer; then the search.
-                if !view.open_steps.is_empty() {
-                    view.open_steps.clear();
-                    return cx.notify();
+                if view.viewer.is_some() {
+                    return view.close_step(cx);
                 }
                 if let Screen::Sheet(at) = view.screen {
                     let room = view.rooms[&at].clone();
                     room.close(window, cx);
                     return;
                 }
-                if std::mem::take(&mut view.menu) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
+                if std::mem::take(&mut view.menu) || std::mem::take(&mut view.guiding) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
                     return cx.notify();
-                }
-                // The drawer next (its ✕ says « Fermer (Échap) »: visual-critic 02b78485), then the search.
-                if view.drawer.as_ref().is_some_and(|drawer| !drawer.closing) {
-                    return view.close_drawer(cx);
                 }
                 view.search.update(cx, |search, cx| search.set_value("", window, cx));
                 view.query.clear();
                 view.finding = false;
                 // The whole list again (visual-critic 7595fe80: Escape emptied the field and kept the results).
                 view.seek(cx);
-                view.open_steps.clear();
                 window.focus(&view.focus, cx);
                 cx.notify();
             }))
@@ -2187,6 +1966,7 @@ impl Render for Galaius {
             .line_height(theme.size.small_line)
             .child(body)
             .children(self.file.clone())
+            .children(self.viewer(window, cx))
             .when(self.bench.is_some(), |window| {
                 // Painted last: the frame's work is done.
                 let view = cx.entity();
@@ -2375,12 +2155,6 @@ pub(crate) fn plain(line: &str) -> String {
     line.replace("**", "").replace("__", "").replace('`', "").trim().to_owned()
 }
 
-/// A step whole, when opened: its input (a JSON input pretty-printed), else its text.
-fn step_whole(item: &TranscriptItem) -> String {
-    let words = if item.input.trim().is_empty() { &item.text } else { &item.input };
-    serde_json::from_str::<serde_json::Value>(words).ok().and_then(|value| serde_json::to_string_pretty(&value).ok()).unwrap_or_else(|| words.clone())
-}
-
 /// The words a conversation was started with, when its name (`title`) says less: its first message, up to `ASK_SHOWN` characters.
 pub(crate) fn whole_ask(title: &str, lines: &[TranscriptItem]) -> Option<String> {
     const ASK_SHOWN: usize = 600;
@@ -2450,7 +2224,7 @@ pub(crate) fn since(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, check_words, faithful, holds_order, reader_text, plain, since, stands, step_whole, step_words, whole_ask, WALK_HOLD};
+    use super::{ago, check_words, faithful, holds_order, reader_text, plain, since, stands, step_words, whole_ask, WALK_HOLD};
     use web_time::Instant;
     use crate::words::Language::{English, French};
     use chrono::{TimeZone, Utc};
@@ -2476,7 +2250,6 @@ mod tests {
     fn a_step_reads_its_words_first_and_opens_on_its_whole_input() {
         let item = TranscriptItem { at: 0.0, kind: ItemKind::Step, text: "journalctl -u galaius".into(), tool: Some("Bash".into()), input: "{\"command\":\"journalctl -u galaius\"}".into(), message_id: None, media: Vec::new() };
         assert_eq!(step_words(&item), "journalctl -u galaius");
-        assert!(step_whole(&item).contains("\n  \"command\": "));
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "file_path='/srv/app/main.rs' limit='40'".into(), ..item.clone() }), "/srv/app/main.rs");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "{\"pattern\":\"TODO\",\"path\":\"src\"}".into(), ..item.clone() }), "TODO");

@@ -1,23 +1,26 @@
-"""How many rounds each critic role took on one maker's work, and the refusal of one more past the cap
-(`Config.agent_critic_cap`).
+"""How many rounds each critic role took on one slice, and the refusal of one more past the cap (`Config.agent_critic_cap`).
 
 A week to 2026-10-20: 1,121 visual-critic runs, 274 of them in 71 subjects reviewed again and again, the three-round
 cap written only as prompt text. A round is one ask of a critic role for a maker: a run of that role started for it
 (`galaius agents spawn --for`), or a task message sent to one for it (`--for`, or any agent run writing to a critic
 already reviewing its work: the maker, its coordinator, another run). Several critics asked in one turn of the asker (a blind panel) are one round. Each round is
 written down as it is given (`#critic-rounds.state`), whichever run of the role takes it, so a fresh instance inherits
-the rounds spent; the maker's work is the maker and the runs it handed off to (`relations.live`): a hand-off never
-resets the count. An agent asking for one more past the cap is refused, in one line; the person never is, and his
+the rounds spent. An agent asking for one more past the cap is refused, in one line; the person never is, and his
 `--for` rounds count all the same. The asker is read from the process asking (`messaging.asking_run`), which an agent
 cannot pass off as the person; the ledger is a file of the same user's, a guard against loops, not against an agent
 set on editing it.
 
 A panel stays open only while none of its critics has answered: an ask in the same turn after an answer is the next round
 (2026-12-09: an app-engineer asked ux and visual critics six times in one long turn, the ledger read 2 of 3 and never
-refused). The maker's work is also its branch (`artifact_of`): a fresh maker on the same branch, handed nothing, inherits
-the rounds spent on it.
+refused).
 
-A round counts once its run reached a verdict (PASS, FAIL, PARTIAL) or while it is still on it; one whose run ended with
+A slice is the branch its maker works on (`artifact_of`): a fresh maker on it, handed off to or not, inherits the rounds
+spent on it, and the same maker's next branch starts at none (2026-12-24: a maker whose first slice took three rounds was
+refused a critic on work none had judged). A branch carrying judged commits its repository's main line does not hold yet is
+the judged slice under another name (`_carrying`): a rename never resets the count. Where the maker's branch or the round's is
+unknown, the slice is the maker and the runs it handed off to (`relations.live`).
+
+A round counts once its run reached a verdict (`track.verdict_of`: PASS, FAIL, PARTIAL, GO WITH …) or while it is still on it; one whose run ended with
 no verdict (killed, timed out, BLOCKED) judged nothing and is counted apart (`CriticCap.unjudged`, its own ceiling: a
 venue that keeps dying never starts critics for ever). 2026-12-08: test PCs killed six times in one night used the cap up
 and the work shipped unjudged.
@@ -34,21 +37,25 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
-from galaius.agents.catalog.track import VERDICT
+from galaius.agents.catalog.track import verdict_of
 from galaius.agents import registry as reg
 from galaius.agents.providers import PROVIDERS
+from galaius.agents.run_folder import quiet_git
 from galaius.config.settings import Config
 from galaius.config.settings import CriticCap
 
 
 #: How much of a maker's saved conversation is read for the branch it works on (`artifact_of`): its end.
 TRANSCRIPT_TAIL = 2 << 20
+#: The usual names of a repository's main line, here and on its remotes (`git for-each-ref` patterns): what a merged slice is on, beside
+#: the branch its main checkout sits on (a line of any name: 2026-12-24, one repository's « main » had stood still for four months).
+TRUNKS = ("refs/heads/main", "refs/heads/master", "refs/remotes/*/main", "refs/remotes/*/master", "refs/remotes/*/HEAD")
 
 
 class Round(BaseModel):
     """One ask of critic `role` for maker `maker`, taken by run `run_id` at `at`; asked by run `asker` in its turn
     `turn` (None: the person), as part of round `panel` (the asks given while it was open: `CriticRounds.open_panel`), on
-    the maker's branch `artifact` (`artifact_of`; None: no branch known)."""
+    the maker's branch `artifact` (`artifact_of`; None: no branch known), then at `commit` (None: unknown)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -60,6 +67,7 @@ class Round(BaseModel):
     turn: str | None = None
     panel: str | None = None
     artifact: str | None = None
+    commit: str | None = None
 
     def ask(self) -> str:
         """What makes it one round: its panel; written by a runtime that kept none, the asker's turn; else itself (the
@@ -85,13 +93,16 @@ class CriticRounds(BaseModel):
             return _rounds(raw)
 
     def _asks(self, role: str, maker: str) -> dict[str, list[Round]]:
-        """Every ask of critic `role` on `maker`'s work, oldest first, its runs' entries by round (`Round.ask`): for any run
-        whose hand-off chain ends where `maker`'s does, or on the branch `maker` works on (`artifact_of`)."""
+        """Every ask of critic `role` on the slice `maker` works on, oldest first, its runs' entries by round (`Round.ask`):
+        those on its branch (`artifact_of`) or on commits it carries (`_carrying`); where its branch or the entry's is
+        unknown, those for any run whose hand-off chain ends where `maker`'s does."""
         live, ends, artifact = relations.live(maker), {}, artifact_of(maker)
+        entries = [entry for entry in self._ledger() if entry.role == role]
+        carried = frozenset() if artifact is None else _carrying(artifact, entries)
         asks: dict[str, list[Round]] = {}
-        for entry in self._ledger():
-            if entry.role == role and ((artifact is not None and entry.artifact == artifact)
-                                       or ends.setdefault(entry.maker, relations.live(entry.maker)) == live):
+        for entry in entries:
+            if (entry.artifact == artifact or entry in carried if artifact is not None and entry.artifact is not None
+                    else ends.setdefault(entry.maker, relations.live(entry.maker)) == live):
                 asks.setdefault(entry.ask(), []).append(entry)
         return asks
 
@@ -152,12 +163,14 @@ class CriticRounds(BaseModel):
         spent = [entry for entry, judged in asked if judged]
         dead = [entry for entry, judged in asked if not judged]
         unjudged = f"; {len(dead)} more ended with no verdict, not counted (runs {_runs(dead)})" if dead else ""
+        artifact = artifact_of(maker) if len(spent) >= self.cap.rounds or len(dead) >= self.cap.unjudged else None
+        work = f"{maker[:8]}'s work" + (f" on branch {artifact.partition('#')[2]}" if artifact is not None else "")
         if len(spent) >= self.cap.rounds:
-            return (f"{role} already took {len(spent)} rounds with a verdict on {maker[:8]}'s work (runs {_runs(spent)}; cap "
+            return (f"{role} already took {len(spent)} rounds with a verdict on {work} (runs {_runs(spent)}; cap "
                     f"{self.cap.rounds}{unjudged}): no further {role} round is started for it by an agent. Fix what its last "
                     "verdict lists, or ask the person for another round.")
         if len(dead) >= self.cap.unjudged:
-            return (f"{role} took {len(dead)} rounds on {maker[:8]}'s work that ended with no verdict (runs {_runs(dead)}; "
+            return (f"{role} took {len(dead)} rounds on {work} that ended with no verdict (runs {_runs(dead)}; "
                     f"ceiling {self.cap.unjudged}; {len(spent)} of {self.cap.rounds} rounds with a verdict): no further {role} "
                     "round is started for it by an agent. Fix what ends its runs (its venue, its test computer), or ask the "
                     "person for another round.")
@@ -172,15 +185,16 @@ class CriticRounds(BaseModel):
             return
         moment = time.time() if at is None else at
         artifact = artifact_of(maker)
+        commit = None if artifact is None else _tip(artifact)
         with reg.shared_state("critic-rounds") as (raw, write, _keep):
             rounds = [entry for entry in _rounds(raw) if moment - entry.at <= self.cap.kept_days * 86400]
             rounds.append(Round(role=role, maker=maker, run_id=run_id, at=moment, asker=asker, turn=turn,
-                                panel=panel or f"{run_id}@{moment}", artifact=artifact))
+                                panel=panel or f"{run_id}@{moment}", artifact=artifact, commit=commit))
             write(json.dumps([entry.model_dump() for entry in rounds]).encode())
 
 
 def judged_by(entry: Round) -> bool:
-    """Whether the run that took round `entry` is still on it or answered it with a verdict (`VERDICT`'s first word, BLOCKED
+    """Whether the run that took round `entry` is still on it or answered it with a verdict (`verdict_of`, BLOCKED
     none); a run that ended with no verdict — killed, timed out, BLOCKED — judged nothing. One with no record here counts:
     a lost record never frees a round."""
     # Read here: `handback` reads `messaging`, which reads this module.
@@ -192,8 +206,7 @@ def judged_by(entry: Round) -> bool:
     report = Report.of(run) if entry.asker is None else Report.answering(run, entry.asker)
     if report.pending:
         return True
-    word = VERDICT.search(report.text)
-    return word is not None and word.group(1) != "BLOCKED"
+    return verdict_of(report.text) not in (None, "BLOCKED")
 
 
 def _open(asks: dict[str, list[Round]], asker: str, turn: str) -> str | None:
@@ -260,6 +273,44 @@ def _worktree_branch(folder: Path) -> str | None:
             return None
         return f"{common}#{head.removeprefix('ref: refs/heads/')}" if head.startswith("ref: refs/heads/") else None
     return None
+
+
+def _tip(artifact: str) -> str | None:
+    """The commit branch `artifact` (`artifact_of`) is at; None when git names none."""
+    git, _, branch = artifact.partition("#")
+    return quiet_git(Path(git), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") or None
+
+
+def _carrying(artifact: str, entries: list[Round]) -> frozenset[Round]:
+    """Those of `entries` that judged, on another branch of `artifact`'s repository, a commit still off its main line (its main
+    checkout's HEAD, `TRUNKS`) that `artifact`'s branch holds: that branch renamed, or one cut from it before it was merged. None when git
+    answers nothing."""
+    git = artifact.partition("#")[0]
+    others = [entry for entry in entries if entry.artifact not in (None, artifact) and entry.artifact.partition("#")[0] == git]
+    repository = Path(git)
+    if not others or not (trunks := [*quiet_git(repository, "rev-parse", "--verify", "--quiet", "HEAD").split(),
+                                     *quiet_git(repository, "for-each-ref", "--format=%(refname)", *TRUNKS).split()]):
+        return frozenset()
+    # One written by a runtime that kept no commit: its branch as it is now.
+    judged = {place: commit for place in {(entry.artifact, entry.commit) for entry in others} if (commit := place[1] or _tip(place[0]))}
+    if (tip := _tip(artifact)) is None or not judged:
+        return frozenset()
+    # A judged commit git no longer holds is skipped, not an error.
+    lines = quiet_git(repository, "rev-list", "--ignore-missing", "--parents", tip, *set(judged.values()), "--not", *trunks).splitlines()
+    unmerged = {commit: parents for commit, *parents in map(str.split, lines)}
+    held = _reached(tip, unmerged)
+    shared = {place for place, commit in judged.items() if held & _reached(commit, unmerged)}
+    return frozenset(entry for entry in others if (entry.artifact, entry.commit) in shared)
+
+
+def _reached(tip: str, parents: dict[str, list[str]]) -> set[str]:
+    """The commits of `parents` (each with its parents) reached from `tip`, itself included."""
+    reached, ahead = set(), [tip]
+    while ahead:
+        if (commit := ahead.pop()) in parents and commit not in reached:
+            reached.add(commit)
+            ahead += parents[commit]
+    return reached
 
 
 def _runs(rounds: list[Round]) -> str:

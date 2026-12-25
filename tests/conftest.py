@@ -185,6 +185,11 @@ def _isolate_unit_configuration(
         monkeypatch.setenv(key, str(tmp_path / directory))
     for key in ("GALAIUS_PARENT_RUN_ID", "GALAIUS_RUN_ID", "GALAIUS_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
         monkeypatch.delenv(key, raising=False)
+    # Run from an agent's own process, a login folder named there (`CLAUDE_CONFIG_DIR`) is a real one: a test that saved a
+    # conversation wrote it beside that login's own, and the next test read it.
+    from galaius.agents.providers import PROVIDERS
+    for name in {name for program in PROVIDERS.values() for name in program.auth_home_env}:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(UserConfig, "PATH", tmp_path / ".galaius" / "config.env")
     monkeypatch.setattr(UserConfig, "_process_galaius_env", None)
 

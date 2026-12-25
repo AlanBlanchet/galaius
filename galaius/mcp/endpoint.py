@@ -13,6 +13,8 @@ from typing import NoReturn
 from galaius import mcp_relay
 
 from galaius.agents.limits.ceiling import contained
+from galaius.config.switches import switched
+from galaius.host.front import answers, front_beside
 from galaius.mcp.announcement import GatewayServed, McpAnnouncement
 from galaius.mcp_relay import Endpoint
 from galaius.host.paths import UserPaths
@@ -63,10 +65,18 @@ class SharedEndpoint:
                 and not any(os.environ.get(name) for name in cls.CONFIGURING))
 
     @classmethod
+    def program(cls, runtime: Runtime) -> list[str]:
+        """What a relay to `runtime`'s server runs: that runtime's native one where asked for (`native_mcp_relay`), else the
+        standard library alone, run as a file (`-I -S`: no package of this process stays loaded)."""
+        if switched("native_mcp_relay") and (native := front_beside(runtime.python)) is not None and answers(native, "mcp", "relay"):
+            return [native, "mcp", "relay"]
+        return [str(runtime.python), "-I", "-S", mcp_relay.__file__]
+
+    @classmethod
     def relay(cls, runtime: Runtime) -> NoReturn:
-        """Become this client's relay to `runtime`'s shared server: the standard library alone, run as a
-        file (`-I -S`: no package of this process stays loaded)."""
-        python, handover = str(runtime.python), RelayHandover.taken()
+        """Become this client's relay to `runtime`'s shared server (`program`)."""
+        handover = RelayHandover.taken()
         RuntimeStore.default().arrived()  # an older supervisor handed its client to this runtime: it started
         carried = [] if handover is None else [handover.model_dump_json()]  # the client's session, picked up as the relay's own
-        os.execv(python, [python, "-I", "-S", mcp_relay.__file__, json.dumps(cls.for_client(runtime).dumped()), *carried])
+        program = cls.program(runtime)
+        os.execv(program[0], [*program, json.dumps(cls.for_client(runtime).dumped()), *carried])

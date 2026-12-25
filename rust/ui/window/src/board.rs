@@ -4,7 +4,8 @@
 use std::collections::HashSet;
 
 use galaius_ui_core::client::Error;
-use galaius_ui_core::lists::{sort_of, All, Allow, Connector, Listed, Named, Service, Source, Waiting, SORTS};
+use galaius_ui_core::api::ChannelsAsked;
+use galaius_ui_core::lists::{sort_of, All, Allow, Channel, Connector, Listed, Named, Service, Source, Waiting, SORTS};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable as _;
@@ -93,7 +94,7 @@ pub trait Card: Listed {
     /// It is his: shown first, with its settings.
     fn his(&self) -> bool;
     /// Every one of those two lists, each once.
-    fn offered(places: &[Self::Place], offers: &[Self::Offer], language: Language) -> Vec<Offered>;
+    fn offered(places: &[Self::Place], offers: &[Self::Offer], channels: &[Channel], language: Language) -> Vec<Offered>;
     /// The sorts they are shown by, each its id and name.
     fn sorts(language: Language) -> Vec<(&'static str, &'static str)>;
     /// The icon of a mark that has no picture.
@@ -181,17 +182,20 @@ impl Card for Connector {
         if self.service.is_empty() { self.id.rsplit(':').next().unwrap_or(&self.id) } else { &self.service }
     }
 
-    fn offered(places: &[Source], services: &[Service], language: Language) -> Vec<Offered> {
+    fn offered(places: &[Source], services: &[Service], channels: &[Channel], language: Language) -> Vec<Offered> {
         let of = |key: &str| services.iter().find(|service| service.key == key);
         let made = |key: &str, name: &str, category: Option<&str>, lacks: bool, service: Option<&Service>| {
             let finds = service.map(|service| service.finds.clone()).unwrap_or_default();
             let closed = service.filter(|service| service.closed());
             // Where registering at it stands is told to who may do it.
             let steps = closed.and_then(|service| service.setup.as_deref());
+            let channel = channels.iter().find(|channel| channel.kind == key);
+            let lacks = lacks || channel.is_some_and(|channel| !channel.available);
             let (note, take) = match steps {
                 Some("not_set_up") => (Some(language.not_set_up()), Some(language.set_up())),
                 Some("in_progress") => (Some(language.being_set_up()), None),
                 Some(_) => (Some(language.setup_refused()), None),
+                None if channel.is_some_and(|channel| channel.paired) => (Some(language.connected()), None),
                 None if lacks || closed.is_some() => (Some(language.not_available()), None),
                 None => (None, Some(language.connect())),
             };
@@ -292,6 +296,7 @@ pub struct Board<T: Card> {
     places: Entity<Feed<T::Place>>,
     /// The sort of the others that is shown (None: every one).
     sort: Option<&'static str>,
+    channels: Vec<Channel>,
     /// The « ? » is open.
     helping: bool,
     logos: Entity<Logos>,
@@ -330,7 +335,7 @@ impl<T: Card> Board<T> {
             }
         })
         .detach();
-        Self { worn, theme, language, feed, offers, places, sort: None, helping: false, logos, answering: HashSet::new(), open: None, search, refused: None }
+        Self { worn, theme, language, feed, offers, places, channels: Vec::new(), sort: None, helping: false, logos, answering: HashSet::new(), open: None, search, refused: None }
     }
 
     /// Its list, which the window follows.
@@ -340,6 +345,15 @@ impl<T: Card> Board<T> {
 
     /// Its lists read from now on: his again and again, what he could add once.
     pub fn follow(&self, reads: &HisReads, cx: &mut Context<Self>) {
+        let channels = reads.ask(ChannelsAsked {});
+        cx.spawn(async move |board, cx| {
+            let Ok(page) = channels.await else { return };
+            let _ = board.update(cx, |board, cx| {
+                board.channels = page.channels;
+                cx.notify();
+            });
+        })
+        .detach();
         self.feed.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
         self.offers.update(cx, |feed, cx| feed.follow(reads.clone(), false, cx));
         self.places.update(cx, |feed, cx| feed.follow(reads.clone(), false, cx));
@@ -547,7 +561,7 @@ impl<T: Card> Render for Board<T> {
         // The ones he never had stand among the others.
         let rows: Vec<T> = feed.rows().iter().filter(|row| row.his()).cloned().collect();
         let has: HashSet<&str> = rows.iter().map(T::mark).collect();
-        let every = T::offered(self.places.read(cx).rows(), self.offers.read(cx).rows(), language).into_iter().filter(|offer| !has.contains(offer.mark.as_str()));
+        let every = T::offered(self.places.read(cx).rows(), self.offers.read(cx).rows(), &self.channels, language).into_iter().filter(|offer| !has.contains(offer.mark.as_str()));
         let (asks, others): (Vec<Offered>, Vec<Offered>) = every.partition(|offer| offer.his);
         let sorts: Vec<_> = T::sorts(language).into_iter().filter(|(id, _)| others.iter().any(|offer| offer.sort == *id)).collect();
         let none = rows.is_empty() && asks.is_empty();

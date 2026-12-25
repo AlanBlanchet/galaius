@@ -20,10 +20,10 @@ macro_rules! built_in {
 }
 
 /// The files the built-in look names (`identity/identity.json`; its test).
-const LOOK: [(&str, &[u8]); 6] = built_in!("../../identity/": "Manrope-400.ttf", "Manrope-500.ttf", "Manrope-600.ttf", "Manrope-700.ttf", "mark.svg", "mark-dark.svg");
+const LOOK: [(&str, &[u8]); 6] = built_in!("../../../identity/": "Manrope-400.ttf", "Manrope-500.ttf", "Manrope-600.ttf", "Manrope-700.ttf", "mark.svg", "mark-dark.svg");
 /// The faces every look keeps: figures and code, and the arrows and signs of the agents' words that the others lack (a
 /// browser lends the window no face of its own).
-const FACES: [(&str, &[u8]); 2] = built_in!("../brand/fonts/": "mono/regular.ttf", "symbols/regular.ttf");
+const FACES: [(&str, &[u8]); 2] = built_in!("../../brand/fonts/": "mono/regular.ttf", "symbols/regular.ttf");
 
 // The icons the window and its components draw, built in: the ones not listed draw nothing.
 gpui_kit::assets::icon_assets!(
@@ -31,7 +31,7 @@ gpui_kit::assets::icon_assets!(
     [
         Archive, ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, BookOpen, Bot, Bug, Building, Building2, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck,
         CircleQuestionMark, CircleStop, Close, Cloud, Copy, Cpu, CreditCard, Crown, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, FileText, Folder, Funnel, Globe, HardDrive, House,
-        Image, Inbox, Info, KeyRound, Landmark, Layers, LibraryBig, Link, ListChecks, LoaderCircle, LogOut, Mail, MessageCircle, MessageSquare, MessageSquareText, Minus, Monitor, Moon, Palette,
+        Image, Inbox, Info, KeyRound, Landmark, Layers, LibraryBig, Link, ListChecks, LoaderCircle, LogOut, Mail, MessageCircle, MessageSquare, MessageSquareText, Mic, Minus, Monitor, Moon, Palette,
         Paperclip, Pause, Pencil, Play, Plug, Plus, Receipt, RefreshCw, ScrollText, Search, Settings, Shapes, ShieldCheck, Signature, Sparkles, Square, SquareKanban, SquarePen, SquareTerminal, Star, Sun,
         Tag, Trash, TriangleAlert, Undo2, Unplug, Upload, UserPlus, UserRound, Users, Wallet, Workflow, X, Zap
     ]

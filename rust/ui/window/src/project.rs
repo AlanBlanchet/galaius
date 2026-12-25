@@ -13,6 +13,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::aboard::Aboard;
 use crate::about::Card;
 use crate::kit::Drawn;
 use crate::places::on_web;
@@ -31,7 +32,7 @@ const WORKERS: usize = 3;
 #[derive(Default)]
 pub struct Beside {
     /// What he asked, the newest last; where what he asked before starts.
-    asked: Vec<Request>,
+    pub(crate) asked: Vec<Request>,
     earlier: Option<String>,
     pub(crate) workers: Vec<Worker>,
     /// What is planned for the newest one, and whether each line of it is asked for.
@@ -44,8 +45,12 @@ pub struct Beside {
     reading: Option<Task<()>>,
     /// Its project's team, what its next turn runs on, and the read of both.
     pub(crate) team: Vec<Teammate>,
+    pub(crate) reads_team: Option<Task<()>>,
     pub(crate) runs_on: Option<RunsOn>,
     pub(crate) about: Option<Task<()>>,
+    /// Where his next message goes, and the read of it.
+    pub(crate) aboard: Aboard,
+    pub(crate) reads_aboard: Option<Task<()>>,
     /// The card open over the page.
     pub(crate) card: Option<Card>,
 }
@@ -100,6 +105,7 @@ impl Galaius {
         }
         self.leave(cx);
         self.in_project = true;
+        self.read_aboard(cx);
         self.show(crate::view::Screen::Chat, cx);
         // Its conversation may be further down than the list is read.
         let (Some(reads), true) = (self.reads.clone(), self.project(&project.id, cx).is_some_and(|project| project.last_activity_at.is_some())) else { return };
@@ -131,6 +137,7 @@ impl Galaius {
     pub(crate) fn read_beside(&mut self, run: String, cx: &mut Context<Self>) {
         self.beside = Beside::default();
         self.read_about(cx);
+        self.read_aboard(cx);
         self.beside.reading = Some(cx.spawn(async move |view, cx| loop {
             let Ok(asked) = view.read_with(cx, |view, _| {
                 let reads = view.reads.clone()?;
@@ -179,9 +186,9 @@ impl Galaius {
                         let leads = |worker: &Worker| open.as_ref().is_some_and(|open| open.is(&worker.run_id));
                         let going = open.as_ref().is_some_and(|open| !view.state.state_of(open, Utc::now()).ended());
                         workers.retain(|worker| !leads(worker));
-                        workers.sort_by(|one, other| one.started_at.unwrap_or(0.0).total_cmp(&other.started_at.unwrap_or(0.0)));
+                        workers.sort_by(|one, other| one.started_at.unwrap_or(0.0).total_cmp(&other.started_at.unwrap_or(0.0)).then_with(|| one.run_id.cmp(&other.run_id)));
                         if let Some(open) = open.filter(|_| going) {
-                            workers.insert(0, Worker { run_id: open.open_as().to_owned(), name: String::new(), role: Some(LEAD.into()), task: beside.asked.last().map(|asked| asked.words.clone()), state: Some(RunState::Working), status: None, started_at: None, last_at: Some(open.moved_at().timestamp() as f64), label: None });
+                            workers.insert(0, Worker { run_id: open.open_as().to_owned(), name: String::new(), role: Some(LEAD.into()), task: beside.asked.last().map(|asked| asked.words.clone()), state: Some(RunState::Working), status: None, started_at: None, last_at: Some(open.moved_at().timestamp() as f64), label: None, uses: None });
                         }
                         beside.workers = workers;
                     }
@@ -219,7 +226,7 @@ impl Galaius {
     }
 
     /// The conversation at what he asked at `at`: its line, or the first one read when it is older.
-    fn to_request(&mut self, at: f64, cx: &mut Context<Self>) {
+    pub(crate) fn to_request(&mut self, at: f64, cx: &mut Context<Self>) {
         self.read = None;
         let line = self.state.lines.iter().position(|line| line.kind == ItemKind::Sent && line.at >= at - 1.0);
         let older = self.state.lines.first().is_some_and(|first| first.at > at + 1.0);
@@ -248,7 +255,7 @@ impl Galaius {
     }
 
     /// What is open, whole: its head, and under it what waits, the conversation, what he asked and who works.
-    pub(crate) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let open = self.state.selected_conversation().cloned();
         let project = self.its_project(open.as_ref(), cx);
@@ -259,8 +266,8 @@ impl Galaius {
         let right = (side > px(0.0)).then(|| div().flex_none().relative().left(-size.s16).w(side).h_full().pr(size.s16).child(self.asked_side(cx)));
         let middle = match (&self.read, &open, project) {
             (Some(read), ..) => read.clone().into_any_element(),
-            (None, Some(_), _) => self.talk(window, cx),
-            (None, None, Some(project)) => self.starting(&project.name, window, cx),
+            (None, Some(_), _) => self.talk(cx),
+            (None, None, Some(project)) => self.starting(&project.name, cx),
             (None, None, None) => div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak).child(self.pill(self.language.reading())).into_any_element(),
         };
         div()
@@ -272,14 +279,13 @@ impl Galaius {
             .into_any_element()
     }
 
-    /// The conversation's lines and the box under them; a group's steps beside both.
-    fn talk(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The conversation's lines and the box under them.
+    fn talk(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.lines.is_following_tail() {
             self.unseen = 0;
         }
         let pane = f32::from(self.pane_width);
-        let room = self.shown_room(pane, window);
-        let drawer = self.drawer(px(room.drawer.max(room::DRAWER.0.min(pane))), room.over, cx);
+        self.shown_room(pane);
         div()
             .relative()
             .flex_1()
@@ -291,7 +297,6 @@ impl Galaius {
             .children(self.pending_bubble())
             .children(self.open_question(cx))
             .child(self.composer_bar(cx))
-            .children(drawer)
             .into_any_element()
     }
 
@@ -413,6 +418,7 @@ impl Galaius {
 
     /// The face of an agent of `role`: its role's picture, else its letters.
     pub(crate) fn role_face(&self, role: &str, name: &str, edge: f32) -> Div {
+        let role = self.roles.get(role).map_or(role, String::as_str);
         let Some(picture) = self.worn.role(role) else {
             return self.face(role, roster::letters([(role, name)]).into_values().next().unwrap_or_default(), edge);
         };
@@ -477,7 +483,7 @@ impl Galaius {
                     .cursor_pointer()
                     .hover(|style| style.underline())
                     .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(crate::board::Press::Conversation(run.clone()), opened.clone(), window, cx)))
-                    .child(self.ringed(self.role_face(role, &name, 20.0), 28.0, worker.stands()).ml(px(-2.0)))
+                    .child(self.ringed(self.role_face(role, &name, 20.0), 30.0, worker.stands()).mr(px(-2.0)))
                     .child(
                         div()
                             .flex_1()

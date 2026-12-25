@@ -1130,7 +1130,7 @@ class MachineAgents(BaseModel):
                             provider_for(request.provider) if request.provider is not None else None, brief,
                             cwd=str(folder), agent=str(request.role), permission_mode=self.scope(request.permission), image_paths=images,
                             quota_window=4.0, fence=fence, environment=environment, warm=self.warm, subscription=pinned, choices=request,
-                            reasoning=request.reasoning, run_id=str(run_id), registered=registered,
+                            reasoning=request.reasoning, run_id=str(run_id), registered=registered, project_id=request.project,
                         )
             except BaseException as error:
                 if shown.done() and isinstance(error, Exception):

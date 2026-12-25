@@ -1,9 +1,8 @@
-//! `hub park`: this computer's dispatcher while every thread of it only waits (`galaius.agents.turns.parking`), in the same
-//! process: the same pid and start time, the turns' children still its own.  It collects no child and rewrites nothing.
+//! `hub park`: this computer's Python dispatcher while every thread of it only waits (`galaius.agents.turns.parking`), in the
+//! same process: the same pid and start time, the turns' children still its own.  It collects no child and rewrites nothing.
 //! As soon as a turn's child has ended, a run is handed to this dispatcher, or the line's gates let a run waiting for a
 //! place start, it execs the Python dispatcher back into the process, which waits on the same children and settles them.
 
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -13,8 +12,10 @@ use serde::Deserialize;
 
 use crate::gate::{Gate, Subject};
 use crate::line;
+use crate::resident::{json, Resident};
 use crate::rules::RULES;
-use crate::waiter::{self, Gates, Watch};
+use crate::shared::{Hubs, Shared};
+use crate::watch::{now, Gates, Watch};
 
 /// `parking.Turn`, as far as the keeper reads it.
 #[derive(Debug, Deserialize)]
@@ -32,13 +33,6 @@ struct Kept {
     queued: Vec<String>,
 }
 
-/// `agent_queue.Hubs`: the runs each dispatcher drains.
-#[derive(Debug, Default, Deserialize)]
-struct Hubs {
-    #[serde(default)]
-    runs: HashMap<String, Vec<String>>,
-}
-
 impl Kept {
     fn holds(&self, run_id: &str) -> bool {
         self.turns.iter().any(|turn| turn.run_id == run_id) || self.queued.iter().any(|queued| queued == run_id)
@@ -46,10 +40,7 @@ impl Kept {
 
     /// Whether a run was handed to this dispatcher that it keeps nothing of, or the state cannot be read.
     fn handed_more(&self, watch: &Watch) -> bool {
-        let Some(raw) = watch.state(&RULES.hub.state) else { return true };
-        let Some(raw) = raw.filter(|raw| !raw.is_empty()) else { return false };
-        let Ok(hubs) = serde_json::from_slice::<Hubs>(&raw) else { return true };
-        hubs.runs.get(&self.token).is_some_and(|handed| handed.iter().any(|run_id| !self.holds(run_id)))
+        Hubs::seen(&watch.folder).map_or(true, |hubs| hubs.handed(&self.token).iter().any(|run_id| !self.holds(run_id)))
     }
 
     /// Whether one of the runs waiting for a place may take its turn now, or is not simply waiting any more.
@@ -79,7 +70,7 @@ fn ended(pid: i32) -> bool {
 
 /// `hub park KEPT GATES PYTHON`.
 #[derive(Debug)]
-pub struct Command {
+pub struct Park {
     kept: Kept,
     /// `kept` as it came.
     state: OsString,
@@ -87,23 +78,16 @@ pub struct Command {
     python: OsString,
 }
 
-impl Command {
-    /// None for every other command line; Err for a `hub park` this build cannot read.
-    pub fn parse(argv: &[OsString]) -> Option<Result<Self, String>> {
-        let [first, verb, rest @ ..] = argv else { return None };
-        (first == "hub" && verb == "park").then(|| Self::read(rest))
+impl Resident for Park {
+    const CALL: [&'static str; 2] = ["hub", "park"];
+    const TAKES: &'static str = "KEPT GATES PYTHON";
+
+    fn read(words: &[OsString]) -> Result<Self, String> {
+        let [state, gates, python] = words else { return Err(Self::usage()) };
+        Ok(Self { kept: json(state, "state")?, state: state.clone(), gates: json(gates, "gates")?, python: python.clone() })
     }
 
-    fn read(rest: &[OsString]) -> Result<Self, String> {
-        let usage = || "usage: hub park KEPT GATES PYTHON".to_owned();
-        let [state, gates, python] = rest else { return Err(usage()) };
-        let text = |word: &OsString| word.to_str().map(str::to_owned).ok_or_else(usage);
-        let kept = serde_json::from_str(&text(state)?).map_err(|error| format!("unreadable state: {error}"))?;
-        let gates = serde_json::from_str(&text(gates)?).map_err(|error| format!("unreadable gates: {error}"))?;
-        Ok(Self { kept, state: state.clone(), gates, python: python.clone() })
-    }
-
-    pub fn run(self) -> ExitCode {
+    fn run(self) -> ExitCode {
         let Self { kept, state, gates, python } = self;
         match Watch::open(gates) {
             Ok(watch) => keep(&kept, watch),
@@ -127,7 +111,7 @@ fn keep(kept: &Kept, mut watch: Watch) {
             look_at_places = at + Duration::from_secs_f64(RULES.line.poll_seconds);
             // A gate wrongly held here would keep a turn waiting: past the recheck, Python looks anyway.
             let due = !kept.queued.is_empty() && started.elapsed().as_secs_f64() >= RULES.line.native_recheck_seconds;
-            if due || kept.may_start(&mut watch, waiter::now()) {
+            if due || kept.may_start(&mut watch, now()) {
                 return;
             }
         }
@@ -177,11 +161,11 @@ mod tests {
         let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
         let gates = r#"{"limit":2,"memory":null,"agents":"/h/agents","web_runs":"/h/web.json"}"#;
         let state = r#"{"token":"t","turns":[{"run_id":"r","item_id":"i","pid":5,"raw_index":0,"lifecycle_token":"l","stderr_fd":9}],"queued":["q"]}"#;
-        assert!(Command::parse(&words(&["line", "wait"])).is_none());
-        let parsed = Command::parse(&words(&["hub", "park", state, gates, "/py"])).unwrap().unwrap();
+        assert!(Park::answer(&words(&["hub", "serve"])).is_none());
+        let parsed = Park::read(&words(&[state, gates, "/py"])).unwrap();
         assert!(parsed.kept.holds("r") && parsed.kept.holds("q") && !parsed.kept.holds("other"));
-        assert!(Command::parse(&words(&["hub", "park", state, gates])).unwrap().is_err());
-        assert!(Command::parse(&words(&["hub", "park", "{}", gates, "/py"])).unwrap().is_err());
+        assert!(Park::read(&words(&[state, gates])).is_err());
+        assert!(Park::read(&words(&["{}", gates, "/py"])).is_err());
     }
 
     #[test]

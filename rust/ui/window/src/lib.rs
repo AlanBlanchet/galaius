@@ -1,40 +1,36 @@
 //! galaius drawn on the GPU (GPUI): one window, built for a computer or for a browser tab. `run` is the whole program:
 //! `galaius-window` is it alone; the installed app starts itself again as it (`galaius_ui_core::host`).
 
+mod aboard;
 mod about;
 mod bench;
 mod board;
-mod brand;
 mod feed;
 mod files;
-mod kinds;
-mod kit;
 mod launch;
-mod meter;
+mod look;
 mod opened;
-mod output;
 #[cfg(not(target_family = "wasm"))]
 mod place;
 mod places;
-mod plan;
 mod project;
 mod projects;
 mod rail;
 mod reader;
-mod room;
 mod sheet;
 mod shell;
-mod shown;
-mod step;
-mod theme;
+mod thread;
 mod view;
+mod voice;
 mod waits;
 mod words;
 
 use galaius_ui_core::platform::{self, Platform};
 use gpui_kit::*;
 
+use crate::look::{brand, kit, ring, theme};
 use crate::shell::Shell;
+use crate::thread::{kinds, output, room, shown, step, viewer};
 
 /// Opens the window and draws until it closes.
 pub fn run() -> std::process::ExitCode {

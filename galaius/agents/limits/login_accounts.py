@@ -1,7 +1,7 @@
 """Which account each login of this PC is, by its e-mail, as its own CLI named it (`AgentProvider.login_status`; never a token):
 the run lines name a login by it, not by its digest, and a turn that waits on every login names the account this PC had and
-no longer holds, the one to connect again (an editor can sign `~/.claude` into the account another login already
-is: an account then leaves this PC unsaid, and every run waits for one login's reset).
+no longer holds, the one to connect again (an editor can sign `~/.claude` into the account another
+login already is: an account then leaves this PC unsaid, and every run waits for one login's reset).
 
 One record per folder a login lives in (`homes`: which login it was last seen holding) and per login (`accounts`: its
 account, its program, when last seen). A folder that is gone (a subscription removed) holds nothing."""

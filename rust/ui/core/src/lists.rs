@@ -386,6 +386,21 @@ impl Service {
     }
 }
 
+/// Where Galaius can write to him outside its own window (`GET /v1/account/channels`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Channel {
+    pub kind: String,
+    /// His server has a way into it.
+    pub available: bool,
+    #[serde(default)]
+    pub paired: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Channels {
+    pub channels: Vec<Channel>,
+}
+
 impl Listed for Service {
     type Page = Vec<Self>;
     const PATH: &'static str = "services";

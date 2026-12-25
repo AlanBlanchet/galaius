@@ -84,6 +84,16 @@ impl Kept for Snapshot {
     const SUFFIX: &'static str = ".shown.json";
 }
 
+/// What the server found for a search's words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub query: String,
+    pub rows: Vec<Conversation>,
+    pub total: Option<u64>,
+    /// No row is under the ones read.
+    pub end: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub phase: Phase,
@@ -103,7 +113,7 @@ pub struct State {
     pub reading_more: bool,
     /// The search's words, and the server's answer for them (every conversation searched, not only the read ones).
     pub query: String,
-    pub found: Option<(String, Vec<Conversation>, Option<u64>)>,
+    pub found: Option<Found>,
     pub selected: Option<String>,
     pub lines: Vec<TranscriptItem>,
     pub live: Live,
@@ -128,7 +138,7 @@ pub enum Event {
     /// The list's top page.
     Listed(Result<Vec<Conversation>, Error>),
     /// The page under the read ones.
-    ListedMore(Result<Vec<Conversation>, Error>),
+    ListedMore { query: String, page: Result<Vec<Conversation>, Error> },
     Counted(u64),
     /// The server's rows for a search's words, then their count (read beside them: the rows never wait for it).
     Found { query: String, rows: Result<Vec<Conversation>, Error>, total: Option<u64> },
@@ -146,7 +156,7 @@ pub enum Effect {
     /// Read the list's top page and its count (now, and on from there); whoever runs it also follows this run, when it says one.
     List { follow: Option<String> },
     /// Read the page past this row's time.
-    ListMore(DateTime<Utc>),
+    ListMore { query: String, before: DateTime<Utc> },
     /// Ask the server for these words.
     Search(String),
     /// Follow this run (any follower of another one ends).
@@ -173,7 +183,7 @@ impl Effect {
             Self::List { .. } => Lane::List,
             Self::Follow(_) => Lane::Follow,
             Self::Search(_) => Lane::Search,
-            Self::None | Self::SignIn | Self::ListMore(_) | Self::Older { .. } => Lane::Beside,
+            Self::None | Self::SignIn | Self::ListMore { .. } | Self::Older { .. } => Lane::Beside,
         }
     }
 }
@@ -274,7 +284,7 @@ impl State {
                 Effect::None
             }
             Event::Listed(Err(Error::SignedOut))
-            | Event::ListedMore(Err(Error::SignedOut))
+            | Event::ListedMore { page: Err(Error::SignedOut), .. }
             | Event::Older { page: Err(Error::SignedOut), .. }
             | Event::Stream(Update::Failed { error: Error::SignedOut, .. }) => {
                 self.phase = Phase::SigningIn;
@@ -300,19 +310,28 @@ impl State {
                 }
                 let mut rows = top;
                 rows.sort_by_key(|conversation| std::cmp::Reverse(conversation.moved_at()));
-                rows.extend(under);
+                // A top page that is not full is the whole list: what it lacks is gone.
+                if full {
+                    rows.extend(under);
+                }
                 self.place(rows);
                 Effect::None
             }
-            Event::ListedMore(page) => {
+            Event::ListedMore { query, page } => {
                 self.reading_more = false;
+                let (rows, end) = match &mut self.found {
+                    _ if query.trim().is_empty() => (&mut self.conversations, &mut self.list_end),
+                    Some(found) if found.query == query => (&mut found.rows, &mut found.end),
+                    // Of a search he left.
+                    _ => return Effect::None,
+                };
                 match page {
                     Ok(page) => {
-                        self.list_end = page.len() < LIST_PAGE as usize;
-                        let fresh: Vec<Conversation> = page.into_iter().filter(|row| !self.conversations.iter().any(|kept| kept.run_id == row.run_id)).collect();
+                        *end = page.len() < LIST_PAGE as usize;
+                        let fresh: Vec<Conversation> = page.into_iter().filter(|row| !rows.iter().any(|kept| kept.run_id == row.run_id)).collect();
                         // A page of rows already held moved nothing: its end is the list's.
-                        self.list_end |= fresh.is_empty();
-                        self.conversations.extend(fresh);
+                        *end |= fresh.is_empty();
+                        rows.extend(fresh);
                     }
                     Err(error) => self.list_error = Some(error),
                 }
@@ -325,15 +344,15 @@ impl State {
             Event::Found { query, rows, total } => {
                 if query == self.query {
                     match rows {
-                        Ok(rows) => self.found = Some((query, rows, total)),
+                        Ok(rows) => self.found = Some(Found { query, end: rows.len() < LIST_PAGE as usize, rows, total }),
                         Err(error) => self.list_error = Some(error),
                     }
                 }
                 Effect::None
             }
             Event::FoundTotal { query, total } => {
-                if let Some((_, _, counted)) = self.found.as_mut().filter(|(found, _, _)| *found == query) {
-                    *counted = Some(total);
+                if let Some(found) = self.found.as_mut().filter(|found| found.query == query) {
+                    found.total = Some(total);
                 }
                 Effect::None
             }
@@ -399,16 +418,21 @@ impl State {
         }
     }
 
-    /// He reads near the end of the list: its next page, when there is one and none is read now (never under a search,
-    /// whose rows are the server's).
+    /// He reads near the end of the list, or of what a search found: its next page, when there is one and none is read now.
     pub fn want_more(&mut self) -> Effect {
-        if self.list_end || self.reading_more || !self.query.trim().is_empty() {
+        let (rows, end) = match &self.found {
+            _ if self.query.trim().is_empty() => (&self.conversations, self.list_end),
+            Some(found) if found.query == self.query => (&found.rows, found.end),
+            _ => return Effect::None,
+        };
+        if end || self.reading_more {
             return Effect::None;
         }
-        match self.conversations.last() {
+        match rows.last() {
             Some(last) => {
+                let before = last.moved_at();
                 self.reading_more = true;
-                Effect::ListMore(last.moved_at())
+                Effect::ListMore { query: self.query.clone(), before }
             }
             None => Effect::None,
         }
@@ -434,20 +458,20 @@ impl State {
             return self.conversations.iter().collect();
         }
         match &self.found {
-            Some((query, rows, _)) if *query == self.query => rows.iter().collect(),
+            Some(found) if found.query == self.query => found.rows.iter().collect(),
             _ => self.matching(&self.query).into_iter().map(|index| &self.conversations[index]).collect(),
         }
     }
 
     /// A search's words are asked and the server has not answered them yet.
     pub fn searching(&self) -> bool {
-        !self.query.trim().is_empty() && !matches!(&self.found, Some((query, _, _)) if *query == self.query)
+        !self.query.trim().is_empty() && !matches!(&self.found, Some(found) if found.query == self.query)
     }
 
     /// How many rows the server counts for the search's words.
     pub fn shown_total(&self) -> Option<u64> {
         match &self.found {
-            Some((query, _, total)) if *query == self.query => *total,
+            Some(found) if found.query == self.query => found.total,
             _ => None,
         }
     }
@@ -477,7 +501,7 @@ impl State {
 
     /// The row of `run`, read in the list, found by a search or named by the screen it was opened from.
     pub fn conversation(&self, run: &str) -> Option<&Conversation> {
-        let found = self.found.iter().flat_map(|(_, rows, _)| rows.iter());
+        let found = self.found.iter().flat_map(|found| found.rows.iter());
         let known = self.conversations.iter().chain(found).chain(&self.visiting);
         known.clone().find(|row| row.run_id == run).or_else(|| known.clone().find(|row| row.is(run)))
     }
@@ -517,6 +541,15 @@ impl State {
         match self.history {
             History::Whole => None,
             History::From(before) | History::Reading(before) | History::Failed(before, _) => Some(before),
+        }
+    }
+
+    /// `run` is deleted: no list shows it.
+    pub fn forget(&mut self, run: &str) {
+        let kept = |row: &Conversation| row.run_id != run;
+        self.conversations.retain(kept);
+        if let Some(found) = &mut self.found {
+            found.rows.retain(kept);
         }
     }
 
@@ -661,9 +694,24 @@ mod tests {
         // A row only the search found opens and names itself.
         state.apply(Event::Selected("far-down".into()));
         assert_eq!(state.selected_conversation().map(|row| row.run_id.as_str()), Some("far-down"));
-        assert_eq!(state.want_more(), Effect::None); // a search pages nothing
+        assert_eq!(state.want_more(), Effect::None); // every row it finds is read
         assert_eq!(state.search(""), Effect::None);
         assert_eq!((ids(&state.shown()), state.found.is_none()), (vec!["a".to_owned(), "b".into()], true));
+    }
+
+    #[test]
+    fn what_a_search_finds_is_read_page_by_page_too() {
+        let mut state = State::default();
+        state.search("logs");
+        let found: Vec<Conversation> = (0..LIST_PAGE).map(|at| row(&format!("f{at}"), RunState::Done, 59 - at / 60)).collect();
+        let last = found.last().unwrap().clone();
+        state.apply(Event::Found { query: "logs".into(), rows: Ok(found), total: None });
+        assert_eq!(state.want_more(), Effect::ListMore { query: "logs".into(), before: last.moved_at() });
+        state.apply(Event::ListedMore { query: "logs".into(), page: Ok(vec![last, row("under", RunState::Done, 1)]) });
+        assert_eq!((state.shown().len(), state.want_more(), state.conversations.len()), (LIST_PAGE as usize + 1, Effect::None, 0));
+        // A page of words he left changes nothing.
+        state.apply(Event::ListedMore { query: "log".into(), page: Ok(vec![row("late", RunState::Done, 1)]) });
+        assert_eq!(state.shown().len(), LIST_PAGE as usize + 1);
     }
 
     #[test]
@@ -673,13 +721,13 @@ mod tests {
         state.apply(Event::Listed(Ok(top.clone())));
         state.apply(Event::Counted(517));
         assert!(!state.list_end);
-        let Effect::ListMore(before) = state.want_more() else { panic!("a next page") };
+        let Effect::ListMore { before, .. } = state.want_more() else { panic!("a next page") };
         assert_eq!(before, state.conversations.last().unwrap().moved_at());
         assert_eq!(state.want_more(), Effect::None); // one page at a time
         // The next page repeats the rows at its cursor (the server's page holds them): dropped.
         let mut under = vec![state.conversations.last().unwrap().clone()];
         under.extend((0..3).map(|at| row(&format!("u{at}"), RunState::Done, 0)));
-        state.apply(Event::ListedMore(Ok(under)));
+        state.apply(Event::ListedMore { query: String::new(), page: Ok(under) });
         assert_eq!((state.conversations.len(), state.list_end, state.total), (LIST_PAGE as usize + 3, true, Some(517)));
         // The top read again: one row moved up, the rows under it stay.
         let mut moved = top;

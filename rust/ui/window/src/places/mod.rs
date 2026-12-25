@@ -14,7 +14,7 @@ use crate::sheet::Place;
 use crate::view::{Galaius, Screen};
 
 mod actions;
-mod billing;
+pub(crate) mod billing;
 mod community;
 mod company;
 mod crew;
@@ -120,13 +120,13 @@ impl Galaius {
             let name = self.project(&id, cx).map(|project| project.name).unwrap_or_default();
             self.enter(Named { id, name }, cx);
         } else {
-            if let Some(id) = said_of(address, "pc") {
-                self.run_on = Some(Named { name: said_of(address, "on").unwrap_or_default(), id });
-            }
             if address.starts_with(PROJECTS) {
                 self.back(cx);
             }
             self.show(Screen::Chat, cx);
+            if let Some(pc) = said_of(address, "pc") {
+                self.beside.aboard.picked = Some(pc);
+            }
         }
         true
     }

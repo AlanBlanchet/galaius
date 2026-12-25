@@ -139,14 +139,6 @@ pub fn identity(row: Row, key: impl Fn(usize) -> usize) -> Identity {
     }
 }
 
-/// The steps of `rows` starting at line `first`: their lines' range.
-pub fn group(rows: &[Row], first: usize) -> Option<(usize, usize)> {
-    rows.iter().find_map(|row| match *row {
-        Row::Steps { first: at, end } if at == first => Some((at, end)),
-        _ => None,
-    })
-}
-
 /// The smallest change from `old` to `new`: the rows replaced and how many take their place (None: the same list). The
 /// rows both start with and end with are kept, so lines arriving at the end and an older page put above keep every other
 /// row as it was.
@@ -158,22 +150,6 @@ pub fn change(old: &[Identity], new: &[Identity]) -> Option<(Range<usize>, usize
     let room = old.len().min(new.len()) - first;
     let last = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
     Some((first..old.len() - last, new.len() - first - last))
-}
-
-/// The words of a work: how many steps (its narration not counted), and its most used tools with their counts (most first, at most three).
-pub fn summary(steps: &[TranscriptItem], name: impl Fn(Option<&str>) -> String) -> (usize, String) {
-    let mut counted: Vec<(String, usize)> = Vec::new();
-    let steps: Vec<&TranscriptItem> = steps.iter().filter(|line| line.kind == ItemKind::Step).collect();
-    for step in &steps {
-        let tool = name(step.tool.as_deref());
-        match counted.iter_mut().find(|(seen, _)| *seen == tool) {
-            Some((_, count)) => *count += 1,
-            None => counted.push((tool, 1)),
-        }
-    }
-    counted.sort_by(|a, b| b.1.cmp(&a.1));
-    let words = counted.iter().take(3).map(|(tool, count)| if *count > 1 { format!("{tool} ×{count}") } else { tool.clone() }).collect::<Vec<_>>().join(" · ");
-    (steps.len(), words)
 }
 
 #[cfg(test)]

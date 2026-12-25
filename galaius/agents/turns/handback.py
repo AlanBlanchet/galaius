@@ -646,6 +646,9 @@ class EndWatch(BaseModel):
     #: When the queues were last swept for a message no dispatcher holds (`agent_queue.revive_orphans`): reading every queue file costs
     #: seconds at 5,000 runs, so once at the first look (a boot) and then every `QUEUES_SWEPT_SECONDS`, never at each look.
     queues_swept: float = 0.0
+    #: The dispatcher that was gone at the last sweep (`agent_queue.lost_hub`): another one gone has them swept at the next look, as
+    #: every run of the computer waited on it.
+    lost_hub: str | None = None
     #: The ended runs whose record named, as this look read it, runs their report is still owed (`AgentRun.report_owed_to`):
     #: each with that ending and those runs, settled once the look's hand-backs were tried (`_settle_owed`).
     owing: dict[str, tuple[float, tuple[str, ...]]] = Field(default_factory=dict)
@@ -763,12 +766,13 @@ class EndWatch(BaseModel):
                 log.exception("holding or reporting the spawns in line failed; tried again at every look, reported once")
             self.line_failed = True
         try:   # a message pending in a queue whose dispatcher a power-off took is handed to one again (`agent_queue.revive_orphans`)
-            if now - self.queues_swept >= QUEUES_SWEPT_SECONDS:
+            lost = agent_queue.lost_hub()
+            if now - self.queues_swept >= QUEUES_SWEPT_SECONDS or lost not in (None, self.lost_hub):
                 expired: set[str] = set()
                 agent_queue.revive_orphans(expired=expired)
                 self.held |= expired   # read again at the next look: its askers no longer wait on the message that expired
                 deliveries.extend(tell_undelivered())   # who sent each is told it was dropped, at the look that dropped it
-                self.queues_swept = now   # after it went through: one that raised is tried again at every look, as said below
+                self.queues_swept, self.lost_hub = now, lost   # after it went through: one that raised is tried again at every look, as said below
             self.queues_failed = False
         except Exception:
             if not self.queues_failed:

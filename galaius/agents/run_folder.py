@@ -96,7 +96,8 @@ def _git(folder: Path, *arguments: str) -> str:
     ).stdout.strip()
 
 
-def _quiet_git(folder: Path, *arguments: str) -> str:
+def quiet_git(folder: Path, *arguments: str) -> str:
+    """`_git`, "" when git fails."""
     try:
         return _git(folder, *arguments)
     except (OSError, subprocess.SubprocessError):
@@ -105,12 +106,12 @@ def _quiet_git(folder: Path, *arguments: str) -> str:
 
 def _main_checkout(folder: Path) -> Path | None:
     """The main checkout of the repository `folder` is a checkout of (`git worktree list`'s first)."""
-    first = _quiet_git(folder, "worktree", "list", "--porcelain").partition("\n")[0]
+    first = quiet_git(folder, "worktree", "list", "--porcelain").partition("\n")[0]
     return Path(first.removeprefix("worktree ")) if first.startswith("worktree ") else None
 
 
 def _enclosing(existing: Path) -> Path | None:
-    top = _quiet_git(existing, "rev-parse", "--show-toplevel")
+    top = quiet_git(existing, "rev-parse", "--show-toplevel")
     return Path(top) if top else None
 
 
@@ -126,7 +127,7 @@ def _repositories(top: Path, existing: Path, untrusted: tuple[Path, ...]) -> lis
     put here from the web (`untrusted`: no git runs in it)."""
     found: list[Path] = []
     enclosing = _enclosing(existing)
-    nested = [enclosing / line.split(" ", 1)[1] for line in _quiet_git(enclosing, "config", "-f", ".gitmodules", "--get-regexp", r"\.path$").splitlines()
+    nested = [enclosing / line.split(" ", 1)[1] for line in quiet_git(enclosing, "config", "-f", ".gitmodules", "--get-regexp", r"\.path$").splitlines()
               if " " in line] if enclosing is not None else []
     siblings = sorted(child for child in existing.iterdir() if child != top and (child / ".git").exists())
     for folder in (*siblings, *((enclosing,) if enclosing is not None else ()), *nested):
@@ -168,12 +169,12 @@ def _named_after(repositories: list[Path], top: Path) -> Path | None:
 
 
 def _has_branch(repository: Path, branch: str) -> bool:
-    return bool(branch) and bool(_quiet_git(repository, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"))
+    return bool(branch) and bool(quiet_git(repository, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"))
 
 
 def _checked_out(repository: Path, branch: str) -> bool:
     """Whether a worktree of `repository` has `branch` checked out (a removed slice's branch never is)."""
-    return f"branch refs/heads/{branch}\n" in _quiet_git(repository, "worktree", "list", "--porcelain") + "\n"
+    return f"branch refs/heads/{branch}\n" in quiet_git(repository, "worktree", "list", "--porcelain") + "\n"
 
 
 def _as_worktree(path: Path, top: Path, repositories: list[Path], branch: str) -> FolderRestored | None:
@@ -186,12 +187,12 @@ def _as_worktree(path: Path, top: Path, repositories: list[Path], branch: str) -
     if repository is None:
         return None
     kept = _has_branch(repository, branch)
-    _quiet_git(repository, "worktree", "prune")  # a removed folder git still lists refuses its path
+    quiet_git(repository, "worktree", "prune")  # a removed folder git still lists refuses its path
     if kept and not _checked_out(repository, branch):
         _git(repository, "worktree", "add", str(top), branch)
         restored = FolderRestored(path=path, top=top, restored_as="worktree_branch", repository=repository, branch=branch, commit=_git(top, "rev-parse", "HEAD"))
     else:
-        line = branch if kept else _quiet_git(repository, "branch", "--show-current")
+        line = branch if kept else quiet_git(repository, "branch", "--show-current")
         commit = _git(repository, "rev-parse", f"refs/heads/{branch}" if kept else "HEAD")
         _git(repository, "worktree", "add", "--detach", str(top), commit)
         restored = FolderRestored(path=path, top=top, restored_as="worktree_detached", repository=repository, branch=line, commit=commit,
@@ -211,9 +212,9 @@ def _as_tracked(path: Path, existing: Path) -> FolderRestored | None:
         relative = Path(os.path.realpath(path)).relative_to(os.path.realpath(enclosing)).as_posix()
     except ValueError:
         return None
-    if relative == "." or not _quiet_git(enclosing, "ls-tree", "-d", "HEAD", "--", relative):
+    if relative == "." or not quiet_git(enclosing, "ls-tree", "-d", "HEAD", "--", relative):
         return None
-    if _quiet_git(enclosing, "diff", "--cached", "--name-only", "--diff-filter=D", "--", relative):
+    if quiet_git(enclosing, "diff", "--cached", "--name-only", "--diff-filter=D", "--", relative):
         raise FolderUnrecoverable(path, f"Sa suppression est prête à être commitée dans {enclosing.name} : Galaius ne l’annule pas.",
                                   f"Annulez-la (git restore --staged -- {relative}) ou recréez ce dossier, puis appuyez de nouveau sur « Continuer ».")
     _git(enclosing, "restore", "--worktree", "--", relative)

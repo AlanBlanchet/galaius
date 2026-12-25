@@ -1388,3 +1388,30 @@ def test_the_deployer_starts_ahead_of_every_place_with_every_place_taken_and_the
     assert line.waits("deployer-run") is None
     with line.resuming(deployer) as admitted:
         assert admitted
+
+
+@pytest.mark.parametrize("told, starts", [((), False), (("writer",), True), (("other",), False)], ids=["not-told", "told", "told-another"])
+def test_a_run_starts_the_agent_its_server_named_as_having_what_it_lacks(at_work, started, monkeypatch, tmp_path, told, starts):
+    """Owner 2026-12-24 « If one agent thus wants to access something another agent has access to, it needs to ask it »: a role whose
+    relations do not name the asker is started when the server told that very run to ask it, as its own child, and by no other word."""
+    lead = str(uuid.uuid4())
+    policy = Policy(agents={"writer": "m", "tester": "m"}, providers={"claude": True}, agent_tools={"tester": ["Read"], "writer": ["Read"]},
+                    relations={"writer": (AgentRelation(caller="main"),)})
+    monkeypatch.setattr(spawn_line, "load_policy", lambda: policy)
+    asked = []
+    monkeypatch.setattr(spawn_line.HolderAsks, "told", classmethod(lambda cls, run_id, role: asked.append(run_id) or role in told))
+    monkeypatch.setenv("GALAIUS_PARENT_RUN_ID", lead)
+    _ended(lead, agent="tester", session_id="s1", parent_run_id=None, cwd=str(tmp_path))
+    asker = Asker(kind="run", run_id=lead, role="tester")
+    free, refused = Spawn.reach(asker, None, None, agent="writer")
+    assert (free, refused is None) == (False, starts) and asked == [lead]
+    assert Spawn.reach(asker, None, "another-pc", agent="writer")[1] is not None and Spawn.reach(asker, None, None, agent="writer", parent_run_id="other")[1] is not None
+    spawn = Spawn.asked(task="read his notes", cwd=str(tmp_path), agent="writer", session_id="s1", asker=asker)
+    line = SpawnLine(limit=8, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    _no_record_lock_under_the_line(monkeypatch)
+    assert spawn.holder == starts and Spawn.model_validate_json(spawn.model_dump_json()).holder == starts, "kept while it waits"
+    if not starts:
+        with pytest.raises(spawn_line.RelationRefused):
+            line.enter(spawn)
+        return
+    assert line.enter(spawn).ahead is None and spawn.fresh

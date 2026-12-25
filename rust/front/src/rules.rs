@@ -31,6 +31,11 @@ pub struct LineRules {
 pub struct HubRules {
     pub state: String,
     pub poll_seconds: f64,
+    pub working_seconds: f64,
+    pub idle_seconds: f64,
+    pub deciders_max: usize,
+    pub decider_idle_seconds: f64,
+    pub decider_retry_seconds: f64,
 }
 
 /// `galaius.config.place_rules.PlaceRules`: a field added there and not here fails this program's tests.

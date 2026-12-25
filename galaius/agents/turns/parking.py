@@ -21,19 +21,14 @@ from contextlib import contextmanager, suppress
 
 from pydantic import BaseModel, ConfigDict
 
+from galaius.agents.turns import deciding
+
 log = logging.getLogger(__name__)
 
 
-class Turn(BaseModel):
-    """A running turn a parked dispatcher keeps: its child, and what settles it once it ends."""
+class Turn(deciding.Turn):
+    """A running turn a parked dispatcher keeps."""
 
-    model_config = ConfigDict(frozen=True)
-
-    run_id: str
-    item_id: str
-    pid: int
-    raw_index: int
-    lifecycle_token: str
     #: The turn's error output (an unlinked file): its descriptor, kept across the exec.
     stderr_fd: int
 
