@@ -188,14 +188,19 @@ def macos(program: Path, released_at: datetime, out: Path) -> Path:
     return path
 
 
+PNG = b"\x89PNG"
+
+
 def icns(ico: bytes) -> bytes:
-    """A Mac's icon file holding the PNG pictures of a Windows one (0 there: 256 px)."""
+    """A Mac's icon file holding the PNG pictures of a Windows one (0 there: 256 px); a Mac reads no bitmap, it scales the
+    PNG ones instead."""
     entries = [ico[6 + 16 * at : 22 + 16 * at] for at in range(int.from_bytes(ico[4:6], "little"))]
     parts = []
     for entry in entries:
         kind, size, start = ICNS.get(entry[0] or 256), int.from_bytes(entry[8:12], "little"), int.from_bytes(entry[12:16], "little")
-        if kind:
-            parts.append(kind + (size + 8).to_bytes(4, "big") + ico[start : start + size])
+        picture = ico[start : start + size]
+        if kind and picture.startswith(PNG):
+            parts.append(kind + (size + 8).to_bytes(4, "big") + picture)
     body = b"".join(parts)
     return b"icns" + (len(body) + 8).to_bytes(4, "big") + body
 
