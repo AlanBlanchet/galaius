@@ -1169,6 +1169,30 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             }
         });
         let view = builder.build_gtk(window.default_vbox().ok_or("no place for the web view")?).map_err(|error| format!("no web view ({error})"))?;
+        // Files copied in his folders and pasted: WebKitGTK gives the page their places alone, so the app reads them and
+        // pastes them itself. Anything else on the clipboard is the web view's own to paste.
+        gtk::prelude::WidgetExt::connect_key_press_event(&view.webview(), {
+            let (proxy, at_server) = (proxy.clone(), at_server.clone());
+            move |_, key| {
+                use gtk::gdk::{keys::constants, ModifierType};
+                let held = key.state() & (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK | ModifierType::MOD1_MASK);
+                let paste = matches!(key.keyval(), constants::v | constants::V) && held == ModifierType::CONTROL_MASK
+                    || key.keyval() == constants::Insert && held == ModifierType::SHIFT_MASK;
+                if !paste || !at_server.load(std::sync::atomic::Ordering::Relaxed) {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                let copied = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).wait_for_uris();
+                let files: Vec<PathBuf> = copied.iter().filter_map(|uri| gtk::glib::filename_from_uri(uri).ok()).map(|(path, _)| path).collect();
+                if files.is_empty() {
+                    return gtk::glib::Propagation::Proceed;
+                }
+                let proxy = proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = proxy.send_event(Told::Files(dropped::paste(&files)));
+                });
+                gtk::glib::Propagation::Stop
+            }
+        });
         // Each address asked, of the page or of a frame in it (the web view does not say which): the system says
         // whether his press asked for it, or a redirect of the server that follows one (`rules::asked`).
         let pressed = std::cell::Cell::new(false);
