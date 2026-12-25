@@ -1,22 +1,36 @@
 [package]
 name = "galaius-window"
 version = "0.1.0"
-description = "galaius drawn on the GPU (GPUI): his conversations and one conversation's live stream."
+description = "galaius drawn on the GPU (GPUI), in a window or a browser tab: his conversations and one conversation's live stream."
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
 galaius-ui-core = { path = "../core" }
-gpui-kit = "0.12.0"
+# Without its default `web-threads`: they need a nightly compiler and a page isolated from every other origin.
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 async-channel = "2"
-# The renderer says which GPU and backend it drew on (its `log` lines), on stderr.
+# The renderer says which GPU and backend it drew on (its `log` lines).
 log = "0.4"
 serde_json = "1"
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
-# The window icon: the mark drawn once at start (the versions GPUI itself builds, so nothing new compiles).
-resvg = { version = "0.49", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "wasmbind"] }
 image = { version = "0.25", default-features = false }
+web-time = "1"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# The window icon: the mark drawn once at start (the version GPUI itself builds, so nothing new compiles).
+resvg = { version = "0.49", default-features = false }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+# The kit's microphone. On Linux it links a sound library not every computer has: `src/voice/program.rs`.
+gpui-kit = { version = "1.1.0", default-features = false, features = ["speech"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["AudioBuffer", "AudioContext", "AudioDestinationNode", "AudioNode", "AudioProcessingEvent", "ClipboardEvent", "DataTransfer", "Document", "DomException", "DragEvent", "Element", "EventTarget", "File", "FileList", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "MediaDevices", "MediaStream", "MediaStreamAudioSourceNode", "MediaStreamConstraints", "MediaStreamTrack", "Navigator", "Node", "ScriptProcessorNode", "Window"] }
 
 [build-dependencies]
 # Windows: the icon resource (the SDK's resource compiler).

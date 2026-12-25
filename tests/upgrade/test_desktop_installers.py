@@ -4,8 +4,10 @@ bytes for one commit (read with the standard library alone, so every system's su
 import importlib.util
 import io
 import lzma
+import plistlib
 import tarfile
 import tomllib
+import zipfile
 from datetime import UTC, datetime
 
 from tests.support.paths import REPO
@@ -48,13 +50,31 @@ def test_the_deb_installs_the_program_its_menu_entry_and_icon_needing_the_web_vi
         control = tar.extractfile("./control").read().decode()
     assert "Package: galaius-desktop\n" in control and f"Version: {CRATE}+20261205130000\n" in control
     assert ("Depends: libc6 (>= 2.39), libgcc-s1, libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, libsoup-3.0-0, libayatana-appindicator3-1, "
-            "libdbus-1-3, xdg-utils\n") in control
+            "libdbus-1-3, xdg-utils, libxcb1, libxkbcommon0, libxkbcommon-x11-0\n") in control
     data = files(parts["data.tar.xz"])
     inside = data["./usr/bin/galaius-desktop"]
     assert (inside.mode, inside.uname, inside.mtime) == (0o755, "root", int(AT.timestamp()))
     assert {"./usr/share/applications/galaius.desktop", "./usr/share/icons/hicolor/scalable/apps/galaius.svg"} <= set(data)
     assert list(data).index("./usr") < list(data).index("./usr/bin") < list(data).index("./usr/bin/galaius-desktop")
     assert desktop.deb(program, AT, tmp_path / "b").read_bytes() == built.read_bytes(), "one commit, one .deb"
+
+
+def test_the_mac_app_holds_its_program_its_icon_and_opens_galaius_links(tmp_path):
+    program = tmp_path / "galaius-desktop"
+    program.write_bytes(b"\xcf\xfa\xed\xfe...")
+    icon = desktop.icns((desktop.BRAND / "icon.ico").read_bytes())
+    assert icon[:4] == b"icns" and int.from_bytes(icon[4:8], "big") == len(icon) and icon[8:12] in desktop.ICNS.values()
+    assert icon[16:20] == desktop.PNG and b"ic08" in icon, "pictures a Mac reads, the largest among them"
+    if desktop.shutil.which("codesign"):  # a Mac seals only a real program
+        return
+    built = desktop.macos(program, AT, tmp_path / "a")
+    assert built.name == f"galaius-desktop_{CRATE}+20261205130000_macos-arm64.zip"
+    with zipfile.ZipFile(built) as archive:
+        assert archive.getinfo("Galaius.app/Contents/MacOS/galaius-desktop").external_attr >> 16 == 0o100755
+        assert archive.read("Galaius.app/Contents/Resources/galaius.icns") == icon
+        about = plistlib.loads(archive.read("Galaius.app/Contents/Info.plist"))
+    assert about["CFBundleExecutable"] == "galaius-desktop" and about["CFBundleURLTypes"][0]["CFBundleURLSchemes"] == ["galaius"]
+    assert desktop.macos(program, AT, tmp_path / "b").read_bytes() == built.read_bytes(), "one commit, one zip"
 
 
 def test_the_menu_entry_opens_galaius_links_and_matches_the_windows_class():

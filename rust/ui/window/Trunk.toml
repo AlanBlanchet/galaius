@@ -1,0 +1,19 @@
+# `trunk build` (in this folder) builds the app twice from the same code: the page for a browser in `dist`, and the program
+# for this computer (the hook), both optimised.
+[build]
+target = "index.html"
+dist = "dist"
+release = true
+cargo_profile = "web"
+# Served beside the platform's own page: every file is named relative to it.
+public_url = "./"
+minify = "on_release"
+
+[[hooks]]
+stage = "post_build"
+command = "cargo"
+command_arguments = ["build", "--release", "-p", "galaius-window"]
+
+# `trunk serve --proxy-backend http://127.0.0.1:<port>/v1/`: the page beside a server's own answers, on one address.
+[serve]
+addresses = ["127.0.0.1"]

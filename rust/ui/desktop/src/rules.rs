@@ -78,6 +78,8 @@ pub enum Said {
         #[serde(default)]
         place: String,
     },
+    /// The platform page traded his session for its successor.
+    Renewed,
     /// The app's own page: open the sign-in page again.
     Reopen,
     /// The app's own page: the server's sign-in card instead (a password account).
@@ -103,7 +105,7 @@ pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> 
     let Keyed { key: shown, said } = serde_json::from_str(message).ok()?;
     let platform = origin(from).is_some_and(|found| found == server.to_ascii_lowercase());
     match said {
-        Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } => (platform && !key.is_empty() && shown == key).then_some(said),
+        Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed => (platform && !key.is_empty() && shown == key).then_some(said),
         Said::Reopen | Said::Password | Said::Retry => from.starts_with("about:").then_some(said),
     }
 }
@@ -217,8 +219,13 @@ pub fn place(link: Option<&str>) -> Option<String> {
     (starts_as_a_place
         && named.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         && place.len() <= 512
-        && place.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.=&%~?".contains(c)))
+        && place.chars().all(|c| c.is_ascii_alphanumeric() || "/-_.=&%~?*+".contains(c)))
     .then(|| place.to_owned())
+}
+
+/// The word that opens the app on `place` (`word_place` reads it back).
+pub fn place_word(place: Option<&str>) -> String {
+    place.map_or_else(|| "galaius://open".to_owned(), |place| format!("galaius://open#{place}"))
 }
 
 /// The place a start's word asks for: `galaius://open#chat?run=…` (the menu entry and a plain `galaius://open` ask for none).
@@ -396,6 +403,8 @@ mod tests {
     fn a_notification_opens_a_place_never_an_address() {
         assert_eq!(place(Some("#chat?run=1b2c-3d")).as_deref(), Some("chat?run=1b2c-3d"));
         assert_eq!(place(Some("workflows?workflow=a&workspace=b")).as_deref(), Some("workflows?workflow=a&workspace=b"));
+        // As a form writes it: every project is `*`, a space `+`.
+        assert_eq!(place(Some("#chat?project=*&file=a+b&run=1b2c")).as_deref(), Some("chat?project=*&file=a+b&run=1b2c"));
         assert_eq!(place(Some("#javascript:alert(1)")), None);
         assert_eq!(place(Some("#//evil.test/x")), None);
         assert_eq!(place(Some("#chat\"onload=")), None);
@@ -405,8 +414,9 @@ mod tests {
 
     #[test]
     fn a_starts_word_may_name_a_place() {
-        assert_eq!(word_place("galaius://open#chat?run=1b2c").as_deref(), Some("chat?run=1b2c"));
-        assert_eq!(word_place("galaius://open"), None);
+        for place in [Some("chat?run=1b2c"), None] {
+            assert_eq!(word_place(&place_word(place)).as_deref(), place);
+        }
         assert_eq!(word_place("galaius://elsewhere#chat"), None);
         assert_eq!(word_place("https://galaius.example"), None);
         assert_eq!(word_place(""), None);

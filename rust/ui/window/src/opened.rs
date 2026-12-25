@@ -1,0 +1,270 @@
+//! What waits on him, open in the conversation's place: what it is, its agent's whole message, why, what it comes with, and
+//! his answer. An answer pressed is taken, « Send my answer » alone sends it; his own words answer too.
+
+use chrono::Utc;
+use galaius_ui_core::client::Error;
+use galaius_ui_core::lists::{Answered, Listed as _, Waiting};
+use galaius_ui_core::platform::{Here, Platform};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::board::{Leads, Press};
+use crate::kit::Drawn;
+use crate::theme::Theme;
+use crate::view::{ago, error_words, faithful, HisReads};
+use crate::waits::sign;
+use crate::words::{fill, Language, Words as _};
+
+/// The key that deletes an item, on every device of his.
+pub(crate) const DELETE: &str = "delete";
+/// The key that says he has read a news.
+const SEEN: &str = "seen";
+
+/// How wide it is at most, and an answer.
+const WIDE: f32 = 960.0;
+const ANSWER: f32 = 416.0;
+
+/// What came of it.
+pub enum Did {
+    /// He goes back to the list.
+    Back,
+    /// It was answered or deleted: it waits no more.
+    Settled(String),
+}
+
+/// An item's kind, as his app names it.
+pub fn kind(item: &Waiting, language: Language) -> &'static str {
+    match item.what.as_str() {
+        "mail" | "send" => language.mail_to_send(),
+        "signature" => language.to_sign(),
+        "failure" | "pc" | "money" => language.problem(),
+        "news" => language.news(),
+        "access" => language.access(),
+        _ if item.asks() => language.question(),
+        _ => language.to_do(),
+    }
+}
+
+/// Where its key leads, and its words; None: it is answered here alone.
+fn place(item: &Waiting, language: Language) -> Option<(String, Press)> {
+    if let Some(page) = &item.opens {
+        // A page of Galaius, else another site by its name.
+        let site = page.split("://").nth(1).and_then(|rest| rest.split('/').next()).map(|host| host.trim_start_matches("www."));
+        return Some((site.map_or_else(|| language.open_the_page().to_owned(), |site| fill(language.open_site(), site)), Press::Page(page.clone())));
+    }
+    let conversation = item.anchor.as_ref().map(|anchor| Press::Conversation(anchor.run.clone()));
+    let press = match item.press.as_str() {
+        "page" => item.link.clone().map(Press::Page).or(conversation),
+        "conversation" | "card" => conversation,
+        _ => None,
+    };
+    let words = match item.what.as_str() {
+        "mail" => language.open_the_mail().to_owned(),
+        "signature" => language.sign().to_owned(),
+        _ => item.link_label.clone().unwrap_or_else(|| language.open().to_owned()),
+    };
+    press.map(|press| (words, press))
+}
+
+pub struct Opened {
+    here: Here,
+    pub(crate) theme: Theme,
+    pub(crate) language: Language,
+    reads: HisReads,
+    item: Waiting,
+    /// The answer he took.
+    taken: Option<usize>,
+    words: Entity<TextareaState>,
+    sending: bool,
+    failed: Option<String>,
+}
+
+impl EventEmitter<Did> for Opened {}
+impl EventEmitter<Leads> for Opened {}
+
+impl Drawn for Opened {
+    fn theme(&self) -> &Theme {
+        &self.theme
+    }
+}
+
+impl Opened {
+    pub fn new(item: Waiting, here: Here, theme: Theme, language: Language, reads: HisReads, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let write = if item.answers.is_empty() { language.your_answer() } else { language.other_answer() };
+        let words = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).placeholder(write));
+        // Opened: read, on every device of his.
+        if !item.waits() {
+            let read = reads.ask(Answered { id: item.id.clone(), key: Some(SEEN.into()), text: None, workspace: reads.workspace().to_owned() });
+            cx.spawn(async move |_, _| drop(read.await)).detach();
+        }
+        Self { here, theme, language, reads, item, taken: None, words, sending: false, failed: None }
+    }
+
+    fn written(&self, cx: &App) -> Option<String> {
+        Some(self.words.read(cx).value().trim().to_owned()).filter(|words| !words.is_empty())
+    }
+
+    /// His answer on its way: the one he took (`key`), his own words, or both.
+    fn answer(&mut self, key: Option<String>, text: Option<String>, cx: &mut Context<Self>) {
+        if self.sending || (key.is_none() && text.is_none()) {
+            return;
+        }
+        (self.sending, self.failed) = (true, None);
+        let sent = self.reads.ask(Answered { id: self.item.id.clone(), key, text, workspace: self.reads.workspace().to_owned() });
+        cx.spawn(async move |view, cx| {
+            let sent = sent.await;
+            let _ = view.update(cx, |view, cx| {
+                view.sending = false;
+                match sent {
+                    // Gone meanwhile (answered elsewhere): it waits no more either.
+                    Ok(()) => cx.emit(Did::Settled(view.item.id.clone())),
+                    Err(error) if error.status() == Some(404) => cx.emit(Did::Settled(view.item.id.clone())),
+                    Err(Error::SignedOut) => cx.emit(Leads::SignedOut),
+                    Err(error) => view.failed = Some(fill(view.language.not_answered(), error_words(&error, false, view.language))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn go(&mut self, press: Press, cx: &mut Context<Self>) {
+        match press {
+            Press::Page(page) => self.here.open(&self.here.server().page(&page)),
+            other => cx.emit(Leads::To(other, self.item.name().to_owned())),
+        }
+    }
+
+    /// Words of an agent, whole, as it wrote them.
+    fn prose(&self, part: &'static str, words: &str) -> impl IntoElement {
+        TextView::markdown(SharedString::from(format!("{part}-{}", self.item.id)), faithful(words)).selectable(true)
+    }
+
+    /// One answer: its words, what taking it does, and that its agent would take it; pressed, it is the one taken.
+    fn choice(&self, at: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        let (choice, taken) = (&self.item.answers[at], self.taken == Some(at));
+        let advised = self.item.advised == Some(at) && self.item.answers.len() > 1;
+        div()
+            .id(("choice", at))
+            .w_full()
+            .max_w(px(ANSWER))
+            .min_h(size.s32)
+            .px(size.s8)
+            .py(size.s4)
+            .flex()
+            .items_center()
+            .gap(size.s8)
+            .rounded(size.radius_control)
+            .border_1()
+            .border_color(if taken { colour.primary } else { colour.border_strong })
+            .when(taken, |row| row.bg(colour.primary_ground))
+            .cursor_pointer()
+            .when(!taken, |row| row.hover(move |style| style.bg(colour.hover)))
+            .when(self.sending, |row| row.opacity(0.5))
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                view.taken = if view.taken == Some(at) { None } else { Some(at) };
+                cx.notify();
+            }))
+            .child(
+                div().flex_1().min_w_0().flex().flex_col().gap(size.s4)
+                    .child(div().font_weight(FontWeight::BOLD).text_color(if taken { colour.primary_text } else { colour.text }).child(choice.label.clone()))
+                    .when(!choice.detail.is_empty(), |words| words.child(div().text_color(colour.text).child(choice.detail.clone()))),
+            )
+            .when(advised, |row| row.child(div().flex_none().text_size(size.caption).text_color(colour.primary_text).child(self.language.suggested())))
+    }
+
+    /// A part of the page with its name over it.
+    fn part(&self, name: &'static str, words: &str) -> impl IntoElement {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        div().flex().flex_col().gap(size.s4)
+            .child(div().text_size(size.caption).font_weight(FontWeight::BOLD).text_color(colour.text_weak).child(name))
+            .child(div().p(size.s12).rounded(size.radius_container).bg(colour.panel).border_1().border_color(colour.border_weak).child(self.prose(name, words)))
+    }
+}
+
+impl Render for Opened {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let edge = if window.viewport_size().width <= self.theme.size.phone { self.theme.size.s24 } else { self.theme.size.s24 + self.theme.size.s32 };
+        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
+        let item = &self.item;
+        let (news, choices) = (!item.waits(), item.choices());
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(size.s4)
+            .text_size(size.caption)
+            .child(self.icon(sign(item), 16.0, colour.primary_text))
+            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(kind(item, language)))
+            .child(div().text_color(colour.text_weak).child(ago(item.created_at, Utc::now(), language)));
+        let key = |id: &'static str, icon: IconName, words: &'static str| div().id(id).h(size.s32).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words);
+        let written = self.written(cx);
+        // One key sends: the answer he took, his words with it, or his words alone.
+        let ready = self.taken.is_some() || written.is_some();
+        let writes = item.own_words;
+        let place = place(item, language).map(|(words, press)| {
+            let strong = !choices && !writes;
+            self.button("place", words, strong || item.press != "here").on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(press.clone(), cx)))
+        });
+        let files = item.files.iter().enumerate().map(|(at, file)| {
+            let page = file.url.clone();
+            self.button(("file", at), file.name.clone(), false).gap(size.s8).child(self.icon(IconName::ExternalLink, 14.0, colour.text_weak)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(Press::Page(page.clone()), cx)))
+        });
+        let files: Vec<_> = files.collect();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .max_w(px(WIDE) + edge * 2.0)
+                    .px(edge - size.s8)
+                    .pt(size.s8)
+                    .flex()
+                    .items_center()
+                    .child(key("back", IconName::ArrowLeft, language.back_to_for_you()).on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Did::Back))))
+                    .child(div().flex_1())
+                    .child(key("delete", IconName::Trash, language.delete()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.answer(Some(DELETE.into()), None, cx)))),
+            )
+            .child(
+                div().id("opened").flex_1().min_h_0().overflow_y_scroll().px(edge).pt(size.s4).pb(size.s24).child(
+                    div()
+                        .w_full()
+                        .max_w(px(WIDE))
+                        .flex()
+                        .flex_col()
+                        .gap(size.s16)
+                        .child(head)
+                        .children(item.about().map(|about| div().font_family(self.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(about.to_owned())))
+                        .child(div().text_size(size.body).line_height(size.body_line).text_color(colour.text_strong).child(self.prose("said", &item.text)))
+                        .children(item.asked.as_ref().map(|asked| self.part(language.agents_message(), asked)))
+                        .children([&item.why, &item.reach, &item.cause].into_iter().flatten().map(|words| div().text_color(colour.text).child(words.clone())))
+                        .when(!files.is_empty(), |page| page.child(div().flex().flex_wrap().gap(size.s8).children(files)))
+                        .children(place.map(|key| div().flex().child(key)))
+                        .when(choices && !item.direct(), |page| page.child(div().flex().flex_col().gap(size.s8).children((0..item.answers.len()).map(|at| self.choice(at, cx)))))
+                        // One thing to do is a key, not a choice to take first.
+                        .children(item.answers.first().filter(|_| item.direct()).map(|done| {
+                            let key = done.key.clone();
+                            div().flex().child(self.button("done", done.label.clone(), true).when(self.sending, |key| key.opacity(0.4)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.answer(Some(key.clone()), None, cx))))
+                        }))
+                        .when(writes, |page| page.child(div().max_w(px(ANSWER)).rounded(size.radius_control).bg(colour.panel).child(Textarea::new(&self.words).large().min_h(px(44.0)))))
+                        .when(writes || (choices && !item.direct()), |page| {
+                            let words = if self.sending { language.sending() } else if news { language.reply() } else { language.send_my_answer() };
+                            page.child(div().flex().child(self.button("answer", words, ready).when(!ready || self.sending, |key| key.h(size.s32).px(size.s8).bg(gpui_kit::transparent_black()).border_dashed().text_color(colour.text_weak)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                                let key = view.taken.map(|at| view.item.answers[at].key.clone());
+                                let text = view.written(cx);
+                                view.answer(key, text, cx);
+                            }))))
+                        })
+                        .children(self.failed.clone().map(|why| div().text_color(colour.danger).child(why))),
+                ),
+            )
+    }
+}

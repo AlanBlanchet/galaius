@@ -1,0 +1,551 @@
+//! What is open: a project's conversation in the middle, what waits on him there on its left, what he asked and who works
+//! on its right, and the line atop that names it and counts them.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, RunsOn, Teammate, Turn, TurnAsked, Worker, Workers};
+use galaius_ui_core::client::encode;
+use galaius_ui_core::lists::{Listed as _, Named};
+use galaius_ui_core::roster;
+use galaius_ui_core::state::Live;
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::aboard::Aboard;
+use crate::about::Card;
+use crate::kit::Drawn;
+use crate::room;
+use crate::view::{since, state_words, whole_ask, Galaius, Pane, Words};
+use crate::words::{fill, Words as _};
+
+/// How often what stands beside a conversation is read again.
+const EVERY: Duration = Duration::from_secs(15);
+/// The role of the agent he talks to.
+pub(crate) const LEAD: &str = "main";
+/// The agents at work shown until he asks for every one.
+const WORKERS: usize = 3;
+
+/// What stands beside the open conversation.
+#[derive(Default)]
+pub struct Beside {
+    /// What he asked, the newest last; where what he asked before starts.
+    pub(crate) asked: Vec<Request>,
+    earlier: Option<String>,
+    pub(crate) workers: Vec<Worker>,
+    /// What is planned for the newest one, and whether each line of it is asked for.
+    pub(crate) turn: Option<Turn>,
+    pub(crate) every_line: bool,
+    /// Its requests are read, its agents too.
+    known: bool,
+    every_worker: bool,
+    pub(crate) every_news: bool,
+    reading: Option<Task<()>>,
+    /// Its project's team, what its next turn runs on, and the read of both.
+    pub(crate) team: Vec<Teammate>,
+    pub(crate) reads_team: Option<Task<()>>,
+    pub(crate) runs_on: Option<RunsOn>,
+    pub(crate) about: Option<Task<()>>,
+    /// Where his next message goes, and the read of it.
+    pub(crate) aboard: Aboard,
+    pub(crate) reads_aboard: Option<Task<()>>,
+    /// The card open over the page.
+    pub(crate) card: Option<Card>,
+}
+
+impl Beside {
+    /// The agent he talks to is done: it is none of the ones at work.
+    pub(crate) fn rests(&mut self) {
+        self.workers.retain(|worker| worker.role.as_deref() != Some(LEAD));
+    }
+
+    /// A page's first request by its place, counted from the oldest: what `next` says.
+    fn start(next: Option<&str>) -> usize {
+        next.and_then(|next| next.parse().ok()).unwrap_or(0)
+    }
+
+    /// Its last requests, read again: they join the held ones by their places (the time of one changes between two reads).
+    fn asks(&mut self, page: RequestPage) {
+        let (held, start) = (Self::start(self.earlier.as_deref()), Self::start(page.next.as_deref()));
+        match start.checked_sub(held).filter(|kept| *kept <= self.asked.len() && !page.items.is_empty()) {
+            Some(kept) => self.asked.truncate(kept),
+            // Others stand between the two: « Earlier » reads them.
+            None => {
+                self.asked.clear();
+                self.earlier = page.next;
+            }
+        }
+        self.asked.extend(page.items.into_iter().rev());
+    }
+
+    /// The ones before them.
+    fn asked_earlier(&mut self, page: RequestPage, before: usize) {
+        let missing = before.saturating_sub(Self::start(page.next.as_deref()));
+        self.asked.splice(0..0, page.items.into_iter().rev().take(missing));
+        self.earlier = page.next;
+    }
+
+    pub(crate) fn waiting(&self) -> usize {
+        self.workers.iter().filter(|worker| worker.stands() == Some(RunState::Waiting)).count()
+    }
+}
+
+impl Galaius {
+    /// `project` opened: on its conversation, else where its first one starts.
+    pub(crate) fn enter(&mut self, project: Named, cx: &mut Context<Self>) {
+        self.read = None;
+        let main = roster::main(&project.id, &self.state.conversations).map(|row| (row.open_as().to_owned(), row.title.clone()));
+        self.state.project = Some(project.clone());
+        if let Some((run, title)) = main {
+            let opened = self.state.visit(run, title);
+            self.show(crate::view::Screen::Chat, cx);
+            return self.receive(opened, cx);
+        }
+        self.leave(cx);
+        self.in_project = true;
+        self.read_aboard(cx);
+        self.show(crate::view::Screen::Chat, cx);
+        // Its conversation may be further down than the list is read.
+        let (Some(reads), true) = (self.reads.clone(), self.project(&project.id, cx).is_some_and(|project| project.last_activity_at.is_some())) else { return };
+        let asked = reads.ask(galaius_ui_core::api::Listing { workspace: reads.workspace().to_owned(), project: Some(project.id.clone()), query: String::new(), before: None });
+        cx.spawn(async move |view, cx| {
+            let Ok(rows) = asked.await else { return };
+            let _ = view.update(cx, |view, cx| {
+                let waits = view.in_project && view.state.selected.is_none() && view.state.project.as_ref().is_some_and(|held| held.id == project.id);
+                if let Some(row) = roster::main(&project.id, &rows).filter(|_| waits).cloned() {
+                    let run = row.open_as().to_owned();
+                    view.state.visiting = Some(row);
+                    view.receive(galaius_ui_core::state::Event::Selected(run), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The open conversation left for his projects.
+    pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
+        self.read = None;
+        self.state.project = None;
+        self.leave(cx);
+        self.list_changed(cx);
+        cx.notify();
+    }
+
+    /// What stands beside `run`, read now and again while it is open.
+    pub(crate) fn read_beside(&mut self, run: String, cx: &mut Context<Self>) {
+        self.beside = Beside::default();
+        self.read_about(cx);
+        self.read_aboard(cx);
+        self.beside.reading = Some(cx.spawn(async move |view, cx| loop {
+            let Ok(asked) = view.read_with(cx, |view, _| {
+                let reads = view.reads.clone()?;
+                let open = view.state.selected_conversation();
+                let at_work = open.map(|open| open.at_work.clone()).unwrap_or_default();
+                let machine = open.and_then(|open| open.machine_id.clone().or(open.host_id.clone()));
+                let workspace = reads.workspace().to_owned();
+                let requests = reads.ask(Requests { workspace: workspace.clone(), run: run.clone(), before: None });
+                let turn = reads.ask(TurnAsked { workspace: workspace.clone(), run: run.clone() });
+                let crew = {
+                    let run = run.clone();
+                    async move {
+                        if at_work.is_empty() {
+                            return Ok(Vec::new());
+                        }
+                        // Its PC says who works; one that does not answer: what the server keeps of them.
+                        if let Some(machine) = machine {
+                            if let Ok(workers) = reads.ask(Workers { workspace: workspace.clone(), machine, runs: at_work }).await {
+                                return Ok(workers);
+                            }
+                        }
+                        reads.ask(Crew { workspace, run }).await
+                    }
+                };
+                Some((requests, turn, crew))
+            }) else {
+                return;
+            };
+            if let Some((requests, turn, workers)) = asked {
+                let requests = requests.await;
+                let workers = workers.await;
+                let turn = turn.await;
+                let told = view.update(cx, |view, cx| {
+                    let beside = &mut view.beside;
+                    beside.known = true;
+                    if let Ok(page) = requests {
+                        beside.asks(page);
+                    }
+                    if let Ok(turn) = turn {
+                        beside.turn = Some(turn);
+                    }
+                    if let Ok(mut workers) = workers {
+                        workers.retain(|worker| worker.stands().is_some_and(|state| !state.ended()));
+                        // The agent he talks to first, then the others in the order they began.
+                        let open = view.state.selected_conversation().cloned();
+                        let leads = |worker: &Worker| open.as_ref().is_some_and(|open| open.is(&worker.run_id));
+                        let going = open.as_ref().is_some_and(|open| !view.state.state_of(open, Utc::now()).ended());
+                        workers.retain(|worker| !leads(worker));
+                        workers.sort_by(|one, other| one.started_at.unwrap_or(0.0).total_cmp(&other.started_at.unwrap_or(0.0)).then_with(|| one.run_id.cmp(&other.run_id)));
+                        if let Some(open) = open.filter(|_| going) {
+                            workers.insert(0, Worker { run_id: open.open_as().to_owned(), name: String::new(), role: Some(LEAD.into()), task: beside.asked.last().map(|asked| asked.words.clone()), state: Some(RunState::Working), status: None, started_at: None, last_at: Some(open.moved_at().timestamp() as f64), label: None, uses: None });
+                        }
+                        beside.workers = workers;
+                    }
+                    // What goes on has its rows at the conversation's end and over its work.
+                    view.rows_changed(false);
+                    view.keep_time(cx);
+                    cx.notify();
+                });
+                if told.is_err() {
+                    return;
+                }
+            }
+            cx.background_executor().timer(EVERY).await;
+        }));
+    }
+
+    fn read_earlier(&mut self, cx: &mut Context<Self>) {
+        let (Some(reads), Some(run), Some(before)) = (self.reads.clone(), self.state.selected.clone(), self.beside.earlier.take()) else { return };
+        let asked = reads.ask(Requests { workspace: reads.workspace().to_owned(), run: run.clone(), before: Some(before.clone()) });
+        cx.spawn(async move |view, cx| {
+            let asked = asked.await;
+            let _ = view.update(cx, |view, cx| {
+                if view.state.selected.as_deref() != Some(run.as_str()) {
+                    return;
+                }
+                match asked {
+                    Ok(page) => view.beside.asked_earlier(page, Beside::start(Some(&before))),
+                    // Asked again at his next press.
+                    Err(_) => view.beside.earlier = Some(before),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The conversation at what he asked at `at`: its line, or the first one read when it is older.
+    pub(crate) fn to_request(&mut self, at: f64, cx: &mut Context<Self>) {
+        self.read = None;
+        let line = self.state.lines.iter().position(|line| line.kind == ItemKind::Sent && line.at >= at - 1.0);
+        let older = self.state.lines.first().is_some_and(|first| first.at > at + 1.0);
+        let row = line.filter(|_| !older).and_then(|line| self.rows_shown.iter().rposition(|row| row.lines().contains(&line))).unwrap_or(0);
+        self.lines.pause_following_tail();
+        self.lines.scroll_to(ListOffset { item_ix: row, offset_in_item: px(0.0) });
+        cx.notify();
+    }
+
+    /// The project what is open belongs to.
+    pub(crate) fn its_project(&self, open: Option<&Conversation>, cx: &App) -> Option<Named> {
+        let named = |id: &String| self.project(id, cx).map(|project| Named { id: project.id, name: project.name });
+        match open {
+            Some(open) if !open.projects.is_empty() => open.projects.iter().find_map(named),
+            Some(open) => self.state.project.clone().filter(|project| roster::main(&project.id, &self.state.conversations).is_some_and(|main| main.run_id == open.run_id)),
+            None => self.state.project.clone(),
+        }
+    }
+
+    /// How wide what stands on each side of the conversation is, in a pane `pane` px wide (0: too narrow for them).
+    pub(crate) fn sides(&self, pane: Pixels) -> Pixels {
+        let size = self.theme.size;
+        let free = (pane - size.reading - px(room::EDGE * 2.0)) / 2.0;
+        let (least, most) = (size.side_least + size.side_gap, size.side + size.side_gap);
+        if free < least || self.phone { px(0.0) } else { free.min(most) }
+    }
+
+    /// What is open, whole: its head, and under it what waits, the conversation, what he asked and who works.
+    pub(crate) fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        let open = self.state.selected_conversation().cloned();
+        let project = self.its_project(open.as_ref(), cx);
+        let head = self.page_head(open.as_ref(), project.as_ref(), cx);
+        let side = self.side;
+        let id = project.as_ref().map(|project| project.id.clone());
+        let left = (side > px(0.0)).then(|| div().flex_none().w(side).h_full().pl(size.s24).child(div().w(side - size.s16).h_full().child(self.waits_side(id.as_deref(), open.as_ref(), cx))));
+        let right = (side > px(0.0)).then(|| div().flex_none().relative().left(-size.s16).w(side).h_full().pr(size.s16).child(self.asked_side(cx)));
+        let middle = match (&self.read, &open, project) {
+            (Some(read), ..) => read.clone().into_any_element(),
+            (None, Some(_), _) => self.talk(cx),
+            (None, None, Some(project)) => self.starting(&project.name, cx),
+            (None, None, None) => div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak).child(self.pill(self.language.reading())).into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(head)
+            .child(div().flex_1().min_h_0().w_full().flex().children(left).child(div().flex_1().min_w_0().h_full().flex().flex_col().child(middle)).children(right))
+            .into_any_element()
+    }
+
+    /// The conversation's lines and the box under them.
+    fn talk(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if self.lines.is_following_tail() {
+            self.unseen = 0;
+        }
+        let pane = f32::from(self.pane_width);
+        self.shown_room(pane);
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(Pane::cached(&self.stream_pane, StyleRefinement::default().flex_1().w_full().min_h_0()))
+            .children(self.pending_bubble())
+            .children(self.open_question(cx))
+            .child(self.composer_bar(cx))
+            .into_any_element()
+    }
+
+    /// The other pages of project `id`: each its name for a test, its icon, its word and its address.
+    fn pages(&self, id: &str) -> [(&'static str, IconName, &'static str, String); 4] {
+        let language = self.language;
+        let page = |rest: &str| format!("#chat?project={}&{rest}", encode(id));
+        [
+            ("meeting", IconName::Users, language.meeting(), page("meet=1")),
+            ("files", IconName::Folder, language.files(), page("files=")),
+            ("team", IconName::Bot, language.team(), page("team=1")),
+            ("settings", IconName::Settings, language.settings(), page("settings=1")),
+        ]
+    }
+
+    /// On a phone, over the box he writes in: the way back, what waits on him, and the project's other pages.
+    pub(crate) fn phone_keys(&self, project: Option<&Named>, cx: &mut Context<Self>) -> impl IntoElement {
+        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
+        let waits = self.waiting.read(cx).waiting() > 0;
+        let tile = |key: Stateful<Div>| key.bg(colour.panel).border_1().border_color(colour.border_weak);
+        let pages = project.map(|project| self.pages(&project.id)).into_iter().flatten().map(|(id, icon, words, page)| self.glyph(id, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))));
+        let pages: Vec<_> = pages.collect();
+        div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(size.s8)
+            .child(tile(self.glyph("back", IconName::ArrowLeft, language.back())).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.back(cx))))
+            .child(
+                tile(div().id("for-you").h(px(36.0)).px(size.s8).flex().items_center().gap(size.s4).rounded(size.radius_control).cursor_pointer())
+                    .text_size(size.body)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colour.text_strong)
+                    .child(self.icon(IconName::Inbox, 16.0, colour.text_strong))
+                    .child(language.for_you())
+                    .when(waits, |key| key.child(div().size(px(8.0)).rounded_full().bg(colour.warning_strong)))
+                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.show(crate::view::Screen::Home, cx))),
+            )
+            .child(div().flex_1())
+            .children(pages)
+    }
+
+    /// The line atop: the way back, whose conversation it is, its other pages, and what is happening in it.
+    fn page_head(&self, open: Option<&Conversation>, project: Option<&Named>, cx: &mut Context<Self>) -> impl IntoElement {
+        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
+        let state = open.map(|open| self.state.state_of(open, Utc::now()));
+        let name = project.map(|project| project.name.clone()).or_else(|| open.map(|open| open.title.clone())).unwrap_or_default();
+        // A conversation's own name is its ask's first words: the whole ask on hover.
+        let asked = open.and_then(|open| whole_ask(&open.title, &self.state.lines).or_else(|| project.map(|_| open.title.clone())));
+        let tile = project.map(|project| self.tile(self.letters(&project.id, cx), self.project(&project.id, cx).and_then(|project| project.colour).as_deref(), 24.0));
+        let waits = self.waiting.read(cx).rows().iter().filter(|item| item.waits() && item.project.as_ref().map(|named| &named.id) == project.map(|project| &project.id)).filter(|item| project.is_some() || open.is_some_and(|open| item.anchor.as_ref().is_some_and(|anchor| open.is(&anchor.run)))).cloned().collect::<Vec<_>>();
+        let working = if self.beside.known { self.beside.workers.len() } else { open.map_or(0, |open| open.at_work.len()) };
+        let chip = |id: &'static str, tint: Rgba, words: String| {
+            div().id(id).flex_none().h(px(24.0)).px(size.s8).flex().items_center().gap(size.s4).rounded_full().bg(colour.panel).border_1().border_color(colour.border_weak).text_size(size.caption).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(div().size(px(8.0)).rounded_full().bg(tint)).child(words)
+        };
+        // What it is not doing as it should, or is about to do.
+        let (live_tint, live, why) = self.live_words();
+        let cut = matches!(self.state.live, Live::Retrying(_) | Live::Stopped(_)) && open.is_some();
+        let stands = match state {
+            _ if open.is_some_and(|open| self.resuming(open)) => Some((colour.success, language.resuming().to_owned())),
+            Some(state @ (RunState::Failed | RunState::Lost | RunState::Stopped)) => Some((self.state_colour(state), state_words(state, language).to_owned())),
+            _ => None,
+        };
+        let first = waits.first().cloned();
+        let waits = waits.len();
+        let words = |many: usize| match self.tally() {
+            tally if !self.phone && !tally.is_empty() => tally,
+            _ if self.phone => fill(language.so_many_working(), many),
+            _ => language.counted(many, language.one_at_work(), language.many_at_work()),
+        };
+        div()
+            .flex_none()
+            .w_full()
+            .h(if self.phone { px(52.0) } else { size.head })
+            .px(px(10.0))
+            .flex()
+            .items_center()
+            .gap(size.s4)
+            .when(!self.phone, |head| head.child(self.glyph("back", IconName::ArrowLeft, language.back()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.back(cx)))))
+            .child(
+                div()
+                    .id("name")
+                    .min_w_0()
+                    .px(size.s4)
+                    .flex()
+                    .items_center()
+                    .gap(size.s12)
+                    .children(tile.filter(|_| !self.phone))
+                    .child(div().min_w_0().truncate().text_color(colour.text_strong).map(|words| if self.phone { words.text_size(size.heading).line_height(size.heading_line).font_family(self.theme.heading_font.clone()) } else { words.text_size(size.body).line_height(size.body_line).font_weight(FontWeight::SEMIBOLD) }).child(name))
+                    .when_some(asked, |title, asked| title.tooltip(move |_, cx| cx.new(|_| Words(asked.clone(), px(0.0))).into())),
+            )
+            .when_some(project.filter(|_| !self.phone), |head, project| {
+                let [led @ .., (settings, icon, words, page)] = self.pages(&project.id);
+                head.children(led.map(|(id, icon, words, page)| {
+                    let mark = if id == "team" { self.seats().into_any_element() } else { self.icon(icon, 20.0, colour.text_strong).into_any_element() };
+                    div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(mark).child(words).on_click(cx.listener(
+                        move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx),
+                    ))
+                }))
+                .child(self.glyph("share", IconName::UserPlus, language.share()).on_click(cx.listener({
+                    let page = page.clone();
+                    move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx)
+                })))
+                .child(self.glyph(settings, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))))
+            })
+            .child(if self.phone { div().flex_1() } else { div().w(size.s16).flex_none() })
+            .children(first.filter(|_| waits > 0).map(|first| {
+                chip("waits", colour.primary, language.counted(waits, language.one_waits(), language.many_wait())).cursor_pointer().hover(move |style| style.bg(colour.hover)).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                    view.lead(crate::board::Press::Read(Box::new(first.clone())), String::new(), window, cx);
+                }))
+            }))
+            .when(working > 0, |head| head.child(chip("at-work", colour.primary, words(working))))
+            .children(stands.map(|(tint, words)| chip("stands", tint, words)))
+            .children(open.map(|open| self.details_key(open, project, cx)))
+            .when(cut, |head| head.child(chip("live", live_tint, live).when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone(), px(0.0))).into()))))
+            .children(open.filter(|open| !self.phone && !open.read_only).map(|open| div().flex_1().flex().justify_end().child(self.delete_key(open, cx))))
+    }
+
+    /// The face of an agent of `role`: its role's picture, else its letters.
+    pub(crate) fn role_face(&self, role: &str, name: &str, edge: f32) -> Div {
+        let role = self.roles.get(role).map_or(role, String::as_str);
+        let Some(picture) = self.worn.role(role) else {
+            return self.face(role, roster::letters([(role, name)]).into_values().next().unwrap_or_default(), edge);
+        };
+        self.face(role, "", edge).child(img(picture).flex_none().size(px((edge * 0.62).round())))
+    }
+
+    /// What he asked here, and who works on it now.
+    fn asked_side(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
+        let beside = &self.beside;
+        let now = Utc::now();
+        let asked: Vec<_> = beside
+            .asked
+            .iter()
+            .enumerate()
+            .map(|(at, request)| {
+                // The last one asked is the one on screen.
+                let shown = at + 1 == beside.asked.len();
+                let (icon, tint) = match request.state.as_deref() {
+                    Some("answered") => (IconName::Check, colour.text_weak),
+                    Some("working") => (IconName::RefreshCw, colour.text_weak),
+                    Some("not_sent") => (IconName::TriangleAlert, colour.warning),
+                    _ => (IconName::Minus, colour.text_weak),
+                };
+                let moment = request.entry.at;
+                let whole = request.words.clone();
+                div()
+                    .id(("asked", at))
+                    .h(px(28.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(size.s4)
+                    .cursor_pointer()
+                    .text_color(if shown { colour.primary_text } else { colour.text })
+                    .hover(|style| style.underline())
+                    .tooltip(move |_, cx| cx.new(|_| Words(whole.clone(), px(0.0))).into())
+                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.to_request(moment, cx)))
+                    .child(self.icon(icon, 16.0, tint))
+                    .child(div().flex_1().min_w_0().truncate().child(request.words.lines().next().unwrap_or_default().to_owned()))
+            })
+            .collect();
+        let shown = if beside.every_worker { beside.workers.len() } else { WORKERS };
+        let workers: Vec<_> = beside
+            .workers
+            .iter()
+            .take(shown)
+            .enumerate()
+            .map(|(at, worker)| {
+                let run = worker.run_id.clone();
+                let role = worker.role.as_deref().unwrap_or(&worker.name);
+                let name = if role == LEAD { language.lead().to_owned() } else { worker.called() };
+                let task = worker.does().lines().next().unwrap_or_default().to_owned();
+                let moved = worker.last_at.or(worker.started_at).and_then(|at| DateTime::<Utc>::from_timestamp(at as i64, 0)).map(|at| since(at, now, language)).unwrap_or_default();
+                let opened = name.clone();
+                div()
+                    .id(("worker", at))
+                    .h(px(67.0))
+                    .flex_none()
+                    .flex()
+                    .gap(size.s4)
+                    .cursor_pointer()
+                    .hover(|style| style.underline())
+                    .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(crate::board::Press::Conversation(run.clone()), opened.clone(), window, cx)))
+                    .child(self.ringed(self.role_face(role, &name, 20.0), 30.0, worker.stands()).mr(px(-2.0)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().flex().gap(size.s8).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name)).child(div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(moved)))
+                            .child(div().truncate().text_color(colour.text).child(task)),
+                    )
+            })
+            .collect();
+        let (many, waiting) = (beside.workers.len(), beside.waiting());
+        let count = (many > 0).then(|| if waiting > 0 { format!("{many} · {}", fill(language.in_wait(), waiting)) } else { many.to_string() });
+        let known = beside.known;
+        div()
+            .id("side-asked")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(self.side_title(language.your_requests(), None).pb(size.s4))
+            .when(known && asked.is_empty(), |side| side.child(div().text_color(colour.text_weak).child(language.nothing_requested())))
+            .children(asked)
+            .when(beside.earlier.is_some(), |side| side.child(div().flex().pl(px(20.0)).pt(size.s4).child(self.link("earlier", language.earlier()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.read_earlier(cx))))))
+            .child(self.side_title(language.at_work(), count).pt(size.s16).pb(size.s8))
+            .when(known && many == 0, |side| side.child(div().text_color(colour.text_weak).child(language.nobody())))
+            .children(workers)
+            .when(many > shown, |side| {
+                side.child(div().flex().pl(px(32.0)).child(self.link("more-workers", fill(language.more(), many - shown)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                    view.beside.every_worker = true;
+                    cx.notify();
+                }))))
+            })
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Beside;
+    use galaius_ui_core::api::{Entry, Request, RequestPage};
+
+    /// A page as it is read: the newest first, at times that changed since the last read.
+    fn page(places: std::ops::Range<usize>, read: f64) -> RequestPage {
+        let next = (places.start > 0).then(|| places.start.to_string());
+        RequestPage { items: places.rev().map(|at| Request { words: at.to_string(), state: None, entry: Entry { run: "run".into(), at: at as f64 + read } }).collect(), next }
+    }
+
+    fn shown(beside: &Beside) -> Vec<usize> {
+        beside.asked.iter().map(|request| request.words.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn each_request_stands_once_the_newest_last_however_often_they_are_read() {
+        let mut beside = Beside::default();
+        beside.asks(page(5..9, 0.0));
+        beside.asks(page(5..9, 0.7));
+        assert_eq!(shown(&beside), [5, 6, 7, 8]);
+        beside.asked_earlier(page(2..5, 0.0), 5);
+        beside.asks(page(6..10, 1.4));
+        beside.asks(page(7..11, 2.1));
+        assert_eq!((shown(&beside), beside.earlier.as_deref()), ((2..11).collect(), Some("2")));
+        beside.asks(page(20..24, 0.0));
+        assert_eq!((shown(&beside), beside.earlier.as_deref()), (vec![20, 21, 22, 23], Some("20")));
+        beside.asks(page(0..0, 0.0));
+        assert!(shown(&beside).is_empty() && beside.earlier.is_none());
+    }
+}

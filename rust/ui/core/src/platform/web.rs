@@ -1,0 +1,146 @@
+//! A browser tab: calls through `fetch` (the page's own cookie signs them), what is kept lives as long as the tab, and the
+//! sign-in is the server's own page.
+
+use std::io;
+use std::time::Duration;
+
+use futures_util::FutureExt;
+use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{AbortSignal, Headers, RequestCredentials, RequestInit, Response, Window};
+
+use super::{Call, Pending, Platform, Reply, Store, Transport};
+use crate::client::{Error, Server, Session, CALL_LIMIT};
+use crate::tokens::Theme;
+use crate::words::Language;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Web;
+
+fn window() -> Window {
+    web_sys::window().expect("a browser tab has a window")
+}
+
+fn storage() -> Option<web_sys::Storage> {
+    window().session_storage().ok().flatten()
+}
+
+impl From<JsValue> for Error {
+    fn from(why: JsValue) -> Self {
+        Self::Network(why.dyn_ref::<js_sys::Error>().map_or_else(|| format!("{why:?}"), |error| String::from(error.message())))
+    }
+}
+
+/// `call` handed to the browser now. It leaves out the headers it writes itself (`cookie`, `origin`).
+fn send(call: Call) -> Result<js_sys::Promise, Error> {
+    let headers = Headers::new()?;
+    for (name, value) in &call.headers {
+        headers.set(name, value)?;
+    }
+    let request = RequestInit::new();
+    request.set_method(call.write.as_ref().map_or("GET", |(method, _)| method));
+    request.set_headers(&headers);
+    request.set_credentials(RequestCredentials::SameOrigin);
+    request.set_signal(Some(&AbortSignal::timeout_with_f64(CALL_LIMIT.as_millis() as f64)));
+    if let Some((_, bytes)) = call.write {
+        request.set_body(&js_sys::Uint8Array::from(bytes.as_slice()));
+    }
+    Ok(window().fetch_with_str_and_init(&call.url, &request))
+}
+
+impl Transport for Web {
+    fn call<T: Send + 'static>(&self, call: Call, read: impl FnOnce(Reply) -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
+        let sent = send(call);
+        async move {
+            let answer: Response = JsFuture::from(sent?).await?.unchecked_into();
+            let status = answer.status();
+            let body = JsFuture::from(answer.array_buffer()?).await?;
+            read(Reply { status, body: js_sys::Uint8Array::new(&body).to_vec(), cookies: None })
+        }
+        .boxed_local()
+    }
+}
+
+impl Store for Web {
+    fn read(&self, key: &str) -> Option<Vec<u8>> {
+        storage()?.get_item(key).ok().flatten().map(String::into_bytes)
+    }
+
+    fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
+        let words = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+        storage().ok_or(io::ErrorKind::Unsupported)?.set_item(key, words).map_err(|_| io::ErrorKind::StorageFull.into())
+    }
+
+    fn remove(&self, key: &str) {
+        let _ = storage().map(|storage| storage.remove_item(key));
+    }
+}
+
+/// Where every page of the server keeps the theme he chose.
+const PAGE_THEME: &str = "galaius:theme";
+
+fn page_storage() -> Option<web_sys::Storage> {
+    window().local_storage().ok().flatten()
+}
+
+impl Platform for Web {
+    fn theme_kept(&self) -> Option<String> {
+        page_storage()?.get_item(PAGE_THEME).ok().flatten()
+    }
+
+    fn keep_theme(&self, theme: Theme) {
+        let _ = page_storage().map(|storage| storage.set_item(PAGE_THEME, theme.name()));
+    }
+
+    /// The one that served the page.
+    fn server(&self) -> Server {
+        Server::from(window().location().origin().unwrap_or_default())
+    }
+
+    fn setting(&self, name: &str) -> Option<String> {
+        let search = window().location().search().ok()?;
+        form_urlencoded::parse(search.trim_start_matches('?').as_bytes()).find(|(key, _)| key == name).map(|(_, value)| value.into_owned())
+    }
+
+    fn since_start(&self) -> Duration {
+        window().performance().map_or(Duration::ZERO, |clock| Duration::from_secs_f64(clock.now() / 1000.0))
+    }
+
+    /// The page's own cookie, which no program reads: whether it holds is the first read's answer.
+    fn session(&self, server: &Server) -> Option<Session> {
+        Some(Session::of_page(server))
+    }
+
+    /// The page gives way to the server's sign-in page.
+    fn sign_in(&self, server: &Server, _: Theme, shown: impl Fn(&str) + Send + 'static) -> Pending<Result<Session, Error>> {
+        let page = format!("{}/", server.as_str());
+        shown(&page);
+        let left = window().location().assign(&page);
+        async move {
+            left?;
+            std::future::pending().await
+        }
+        .boxed_local()
+    }
+
+    /// A download of the page's.
+    fn hand(&self, name: &str, bytes: Vec<u8>) -> Result<(), Error> {
+        let file = web_sys::Blob::new_with_u8_array_sequence(&js_sys::Array::of1(&js_sys::Uint8Array::from(bytes.as_slice())))?;
+        let address = web_sys::Url::create_object_url_with_blob(&file)?;
+        let link: web_sys::HtmlAnchorElement = window().document().expect("a page").create_element("a")?.unchecked_into();
+        link.set_href(&address);
+        link.set_download(name);
+        link.click();
+        web_sys::Url::revoke_object_url(&address)?;
+        Ok(())
+    }
+
+    /// The browser's, as on the site.
+    fn language(&self) -> Language {
+        Language::of(&window().navigator().language().unwrap_or_default())
+    }
+
+    fn open(&self, url: &str) {
+        let _ = window().open_with_url_and_target(url, "_blank");
+    }
+}

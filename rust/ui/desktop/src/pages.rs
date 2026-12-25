@@ -5,14 +5,14 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use galaius_ui_core::tokens::{Theme, Tokens};
 
-use crate::words::Language;
+use crate::words::{Language, Words as _};
 
 /// The faces the tokens name, built in (OFL): a computer without them draws the same letters.
-const BODY: &[u8] = include_bytes!("../../window/brand/fonts/geologica/regular.ttf");
-const BODY_STRONG: &[u8] = include_bytes!("../../window/brand/fonts/geologica/semibold.ttf");
-const HEADING: &[u8] = include_bytes!("../../window/brand/fonts/nunito/bold.ttf");
-const MARK: &str = include_str!("../../window/brand/mark.svg");
-const MARK_DARK: &str = include_str!("../../window/brand/mark-dark.svg");
+const BODY: &[u8] = include_bytes!("../../identity/Manrope-400.ttf");
+const BODY_STRONG: &[u8] = include_bytes!("../../identity/Manrope-600.ttf");
+const HEADING: &[u8] = include_bytes!("../../identity/Manrope-700.ttf");
+const MARK: &str = include_str!("../../identity/mark.svg");
+const MARK_DARK: &str = include_str!("../../identity/mark-dark.svg");
 
 /// A press on the card: its words, what it tells the app (`rules::Said`, or `copy` for the page itself), its weight.
 pub struct Press {
@@ -89,9 +89,9 @@ for(const button of document.querySelectorAll('button'))button.addEventListener(
 {retry}
 </script></html>"#,
         theme = theme.name(),
-        body_face = face("Geologica", 400, BODY),
-        strong_face = face("Geologica", 600, BODY_STRONG),
-        heading_face = face("Nunito", 700, HEADING),
+        body_face = face("Manrope", 400, BODY),
+        strong_face = face("Manrope", 600, BODY_STRONG),
+        heading_face = face("Manrope", 700, HEADING),
         body = token("typography", "body-font-family"),
         heading = token("typography", "heading-font-family"),
         page = token("surface", "page"),
@@ -138,6 +138,28 @@ pub fn no_answer(theme: Theme, language: Language) -> String {
         theme,
         language,
         Card { title: language.no_answer_title(), words: language.no_answer_words(), presses: &presses, quiet: None, copied: "", retry_seconds: Some(8) },
+    )
+}
+
+/// A sentence of the app's own over the platform's page, until he closes it: the script that puts it there.
+pub fn said_over(theme: Theme, language: Language, words: &str) -> String {
+    let tokens = Tokens::built_in();
+    let token = |group: &str, key: &str| tokens.text(theme, group, key).unwrap_or("inherit").to_owned();
+    let bar = format!(
+        "position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483647;display:flex;gap:16px;align-items:center;max-width:min(560px,calc(100vw - 48px));padding:12px 16px;border-radius:8px;border:1px solid {};background:{};color:{};font:14px/20px {},system-ui,sans-serif",
+        token("color", "neutral-border-strong"),
+        token("color", "neutral-background"),
+        token("color", "neutral-text-strong"),
+        token("typography", "body-font-family"),
+    );
+    let key = "all:unset;cursor:pointer;font-weight:600;padding:4px 8px";
+    let text = |words: &str| serde_json::Value::from(words).to_string();
+    format!(
+        "(()=>{{document.getElementById('galaius-said')?.remove();const bar=document.createElement('div'),close=document.createElement('button');bar.id='galaius-said';bar.setAttribute('role','status');bar.style.cssText={};close.style.cssText={};bar.append({},close);close.textContent={};close.onclick=()=>bar.remove();document.body.append(bar)}})()",
+        text(&bar),
+        text(key),
+        text(words),
+        text(language.close()),
     )
 }
 

@@ -2,8 +2,13 @@
 //! conversation list and stream windows). Only the fields a view draws are modelled; every other field is passed over,
 //! and a word this client does not know yet reads as `Other` instead of failing the whole answer.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+use crate::client::{encode, Ask, Body, Error, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
+use crate::platform::Reply;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Account {
@@ -11,6 +16,16 @@ pub struct Account {
     pub email: String,
     #[serde(default)]
     pub display_name: Option<String>,
+    /// The language they read Galaius in.
+    #[serde(default)]
+    pub locale: Option<String>,
+}
+
+impl Account {
+    /// Their name, else their address.
+    pub fn name(&self) -> &str {
+        self.display_name.as_deref().unwrap_or(&self.email)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -66,6 +81,9 @@ pub struct Conversation {
     /// The PC it ran on (a PC conversation): its stream is read there when the by-id read no longer finds it.
     #[serde(default)]
     pub machine_id: Option<String>,
+    /// The PC its runs are on now.
+    #[serde(default)]
+    pub host_id: Option<String>,
     /// Its PC was removed from galaius (its lines are read nowhere now), or is not connected.
     #[serde(default)]
     pub pc_removed: bool,
@@ -73,12 +91,76 @@ pub struct Conversation {
     pub pc_off: bool,
     #[serde(default)]
     pub agents: Option<u32>,
+    /// The program it runs (`claude`, `codex`).
+    #[serde(default)]
+    pub provider: Option<String>,
     /// Why it ended, when it says (`usage_limit`, `capped`, `stopped`…): a row says that, never the vendor's status line.
     #[serde(default)]
     pub ended_why: Option<String>,
+    /// The projects it is in, by id.
+    #[serde(default)]
+    pub projects: Vec<String>,
+    /// An agent started it, not a person.
+    #[serde(default)]
+    pub by_agents: bool,
+    /// He may read it, not write in it.
+    #[serde(default)]
+    pub read_only: bool,
+    /// The runs it went on through, the newest by its id.
+    #[serde(default)]
+    pub parts: Vec<Part>,
+    #[serde(default)]
+    pub latest: Option<String>,
+    /// The runs at work under it.
+    #[serde(default)]
+    pub at_work: Vec<String>,
+}
+
+/// One of the runs a conversation went on through.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Part {
+    pub run_id: String,
 }
 
 impl Conversation {
+    /// `run`, which another screen names `title`: all that is known of it until its row is read.
+    pub fn named(run: String, title: String) -> Self {
+        let now = Utc::now();
+        Self {
+            run_id: run,
+            title,
+            state: RunState::Other,
+            started_at: now,
+            updated_at: now,
+            last: String::new(),
+            last_at: None,
+            machine_name: None,
+            machine_id: None,
+            host_id: None,
+            pc_removed: false,
+            pc_off: false,
+            agents: None,
+            provider: None,
+            ended_why: None,
+            projects: Vec::new(),
+            by_agents: false,
+            read_only: false,
+            parts: Vec::new(),
+            latest: None,
+            at_work: Vec::new(),
+        }
+    }
+
+    /// The run it is read and written in: the last it went on through.
+    pub fn open_as(&self) -> &str {
+        self.latest.as_deref().unwrap_or(&self.run_id)
+    }
+
+    /// Whether `run` is it, or one of the runs it went on through.
+    pub fn is(&self, run: &str) -> bool {
+        self.run_id == run || self.latest.as_deref() == Some(run) || self.parts.iter().any(|part| part.run_id == run)
+    }
+
     /// When it last moved: its last line, else its record.
     pub fn moved_at(&self) -> DateTime<Utc> {
         self.last_at.unwrap_or(self.updated_at)
@@ -114,6 +196,135 @@ pub struct TranscriptItem {
     /// His message's own id (a `sent` line): the same message read again is known by it, whatever its clock says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    /// The pictures and files it shows, sends or made.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media: Vec<Media>,
+}
+
+/// galaius-core `TranscriptMedia`: a picture or a file of a line, and where its bytes are read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Media {
+    /// Its key among the run's.
+    pub name: String,
+    /// Its name as it is shown.
+    pub label: String,
+    #[serde(default)]
+    pub kind: MediaKind,
+    /// The address that serves it; "" for the server's own copy of the run.
+    #[serde(default)]
+    pub src: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaKind {
+    #[default]
+    Image,
+    #[serde(other)]
+    File,
+}
+
+impl Media {
+    /// What asks for its bytes, as `run` shows it.
+    pub fn bytes(&self, run: &str) -> Bytes {
+        Bytes(if self.src.is_empty() { format!("/agent-runs/{}/media/{}", encode(run), encode(&self.name)) } else { self.src.trim_start_matches("/v1").to_owned() })
+    }
+}
+
+/// The bytes at an address under `/v1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bytes(String);
+
+impl Bytes {
+    pub fn at(path: String) -> Self {
+        Self(path)
+    }
+}
+
+impl Ask for Bytes {
+    type Answer = Vec<u8>;
+
+    fn path(&self) -> String {
+        self.0.clone()
+    }
+
+    fn read(reply: Reply) -> Result<Vec<u8>, Error> {
+        Ok(reply.body)
+    }
+}
+
+/// A file he gives, on its way to the server (`PUT …/files`): a message then names it by its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upload {
+    pub workspace: String,
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// A file the server keeps, as a message names it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Attached {
+    pub key: String,
+    pub name: String,
+}
+
+impl Ask for Upload {
+    type Answer = Attached;
+
+    fn path(&self) -> String {
+        format!("/workspaces/{}/files?name={}", encode(&self.workspace), encode(&self.name))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::File(self.bytes.clone()))
+    }
+}
+
+/// What he said, to be written down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transcribe {
+    pub workspace: String,
+    pub sound: Vec<u8>,
+    /// Sent again, it is the same use, paid once.
+    pub key: String,
+}
+
+/// What was written down of it, and what that cost (None: not known).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Said {
+    pub text: String,
+    #[serde(default)]
+    pub seconds: Option<f64>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+}
+
+impl Ask for Transcribe {
+    type Answer = Said;
+
+    fn path(&self) -> String {
+        format!("/workspaces/{}/transcriptions", encode(&self.workspace))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Sound(self.sound.clone()))
+    }
+
+    fn key(&self) -> Option<&str> {
+        Some(&self.key)
+    }
+}
+
+/// Whether the server can write down what he says now, with whom, and why it cannot.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Hears {
+    pub ready: bool,
+    #[serde(default)]
+    pub provider_name: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// A window of a run's stream: a PC's, or the mirror's (whose cold read says its lines as `transcript`).
@@ -185,6 +396,661 @@ impl From<Option<String>> for Channel {
     }
 }
 
+impl Channel {
+    /// Where `run` is read and written to on it.
+    fn path(&self, workspace: &str, run: &str) -> String {
+        match self {
+            Self::Pc(machine) => format!("/workspaces/{}/machines/{}/agents/{}", encode(workspace), encode(machine), encode(run)),
+            Self::Mirror => format!("/agent-runs/{}", encode(run)),
+        }
+    }
+}
+
+/// Steps asked in one read of a run's record.
+const FACTS: usize = 500;
+
+/// What a run's record says of one of its steps: how it went (None: still at work), and its size.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct StepFact {
+    pub at: f64,
+    pub kind: String,
+    pub tool: Option<String>,
+    pub ok: Option<bool>,
+    /// A step that never ran: a rule or its person said no.
+    pub refused: bool,
+    pub lines: Option<u64>,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
+/// A step as its run's page reads it: with the texts it was given and returned.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct StepRead {
+    /// Its number in its run.
+    #[serde(default)]
+    pub index: usize,
+    pub at: f64,
+    pub kind: String,
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// None: still at work.
+    #[serde(default)]
+    pub ok: Option<bool>,
+    #[serde(default)]
+    pub input: Option<StepText>,
+    #[serde(default)]
+    pub output: Option<StepText>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct StepText {
+    pub text: String,
+    /// Longer than said here.
+    #[serde(default)]
+    pub clipped: bool,
+}
+
+/// A stretch of a run's steps.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StepsRead {
+    #[serde(default)]
+    pub steps: Vec<StepRead>,
+}
+
+/// The questions a UI asks: each a struct of what it needs, its path and the type of its answer.
+macro_rules! asks {
+    ($($(#[$doc:meta])* $name:ident { $($field:ident: $type:ty),* $(,)? } -> $answer:ty = |$ask:ident| $path:expr;)*) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct $name { $(pub $field: $type),* }
+
+        impl Ask for $name {
+            type Answer = $answer;
+
+            fn path(&self) -> String {
+                let $ask = self;
+                $path
+            }
+        }
+    )*};
+}
+
+/// `GET /v1/bootstrap`: who signed in.
+#[derive(Debug, Clone, Copy)]
+pub struct Boot;
+
+impl Ask for Boot {
+    type Answer = Bootstrap;
+
+    fn path(&self) -> String {
+        "/bootstrap".into()
+    }
+}
+
+/// What he asked in a conversation, and where it stands.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Request {
+    pub words: String,
+    /// `answered`, `working`, `not_sent`; None: unanswered.
+    #[serde(default)]
+    pub state: Option<String>,
+    pub entry: Entry,
+}
+
+/// Where a message stands in its conversation.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Entry {
+    pub run: String,
+    pub at: f64,
+}
+
+/// A page of his requests, the newest last; `next`: where the page before it starts.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct RequestPage {
+    pub items: Vec<Request>,
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+/// How one line of what is planned stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    Todo,
+    Doing,
+    Waiting,
+    Done,
+    Ended,
+    Stopped,
+    #[serde(other)]
+    Other,
+}
+
+/// One line of what is planned for his newest request.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Planned {
+    pub words: String,
+    pub state: Standing,
+    /// What it waits for, and the wait as its agent said it.
+    #[serde(default)]
+    pub waits_on: String,
+    #[serde(default)]
+    pub caption: String,
+    /// When its state began.
+    #[serde(default, deserialize_with = "moment")]
+    pub since: Option<f64>,
+    /// Who does it, and the conversation it is done in.
+    #[serde(default)]
+    pub who: String,
+    #[serde(default)]
+    pub run: Option<String>,
+}
+
+/// What works on his newest request.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Turn {
+    /// The seconds it was worked on, true at the request's `worked_as_of`.
+    #[serde(default)]
+    pub clock_s: Option<f64>,
+    #[serde(default)]
+    pub request: Option<Worked>,
+    #[serde(default)]
+    pub lines: Vec<Planned>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Worked {
+    pub entry: Entry,
+    #[serde(default, deserialize_with = "moment")]
+    pub worked_as_of: Option<f64>,
+    /// Someone acts on it now: the seconds go on.
+    #[serde(default)]
+    pub acting: Option<bool>,
+}
+
+impl Turn {
+    /// The seconds it was worked on at `now`; None until some are.
+    pub fn worked(&self, now: f64) -> Option<f64> {
+        let (seconds, request) = (self.clock_s?, self.request.as_ref()?);
+        let acting = request.acting.unwrap_or(false);
+        let gone = request.worked_as_of.filter(|_| acting).map_or(0.0, |at| (now - at).max(0.0));
+        (acting || seconds >= 1.0).then_some(seconds + gone)
+    }
+}
+
+/// An agent at work on a computer.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Worker {
+    pub run_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub state: Option<RunState>,
+    #[serde(default)]
+    pub status: Option<RunState>,
+    #[serde(default, deserialize_with = "moment")]
+    pub started_at: Option<f64>,
+    #[serde(default, deserialize_with = "moment")]
+    pub last_at: Option<f64>,
+    /// Its role in his words.
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default, rename = "use")]
+    pub uses: Option<Uses>,
+}
+
+impl Worker {
+    /// Where it stands, as whoever told of it says.
+    pub fn stands(&self) -> Option<RunState> {
+        self.state.or(self.status)
+    }
+
+    /// What it is, in his words: « App engineer ».
+    pub fn called(&self) -> String {
+        let role = self.role.as_deref().unwrap_or(&self.name);
+        self.label.clone().unwrap_or_else(|| {
+            let words = role.replace(['-', '_'], " ");
+            let mut letters = words.chars();
+            letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+        })
+    }
+
+    /// What it does.
+    pub fn does(&self) -> &str {
+        self.task.as_deref().unwrap_or(if self.role.is_some() && self.role.as_ref() != Some(&self.name) { &self.name } else { "" })
+    }
+}
+
+/// A moment, in seconds since 1970 or as a date.
+fn moment<'de, D: serde::Deserializer<'de>>(read: D) -> Result<Option<f64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Moment {
+        Seconds(f64),
+        Date(DateTime<Utc>),
+    }
+    Ok(Option::<Moment>::deserialize(read)?.map(|moment| match moment {
+        Moment::Seconds(seconds) => seconds,
+        Moment::Date(date) => date.timestamp_millis() as f64 / 1000.0,
+    }))
+}
+
+/// Which pictures his organisations and people have (`kind` → id → the picture's digest).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct Images {
+    #[serde(default)]
+    workspace: BTreeMap<String, String>,
+    #[serde(default)]
+    account: BTreeMap<String, String>,
+}
+
+impl Images {
+    /// The logo of organisation `id`.
+    pub fn logo(&self, id: &str) -> Option<Bytes> {
+        Self::at("workspace", id, LOGO_EDGE, self.workspace.get(id)?)
+    }
+
+    /// The photo of person `id`.
+    pub fn photo(&self, id: &str) -> Option<Bytes> {
+        Self::at("account", id, PHOTO_EDGE, self.account.get(id)?)
+    }
+
+    fn at(kind: &str, id: &str, edge: u32, digest: &str) -> Option<Bytes> {
+        Some(Bytes(format!("/images/{kind}/{}/{edge}?v={}", encode(id), encode(digest))))
+    }
+}
+
+/// The sizes they are read at, drawn at half (px).
+const LOGO_EDGE: u32 = 160;
+const PHOTO_EDGE: u32 = 80;
+/// The requests of one page.
+const REQUESTS: u32 = 4;
+
+asks! {
+    /// Which pictures there are.
+    AllImages {} -> Images = |_ask| "/images".to_owned();
+    /// What he asked in `run`, `before` a page's `next` (None: the newest).
+    Requests { workspace: String, run: String, before: Option<String> } -> RequestPage
+        = |ask| {
+            let before = ask.before.as_deref().map(|before| format!("&before={}", encode(before))).unwrap_or_default();
+            format!("/workspaces/{}/project-conversations/{}/requests?limit={REQUESTS}{before}", encode(&ask.workspace), encode(&ask.run))
+        };
+    /// The ways into his chats.
+    ChannelsAsked {} -> crate::lists::Channels = |_ask| "/account/channels".to_owned();
+    /// Whether what he says can be written down.
+    HearsAsked { workspace: String } -> Hears = |ask| format!("/workspaces/{}/transcriptions/ready", encode(&ask.workspace));
+    /// What works on the newest request of `run`.
+    TurnAsked { workspace: String, run: String } -> Turn
+        = |ask| format!("/workspaces/{}/project-conversations/{}/turn", encode(&ask.workspace), encode(&ask.run));
+    /// The agents `runs` on one computer.
+    Workers { workspace: String, machine: String, runs: Vec<String> } -> Vec<Worker>
+        = |ask| format!("/workspaces/{}/machines/{}/agents?{}", encode(&ask.workspace), encode(&ask.machine), ask.runs.iter().map(|run| format!("run={}", encode(run))).collect::<Vec<_>>().join("&"));
+    /// Every agent a conversation started, as the server keeps them: where its PC does not say.
+    Crew { workspace: String, run: String } -> Vec<Worker>
+        = |ask| format!("/workspaces/{}/project-conversations/{}/agents", encode(&ask.workspace), encode(&ask.run));
+    /// His computers, for one project.
+    Placements { workspace: String, project: String } -> Vec<Placement>
+        = |ask| format!("/workspaces/{}/projects/{}/placements", encode(&ask.workspace), encode(&ask.project));
+    /// Who works on a project.
+    Team { workspace: String, project: String } -> ProjectTeam
+        = |ask| format!("/workspaces/{}/projects/{}/team", encode(&ask.workspace), encode(&ask.project));
+    /// What the next turn of `run` runs on.
+    RunsOnAsked { workspace: String, machine: String, run: String } -> RunsOn
+        = |ask| format!("{}/choice", Channel::Pc(ask.machine.clone()).path(&ask.workspace, &ask.run));
+    /// His conversations as his « Tous » list says them, latest activity first: the page at or past `before` (the last
+    /// row's `updated_at`; None: the top), only the ones holding every word of `query` (the server searches every one), of
+    /// one `project` or of all.
+    Listing { workspace: String, project: Option<String>, query: String, before: Option<DateTime<Utc>> } -> Vec<Conversation>
+        = |ask| format!("{}?{}", list_path(&ask.workspace, ask.project.as_deref()), list_query(&ask.query, ask.before, Some(LIST_PAGE)));
+    /// How many rows that list holds in all.
+    Counting { workspace: String, project: Option<String>, query: String } -> ConversationCount
+        = |ask| format!("{}/count?{}", list_path(&ask.workspace, ask.project.as_deref()), list_query(&ask.query, None, None));
+    /// A conversation's newest page, found by its id.
+    FirstPage { workspace: String, run: String } -> StreamPage
+        = |ask| format!("/workspaces/{}/project-conversations/{}/events?page={FIRST_PAGE}", encode(&ask.workspace), encode(&ask.run));
+    /// The same on its PC's own route, for a run the by-id read no longer finds.
+    OldPage { workspace: String, machine: String, run: String } -> StreamWindow
+        = |ask| format!("{}/events?wait=0", Channel::Pc(ask.machine.clone()).path(&ask.workspace, &ask.run));
+    /// The lines past `cursor`, the server holding the read until there are some (or `HOLD_SECONDS`).
+    Next { workspace: String, channel: Channel, run: String, cursor: i64, seen: Option<String> } -> StreamWindow
+        = |ask| {
+            let seen = ask.seen.as_deref().filter(|seen| !seen.is_empty()).map(|seen| format!("&seen={}", encode(seen))).unwrap_or_default();
+            format!("{}/events?cursor={}&wait={HOLD_SECONDS}{seen}", ask.channel.path(&ask.workspace, &ask.run), ask.cursor)
+        };
+    /// How the steps of `run` since `since` went and their sizes, without their texts.
+    StepFacts { workspace: String, run: String, since: f64 } -> Vec<StepFact>
+        = |ask| format!("/workspaces/{}/agent-runs/{}/steps?since={}&limit={FACTS}", encode(&ask.workspace), encode(&ask.run), ask.since);
+    /// The first `limit` steps of `run` since `since`, with their texts.
+    LatestSteps { workspace: String, run: String, since: f64, limit: usize } -> StepsRead
+        = |ask| format!("/workspaces/{}/agent-runs/{}?since={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.since, ask.limit);
+    /// Step `index` of `run`, its texts whole.
+    WholeStep { workspace: String, run: String, index: usize } -> StepRead
+        = |ask| format!("/workspaces/{}/agent-runs/{}/steps/{}", encode(&ask.workspace), encode(&ask.run), ask.index);
+    /// Where a start the server holds stands.
+    HeldLaunch { workspace: String, project: String, launch: String } -> Launched
+        = |ask| format!("/workspaces/{}/projects/{}/launches/{}", encode(&ask.workspace), encode(&ask.project), encode(&ask.launch));
+    /// The lines of `run` just older than byte `before` (its cold window's `older`, then each page's own), on the channel
+    /// that answered its first window.
+    Before { workspace: String, channel: Channel, run: String, before: i64 } -> TranscriptPage
+        = |ask| {
+            let size = if ask.channel == Channel::Mirror { format!("&limit={FIRST_PAGE}") } else { String::new() };
+            format!("{}/transcript?before={}{size}", ask.channel.path(&ask.workspace, &ask.run), ask.before)
+        };
+}
+
+/// A message the server kept (202): whether it `waits` for something (« offline »: its computer to be back).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Kept {
+    #[serde(default)]
+    pub waits: String,
+}
+
+/// His message to `run` on the channel its stream is read on: the server keeps it and the run's stream then shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub workspace: String,
+    pub channel: Channel,
+    pub run: String,
+    pub text: String,
+    pub files: Vec<Attached>,
+    pub key: String,
+}
+
+impl Ask for Message {
+    type Answer = Kept;
+
+    fn path(&self) -> String {
+        format!("{}/messages", self.channel.path(&self.workspace, &self.run))
+    }
+
+    fn body(&self) -> Option<Body> {
+        let mut said = serde_json::json!({ "text": self.text });
+        // Left out when none: an older server refuses a field it does not know.
+        if !self.files.is_empty() {
+            said["files"] = serde_json::json!(self.files);
+        }
+        Some(Body::Json(said))
+    }
+
+    fn key(&self) -> Option<&str> {
+        Some(&self.key)
+    }
+}
+
+/// A conversation started in one of his projects with his first words; `request` makes a repeated press start it once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Launch {
+    pub workspace: String,
+    pub project: String,
+    pub text: String,
+    pub files: Vec<Attached>,
+    pub request: String,
+    /// The computer he picked (None: the best one), and the conversation that moves there with these words.
+    pub machine: Option<String>,
+    pub moves: Option<String>,
+}
+
+impl Ask for Launch {
+    type Answer = Launched;
+
+    fn path(&self) -> String {
+        list_path(&self.workspace, Some(&self.project))
+    }
+
+    fn body(&self) -> Option<Body> {
+        let mut said = serde_json::json!({ "text": self.text, "request_id": self.request });
+        if !self.files.is_empty() {
+            said["files"] = serde_json::json!(self.files);
+        }
+        for (field, value) in [("machine_id", &self.machine), ("moves", &self.moves)] {
+            if let Some(value) = value {
+                said[field] = serde_json::json!(value);
+            }
+        }
+        Some(Body::Json(said))
+    }
+}
+
+/// His message to a conversation his editor holds, gone on with in a copy of it on its computer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Continue {
+    pub workspace: String,
+    pub machine: String,
+    pub session: String,
+    /// The conversation he wrote it in.
+    pub from: String,
+    pub text: String,
+    pub files: Vec<Attached>,
+    pub request: String,
+}
+
+impl Ask for Continue {
+    type Answer = Launched;
+
+    fn path(&self) -> String {
+        format!("/workspaces/{}/machines/{}/agents/editor-sessions/{}/continue", encode(&self.workspace), encode(&self.machine), encode(&self.session))
+    }
+
+    fn body(&self) -> Option<Body> {
+        let mut said = serde_json::json!({ "text": self.text, "from_run": self.from, "request_id": self.request });
+        if !self.files.is_empty() {
+            said["files"] = serde_json::json!(self.files);
+        }
+        Some(Body::Json(said))
+    }
+}
+
+/// Whether a conversation of a project can start on a computer now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placed {
+    Ready,
+    NoFolder,
+    AgentsOff,
+    NoPrograms,
+    SignedOut,
+    Outdated,
+    Offline,
+    #[serde(other)]
+    Other,
+}
+
+/// One of his computers, for a project.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Placement {
+    pub machine_id: String,
+    pub name: String,
+    pub online: bool,
+    pub state: Placed,
+    /// The one a new conversation starts on by itself.
+    #[serde(default)]
+    pub best: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// What an agent runs with, as its bill reads it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Uses {
+    /// `subscription`, `local`, `metered_api`.
+    #[serde(default)]
+    pub charge: String,
+    #[serde(default)]
+    pub charge_words: String,
+    #[serde(default)]
+    pub charge_words_fr: String,
+}
+
+/// How a start went: its run, or the launch the server holds until it can start (its project put on a computer first).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct Launched {
+    #[serde(default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub launch_id: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    /// What is happening to a held one, in his words.
+    #[serde(default)]
+    pub said: Option<String>,
+    /// The message his editor's conversation keeps, read at its next step.
+    #[serde(default)]
+    pub kept_message: Option<String>,
+}
+
+impl Launched {
+    /// Whether a held start in `state` will never run.
+    pub fn over(state: &str) -> bool {
+        state == "failed"
+    }
+}
+
+/// A conversation deleted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Forget {
+    pub workspace: String,
+    pub run: String,
+}
+
+impl Ask for Forget {
+    type Answer = ();
+
+    fn path(&self) -> String {
+        format!("/workspaces/{}/project-conversations/{}", encode(&self.workspace), encode(&self.run))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Delete)
+    }
+
+    fn read(_: Reply) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// How hard an agent may think, the least first.
+pub const EFFORTS: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// What a conversation's next turn runs on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RunsOn {
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// The subscription's name, and the address of the account.
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub account: String,
+    /// One of `EFFORTS`; None: its role's.
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub next_model: Option<String>,
+}
+
+/// The effort of a conversation's next turns, as he sets it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effort {
+    pub workspace: String,
+    pub machine: String,
+    pub run: String,
+    pub level: String,
+}
+
+impl Ask for Effort {
+    type Answer = RunsOn;
+
+    fn path(&self) -> String {
+        format!("{}/effort", Channel::Pc(self.machine.clone()).path(&self.workspace, &self.run))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Put(serde_json::json!({ "effort": self.level })))
+    }
+}
+
+/// A model's id as a name: « claude-opus-5-5 » → « Opus 5.5 ».
+pub fn model_name(id: &str) -> String {
+    let own = id.rsplit('/').next().unwrap_or(id);
+    let own = own.strip_prefix("claude-").unwrap_or(own);
+    let figures = |part: &str| part.chars().all(|letter| letter.is_ascii_digit());
+    let mut words: Vec<String> = Vec::new();
+    // A date of eight figures says nothing to him.
+    for part in own.split('-').filter(|part| !part.is_empty() && !(part.len() == 8 && figures(part))) {
+        match words.last_mut() {
+            Some(last) if figures(part) && last.chars().all(|letter| letter.is_ascii_digit() || letter == '.') => *last = format!("{last}.{part}"),
+            _ if part.contains(|letter: char| "aeiouyAEIOUY".contains(letter)) => words.push(part[..1].to_uppercase() + &part[1..]),
+            _ => words.push(part.to_uppercase()),
+        }
+    }
+    if words.is_empty() { id.to_owned() } else { words.join(" ") }
+}
+
+/// An agent of a project's team.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Teammate {
+    pub id: String,
+    pub name: String,
+    /// The one he talks to.
+    #[serde(default)]
+    pub main: bool,
+}
+
+/// Who works on a project.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ProjectTeam {
+    #[serde(default)]
+    pub agents: Vec<Teammate>,
+}
+
+/// An agent at work told to stop.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stop {
+    pub workspace: String,
+    pub channel: Channel,
+    pub run: String,
+}
+
+impl Ask for Stop {
+    type Answer = ();
+
+    fn path(&self) -> String {
+        format!("{}/stop", self.channel.path(&self.workspace, &self.run))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Empty)
+    }
+
+    fn read(_: Reply) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+/// Where a workspace's conversations are listed: all of them, or one project's.
+fn list_path(workspace: &str, project: Option<&str>) -> String {
+    match project {
+        Some(project) => format!("/workspaces/{}/projects/{}/conversations", encode(workspace), encode(project)),
+        None => format!("/workspaces/{}/project-conversations", encode(workspace)),
+    }
+}
+
+/// The search that finds the conversations his agents started.
+pub const BY_AGENTS: &str = "by:agents";
+
+/// A list read's query: its words, its page's cursor, its size. A word `by:…` says whose conversations.
+fn list_query(query: &str, before: Option<DateTime<Utc>>, limit: Option<u32>) -> String {
+    let before = before.map(|before| before.to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
+    let (by, words): (Vec<&str>, Vec<&str>) = query.trim().split(' ').partition(|word| word.starts_with("by:"));
+    let (by, words) = (by.first().map(|by| format!("by={}", encode(&by[3..]))), Some(words.join(" ")).filter(|words| !words.is_empty()));
+    let parts = [limit.map(|limit| format!("limit={limit}")), before.map(|before| format!("before={}", encode(&before))), words.map(|words| format!("q={}", encode(&words))), by];
+    parts.into_iter().flatten().collect::<Vec<_>>().join("&")
+}
+
 /// `POST /v1/auth/window/token`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct WindowSession {
@@ -197,6 +1063,67 @@ pub struct WindowSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_sent_to_a_computer_name_it_only_when_he_picked_it() {
+        let launch = Launch { workspace: "w".into(), project: "p".into(), text: "go".into(), files: Vec::new(), request: "r".into(), machine: None, moves: None };
+        let said = |launch: &Launch| match launch.body() {
+            Some(Body::Json(said)) => said,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(said(&launch), serde_json::json!({ "text": "go", "request_id": "r" }));
+        let moved = Launch { machine: Some("m".into()), moves: Some("run".into()), ..launch };
+        assert_eq!(said(&moved), serde_json::json!({ "text": "go", "request_id": "r", "machine_id": "m", "moves": "run" }));
+        let copy = Continue { workspace: "w".into(), machine: "m".into(), session: "s".into(), from: "session:s@1".into(), text: "go".into(), files: Vec::new(), request: "r".into() };
+        assert_eq!(copy.path(), "/workspaces/w/machines/m/agents/editor-sessions/s/continue");
+    }
+
+    #[test]
+    fn a_worker_reads_alike_from_its_computer_and_from_the_server() {
+        let read = |row: serde_json::Value| serde_json::from_value::<Worker>(row).unwrap();
+        let there = read(serde_json::json!({"run_id": "r", "name": "app-engineer", "role": "app-engineer", "status": "running", "state": "working", "task": "Draw it", "started_at": 1.5, "last_at": null}));
+        let kept = read(serde_json::json!({"run_id": "r", "name": "Draw it", "role": "app-engineer", "label": "App engineer", "status": "working", "started_at": "1970-01-01T00:00:01.500Z"}));
+        for worker in [there, kept] {
+            assert_eq!((worker.called().as_str(), worker.does(), worker.stands(), worker.started_at), ("App engineer", "Draw it", Some(RunState::Working), Some(1.5)));
+        }
+    }
+
+    #[test]
+    fn a_list_read_carries_its_words_cursor_and_size() {
+        use chrono::TimeZone;
+        let at = Utc.with_ymd_and_hms(2026, 12, 2, 4, 10, 0).unwrap() + chrono::Duration::microseconds(5);
+        assert_eq!(list_query("", None, Some(200)), "limit=200");
+        assert_eq!(list_query("  déploie  logs ", Some(at), Some(200)), "limit=200&before=2026-12-02T04%3A10%3A00.000005Z&q=d%C3%A9ploie++logs");
+        assert_eq!(list_query("x", None, None), "q=x");
+        assert_eq!((list_query(BY_AGENTS, None, None).as_str(), list_query("by:agents x y", None, None).as_str()), ("by=agents", "q=x+y&by=agents"));
+        let counting = |project: Option<&str>| Counting { workspace: "w".into(), project: project.map(str::to_owned), query: "x".into() }.path();
+        assert_eq!((counting(None).as_str(), counting(Some("p")).as_str()), ("/workspaces/w/project-conversations/count?q=x", "/workspaces/w/projects/p/conversations/count?q=x"));
+    }
+
+    #[test]
+    fn a_model_is_named_as_he_knows_it() {
+        assert_eq!(["claude-opus-5-5", "anthropic/claude-haiku-4-5-20251001", "gpt-5.2-codex", "codex"].map(model_name), ["Opus 5.5", "Haiku 4.5", "GPT 5.2 Codex", "Codex"]);
+    }
+
+    #[test]
+    fn a_question_is_asked_on_the_channel_its_conversation_answered_on() {
+        let next = |channel| Next { workspace: "w".into(), channel, run: "r".into(), cursor: 7, seen: Some("a b".into()) }.path();
+        assert_eq!(next(Channel::Pc("m".into())), "/workspaces/w/machines/m/agents/r/events?cursor=7&wait=25&seen=a+b");
+        assert_eq!(next(Channel::Mirror), "/agent-runs/r/events?cursor=7&wait=25&seen=a+b");
+        let sent = Message { workspace: "w".into(), channel: Channel::Mirror, run: "r".into(), text: "ok".into(), files: Vec::new(), key: "k".into() };
+        assert_eq!((sent.path().as_str(), sent.body(), sent.key()), ("/agent-runs/r/messages", Some(Body::Json(serde_json::json!({"text": "ok"}))), Some("k")));
+        let with = Message { files: vec![Attached { key: "a.pdf".into(), name: "A b.pdf".into() }], ..sent };
+        assert_eq!(with.body(), Some(Body::Json(serde_json::json!({"text": "ok", "files": [{"key": "a.pdf", "name": "A b.pdf"}]}))));
+        assert_eq!(Upload { workspace: "w".into(), name: "A b.pdf".into(), bytes: vec![1] }.path(), "/workspaces/w/files?name=A+b.pdf");
+    }
+
+    #[test]
+    fn a_lines_picture_is_read_at_its_address_or_in_the_servers_copy_of_its_run() {
+        let line: TranscriptItem = serde_json::from_value(serde_json::json!({"at": 1.0, "kind": "step", "text": "", "media": [
+            {"name": "k.png", "label": "shot.png", "kind": "image", "src": "/v1/workspaces/w/x/media/k.png"}, {"name": "k.pdf", "label": "Plan.pdf", "kind": "file", "size": 12}]})).unwrap();
+        assert_eq!((line.media[0].bytes("r").path().as_str(), line.media[1].bytes("r").path().as_str()), ("/workspaces/w/x/media/k.png", "/agent-runs/r/media/k.pdf"));
+        assert_eq!((line.media[0].kind, line.media[1].kind), (MediaKind::Image, MediaKind::File));
+    }
 
     #[test]
     fn a_conversation_row_reads_with_unknown_fields_and_a_new_state_word() {

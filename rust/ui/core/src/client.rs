@@ -1,19 +1,30 @@
-//! The /v1 client a galaius UI reads through: one signed-in session, blocking calls (each UI runs them off its drawing
-//! thread), every answer typed (`api`).
+//! The /v1 client a galaius UI reads through: one signed-in session, every question a type of its own (`Ask`, in `api`)
+//! that names its path and its answer.
 
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
+use std::marker::PhantomData;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Bootstrap, Channel, Conversation, ConversationCount, StreamPage, StreamWindow, TranscriptPage};
+use crate::api::{Bootstrap, FirstPage, OldPage, StreamPage};
+use crate::platform::{Call, Kept, Pending, Platform, Reply, Store};
+use crate::state::Snapshot;
+use crate::tokens::Theme;
+use crate::words::Language;
 
 /// How long the server holds a stream read for news (s; it caps the hold at 25).
 pub const HOLD_SECONDS: u32 = 25;
+/// The longest a call waits for its answer: a held read answers within `HOLD_SECONDS`; past that the line is gone.
+pub const CALL_LIMIT: Duration = Duration::from_secs(HOLD_SECONDS as u64 + 15);
 /// The newest lines a conversation opens on, and the lines of each older page read as he scrolls up.
 pub const FIRST_PAGE: u32 = 150;
 /// The rows of one list page (the server's most).
@@ -23,19 +34,34 @@ pub const LIST_PAGE: u32 = 200;
 pub enum Error {
     /// The session is over (or never was): sign in again.
     SignedOut,
-    /// The server answered this status.
-    Refused(u16),
+    /// The server said no.
+    Refused(Refusal),
     /// No answer (offline, timed out).
     Network(String),
     /// An answer this client cannot read.
     Unreadable(String),
 }
 
+/// The server's no: its status, the name it gives the reason (« machine_offline »; empty: none), and the sentence it wrote
+/// for him, when it wrote one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refusal {
+    pub status: u16,
+    pub code: String,
+    pub said: Option<String>,
+}
+
+impl From<u16> for Refusal {
+    fn from(status: u16) -> Self {
+        Self { status, ..Self::default() }
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::SignedOut => f.write_str("signed out"),
-            Self::Refused(status) => write!(f, "the server answered {status}"),
+            Self::Refused(Refusal { status, code, said }) => write!(f, "the server answered {status} {code} {}", said.as_deref().unwrap_or_default()),
             Self::Network(why) => write!(f, "no answer from the server ({why})"),
             Self::Unreadable(why) => write!(f, "an answer this window cannot read ({why})"),
         }
@@ -44,13 +70,27 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl From<ureq::Error> for Error {
-    fn from(error: ureq::Error) -> Self {
-        match error {
-            ureq::Error::StatusCode(401) => Self::SignedOut,
-            ureq::Error::StatusCode(status) => Self::Refused(status),
-            ureq::Error::Json(why) => Self::Unreadable(why.to_string()),
-            other => Self::Network(other.to_string()),
+impl Error {
+    /// What the server answered instead: its status, its `code`, and its sentence for him (`said`, else `message`), each
+    /// where the answer says it (at its top, or under `detail`).
+    pub fn refusal(status: u16, body: &[u8]) -> Self {
+        let answer: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+        let word = |names: &[&str]| {
+            let found = [&answer, &answer["detail"]].into_iter().flat_map(|from| names.iter().map(move |name| &from[*name]));
+            found.filter_map(|word| word.as_str()).find(|word| !word.trim().is_empty()).map(str::to_owned)
+        };
+        match status {
+            401 => Self::SignedOut,
+            status => Self::Refused(Refusal { status, code: word(&["code"]).unwrap_or_default(), said: word(&["said", "message"]) }),
+        }
+    }
+
+    /// The status the server answered.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Refused(refusal) => Some(refusal.status),
+            Self::SignedOut => Some(401),
+            Self::Network(_) | Self::Unreadable(_) => None,
         }
     }
 }
@@ -68,6 +108,15 @@ impl Server {
     pub fn origin(&self) -> &str {
         let after_scheme = self.0.find("://").map_or(0, |at| at + 3);
         self.0[after_scheme..].find('/').map_or(&self.0, |end| &self.0[..after_scheme + end])
+    }
+
+    /// The page at `place`: an address of its own, or one of this server's (`/x`, `#x`).
+    pub fn page(&self, place: &str) -> String {
+        match place.chars().next() {
+            Some('/') => format!("{}{place}", self.origin()),
+            Some('#') => format!("{}/{place}", self.0),
+            _ => place.to_owned(),
+        }
     }
 
     /// The host part, as a file name.
@@ -109,27 +158,24 @@ pub struct Session {
 }
 
 impl Session {
-    /// Where this computer keeps the window's session of `server` (readable by its user alone).
-    pub fn path(server: &Server) -> Option<PathBuf> {
-        Some(config_dir()?.join("window").join(format!("{}.json", server.file_name())))
+    /// The session of a page `server` served: its cookie stays with the browser, the rest comes with the first read.
+    pub fn of_page(server: &Server) -> Self {
+        Self { server: server.clone(), cookie: String::new(), token: String::new(), csrf_token: String::new(), expires_at: DateTime::<Utc>::MAX_UTC }
     }
 
-    pub fn load(server: &Server) -> Option<Self> {
-        let session: Self = serde_json::from_slice(&fs::read(Self::path(server)?).ok()?).ok()?;
-        (session.expires_at > Utc::now()).then_some(session)
+    pub fn lives(&self) -> bool {
+        self.expires_at > Utc::now()
     }
 
-    pub fn save(&self) -> io::Result<()> {
-        let path = Self::path(&self.server).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no settings folder"))?;
-        write_private(&path, &serde_json::to_vec(self).map_err(io::Error::other)?)
+    /// The session gone, and what the window showed with it: the next person signing in sees none of it.
+    pub fn end(store: &impl Store, server: &Server) {
+        Self::forget(store, server);
+        Snapshot::forget(store, server);
     }
+}
 
-    /// The session gone, and what the window showed with it (`Snapshot`): the next person signing in sees none of it.
-    pub fn forget(server: &Server) {
-        for path in [Self::path(server), crate::state::Snapshot::path(server)].into_iter().flatten() {
-            let _ = fs::remove_file(path);
-        }
-    }
+impl Kept for Session {
+    const SUFFIX: &'static str = ".json";
 }
 
 /// `bytes` as the file at `path`, readable by its user alone, whole or not at all (written beside it, then renamed).
@@ -155,151 +201,288 @@ struct Renewal {
     session_expires_at: DateTime<Utc>,
 }
 
-/// The /v1 client of one session.
-#[derive(Clone)]
-pub struct Client {
-    agent: ureq::Agent,
-    session: Session,
+/// What a write carries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Body {
+    /// Posted.
+    Json(serde_json::Value),
+    /// Put: it takes the place of what was there.
+    Put(serde_json::Value),
+    /// Changed: only what it names.
+    Patch(serde_json::Value),
+    /// Taken away.
+    Delete,
+    /// A file's own bytes, put as they are.
+    File(Vec<u8>),
+    /// A sound (WAV), posted.
+    Sound(Vec<u8>),
+    /// Posted with nothing to say.
+    Empty,
 }
 
-impl Client {
-    pub fn new(session: Session) -> Self {
-        // A held stream read answers within `HOLD_SECONDS`; past that the line is gone.
-        let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(u64::from(HOLD_SECONDS) + 15))).build().into();
-        Self { agent, session }
+impl Body {
+    /// Its method, its type, its bytes.
+    fn sent(self) -> (&'static str, Option<&'static str>, Vec<u8>) {
+        match self {
+            Self::Json(value) => ("POST", Some("application/json"), value.to_string().into_bytes()),
+            Self::Put(value) => ("PUT", Some("application/json"), value.to_string().into_bytes()),
+            Self::Patch(value) => ("PATCH", Some("application/json"), value.to_string().into_bytes()),
+            Self::File(bytes) => ("PUT", Some("application/octet-stream"), bytes),
+            Self::Sound(bytes) => ("POST", Some("audio/wav"), bytes),
+            Self::Empty => ("POST", None, Vec::new()),
+            Self::Delete => ("DELETE", None, Vec::new()),
+        }
+    }
+}
+
+/// One question to the server: where it is asked, and the type of its answer. A read by default; one with a `body` is a
+/// write.
+pub trait Ask {
+    type Answer: DeserializeOwned + Send + 'static;
+
+    /// Its address under `/v1`.
+    fn path(&self) -> String;
+
+    fn body(&self) -> Option<Body> {
+        None
     }
 
-    pub fn session(&self) -> &Session {
-        &self.session
+    /// What makes a write tried again the same write, never a second one.
+    fn key(&self) -> Option<&str> {
+        None
     }
 
-    fn url(&self, path: &str) -> String {
-        format!("{}/v1{path}", self.session.server.as_str())
+    /// The version it changes: refused once there is a newer one.
+    fn over(&self) -> Option<&str> {
+        None
     }
 
-    fn cookie(&self) -> String {
-        format!("{}={}", self.session.cookie, self.session.token)
+    /// Its answer read from the reply.
+    fn read(reply: Reply) -> Result<Self::Answer, Error> {
+        reply.json()
+    }
+}
+
+/// What an answer is read as.
+pub trait Answer: DeserializeOwned + Send + 'static {}
+
+impl<A: DeserializeOwned + Send + 'static> Answer for A {}
+
+/// An answer nobody reads.
+pub type Done = serde::de::IgnoredAny;
+
+/// A question that is its address, what it carries and the type of its answer: the ones a place asks (`Reads::get`,
+/// `Reads::write`).
+pub struct Plain<A> {
+    path: String,
+    body: Option<Body>,
+    key: Option<String>,
+    over: Option<String>,
+    of: PhantomData<fn() -> A>,
+}
+
+impl<A> Plain<A> {
+    pub fn read(path: String) -> Self {
+        Self { path, body: None, key: None, over: None, of: PhantomData }
     }
 
-    pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, Error> {
-        let mut answer = self.agent.get(&self.url(path)).header("cookie", &self.cookie()).header("accept", "application/json").call()?;
-        Ok(answer.body_mut().with_config().limit(64 << 20).read_json()?)
+    /// Posted, it is one write however often it is sent.
+    pub fn write(path: String, body: Body) -> Self {
+        let key = matches!(body, Body::Json(_) | Body::Empty).then(|| random(18));
+        Self { path, body: Some(body), key, over: None, of: PhantomData }
     }
 
-    pub fn bootstrap(&self) -> Result<Bootstrap, Error> {
-        self.get("/bootstrap")
+    /// The same on that version alone.
+    pub fn over(self, version: &str) -> Self {
+        Self { over: Some(version.to_owned()), ..self }
+    }
+}
+
+impl<A: Answer> Ask for Plain<A> {
+    type Answer = A;
+
+    fn path(&self) -> String {
+        self.path.clone()
     }
 
-    /// His conversations as his « Tous » list says them, latest activity first: the page at or past `before` (the last
-    /// row's `updated_at`; None: the top), only the ones holding every word of `query` (the server searches every one).
-    pub fn conversations(&self, workspace: &str, query: &str, before: Option<DateTime<Utc>>) -> Result<Vec<Conversation>, Error> {
-        self.get(&format!("/workspaces/{}/project-conversations?{}", encode(workspace), list_query(query, before, Some(LIST_PAGE))))
+    fn body(&self) -> Option<Body> {
+        self.body.clone()
     }
 
-    /// How many rows that list holds in all.
-    pub fn conversation_count(&self, workspace: &str, query: &str) -> Result<u64, Error> {
-        self.get::<ConversationCount>(&format!("/workspaces/{}/project-conversations/count?{}", encode(workspace), list_query(query, None, None))).map(|counted| counted.count)
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
     }
 
-    /// The lines of `run` just older than byte `before` (its cold window's `older`, then each page's own), on the channel
-    /// that answered its first window.
-    pub fn older(&self, workspace: &str, channel: &Channel, run: &str, before: i64) -> Result<TranscriptPage, Error> {
-        self.get(&match channel {
-            Channel::Pc(machine) => format!("/workspaces/{}/machines/{}/agents/{}/transcript?before={before}", encode(workspace), encode(machine), encode(run)),
-            Channel::Mirror => format!("/agent-runs/{}/transcript?before={before}&limit={FIRST_PAGE}", encode(run)),
+    fn over(&self) -> Option<&str> {
+        self.over.as_deref()
+    }
+}
+
+/// An address made of `parts`, each as an address carries it.
+pub fn address(parts: &[&str]) -> String {
+    // A space there is never a plus.
+    parts.iter().map(|part| format!("/{}", encode(part).replace('+', "%20"))).collect()
+}
+
+/// The /v1 client of one session, on the platform it is asked from.
+#[derive(Clone)]
+pub struct Client<P> {
+    platform: P,
+    /// Shared by every copy of the client: a successor one of them reads serves them all.
+    session: Rc<RefCell<Session>>,
+    /// What the server words its answers in.
+    language: Rc<Cell<Language>>,
+}
+
+impl<P: Platform> Client<P> {
+    /// Signed in: the session kept from an earlier start, else (or when `again`) a new one, and what the server says of its
+    /// person.
+    pub async fn enter(platform: P, server: Server, theme: Theme, again: bool, shown: impl Fn(&str) + Send + 'static) -> Result<(Self, Bootstrap), Error> {
+        let kept = platform.keeps_session();
+        if again && kept {
+            Session::end(&platform, &server);
+        }
+        if let Some(session) = platform.session(&server).filter(|_| kept || !again) {
+            let client = Self::of(platform.clone(), session);
+            match client.open().await {
+                Err(Error::SignedOut) if kept => Session::end(&platform, &server),
+                Err(Error::SignedOut) => {}
+                opened => return opened.map(|bootstrap| (client, bootstrap)),
+            }
+        }
+        let session = platform.sign_in(&server, theme, shown).await?;
+        let client = Self::of(platform, session);
+        let bootstrap = client.open().await?;
+        Ok((client, bootstrap))
+    }
+
+    fn of(platform: P, session: Session) -> Self {
+        Self { language: Rc::new(Cell::new(platform.language())), platform, session: Rc::new(RefCell::new(session)) }
+    }
+
+    /// Who signed in, their session renewed when it ends within the hour.
+    async fn open(&self) -> Result<Bootstrap, Error> {
+        let bootstrap = self.sent(&crate::api::Boot).await?;
+        {
+            let mut session = self.session.borrow_mut();
+            session.csrf_token.clone_from(&bootstrap.csrf_token);
+            session.expires_at = bootstrap.session_expires_at;
+        }
+        if let Some(chosen) = bootstrap.account.locale.as_deref() {
+            self.language.set(Language::of(chosen));
+        }
+        if self.platform.keeps_session() && bootstrap.session_expires_at - Utc::now() < chrono::Duration::hours(1) {
+            self.renew().await?;
+        }
+        Ok(bootstrap)
+    }
+
+    /// `ask`'s answer; asked now, whenever it is awaited. Once the program that keeps the session has renewed it, the one
+    /// before is never sent again: used past the server's grace, it ends the whole session.
+    pub fn ask<A: Ask + 'static>(&self, ask: A) -> Pending<Result<A::Answer, Error>> {
+        let (client, held) = (self.clone(), self.session.borrow().token.clone());
+        let renewed = !self.platform.keeps_session() && self.successor(&held).is_some();
+        let sent = (!renewed).then(|| self.sent(&ask));
+        Box::pin(async move {
+            if let Some(sent) = sent {
+                match sent.await {
+                    Err(Error::SignedOut) => {}
+                    answer => return answer,
+                }
+            }
+            client.follow(&held).await?;
+            client.sent(&ask).await
         })
+    }
+
+    /// The session kept in the place of the one of token `held`, renewed by the program that keeps it.
+    fn successor(&self, held: &str) -> Option<Session> {
+        self.platform.session(&self.session.borrow().server).filter(|kept| kept.token != held)
+    }
+
+    /// Goes on with the successor of the session of token `held`; signed out when there is none.
+    async fn follow(&self, held: &str) -> Result<(), Error> {
+        let kept = self.successor(held).ok_or(Error::SignedOut)?;
+        // Another call may have followed it first.
+        if self.session.borrow().token != kept.token {
+            // Taken once the server has answered it: what a write proves itself with comes with that first read.
+            let next = Self::of(self.platform.clone(), kept);
+            next.open().await?;
+            self.session.replace(next.session.borrow().clone());
+        }
+        Ok(())
+    }
+
+    fn sent<A: Ask + 'static>(&self, ask: &A) -> Pending<Result<A::Answer, Error>> {
+        let mut call = self.call(&ask.path(), ask.body(), ask.key());
+        call.headers.extend(ask.over().map(|version| ("if-match", version.to_owned())));
+        self.platform.call(call, |reply| A::read(reply.taken()?))
+    }
+
+    fn call(&self, path: &str, body: Option<Body>, key: Option<&str>) -> Call {
+        let session = self.session.borrow();
+        let mut headers = vec![("accept", "application/json".to_owned()), ("accept-language", self.language.get().tag().to_owned()), ("cookie", format!("{}={}", session.cookie, session.token))];
+        let write = body.map(Body::sent);
+        if let Some((_, kind, _)) = &write {
+            headers.extend([("x-csrf-token", session.csrf_token.clone()), ("origin", session.server.origin().to_owned())]);
+            headers.extend(kind.map(|kind| ("content-type", kind.to_owned())));
+        }
+        headers.extend(key.map(|key| ("idempotency-key", key.to_owned())));
+        Call { url: format!("{}/v1{path}", session.server.as_str()), headers, write: write.map(|(method, _, bytes)| (method, bytes)) }
     }
 
     /// A conversation's newest page, and the channel it is read on through. The by-id read finds a PC run only while its
     /// PC still lists it (or the server keeps a copy); an older one is read on its PC's own route, as the platform's page
     /// reads it (visual-critic 7595fe80: 8 of 17 older conversations opened empty on that 404).
-    pub fn stream_page(&self, workspace: &str, run: &str, machine: Option<&str>) -> Result<StreamPage, Error> {
-        match self.get(&format!("/workspaces/{}/project-conversations/{}/events?page={FIRST_PAGE}", encode(workspace), encode(run))) {
-            Err(Error::Refused(404)) if machine.is_some() => {
-                let machine = machine.expect("checked");
-                let events = self.get(&format!("/workspaces/{}/machines/{}/agents/{}/events?wait=0", encode(workspace), encode(machine), encode(run)))?;
-                Ok(StreamPage { machine_id: Some(machine.to_owned()), events })
+    pub async fn first_page(self, workspace: String, run: String, machine: Option<String>) -> Result<StreamPage, Error> {
+        match (self.ask(FirstPage { workspace: workspace.clone(), run: run.clone() }).await, machine) {
+            (Err(error), Some(machine)) if error.status() == Some(404) => {
+                let events = self.ask(OldPage { workspace, machine: machine.clone(), run }).await?;
+                Ok(StreamPage { machine_id: Some(machine), events })
             }
-            read => read,
+            (read, _) => read,
         }
     }
 
-    /// The lines past `cursor`, the server holding the read until there are some (or `HOLD_SECONDS`).
-    pub fn stream_after(&self, workspace: &str, channel: &Channel, run: &str, cursor: i64, seen: Option<&str>) -> Result<StreamWindow, Error> {
-        let mut query = format!("cursor={cursor}&wait={HOLD_SECONDS}");
-        if let Some(seen) = seen.filter(|seen| !seen.is_empty()) {
-            query += &format!("&seen={}", encode(seen));
+    /// Its session traded for a successor before it ends (`POST /v1/auth/session/renew`), kept for the next start.
+    async fn renew(&self) -> Result<(), Error> {
+        let (renewal, cookies) = self.platform.call(self.call("/auth/session/renew", Some(Body::Empty), None), |reply| reply.taken().and_then(|reply| Ok((reply.json::<Renewal>()?, reply.cookies)))).await?;
+        let mut session = self.session.borrow_mut();
+        if let Some(cookies) = cookies {
+            let named = format!("{}=", session.cookie);
+            session.token = cookies.iter().find_map(|cookie| cookie.strip_prefix(&named)).ok_or_else(|| Error::Unreadable("a renewal without its cookie".into()))?.to_owned();
         }
-        let path = match channel {
-            Channel::Pc(machine) => format!("/workspaces/{}/machines/{}/agents/{}/events?{query}", encode(workspace), encode(machine), encode(run)),
-            Channel::Mirror => format!("/agent-runs/{}/events?{query}", encode(run)),
-        };
-        self.get(&path)
-    }
-
-    /// His message to `run` on the channel its stream is read on (`POST …/messages`): the server keeps it (202) and the run's
-    /// stream then shows it. `key` makes a send tried again the same message, never a second one.
-    pub fn send(&self, workspace: &str, channel: &Channel, run: &str, text: &str, key: &str) -> Result<(), Error> {
-        let path = match channel {
-            Channel::Pc(machine) => format!("/workspaces/{}/machines/{}/agents/{}/messages", encode(workspace), encode(machine), encode(run)),
-            Channel::Mirror => format!("/agent-runs/{}/messages", encode(run)),
-        };
-        self.agent
-            .post(&self.url(&path))
-            .header("cookie", &self.cookie())
-            .header("x-csrf-token", &self.session.csrf_token)
-            .header("origin", self.session.server.origin())
-            .header("idempotency-key", key)
-            .header("content-type", "application/json")
-            .send(serde_json::json!({ "text": text }).to_string().as_bytes())?;
+        (session.csrf_token, session.expires_at) = (renewal.csrf_token, renewal.session_expires_at);
+        let _ = session.save(&self.platform, &session.server);
         Ok(())
-    }
-
-    /// Its session traded for a successor before it ends (`POST /v1/auth/session/renew`), kept on disk.
-    pub fn renew(&mut self) -> Result<(), Error> {
-        let mut answer = self
-            .agent
-            .post(&self.url("/auth/session/renew"))
-            .header("cookie", &self.cookie())
-            .header("x-csrf-token", &self.session.csrf_token)
-            .header("origin", self.session.server.origin())
-            .send_empty()?;
-        let token = answer
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .find_map(|value| value.split(';').next()?.strip_prefix(&format!("{}=", self.session.cookie)).map(str::to_owned))
-            .ok_or_else(|| Error::Unreadable("a renewal without its cookie".into()))?;
-        let renewal: Renewal = answer.body_mut().read_json()?;
-        self.session = Session { token, csrf_token: renewal.csrf_token, expires_at: renewal.session_expires_at, ..self.session.clone() };
-        let _ = self.session.save();
-        Ok(())
-    }
-
-    /// Renewed when it ends within the hour.
-    pub fn renew_if_due(&mut self) -> Result<(), Error> {
-        if self.session.expires_at - Utc::now() < chrono::Duration::hours(1) { self.renew() } else { Ok(()) }
     }
 }
 
-/// A list read's query: its words, its page's cursor, its size.
-fn list_query(query: &str, before: Option<DateTime<Utc>>, limit: Option<u32>) -> String {
-    let mut parts = Vec::new();
-    if let Some(limit) = limit {
-        parts.push(format!("limit={limit}"));
-    }
-    if let Some(before) = before {
-        parts.push(format!("before={}", encode(&before.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))));
-    }
-    if !query.trim().is_empty() {
-        parts.push(format!("q={}", encode(query.trim())));
-    }
-    parts.join("&")
+/// `bytes` random bytes as base64url: a sign-in's secrets, a message's idempotency key.
+pub fn random(bytes: usize) -> String {
+    let mut buffer = vec![0u8; bytes];
+    getrandom::fill(&mut buffer).expect("the system's random source");
+    URL_SAFE_NO_PAD.encode(buffer)
 }
 
-pub(crate) fn encode(value: &str) -> String {
+/// A random identifier in the shape servers call a UUID (version 4).
+pub fn uuid() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the system's random source");
+    (bytes[6], bytes[8]) = (bytes[6] & 0x0f | 0x40, bytes[8] & 0x3f | 0x80);
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-")
+}
+
+/// `value` as an address carries it.
+pub fn encode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+/// What an address says of `name` (`#data?pc=x` of `pc`: `x`).
+pub fn said_of(address: &str, name: &str) -> Option<String> {
+    let (_, query) = address.split_once('?')?;
+    form_urlencoded::parse(query.as_bytes()).find(|(said, _)| said == name).map(|(_, value)| value.into_owned())
 }
 
 #[cfg(test)]
@@ -311,21 +494,102 @@ mod tests {
         let public = Server::from("https://galaius.example/plateform/");
         assert_eq!((public.as_str(), public.origin(), public.file_name().as_str()), ("https://galaius.example/plateform", "https://galaius.example", "galaius.example"));
         let local = Server::from("http://127.0.0.1:8817");
+        assert_eq!(["/x?y", "#connectors/z", "https://example.com/a"].map(|place| public.page(place)), ["https://galaius.example/x?y", "https://galaius.example/plateform/#connectors/z", "https://example.com/a"]);
         assert_eq!((local.origin(), local.file_name().as_str()), ("http://127.0.0.1:8817", "127.0.0.1_8817"));
     }
 
     #[test]
-    fn a_list_read_carries_its_words_cursor_and_size() {
-        use chrono::TimeZone;
-        let at = Utc.with_ymd_and_hms(2026, 12, 2, 4, 10, 0).unwrap() + chrono::Duration::microseconds(5);
-        assert_eq!(list_query("", None, Some(200)), "limit=200");
-        assert_eq!(list_query("  déploie  logs ", Some(at), Some(200)), "limit=200&before=2026-12-02T04%3A10%3A00.000005Z&q=d%C3%A9ploie++logs");
-        assert_eq!(list_query("x", None, None), "q=x");
+    fn an_address_carries_what_it_is_given_and_says_it_back() {
+        assert_eq!(address(&["workspaces", "a b", "x/y"]), "/workspaces/a%20b/x%2Fy");
+        let page = format!("#chat?project={}&settings=1", encode("p&q"));
+        assert_eq!((said_of(&page, "project").as_deref(), said_of(&page, "settings").as_deref(), said_of(&page, "team"), said_of("#chat", "project")), (Some("p&q"), Some("1"), None, None));
     }
 
     #[test]
-    fn a_status_becomes_signed_out_or_refused() {
-        assert_eq!(Error::from(ureq::Error::StatusCode(401)), Error::SignedOut);
-        assert_eq!(Error::from(ureq::Error::StatusCode(404)), Error::Refused(404));
+    fn a_session_known_by_its_cookie_alone_reads_back_from_its_file_and_lives() {
+        let session = Session { cookie: "name".into(), token: "word".into(), ..Session::of_page(&Server::from("https://galaius.example")) };
+        let back: Session = serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        assert!(back.lives());
+        assert_eq!(back, session);
+    }
+
+    /// A place whose session another program keeps, and the cookies sent from it: the server takes the token `new` alone.
+    #[derive(Clone, Default)]
+    struct Lodger(std::sync::Arc<std::sync::Mutex<(Option<Session>, Vec<String>)>>);
+
+    impl crate::platform::Transport for Lodger {
+        fn call<T: Send + 'static>(&self, call: Call, read: impl FnOnce(Reply) -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
+            let cookie = call.headers.iter().find(|(name, _)| *name == "cookie").map(|(_, value)| value.clone()).unwrap_or_default();
+            let known = cookie == "name=new";
+            self.0.lock().unwrap().1.push(cookie);
+            let body = br#"{"account":{"account_id":"a","email":"a@example.com"},"workspaces":[],"current_workspace_id":"w","csrf_token":"proof","session_expires_at":"2030-01-01T00:00:00Z"}"#;
+            let answer = read(Reply { status: if known { 200 } else { 401 }, body: if known { body.to_vec() } else { Vec::new() }, cookies: None });
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    impl Store for Lodger {
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            serde_json::to_vec(self.0.lock().unwrap().0.as_ref()?).ok()
+        }
+        fn write(&self, _: &str, _: &[u8]) -> io::Result<()> {
+            panic!("the session is another program's to write");
+        }
+        fn remove(&self, _: &str) {
+            panic!("the session is another program's to forget");
+        }
+    }
+
+    impl Platform for Lodger {
+        fn server(&self) -> Server {
+            Server::from("https://galaius.example")
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn since_start(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn keeps_session(&self) -> bool {
+            false
+        }
+        fn sign_in(&self, _: &Server, _: Theme, _: impl Fn(&str) + Send + 'static) -> Pending<Result<Session, Error>> {
+            Box::pin(std::future::ready(Err(Error::SignedOut)))
+        }
+        fn open(&self, _: &str) {}
+        fn hand(&self, _: &str, _: Vec<u8>) -> Result<(), Error> {
+            Ok(())
+        }
+        fn language(&self) -> crate::words::Language {
+            crate::words::Language::English
+        }
+    }
+
+    #[test]
+    fn a_session_renewed_by_the_program_that_keeps_it_is_followed_and_never_written_here() {
+        use futures_util::FutureExt;
+        let named = |token: &str| Session { cookie: "name".into(), token: token.into(), ..Session::of_page(&Server::from("https://galaius.example")) };
+        let place = Lodger::default();
+        let client = Client::of(place.clone(), named("old"));
+        let ask = |client: &Client<Lodger>| client.ask(crate::api::Boot);
+        // Nothing newer kept: it is over.
+        place.0.lock().unwrap().0 = Some(named("old"));
+        assert_eq!(ask(&client).now_or_never().unwrap().unwrap_err(), Error::SignedOut);
+        // A successor: a call already sent with the old one still comes through, the next goes with the new one at once.
+        let (first, second) = (ask(&client), ask(&client.clone()));
+        place.0.lock().unwrap().0 = Some(named("new"));
+        assert!(first.now_or_never().unwrap().is_ok() && second.now_or_never().unwrap().is_ok());
+        assert_eq!((client.session.borrow().token.as_str(), client.session.borrow().csrf_token.as_str()), ("new", "proof"));
+        place.0.lock().unwrap().1.clear();
+        assert!(ask(&client).now_or_never().unwrap().is_ok());
+        assert_eq!(place.0.lock().unwrap().1.len(), 1);
+        // Renewed while this client asked nothing: the old one, which would end the session, is never sent.
+        let idle = Client::of(place.clone(), named("old"));
+        place.0.lock().unwrap().1.clear();
+        assert!(ask(&idle).now_or_never().unwrap().is_ok());
+        assert!(place.0.lock().unwrap().1.iter().all(|sent| sent == "name=new"));
+        // Over for good: nothing of the kept session is forgotten here (`Lodger::remove` would panic).
+        place.0.lock().unwrap().0 = Some(named("gone"));
+        assert!(Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, |_| {}).now_or_never().unwrap().is_err());
     }
 }

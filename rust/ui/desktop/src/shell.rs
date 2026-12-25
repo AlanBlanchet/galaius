@@ -8,14 +8,16 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use galaius_ui_core::client::{write_private, Error, Server, Session};
+use galaius_ui_core::client::{Error, Server, Session};
+use galaius_ui_core::host::{Asked, Said as WindowSaid};
+use galaius_ui_core::platform::{Here, Kept as _, Platform as _};
 use galaius_ui_core::signin;
 use galaius_ui_core::tokens::{Theme, Tokens};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Icon, Window, WindowBuilder};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use wry::http::{HeaderMap, HeaderValue};
 #[cfg(target_os = "linux")]
@@ -24,8 +26,10 @@ use wry::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, 
 
 #[cfg(target_os = "linux")]
 use crate::dropped;
+use crate::remembered::{data_folder, Remembered, Screens};
 use crate::rules::{self, Goes, Said};
-use crate::words::Language;
+use crate::screens::{Heard, Opened};
+use crate::words::{Language, Words as _};
 use crate::{instance, pages, update};
 
 /// The header the app enters with: the session its sign-in gave it. A page cannot put a header on a navigation, so no
@@ -33,6 +37,11 @@ use crate::{instance, pages, update};
 const ENTER_WITH: &str = "x-galaius-window-session";
 const ICON: &[u8] = include_bytes!("../../window/brand/icon.svg");
 const ICON_SIDE: u32 = 128;
+/// Where the page waits behind the Rust screens: on no conversation.
+const HOME: &str = "home";
+/// How often the session the hidden web page renews is looked at while the Rust window lives on it: well within the time
+/// the server still takes the one before.
+const SESSION_LOOK: Duration = Duration::from_secs(60);
 
 /// What the window's loop is told, from the web view, the tray, the sign-in and the server's first answer.
 #[derive(Debug)]
@@ -61,6 +70,12 @@ enum Told {
     /// What the server's door said of a session the app did not sign in to: its token and its cookie's name when it
     /// is his (`learn_held`), none otherwise.
     Held(Option<(String, String)>),
+    /// Whether the server still takes the session kept (None: it did not answer).
+    Stands(Option<bool>),
+    /// The screens he chose in the tray's menu.
+    Choose(Screens),
+    /// From the Rust screens' window of that round.
+    Window(u64, Heard),
     Quit,
 }
 
@@ -85,6 +100,8 @@ struct App {
     language: Language,
     /// The computer's Galaius program was asked for a later version in this start: once, whatever a page asks again.
     updating: bool,
+    /// The word the later version kept is opened with, once this one has ended.
+    next: Option<String>,
     /// The server's build changed since the last start: the platform's page drops what it kept once it is drawn (a
     /// page still loading has nothing to ask it of).
     stale: bool,
@@ -95,46 +112,65 @@ struct App {
     by_password: bool,
     sign_in: u64,
     sign_in_page: Option<String>,
-    /// The session the next start enters with, as kept on disk (`kept_session`).
-    kept: Option<String>,
-    /// The name the server gives that session's cookie: told at the app's sign-in, or by its door for a session typed
-    /// into the server's card (`learn_held`). None: no session is read out of the web view.
-    named: Option<String>,
+    /// The session the next start enters with, as kept on disk: the one file the Rust screens read too. Its cookie's name
+    /// is told at the app's sign-in, or by the server's door for a session typed into its card (`learn_held`). None: no
+    /// session is read out of the web view.
+    kept: Option<Session>,
     /// The door is being asked about a session the app did not sign in to: one ask at a time.
     learning: bool,
     place: Option<String>,
+    /// The screens he chose, and their window while it is open (None: closed, or the web page is chosen).
+    screens: Screens,
+    opened: Option<Opened>,
+    /// Numbers those windows.
+    round: u64,
+    /// They could not be shown in this start: the web page is, until he chooses them again.
+    failed: bool,
+    /// That is still to be said to him, on the platform's page.
+    unsaid: bool,
+    /// They open once he is signed in.
+    once_in: bool,
+    /// Their open window waits for him to be signed in.
+    waiting: bool,
+    /// The place they were opened on from the web page: not having it leaves them where they are.
+    offered: Option<String>,
     /// When the program started, until its first platform page is drawn (said once on stderr).
     started: Option<std::time::Instant>,
     proxy: EventLoopProxy<Told>,
 }
 
-/// Where the app keeps what is its own: the web view's copy and the last theme.
-fn data_folder() -> Option<PathBuf> {
-    Some(dirs::data_dir()?.join("galaius").join("desktop"))
+/// The session of `server` kept between starts, readable by its user alone: the one every galaius window of this computer
+/// reads. The web view's own copy drops it when the app ends (the server's cookie lasts « this browser session »), and
+/// each renewal changes it: the app writes down the one the web view holds and enters with it at the next start.
+fn kept_session(server: &Server) -> Option<Session> {
+    // An earlier version kept it in a file of the app's own (its token, then its cookie's name): moved, once.
+    if let Some(before) = data_folder().map(|folder| folder.join(format!("session-{}", server.file_name()))) {
+        if let Ok(written) = std::fs::read_to_string(&before) {
+            let mut lines = written.lines().map(str::trim).filter(|line| !line.is_empty());
+            let moved = lines.next().zip(lines.next()).map(|(token, cookie)| session(server, token, cookie).save(&Here::default(), server));
+            if !matches!(moved, Some(Err(_))) {
+                let _ = std::fs::remove_file(before);
+            }
+        }
+    }
+    Here::default().session(server)
 }
 
-/// Where the app keeps the session of `server` between starts, readable by its user alone. The web view's own copy drops
-/// it when the app ends (the server's cookie lasts « this browser session »), and each renewal changes it: the app
-/// writes down the one the web view holds and enters with it at the next start.
-fn kept_session(server: &Server) -> Option<PathBuf> {
-    Some(data_folder()?.join(format!("session-{}", server.file_name())))
+/// Whether the server still takes `kept`; None: it did not answer.
+fn stands(kept: &Session) -> Option<bool> {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(6))).http_status_as_error(false).build().into();
+    let answer = agent.get(&format!("{}/v1/bootstrap", kept.server.as_str())).header("cookie", format!("{}={}", kept.cookie, kept.token)).call().ok()?;
+    Some(answer.status().as_u16() != 401)
+}
+
+/// A session known by its cookie alone: the server says the rest at its first read.
+fn session(server: &Server, token: &str, cookie: &str) -> Session {
+    Session { cookie: cookie.to_owned(), token: token.to_owned(), ..Session::of_page(server) }
 }
 
 /// Where the app keeps the place of `server`'s platform he was last on: the next start opens there.
 fn kept_place(server: &Server) -> Option<PathBuf> {
     Some(data_folder()?.join(format!("place-{}", server.file_name())))
-}
-
-fn kept_theme() -> Theme {
-    match data_folder().and_then(|folder| std::fs::read_to_string(folder.join("theme")).ok()).as_deref().map(str::trim) {
-        Some("dark") => Theme::Dark,
-        _ => Theme::Light,
-    }
-}
-
-/// The language the platform last drew in; before any page, the system's.
-fn kept_language() -> Language {
-    data_folder().and_then(|folder| std::fs::read_to_string(folder.join("language")).ok()).map_or_else(Language::system, |tag| Language::of(&tag))
 }
 
 /// A cookie the web view holds: its name, the host or domain it was set for, its value, and whether it is hidden from
@@ -232,6 +268,7 @@ let place=location.hash;
 const moved=()=>{{if(location.hash!==place){{place=location.hash;post({{kind:"place",place}})}}}};
 for(const name of["pushState","replaceState"]){{const own=history[name];history[name]=function(...said){{const done=own.apply(this,said);moved();return done}}}}
 addEventListener("hashchange",moved);addEventListener("popstate",moved);
+new PerformanceObserver(asked=>{{if(asked.getEntries().some(entry=>entry.name.endsWith("/auth/session/renew")))post({{kind:"renewed"}})}}).observe({{type:"resource"}});
 const tell=()=>{{
   const gate=Boolean(document.querySelector('a[href*="/auth/google/start"],form[action$="/auth/password"]'));
   if(!gate&&!document.querySelector('link[rel="manifest"]'))return;
@@ -264,7 +301,7 @@ impl App {
     fn enter(&mut self, view: &WebView) {
         self.showing = Showing::Loading;
         let mut headers = HeaderMap::new();
-        if let Some(token) = self.kept.as_deref().and_then(|token| HeaderValue::from_str(token).ok()) {
+        if let Some(token) = self.kept.as_ref().and_then(|kept| HeaderValue::from_str(&kept.token).ok()) {
             headers.insert(ENTER_WITH, token);
         }
         if let Err(error) = view.load_url_with_headers(&self.enter_address(), headers) {
@@ -292,19 +329,17 @@ impl App {
         });
     }
 
-    /// `token` is the session the next start enters with (None: none), written with its cookie's name (`named`) only
-    /// when it changed.
-    fn keep(&mut self, token: Option<String>) {
-        if token == self.kept {
+    /// `kept` is the session the next start enters with (None: none, and nothing of what it showed), written only when
+    /// it changed.
+    fn keep(&mut self, kept: Option<Session>) {
+        if kept == self.kept {
             return;
         }
-        if let Some(path) = kept_session(&self.server) {
-            let _ = match (&token, &self.named) {
-                (Some(token), Some(named)) => write_private(&path, format!("{token}\n{named}\n").as_bytes()),
-                _ => std::fs::remove_file(&path),
-            };
+        match &kept {
+            Some(kept) => drop(kept.save(&Here::default(), &self.server)),
+            None => Session::end(&Here::default(), &self.server),
         }
-        self.kept = token;
+        self.kept = kept;
     }
 
     /// The address of the platform page drawn, when it is the server's own: the only page whose cookies are looked at.
@@ -317,14 +352,12 @@ impl App {
     /// page drawn at the server's own address, under that one name (`rules::held_session`): no other site's cookie,
     /// whatever its name, becomes his session.
     fn keep_held(&mut self, view: &WebView) {
-        if self.kept.is_none() {
-            return;
-        }
-        let Some(named) = self.named.clone() else { return };
+        let Some(Session { cookie: named, token, .. }) = self.kept.clone() else { return };
         let Some(page) = self.platform_page(view) else { return };
         let cookies = held_cookies(view, &page);
         let held = rules::held_session(&self.origin, &named, cookies.iter().map(|(name, domain, value, _)| (name.as_str(), domain.as_deref(), value.as_str())))
-            .map(str::to_owned);
+            .filter(|held| *held != token)
+            .map(|held| session(&self.server, held, &named));
         if held.is_some() {
             self.keep(held);
         }
@@ -337,7 +370,7 @@ impl App {
     /// the one the door sends back under the very name the web view holds it (`rules::door_took`) is his session, kept
     /// from then on as a browser sign-in's is. Off the window's thread; the door's word comes back as `Told::Held`.
     fn learn_held(&mut self, view: &WebView) {
-        if self.learning || self.named.is_some() {
+        if self.learning || self.kept.is_some() {
             return;
         }
         let Some(page) = self.platform_page(view) else { return };
@@ -391,25 +424,197 @@ impl App {
         });
     }
 
+    /// Whether the Rust screens are the ones shown.
+    fn rust(&self) -> bool {
+        self.screens == Screens::Rust && !self.failed
+    }
+
+    /// The screens he uses to the front, on `place` if any.
+    fn front(&mut self, place: Option<String>, window: &Window, view: &WebView) {
+        if self.rust() && self.kept.is_some() {
+            return self.open_window(place, window, view);
+        }
+        self.once_in = self.rust();
+        self.show(window);
+        self.go(place, view);
+    }
+
+    /// The Rust screens' window, opened or already there, on `place` if any.
+    fn open_window(&mut self, place: Option<String>, window: &Window, view: &WebView) {
+        if self.opened.is_none() {
+            self.round += 1;
+            let (round, proxy) = (self.round, self.proxy.clone());
+            match Opened::start(&self.server, self.theme, round, move |heard| drop(proxy.send_event(Told::Window(round, heard)))) {
+                Ok(opened) => self.opened = Some(opened),
+                Err(error) => {
+                    eprintln!("galaius-desktop: the Rust screens did not start ({error})");
+                    self.place = place;
+                    return self.give_up(window, view);
+                }
+            }
+        }
+        if let Some(opened) = &mut self.opened {
+            // Kept until its first frame: a window that never draws leaves it to the web page.
+            if !opened.drawn {
+                self.place = place.clone().or(self.place.take());
+            }
+            opened.tell(&Asked::Open { place });
+        }
+    }
+
+    /// The Rust screens cannot be shown here: the web page is, where he was going, and says so.
+    fn give_up(&mut self, window: &Window, view: &WebView) {
+        (self.opened, self.failed, self.unsaid, self.waiting) = (None, true, true, false);
+        self.show(window);
+        let place = self.place.take();
+        self.go(place, view);
+        self.say_unsaid(view);
+    }
+
+    fn say_unsaid(&mut self, view: &WebView) {
+        if self.showing == Showing::Platform && std::mem::take(&mut self.unsaid) {
+            let _ = view.evaluate_script(&pages::said_over(self.theme, self.language, self.language.no_rust_screens()));
+        }
+    }
+
+    /// The web page on `place`, now or once it is drawn.
+    fn go(&mut self, place: Option<String>, view: &WebView) {
+        match place {
+            Some(place) if self.showing == Showing::Platform => self.open_place(view, &place),
+            place => self.place = place.or(self.place.take()),
+        }
+    }
+
+    /// He is signed in: the Rust window that waited for it goes on, or opens.
+    fn signed_in(&mut self, window: &Window, view: &WebView) {
+        let Some(kept) = &self.kept else { return };
+        if std::mem::take(&mut self.waiting) {
+            // Written again: the window may have found it gone.
+            let _ = kept.save(&Here::default(), &self.server);
+            if let Some(opened) = &mut self.opened {
+                opened.tell(&Asked::SignedIn);
+                if window.is_visible() {
+                    window.set_visible(!opened.drawn);
+                    opened.tell(&Asked::Open { place: None });
+                }
+            }
+        }
+        if std::mem::take(&mut self.once_in) && self.rust() {
+            let place = self.place.take();
+            self.open_window(place, window, view);
+        }
+    }
+
+    /// What the Rust screens' window says.
+    fn heard(&mut self, heard: Heard, window: &Window, view: &WebView, tray: bool) -> ControlFlow {
+        let Some(opened) = &mut self.opened else { return ControlFlow::Wait };
+        match heard {
+            Heard::Word(WindowSaid::Drawn) => {
+                opened.drawn = true;
+                self.place = None;
+                self.hide(window, view);
+                if let Some(started) = self.started.take() {
+                    eprintln!("galaius-desktop: the Rust screens are drawn {} ms after the program started", started.elapsed().as_millis());
+                }
+            }
+            Heard::Word(WindowSaid::Front { front }) => opened.front = front,
+            Heard::Word(WindowSaid::At { place }) => self.keep_place(rules::place(Some(&place))),
+            Heard::Word(WindowSaid::Elsewhere { place }) => {
+                if self.offered.take().as_ref() != Some(&place) {
+                    if let Some(place) = rules::place(Some(&place)) {
+                        self.show(window);
+                        self.go(Some(place), view);
+                    }
+                }
+            }
+            Heard::Word(WindowSaid::SignIn) => {
+                self.waiting = true;
+                match (&self.kept, self.showing) {
+                    // The window may have read it between two renewals, or lost the server for a moment: the server says.
+                    (Some(kept), _) => {
+                        let (kept, proxy) = (kept.clone(), self.proxy.clone());
+                        std::thread::spawn(move || drop(proxy.send_event(Told::Stands(stands(&kept)))));
+                    }
+                    (None, Showing::Gate | Showing::SigningIn) => self.show(window),
+                    // The page being asked for says it in a moment.
+                    (None, _) => {}
+                }
+            }
+            Heard::Late { .. } if opened.drawn => {}
+            Heard::Late { over: false } => self.show(window),
+            Heard::Late { over: true } => {
+                eprintln!("galaius-desktop: the Rust screens drew nothing in time");
+                self.give_up(window, view);
+            }
+            Heard::Ended => {
+                let (well, drawn) = (opened.end(), opened.drawn);
+                self.opened = None;
+                self.waiting = false;
+                if !(well && drawn) {
+                    eprintln!("galaius-desktop: the Rust screens ended by themselves");
+                    self.give_up(window, view);
+                } else if !tray && !window.is_visible() {
+                    return ControlFlow::Exit;
+                }
+            }
+        }
+        ControlFlow::Wait
+    }
+
+    /// He chose `screens` in the tray's menu: shown now, where he was, and at every start from now on.
+    fn choose(&mut self, screens: Screens, window: &Window, view: &WebView) {
+        self.screens.becomes(screens);
+        self.failed = false;
+        let place = rules::place(kept_place(&self.server).and_then(|path| std::fs::read_to_string(path).ok()).as_deref());
+        match screens {
+            Screens::Web => {
+                (self.opened, self.once_in, self.waiting) = (None, false, false);
+                self.show(window);
+                self.go(place, view);
+            }
+            Screens::Rust if self.opened.is_some() => self.front(None, window, view),
+            Screens::Rust => {
+                self.offered.clone_from(&place);
+                self.front(place, window, view);
+            }
+        }
+    }
+
+    /// The page out of sight. Behind the Rust screens it leaves the conversation it was on: what ends on a page it holds
+    /// open is marked read, and he is not reading it there.
+    fn hide(&self, window: &Window, view: &WebView) {
+        window.set_visible(false);
+        if self.opened.is_some() && self.showing == Showing::Platform {
+            self.open_place(view, HOME);
+        }
+    }
+
     fn show(&self, window: &Window) {
         window.set_visible(true);
         window.set_minimized(false);
         window.set_focus();
     }
 
-    fn told(&mut self, told: Told, window: &Window, view: &WebView) -> ControlFlow {
+    fn told(&mut self, told: Told, window: &Window, view: &WebView, tray: bool) -> ControlFlow {
         match told {
-            Told::Open(place) => {
-                self.show(window);
-                match place {
-                    Some(place) if self.showing == Showing::Platform => self.open_place(view, &place),
-                    place => self.place = place.or(self.place.take()),
+            // Opened again with a later version kept: that one opens, on the same place.
+            Told::Open(place) if !window.is_visible() && self.opened.is_none() && update::waits() => {
+                self.keep_held(view);
+                self.next = Some(rules::place_word(place.as_deref()));
+                return ControlFlow::Exit;
+            }
+            Told::Open(place) => self.front(place, window, view),
+            Told::Choose(screens) => self.choose(screens, window, view),
+            Told::Window(round, heard) => {
+                if self.opened.as_ref().is_some_and(|opened| opened.round == round) {
+                    return self.heard(heard, window, view, tray);
                 }
             }
             Told::Page(Said::Page { gate: false, theme, lang }) => {
                 self.keep_language(lang.as_deref());
-                if let Some(started) = self.started.take() {
+                if let Some(started) = &self.started {
                     eprintln!("galaius-desktop: the platform is drawn {} ms after the program started", started.elapsed().as_millis());
+                    self.started = self.started.filter(|_| self.opened.is_some());
                 }
                 (self.showing, self.was_in, self.by_password) = (Showing::Platform, true, false);
                 if std::mem::take(&mut self.stale) {
@@ -417,33 +622,44 @@ impl App {
                 }
                 self.keep_held(view);
                 self.learn_held(view);
-                self.keep_theme(theme.as_deref());
-                if let Some(place) = self.place.take() {
-                    self.open_place(view, &place);
+                self.theme.becomes(Remembered::of(theme.as_deref()));
+                // No session, and no card of the server's to sign in on: the page itself says what it has to.
+                if self.waiting && self.kept.is_none() {
+                    self.show(window);
                 }
+                // The Rust window still opening may yet leave his place to this page (`give_up`).
+                if self.opened.as_ref().is_none_or(|opened| opened.drawn) {
+                    if let Some(place) = self.place.take() {
+                        self.open_place(view, &place);
+                    }
+                }
+                self.say_unsaid(view);
             }
             Told::Page(Said::Page { gate: true, theme, lang }) => {
                 self.keep_language(lang.as_deref());
-                self.keep_theme(theme.as_deref());
+                self.theme.becomes(Remembered::of(theme.as_deref()));
                 // The session the app held is over (or was never one): the next start asks with none.
                 self.keep(None);
-                self.named = None;
                 self.keep_place(None);
                 self.showing = Showing::Gate;
                 if !self.was_in && !self.by_password {
                     self.sign_in();
+                } else if self.waiting {
+                    self.show(window);
                 }
             }
             Told::Page(Said::Notify { title, body, link }) => {
-                if !(window.is_visible() && window.is_focused()) {
+                if !(window.is_visible() && window.is_focused() || self.opened.as_ref().is_some_and(|opened| opened.front)) {
                     notify(&title, &body, rules::place(link.as_deref()), self.language, self.proxy.clone());
                 }
             }
             Told::Page(Said::Place { place }) => {
-                if self.showing == Showing::Platform {
+                // Hidden behind the Rust screens, the page is not where he is.
+                if self.showing == Showing::Platform && window.is_visible() {
                     self.keep_place(rules::place(Some(&place)));
                 }
             }
+            Told::Page(Said::Renewed) => self.keep_held(view),
             Told::Page(Said::Reopen) => match (&self.sign_in_page, self.showing) {
                 (Some(page), Showing::SigningIn) => {
                     let _ = signin::open_browser(page);
@@ -462,15 +678,16 @@ impl App {
             }
             Told::SignInPage(page) => {
                 self.showing = Showing::SigningIn;
+                self.show(window);
                 let _ = view.load_html(&pages::signing_in(self.theme, self.language, &page));
                 self.sign_in_page = Some(page);
             }
             Told::SignedIn(session) => {
                 self.by_password = false;
-                self.named = Some(session.cookie);
-                self.keep(Some(session.token));
+                self.keep(Some(session));
                 self.enter(view);
                 self.show(window);
+                self.signed_in(window, view);
             }
             Told::SignInFailed(round, why) => {
                 if round == self.sign_in && self.showing == Showing::SigningIn {
@@ -532,7 +749,7 @@ impl App {
                 self.learning = false;
                 // No sign-in of the app's own since, and the platform page still runs with that very session (he may
                 // have signed out and in again while the door was asked).
-                if let (Some((token, named)), None, Some(page)) = (his, &self.named, self.platform_page(view)) {
+                if let (Some((token, named)), None, Some(page)) = (his, &self.kept, self.platform_page(view)) {
                     let cookies = held_cookies(view, &page);
                     let held = rules::held_session(
                         &self.origin,
@@ -540,13 +757,20 @@ impl App {
                         cookies.iter().map(|(name, domain, value, _)| (name.as_str(), domain.as_deref(), value.as_str())),
                     );
                     if held == Some(token.as_str()) {
-                        self.named = Some(named);
-                        self.keep(Some(token));
+                        self.keep(Some(session(&self.server, &token, &named)));
+                        self.signed_in(window, view);
                     }
                 }
             }
+            Told::Stands(Some(false)) => {
+                // Over: its page is asked again with none, and shows the server's sign-in card.
+                self.keep(None);
+                self.enter(view);
+            }
+            Told::Stands(_) => self.signed_in(window, view),
             Told::Quit => {
                 self.keep_held(view);
+                self.opened = None;
                 return ControlFlow::Exit;
             }
         }
@@ -575,22 +799,8 @@ impl App {
     }
 
     fn keep_language(&mut self, said: Option<&str>) {
-        let Some(language) = said.filter(|tag| !tag.trim().is_empty()).map(Language::of) else { return };
-        if language != self.language {
-            self.language = language;
-            if let Some(folder) = data_folder() {
-                let _ = std::fs::write(folder.join("language"), language.tag());
-            }
-        }
-    }
-
-    fn keep_theme(&mut self, said: Option<&str>) {
-        let theme = if said == Some("dark") { Theme::Dark } else { Theme::Light };
-        if theme != self.theme {
-            self.theme = theme;
-            if let Some(folder) = data_folder() {
-                let _ = std::fs::write(folder.join("theme"), theme.name());
-            }
+        if said.is_some_and(|tag| !tag.trim().is_empty()) {
+            self.language.becomes(Remembered::of(said));
         }
     }
 
@@ -632,36 +842,62 @@ fn download_path(suggested: &std::path::Path) -> Option<PathBuf> {
     (0..1000).map(|n| folder.join(if n == 0 { name.clone() } else { format!("{stem} ({n}){extension}") })).find(|path| !path.exists())
 }
 
-/// The tray icon and its menu: the window again, or the end of the app. None where the desktop has no tray.
-fn tray(pixels: Option<Vec<u8>>, language: Language, proxy: EventLoopProxy<Told>) -> Option<TrayIcon> {
-    let built = std::panic::catch_unwind(move || {
-        let (open, quit) = (MenuItem::new(language.open_app(), true, None), MenuItem::new(language.quit(), true, None));
-        let menu = Menu::new();
-        menu.append_items(&[&open, &PredefinedMenuItem::separator(), &quit]).ok()?;
-        let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Galaius").with_menu_on_left_click(false);
-        if let Some(icon) = pixels.and_then(|pixels| tray_icon::Icon::from_rgba(pixels, ICON_SIDE, ICON_SIDE).ok()) {
-            builder = builder.with_icon(icon);
-        }
-        let tray = builder.build().ok()?;
-        let (open, quit) = (open.id().clone(), quit.id().clone());
-        let menu_proxy = proxy.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            let _ = if event.id == open {
-                menu_proxy.send_event(Told::Open(None))
-            } else if event.id == quit {
-                menu_proxy.send_event(Told::Quit)
-            } else {
-                Ok(())
-            };
-        }));
-        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-                let _ = proxy.send_event(Told::Open(None));
+/// The tray icon, and the marks of its menu's choice.
+struct Tray {
+    _icon: TrayIcon,
+    choices: [(Screens, CheckMenuItem); 2],
+}
+
+impl Tray {
+    /// The tray icon and its menu: the window again, which screens it shows, or the end of the app. None where the desktop
+    /// has no tray.
+    fn new(pixels: Option<Vec<u8>>, language: Language, screens: Screens, proxy: EventLoopProxy<Told>) -> Option<Self> {
+        let built = std::panic::catch_unwind(move || {
+            let (open, quit) = (MenuItem::new(language.open_app(), true, None), MenuItem::new(language.quit(), true, None));
+            let choices = [(Screens::Web, language.web_screens()), (Screens::Rust, language.rust_screens())]
+                .map(|(choice, words)| (choice, CheckMenuItem::new(words, true, choice == screens, None)));
+            let menu = Menu::new();
+            let line = PredefinedMenuItem::separator;
+            menu.append_items(&[&open, &line(), &choices[0].1, &choices[1].1, &line(), &quit]).ok()?;
+            let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Galaius").with_menu_on_left_click(false);
+            if let Some(icon) = pixels.and_then(|pixels| tray_icon::Icon::from_rgba(pixels, ICON_SIDE, ICON_SIDE).ok()) {
+                builder = builder.with_icon(icon);
             }
-        }));
-        Some(tray)
-    });
-    built.ok().flatten()
+            let icon = builder.build().ok()?;
+            let (open, quit) = (open.id().clone(), quit.id().clone());
+            let pressed = choices.each_ref().map(|(choice, item)| (item.id().clone(), *choice));
+            let menu_proxy = proxy.clone();
+            MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+                let told = if event.id == open {
+                    Some(Told::Open(None))
+                } else if event.id == quit {
+                    Some(Told::Quit)
+                } else {
+                    pressed.iter().find(|(id, _)| *id == event.id).map(|(_, choice)| Told::Choose(*choice))
+                };
+                if let Some(told) = told {
+                    let _ = menu_proxy.send_event(told);
+                }
+            }));
+            TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                    let _ = proxy.send_event(Told::Open(None));
+                }
+            }));
+            Some(Self { _icon: icon, choices })
+        });
+        built.ok().flatten()
+    }
+
+    /// `screens` alone is marked (a press marks or clears its own line by itself). Marking a line may count as a press of
+    /// it: only a mark that is wrong is touched.
+    fn mark(&self, screens: Screens) {
+        for (choice, item) in &self.choices {
+            if item.is_checked() != (*choice == screens) {
+                item.set_checked(*choice == screens);
+            }
+        }
+    }
 }
 
 /// Opens the app on `server` and runs until he quits. `held`: this start's place as the one app; `place`: where the
@@ -672,12 +908,17 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     gtk::glib::set_prgname(Some("galaius"));
     let event_loop = EventLoopBuilder::<Told>::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let (theme, language) = (kept_theme(), kept_language());
+    let (theme, language, screens) = (Theme::recalled(), Language::recalled(), Screens::recalled());
+    let kept = kept_session(&server);
+    // The Rust screens stand in for the window: it is made all the same, hidden, its page keeping the session and the
+    // notifications.
+    let rust = screens == Screens::Rust && kept.is_some();
     let pixels = icon_pixels();
     let window = WindowBuilder::new()
         .with_title("Galaius")
         .with_inner_size(LogicalSize::new(1280.0, 820.0))
         .with_min_inner_size(LogicalSize::new(380.0, 560.0))
+        .with_visible(!rust)
         .with_window_icon(pixels.clone().and_then(|pixels| Icon::from_rgba(pixels, ICON_SIDE, ICON_SIDE).ok()))
         .build(&event_loop)
         .map_err(|error| format!("no window ({error})"))?;
@@ -875,18 +1116,15 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     mark("the web view stands");
     // The window and its web view stand: this program starts well, whatever the server answers.
     update::started_well();
-    // The session kept by the last start, and its cookie's name: the two lines of the file.
-    let written = kept_session(&server).and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
-    let mut lines = written.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned);
-    let (kept, named) = (lines.next(), lines.next());
-    // Where he was at the last end, unless this start's word names a place.
-    let place = place.or_else(|| rules::place(std::fs::read_to_string(kept_place(&server)?).ok().as_deref()));
+    // Where he was at the last end, unless this start's word names a place. The Rust screens come back to theirs.
+    let place = place.or_else(|| rules::place(std::fs::read_to_string(kept_place(&server).filter(|_| !rust)?).ok().as_deref()));
     let mut app = App {
         server: server.clone(),
         origin: origin.clone(),
         theme,
         language,
         updating: false,
+        next: None,
         stale: false,
         showing: Showing::Loading,
         was_in: false,
@@ -894,12 +1132,20 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         sign_in: 0,
         sign_in_page: None,
         kept,
-        named,
         learning: false,
-        place,
+        place: None,
+        screens,
+        opened: None,
+        round: 0,
+        failed: false,
+        unsaid: false,
+        once_in: false,
+        waiting: false,
+        offered: None,
         started: Some(started),
         proxy: proxy.clone(),
     };
+    app.front(place, &window, &view);
     app.enter(&view);
     held.listen({
         let proxy = proxy.clone();
@@ -909,29 +1155,65 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     });
     update::look(server);
 
-    let mut tray_icon: Option<TrayIcon> = None;
-    event_loop.run(move |event, _, flow| {
+    let mut tray: Option<Tray> = None;
+    let mut look = std::time::Instant::now() + SESSION_LOOK;
+    #[cfg(target_os = "macos")]
+    let mut docked = true;
+    event_loop.run(move |event, _target, flow| {
         *flow = ControlFlow::Wait;
         match event {
             // The tray is made once the loop runs (the desktop's toolkit is up by then).
-            Event::NewEvents(StartCause::Init) => tray_icon = tray(pixels.clone(), language, proxy.clone()),
+            Event::NewEvents(StartCause::Init) => tray = Tray::new(pixels.clone(), language, screens, proxy.clone()),
             // Closed with a tray, the app stays: its notifications still come, the tray opens it again.
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 app.keep_held(&view);
-                if tray_icon.is_some() {
-                    window.set_visible(false);
+                if tray.is_some() || app.opened.is_some() {
+                    app.hide(&window, &view);
                 } else {
                     *flow = ControlFlow::Exit;
                 }
             }
             // He looks elsewhere: the session is written down as it is now (a start after a power cut still enters).
             Event::WindowEvent { event: WindowEvent::Focused(false), .. } => app.keep_held(&view),
-            Event::UserEvent(told) => *flow = app.told(told, &window, &view),
+            Event::UserEvent(told) => {
+                *flow = app.told(told, &window, &view, tray.is_some());
+                if let Some(tray) = &tray {
+                    tray.mark(app.screens);
+                }
+            }
+            // A `galaius:` link and a press on the dock's icon come to a Mac's app as events, not as a start.
+            #[cfg(target_os = "macos")]
+            Event::Opened { urls } => {
+                for url in urls {
+                    let _ = proxy.send_event(Told::Open(rules::word_place(url.as_str())));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Event::Reopen { .. } => drop(proxy.send_event(Told::Open(None))),
             _ => {}
         }
+        // On a Mac's dock, one icon: the window's he sees.
+        #[cfg(target_os = "macos")]
+        if docked != (window.is_visible() || app.opened.is_none()) {
+            use tao::platform::macos::{ActivationPolicy, EventLoopWindowTargetExtMacOS};
+            docked = !docked;
+            _target.set_activation_policy_at_runtime(if docked { ActivationPolicy::Regular } else { ActivationPolicy::Accessory });
+        }
         if *flow == ControlFlow::Exit {
-            tray_icon.take();
+            tray.take();
             instance::release();
+            if let Some(word) = app.next.take() {
+                // Back here only when it could not start: this version opens, as at any start.
+                update::hand_over(&[word.clone().into()]);
+                let _ = std::env::current_exe().and_then(|own| std::process::Command::new(own).arg(word).spawn());
+            }
+        } else if app.opened.is_some() {
+            let now = std::time::Instant::now();
+            if now >= look {
+                look = now + SESSION_LOOK;
+                app.keep_held(&view);
+            }
+            *flow = ControlFlow::WaitUntil(look);
         }
     });
 }
