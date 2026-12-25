@@ -9,6 +9,7 @@ pub mod host;
 pub mod identity;
 pub mod lists;
 pub mod making;
+pub mod pcs;
 pub mod merge;
 pub mod platform;
 pub mod reads;

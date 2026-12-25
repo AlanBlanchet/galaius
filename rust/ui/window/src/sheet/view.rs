@@ -15,7 +15,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Act, Deed, Errand, Face, Field, Item, Key, Line, Meter, On, Page, Part, Place, Put, Shape, Tone, Word, Writing};
+use super::{Act, Deed, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Page, Part, Place, Put, Shape, Tone, Word, Writing};
 use crate::board::{Leads, Press};
 use crate::brand::{Logos, Worn};
 use crate::kit::Drawn;
@@ -25,10 +25,14 @@ use crate::words::{fill, Language, Words as _};
 
 /// The list beside a place's parts, a line's face, and how wide a meter is.
 const ASIDE: f32 = 320.0;
+/// A key with more letters than this goes under its line on a phone.
+const LONG: usize = 14;
 const FACE: f32 = 24.0;
 const METER: f32 = 88.0;
 /// The question he answers first.
 const QUESTION: f32 = 460.0;
+/// What stands over the page.
+const OVER: f32 = 640.0;
 
 /// What the window gives each of its places.
 #[derive(Clone)]
@@ -70,6 +74,8 @@ pub struct Sheet<P: Place> {
     reading: HashMap<String, Task<()>>,
     errors: HashMap<String, Error>,
     written: HashMap<String, Written>,
+    /// What closes what stands over the page, as last drawn.
+    close: Act<P::Data>,
     /// What Enter does in each field, as last drawn.
     enters: HashMap<String, Act<P::Data>>,
     busy: HashSet<String>,
@@ -82,6 +88,8 @@ pub struct Sheet<P: Place> {
     /// Where he was on each page of it.
     scrolls: HashMap<String, ScrollHandle>,
     logos: Entity<Logos>,
+    /// The window is a phone's.
+    narrow: bool,
     /// Numbers what is drawn.
     drawn: usize,
 }
@@ -105,6 +113,7 @@ impl<P: Place> Sheet<P> {
             reading: HashMap::new(),
             errors: HashMap::new(),
             written: HashMap::new(),
+            close: Act::Rest,
             enters: HashMap::new(),
             busy: HashSet::new(),
             refused: None,
@@ -113,6 +122,7 @@ impl<P: Place> Sheet<P> {
             copied: None,
             scrolls: HashMap::new(),
             logos,
+            narrow: false,
             drawn: 0,
         }
     }
@@ -127,7 +137,7 @@ impl<P: Place> Sheet<P> {
 
     fn on<R>(&self, narrow: bool, cx: &App, of: impl FnOnce(&On<P::Data>) -> R) -> R {
         let fields = self.fields(cx);
-        of(&On { data: &self.data, address: &self.address, language: self.ground.language, now: Utc::now(), narrow, fields: &fields, busy: &self.busy, errors: &self.errors, me: &self.ground.me })
+        of(&On { data: &self.data, address: &self.address, language: self.ground.language, now: Utc::now(), narrow, fields: &fields, busy: &self.busy, errors: &self.errors, me: &self.ground.me, workspace: self.ground.reads.as_ref().map_or("", HisReads::workspace) })
     }
 
     fn fields(&self, cx: &App) -> HashMap<String, String> {
@@ -137,7 +147,7 @@ impl<P: Place> Sheet<P> {
     /// What it reads where he is: the ones not under way begin, the ones of another page end.
     fn settle(&mut self, cx: &mut Context<Self>) {
         let Some(reads) = self.ground.reads.clone() else { return };
-        let wanted = self.on(false, cx, P::reads);
+        let wanted = self.on(self.narrow, cx, P::reads);
         self.reading.retain(|key, _| wanted.iter().any(|read| read.key == *key));
         self.errors.retain(|key, _| wanted.iter().any(|read| read.key == *key));
         for read in wanted {
@@ -183,6 +193,7 @@ impl<P: Place> Sheet<P> {
             Act::Go(address) if P::draws(address) => self.go(address.clone(), cx),
             Act::Go(address) => cx.emit(Leads::Go(address.clone())),
             Act::Web(address) => self.ground.here.open(&self.ground.here.server().page(address)),
+            Act::Out(address) => self.ground.here.open(address),
             Act::Project(project) => cx.emit(Leads::To(Press::Project(project.clone()), String::new())),
             Act::Conversation(run, title) => cx.emit(Leads::To(Press::Conversation(run.clone()), title.clone())),
             Act::Copy(words) => {
@@ -236,7 +247,10 @@ impl<P: Place> Sheet<P> {
                         sheet.press(&after.act, window, cx);
                     }
                     Err(Error::SignedOut) => cx.emit(Leads::SignedOut),
-                    Err(error) => sheet.refused = Some((deed.key.clone(), error_words(&error, false, sheet.ground.language))),
+                    Err(error) => {
+                        sheet.refused = Some((deed.key.clone(), error_words(&error, false, sheet.ground.language)));
+                        sheet.again(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -271,18 +285,25 @@ impl<P: Place> Sheet<P> {
         let words: SharedString = if copied { self.ground.language.copied_answer().into() } else { key.words.clone().into() };
         let tint = if key.danger { colour.danger } else if key.lit { colour.primary_text } else { colour.text_strong };
         let icon = if copied { Some(IconName::Check) } else { key.icon };
-        let drawn = if let Some(icon) = icon.filter(|_| key.small) {
+        let drawn = if let Some(on) = key.switch {
+            let ground = if on { colour.primary } else { colour.border_strong };
+            let track = div().flex_none().w(px(40.0)).h(px(20.0)).p(px(2.0)).rounded_full().bg(ground).flex().when(on, |track| track.justify_end()).child(div().size(px(16.0)).rounded_full().bg(colour.panel));
+            div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.hover)).child(track).child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text).child(words))
+        } else if let Some(icon) = icon.filter(|_| key.small) {
             let edge = if self.going(&key.act) { IconName::LoaderCircle } else { icon };
             div().id(id).flex_none().size(px(36.0)).flex().items_center().justify_center().rounded(size.radius_control).cursor_pointer().when(key.lit, |key| key.bg(colour.primary_ground)).hover(move |style| style.bg(colour.strong)).child(self.icon(edge, 18.0, tint)).tooltip(move |_, cx| cx.new(|_| Said(words.to_string(), px(0.0))).into())
         } else {
             let ink = if key.strong && !off { colour.on_primary } else { tint };
-            self.button(id, "", key.strong && !off)
+            // One that does nothing now stays still under the pointer.
+            let ground = if off { div().id(id).flex().items_center().justify_center().rounded(size.radius_control).border_1().border_color(colour.border).bg(colour.panel).text_color(colour.text_strong) } else { self.button(id, "", key.strong) };
+            ground
                 .flex_none()
                 .h(px(36.0))
                 .px(size.s12)
                 .font_weight(FontWeight::SEMIBOLD)
+                .when(key.lit && !key.strong, |key| key.bg(colour.primary_ground).border_color(colour.primary_border))
                 .when(key.danger && !key.strong, |key| key.border_color(colour.danger).text_color(colour.danger))
-                .when(key.strong && off, |key| key.bg(colour.primary_ground).border_0().text_color(colour.text_weak).hover(move |style| style.bg(colour.primary_ground)))
+                .when(key.strong && off, |key| key.bg(colour.primary_ground).border_0().text_color(colour.text_weak))
                 .children(icon.map(|icon| self.icon(icon, 16.0, ink).mr(size.s8)))
                 .child(words)
         };
@@ -309,7 +330,7 @@ impl<P: Place> Sheet<P> {
             Tone::Bad => colour.danger_ground,
             Tone::Quiet => colour.panel,
         };
-        let words = div().min_w_0().text_color(tint).child(word.words.clone());
+        let words = div().min_w_0().text_color(tint).when(word.framed && word.tone == Tone::Good, |word| word.child(self.icon(IconName::CircleCheck, 14.0, tint).mr(size.s4))).child(word.words.clone());
         if word.framed { words.flex_none().h(px(24.0)).px(size.s8).flex().items_center().rounded(size.radius_control).border_1().border_color(if word.tone == Tone::Quiet { colour.border } else { tint }).bg(ground).text_size(size.caption).line_height(size.caption_line) } else { words }
     }
 
@@ -367,7 +388,7 @@ impl<P: Place> Sheet<P> {
             .px(size.s12)
             .py(size.s8)
             .flex()
-            .when(narrow && !line.meters.is_empty(), |row| row.flex_wrap())
+            .when(narrow && (!line.meters.is_empty() || line.keys.iter().any(|key| !key.small && key.words.chars().count() > LONG)), |row| row.flex_wrap())
             .items_center()
             .gap(size.s12)
             .rounded(size.radius_control)
@@ -546,6 +567,7 @@ impl<P: Place> Sheet<P> {
                         .gap(size.s8)
                         .children(part.icon.map(|icon| self.icon(icon, 18.0, colour.text)))
                         .child(div().min_w_0().truncate().text_size(size.body).line_height(size.body_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(part.title.clone()))
+                        .children((!part.about.is_empty()).then(|| self.about(&part.about)))
                         .children(part.count.map(|count| div().text_color(colour.text_weak).child(count.to_string())))
                         .child(div().flex_1())
                         .children(keys),
@@ -563,6 +585,33 @@ impl<P: Place> Sheet<P> {
             })
             .children(more)
             .into_any_element()
+    }
+
+    /// What `words` say, once he points at it.
+    fn about(&mut self, words: &str) -> AnyElement {
+        let (colour, words) = (self.ground.theme.colour, SharedString::from(words.to_owned()));
+        let id = self.id("about");
+        div().id(id).flex_none().child(self.icon(IconName::CircleQuestionMark, 16.0, colour.text_weak)).tooltip(move |_, cx| cx.new(|_| Said(words.to_string(), px(0.0))).into()).into_any_element()
+    }
+
+    /// The one he chose in the list, named over its parts.
+    fn chosen(&mut self, line: &Line<P::Data>, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (size, colour) = (self.ground.theme.size, self.ground.theme.colour);
+        let face = self.face_of(&line.face, 32.0, cx);
+        let keys = self.keys(&line.keys, cx);
+        let refusal = self.refusal(line.keys.iter().map(|key| &key.act));
+        let name = div().truncate().font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(line.title.clone());
+        let row = div()
+            .w_full()
+            .flex()
+            .when(narrow, |row| row.flex_wrap())
+            .items_center()
+            .gap(size.s12)
+            .children(face)
+            .child(div().flex_1().min_w(px(if narrow { 200.0 } else { 0.0 })).child(name).child(div().flex().flex_wrap().gap_x(size.s8).children(self.words(&line.words))))
+            .children(self.words(&line.aside))
+            .children(keys);
+        div().w_full().flex().flex_col().gap(size.s8).child(row).children(refusal).into_any_element()
     }
 
     /// Its way back, its name, its keys and its tabs.
@@ -642,7 +691,7 @@ impl<P: Place> Sheet<P> {
         });
         let yes = self
             .button("yes", question.yes, true)
-            .when(question.danger, |key| key.bg(colour.danger).text_color(colour.page).shadow_none().hover(|style| style.opacity(0.9)))
+            .when(question.danger, |key| key.bg(colour.danger).text_color(colour.page).shadow_none())
             .on_click(cx.listener(move |sheet, _: &ClickEvent, window, cx| {
                 sheet.question = None;
                 sheet.send(deed.clone(), window, cx);
@@ -665,7 +714,44 @@ impl<P: Place> Sheet<P> {
             .child(div().font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(question.title))
             .children(question.words.into_iter().map(|words| div().text_color(colour.text).child(words)))
             .child(div().pt(size.s8).flex().justify_end().gap(size.s8).child(self.button("no", question.no, false).on_click(no)).child(yes));
-        Some(div().id("over").occlude().absolute().top_0().left_0().size_full().p(size.s16).flex().items_center().justify_center().bg(black().opacity(0.45)).child(card).into_any_element())
+        Some(self.layer("asked", Act::Rest, card, cx))
+    }
+
+    /// `card` over the page; pressed beside it, `close`.
+    fn layer(&self, id: &'static str, close: Act<P::Data>, card: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+        let ground = div().id(id).occlude().absolute().top_0().left_0().size_full().p(self.ground.theme.size.s16).flex().items_center().justify_center().bg(black().opacity(0.45)).child(card);
+        if matches!(close, Act::Rest) { ground.into_any_element() } else { self.pressed(ground, &close, cx).into_any_element() }
+    }
+
+    fn over(&mut self, over: &Over<P::Data>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (size, colour) = (self.ground.theme.size, self.ground.theme.colour);
+        let close = Key::new(self.ground.language.close(), over.close.clone()).icon(IconName::X).small();
+        let close = self.key(&close, cx);
+        let items: Vec<_> = over.items.iter().map(|item| self.item(item, window, cx)).collect();
+        let refusal = self.refusal(over.keys.iter().map(|key| &key.act));
+        let keys = self.keys(&over.keys, cx);
+        let card = div()
+            .id("over")
+            .occlude()
+            // A press on it stays on it.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .w_full()
+            .max_w(px(OVER))
+            .max_h(window.viewport_size().height - size.s16 * 2.0)
+            .p(size.s16)
+            .flex()
+            .flex_col()
+            .gap(size.s12)
+            .rounded(size.radius_shell)
+            .bg(colour.panel)
+            .border_1()
+            .border_color(colour.border)
+            .shadow_lg()
+            .child(div().flex().items_center().gap(size.s12).child(div().flex_1().min_w_0().truncate().font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(over.title.clone())).child(close))
+            .child(div().id("over-items").min_h_0().overflow_y_scroll().flex().flex_col().gap(size.s12).when(over.waits, |list| list.child(div().w_full().h(px(152.0)).overflow_hidden().child(self.places(52.0)))).children(items))
+            .children(refusal)
+            .when(!keys.is_empty(), |card| card.child(div().flex().flex_wrap().justify_end().gap(size.s8).children(keys)));
+        self.layer("over-page", over.close.clone(), card, cx)
     }
 }
 
@@ -673,6 +759,10 @@ impl<P: Place> Render for Sheet<P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (size, colour, language) = (self.ground.theme.size, self.ground.theme.colour, self.ground.language);
         let narrow = window.viewport_size().width <= size.phone;
+        if self.narrow != narrow {
+            self.narrow = narrow;
+            self.settle(cx);
+        }
         self.drawn = 0;
         self.enters.clear();
         let page = self.on(narrow, cx, P::page);
@@ -680,9 +770,13 @@ impl<P: Place> Render for Sheet<P> {
         let error = self.errors.values().next().map(|error| fill(language.not_updated(), error_words(error, false, language)));
         let head = self.head(&page, narrow, cx);
         // On a phone the list, or the one he chose in it.
-        let aside = page.aside.as_ref().filter(|_| !narrow || page.parts.is_empty()).map(|aside| self.part(aside, window, cx));
+        let alone = page.chosen.is_none() && page.parts.is_empty();
+        let aside = page.aside.as_ref().filter(|_| !narrow || alone).map(|aside| self.part(aside, window, cx));
         let parts: Vec<_> = page.parts.iter().map(|part| self.part(part, window, cx)).collect();
-        let parts = div().flex_1().min_w_0().flex().flex_col().gap(size.s16).children(parts);
+        let chosen = page.chosen.as_ref().map(|line| self.chosen(line, narrow, cx));
+        let parts = div().flex_1().min_w_0().flex().flex_col().gap(size.s16).children(chosen).children(parts);
+        self.close = page.over.as_ref().map_or(Act::Rest, |over| over.close.clone());
+        let over = page.over.as_ref().map(|over| self.over(over, window, cx));
         let scroll = self.scrolls.entry(self.address.clone()).or_default().clone();
         let question = self.asked(cx);
         div()
@@ -707,9 +801,10 @@ impl<P: Place> Render for Sheet<P> {
                                 cx.notify();
                             })))
                         }))
-                        .child(div().w_full().flex().gap(size.s16).children(aside.map(|aside| div().flex_none().w(if narrow { relative(1.0).into() } else { DefiniteLength::from(px(ASIDE)) }).child(aside))).when(!narrow || !page.parts.is_empty(), |row| row.child(parts))),
+                        .child(div().w_full().flex().gap(size.s16).children(aside.map(|aside| div().flex_none().w(if narrow { relative(1.0).into() } else { DefiniteLength::from(px(ASIDE)) }).child(aside))).when(!narrow || !alone, |row| row.child(parts))),
                 ),
             )
+            .children(over)
             .children(question)
     }
 }
@@ -723,7 +818,8 @@ pub trait Room {
     fn leave(&self, cx: &mut App);
     /// `shown`: he is on it.
     fn dress(&self, ground: Ground, shown: bool, cx: &mut App);
-    fn address(&self, cx: &App) -> String;
+    /// What stands over it goes: whether something did.
+    fn close(&self, window: &mut Window, cx: &mut App) -> bool;
 }
 
 impl<P: Place> Room for Entity<Sheet<P>> {
@@ -761,7 +857,15 @@ impl<P: Place> Room for Entity<Sheet<P>> {
         });
     }
 
-    fn address(&self, cx: &App) -> String {
-        self.read(cx).address.clone()
+    fn close(&self, window: &mut Window, cx: &mut App) -> bool {
+        self.update(cx, |sheet, cx| {
+            cx.notify();
+            if sheet.question.take().is_some() {
+                return true;
+            }
+            let close = std::mem::replace(&mut sheet.close, Act::Rest);
+            sheet.press(&close, window, cx);
+            !matches!(close, Act::Rest)
+        })
     }
 }

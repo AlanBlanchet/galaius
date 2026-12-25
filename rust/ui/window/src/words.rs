@@ -160,6 +160,7 @@ galaius_ui_core::words! {
         computer_off: "son ordinateur est éteint ou hors ligne. Allumez-le ; Galaius s’y reconnecte tout seul.", "its computer is off or offline. Turn it on; Galaius reconnects there by itself.";
         computer_old: "le Galaius installé sur son ordinateur est trop ancien pour ceci.", "the Galaius installed on its computer is too old for this.";
         computer_silent: "son ordinateur est connecté mais ne répond pas. Réessayez dans un instant.", "its computer is connected but not answering. Try again in a moment.";
+        holds_everything: "ses agents peuvent tout y faire, réglé sur l’ordinateur lui-même : choisissez d’abord « Lecture seule partout » sous Avancé.", "its agents may do anything there, set on the computer itself: choose “Read only everywhere” under Advanced first.";
         gone: "Galaius n’en a plus trace : il a été supprimé, ou n’est jamais arrivé jusqu’à Galaius.", "Galaius has no record of it any more: it was removed, or it never reached Galaius.";
         not_yours: "seul le propriétaire de cet ordinateur peut y lancer des agents.", "only this computer’s owner can run agents on it.";
         not_allowed: "vous n’avez pas le droit de faire cela ici.", "you are not allowed to do this here.";

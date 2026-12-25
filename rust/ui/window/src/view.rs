@@ -10,6 +10,7 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike as _, Utc};
 use galaius_ui_core::api::{self, Conversation, ItemKind, RunState, TranscriptItem};
 use galaius_ui_core::client::{self, Client, Error, Refusal, Server};
+use galaius_ui_core::pcs;
 use galaius_ui_core::lists::{Connector, Listed, Machine, Named, Project, Waiting};
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
@@ -2121,6 +2122,10 @@ impl Render for Galaius {
                     view.open_steps.clear();
                     return cx.notify();
                 }
+                if let Screen::Sheet(at) = view.screen {
+                    let room = view.rooms[&at].clone();
+                    return drop(room.close(window, cx));
+                }
                 if std::mem::take(&mut view.menu) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
                     return cx.notify();
                 }
@@ -2185,6 +2190,7 @@ fn refusal_words(refusal: &Refusal, language: Language) -> String {
         "permission_denied" => language.not_yours(),
         "rate_limited" => language.too_often(),
         "file_not_found" => language.file_gone(),
+        pcs::HOLDS_EVERYTHING => language.holds_everything(),
         _ => match (&refusal.said, refusal.status) {
             (Some(said), _) => return said.clone(),
             (None, 403) => language.not_allowed(),

@@ -4,12 +4,11 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use serde::de::DeserializeOwned;
 use web_time::Instant;
 
 use crate::ahead::{Ahead, Read};
 use crate::api::{Before, Counting, Listing};
-use crate::client::{address, Ask, Body, Client, Error, Plain};
+use crate::client::{address, Answer, Ask, Body, Client, Error, Plain};
 use crate::platform::{Clock, Pending, Platform};
 use crate::state::{Effect, Event};
 use crate::stream;
@@ -50,12 +49,12 @@ impl<P: Platform, C: Clock> Reads<P, C> {
     }
 
     /// What stands under the workspace at `parts`, `query` after it (empty: none).
-    pub fn get<A: DeserializeOwned + Send + 'static>(&self, parts: &[&str], query: &str) -> Pending<Result<A, Error>> {
+    pub fn get<A: Answer>(&self, parts: &[&str], query: &str) -> Pending<Result<A, Error>> {
         self.ask(Plain::read(format!("{}{query}", self.under(parts))))
     }
 
     /// `body` written there.
-    pub fn write<A: DeserializeOwned + Send + 'static>(&self, parts: &[&str], body: Body) -> Pending<Result<A, Error>> {
+    pub fn write<A: Answer>(&self, parts: &[&str], body: Body) -> Pending<Result<A, Error>> {
         self.ask(Plain::write(self.under(parts), body))
     }
 

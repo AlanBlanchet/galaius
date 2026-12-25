@@ -255,6 +255,11 @@ pub trait Ask {
     }
 }
 
+/// What an answer is read as.
+pub trait Answer: DeserializeOwned + Send + 'static {}
+
+impl<A: DeserializeOwned + Send + 'static> Answer for A {}
+
 /// An answer nobody reads.
 pub type Done = serde::de::IgnoredAny;
 
@@ -279,7 +284,7 @@ impl<A> Plain<A> {
     }
 }
 
-impl<A: DeserializeOwned + Send + 'static> Ask for Plain<A> {
+impl<A: Answer> Ask for Plain<A> {
     type Answer = A;
 
     fn path(&self) -> String {

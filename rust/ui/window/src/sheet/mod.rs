@@ -47,8 +47,9 @@ pub struct On<'a, D> {
     pub busy: &'a HashSet<String>,
     /// The reads that failed, by key.
     pub errors: &'a HashMap<String, Error>,
-    /// Who signed in.
+    /// Who signed in, and the workspace he is in.
     pub me: &'a str,
+    pub workspace: &'a str,
 }
 
 impl<D> On<'_, D> {
@@ -97,6 +98,8 @@ pub enum Act<D> {
     Go(String),
     /// To the platform's own page at an address, whatever is drawn here.
     Web(String),
+    /// Something elsewhere, in his browser.
+    Out(String),
     Project(Named),
     Conversation(String, String),
     Copy(String),
@@ -111,6 +114,7 @@ impl<D> Clone for Act<D> {
             Self::Rest => Self::Rest,
             Self::Go(address) => Self::Go(address.clone()),
             Self::Web(address) => Self::Web(address.clone()),
+            Self::Out(address) => Self::Out(address.clone()),
             Self::Project(project) => Self::Project(project.clone()),
             Self::Conversation(run, title) => Self::Conversation(run.clone(), title.clone()),
             Self::Copy(words) => Self::Copy(words.clone()),
@@ -232,12 +236,31 @@ pub struct Page<D> {
     pub tabs: Vec<Key<D>>,
     /// A list beside its parts: the ones to choose among.
     pub aside: Option<Part<D>>,
+    /// The one he chose there, over its parts.
+    pub chosen: Option<Line<D>>,
     pub parts: Vec<Part<D>>,
+    /// What stands over the page until he closes it.
+    pub over: Option<Over<D>>,
+}
+
+pub struct Over<D> {
+    pub title: String,
+    pub items: Vec<Item<D>>,
+    /// Its last line.
+    pub keys: Vec<Key<D>>,
+    pub close: Act<D>,
+    pub waits: bool,
+}
+
+impl<D> Default for Over<D> {
+    fn default() -> Self {
+        Self { title: String::new(), items: Vec::new(), keys: Vec::new(), close: Act::Rest, waits: false }
+    }
 }
 
 impl<D> Default for Page<D> {
     fn default() -> Self {
-        Self { above: Vec::new(), face: Face::None, title: String::new(), note: Vec::new(), keys: Vec::new(), tabs: Vec::new(), aside: None, parts: Vec::new() }
+        Self { above: Vec::new(), face: Face::None, title: String::new(), note: Vec::new(), keys: Vec::new(), tabs: Vec::new(), aside: None, chosen: None, parts: Vec::new(), over: None }
     }
 }
 
@@ -258,6 +281,8 @@ pub struct Part<D> {
     pub title: String,
     pub count: Option<usize>,
     pub hint: String,
+    /// Said when he asks what it is.
+    pub about: String,
     pub keys: Vec<Key<D>>,
     pub items: Vec<Item<D>>,
     pub shape: Shape,
@@ -269,7 +294,7 @@ pub struct Part<D> {
 
 impl<D> Default for Part<D> {
     fn default() -> Self {
-        Self { icon: None, title: String::new(), count: None, hint: String::new(), keys: Vec::new(), items: Vec::new(), shape: Shape::Panel, waits: false, first: 0 }
+        Self { icon: None, title: String::new(), count: None, hint: String::new(), about: String::new(), keys: Vec::new(), items: Vec::new(), shape: Shape::Panel, waits: false, first: 0 }
     }
 }
 
@@ -367,12 +392,18 @@ pub struct Key<D> {
     /// It is the one in force.
     pub lit: bool,
     pub off: bool,
+    /// It turns something on or off: which it is now.
+    pub switch: Option<bool>,
     pub act: Act<D>,
 }
 
 impl<D: 'static> Key<D> {
     pub fn new(words: impl Into<String>, act: Act<D>) -> Self {
-        Self { words: words.into(), icon: None, small: false, strong: false, danger: false, lit: false, off: false, act }
+        Self { words: words.into(), icon: None, small: false, strong: false, danger: false, lit: false, off: false, switch: None, act }
+    }
+
+    pub fn switch(words: impl Into<String>, on: bool, act: Act<D>) -> Self {
+        Self { switch: Some(on), ..Self::new(words, act) }
     }
 
     pub fn icon(self, icon: IconName) -> Self {
