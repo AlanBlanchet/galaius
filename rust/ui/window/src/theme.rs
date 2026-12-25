@@ -1,5 +1,9 @@
 //! The window's theme, read once from the design tokens: every colour, gap, radius and type size it draws with.
 
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use galaius_ui_core::roster::Tint;
 use galaius_ui_core::tokens::{oklch, Missing, Theme as Mode, Tokens};
 use gpui_kit::{linear_color_stop, linear_gradient, px, rgb, Background, Pixels, Rgba};
 
@@ -73,11 +77,9 @@ sizes! {
     heading = "typography" "heading-small-font-size", heading_line = "typography" "heading-small-line-height",
 }
 
-/// The hues a face takes (oklch, degrees): a step apart, none that reads as a warning or as another product's violet.
-const HUE_STEP: usize = 17;
-const HUES: [std::ops::Range<usize>; 3] = [0..60, 111..280, 321..350];
-/// How far a tile's hue turns from one corner to the other.
+/// How far a tile's hue, and a face's, turns from one corner to the other.
 const TURN: f32 = 16.0;
+const FACE_TURN: f32 = 18.0;
 
 #[derive(Debug, Clone)]
 pub struct Theme {
@@ -89,6 +91,8 @@ pub struct Theme {
     pub code_font: String,
     /// The accents a project's tile takes, by the name the server keeps, and the hue each is drawn in.
     accents: Vec<(String, f32)>,
+    /// The colours of his agents' faces, by what they are known by.
+    pub tints: Arc<HashMap<String, Tint>>,
 }
 
 impl Theme {
@@ -101,6 +105,7 @@ impl Theme {
             heading_font: tokens.text(mode, "typography", "heading-font-family")?.to_owned(),
             code_font: tokens.text(mode, "typography", "code-font-family")?.to_owned(),
             accents: tokens.numbers("accent"),
+            tints: Arc::default(),
         })
     }
 }
@@ -113,9 +118,10 @@ impl Theme {
 
     /// The ground of the face of someone known by `key`: the same one every time.
     pub fn face(&self, key: &str) -> Background {
-        let hash = key.bytes().fold(2_166_136_261u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(16_777_619));
-        let hues: Vec<usize> = (0..360).step_by(HUE_STEP).filter(|hue| HUES.iter().any(|range| range.contains(hue))).collect();
-        self.hued(hues[hash as usize % hues.len()] as f32)
+        let Tint { hue, dark } = self.tints.get(key).copied().unwrap_or_else(|| Tint::of(key));
+        let (hue, chroma) = (f32::from(hue), if self.mode == Mode::Dark { 0.12 } else { 0.13 });
+        let (from, to) = if dark { (0.36, 0.29) } else { (0.50, 0.41) };
+        linear_gradient(145.0, linear_color_stop(rgb(oklch(from, chroma, hue)), 0.0), linear_color_stop(rgb(oklch(to, chroma, hue + FACE_TURN)), 1.0))
     }
 
     fn hued(&self, hue: f32) -> Background {

@@ -21,6 +21,7 @@ mod plan;
 mod project;
 mod projects;
 mod rail;
+mod ring;
 mod room;
 mod sheet;
 mod shell;

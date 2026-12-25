@@ -10,10 +10,12 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike as _, Utc};
 use galaius_ui_core::api::{self, Conversation, ItemKind, RunState, TranscriptItem};
 use galaius_ui_core::client::{self, Client, Error, Refusal, Server};
+use galaius_ui_core::library::Agent;
 use galaius_ui_core::pcs;
 use galaius_ui_core::lists::{Connector, Listed, Machine, Named, Project, Waiting};
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
+use galaius_ui_core::roster;
 use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State, LINE_BASE};
 use galaius_ui_core::stream::Update;
 use galaius_ui_core::tokens::Theme as Mode;
@@ -191,7 +193,11 @@ pub struct Galaius {
     pub(crate) in_project: bool,
     pub(crate) beside: Beside,
     /// The conversation being deleted, while he can take it back.
-    pub(crate) deleting: Option<(String, Task<()>)>,
+    pub(crate) deleting: HashMap<String, Task<()>>,
+    /// A bin stands on each row of his list.
+    pub(crate) clearing: bool,
+    /// What the page he is on is for, said over it.
+    pub(crate) guiding: bool,
     pub(crate) logos: Entity<Logos>,
     /// The list holds every conversation; its lines are ordered by name; the conversations of no project are shown in it.
     pub(crate) every: bool,
@@ -391,7 +397,9 @@ impl Galaius {
             projects_at: ScrollHandle::new(),
             in_project: false,
             beside: Beside::default(),
-            deleting: None,
+            deleting: HashMap::new(),
+            clearing: false,
+            guiding: false,
             logos: cx.new(|_| Logos::default()),
             every: false,
             by_name: false,
@@ -591,6 +599,19 @@ impl Galaius {
         .detach();
     }
 
+    /// The colours his agents' faces are told apart by.
+    fn read_tints(&mut self, cx: &mut Context<Self>) {
+        let Some(reads) = self.reads.clone() else { return };
+        cx.spawn(async move |view, cx| {
+            let Ok(agents) = reads.get::<Vec<Agent>>(&["agents"], "").await else { return };
+            let _ = view.update(cx, |view, cx| {
+                view.theme.tints = Arc::new(roster::tints(&agents));
+                view.manner(cx);
+            });
+        })
+        .detach();
+    }
+
     /// Signs in: the kept session, else (or when `again`) a new one. Every read under way ends with the old one.
     fn sign_in(&mut self, again: bool, cx: &mut Context<Self>) {
         self.lanes.clear();
@@ -617,6 +638,7 @@ impl Galaius {
                     view.dress_rooms(cx);
                     view.wear(cx);
                     view.read_images(cx);
+                    view.read_tints(cx);
                     if let Some(open) = view.state.selected.clone() {
                         view.read_beside(open, cx);
                     }
@@ -641,7 +663,8 @@ impl Galaius {
 
     /// Everything drawn in `worn`, light or dark.
     pub(crate) fn dress(&mut self, worn: Worn, mode: Mode, cx: &mut Context<Self>) {
-        let Ok(theme) = worn.theme(mode) else { return };
+        let Ok(mut theme) = worn.theme(mode) else { return };
+        theme.tints = self.theme.tints.clone();
         worn.load(cx);
         crate::warm_faces(&theme, cx);
         theme.apply(cx);
@@ -809,7 +832,7 @@ impl Galaius {
         let Some(reads) = self.reads.clone() else {
             // Before the session is read (a start drawn from its snapshot): nothing is asked, and a page asked is asked again later.
             match effect {
-                Effect::ListMore(_) => self.state.reading_more = false,
+                Effect::ListMore { .. } => self.state.reading_more = false,
                 Effect::Older { before, .. } => self.state.history = History::From(before),
                 _ => {}
             }
@@ -1302,6 +1325,8 @@ impl Galaius {
                     .gap(theme.size.s8)
                     .px(theme.size.s8)
                     .py(theme.size.s4)
+                    // A thumb's height on a phone.
+                    .when(self.phone, |row| row.min_h(px(52.0)).px(theme.size.s12))
                     .rounded(theme.size.radius_control)
                     .text_size(theme.size.small)
                     .line_height(theme.size.small_line)
@@ -1851,7 +1876,7 @@ impl Galaius {
         let at_work = self.open_at_work();
         let computer = self.computer_key(cx);
         let marks = self.sending_marks();
-        let note = self.press_words();
+        let note = self.press_words().map(|note| div().px(size.s4).text_size(size.small).line_height(size.small_line).text_color(colour.text).child(note));
         let model = self.model_key(cx);
         let (voice, spoken) = (self.voice_key(cx), self.voice_said(cx));
         let what = self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone())));
@@ -1891,17 +1916,29 @@ impl Galaius {
                         if apart {
                             return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().gap(size.s8).child(self.choose_key(cx)).children(computer.filter(|_| !self.phone)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).children(voice).child(send));
                         }
+                        if self.phone {
+                            // Where it runs and what moves in it, then the box on one line with its keys.
+                            let asked = self.beside.asked.last().map(|asked| asked.entry.at);
+                            let up = asked.map(|at| self.glyph("to-request", IconName::ArrowUp, language.back_to_request()).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.to_request(at, cx))));
+                            let stop = at_work.then(|| self.stop_key(cx));
+                            let line = div().h(px(44.0)).flex().items_center().gap(size.s8);
+                            return card
+                                .gap(size.s4)
+                                .child(line.children(computer).children(up).children(stop))
+                                .child(row.child(self.attach_key(cx)).children(voice).child(field).child(send))
+                                .children(note);
+                        }
                         card.child(field).child(
-                            row.children(computer.filter(|_| !self.phone))
+                            row.children(computer)
                                 .child(self.attach_key(cx))
                                 .children(voice)
                                 .child(div().flex_1())
-                                .children(marks.into_iter().filter(|_| !self.phone))
+                                .children(marks)
                                 .children(model)
                                 .when(at_work, |row| row.child(self.stop_key(cx)))
                                 .child(send),
                         )
-                        .children(note.map(|note| div().px(size.s4).text_size(size.small).line_height(size.small_line).text_color(colour.text).child(note)))
+                        .children(note)
                     }),
             )
     }
@@ -2082,7 +2119,7 @@ impl Galaius {
 
     /// Whether the open conversation is long and read: the bench plays on it.
     pub(crate) fn settled(&self) -> bool {
-        self.state.live == Live::Following && self.state.lines.len() > 20
+        self.state.live == Live::Following && self.state.lines.len() > 10
     }
 
     /// The middle of the conversation's lines in the window.
@@ -2205,9 +2242,10 @@ impl Render for Galaius {
                 }
                 if let Screen::Sheet(at) = view.screen {
                     let room = view.rooms[&at].clone();
-                    return drop(room.close(window, cx));
+                    room.close(window, cx);
+                    return;
                 }
-                if std::mem::take(&mut view.menu) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
+                if std::mem::take(&mut view.menu) || std::mem::take(&mut view.guiding) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
                     return cx.notify();
                 }
                 // The drawer next (its ✕ says « Fermer (Échap) »: visual-critic 02b78485), then the search.

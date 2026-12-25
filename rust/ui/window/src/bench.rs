@@ -19,6 +19,8 @@ const TICK: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
+    /// Nothing done: what turns by itself is the only thing that moves.
+    Rest,
     /// The wheel turned up, then down, over the conversation.
     Wheel,
     /// The pointer moved over its lines.
@@ -27,7 +29,7 @@ enum Part {
     Work,
 }
 
-const PARTS: [Part; 3] = [Part::Wheel, Part::Pointer, Part::Work];
+const PARTS: [Part; 4] = [Part::Rest, Part::Wheel, Part::Pointer, Part::Work];
 
 pub struct Bench {
     out: PathBuf,
@@ -122,7 +124,7 @@ pub fn play(view: WeakEntity<Galaius>, window: &mut Window) {
                     held.update(cx, |view, cx| view.play_work(cx));
                 }
             }
-            None => {}
+            Some((Part::Rest, _)) | None => {}
         }
         play(view, window);
     });

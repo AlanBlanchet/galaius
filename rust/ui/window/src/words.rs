@@ -174,6 +174,11 @@ galaius_ui_core::words! {
         detail_runs_on: "Tourne sur", "Runs on";
         detail_started: "Commencée", "Started";
         share: "Partager avec des personnes", "Share with people";
+        started_by_agents: "Lancées", "Started";
+        close_it: "Fermer", "Close";
+        bins: "Effacer : une corbeille sur chaque ligne", "Delete: a bin on each row";
+        bins_away: "Ranger les corbeilles", "Put the bins away";
+        about_chat: "Vos projets en onglets, chacun avec ses conversations, et une case pour lancer un agent sur votre PC.", "Your projects as tabs, each with its conversations, and one box to launch an agent on your PC.";
         deleting: "Conversation supprimée", "Conversation deleted";
         undo: "Annuler", "Undo";
         not_deleted: "Pas supprimée : {}", "Not deleted: {}";

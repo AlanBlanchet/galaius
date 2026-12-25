@@ -151,7 +151,8 @@ impl Galaius {
             let dot = div().absolute().bottom(px(-1.0)).right(px(-2.0)).size(px(8.0)).rounded_full().border_1().border_color(colour.panel).bg(if on { colour.success } else { colour.text_weak });
             div().relative().flex_none().child(self.icon(icon, 16.0, colour.text)).child(dot)
         };
-        let card = (chooses && self.beside.card == Some(Card::Computer)).then(|| {
+        let open_card = self.beside.card == Some(Card::Computer);
+        let list = (chooses && open_card).then(|| {
             let row = |id: usize, face: AnyElement, name: String, said: Option<String>, lit: bool, picked: Option<String>| {
                 div()
                     .id(("aboard", id))
@@ -193,9 +194,22 @@ impl Galaius {
                 view.go_to(COMPUTERS, window, cx);
             }));
             let title = if own.is_some() { language.which_moves() } else { language.which_runs() };
-            let card = div().w(px(340.0)).text_size(size.body).child(div().font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(title)).child(list).child(div().flex().child(manage));
+            div().flex().flex_col().gap(size.s8).child(div().font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(title)).child(list).child(div().flex().child(manage))
+        });
+        // A phone has one key for where it runs and on what.
+        let model = if self.phone { open.and_then(|open| self.runs_on_words(open)).map(|(name, _)| name) } else { None };
+        let opens = chooses || model.is_some();
+        let card = (opens && open_card).then(|| {
+            let model = if self.phone { self.model_card(cx) } else { None };
+            let card = div().w(px(340.0)).text_size(size.body).flex().flex_col().gap(size.s16).children(list).children(model);
             div().absolute().left_0().bottom(px(36.0)).child(deferred(self.over(card, cx)).with_priority(2))
         });
+        if self.phone && open.is_some() {
+            let dot = div().flex_none().size(px(8.0)).rounded_full().bg(if on { colour.success } else { colour.text_weak });
+            let words = div().flex_1().min_w_0().flex().whitespace_nowrap().overflow_hidden().child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name)).children(model.map(|model| format!("\u{a0}· {model}")));
+            let key = div().id("computer").relative().flex_1().min_w_0().h(px(44.0)).flex().items_center().gap(size.s4).text_color(colour.text).child(dot).child(words);
+            return Some(key.when(opens, |key| key.child(self.icon(IconName::ChevronRight, 20.0, colour.text)).cursor_pointer().on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Computer, cx)))).children(card).into_any_element());
+        }
         let key = div()
             .id("computer")
             .relative()

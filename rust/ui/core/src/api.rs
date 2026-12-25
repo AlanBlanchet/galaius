@@ -665,6 +665,8 @@ asks! {
             let before = ask.before.as_deref().map(|before| format!("&before={}", encode(before))).unwrap_or_default();
             format!("/workspaces/{}/project-conversations/{}/requests?limit={REQUESTS}{before}", encode(&ask.workspace), encode(&ask.run))
         };
+    /// The ways into his chats.
+    ChannelsAsked {} -> crate::lists::Channels = |_ask| "/account/channels".to_owned();
     /// Whether what he says can be written down.
     HearsAsked { workspace: String } -> Hears = |ask| format!("/workspaces/{}/transcriptions/ready", encode(&ask.workspace));
     /// What works on the newest request of `run`.

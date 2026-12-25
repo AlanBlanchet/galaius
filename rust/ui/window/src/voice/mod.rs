@@ -407,7 +407,7 @@ impl Galaius {
             .child(div().min_w_0().child(words))
             .when(again, |bubble| bubble.child(self.link("voice-again", language.voice_again()).flex_none().on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.write_down(cx)))))
             .when(over, |bubble| {
-                bubble.child(self.glyph_of("voice-close", IconName::X, 16.0, colour.text, language.close()).size(px(28.0)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                bubble.child(self.glyph_of("voice-close", IconName::X, 16.0, colour.text, language.close_it()).size(px(28.0)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                     (view.voice.told, view.voice.held) = (None, None);
                     cx.notify();
                 })))

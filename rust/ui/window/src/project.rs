@@ -31,7 +31,7 @@ const WORKERS: usize = 3;
 #[derive(Default)]
 pub struct Beside {
     /// What he asked, the newest last; where what he asked before starts.
-    asked: Vec<Request>,
+    pub(crate) asked: Vec<Request>,
     earlier: Option<String>,
     pub(crate) workers: Vec<Worker>,
     /// What is planned for the newest one, and whether each line of it is asked for.
@@ -184,7 +184,7 @@ impl Galaius {
                         let leads = |worker: &Worker| open.as_ref().is_some_and(|open| open.is(&worker.run_id));
                         let going = open.as_ref().is_some_and(|open| !view.state.state_of(open, Utc::now()).ended());
                         workers.retain(|worker| !leads(worker));
-                        workers.sort_by(|one, other| one.started_at.unwrap_or(0.0).total_cmp(&other.started_at.unwrap_or(0.0)));
+                        workers.sort_by(|one, other| one.started_at.unwrap_or(0.0).total_cmp(&other.started_at.unwrap_or(0.0)).then_with(|| one.run_id.cmp(&other.run_id)));
                         if let Some(open) = open.filter(|_| going) {
                             workers.insert(0, Worker { run_id: open.open_as().to_owned(), name: String::new(), role: Some(LEAD.into()), task: beside.asked.last().map(|asked| asked.words.clone()), state: Some(RunState::Working), status: None, started_at: None, last_at: Some(open.moved_at().timestamp() as f64), label: None, uses: None });
                         }
@@ -224,7 +224,7 @@ impl Galaius {
     }
 
     /// The conversation at what he asked at `at`: its line, or the first one read when it is older.
-    fn to_request(&mut self, at: f64, cx: &mut Context<Self>) {
+    pub(crate) fn to_request(&mut self, at: f64, cx: &mut Context<Self>) {
         self.read = None;
         let line = self.state.lines.iter().position(|line| line.kind == ItemKind::Sent && line.at >= at - 1.0);
         let older = self.state.lines.first().is_some_and(|first| first.at > at + 1.0);
@@ -482,7 +482,7 @@ impl Galaius {
                     .cursor_pointer()
                     .hover(|style| style.underline())
                     .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(crate::board::Press::Conversation(run.clone()), opened.clone(), window, cx)))
-                    .child(self.ringed(self.role_face(role, &name, 20.0), 28.0, worker.stands()).ml(px(-2.0)))
+                    .child(self.ringed(self.role_face(role, &name, 20.0), 30.0, worker.stands()).mr(px(-2.0)))
                     .child(
                         div()
                             .flex_1()
