@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::session::Session;
-use super::steps::Batch;
+use super::steps::{Batch, Visit};
 use crate::mcp::relay::{say, Ahead, Event, Line};
 use crate::mcp::serve::held;
 
@@ -35,6 +35,7 @@ pub enum Order {
 /// A call this server answers itself.
 pub enum Work {
     Run(Batch),
+    Visit(Visit),
     Close,
 }
 
@@ -186,6 +187,9 @@ impl Own {
         }
         let work = match call.name.as_str() {
             "run_actions" => Batch::read(arguments).map(Work::Run),
+            "navigate" => Visit::read(arguments).map(Work::Visit),
+            // With none open here, the Python server's list is whole, and takes nothing over.
+            "session" if self.orders.is_none() && arguments.get("action").is_none_or(|action| action == "list") => return Takes::Other,
             // Nothing open here says the Python server is the one to know: it lists its own beside.
             "session" if arguments.len() == 1 && arguments["action"] == "close" && self.orders.is_some() => Some(Work::Close),
             _ => None,

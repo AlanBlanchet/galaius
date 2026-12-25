@@ -108,6 +108,10 @@ impl Session {
 
     pub fn goto(&mut self, url: &str) -> Result<(), Fault> {
         let timeout = self.timeout()?;
+        self.goto_within(url, timeout)
+    }
+
+    pub fn goto_within(&mut self, url: &str, timeout: u64) -> Result<(), Fault> {
         self.frame("goto", &json!({"url": url, "timeout": timeout}), "Page.goto").map(drop)
     }
 

@@ -318,6 +318,37 @@ pub struct Batch {
     scope: Option<String>,
 }
 
+/// The `navigate` tool's arguments answered here, `session` apart.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Visit {
+    url: String,
+    scope: Option<String>,
+    wait: Option<String>,
+    timeout: Option<u64>,
+}
+
+impl Visit {
+    /// None: the call is the Python server's.
+    pub fn read(mut said: Map<String, Value>) -> Option<Self> {
+        said.retain(|_, value| !value.is_null());
+        let visit: Self = serde_json::from_value(said.into()).ok()?;
+        let empty = [&visit.scope, &visit.wait].into_iter().flatten().any(String::is_empty);
+        (!empty).then_some(visit)
+    }
+
+    /// Goes there, and tells what the page says.
+    pub fn run(&self, on: &mut Session) -> Result<String, Fault> {
+        let timeout = self.timeout.map_or_else(|| on.timeout(), Ok)?;
+        on.goto_within(&self.url, timeout)?;
+        if let Some(wait) = &self.wait {
+            on.wait(wait)?;
+        }
+        let (seen, _) = on.see_in(self.scope.as_deref(), false)?;
+        Ok(format!("{}\n\n{}", seen.title, seen.text))
+    }
+}
+
 /// One capture of a step and the part of it the step asked for.
 pub struct Picture {
     png: Vec<u8>,

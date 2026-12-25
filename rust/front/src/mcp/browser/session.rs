@@ -17,7 +17,6 @@ use serde_json::{json, Map, Value};
 
 use super::driver::{framed, Driver, DriverStart};
 use super::own::{Opening, Order, Told, Work};
-use super::steps::Batch;
 use super::value::quoted;
 use crate::mcp::relay::{say, Event, Line};
 
@@ -223,8 +222,9 @@ impl Session {
 
     /// A call's whole answer, as the Python server's own.
     fn answer(&mut self, line: &Line, work: &Work) -> Result<Line, Fault> {
-        let batch = match work {
-            Work::Run(batch) => batch,
+        let tool = match work {
+            Work::Run(_) => "run_actions",
+            Work::Visit(_) => "navigate",
             Work::Close => {
                 let closed = self.live.is_some() || self.kept.is_some();
                 self.close();
@@ -234,7 +234,7 @@ impl Session {
             }
         };
         let moved = self.moved();
-        match self.batch(batch) {
+        match self.done(work) {
             Ok((report, pictures)) => {
                 self.left_on = self.url();
                 let mut said = std::mem::take(&mut self.notes);
@@ -247,15 +247,19 @@ impl Session {
             Err(gone @ (Fault::Stopped | Fault::Unopened(_))) => Err(gone),
             Err(fault) => {
                 self.left_on = self.url();
-                let text = format!("Error executing tool run_actions: {}", fault.text());
+                let text = format!("Error executing tool {tool}: {}", fault.text());
                 Ok(line.answered(&json!({"content": [{"type": "text", "text": text}], "isError": true})))
             }
         }
     }
 
-    fn batch(&mut self, batch: &Batch) -> Result<(String, Vec<super::steps::Picture>), Fault> {
+    fn done(&mut self, work: &Work) -> Result<(String, Vec<super::steps::Picture>), Fault> {
         self.ensure()?;
-        batch.run(self)
+        match work {
+            Work::Run(batch) => batch.run(self),
+            Work::Visit(visit) => Ok((visit.run(self)?, Vec::new())),
+            Work::Close => Ok(Default::default()),
+        }
     }
 
     /// The page is not where the last call left it (`core._check_session_drift`).
