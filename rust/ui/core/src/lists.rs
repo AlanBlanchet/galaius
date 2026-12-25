@@ -165,11 +165,69 @@ pub struct Waiting {
     pub expects: String,
 }
 
+/// The words of a short line, and the fewest that still say something.
+const SHORT: usize = 8;
+const FEWEST: usize = 3;
+
+fn words(text: &str) -> usize {
+    text.split_whitespace().filter(|word| word.chars().any(char::is_alphanumeric)).count()
+}
+
+fn before_colon(text: &str) -> Option<&str> {
+    text.match_indices(':').find(|(at, _)| text[at + 1..].starts_with(char::is_whitespace)).map(|(at, _)| text[..at].trim())
+}
+
+/// Its first sentence, its end mark included; None: it is one alone.
+fn first_sentence(text: &str) -> Option<&str> {
+    text.char_indices().map(|(at, letter)| (at + letter.len_utf8(), letter)).find(|(end, letter)| matches!(letter, '.' | '?' | '!' | '…') && text[*end..].starts_with(char::is_whitespace)).map(|(end, _)| &text[..end])
+}
+
+fn side_line(text: &str) -> String {
+    let whole = text.trim();
+    if words(whole) <= SHORT {
+        return whole.to_owned();
+    }
+    // A question told after what led to it: the question.
+    let (mut rest, mut led) = (whole, false);
+    while let Some(sentence) = first_sentence(rest).or((!rest.is_empty()).then_some(rest)) {
+        if sentence.trim_end_matches(['»', '”', '"', '\'', ')', ']', ' ', '\u{a0}']).ends_with(['?', '？']) {
+            if led {
+                return side_line(sentence);
+            }
+            break;
+        }
+        (rest, led) = (rest[sentence.len()..].trim_start(), true);
+    }
+    if let Some(cut) = [first_sentence(whole), before_colon(whole)].into_iter().flatten().find(|cut| (FEWEST..=SHORT).contains(&words(cut))) {
+        return cut.to_owned();
+    }
+    let mut held = 0;
+    let kept: Vec<&str> = whole.split_whitespace().take_while(|word| { held += usize::from(word.chars().any(char::is_alphanumeric)); held <= SHORT }).collect();
+    format!("{}…", kept.join(" ").trim_end_matches([' ', ',', ';', ':', '.', '…']))
+}
+
 impl Waiting {
     /// What its line says: what it asks him to do, else what it is about, else its first line.
     pub fn name(&self) -> &str {
         let first = self.text.lines().find(|line| !line.trim().is_empty()).unwrap_or(&self.text);
         self.act.as_deref().or(self.title.as_deref()).filter(|words| !words.trim().is_empty()).unwrap_or(first)
+    }
+
+    /// Its line where it has the page's width: what a long one asks, without what follows its first colon. What failed reads
+    /// whole.
+    pub fn line(&self) -> &str {
+        const LONG: usize = 60;
+        let whole = self.name();
+        if self.what == "failure" || whole.chars().count() <= LONG {
+            return whole;
+        }
+        before_colon(whole).filter(|asked| words(asked) >= FEWEST).unwrap_or(whole)
+    }
+
+    /// Its line beside a conversation: its question, else its first sentence, else what stands before its first colon, else
+    /// its first words.
+    pub fn side_line(&self) -> String {
+        if self.what == "failure" { self.name().to_owned() } else { side_line(self.name()) }
     }
 
     /// What it is about, where its words do not begin with it.
@@ -515,6 +573,25 @@ mod tests {
 
     fn rows<T: Listed>(answer: serde_json::Value) -> Vec<T> {
         serde_json::from_value::<T::Page>(answer).unwrap().into()
+    }
+
+    #[test]
+    fn a_line_says_what_is_asked_and_stops_there() {
+        let item = |text: &str, what: &str| serde_json::from_value::<Waiting>(serde_json::json!({ "id": "a", "text": text, "what": what, "created_at": "2026-12-24T10:00:00Z" })).unwrap();
+        let long = "Create a prepaid access for your site : kept to the site's chat, no refill by itself ; say so in the chat";
+        let told = "The site and the server give no answer. The old one still shows details. Should the new site replace it now?";
+        for (text, line, side) in [
+            ("Listen to the six clips : say if they sound like you", "Listen to the six clips : say if they sound like you", "Listen to the six clips"),
+            (long, "Create a prepaid access for your site", "Create a prepaid access for your site"),
+            (told, told, "Should the new site replace it now?"),
+            ("Drop the app file in the store console today, please, before noon", "Drop the app file in the store console today, please, before noon", "Drop the app file in the store console…"),
+            ("Go", "Go", "Go"),
+        ] {
+            let item = item(text, "action");
+            assert_eq!((item.line(), item.side_line().as_str()), (line, side));
+        }
+        let failed = item(long, "failure");
+        assert_eq!((failed.line(), failed.side_line().as_str()), (long, long));
     }
 
     #[test]

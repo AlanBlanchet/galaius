@@ -347,7 +347,7 @@ impl Galaius {
 
     fn project_line(&self, line: &roster::Line, letters: String, now: DateTime<Utc>, cx: &mut Context<Self>) -> AnyElement {
         let state = line.main.map(|row| self.state.state_of(row, now));
-        let moved = line.main.map(Conversation::moved_at).or(line.project.last_activity_at);
+        let moved = roster::moved(line);
         // Its conversation is further down the list than what is read: its date alone.
         let unread = line.main.is_none() && moved.is_some();
         let note = if unread && line.waiting == 0 { None } else { self.line_note(line.waiting, line.main.zip(state).map(|(row, state)| (state, stands(row, state, self.language))), line.main.and_then(|row| row.machine_name.clone())) };

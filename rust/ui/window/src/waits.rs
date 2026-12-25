@@ -107,7 +107,7 @@ impl Galaius {
         let (opened, thrown) = (item.clone(), item.id.clone());
         let when = ago(item.created_at, Utc::now(), language);
         let sign = div().flex().items_center().gap(size.s4).text_size(size.caption).line_height(px(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(self.icon(sign(item), 16.0, colour.primary_text)).child(div().min_w_0().truncate().child(first));
-        let words = div().text_color(colour.text_strong).line_height(px(18.0)).line_clamp(2).text_ellipsis().child(plain(item.name()));
+        let words = div().text_color(colour.text_strong).line_height(px(18.0)).line_clamp(2).text_ellipsis().child(plain(item.line()));
         let when = div().flex_none().text_size(size.caption).line_height(px(18.0)).text_color(colour.text_weak).child(when);
         div()
             .id(("wait", at))
@@ -170,7 +170,7 @@ impl Galaius {
                                     .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(kind(item, language)))
                                     .child(div().flex_none().text_color(colour.text_weak).child(ago(item.created_at, Utc::now(), language))),
                             )
-                            .child(div().text_color(colour.text_strong).line_clamp(2).text_ellipsis().group_hover("side-wait", |style| style.underline()).child(plain(item.name()))),
+                            .child(div().text_color(colour.text_strong).line_clamp(2).text_ellipsis().group_hover("side-wait", |style| style.underline()).child(plain(&item.side_line()))),
                     )
                     .child(self.bin(("side-throw", at), language.delete()).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
