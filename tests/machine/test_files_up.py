@@ -1,0 +1,99 @@
+"""Invariant: a news' file the server does not hold yet reaches it by itself (owner 2026-12-25: a 13 MB PDF of a news never opened): sent
+again after a cut line and after the process that told it is gone, one sender at a time, over a real request, however slow its reader."""
+
+import http.server
+import os
+import threading
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from galaius.agents import registry as reg
+from galaius.host.file_lock import FILE_LOCK
+from galaius.machine.files_up import FilesUp
+from galaius.machine.projects.workspace_copy import WorkspaceTransfers
+
+DECK = b"%PDF" + os.urandom(3 * 1024 * 1024)
+
+
+@pytest.fixture
+def server():
+    """Takes each PUT slowly (a slow line), refusing the first `refuse` of them; what it holds, by path."""
+    held: dict[str, bytes] = {}
+    said = SimpleNamespace(held=held, refuse=0, asked=0)
+
+    class Relay(http.server.BaseHTTPRequestHandler):
+        def do_PUT(self) -> None:
+            said.asked += 1
+            left, body = int(self.headers["Content-Length"]) if "Content-Length" in self.headers else None, b""
+            if left is None:   # sent piece by piece
+                while size := int(self.rfile.readline(), 16):
+                    body += self.rfile.read(size)
+                    self.rfile.readline()
+                    time.sleep(0.005)
+                self.rfile.readline()
+            else:
+                while len(body) < left:
+                    body += self.rfile.read(min(65536, left - len(body)))
+                    time.sleep(0.005)
+            if said.asked > said.refuse:
+                held[self.path.rsplit("/", 1)[-1]] = body
+            self.send_response(204 if said.asked > said.refuse else 429)
+            self.end_headers()
+
+        def log_message(self, *_args) -> None: ...
+
+    serving = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+    threading.Thread(target=serving.serve_forever, daemon=True).start()
+    said.link = SimpleNamespace(endpoint=lambda path: f"http://127.0.0.1:{serving.server_port}{path}", authorization={})
+    yield said
+    serving.shutdown()
+
+
+def kept(run_id: str, content: bytes) -> str:
+    key = reg.RunFiles.keep(run_id, content, ".pdf")
+    FilesUp.note(run_id, key)
+    return key
+
+
+def owed() -> int:
+    return len(list(FilesUp.folder().iterdir()))
+
+
+def test_what_did_not_go_through_goes_at_a_later_look(server) -> None:
+    first, second = kept("run-1", DECK), kept("run-2", b"%PDF two")
+    server.refuse = 1
+    assert FilesUp.sweep(server.link) == 0 and server.asked == 1 and owed() == 2, "the line is refused to the next one too: tried again later"
+    assert FilesUp.sweep(server.link) == 2 and owed() == 0
+    assert server.held == {first: DECK, second: b"%PDF two"}
+    assert FilesUp.sweep(server.link) == 0 and server.asked == 3, "sent once"
+
+
+def test_no_server_keeps_the_note_and_a_file_gone_drops_it(server) -> None:
+    key = kept("run-1", DECK)
+    nobody = SimpleNamespace(endpoint=lambda path: f"http://127.0.0.1:9{path}", authorization={})
+    assert FilesUp.sweep(nobody) == 0 and owed() == 1
+    assert FilesUp.send("run-1", key, nobody) == "Galaius was not reached"
+    reg.RunFiles.path("run-1", key).unlink()
+    assert FilesUp.sweep(server.link) == 0 and owed() == 0 and server.asked == 0
+
+
+def test_one_sender_at_a_time(server) -> None:
+    key = kept("run-1", DECK)
+    other = os.open(FilesUp.folder() / f"run-1.{key}", os.O_RDWR | getattr(os, "O_BINARY", 0))
+    assert FILE_LOCK.try_acquire(other)
+    assert FilesUp.send("run-1", key, server.link) == FilesUp.ON_ITS_WAY and FilesUp.sweep(server.link) == 0 and server.asked == 0
+    os.close(other)
+    assert FilesUp.send("run-1", key, server.link) is None and server.held == {key: DECK}
+
+
+def test_the_time_limit_is_each_pieces_never_the_whole_files(server) -> None:
+    """The whole file takes longer than the limit; no piece of it does."""
+    key = kept("run-1", DECK)
+    started = time.monotonic()
+    WorkspaceTransfers(endpoint=server.link.endpoint, headers={}, timeout=0.15).push_file(key, reg.RunFiles.path("run-1", key))
+    assert time.monotonic() - started > 0.15 and server.held == {key: DECK}
+    with pytest.raises(httpx.HTTPError):
+        WorkspaceTransfers(endpoint=lambda path: f"http://127.0.0.1:9{path}", headers={}).push_file(key, reg.RunFiles.path("run-1", key))

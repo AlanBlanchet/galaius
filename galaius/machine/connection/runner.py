@@ -236,6 +236,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         silences = asyncio.create_task(self._tell_silences())
         reviewing = asyncio.create_task(self._review_turns())
         reports = asyncio.create_task(self._deliver_reports(config))
+        sending = asyncio.create_task(self._send_files(config))
         followed = asyncio.create_task(self._follow_up(config))
         resumed = asyncio.create_task(self._resume_paused(config, settled))
         watched = asyncio.create_task(self._watch_subscriptions(config))
@@ -262,6 +263,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         finally:
             settler.cancel()
             reports.cancel()
+            sending.cancel()
             followed.cancel()
             resumed.cancel()
             watched.cancel()
@@ -272,7 +274,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             brokering.cancel()
             preloading.cancel()
             lagging.cancel()
-            await asyncio.gather(settler, handing, silences, reviewing, reports, followed, resumed, watched, presenting, brokering, preloading, lagging, return_exceptions=True)
+            await asyncio.gather(settler, handing, silences, reviewing, reports, sending, followed, resumed, watched, presenting, brokering, preloading, lagging, return_exceptions=True)
             for ahead in (self.warm, self.followups):  # a child started ahead never outlives its runner; ended on the loop it lives on
                 AgentSpawns.loop().call_soon_threadsafe(ahead.close)
         if swapped:

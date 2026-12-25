@@ -5,6 +5,7 @@ import json
 import platform
 import time
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 import httpx
@@ -22,6 +23,7 @@ from galaius.host.console_watch import ConsoleWatch
 from galaius.host.suspend import SuspendClock
 from galaius.upgrade.release import BuildIdentity
 from galaius.machine.peer.seal import INSTANCE
+from galaius.machine.files_up import FilesUp
 from galaius.machine.presence import PresenceWatch
 import logging
 
@@ -61,6 +63,7 @@ class Upkeep(Runs):
     policy_renew_seconds = 15
     #: How often this PC looks whether its owner accepted an error report it prepared (only while one waits).
     deliver_seconds = 60
+    files_seconds = 60
     #: How often the tray icon's presence is looked at (written only when it changed), and its run count read again.
     presence_seconds = 1.0
     presence_runs_seconds = 10.0
@@ -304,6 +307,23 @@ class Upkeep(Runs):
             except Exception:  # one failed look never stops the next
                 logger.exception("delivering an error report failed")
             await asyncio.sleep(self.deliver_seconds)
+
+    async def _send_files(self, config: MachineConfig) -> None:
+        """Every `files_seconds`, the news' files the server does not hold yet go up (`FilesUp.sweep`), on a thread of their own that
+        never holds this service's exit: a file on a slow line takes minutes, and the next start sends it again."""
+        sender: threading.Thread | None = None
+        while True:
+            if sender is None or not sender.is_alive():
+                sender = threading.Thread(target=self._sweep_files, args=(config,), name="files-up", daemon=True)
+                sender.start()
+            await asyncio.sleep(self.files_seconds)
+
+    @staticmethod
+    def _sweep_files(config: MachineConfig) -> None:
+        try:
+            FilesUp.sweep(config)
+        except Exception:  # one failed look never stops the next
+            logger.exception("sending the files of news failed")
 
     def slept(self, suspended_from: float) -> bool:
         """Whether this computer was suspended over `woke_after_seconds` since `SuspendClock` read `suspended_from`. Never a wait that
