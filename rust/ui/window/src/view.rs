@@ -675,6 +675,7 @@ impl Galaius {
     }
 
     /// He comes back to this window.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn comes_back(&mut self, cx: &mut Context<Self>) {
         if self.checking.is_none() && self.changed(self.reads.as_ref().and_then(HisReads::mark)) {
             self.lanes.clear();
