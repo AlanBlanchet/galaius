@@ -14,7 +14,7 @@ use gpui_kit::*;
 
 use crate::aboard::session;
 use crate::board::{Press, Tone};
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::project::LEAD;
 use crate::view::{error_words, state_words, Galaius};
 use crate::words::{fill, Language, Words as _};
@@ -142,10 +142,9 @@ impl Galaius {
             .bg(colour.panel)
             .border_1()
             .border_color(colour.border_weak)
-            .cursor_pointer()
             .hover(move |style| style.bg(colour.hover))
             .child(self.icon(IconName::Info, 16.0, colour.text_strong))
-            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Details, cx)))
+            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Details, cx)))
             .children(card)
     }
 
@@ -163,7 +162,7 @@ impl Galaius {
                 .gap(size.s8)
                 .text_color(colour.text)
                 .child(language.deleting())
-                .child(back.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                .child(back.on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     view.deleting.remove(&run);
                     cx.notify();
@@ -171,7 +170,7 @@ impl Galaius {
                 .into_any_element();
         }
         self.glyph(key("delete"), IconName::Trash, language.delete())
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 view.delete(run.clone(), cx);
             }))
@@ -253,12 +252,11 @@ impl Galaius {
                 .rounded(size.radius_control)
                 .border_1()
                 .border_color(colour.border)
-                .cursor_pointer()
                 .hover(move |style| style.bg(colour.hover))
                 .child(mark)
                 .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name))
                 .child(self.effort_bars(effort.as_deref()))
-                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Model, cx)))
+                .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Model, cx)))
                 .children(card)
                 .into_any_element(),
         )
@@ -276,13 +274,13 @@ impl Galaius {
         let locked = session(open.open_as()).is_some();
         let keys = levels(language).into_iter().enumerate().map(|(at, (level, words))| {
             let lit = effort.as_deref() == Some(level);
-            self.button(("effort", at), words, false).flex_1().h(size.s32).px(size.s4).when(lit, |key| key.bg(colour.primary_ground).border_color(colour.primary_border).text_color(colour.text_strong)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            self.button(("effort", at), words, false).flex_1().h(size.s32).px(size.s4).when(lit, |key| key.bg(colour.primary_ground).border_color(colour.primary_border).text_color(colour.text_strong)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 view.think(level, cx);
             }))
         });
         let keys: Vec<_> = keys.collect();
-        let subscriptions = self.link("subscriptions", language.manage_subscriptions()).on_click(cx.listener(|view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page("#company/subscriptions"))));
+        let subscriptions = self.link("subscriptions", language.manage_subscriptions()).on_press(cx.listener(|view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page("#company/subscriptions"))));
         Some(
             div()
                 .flex()
@@ -357,9 +355,8 @@ impl Galaius {
                                 return card.child(div().font_weight(FontWeight::BOLD).child(self.language.answer_in_editor()));
                             }
                             card.child(div().text_color(colour.primary_text).child(self.language.answer_it()))
-                                .cursor_pointer()
                                 .hover(move |style| style.border_color(colour.primary_border))
-                                .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Read(Box::new(asked.clone())), String::new(), window, cx)))
+                                .on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Read(Box::new(asked.clone())), String::new(), window, cx)))
                         }),
                 )
                 .into_any_element(),

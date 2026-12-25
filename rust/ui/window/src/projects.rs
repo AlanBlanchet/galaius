@@ -11,7 +11,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::places::NEW;
 use crate::ring;
 use crate::tour::Spot;
@@ -51,7 +51,6 @@ impl Galaius {
                     .items_center()
                     .gap(size.s4)
                     .rounded_full()
-                    .cursor_pointer()
                     .bg(colour.primary_ground)
                     .border_1()
                     .border_color(colour.primary_border)
@@ -61,21 +60,21 @@ impl Galaius {
                     .child(language.by_agents())
                     .child(self.icon(IconName::X, 14.0, colour.primary_text))
                     .tooltip(move |_, cx| cx.new(|_| Words(language.all_projects().into(), px(0.0))).into())
-                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(false, cx)))
+                    .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(false, cx)))
             })
         };
         let error = self.state.list_error.as_ref().or(self.projects.read(cx).error()).map(|error| fill(language.not_updated(), error_words(error, false, language)));
         let by_name = self.by_name;
-        let find = |cx: &mut Context<Self>| self.glyph("find", IconName::Search, language.search()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.find(window, cx)));
+        let find = |cx: &mut Context<Self>| self.glyph("find", IconName::Search, language.search()).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.find(window, cx)));
         let order = |cx: &mut Context<Self>| {
-            self.glyph("order", IconName::ArrowDownUp, if by_name { language.by_activity() } else { language.by_name() }).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+            self.glyph("order", IconName::ArrowDownUp, if by_name { language.by_activity() } else { language.by_name() }).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                 view.by_name = !view.by_name;
                 view.list_changed(cx);
             }))
         };
         let bins = |cx: &mut Context<Self>| {
             let (icon, words) = if self.clearing { (IconName::X, language.bins_away()) } else { (IconName::Trash, language.bins()) };
-            self.glyph("bins", icon, words).when(self.clearing, |key| key.rounded_full().bg(colour.primary_ground)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+            self.glyph("bins", icon, words).when(self.clearing, |key| key.rounded_full().bg(colour.primary_ground)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                 view.clearing = !view.clearing;
                 view.list_changed(cx);
                 cx.notify();
@@ -92,17 +91,16 @@ impl Galaius {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
                 .text_size(size.caption)
                 .line_height(size.caption_line)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(colour.text_strong)
                 .child(self.icon(IconName::Bot, 18.0, colour.text_strong))
                 .child(language.started_by_agents())
-                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(true, cx)))
+                .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(true, cx)))
         };
         let guide = |cx: &mut Context<Self>| {
-            let key = self.glyph_of("guide", IconName::CircleQuestionMark, 16.0, colour.text_weak, language.what_is_this()).size(px(24.0)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+            let key = self.glyph_of("guide", IconName::CircleQuestionMark, 16.0, colour.text_weak, language.what_is_this()).size(px(24.0)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                 view.guiding = !view.guiding;
                 cx.notify();
             }));
@@ -124,7 +122,7 @@ impl Galaius {
                     .items_center()
                     .gap(size.s4)
                     .child(div().min_w_0().truncate().text_color(colour.text_strong).map(|name| if self.phone { name.text_size(size.heading).line_height(size.heading_line).font_family(self.theme.heading_font.clone()) } else { name.flex_1().text_size(size.body).font_weight(FontWeight::SEMIBOLD) }).child(language.all_projects()))
-                    .child(self.glyph("new", IconName::Plus, language.new_project()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(NEW, window, cx))))
+                    .child(self.glyph("new", IconName::Plus, language.new_project()).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(NEW, window, cx))))
                     // A phone's head holds its keys too.
                     .when(self.phone, |head| head.child(div().flex_1()).when(!self.every, |head| head.child(started(cx))).child(find(cx)).child(if self.every { bins(cx) } else { order(cx) })),
             )
@@ -182,8 +180,8 @@ impl Galaius {
                 div()
                     .flex()
                     .gap(size.s8)
-                    .child(self.button("guide-tour", language.show_around(), true).h(px(36.0)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.show_around(cx))))
-                    .child(self.button("guide-close", language.close_it(), false).h(px(36.0)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| close(view, cx)))),
+                    .child(self.button("guide-tour", language.show_around(), true).h(px(36.0)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.show_around(cx))))
+                    .child(self.button("guide-close", language.close_it(), false).h(px(36.0)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| close(view, cx)))),
             )
             .on_mouse_down_out(cx.listener(move |view, _: &MouseDownEvent, _, cx| close(view, cx)));
         // Beside the list, over what is open; a phone has no beside.
@@ -236,7 +234,7 @@ impl Galaius {
         let without = (!loose.is_empty() || loose_waits > 0).then(|| {
             self.line_box("loose", false)
                 .mt(size.s8)
-                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                .on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                     view.loose = !view.loose;
                     view.list_changed(cx);
                 }))
@@ -261,7 +259,7 @@ impl Galaius {
                 self.line_box("every", false)
                     .relative()
                     .child(self.spots.at(Spot::Agents))
-                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(true, cx)))
+                    .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(true, cx)))
                     .mt(size.s4)
                     .pl(size.s16)
                     .gap(size.s8)
@@ -275,7 +273,7 @@ impl Galaius {
     /// The ground of a line of the list.
     fn line_box(&self, id: impl Into<ElementId>, lit: bool) -> Stateful<Div> {
         let (size, colour) = (self.theme.size, self.theme.colour);
-        div().id(id).mx(size.s12).pl(size.s12).pr(size.s16).h(px(LINE)).flex().items_center().gap(size.s16).rounded(size.radius_control).cursor_pointer().when(lit, |line| line.bg(colour.primary_ground)).hover(move |style| style.bg(colour.hover))
+        div().id(id).mx(size.s12).pl(size.s12).pr(size.s16).h(px(LINE)).flex().items_center().gap(size.s16).rounded(size.radius_control).when(lit, |line| line.bg(colour.primary_ground)).hover(move |style| style.bg(colour.hover))
     }
 
     /// A line's name, when it moved, and what stands under them.
@@ -338,7 +336,7 @@ impl Galaius {
         let project = Named { id: line.project.id.clone(), name: line.project.name.clone() };
         self.line_box(SharedString::from(format!("project-{}", project.id)), false)
             .when(self.phone, |line| line.rounded_none().border_b_1().border_color(self.theme.colour.border_weak))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.enter(project.clone(), cx)))
+            .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.enter(project.clone(), cx)))
             .child(div().flex_none().w(px(32.0)).flex().justify_center().child(self.ringed(self.tile(letters, line.project.colour.as_deref(), 24.0), 34.0, state).mx(px(-1.0))))
             .child(self.line_words(line.project.name.clone().into(), self.line_end(line.main, moved.map(|at| ago(at, now, self.language)).unwrap_or_default(), cx), note))
             .into_any_element()

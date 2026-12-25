@@ -13,7 +13,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::board::{Leads, Press};
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::theme::Theme;
 use crate::view::{ago, error_words, faithful, HisReads};
 use crate::waits::sign;
@@ -169,10 +169,9 @@ impl Opened {
             .border_1()
             .border_color(if taken { colour.primary } else { colour.border_strong })
             .when(taken, |row| row.bg(colour.primary_ground))
-            .cursor_pointer()
             .when(!taken, |row| row.hover(move |style| style.bg(colour.hover)))
             .when(self.sending, |row| row.opacity(0.5))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 view.taken = if view.taken == Some(at) { None } else { Some(at) };
                 cx.notify();
             }))
@@ -207,18 +206,18 @@ impl Render for Opened {
             .child(self.icon(sign(item), 16.0, colour.primary_text))
             .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(kind(item, language)))
             .child(div().text_color(colour.text_weak).child(ago(item.created_at, Utc::now(), language)));
-        let key = |id: &'static str, icon: IconName, words: &'static str| div().id(id).h(size.s32).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words);
+        let key = |id: &'static str, icon: IconName, words: &'static str| div().id(id).h(size.s32).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words);
         let written = self.written(cx);
         // One key sends: the answer he took, his words with it, or his words alone.
         let ready = self.taken.is_some() || written.is_some();
         let writes = item.own_words;
         let place = place(item, language).map(|(words, press)| {
             let strong = !choices && !writes;
-            self.button("place", words, strong || item.press != "here").on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(press.clone(), cx)))
+            self.button("place", words, strong || item.press != "here").on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(press.clone(), cx)))
         });
         let files = item.files.iter().enumerate().map(|(at, file)| {
             let page = file.url.clone();
-            self.button(("file", at), file.name.clone(), false).gap(size.s8).child(self.icon(IconName::ExternalLink, 14.0, colour.text_weak)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(Press::Page(page.clone()), cx)))
+            self.button(("file", at), file.name.clone(), false).gap(size.s8).child(self.icon(IconName::ExternalLink, 14.0, colour.text_weak)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(Press::Page(page.clone()), cx)))
         });
         let files: Vec<_> = files.collect();
         div()
@@ -234,9 +233,9 @@ impl Render for Opened {
                     .pt(size.s8)
                     .flex()
                     .items_center()
-                    .child(key("back", IconName::ArrowLeft, language.back_to_for_you()).on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Did::Back))))
+                    .child(key("back", IconName::ArrowLeft, language.back_to_for_you()).on_press(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Did::Back))))
                     .child(div().flex_1())
-                    .child(key("delete", IconName::Trash, language.delete()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| cx.emit(Did::Thrown(view.item.id.clone()))))),
+                    .child(key("delete", IconName::Trash, language.delete()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| cx.emit(Did::Thrown(view.item.id.clone()))))),
             )
             .child(
                 div().id("opened").flex_1().min_h_0().overflow_y_scroll().px(edge).pt(size.s4).pb(size.s24).child(
@@ -257,19 +256,19 @@ impl Render for Opened {
                         // One thing to do is a key, not a choice to take first.
                         .children(item.answers.first().filter(|_| item.direct()).map(|done| {
                             let key = done.key.clone();
-                            div().flex().child(self.button("done", done.label.clone(), true).when(self.sending, |key| key.opacity(0.4)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.answer(Some(key.clone()), None, cx))))
+                            div().flex().child(self.button("done", done.label.clone(), true).when(self.sending, |key| key.opacity(0.4)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.answer(Some(key.clone()), None, cx))))
                         }))
                         .when(self.writing, |page| page.child(div().max_w(px(ANSWER)).rounded(size.radius_control).bg(colour.panel).child(Textarea::new(&self.words).large().min_h(px(44.0)))))
                         .when(writes || (choices && !item.direct()), |page| {
                             let words = if self.sending { language.sending() } else if news { language.reply() } else { language.send_my_answer() };
                             let other = (writes && !self.writing).then(|| {
-                                self.button("other-answer", language.other_answer().trim_end_matches('…'), false).h(size.s32).px(size.s8).border_0().bg(gpui_kit::transparent_black()).text_color(colour.text_strong).on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                                self.button("other-answer", language.other_answer().trim_end_matches('…'), false).h(size.s32).px(size.s8).border_0().bg(gpui_kit::transparent_black()).text_color(colour.text_strong).on_press(cx.listener(|view, _: &ClickEvent, window, cx| {
                                     view.writing = true;
                                     view.words.update(cx, |words, cx| words.focus(window, cx));
                                     cx.notify();
                                 }))
                             });
-                            page.child(div().w_full().max_w(px(ANSWER)).flex().justify_between().child(self.button("answer", words, ready).when(!ready || self.sending, |key| key.h(size.s32).px(size.s8).bg(gpui_kit::transparent_black()).border_dashed().text_color(colour.text_weak)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                            page.child(div().w_full().max_w(px(ANSWER)).flex().justify_between().child(self.button("answer", words, ready).when(!ready || self.sending, |key| key.h(size.s32).px(size.s8).bg(gpui_kit::transparent_black()).border_dashed().text_color(colour.text_weak)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                                 let key = view.taken.map(|at| view.item.answers[at].key.clone());
                                 let text = view.written(cx);
                                 view.answer(key, text, cx);

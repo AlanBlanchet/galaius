@@ -19,6 +19,26 @@ pub struct Mark {
     pub count: usize,
 }
 
+/// What a press on an element does. Every press is given here, so the pointer says what can be pressed.
+pub trait Pressed: StatefulInteractiveElement + Styled {
+    /// He presses it: the hand stands over it.
+    fn on_press(self, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.cursor_pointer().on_click(press)
+    }
+
+    /// It lies under something open, which a press beside closes: the plain arrow, as over any page.
+    fn on_press_beside(self, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.cursor_default().on_click(close)
+    }
+
+    /// A press on it goes no further: what is behind does not take it.
+    fn keeps_presses(self) -> Self {
+        self.cursor_default().on_click(|_, _, cx| cx.stop_propagation())
+    }
+}
+
+impl<E: StatefulInteractiveElement + Styled> Pressed for E {}
+
 /// A view that draws with the window's theme.
 pub trait Drawn {
     fn theme(&self) -> &Theme;
@@ -59,7 +79,6 @@ pub trait Drawn {
             .justify_center()
             .rounded(size.radius_control)
             .font_weight(FontWeight::BOLD)
-            .cursor_pointer()
             .when(strong, |button| {
                 let lip = Rgba { r: colour.primary.r * 0.62, g: colour.primary.g * 0.62, b: colour.primary.b * 0.62, a: 1.0 };
                 button.bg(colour.primary).text_color(colour.on_primary).shadow(vec![BoxShadow { color: lip.into(), offset: point(px(0.0), px(3.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: false }]).hover(move |style| style.bg(colour.primary_hover))
@@ -84,7 +103,6 @@ pub trait Drawn {
             .items_center()
             .justify_center()
             .rounded(size.radius_control)
-            .cursor_pointer()
             .hover(move |style| style.bg(colour.strong))
             .tooltip(move |_, cx| cx.new(|_| Said(words.into(), px(0.0))).into())
             .child(self.icon(icon, edge, tint))
@@ -101,7 +119,6 @@ pub trait Drawn {
             .items_center()
             .justify_center()
             .rounded_full()
-            .cursor_pointer()
             .hover(move |style| style.bg(colour.danger_ground))
             .tooltip(move |_, cx| cx.new(|_| Said(words.into(), px(0.0))).into())
             .child(self.icon(IconName::Trash, 18.0, colour.text_weak))
@@ -110,7 +127,7 @@ pub trait Drawn {
     /// Words that lead somewhere, in a line.
     fn link(&self, id: impl Into<ElementId>, words: impl Into<SharedString>) -> Stateful<Div> {
         let colour = self.theme().colour;
-        div().id(id).flex_none().cursor_pointer().text_color(colour.primary_text).hover(|style| style.underline()).child(words.into())
+        div().id(id).flex_none().text_color(colour.primary_text).hover(|style| style.underline()).child(words.into())
     }
 
     /// The round tile of a project: its letters on its accent.
@@ -184,3 +201,7 @@ pub trait Drawn {
         }))
     }
 }
+
+#[cfg(test)]
+#[path = "kit_test.rs"]
+mod tests;

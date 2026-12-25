@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use crate::aboard::session;
 use crate::kinds::{self, steps_of};
-use crate::kit::Drawn as _;
+use crate::kit::{Drawn as _, Pressed as _};
 use crate::output::{placed, readable};
 use crate::places::run_page;
 use crate::shown::Row;
@@ -128,7 +128,7 @@ impl Galaius {
         let turn = |id, icon, words, to: Option<usize>| {
             let key = self.glyph_of(id, icon, 16.0, if to.is_some() { colour.text_strong } else { colour.text_weak }, words);
             match to {
-                Some(to) => key.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.open_step(to, cx))),
+                Some(to) => key.on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.open_step(to, cx))),
                 None => key.opacity(0.6).cursor_default(),
             }
         };
@@ -136,14 +136,14 @@ impl Galaius {
         let after = turn("step-after", IconName::ChevronRight, language.next_step(), steps.get(place + 1).copied());
         let heading = div().flex_1().min_w_0().truncate().font_family(self.theme.heading_font.clone()).text_color(colour.text_strong);
         let heading = if self.phone { heading.text_size(size.body).line_height(size.body_line) } else { heading.text_size(size.heading).line_height(size.heading_line) };
-        let close = self.glyph("step-close", IconName::X, language.close()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.close_step(cx)));
+        let close = self.glyph("step-close", IconName::X, language.close()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.close_step(cx)));
         let room = window.viewport_size();
         let height = if self.phone { room.height - px(TOP + 8.0) } else { px(CARD.1).min(room.height - px(TOP) - size.s16) };
         let card = div()
             .id("step-card")
             .occlude()
             // A press on it stays on it.
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .keeps_presses()
             .w_full()
             .max_w(px(CARD.0))
             .h(height)
@@ -186,7 +186,7 @@ impl Galaius {
             .flex()
             .justify_center()
             .bg(black().opacity(0.45))
-            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.close_step(cx)));
+            .on_press_beside(cx.listener(|view, _: &ClickEvent, _, cx| view.close_step(cx)));
         Some(if self.phone { ground.items_end() } else { ground.items_start().pt(px(TOP)).px(size.s16) }.child(card).into_any_element())
     }
 
@@ -244,11 +244,11 @@ impl Galaius {
         let alone = told.len() == 1 && !told[0].words.is_empty();
         let copied = if alone { told[0].words.clone() } else { given };
         let words = self.told(&told, 0, !alone);
-        let copy = self.link("step-copy", language.copy()).px(size.s16).py(size.s8).text_size(size.small).font_weight(FontWeight::BOLD).text_color(colour.text_strong).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
+        let copy = self.link("step-copy", language.copy()).px(size.s16).py(size.s8).text_size(size.small).font_weight(FontWeight::BOLD).text_color(colour.text_strong).on_press(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
         let run = self.state.selected.clone().unwrap_or_default();
         // His editor's own conversation is no run.
         let page = session(&run).is_none().then(|| {
-            self.link("step-run", language.run_page()).text_decoration_1().on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+            self.link("step-run", language.run_page()).text_decoration_1().on_press(cx.listener(move |view, _: &ClickEvent, window, cx| {
                 view.close_step(cx);
                 view.go_to(&run_page(&run), window, cx);
             }))

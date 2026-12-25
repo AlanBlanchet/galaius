@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::board::Tone;
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::shell::{self, Coming, Shell};
 use crate::view::{error_words, Galaius, Screen};
 use crate::words::{fill, Language, Words as _};
@@ -117,8 +117,7 @@ impl Galaius {
         let pressed = media.clone();
         self.chip(SharedString::from(format!("file-{}", media.name)), &media.label, media.size)
             .when(self.handing.contains(&media.name), |chip| chip.child(div().flex_none().text_size(self.theme.size.caption).child(self.language.opening())))
-            .cursor_pointer()
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 view.hand_over(&pressed, cx);
             }))
@@ -276,7 +275,7 @@ impl Galaius {
                 };
                 self.chip(("attached", id), &attachment.name, attachment.size)
                     .children(state.map(|(tint, words)| div().flex_none().max_w(px(160.0)).truncate().text_size(size.caption).text_color(tint).child(words)))
-                    .child(div().id(("detach", id)).flex_none().px(size.s4).cursor_pointer().rounded(size.radius_control).hover(move |style| style.bg(colour.hover)).child(self.icon(IconName::Close, 14.0, colour.text_weak)).on_click(cx.listener(
+                    .child(div().id(("detach", id)).flex_none().px(size.s4).rounded(size.radius_control).hover(move |style| style.bg(colour.hover)).child(self.icon(IconName::Close, 14.0, colour.text_weak)).on_press(cx.listener(
                         move |view, _: &ClickEvent, _, cx| {
                             view.attached.retain(|attachment| attachment.id != id);
                             view.refused = None;
@@ -289,7 +288,7 @@ impl Galaius {
 
     /// The key that adds files, beside the box.
     pub fn attach_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.glyph_of("attach", IconName::Paperclip, 16.0, self.theme.colour.text_strong, self.language.attach()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
+        self.glyph_of("attach", IconName::Paperclip, 16.0, self.theme.colour.text_strong, self.language.attach()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.pick_files(cx)))
     }
 
     /// The files on the server, as his message names them.

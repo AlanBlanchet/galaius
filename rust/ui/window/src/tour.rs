@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::kit::Drawn as _;
+use crate::kit::{Drawn as _, Pressed as _};
 use crate::view::Galaius;
 use crate::words::{fill, Language, Words as _};
 
@@ -127,13 +127,13 @@ impl Galaius {
         let wide = px(CARD).min(room.width - px(APART * 2.0));
         let place = beside(ring, wide, room);
         let last = at + 1 >= shown.len();
-        let next = self.button("tour-next", if last { language.tour_done() } else { language.tour_next() }, true).h(px(36.0)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.tour_to((!last).then_some(at + 1), cx)));
-        let before = (at > 0).then(|| self.button("tour-before", language.tour_before(), false).h(px(36.0)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.tour_to(Some(at - 1), cx))));
-        let skip = (!last).then(|| self.link("tour-skip", language.tour_skip()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.tour_to(None, cx))));
+        let next = self.button("tour-next", if last { language.tour_done() } else { language.tour_next() }, true).h(px(36.0)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.tour_to((!last).then_some(at + 1), cx)));
+        let before = (at > 0).then(|| self.button("tour-before", language.tour_before(), false).h(px(36.0)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.tour_to(Some(at - 1), cx))));
+        let skip = (!last).then(|| self.link("tour-skip", language.tour_skip()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.tour_to(None, cx))));
         let card = div()
             .id("tour-card")
             .occlude()
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .keeps_presses()
             .absolute()
             .left(place.x)
             .top(place.y)
@@ -152,7 +152,7 @@ impl Galaius {
             .child(div().text_color(colour.text).child(says))
             .child(div().flex().items_center().gap(size.s8).children(skip).child(div().flex_1()).children(before).child(next));
         let ring = div().absolute().left(ring.left()).top(ring.top()).w(ring.size.width).h(ring.size.height).rounded(size.radius_control).border_2().border_color(colour.primary);
-        let page = div().id("tour").occlude().absolute().top_0().left_0().size_full().on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.tour_to(None, cx))).children(veils).child(ring).child(card);
+        let page = div().id("tour").occlude().absolute().top_0().left_0().size_full().on_press_beside(cx.listener(|view, _: &ClickEvent, _, cx| view.tour_to(None, cx))).children(veils).child(ring).child(card);
         Some(deferred(page).with_priority(3).into_any_element())
     }
 }

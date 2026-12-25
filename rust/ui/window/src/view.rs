@@ -35,7 +35,7 @@ use crate::brand::{Logos, Worn};
 use crate::feed::{Feed, Over};
 use crate::files::{self, Attachment, Picture};
 use crate::kinds::{self, Facts};
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::launch::Launch;
 use crate::opened::{Did, Opened};
 use crate::output::Output;
@@ -1130,7 +1130,7 @@ impl Galaius {
             }))
             // Pressed: read now, before the press ends.
             .on_mouse_down(MouseButton::Left, cx.listener(move |view, _: &MouseDownEvent, _, cx| view.read_ahead(&pressed, cx)))
-            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Conversation(run.clone()), title.clone(), window, cx)))
+            .on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Conversation(run.clone()), title.clone(), window, cx)))
     }
 
     /// Words that read as a document: markdown drawn (headings, lists, code, links), each line where it was written,
@@ -1226,9 +1226,8 @@ impl Galaius {
                     .text_size(theme.size.caption)
                     .line_height(theme.size.caption_line)
                     .text_color(colour.text_weak)
-                    .cursor_pointer()
                     .hover(|style| style.text_color(colour.text_strong))
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.fold(first, open, cx)))
+                    .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.fold(first, open, cx)))
                     .child(self.icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14.0, colour.text_weak))
                     .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(head.into_iter().flatten().collect::<Vec<_>>().join(" · ")))
                     .when(going, |row| row.child(div().flex_none().size(px(7.0)).rounded_full().bg(colour.success)))
@@ -1287,10 +1286,9 @@ impl Galaius {
                     .rounded(theme.size.radius_control)
                     .text_size(theme.size.small)
                     .line_height(theme.size.small_line)
-                    .cursor_pointer()
                     .bg(if shown { colour.primary_ground } else { colour.raised })
                     .hover(|style| style.bg(colour.hover))
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.open_step(first, cx)))
+                    .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.open_step(first, cx)))
                     .child(div().flex_none().size(px(8.0)).rounded_full().bg(mark))
                     .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(colour.text).child(kinds::words(last.tool.as_deref(), self.language)))
                     .when(steps.len() > 1, |row| row.child(div().flex_none().text_color(colour.text_weak).child(format!("×{}", steps.len()))))
@@ -1323,12 +1321,11 @@ impl Galaius {
             .rounded(size.radius_control)
             .text_size(size.caption)
             .text_color(colour.text_weak)
-            .cursor_pointer()
             .hover(move |style| style.bg(colour.hover).text_color(colour.text_strong))
             .child(self.icon(icon, 14.0, if copied { colour.success } else { colour.text_weak }))
             .when(!self.phone, |key| key.child(words))
             .tooltip(move |_, cx| cx.new(|_| Words(whole.into(), px(0.0))).into())
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 let Some(line) = view.state.lines.get(index) else { return };
                 cx.write_to_clipboard(ClipboardItem::new_string(line.text.clone()));
                 view.copied_line = Some(key);
@@ -1542,7 +1539,7 @@ impl Galaius {
                                 pane.child(
                     div().absolute().top_0().bottom_0().w_full().flex().flex_col().items_center().justify_center().gap(theme.size.s12)
                         .child(div().max_w(px(520.0)).text_color(colour.text).child(why))
-                        .child(self.button("read-again", self.language.retry(), false).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        .child(self.button("read-again", self.language.retry(), false).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                             view.state.live = Live::Opening;
                             view.run(Effect::Follow(run.clone()), cx);
                             cx.notify();
@@ -1556,7 +1553,7 @@ impl Galaius {
             .when(matches!(history, History::Failed(..)), |pane| {
                 pane.child(
                     div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(
-                        self.pill(self.language.older_unread()).id("older-again").cursor_pointer().on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                        self.pill(self.language.older_unread()).id("older-again").on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                             let older = view.state.want_older();
                             view.run(older, cx);
                             cx.notify();
@@ -1576,9 +1573,8 @@ impl Galaius {
                             .text_color(colour.on_primary)
                             .text_size(theme.size.caption)
                             .font_weight(FontWeight::MEDIUM)
-                            .cursor_pointer()
                             .child(self.language.counted(unseen, self.language.one_new(), self.language.new()))
-                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                                 view.lines.scroll_to_end();
                                 view.lines.set_follow_mode(FollowMode::Tail);
                                 view.unseen = 0;
@@ -1620,7 +1616,7 @@ impl Galaius {
             () => language.send(),
         };
         let send = if self.phone { self.button("send", "", open).w(px(44.0)).px(px(0.0)).rounded_full().child(self.icon(IconName::ArrowUp, 20.0, if open { colour.on_primary } else { colour.text_weak })) } else { self.button("send", words, open).min_w(px(112.0)) };
-        let send = send.flex_none().when(!open, |key| key.border_0().bg(colour.primary_ground).text_color(colour.text_weak)).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx)));
+        let send = send.flex_none().when(!open, |key| key.border_0().bg(colour.primary_ground).text_color(colour.text_weak)).on_press(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx)));
         let field = div().flex_1().min_w_0().child(Textarea::new(&self.composer).appearance(false).large().on_paste({
             let view = cx.weak_entity();
             move |item, _, cx| view.update(cx, |view, cx| view.paste(item, cx)).unwrap_or(false)
@@ -1673,7 +1669,7 @@ impl Galaius {
                         if self.phone {
                             // Where it runs and what moves in it, then the box on one line with its keys.
                             let asked = self.beside.asked.last().map(|asked| asked.entry.at);
-                            let up = asked.map(|at| self.glyph("to-request", IconName::ArrowUp, language.back_to_request()).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.to_request(at, cx))));
+                            let up = asked.map(|at| self.glyph("to-request", IconName::ArrowUp, language.back_to_request()).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.to_request(at, cx))));
                             let stop = at_work.then(|| self.stop_key(cx));
                             let line = div().h(px(44.0)).flex().items_center().gap(size.s8);
                             return card
@@ -1711,7 +1707,7 @@ impl Galaius {
             let projects: Vec<Named> = self.projects.read(cx).rows().iter().map(|project| Named { id: project.id.clone(), name: project.name.clone() }).collect();
             let lines = projects.into_iter().enumerate().map(|(at, project)| {
                 let tile = self.tile(self.letters(&project.id, cx), self.project(&project.id, cx).and_then(|project| project.colour).as_deref(), 24.0);
-                div().id(("choose", at)).h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().text_color(colour.text_strong).hover(move |style| style.bg(colour.hover)).child(tile).child(div().min_w_0().truncate().child(project.name.clone())).on_click(cx.listener(
+                div().id(("choose", at)).h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).text_color(colour.text_strong).hover(move |style| style.bg(colour.hover)).child(tile).child(div().min_w_0().truncate().child(project.name.clone())).on_press(cx.listener(
                     move |view, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
                         view.state.project = Some(project.clone());
@@ -1729,8 +1725,7 @@ impl Galaius {
         div()
             .id("choose")
             .relative()
-            .cursor_pointer()
-            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                 view.choosing = !view.choosing;
                 cx.notify();
             }))
@@ -1750,7 +1745,7 @@ impl Galaius {
         if stopping {
             return div().id("stop").flex_none().h(px(40.0)).px(self.theme.size.s8).flex().items_center().gap(self.theme.size.s8).text_color(colour.danger).child(self.turning(20.0, colour.danger)).child(self.language.stopping());
         }
-        self.glyph_of("stop", IconName::CircleStop, 22.0, colour.danger, self.language.stop()).size(px(40.0)).rounded_full().border_1().border_color(colour.danger).when(self.state.channel.is_none(), |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
+        self.glyph_of("stop", IconName::CircleStop, 22.0, colour.danger, self.language.stop()).size(px(40.0)).rounded_full().border_1().border_color(colour.danger).when(self.state.channel.is_none(), |key| key.opacity(0.4)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
     }
 
     /// Where a conversation's lines will be, while they are read: a speaker and lines of words, in the reading column.
@@ -1822,8 +1817,8 @@ impl Galaius {
                             div()
                                 .flex()
                                 .gap(theme.size.s8)
-                                .child(self.button("reopen", self.language.reopen(), true).flex_1().on_click(move |_, _, _| here.open(&again)))
-                                .child(self.button("copy-page", if copied { self.language.copied() } else { self.language.copy_link() }, false).flex_1().on_click(cx.listener(
+                                .child(self.button("reopen", self.language.reopen(), true).flex_1().on_press(move |_, _, _| here.open(&again)))
+                                .child(self.button("copy-page", if copied { self.language.copied() } else { self.language.copy_link() }, false).flex_1().on_press(cx.listener(
                                     move |view, _: &ClickEvent, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(page.clone()));
                                         view.copied_at = Some(Instant::now());
@@ -1844,7 +1839,7 @@ impl Galaius {
                         // Its line is there at rest too (empty): the first press never moves the button (visual-critic 3b65b9a3 N2).
                         let tried = self.tried_at.map(|at| fill(self.language.tried_at(), at.format("%H:%M:%S"))).unwrap_or_default();
                         card.child(div().h(theme.size.caption_line).text_size(theme.size.caption).line_height(theme.size.caption_line).text_color(colour.text_weak).child(tried))
-                        .child(self.button("retry", if again { self.language.sign_in() } else { self.language.retry() }, true).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                        .child(self.button("retry", if again { self.language.sign_in() } else { self.language.retry() }, true).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                             view.state.phase = Phase::SigningIn;
                             view.tried_at = Some(chrono::Local::now());
                             view.sign_in(again, cx);

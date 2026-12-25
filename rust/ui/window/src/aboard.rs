@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::about::Card;
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::launch::{Launch, Started};
 use crate::tour::Spot;
 use crate::view::{error_words, Galaius, Words, EDITOR};
@@ -165,13 +165,12 @@ impl Galaius {
                     .items_center()
                     .gap(size.s8)
                     .rounded(size.radius_control)
-                    .cursor_pointer()
                     .hover(move |style| style.bg(colour.hover))
                     .child(face)
                     .child(div().flex_1().min_w_0().truncate().text_color(colour.text_strong).child(name))
                     .children(said.map(|said| div().flex_none().text_size(size.small).text_color(colour.text).child(said)))
                     .child(div().flex_none().size(px(16.0)).when(lit, |mark| mark.child(self.icon(IconName::Check, 16.0, colour.primary_text))))
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                         cx.stop_propagation();
                         view.beside.aboard.picked = picked.clone();
                         view.beside.card = None;
@@ -190,7 +189,7 @@ impl Galaius {
                     .when(!reason.is_empty(), |row| row.tooltip(move |_, cx| cx.new(|_| Words(reason.clone(), px(0.0))).into()))
             });
             let list = div().id("aboard-list").max_h(px(320.0)).overflow_y_scroll().flex().flex_col().child(first).children(rows.collect::<Vec<_>>());
-            let manage = self.link("computers", language.manage_computers()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+            let manage = self.link("computers", language.manage_computers()).on_press(cx.listener(|view, _: &ClickEvent, window, cx| {
                 view.beside.card = None;
                 view.go_to(COMPUTERS, window, cx);
             }));
@@ -209,7 +208,7 @@ impl Galaius {
             let dot = div().flex_none().size(px(8.0)).rounded_full().bg(if on { colour.success } else { colour.text_weak });
             let words = div().flex_1().min_w_0().flex().whitespace_nowrap().overflow_hidden().child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name)).children(model.map(|model| format!("\u{a0}· {model}")));
             let key = div().id("computer").relative().flex_1().min_w_0().h(px(44.0)).flex().items_center().gap(size.s4).text_color(colour.text).child(dot).child(words);
-            return Some(key.when(opens, |key| key.child(self.icon(IconName::ChevronRight, 20.0, colour.text)).cursor_pointer().on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Computer, cx)))).children(card).into_any_element());
+            return Some(key.when(opens, |key| key.child(self.icon(IconName::ChevronRight, 20.0, colour.text)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Computer, cx)))).children(card).into_any_element());
         }
         let key = div()
             .id("computer")
@@ -227,7 +226,7 @@ impl Galaius {
             .text_color(colour.text_strong)
             .child(if auto { self.icon(IconName::Sparkles, 16.0, colour.text).into_any_element() } else { mark(IconName::Cpu, on).into_any_element() })
             .child(div().min_w_0().truncate().child(name))
-            .when(chooses, |key| key.child(self.icon(IconName::ChevronRight, 16.0, colour.text)).cursor_pointer().hover(move |style| style.bg(colour.hover)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Computer, cx))))
+            .when(chooses, |key| key.child(self.icon(IconName::ChevronRight, 16.0, colour.text)).hover(move |style| style.bg(colour.hover)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.toggle(Card::Computer, cx))))
             .when(self.beside.card != Some(Card::Computer), |key| key.tooltip(move |_, cx| cx.new(|_| Words(words.clone(), px(0.0))).into()))
             .children(card);
         Some(key.into_any_element())

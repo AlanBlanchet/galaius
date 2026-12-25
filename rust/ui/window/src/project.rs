@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use crate::aboard::Aboard;
 use crate::about::Card;
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::room;
 use crate::view::{since, state_words, whole_ask, Galaius, Pane, Words};
 use crate::words::{fill, Words as _};
@@ -316,7 +316,7 @@ impl Galaius {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let waits = self.waiting.read(cx).waiting() > 0;
         let tile = |key: Stateful<Div>| key.bg(colour.panel).border_1().border_color(colour.border_weak);
-        let pages = project.map(|project| self.pages(&project.id)).into_iter().flatten().map(|(id, icon, words, page)| self.glyph(id, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))));
+        let pages = project.map(|project| self.pages(&project.id)).into_iter().flatten().map(|(id, icon, words, page)| self.glyph(id, icon, words).on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))));
         let pages: Vec<_> = pages.collect();
         div()
             .flex_none()
@@ -324,16 +324,16 @@ impl Galaius {
             .flex()
             .items_center()
             .gap(size.s8)
-            .child(tile(self.glyph("back", IconName::ArrowLeft, language.back())).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.back(cx))))
+            .child(tile(self.glyph("back", IconName::ArrowLeft, language.back())).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.back(cx))))
             .child(
-                tile(div().id("for-you").h(px(36.0)).px(size.s8).flex().items_center().gap(size.s4).rounded(size.radius_control).cursor_pointer())
+                tile(div().id("for-you").h(px(36.0)).px(size.s8).flex().items_center().gap(size.s4).rounded(size.radius_control))
                     .text_size(size.body)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(colour.text_strong)
                     .child(self.icon(IconName::Inbox, 16.0, colour.text_strong))
                     .child(language.for_you())
                     .when(waits, |key| key.child(div().size(px(8.0)).rounded_full().bg(colour.warning_strong)))
-                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.show(crate::view::Screen::Home, cx))),
+                    .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.show(crate::view::Screen::Home, cx))),
             )
             .child(div().flex_1())
             .children(pages)
@@ -375,7 +375,7 @@ impl Galaius {
             .flex()
             .items_center()
             .gap(size.s4)
-            .when(!self.phone, |head| head.child(self.glyph("back", IconName::ArrowLeft, language.back()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.back(cx)))))
+            .when(!self.phone, |head| head.child(self.glyph("back", IconName::ArrowLeft, language.back()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.back(cx)))))
             .child(
                 div()
                     .id("name")
@@ -392,19 +392,19 @@ impl Galaius {
                 let [led @ .., (settings, icon, words, page)] = self.pages(&project.id);
                 head.children(led.map(|(id, icon, words, page)| {
                     let mark = if id == "team" { self.seats().into_any_element() } else { self.icon(icon, 20.0, colour.text_strong).into_any_element() };
-                    div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(mark).child(words).on_click(cx.listener(
+                    div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(mark).child(words).on_press(cx.listener(
                         move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx),
                     ))
                 }))
-                .child(self.glyph("share", IconName::UserPlus, language.share()).on_click(cx.listener({
+                .child(self.glyph("share", IconName::UserPlus, language.share()).on_press(cx.listener({
                     let page = page.clone();
                     move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx)
                 })))
-                .child(self.glyph(settings, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))))
+                .child(self.glyph(settings, icon, words).on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&page, window, cx))))
             })
             .child(if self.phone { div().flex_1() } else { div().w(size.s16).flex_none() })
             .children(first.filter(|_| waits > 0).map(|first| {
-                chip("waits", colour.primary, language.counted(waits, language.one_waits(), language.many_wait())).cursor_pointer().hover(move |style| style.bg(colour.hover)).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                chip("waits", colour.primary, language.counted(waits, language.one_waits(), language.many_wait())).hover(move |style| style.bg(colour.hover)).on_press(cx.listener(move |view, _: &ClickEvent, window, cx| {
                     view.lead(crate::board::Press::Read(Box::new(first.clone())), String::new(), window, cx);
                 }))
             }))
@@ -451,11 +451,10 @@ impl Galaius {
                     .flex()
                     .items_center()
                     .gap(size.s4)
-                    .cursor_pointer()
                     .text_color(if shown { colour.primary_text } else { colour.text })
                     .hover(|style| style.underline())
                     .tooltip(move |_, cx| cx.new(|_| Words(whole.clone(), px(0.0))).into())
-                    .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.to_request(moment, cx)))
+                    .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.to_request(moment, cx)))
                     .child(self.icon(icon, 16.0, tint))
                     .child(div().flex_1().min_w_0().truncate().child(request.words.lines().next().unwrap_or_default().to_owned()))
             })
@@ -479,9 +478,8 @@ impl Galaius {
                     .flex_none()
                     .flex()
                     .gap(size.s4)
-                    .cursor_pointer()
                     .hover(|style| style.underline())
-                    .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(crate::board::Press::Conversation(run.clone()), opened.clone(), window, cx)))
+                    .on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(crate::board::Press::Conversation(run.clone()), opened.clone(), window, cx)))
                     .child(self.ringed(self.role_face(role, &name, 20.0), 30.0, worker.stands()).mr(px(-2.0)))
                     .child(
                         div()
@@ -504,12 +502,12 @@ impl Galaius {
             .child(self.side_title(language.your_requests(), None).pb(size.s4))
             .when(known && asked.is_empty(), |side| side.child(div().text_color(colour.text_weak).child(language.nothing_requested())))
             .children(asked)
-            .when(beside.earlier.is_some(), |side| side.child(div().flex().pl(px(20.0)).pt(size.s4).child(self.link("earlier", language.earlier()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.read_earlier(cx))))))
+            .when(beside.earlier.is_some(), |side| side.child(div().flex().pl(px(20.0)).pt(size.s4).child(self.link("earlier", language.earlier()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.read_earlier(cx))))))
             .child(self.side_title(language.at_work(), count).pt(size.s16).pb(size.s8))
             .when(known && many == 0, |side| side.child(div().text_color(colour.text_weak).child(language.nobody())))
             .children(workers)
             .when(many > shown, |side| {
-                side.child(div().flex().pl(px(32.0)).child(self.link("more-workers", fill(language.more(), many - shown)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                side.child(div().flex().pl(px(32.0)).child(self.link("more-workers", fill(language.more(), many - shown)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                     view.beside.every_worker = true;
                     cx.notify();
                 }))))

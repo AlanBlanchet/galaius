@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use web_time::Instant;
 
 use crate::board::Tone;
-use crate::kit::Drawn;
+use crate::kit::{Drawn, Pressed as _};
 use crate::places::billing::usd;
 use crate::view::{error_words, Galaius, Words};
 use crate::words::{fill, Language, Words as _};
@@ -455,11 +455,10 @@ impl Galaius {
                 .items_center()
                 .gap(size.s8)
                 .rounded(size.radius_control)
-                .cursor_pointer()
                 .hover(move |style| style.bg(colour.hover))
                 .child(div().flex_1().min_w_0().truncate().child(microphone.name.clone()))
                 .child(div().flex_none().size(px(16.0)).when(lit, |mark| mark.child(self.icon(IconName::Check, 16.0, colour.primary_text))))
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.pick_microphone(&picked, cx)))
+                .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.pick_microphone(&picked, cx)))
         });
         let lines: Vec<_> = if self.voice.picking { lines.collect() } else { Vec::new() };
         let several = self.voice.microphones.len() > 1;
@@ -472,7 +471,7 @@ impl Galaius {
             .text_color(if dead { colour.warning } else { colour.text })
             .child(div().min_w_0().truncate().child(if dead { format!("{} · {}", in_use.name, self.language.voice_no_sound()) } else { in_use.name.clone() }))
             .when(several, |key| {
-                key.child(self.icon(if self.voice.picking { IconName::ChevronDown } else { IconName::ChevronRight }, 14.0, colour.text)).cursor_pointer().on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                key.child(self.icon(if self.voice.picking { IconName::ChevronDown } else { IconName::ChevronRight }, 14.0, colour.text)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                     view.voice.picking = !view.voice.picking;
                     cx.notify();
                 }))
@@ -494,14 +493,13 @@ impl Galaius {
             .items_center()
             .justify_center()
             .rounded_full()
-            .cursor_pointer()
             .when(recording, |key| key.bg(colour.danger_ground).border_1().border_color(colour.danger))
             .when(!recording, |key| key.hover(move |style| style.bg(colour.hover)))
             .when(!hears.ready || matches!(self.voice.told, Some(Told::Sending)), |key| key.opacity(0.5))
             .child(self.icon(IconName::Mic, 20.0, if recording { colour.danger } else { colour.text_strong }))
             // Recording, the bubble over the box says it.
             .when(!recording, |key| key.tooltip(move |_, cx| cx.new(|_| Words(words.clone(), px(0.0))).into()))
-            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.press_voice(cx)));
+            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.press_voice(cx)));
         Some(key.into_any_element())
     }
 
@@ -525,9 +523,9 @@ impl Galaius {
             .gap(size.s8)
             .when(recording, |bubble| bubble.child(div().flex_none().size(px(10.0)).rounded_full().bg(colour.danger)).child(div().flex_none().font_weight(FontWeight::BOLD).child(clock_words(self.voice.second))))
             .child(div().min_w_0().child(words))
-            .when(again, |bubble| bubble.child(self.link("voice-again", language.voice_again()).flex_none().on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.write_down(cx)))))
+            .when(again, |bubble| bubble.child(self.link("voice-again", language.voice_again()).flex_none().on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.write_down(cx)))))
             .when(over, |bubble| {
-                bubble.child(self.glyph_of("voice-close", IconName::X, 16.0, colour.text, language.close_it()).size(px(28.0)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                bubble.child(self.glyph_of("voice-close", IconName::X, 16.0, colour.text, language.close_it()).size(px(28.0)).on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
                     (view.voice.told, view.voice.held) = (None, None);
                     cx.notify();
                 })))
