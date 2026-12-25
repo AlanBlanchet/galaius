@@ -99,6 +99,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("end", FollowEnd, Some("GalaiusWindow")),
         KeyBinding::new("escape", ClearSearch, Some("GalaiusWindow")),
     ]);
+    // A browser pastes by itself, words and pictures; its page asking for the clipboard would need his permission first.
+    #[cfg(target_family = "wasm")]
+    cx.bind_keys(["ctrl-v", "shift-insert"].map(|keys| KeyBinding::new(keys, NoAction, Some("Input"))));
 }
 
 /// The list's edge being dragged.
