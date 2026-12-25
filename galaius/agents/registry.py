@@ -38,7 +38,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal, NamedTuple, Self, Unpack
 from uuid import UUID
 
-from pydantic import ConfigDict, BaseModel, Field, PrivateAttr, ValidationInfo, field_validator
+from pydantic import ConfigDict, BaseModel, Field, PrivateAttr, TypeAdapter, ValidationInfo, field_validator
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.usage_dialects import CountedTokens, OlderTokens
@@ -4470,7 +4470,7 @@ class KeptRun(AgentRun):
         """`run` as kept; itself until it ended: a run at work is asked whole, and its record moves at every look."""
         if isinstance(run, cls) or run.status not in TERMINAL_STATUSES:
             return run
-        kept, held, left = cls.__new__(cls), {}, []
+        held, left = {}, []
         for name, value in run.__dict__.items():
             if value == (cls._DEFAULTS[name] if name in cls._DEFAULTS else AgentRun.model_fields[name].get_default(call_default_factory=True)):
                 continue
@@ -4478,8 +4478,13 @@ class KeptRun(AgentRun):
                 left.append(name)
             else:
                 held[name] = sys.intern(value) if type(value) is str and name in cls.REPEATED else value
+        return cls.holding(held, tuple(left))
+
+    @classmethod
+    def holding(cls, held: dict[str, Any], left: tuple[str, ...]) -> Self:
+        kept = cls.__new__(cls)
         for slot, value in (("__dict__", held), ("__pydantic_fields_set__", _NO_FIELDS), ("__pydantic_extra__", None), ("__pydantic_private__", None),
-                            ("left", tuple(left))):
+                            ("left", left)):
             object.__setattr__(kept, slot, value)
         return kept
 
@@ -4503,11 +4508,7 @@ class KeptRun(AgentRun):
     def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> AgentRun:
         if deep or update is None or self.ON_DISK & update.keys():
             return self.whole().model_copy(update=update, deep=deep)
-        kept = type(self).__new__(type(self))
-        for slot, value in (("__dict__", {**self.__dict__, **update}), ("__pydantic_fields_set__", _NO_FIELDS), ("__pydantic_extra__", None),
-                            ("__pydantic_private__", None), ("left", self.left)):
-            object.__setattr__(kept, slot, value)
-        return kept
+        return self.holding({**self.__dict__, **update}, self.left)
 
     def model_dump(self, **options: Any) -> dict[str, Any]:
         return self.whole().model_dump(**options)
@@ -4534,6 +4535,57 @@ def _itself(run: AgentRun) -> AgentRun:
 
 #: Shared by every kept run, which sets none.
 _NO_FIELDS: set[str] = set()
+
+
+class KeptRuns:
+    """The kept runs of a folder in one file beside its records, for the next process that lists them: read in a moment where the
+    records take ten seconds and leave their garbage behind. Each is taken only for the very file it was read from (`FileStamp`)."""
+
+    #: Added to the file's name with the shape of a record, so builds that read records otherwise never share one.
+    VERSION = "1"
+    #: A file is written again once this many records were read afresh.
+    WORTH = 200
+
+    @staticmethod
+    @functools.cache
+    def path(folder: Path) -> Path:
+        shape = json.dumps([KeptRuns.VERSION, sorted(KeptRun.ON_DISK), AgentRun.model_json_schema()], sort_keys=True, default=str)
+        return folder / f".kept-runs-{hashlib.sha256(shape.encode()).hexdigest()[:12]}.cache"
+
+    @staticmethod
+    @functools.cache
+    def _adapter(name: str) -> TypeAdapter[Any]:
+        return TypeAdapter(AgentRun.model_fields[name].annotation)
+
+    @classmethod
+    def read(cls, folder: Path) -> dict[str, tuple[FileStamp, AgentRun]]:
+        """Each record's file name with what was kept of it; {}: none kept, or unreadable."""
+        found: dict[str, tuple[FileStamp, AgentRun]] = {}
+        try:
+            for name, (stamp, plain, typed, left) in json.loads(cls.path(folder).read_bytes()).items():
+                for field, value in typed.items():
+                    plain[field] = cls._adapter(field).validate_python(value)
+                for field in KeptRun.REPEATED & plain.keys():
+                    plain[field] = sys.intern(plain[field])
+                found[name] = FileStamp(*stamp), KeptRun.holding(plain, tuple(left))
+        except (OSError, ValueError, TypeError):
+            return {}
+        return found
+
+    @classmethod
+    def write(cls, folder: Path, kept: Mapping[str, tuple[FileStamp, AgentRun | None]]) -> None:
+        """What a failed write loses is the next process's time."""
+        rows = {}
+        for name, (stamp, run) in kept.items():
+            if isinstance(run, KeptRun):
+                typed = {field: cls._adapter(field).dump_python(value, mode="json") for field, value in run.__dict__.items() if type(value) not in (str, int, float, bool)}
+                rows[name] = stamp, {field: value for field, value in run.__dict__.items() if field not in typed}, typed, run.left
+        path = cls.path(folder)
+        with suppress(OSError):
+            PRIVATE_FILES.write_text(path, json.dumps(rows, separators=(",", ":")))
+            for older in folder.glob(".kept-runs-*.cache"):   # of a build no longer used: a live one writes its own again
+                if older != path and time.time() - older.stat().st_mtime > 7 * 86400:
+                    older.unlink()
 
 
 @functools.lru_cache(maxsize=256)
@@ -4660,8 +4712,16 @@ class _Listing:
         self.settled.clear()
         self.moves += 1
         with os.scandir(folder) as scan:
-            found = {entry.name: run for entry in scan
-                     if self._holds_a_record(entry.name) and (run := _stat_cached_record(entry)) is not None}
+            files = [entry for entry in scan if self._holds_a_record(entry.name)]
+        if self.listed_at is None:
+            kept = KeptRuns.read(folder)
+            for entry in files:
+                if entry.name in kept:
+                    _RECORD_CACHE.setdefault(entry.path, kept[entry.name])
+        known = {key: stamped[0] for key, stamped in _RECORD_CACHE.items()}
+        found = {entry.name: run for entry in files if (run := _stat_cached_record(entry)) is not None}
+        if sum(known.get(key) != stamp for key, (stamp, _run) in _RECORD_CACHE.items()) >= KeptRuns.WORTH:
+            KeptRuns.write(folder, {entry.name: _RECORD_CACHE[entry.path] for entry in files if entry.name in found})
         for name in self.records.keys() - found.keys():
             self._put(name, None)
         for name, run in found.items():
