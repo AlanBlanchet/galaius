@@ -862,6 +862,8 @@ impl<P: Place> Render for Sheet<P> {
 /// A place as the window holds it, whatever it is.
 pub trait Room {
     fn view(&self) -> AnyView;
+    /// Where he is on it.
+    fn address(&self, cx: &App) -> String;
     /// He is on it, at `address` (None: where he left it).
     fn come(&self, address: Option<String>, cx: &mut App);
     /// He is elsewhere: it reads nothing.
@@ -875,6 +877,10 @@ pub trait Room {
 impl<P: Place> Room for Entity<Sheet<P>> {
     fn view(&self) -> AnyView {
         self.clone().into()
+    }
+
+    fn address(&self, cx: &App) -> String {
+        self.read(cx).address.clone()
     }
 
     fn come(&self, address: Option<String>, cx: &mut App) {

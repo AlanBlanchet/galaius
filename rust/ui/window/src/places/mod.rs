@@ -35,6 +35,16 @@ const fn made<P: Place>(under: &'static str) -> Made {
         draws: P::draws,
         make: |ground, window, cx| {
             let sheet = cx.new(|cx| Sheet::<P>::new(ground, cx));
+            // Where he is, is the window's to say.
+            let mut told = String::new();
+            cx.observe(&sheet, move |_, sheet, cx| {
+                let now = sheet.address(cx);
+                if now != told {
+                    told = now;
+                    cx.notify();
+                }
+            })
+            .detach();
             cx.subscribe_in(&sheet, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
             Rc::new(sheet)
         },
@@ -44,6 +54,8 @@ const fn made<P: Place>(under: &'static str) -> Made {
 
 /// His conversations' address.
 pub const CHAT: &str = "#chat";
+/// The services his agents act on.
+const CONNECTORS: &str = "#connectors";
 
 /// Every place drawn as data; a new one is a line.
 pub const SHEETS: [Made; 5] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT)];
@@ -69,22 +81,28 @@ impl Galaius {
 
     /// The page at `address`, wherever it is drawn.
     pub(crate) fn go_to(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.reach(address, window, cx) {
+            self.here.open(&self.here.server().page(address));
+        }
+    }
+
+    /// The page at `address`, when this window draws it: whether it does.
+    pub(crate) fn reach(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(at) = SHEETS.iter().position(|made| (made.draws)(address)) {
-            return self.come(at, Some(address.to_owned()), window, cx);
+            self.come(at, Some(address.to_owned()), window, cx);
+        } else if address == CONNECTORS {
+            self.show(Screen::Connectors, cx);
+        } else if page_of(address) != CHAT || ["files", "team", "settings", "meet"].iter().any(|page| said_of(address, page).is_some()) {
+            return false;
+        } else if let Some(run) = said_of(address, "run") {
+            self.lead(Press::Conversation(run), String::new(), window, cx);
+        } else if let Some(id) = said_of(address, "project").filter(|project| project != "*") {
+            let name = self.project(&id, cx).map(|project| project.name).unwrap_or_default();
+            self.enter(Named { id, name }, cx);
+        } else {
+            self.show(Screen::Chat, cx);
         }
-        if page_of(address) == CHAT && !["files", "team", "settings", "meet"].iter().any(|page| said_of(address, page).is_some()) {
-            if let Some(run) = said_of(address, "run") {
-                return self.lead(Press::Conversation(run), String::new(), window, cx);
-            }
-            match said_of(address, "project").filter(|project| project != "*") {
-                Some(id) => {
-                    let name = self.project(&id, cx).map(|project| project.name).unwrap_or_default();
-                    return self.enter(Named { id, name }, cx);
-                }
-                None => return self.show(Screen::Chat, cx),
-            }
-        }
-        self.here.open(&self.here.server().page(address));
+        true
     }
 
     /// Place `at` in the window (`address` None: where he left it).
