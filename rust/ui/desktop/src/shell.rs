@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use galaius_ui_core::client::{Error, Server, Session};
+use galaius_ui_core::comeback::{Door, Waiting};
 use galaius_ui_core::host::{Asked, Said as WindowSaid};
 use galaius_ui_core::platform::{Here, Kept as _, Platform as _};
+use galaius_ui_core::reach::{Answer, Fell};
 use galaius_ui_core::signin;
 use galaius_ui_core::tokens::{Theme, Tokens};
 use tao::dpi::LogicalSize;
@@ -74,6 +76,10 @@ enum Told {
     /// What the server's door said of a session the app did not sign in to: its token and its cookie's name when it
     /// is his (`learn_held`), none otherwise.
     Held(Option<(String, String)>),
+    /// A page is being drawn in the web view: what the one before asked for is over.
+    Turned,
+    /// A service's answer came to the port that press was given.
+    Answered(String, Answer),
     /// Whether the server still takes the session kept (None: it did not answer).
     Stands(Option<bool>),
     /// The screens he chose in the tray's menu.
@@ -146,6 +152,8 @@ struct App {
     waiting: bool,
     /// The place they were opened on from the web page: not having it leaves them where they are.
     offered: Option<String>,
+    /// The port the page's last press waits at for a service's answer, by that press's name: one at a time.
+    port: Option<(String, Waiting)>,
     /// When the program started, until its first platform page is drawn (said once on stderr).
     started: Option<std::time::Instant>,
     proxy: EventLoopProxy<Told>,
@@ -265,7 +273,7 @@ location.reload();
 })()"#;
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
-/// and `notify` for what the platform would otherwise push), and the page's own word once it is drawn (with its theme
+/// `notify` for what the platform would otherwise push, and `port`, where a service's sign-in comes back to), and the page's own word once it is drawn (with its theme
 /// and the language it drew in, which the platform writes on the page; said again when either changes). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
 /// (by a link, by the platform's own history calls, by going back).
@@ -277,7 +285,11 @@ fn first_script(key: &str) -> String {
 if(window.top!==window)return;
 const key={key};
 const post=message=>{{try{{window.ipc.postMessage(JSON.stringify({{...message,key}}))}}catch{{}}}};
-Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify:(title,body,link)=>post({{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}})}})}});
+const load=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,"0")).join("");
+let press=null,presses=0;
+addEventListener("galaius:press",event=>{{const said=event.detail;if(!press||!said||said.ask!==press.ask)return;if("at" in said)press.opened(said.at);else{{const {{answered}}=press;press=null;answered(said.answer)}}}});
+const port=answered=>new Promise(opened=>{{const ask=load+"-"+(++presses);press={{ask,answered,opened:at=>opened(at&&Object.freeze({{port:at.port,back:at.back,shut:()=>{{if(press&&press.ask===ask)press=null;post({{kind:"shut",ask}})}}}}))}};post({{kind:"port",ask}})}});
+Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify:(title,body,link)=>post({{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}}),port}})}});
 if(location.protocol==="about:")return;
 addEventListener("keydown",event=>{{if(event.key==="F5"||((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="r")){{event.preventDefault();location.reload()}}}},true);
 let place=location.hash;
@@ -296,6 +308,20 @@ new MutationObserver(()=>{{if(document.querySelector('link[rel="manifest"]')&&!d
         version = serde_json::Value::from(update::VERSION),
         key = serde_json::Value::from(key)
     )
+}
+
+/// What a service answered, as the page is told it: its fields, each as it came.
+fn answered(Answer { state, gave }: Answer) -> serde_json::Value {
+    match gave {
+        Ok((code, iss)) => serde_json::json!({ "answer": { "state": state, "code": code, "iss": iss } }),
+        Err(why) => serde_json::json!({ "answer": { "state": state, "error": if why == Fell::Denied { "denied" } else { "failed" } } }),
+    }
+}
+
+/// Tells the page's press `ask` what `said` holds: data alone, whatever a service wrote in it, and nothing to another page.
+fn press_script(ask: &str, mut said: serde_json::Value) -> String {
+    said["ask"] = ask.into();
+    format!("window.dispatchEvent(new CustomEvent(\"galaius:press\",{{detail:{said}}}))")
 }
 
 /// Why a sign-in ended badly, in his words.
@@ -699,6 +725,22 @@ impl App {
                 }
             }
             Told::Page(Said::Renewed) => self.keep_held(view),
+            Told::Page(Said::Port { ask }) => {
+                self.port = None;
+                // Asked by the page he sees, and by no card of the app's or of the sign-in.
+                if self.platform_page(view).is_some() {
+                    self.open_port(ask, view);
+                }
+            }
+            Told::Page(Said::Shut { ask }) => self.port = self.port.take().filter(|(asked, _)| *asked != ask),
+            Told::Turned => self.port = None,
+            Told::Answered(ask, answer) => {
+                if self.port.take_if(|(asked, _)| *asked == ask).is_some() && self.platform_page(view).is_some() {
+                    let _ = view.evaluate_script(&press_script(&ask, answered(answer)));
+                    // He answered: the window he pressed in is the one he looks at next.
+                    self.show(window);
+                }
+            }
             Told::Page(Said::Reopen) => match (&self.sign_in_page, self.showing) {
                 (Some(page), Showing::SigningIn) => {
                     let _ = signin::open_browser(page);
@@ -816,6 +858,19 @@ impl App {
             }
         }
         ControlFlow::Wait
+    }
+
+    /// A port of this computer for the page's press `ask`, which is told it (none could be opened: told so, and the page goes on
+    /// as in a browser).
+    fn open_port(&mut self, ask: String, view: &WebView) {
+        let door = Door::open().ok();
+        let at = door.as_ref().map(|door| serde_json::json!({ "port": door.at().port, "back": door.at().back }));
+        if let Some(door) = door {
+            let (proxy, asked) = (self.proxy.clone(), ask.clone());
+            let waiting = door.wait(self.theme, self.language, move |answer| drop(proxy.send_event(Told::Answered(asked, answer))));
+            self.port = Some((ask.clone(), waiting));
+        }
+        let _ = view.evaluate_script(&press_script(&ask, serde_json::json!({ "at": at })));
     }
 
     /// `place` is where the next start opens (None: the platform's first place).
@@ -1085,6 +1140,9 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
                         path.split(['?', '#']).next().unwrap_or("")
                     ));
                 }
+                if matches!(event, PageLoadEvent::Started) {
+                    let _ = proxy.send_event(Told::Turned);
+                }
                 at_server.store(rules::origin(&url).as_deref() == Some(origin.as_str()), std::sync::atomic::Ordering::Relaxed);
                 if matches!(event, PageLoadEvent::Finished) && url == enter {
                     let _ = proxy.send_event(Told::NoDoor);
@@ -1259,6 +1317,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         once_in: false,
         waiting: false,
         offered: None,
+        port: None,
         started: Some(started),
         proxy: proxy.clone(),
     };
@@ -1338,4 +1397,19 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             *flow = ControlFlow::WaitUntil(look);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_service_answers_is_data_for_the_press_and_never_a_script() {
+        let code = "x\"}}));alert(1)//</script>\u{2028}";
+        let script = press_script("load-1", answered(Answer { state: "S".into(), gave: Ok((code.into(), None)) }));
+        let data = script.strip_prefix("window.dispatchEvent(new CustomEvent(\"galaius:press\",{detail:").and_then(|rest| rest.strip_suffix("}))")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(data).unwrap(), serde_json::json!({ "ask": "load-1", "answer": { "state": "S", "code": code, "iss": null } }));
+        let refused = answered(Answer { state: "S".into(), gave: Err(Fell::Denied) });
+        assert_eq!(refused, serde_json::json!({ "answer": { "state": "S", "error": "denied" } }));
+    }
 }
