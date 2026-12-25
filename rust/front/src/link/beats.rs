@@ -1,5 +1,5 @@
 //! One connection's beats, posted to the server from the moment its hello names them to its end: what tells the server this
-//! computer is on, whatever else is slow here (`galaius.machine.connection.beats.Beats`).
+//! computer is on, whatever else is slow here (`galaius.machine.connection.link.beats.Beats`).
 
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;

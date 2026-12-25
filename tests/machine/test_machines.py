@@ -41,7 +41,7 @@ from galaius.account.tls import server_tls
 from galaius.machine.connection import inventory, problems, signing, transport
 from galaius.machine.web_runs import WebRuns
 from galaius.mcp import found
-from galaius.machine.connection.beats import Beats
+from galaius.machine.connection.link.beats import Beats
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.files import CommandFiles, MachineFiles
 from galaius.machine.connection.logs import CommandLogs

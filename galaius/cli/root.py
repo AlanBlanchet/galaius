@@ -181,6 +181,10 @@ def run() -> None:
             SharedEndpoint.relay(Runtime.own())
         if (supervisor := Supervisor.for_command(command)) is not None:
             raise SystemExit(supervisor.run())
+    if command == ("machine", "connect") and sys.platform.startswith("linux"):
+        from galaius.machine.connection.link.behind import NativeLink
+
+        NativeLink.begin()
     try:
         app(list(command))
     except UpgradeReady as leaving:

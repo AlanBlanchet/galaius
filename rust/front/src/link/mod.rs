@@ -1,5 +1,5 @@
 //! `machine link`: this computer's link to its server, held here for as long as the computer is on, and the Python program that
-//! answers what comes over it (`galaius.machine.connection.behind`), started here and started again when it dies.
+//! answers what comes over it (`galaius.machine.connection.link.behind`), started here and started again when it dies.
 //!
 //! Here: the connection and when it is tried again, its beats, a pause, a sleep of the computer.  The worker says where the link
 //! goes and with which token (`To`), and everything the server reads or is answered: each message goes through word for word.
@@ -57,7 +57,7 @@ const TICK: Duration = Duration::from_millis(500);
 /// What the server says while no worker listens, at most.
 const KEPT: usize = 2000;
 
-/// `machine link LINK`: `galaius.machine.connection.behind.NativeLink`.
+/// `machine link LINK`: `galaius.machine.connection.link.behind.NativeLink`.
 #[derive(Debug, Deserialize)]
 pub struct MachineLink {
     /// The worker's command.

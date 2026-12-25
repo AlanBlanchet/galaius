@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 from galaius.machine.connection import transport
-from galaius.machine.connection.beats import Beats
+from galaius.machine.connection.link.beats import Beats
 from galaius.machine.connection.config import MachineConfig
 
 

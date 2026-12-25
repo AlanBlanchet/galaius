@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict
 
 from galaius.diagnostics.error_reports import MachineErrorReports
 from galaius.host.atomic_file import replace_held_open
-from galaius.machine.connection.behind import LinkGone
+from galaius.machine.connection.link.behind import LinkGone
 from galaius.machine.connection.logs import JsonLines
 from galaius.machine.connection.runner import MachineRunner
 from galaius.host.processes import end_process_tree, end_processes_stopped, process_exited, process_group_options, process_started, processes_below

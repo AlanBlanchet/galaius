@@ -51,8 +51,8 @@ from galaius.machine.places.place_reviews import PlaceReviews
 
 from galaius.machine.connection import inventory, logs, problems, signing, transport
 from galaius.machine.connection.answers import Answers
-from galaius.machine.connection.beats import Beats
-from galaius.machine.connection.behind import Behind, BehindSocket, LinkGone, NativeLink, TokenRefused
+from galaius.machine.connection.link.beats import Beats
+from galaius.machine.connection.link.behind import Behind, BehindSocket, LinkGone, NativeLink, TokenRefused
 from galaius.machine.connection.commands import Commands
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import EnrollmentChanged, Paused, TokenSwapped, Woke, said_of
@@ -573,7 +573,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         """Before `connect`: behind the native link that started this process, else that link in this process's place where it is used."""
         self.behind = Behind.current(AGENT_IMAGES_WIRE)
         if self.behind is None:
-            NativeLink.take_over(transport.channel_url(config.server_url), self.config_path.parent, self.presence.files.pause_path)
+            NativeLink.take_over(transport.channel_url(config.server_url), self.config_path.parent)
 
     async def _leave_when_quiet(self, commands: asyncio.Queue[MachineCommand | None], endpoint: str) -> None:
         """Supervised: once another runtime is active and no command, query, agent request or web

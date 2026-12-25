@@ -15,7 +15,7 @@ from pydantic import SecretStr
 from websockets.asyncio.server import serve
 
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.machine.connection.behind import ASIDE_SECONDS, LinkMark, NativeLink
+from galaius.machine.connection.link.behind import ASIDE_SECONDS, LinkMark, NativeLink
 from galaius.machine.connection.config import MachineConfig
 
 FRONT = Path(__file__).resolve().parents[3] / "rust" / "target" / "release" / "galaius-front"
@@ -64,7 +64,7 @@ from pathlib import Path
 from galaius_core import AGENT_IMAGES_WIRE
 import websockets
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.machine.connection.behind import Behind, LinkGone, TokenRefused
+from galaius.machine.connection.link.behind import Behind, LinkGone, TokenRefused
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.peer.seal import INSTANCE
 

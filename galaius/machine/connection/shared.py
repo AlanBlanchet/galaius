@@ -7,7 +7,7 @@ fails on a `self.` attribute a trait neither declares nor inherits."""
 from pathlib import Path
 from uuid import UUID
 from galaius.machine.agents import LogRing
-from galaius.machine.connection.behind import Behind
+from galaius.machine.connection.link.behind import Behind
 from galaius.machine.programs import AgentPrograms
 from galaius.machine.places.place_reviews import PlaceReviews
 from galaius.upgrade.quiet import QuietPoint

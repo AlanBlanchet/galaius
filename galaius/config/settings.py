@@ -429,7 +429,7 @@ class Config(BaseSettings):
     # starts in. Empty: nowhere. The two settings on: everywhere, whatever this says.
     native_for: str = ""
     # This computer's link to its server is held by the native program (`galaius-front machine link`), with the Python one behind it for what
-    # comes over it. Read as the link starts; a native link that died is left aside for an hour (`galaius.machine.connection.behind`).
+    # comes over it. Read as the link starts; a native link that died is left aside for an hour (`galaius.machine.connection.link.behind`).
     native_machine_link: bool = False
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
     vlm_min_dim: int = VLM_MIN_DIM_DEFAULT

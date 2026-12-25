@@ -10,6 +10,7 @@ A native link that ends without saying why leaves its mark (`LinkMark`): the run
 `ASIDE_SECONDS`."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -28,12 +29,12 @@ from websockets.frames import Close
 from websockets.uri import get_proxy, parse_uri
 
 from galaius import USER_AGENT
-from galaius.agents.spawn_line import native_program
 from galaius.config.switches import switched
-from galaius.host.front import answers
+from galaius.host.front import answers, native_program
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.peer.seal import LINK_VARIABLE
+from galaius.machine.presence import PresenceFiles
 from galaius.upgrade.store import Addressed
 
 logger = logging.getLogger(__package__)
@@ -101,6 +102,14 @@ class NativeLink(BaseModel):
         return program if (program := native_program()) is not None and answers(program, "machine", "link") else None
 
     @classmethod
+    def begin(cls) -> None:
+        """The start of `galaius machine connect`, before it loads its runner: what a native link's process has no use for."""
+        if Addressed.get(LINK_VARIABLE) is None and switched("native_machine_link"):
+            with contextlib.suppress(OSError, ValueError):   # the runner says what is wrong with the machine file
+                config = MachineConfig.read(path := MachineConfig.default_path())
+                cls.take_over(config.endpoint("/v1/machine-channel", socket=True), path.parent)
+
+    @classmethod
     def due(cls, endpoint: str, folder: Path, behind: "Behind | None") -> bool:
         """Whether the runner started next would hold the link the other way than this one (`behind`: what it works behind): switched on
         or off since, or the hour after a native link's death is over."""
@@ -109,14 +118,13 @@ class NativeLink(BaseModel):
         return cls.program(endpoint, folder / cls.marked) is not None
 
     @classmethod
-    def take_over(cls, endpoint: str, folder: Path, paused: Path) -> None:
+    def take_over(cls, endpoint: str, folder: Path) -> None:
         """This process becomes the native link, which starts it again behind itself; returns when it goes on as it is."""
         mark = folder / cls.marked
         if (program := cls.program(endpoint, mark)) is None:
             return
-        link = cls(worker=[sys.executable, *sys.orig_argv[1:]], paused=paused, mark=mark, trust=Path(certifi.where()))
+        link = cls(worker=[sys.executable, *sys.orig_argv[1:]], paused=PresenceFiles(folder=folder).pause_path, mark=mark, trust=Path(certifi.where()))
         PRIVATE_FILES.write_text(mark, LinkMark(boot=LinkMark.this_boot()).model_dump_json())
-        logger.info("this computer's link is held by the native program")
         os.execve(program, [program, "machine", "link", link.model_dump_json()], {**os.environ, **Addressed.taken})
 
 
