@@ -1196,9 +1196,9 @@ impl Galaius {
         let Some(last) = steps.last() else { return Empty.into_any_element() };
         let key = self.state.line_key(first);
         let shown = self.viewed().is_some_and(|at| (first..end).contains(&at));
-        let at_work = end == self.state.lines.len() && self.open_at_work();
         let (left, right) = self.column();
         let told = self.facts.told(&self.state.lines, first, end);
+        let at_work = self.open_at_work() && (told.open || end == self.state.lines.len());
         // At its right, how long it has been at work, that it did not go through, or its size.
         let (mark, said) = if at_work {
             let since = (Utc::now().timestamp_millis() as f64 / 1e3 - last.at).max(0.0);

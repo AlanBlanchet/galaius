@@ -79,6 +79,8 @@ pub struct Opened {
     /// The answer he took.
     taken: Option<usize>,
     words: Entity<TextareaState>,
+    /// The box for his own words is there: at once where no answer is offered, else at his press.
+    writing: bool,
     sending: bool,
     failed: Option<String>,
 }
@@ -101,7 +103,8 @@ impl Opened {
             let read = reads.ask(Answered { id: item.id.clone(), key: Some(SEEN.into()), text: None, workspace: reads.workspace().to_owned() });
             cx.spawn(async move |_, _| drop(read.await)).detach();
         }
-        Self { here, theme, language, reads, item, taken: None, words, sending: false, failed: None }
+        let writing = item.own_words && !item.choices();
+        Self { here, theme, language, reads, item, taken: None, words, writing, sending: false, failed: None }
     }
 
     fn written(&self, cx: &App) -> Option<String> {
@@ -254,14 +257,21 @@ impl Render for Opened {
                             let key = done.key.clone();
                             div().flex().child(self.button("done", done.label.clone(), true).when(self.sending, |key| key.opacity(0.4)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.answer(Some(key.clone()), None, cx))))
                         }))
-                        .when(writes, |page| page.child(div().max_w(px(ANSWER)).rounded(size.radius_control).bg(colour.panel).child(Textarea::new(&self.words).large().min_h(px(44.0)))))
+                        .when(self.writing, |page| page.child(div().max_w(px(ANSWER)).rounded(size.radius_control).bg(colour.panel).child(Textarea::new(&self.words).large().min_h(px(44.0)))))
                         .when(writes || (choices && !item.direct()), |page| {
                             let words = if self.sending { language.sending() } else if news { language.reply() } else { language.send_my_answer() };
-                            page.child(div().flex().child(self.button("answer", words, ready).when(!ready || self.sending, |key| key.h(size.s32).px(size.s8).bg(gpui_kit::transparent_black()).border_dashed().text_color(colour.text_weak)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                            let other = (writes && !self.writing).then(|| {
+                                self.button("other-answer", language.other_answer().trim_end_matches('…'), false).h(size.s32).px(size.s8).border_0().bg(gpui_kit::transparent_black()).text_color(colour.text_strong).on_click(cx.listener(|view, _: &ClickEvent, window, cx| {
+                                    view.writing = true;
+                                    view.words.update(cx, |words, cx| words.focus(window, cx));
+                                    cx.notify();
+                                }))
+                            });
+                            page.child(div().w_full().max_w(px(ANSWER)).flex().justify_between().child(self.button("answer", words, ready).when(!ready || self.sending, |key| key.h(size.s32).px(size.s8).bg(gpui_kit::transparent_black()).border_dashed().text_color(colour.text_weak)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
                                 let key = view.taken.map(|at| view.item.answers[at].key.clone());
                                 let text = view.written(cx);
                                 view.answer(key, text, cx);
-                            }))))
+                            }))).children(other))
                         })
                         .children(self.failed.clone().map(|why| div().text_color(colour.danger).child(why))),
                 ),

@@ -155,7 +155,6 @@ impl Galaius {
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(size.s4)
                     .cursor_pointer()
                     .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Read(Box::new(opened.clone())), String::new(), window, cx)))
                     .child(
