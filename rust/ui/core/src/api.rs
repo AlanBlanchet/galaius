@@ -701,9 +701,9 @@ impl Images {
     }
 }
 
-/// The sizes they are read at, drawn at half (px).
-const LOGO_EDGE: u32 = 160;
-const PHOTO_EDGE: u32 = 80;
+/// The size they are read at (px): the server keeps 64 and 192 alone.
+const LOGO_EDGE: u32 = 192;
+const PHOTO_EDGE: u32 = 192;
 /// The requests of one page.
 const REQUESTS: u32 = 4;
 

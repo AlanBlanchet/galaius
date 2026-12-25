@@ -76,6 +76,17 @@ impl Pc {
     }
 }
 
+/// Whether this place of his files is the computer `id` itself: every computer he owns has one, and no other computer of his
+/// organisation (`workspace.<id without its dashes>.machine`).
+pub fn is_place_of(place: &str, id: &str) -> bool {
+    place.strip_suffix(".machine").and_then(|place| place.rsplit('.').next()).is_some_and(|own| own == id.replace('-', ""))
+}
+
+/// The ones he owns of the computers his organisation has, those he removed left out.
+pub fn his(all: Vec<Pc>, places: &[String]) -> Vec<Pc> {
+    all.into_iter().filter(|pc| pc.machine.state != "revoked" && places.iter().any(|place| is_place_of(place, &pc.machine.id))).collect()
+}
+
 /// A computer as he named it (`GET …/machines/identities`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Identity {
@@ -637,6 +648,13 @@ mod tests {
 
     fn at(second: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(second, 0).unwrap()
+    }
+
+    #[test]
+    fn his_computers_are_the_ones_he_has_a_place_of_and_has_not_removed() {
+        let all = ["a-1", "b-2", "c-3"].map(|id| serde_json::from_value(json!({ "id": id, "name": id, "state": if id == "c-3" { "revoked" } else { "offline" } })).unwrap());
+        let places = ["workspace.a1.machine", "workspace.b2.storage_folder", "workspace.c3.machine", "google.b2.gmail"].map(String::from);
+        assert_eq!(his(all.into(), &places).iter().map(|pc| pc.machine.id.as_str()).collect::<Vec<_>>(), ["a-1"]);
     }
 
     #[test]

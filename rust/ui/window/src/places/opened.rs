@@ -30,9 +30,9 @@ galaius_ui_core::words! {
 
 /// His places, as their server lists them.
 #[derive(Debug, Default, Deserialize)]
-struct Places {
+pub(super) struct Places {
     #[serde(default)]
-    sources: Vec<Named>,
+    pub(super) sources: Vec<Named>,
 }
 
 #[derive(Default)]

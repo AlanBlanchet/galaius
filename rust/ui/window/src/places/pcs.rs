@@ -13,9 +13,10 @@ use gpui_kit::assets::IconName;
 use serde_json::{json, Value};
 
 use super::billing::SUBSCRIPTIONS;
+use super::opened::Places;
 use super::{page_of, PROJECTS};
 use crate::sheet::{done, finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Question, Read, Shape, Tone, Word, Writing};
-use crate::view::{ago, lasted};
+use crate::view::{ago, lasted, HisReads};
 use crate::words::{fill, Language, Words as _};
 
 pub const PCS: &str = "#data";
@@ -236,7 +237,10 @@ enum Open {
 
 #[derive(Default)]
 pub struct Pcs {
+    /// His, once it is read which are.
     pcs: Option<Vec<Pc>>,
+    all: Option<Vec<Pc>>,
+    places: Option<Vec<String>>,
     identities: Vec<Identity>,
     projects: Vec<Project>,
     fleet: Vec<Peer>,
@@ -271,7 +275,16 @@ struct Own {
     inside: HashMap<String, Vec<String>>,
 }
 
+/// The read of what he owns.
+const PLACES: &str = "owned";
+
 impl Pcs {
+    fn sort_out(&mut self) {
+        if let (Some(all), Some(places)) = (&self.all, &self.places) {
+            self.pcs = Some(pcs::his(all.clone(), places));
+        }
+    }
+
     fn own(&mut self, id: &str) -> &mut Own {
         self.of.entry(id.to_owned()).or_default()
     }
@@ -354,7 +367,7 @@ fn list(on: &On<Pcs>, chosen: Option<&Pc>, names: &HashMap<String, String>) -> P
         .map(|pc| Item::Line(Line { face: Face::Icon(IconName::Cpu), title: names[&pc.machine.id].clone(), aside: vec![state(pc, on)], lit: chosen.is_some_and(|chosen| chosen.machine.id == pc.machine.id), act: Act::go(page_of_pc(&pc.machine.id)), ..Line::default() }))
         .collect();
     let keys = if pcs.is_empty() { Vec::new() } else { vec![stop_all(language)] };
-    Part { title: language.your_pcs().into(), hint: if data.pcs.is_some() && pcs.is_empty() { language.none().into() } else { String::new() }, keys, items, waits: data.pcs.is_none() && !on.errors.contains_key("pcs"), ..Part::default() }
+    Part { title: language.your_pcs().into(), hint: if data.pcs.is_some() && pcs.is_empty() { language.none().into() } else { String::new() }, keys, items, waits: data.pcs.is_none() && !on.errors.contains_key("pcs") && !on.errors.contains_key(PLACES), ..Part::default() }
 }
 
 // ---- one computer -------------------------------------------------------------------------------------------------
@@ -879,16 +892,25 @@ impl Place for Pcs {
     }
 
     fn reads(on: &On<Self>) -> Vec<Read<Self>> {
-        let pcs = |data: &mut Self, pcs: Vec<Pc>| {
-            data.known.get_or_insert_with(|| pcs.iter().map(|pc| pc.machine.id.clone()).collect());
-            data.pcs = Some(pcs);
+        let pcs = |data: &mut Self, all: Vec<Pc>| {
+            data.known.get_or_insert_with(|| all.iter().map(|pc| pc.machine.id.clone()).collect());
+            data.all = Some(all);
+            data.sort_out();
         };
+        let places = || Read::of(PLACES, |reads: HisReads| reads.get(&["data", "sources"], ""), |data: &mut Self, all: Places| {
+            data.places = Some(all.sources.into_iter().map(|place| place.id).collect());
+            data.sort_out();
+        });
         let mut reads = vec![
             Read::of("pcs", |reads| reads.get(&["machines"], ""), pcs).every(5),
+            places(),
             Read::maybe("identities", |reads| reads.get(&["machines", "identities"], ""), |data: &mut Self, all| data.identities = all).every(30),
             Read::of("projects", |reads| reads.get(&["projects"], ""), |data: &mut Self, all| data.projects = all),
             Read::of("off", |reads| reads.get(&["agent-programs"], ""), |data: &mut Self, all| data.programs = all),
         ];
+        // One that just joined: whether it is his is read anew.
+        let joined = on.data.all.iter().flatten().filter(|pc| on.data.known.as_ref().is_some_and(|known| !known.contains(&pc.machine.id)));
+        reads.extend(joined.map(|pc| Read { key: format!("{PLACES}|{}", pc.machine.id), ..places() }));
         if on.said("connect").is_some() {
             reads.push(Read::of("offer", |reads| reads.ask(Plain::read("/install".into())), |data: &mut Self, offer| data.offer = Some(offer)));
         }
