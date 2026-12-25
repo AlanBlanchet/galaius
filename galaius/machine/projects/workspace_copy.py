@@ -289,7 +289,8 @@ class WorkspaceTransfers(BaseModel):
         """The file at `source` put in the server's relay under `key` (`FILE_RELAY_PART_ROUTE`): what another PC of the company then pulls. A refusal
         (the link's hourly limit, too large) raises at once, naming it."""
         with source.open("rb") as stream:
-            response = httpx.put(self.endpoint(FILE_RELAY_PART_ROUTE.format(key=key)), headers=self.headers, content=stream, timeout=self.timeout)
+            response = httpx.put(self.endpoint(FILE_RELAY_PART_ROUTE.format(key=key)), headers=self.headers, content=stream,
+                                 timeout=httpx.Timeout(self.timeout, read=self.timeout + self.LEAVES))
         if response.status_code == 429:
             raise WorkspaceRefused("transfer_failed", "this PC's link carried its hourly limit of bytes: the file waits for the hour to move on")
         if response.is_error:

@@ -216,7 +216,7 @@ pub struct Galaius {
     pub(crate) loose: bool,
     /// The list's search is open; the projects his next conversation may go to; what his face opens.
     pub(crate) finding: bool,
-    choosing: bool,
+    pub(crate) choosing: bool,
     pub(crate) menu: bool,
     /// The pictures his organisations and people have.
     pub(crate) portraits: Portraits,
@@ -335,6 +335,8 @@ pub struct Galaius {
     pub(crate) given: usize,
     /// What came of his last press, over the box, until the next one.
     pub(crate) said: Option<(Tone, String)>,
+    /// Files are held over the window, as long as something is dragged at all.
+    pub(crate) held: bool,
     /// The last message the server refused: its words and idempotency key (the same words sent again are the same message,
     /// never a second one), and why, in his words.
     pub(crate) refused: Option<(String, String, String)>,
@@ -495,6 +497,7 @@ impl Galaius {
             attached: Vec::new(),
             given: 0,
             said: None,
+            held: false,
             refused: None,
             focus,
             sidebar_width: list,
@@ -2183,17 +2186,19 @@ impl Render for Galaius {
             .track_focus(&self.focus)
             // A file let go anywhere in the window is for his next message.
             .on_drop(cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx)))
-            .drag_over::<ExternalPaths>(|window, _, _, _| window.opacity(0.7))
             // After keys, the toolkit takes no element for pointed at until the pointer moves, and a file dragged in
             // is no such move: without this one, a file let go right after typing is ignored.
-            .on_drag_move::<ExternalPaths>(|drag, window, cx| {
+            .on_drag_move::<ExternalPaths>(cx.listener(|view, drag: &DragMoveEvent<ExternalPaths>, window, cx| {
+                if !std::mem::replace(&mut view.held, true) {
+                    cx.notify();
+                }
                 if window.last_input_was_keyboard() {
                     let moved = PlatformInput::MouseMove(drag.event.clone());
                     window.defer(cx, move |window, cx| {
                         window.dispatch_event(moved, cx);
                     });
                 }
-            })
+            }))
             .on_action(cx.listener(|view, _: &PasteHere, _, cx| {
                 if let Some(item) = cx.read_from_clipboard() {
                     view.paste(&item, cx);
@@ -2242,6 +2247,7 @@ impl Render for Galaius {
             .child(body)
             .children(self.file.clone())
             .children(self.viewer(window, cx))
+            .children(self.held_files(cx))
             .children(self.tour(window, cx))
             .when(self.bench.is_some(), |window| {
                 // Painted last: the frame's work is done.

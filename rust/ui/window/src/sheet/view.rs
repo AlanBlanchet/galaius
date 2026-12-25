@@ -309,15 +309,18 @@ impl<P: Place> Sheet<P> {
                 Some(picked) => picked.await.into_iter().next(),
                 None => None,
             };
-            let (name, given) = match given {
-                Some(given) => (Some(given.name), given.bytes.await),
+            let (left, given) = match given {
+                Some(given) => match given.bytes.await {
+                    Ok(bytes) => (None, Some(bytes)),
+                    Err(why) => (Some((given.name, why)), None),
+                },
                 None => (None, None),
             };
             if deed.given && given.is_none() {
                 let _ = sheet.update(cx, |sheet, cx| {
                     sheet.busy.remove(&deed.key);
                     // Picked, and not read; a chooser he closed says nothing.
-                    sheet.refused = name.map(|name| (deed.key.clone(), fill(sheet.ground.language.file_not_read(), &name)));
+                    sheet.refused = left.map(|(name, why)| (deed.key.clone(), why.said(&name, sheet.ground.language)));
                     cx.notify();
                 });
                 return;

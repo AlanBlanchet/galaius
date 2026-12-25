@@ -321,6 +321,9 @@ impl Ask for Bytes {
     }
 }
 
+/// The most one file may weigh, as the platform's page says it (`FILE_BYTES`, core/attach/attachFiles.ts).
+pub const FILE_BYTES: u64 = 100 * 1024 * 1024;
+
 /// A file he gives, on its way to the server (`PUT …/files`): a message then names it by its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upload {

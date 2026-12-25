@@ -1,13 +1,14 @@
 //! A computer's window: its log on stderr, and its icon (the mark on its light tile, readable on any taskbar).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 
+use galaius_ui_core::api::FILE_BYTES;
 use galaius_ui_core::platform::{Here, Pending, Platform};
 use gpui_kit::{App, BackgroundExecutor, PathPromptOptions};
 
-use super::{Coming, Shell};
+use super::{Coming, Left, Shell};
 
 const ICON: &[u8] = include_bytes!("../../brand/icon.svg");
 /// The icon's side in px: what window managers scale from.
@@ -41,14 +42,33 @@ impl log::Log for Said {
     fn flush(&self) {}
 }
 
+/// What the file at `path` holds, or why it is left out.
+fn content(path: &Path) -> Result<Vec<u8>, Left> {
+    let unread = |why| {
+        log::warn!("{} not read: {why}", path.display());
+        Left::Unread
+    };
+    let about = std::fs::metadata(path).map_err(unread)?;
+    if about.is_dir() {
+        return Err(Left::Folder);
+    }
+    if about.len() > FILE_BYTES {
+        return Err(Left::Large);
+    }
+    // A pipe or a device never ends: a plain file alone is read.
+    if !about.is_file() {
+        return Err(Left::Unread);
+    }
+    std::fs::read(path).map_err(unread)
+}
+
 /// The files at `paths`, each read off the drawing thread.
 fn coming(paths: Vec<PathBuf>, executor: &BackgroundExecutor) -> Vec<Coming> {
     let one = |path: PathBuf| {
-        let name = path.file_name()?.to_string_lossy().into_owned();
-        let bytes = executor.spawn(async move { std::fs::read(&path).inspect_err(|why| log::warn!("{} not read: {why}", path.display())).ok() });
-        Some(Coming { name, bytes: Box::pin(bytes) })
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        Coming { name, bytes: Box::pin(executor.spawn(async move { content(&path) })) }
     };
-    paths.into_iter().filter_map(one).collect()
+    paths.into_iter().map(one).collect()
 }
 
 /// Nothing plays in a program's own window.

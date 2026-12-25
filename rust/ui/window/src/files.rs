@@ -8,9 +8,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::board::Tone;
 use crate::kit::{Drawn, Pressed as _};
 use crate::reader::{Closed, File, Over, With};
-use crate::shell::{self, Coming, Shell};
+use crate::shell::{self, Coming, Left, Shell};
 use crate::view::{error_words, Galaius, Screen};
 use crate::words::{fill, Language, Words as _};
 
@@ -24,6 +25,18 @@ pub enum Picture {
     Shown(Arc<RenderImage>),
     /// Its bytes did not come, or are no picture this window draws.
     Missing,
+}
+
+impl Left {
+    /// Why the file `name` was left out, in his words.
+    pub fn said(self, name: &str, language: Language) -> String {
+        let why = match self {
+            Self::Folder => language.file_is_folder(),
+            Self::Large => language.file_too_large(),
+            Self::Unread => language.file_not_read(),
+        };
+        fill(why, name)
+    }
 }
 
 /// A file he gave, on its way or on the server.
@@ -187,6 +200,7 @@ impl Galaius {
 
     /// The files dropped on the window, for his next message.
     pub fn drop_files(&mut self, dropped: &ExternalPaths, cx: &mut Context<Self>) {
+        self.held = false;
         let dropped = shell::Here::dropped(dropped.paths().to_vec(), cx);
         self.take_files(dropped, cx);
     }
@@ -200,7 +214,7 @@ impl Galaius {
             match entry {
                 ClipboardEntry::Image(picture) => {
                     let name = format!("{}.{}", self.language.pasted(), extension(picture.format));
-                    self.attach(Coming { name, bytes: Box::pin(std::future::ready(Some(picture.bytes.clone()))) }, cx);
+                    self.attach(Coming { name, bytes: Box::pin(std::future::ready(Ok(picture.bytes.clone()))) }, cx);
                 }
                 ClipboardEntry::ExternalPaths(paths) => self.drop_files(paths, cx),
                 ClipboardEntry::String(_) => {}
@@ -228,7 +242,46 @@ impl Galaius {
             return;
         }
         self.show(Screen::Chat, cx);
+        // Nothing stays over the box they go to, nor what an earlier press came to.
+        (self.file, self.viewer, self.said, self.choosing) = (None, None, None, false);
         files.into_iter().for_each(|file| self.attach(file, cx));
+    }
+
+    /// While he holds files over the window: the whole of it says it takes them, and does, over a menu, a file he reads or
+    /// any card that keeps the pointer for itself.
+    pub fn held_files(&mut self, cx: &mut Context<Self>) -> Option<Deferred> {
+        // Taken out of the window again: nothing is held any more.
+        self.held &= cx.has_active_drag();
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        self.held.then(|| {
+            let let_go = cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx));
+            let ground = Rgba { a: 0.12, ..colour.primary };
+            let page = div().absolute().inset_0().occlude().on_drop(let_go).p(px(4.0)).bg(ground).child(
+                div().size_full().flex().items_center().justify_center().rounded(px(16.0)).border_2().border_dashed().border_color(colour.primary).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(size.s8)
+                        .px(px(16.0))
+                        .py(px(12.0))
+                        .rounded(size.radius_control)
+                        .bg(colour.primary)
+                        .text_color(colour.on_primary)
+                        .child(self.icon(IconName::Paperclip, 20.0, colour.on_primary))
+                        .child(self.language.let_go()),
+                ),
+            );
+            // Over every menu and the tour: they are drawn after the page, up to 3.
+            deferred(page).with_priority(4)
+        })
+    }
+
+    /// The file `id`, named `name`, cannot go into his message: it leaves the box, which says why. Several say each theirs.
+    fn leave_out(&mut self, id: usize, name: &str, why: Left) {
+        self.attached.retain(|attachment| attachment.id != id);
+        let words = why.said(name, self.language);
+        let before = self.said.take().filter(|(tone, _)| *tone == Tone::Bad);
+        self.said = Some((Tone::Bad, before.map_or(words.clone(), |(_, before)| format!("{before} {words}"))));
     }
 
     /// `file` over the box at once and on its way to the server: his press on « Send » has nothing left to carry.
@@ -241,26 +294,27 @@ impl Galaius {
         self.attached.push(Attachment { id, name: file.name.clone(), size: None, sent: None });
         cx.spawn(async move |view, cx| {
             let bytes = file.bytes.await;
-            let size = bytes.as_ref().map(|bytes| bytes.len() as u64);
             // Taken away meanwhile: it is not sent.
-            let held = view.update(cx, |view, cx| {
+            let bytes = view.update(cx, |view, cx| {
                 cx.notify();
-                view.attached.iter_mut().find(|attachment| attachment.id == id).map(|attachment| attachment.size = size).is_some()
+                let attachment = view.attached.iter_mut().find(|attachment| attachment.id == id)?;
+                match bytes {
+                    Ok(bytes) => {
+                        attachment.size = Some(bytes.len() as u64);
+                        Some(bytes)
+                    }
+                    Err(why) => {
+                        view.leave_out(id, &file.name, why);
+                        None
+                    }
+                }
             });
-            if !held.unwrap_or(false) {
-                return;
-            }
-            let sent = match bytes {
-                Some(bytes) => Some(reads.ask(Upload { workspace: reads.workspace().to_owned(), name: file.name.clone(), bytes }).await),
-                None => None,
-            };
+            let Ok(Some(bytes)) = bytes else { return };
+            let sent = reads.ask(Upload { workspace: reads.workspace().to_owned(), name: file.name, bytes }).await;
             let _ = view.update(cx, |view, cx| {
                 let language = view.language;
                 if let Some(attachment) = view.attached.iter_mut().find(|attachment| attachment.id == id) {
-                    attachment.sent = Some(match sent {
-                        Some(sent) => sent.map_err(|why| error_words(&why, false, language)),
-                        None => Err(fill(language.file_not_read(), &file.name)),
-                    });
+                    attachment.sent = Some(sent.map_err(|why| error_words(&why, false, language)));
                 }
                 cx.notify();
             });
