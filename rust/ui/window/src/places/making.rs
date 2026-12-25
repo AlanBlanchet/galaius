@@ -5,6 +5,7 @@ use std::time::Duration;
 use galaius_ui_core::client::{encode, Body, Error};
 use galaius_ui_core::lists::{Named, Project};
 use galaius_ui_core::making::{self, Folder, PcFolders, Placement, Suggested};
+use galaius_ui_core::pcs::{names, Identity};
 use galaius_ui_core::platform::Pending;
 use gpui_kit::assets::IconName;
 use serde_json::json;
@@ -69,6 +70,7 @@ galaius_ui_core::words! {
 #[derive(Default)]
 pub struct Making {
     pcs: Option<Vec<PcFolders>>,
+    identities: Vec<Identity>,
     projects: Vec<Project>,
     /// The whole paths his past conversations name.
     known: Vec<String>,
@@ -80,6 +82,14 @@ pub struct Making {
     said: Option<String>,
     /// Made, its folder not: the project, the computer, why.
     half: Option<(Named, String, String)>,
+}
+
+impl Making {
+    /// Its name, numbered where another of his computers has the same.
+    fn named(&self, pc: &PcFolders) -> String {
+        let all = self.pcs.iter().flatten().map(|pc| (pc.machine_id.as_str(), pc.name.as_str()));
+        names(all, &self.identities).remove(&pc.machine_id).unwrap_or_else(|| pc.name.clone())
+    }
 }
 
 fn go_on(project: Named) -> After<Making> {
@@ -150,7 +160,7 @@ fn scratch(on: &On<Making>) -> Part<Making> {
     };
     let mut items = Vec::new();
     if let Some((project, machine, why)) = &data.half {
-        let named = data.pcs.iter().flatten().find(|pc| pc.machine_id == *machine).map(|pc| pc.name.clone()).unwrap_or_default();
+        let named = data.pcs.iter().flatten().find(|pc| pc.machine_id == *machine).map(|pc| data.named(pc)).unwrap_or_default();
         let (again, machine) = (project.clone(), machine.clone());
         items.push(Item::Words(Word::of(Tone::Asks, format!("{} {why}", fill(language.half(), named)))));
         items.push(Item::Keys(vec![
@@ -180,7 +190,7 @@ fn scratch(on: &On<Making>) -> Part<Making> {
     if let Some(pc) = pc {
         let chips = ready.iter().map(|one| {
             let id = one.machine_id.clone();
-            Key::new(one.name.clone(), Act::set(move |data: &mut Making| data.pc = Some(id.clone()))).lit(one.machine_id == pc.machine_id)
+            Key::new(data.named(one), Act::set(move |data: &mut Making| data.pc = Some(id.clone()))).lit(one.machine_id == pc.machine_id)
         });
         items.push(Item::Choice(language.which().into(), chips.collect()));
     }
@@ -233,6 +243,7 @@ impl Place for Making {
         let back = on.data.pcs.iter().flatten().any(|pc| pc.state == "reconnecting");
         vec![
             Read::of("folders", |reads| reads.get(&["projects", "folders"], ""), |data: &mut Self, pcs| data.pcs = Some(pcs)).every(if back { 5 } else { 15 }),
+            Read::of("identities", |reads| reads.get(&["machines", "identities"], ""), |data: &mut Self, all| data.identities = all),
             Read::of("projects", |reads| reads.get(&["projects"], ""), |data: &mut Self, projects| data.projects = projects),
             Read::of("suggestions", |reads| reads.get(&["projects", "suggestions"], ""), |data: &mut Self, known: Vec<Suggested>| data.known = known.into_iter().map(|one| one.path).collect()),
         ]
@@ -249,7 +260,7 @@ impl Place for Making {
         }
         if data.pcs.is_some() && pcs.is_empty() {
             items.push(Item::Words(Word::quiet(language.no_pc())));
-            items.push(Item::Keys(vec![Key::new(language.add_pc(), Act::go("#data?add=1")).icon(IconName::Plus)]));
+            items.push(Item::Keys(vec![Key::new(language.add_pc(), Act::go(super::pcs::ADD)).icon(IconName::Plus)]));
         }
         parts.push(Part { title: language.folders().into(), hint: language.from_folder().into(), items, shape: Shape::Plain, waits: data.pcs.is_none() && !on.errors.contains_key("folders"), ..Part::default() });
         let sought = if many { on.field(FIND) } else { "" };
@@ -259,15 +270,15 @@ impl Place for Making {
             if items.is_empty() {
                 items.push(Item::Words(Word::quiet(if sought.is_empty() || pc.folders.is_empty() { silent(pc, language) } else { language.no_such_folder() })));
             }
-            let other = pc.listed().then(|| Key::new(fill(language.another(), &pc.name), Act::web(NEW)).icon(IconName::Folder));
-            parts.push(Part { icon: Some(IconName::Monitor), title: pc.name.clone(), count: pc.listed().then_some(pc.folders.len()), keys: other.into_iter().filter(|_| !on.narrow).collect(), items, first: if sought.is_empty() { FOLDED } else { 0 }, ..Part::default() });
+            let other = pc.listed().then(|| Key::new(fill(language.another(), data.named(pc)), Act::web(NEW)).icon(IconName::Folder));
+            parts.push(Part { icon: Some(IconName::Monitor), title: data.named(pc), count: pc.listed().then_some(pc.folders.len()), keys: other.into_iter().filter(|_| !on.narrow).collect(), items, first: if sought.is_empty() { FOLDED } else { 0 }, ..Part::default() });
         }
         let away: Vec<Item<Self>> = pcs
             .iter()
             .filter(|pc| pc.state == "offline")
             .map(|pc| {
                 let seen = pc.last_seen.map_or_else(|| language.never_seen().to_owned(), |at| fill(language.seen(), ago(at, on.now, language)));
-                Item::Line(Line { face: Face::Icon(IconName::Monitor), title: pc.name.clone(), aside: vec![Word::quiet(seen)], ..Line::default() })
+                Item::Line(Line { face: Face::Icon(IconName::Monitor), title: data.named(pc), aside: vec![Word::quiet(seen)], ..Line::default() })
             })
             .collect();
         if !away.is_empty() {

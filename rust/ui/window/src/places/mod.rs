@@ -14,6 +14,7 @@ use crate::sheet::Place;
 use crate::view::{Galaius, Screen};
 
 mod making;
+mod pcs;
 
 pub use making::NEW;
 
@@ -40,7 +41,8 @@ const fn made<P: Place>(under: &'static str) -> Made {
 /// His conversations' address.
 pub const CHAT: &str = "#chat";
 
-pub const SHEETS: [Made; 1] = [made::<making::Making>(CHAT)];
+/// Every place drawn as data; a new one is a line.
+pub const SHEETS: [Made; 2] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS)];
 
 /// The page of `address` without what follows it.
 pub fn page_of(address: &str) -> &str {
@@ -94,7 +96,29 @@ impl Galaius {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::AssetSource as _;
+
     use super::SHEETS;
+
+    /// An icon that is not built in draws nothing, and nothing else says so.
+    #[test]
+    fn every_icon_drawn_is_built_in() {
+        fn named(at: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
+            for file in std::fs::read_dir(at).unwrap().map(|file| file.unwrap().path()) {
+                if file.is_dir() {
+                    named(&file, found);
+                } else {
+                    let words = std::fs::read_to_string(&file).unwrap();
+                    found.extend(words.split("IconName::").skip(1).map(|rest| rest.chars().take_while(char::is_ascii_alphanumeric).collect::<String>()).filter(|name| name.starts_with(|first: char| first.is_ascii_uppercase())));
+                }
+            }
+        }
+        let mut found = std::collections::BTreeSet::new();
+        named(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        let file = |name: &str| name.chars().enumerate().fold(String::new(), |file, (at, letter)| if at > 0 && (letter.is_ascii_uppercase() || letter.is_ascii_digit()) { format!("{file}-{}", letter.to_ascii_lowercase()) } else { format!("{file}{}", letter.to_ascii_lowercase()) });
+        let missing: Vec<_> = found.iter().filter(|name| crate::brand::Icons.load(&format!("icons/{}.svg", file(name))).ok().flatten().is_none()).collect();
+        assert!(found.len() > 20 && missing.is_empty(), "{missing:?}");
+    }
 
     #[test]
     fn no_two_places_draw_the_same_page() {
