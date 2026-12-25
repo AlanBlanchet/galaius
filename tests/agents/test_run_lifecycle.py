@@ -377,7 +377,7 @@ def test_a_run_its_network_cut_resumes_only_once_its_providers_name_resolves(mon
     agents = MachineAgents.model_construct(programs=None)   # its resume pass alone: no program to ask a sign-in of
     taken: list[str] = []
 
-    async def resume(self, run, sender, after, *, agents=()):
+    async def resume(self, run, cause, *, agents=()):
         taken.append(run.run_id)
         return True
     monkeypatch.setattr(MachineAgents, "_resume", resume)

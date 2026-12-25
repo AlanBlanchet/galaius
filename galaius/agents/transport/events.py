@@ -601,6 +601,40 @@ def ending_of(events: list[AgentEvent], run_id: str) -> AgentEvent | None:
     return said if said is not None and said.kind in ("done", "error") else None
 
 
+#: The events that show a turn's model at work: its words, its reasoning, a tool, a question, an agent started.
+PRODUCED: frozenset[str] = frozenset({"thinking", "partial", "text", "tool", "tool_result", "interaction", "spawn"})
+
+
+#: The `raw_type` of a line its program shows as nothing in particular (`other`) that is its model's work all the same (Codex: its
+#: reasoning, a call to an MCP server, a web search).
+MODEL_ITEM = "model item"
+
+
+class TurnOutput:
+    """Whether the newest turn of a stream produced anything, folded as its events come (`feed`).
+
+    A turn opens at a `started` line after an ending: a program that reconnects says `error` within one turn (Codex:
+    « Reconnecting... 1/1 (…) ») and one may say `started` again within it, so neither alone forgets a tool already called.
+    A turn whose program went without an ending is never forgotten either: read as having produced, it is not run again."""
+
+    def __init__(self) -> None:
+        self._acted, self._words, self._ended = False, None, False
+
+    def feed(self, event: AgentEvent) -> None:
+        if event.kind == "started" and self._ended:
+            self._acted, self._words = False, None
+        worked = event.kind in PRODUCED or event.raw_type == MODEL_ITEM
+        self._ended = event.kind in ("done", "error") or (self._ended and event.kind != "started" and not worked)
+        if event.kind == "text" and self._words is None:
+            self._words = event.text.strip() or None
+        elif worked and (event.kind != "text" or event.text.strip()):
+            self._acted = True
+
+    def produced(self, ending: str) -> bool:
+        """`ending`: what its error said. A program writes that sentence as an assistant's text just before (Claude Code): no output."""
+        return self._acted or (self._words is not None and self._words != ending.strip())
+
+
 def answered_line(events: list[AgentEvent], run_id: str) -> int | None:
     """The raw stream line of its newest turn's answer: `ending_of` when it is "done", stepping over the messages sent to
     it since (a message starts no turn until that turn's own events follow it). None mid-work, on an error, or for an

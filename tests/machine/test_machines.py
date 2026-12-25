@@ -50,10 +50,12 @@ from galaius.machine.connection.script import SCRIPT_RUNTIMES, ScriptRuntime
 from galaius.account.address import ServerAddress
 
 PUBLIC_SERVER = "https://galaius.example.org"
-TUNNEL = "http://127.0.0.1:8817"
+#: An address only this computer has. Port 9: nothing listens on it, so no test asks a server really running here (one behind a slow line made three
+#: tests of the link time out).
+TUNNEL = "http://127.0.0.1:9"
 
 
-@pytest.mark.parametrize(("server", "verified"), [("https://galaius.example", True), ("http://127.0.0.1:8817", False)])
+@pytest.mark.parametrize(("server", "verified"), [("https://galaius.example", True), ("http://127.0.0.1:9", False)])
 def test_the_machine_channel_never_trusts_the_systems_cached_intermediates(server: str, verified: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """Python's default context loads Windows' intermediate cache as anchors; an expired cross-sign
     there failed galaius.ai's valid chain with "certificate has expired" while HTTP calls worked."""
@@ -88,7 +90,7 @@ def test_machine_config_round_trips_token_with_owner_only_permissions(tmp_path: 
     path = tmp_path / "config" / "machine.json"
     runner = MachineRunner(path)
     config = MachineConfig(
-        server_url="http://127.0.0.1:8817",
+        server_url="http://127.0.0.1:9",
         workspace_id=uuid4(),
         machine_id=uuid4(),
         token="iwm_" + "x" * 48,
@@ -140,7 +142,7 @@ def test_the_services_programs_run_with_the_shells_path(tmp_path: Path, monkeypa
     package = logging.getLogger("galaius")   # the service's journal handler it adds stays out of the later tests
     monkeypatch.setattr(package, "handlers", list(package.handlers))
     monkeypatch.setattr(package, "level", package.level)
-    asyncio.run(connect_command("http://127.0.0.1:8817", uuid4(), uuid4(), "t" * 40, "full_access", tmp_path, serve=True))
+    asyncio.run(connect_command("http://127.0.0.1:9", uuid4(), uuid4(), "t" * 40, "full_access", tmp_path, serve=True))
     assert seen[0].split(os.pathsep)[0] == "/opt/nvm/versions/node/v22/bin"
 
 
@@ -211,7 +213,7 @@ def _no_socket(*_args: object) -> None:
 
 def _config(tmp_path: Path, permission_ceiling: str) -> MachineConfig:
     return MachineConfig(
-        server_url="http://127.0.0.1:8817", workspace_id=uuid4(), machine_id=uuid4(),
+        server_url="http://127.0.0.1:9", workspace_id=uuid4(), machine_id=uuid4(),
         token="iwm_" + "x" * 48, permission_ceiling=permission_ceiling, working_directory=tmp_path, places={"sandbox-files": "sandbox"},
     )
 
@@ -710,7 +712,7 @@ def test_a_file_op_never_leaves_the_working_directory(tmp_path: Path, path: str,
     root.mkdir()
     (root / "sandbox-files").mkdir()
     (root / "sandbox-files" / "link").symlink_to(tmp_path)
-    config = MachineConfig(server_url="http://127.0.0.1:8817", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="full_access", working_directory=root)
+    config = MachineConfig(server_url="http://127.0.0.1:9", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="full_access", working_directory=root)
     files = CommandFiles(config=config, command=_file_command(config.machine_id, "write_artifact", path, {"value": "x"}))
     with pytest.raises(PermissionError):
         files.write()
@@ -731,7 +733,7 @@ def test_a_machine_saves_text_or_a_received_file_within_its_ceiling(tmp_path: Pa
     root.mkdir()
     received = root / "received.bin"
     received.write_bytes(b"received bytes")
-    config = MachineConfig(server_url="http://127.0.0.1:8817", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling=ceiling, working_directory=root,
+    config = MachineConfig(server_url="http://127.0.0.1:9", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling=ceiling, working_directory=root,
                            places={"sandbox-files": "sandbox"})
     command = _file_command(config.machine_id, "write_artifact", "sandbox-files/saved/out.txt", {"value": str(received) if fetched else value})
     files = CommandFiles(config=config, command=command, fetched=frozenset({"value"}) if fetched else frozenset())
@@ -751,7 +753,7 @@ def test_a_named_pipe_in_a_root_is_refused_without_hanging(tmp_path: Path, monke
     root = tmp_path / "work"
     (root / "sandbox-files").mkdir(parents=True)
     os.mkfifo(root / "sandbox-files" / "pipe")
-    config = MachineConfig(server_url="http://127.0.0.1:8817", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="read_only", working_directory=root)
+    config = MachineConfig(server_url="http://127.0.0.1:9", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="read_only", working_directory=root)
     files = CommandFiles(config=config, command=_file_command(config.machine_id, "read_file", "sandbox-files/pipe", {}))
     with pytest.raises(PermissionError):
         files.read()
@@ -766,7 +768,7 @@ def test_reading_a_folder_is_refused_and_leaks_no_descriptor(tmp_path: Path, mon
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     root = tmp_path / "work"
     (root / "sandbox-files" / "folder").mkdir(parents=True)
-    config = MachineConfig(server_url="http://127.0.0.1:8817", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="read_only", working_directory=root)
+    config = MachineConfig(server_url="http://127.0.0.1:9", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="read_only", working_directory=root)
     files = CommandFiles(config=config, command=_file_command(config.machine_id, "read_file", "sandbox-files/folder", {}))
     before = len(os.listdir("/proc/self/fd"))
     for _ in range(5):
@@ -787,7 +789,7 @@ def test_a_workflow_write_follows_its_folders_level(tmp_path: Path, level: str, 
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     root = tmp_path / "work"
     (root / "notes").mkdir(parents=True)
-    config = MachineConfig(server_url="http://127.0.0.1:8817", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="full_access", working_directory=root,
+    config = MachineConfig(server_url="http://127.0.0.1:9", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="full_access", working_directory=root,
                            places={"notes": level})
     files = CommandFiles(config=config, command=_file_command(config.machine_id, "write_artifact", f"notes/{name}", {"value": "text"}))
     if outcome == "refused":
@@ -809,7 +811,7 @@ def test_the_runner_reports_the_folders_workflows_may_read_as_they_are_now(tmp_p
     (root / "linked").symlink_to(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     runner = MachineRunner(tmp_path / "config" / "galaius" / "machine.json")
-    connected = MachineConfig(server_url="http://127.0.0.1:8817", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="read_only", working_directory=root,
+    connected = MachineConfig(server_url="http://127.0.0.1:9", workspace_id=uuid4(), machine_id=uuid4(), token="t" * 40, permission_ceiling="read_only", working_directory=root,
                               places={"sandbox-files": "sandbox", "exports/pc": "read", "linked": "read", "exports/pc/names": "see"})
     runner.save(connected)
     assert runner._beat(connected)["file_roots"] == ["exports/pc", "sandbox-files"]

@@ -25,7 +25,7 @@ from galaius.agents.run_ledger import AT_WORK, RunLedger, RunQuery, RunRow
 from galaius.agents.run_slowness import Slowness, slowness
 
 #: A cut the vendor (or the login it holds) causes, as the run record names it.
-VENDOR_CUTS = frozenset({"usage_limit", "login_lost", "network_lost"})
+VENDOR_CUTS = frozenset({"usage_limit", "login_lost", "network_lost", "no_response"})
 #: What a run's last words say when the vendor ended it without a recorded cut.
 VENDOR_SAID = re.compile(r"API Error:\s*(?:429|5\d\d)|\boverloaded\b|rate.?limit|usage limit|Not logged in", re.IGNORECASE)
 #: Reasoning levels, lowest first; a level this list does not know is never compared.

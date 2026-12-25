@@ -609,7 +609,7 @@ def test_a_run_waiting_on_an_open_call_with_nobody_else_writing_is_waiting_not_d
 def test_an_ask_he_made_before_the_window_still_makes_his_repeat_in_it_frustrated_and_a_blank_or_the_resume_brief_is_no_message(folder: Path) -> None:
     from galaius.agents import registry as reg
     from galaius.agents.run_ledger import SYSTEM_MESSAGES
-    assert all(reg.RESUME_BRIEF.startswith(prefix) for prefix in SYSTEM_MESSAGES), "one source for the runtime's own message"
+    assert len(SYSTEM_MESSAGES) == len(reg.SYSTEM_BRIEFS) and all(map(str.startswith, reg.SYSTEM_BRIEFS, SYSTEM_MESSAGES)), "one source for the runtime's own messages"
     now = time.time()
     first = "Please show the closed asks in the asks view, with the guard that closed each one of them"
     said = lambda n, at, text: json.dumps({"kind": "message", "event_id": f"11111111-2222-4333-8444-55555555555{n}", "text": text, "from_run": "operator", "to_run": CHILD, "at": at}, separators=(",", ":"))  # noqa: E731
