@@ -15,9 +15,12 @@ use crate::view::{Galaius, Screen};
 
 mod billing;
 mod crew;
+mod files;
 mod library;
 mod making;
 mod pcs;
+mod settings;
+mod sharing;
 mod teams;
 
 pub use making::NEW;
@@ -54,11 +57,13 @@ const fn made<P: Place>(under: &'static str) -> Made {
 
 /// His conversations' address.
 pub const CHAT: &str = "#chat";
+/// Every project of his.
+pub const PROJECTS: &str = "#chat?project=*";
 /// The services his agents act on.
 const CONNECTORS: &str = "#connectors";
 
 /// Every place drawn as data; a new one is a line.
-pub const SHEETS: [Made; 5] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT)];
+pub const SHEETS: [Made; 7] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT), made::<settings::Settings>(CHAT), made::<files::Files>(CHAT)];
 
 /// The page of `address` without what follows it.
 pub fn page_of(address: &str) -> &str {
@@ -100,6 +105,9 @@ impl Galaius {
             let name = self.project(&id, cx).map(|project| project.name).unwrap_or_default();
             self.enter(Named { id, name }, cx);
         } else {
+            if address == PROJECTS {
+                self.back(cx);
+            }
             self.show(Screen::Chat, cx);
         }
         true

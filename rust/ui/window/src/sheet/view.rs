@@ -34,6 +34,8 @@ const TILE_FACE: f32 = 48.0;
 const MARK: f32 = 20.0;
 const MARKS: usize = 5;
 const METER: f32 = 88.0;
+/// The highest a picture is drawn.
+const PICTURE: f32 = 640.0;
 /// The question he answers first.
 const QUESTION: f32 = 460.0;
 /// What stands over the page.
@@ -82,7 +84,8 @@ pub struct Sheet<P: Place> {
     /// What closes what stands over the page, as last drawn.
     close: Act<P::Data>,
     /// What Enter does in each field, as last drawn.
-    enters: HashMap<String, Act<P::Data>>,
+    /// What Enter does in each of its fields, and whether leaving it does too.
+    enters: HashMap<String, (Act<P::Data>, bool)>,
     busy: HashSet<String>,
     /// The deed the server refused, and why: said beside its key until his next press.
     refused: Option<(String, String)>,
@@ -246,6 +249,10 @@ impl<P: Place> Sheet<P> {
                             }
                         }
                         after.put.into_iter().for_each(|put| put(&mut sheet.data));
+                        if let Some(Err(error)) = after.hand.map(|(name, bytes)| sheet.ground.here.hand(&name, bytes)) {
+                            sheet.refused = Some((deed.key.clone(), error_words(&error, false, sheet.ground.language)));
+                            return cx.notify();
+                        }
                         // What is shown is what is in force now, here and in the window's own lists.
                         sheet.again(cx);
                         cx.emit(Leads::Changed);
@@ -462,7 +469,7 @@ impl<P: Place> Sheet<P> {
 
     fn field(&mut self, field: &Field<P::Data>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (size, colour) = (self.ground.theme.size, self.ground.theme.colour);
-        self.enters.insert(field.name.clone(), field.enter.clone());
+        self.enters.insert(field.name.clone(), (field.enter.clone(), field.leaves));
         if !self.written.contains_key(&field.name) {
             let (hint, first, secret) = (field.hint.clone(), field.first.clone(), field.writing == Writing::Secret);
             let written = if field.writing == Writing::Text {
@@ -478,8 +485,9 @@ impl<P: Place> Sheet<P> {
                         sheet.settle(cx);
                         cx.notify();
                     }
-                    InputEvent::PressEnter { .. } => {
-                        if let Some(enter) = sheet.enters.get(&name).cloned() {
+                    InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                        let left = matches!(event, InputEvent::Blur);
+                        if let Some((enter, _)) = sheet.enters.get(&name).filter(|(enter, leaves)| !left || *leaves && enter.deed().is_some()).cloned() {
                             sheet.press(&enter, window, cx);
                         }
                     }
@@ -505,7 +513,11 @@ impl<P: Place> Sheet<P> {
             .flex_col()
             .gap(size.s4)
             .when(!field.label.is_empty(), |drawn| drawn.child(div().font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(field.label.clone())))
-            .child(div().w_full().max_w(px(field.wide)).child(boxed))
+            .child(div().w_full().max_w(px(field.wide)).child(boxed).when(field.leaves && field.enter.deed().is_some(), |boxed| {
+                let enter = field.enter.clone();
+                // A press on the page's own ground leaves it too.
+                boxed.on_mouse_down_out(cx.listener(move |sheet, _: &MouseDownEvent, window, cx| sheet.press(&enter, window, cx)))
+            }))
             .when(!field.problem.is_empty(), |drawn| drawn.child(div().text_size(size.caption).text_color(colour.danger).child(field.problem.clone())))
             .children(self.refusal([&field.enter]).filter(|_| field.writing == Writing::Search))
             .into_any_element()
@@ -533,6 +545,7 @@ impl<P: Place> Sheet<P> {
                     .text_color(tint)
                     .when(key.lit, |chip| chip.font_weight(FontWeight::SEMIBOLD))
                     .when(off, |chip| chip.opacity(0.6))
+                    .children(key.dot.as_ref().map(|accent| div().flex_none().size(px(14.0)).rounded_full().bg(self.ground.theme.accent(accent).unwrap_or(colour.strong.into()))))
                     .children(icon.map(|icon| self.icon(icon, 14.0, tint)))
                     .child(key.words.clone());
                 if off || key.lit && matches!(key.act, Act::Rest) { chip.into_any_element() } else { self.pressed(chip.cursor_pointer().hover(move |style| style.border_color(colour.border_strong)), &key.act, cx).into_any_element() }
@@ -557,7 +570,8 @@ impl<P: Place> Sheet<P> {
             Item::Words(word) => self.word(word).into_any_element(),
             Item::Head(words) => div().pt(size.s8).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(words.clone()).into_any_element(),
             Item::Prose(words) => div().w_full().min_w_0().text_color(colour.text).child(TextView::markdown(self.id("prose"), faithful(words)).selectable(true)).into_any_element(),
-            Item::Code(words) => div().w_full().min_w_0().child(TextView::markdown(self.id("code"), format!("```\n{words}\n```")).selectable(true)).into_any_element(),
+            Item::Code(words, language) => div().w_full().min_w_0().child(TextView::markdown(self.id("code"), fenced(words, language)).selectable(true)).into_any_element(),
+            Item::Picture(picture) => div().w_full().flex().child(img(picture.clone()).flex_none().max_w_full().max_h(px(PICTURE)).object_fit(ObjectFit::ScaleDown).rounded(size.radius_control)).into_any_element(),
             Item::Field(field) => self.field(field, window, cx),
             Item::Choice(name, keys) => self.choice(name, keys, cx),
             Item::Keys(keys) => {
@@ -923,5 +937,23 @@ impl<P: Place> Room for Entity<Sheet<P>> {
             sheet.press(&close, window, cx);
             !matches!(close, Act::Rest)
         })
+    }
+}
+
+/// `words` as a block of code: its fence longer than any they hold.
+fn fenced(words: &str, language: &str) -> String {
+    let held = words.split(|letter| letter != '`').map(str::len).max().unwrap_or_default();
+    let fence = "`".repeat(held.max(2) + 1);
+    format!("{fence}{language}\n{words}\n{fence}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fenced;
+
+    #[test]
+    fn code_that_holds_a_fence_stays_whole() {
+        assert_eq!(fenced("a", "rust"), "```rust\na\n```");
+        assert_eq!(fenced("```\nb\n```", ""), "````\n```\nb\n```\n````");
     }
 }

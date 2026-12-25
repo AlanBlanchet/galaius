@@ -824,7 +824,7 @@ fn over(on: &On<Pcs>, pc: &Pc, own: &Own, name: &str) -> Option<Over<Pcs>> {
         Open::Rename => rename(on, id, pc),
         Open::Settings => Over { title: language.settings().into(), items: setup(on, id, own), close: close(), ..Over::default() },
         Open::Logs => {
-            let items = own.log.iter().map(|log| if log.lines.is_empty() { Item::Words(Word::quiet(language.no_logs())) } else { Item::Code(log.lines.iter().rev().cloned().collect::<Vec<_>>().join("\n")) });
+            let items = own.log.iter().map(|log| if log.lines.is_empty() { Item::Words(Word::quiet(language.no_logs())) } else { Item::Code(log.lines.iter().rev().cloned().collect::<Vec<_>>().join("\n"), String::new()) });
             Over { title: language.logs_of().into(), items: items.collect(), close: close(), waits: own.log.is_none(), ..Over::default() }
         }
         Open::Runs => Over { title: fill(language.runs_on(), name), items: conversations(on, own), close: close(), ..Over::default() },
@@ -834,7 +834,7 @@ fn over(on: &On<Pcs>, pc: &Pc, own: &Own, name: &str) -> Option<Over<Pcs>> {
         Open::Review(review) => {
             let review = own.reviews.iter().find(|one| one.id == *review)?;
             let mut items: Vec<Item<Pcs>> = (!review.reason.is_empty()).then(|| Item::Words(Word::quiet(review.reason.clone()))).into_iter().collect();
-            items.extend(own.changes.iter().map(|changes| Item::Code(changes.lines.join("\n"))));
+            items.extend(own.changes.iter().map(|changes| Item::Code(changes.lines.join("\n"), "diff".into())));
             let (machine, this) = (id.to_owned(), review.id.clone());
             let question = Question { title: language.discard_ask().into(), words: vec![language.discard_means().into()], yes: language.discard().into(), no: language.keep_them().into(), danger: true };
             let discard = Act::ask("discard", question, move |errand: Errand<Pcs>| {
@@ -864,7 +864,7 @@ fn add(on: &On<Pcs>, names: &HashMap<String, String>) -> Over<Pcs> {
                 items.extend((!file.signed).then(|| Item::Words(Word::quiet(language.unsigned()))));
             }
             (None, Some(line)) => {
-                items.push(Item::Code(line.clone()));
+                items.push(Item::Code(line.clone(), String::new()));
                 items.push(Item::Keys(vec![Key::new(language.copy(), Act::Copy(line.clone())).icon(IconName::Copy)]));
                 items.push(Item::Words(Word::quiet(language.in_terminal())));
             }

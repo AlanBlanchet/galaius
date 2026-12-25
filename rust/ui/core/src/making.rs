@@ -3,9 +3,9 @@
 
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
-use crate::lists::Project;
+use crate::lists::{Project, Rule};
 use crate::words::unmarked;
 
 /// A folder of a computer that no project holds.
@@ -78,9 +78,44 @@ pub struct Placement {
     pub state: String,
     #[serde(default)]
     pub reason: String,
+    /// What would make the project ready there.
+    #[serde(default)]
+    pub offer: Option<Offer>,
+    /// The folders it may hold, which only it could tell.
+    #[serde(default)]
+    pub unread: Vec<String>,
+    /// Whether it ever connected.
+    #[serde(default)]
+    pub seen: Option<bool>,
+    /// The program to sign in again there.
+    #[serde(default)]
+    pub reconnect: Option<String>,
+}
+
+/// What the server offers to do so that a project is ready on a computer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Offer {
+    /// `ready`: the project is there, a program is missing.
+    pub plan: String,
+    #[serde(default)]
+    pub repository: Option<String>,
+    #[serde(default)]
+    pub source_id: Option<String>,
+    #[serde(default)]
+    pub install: Option<String>,
+    pub said: String,
 }
 
 impl Placement {
+    pub fn away(&self) -> bool {
+        self.state == "offline"
+    }
+
+    /// The offer that puts the missing program on it.
+    pub fn installs(&self) -> Option<&Offer> {
+        self.offer.as_ref().filter(|offer| offer.plan == "ready" && offer.install.is_some())
+    }
+
     pub fn made(&self) -> bool {
         self.state == "ready" || self.folder.is_some()
     }
@@ -89,16 +124,6 @@ impl Placement {
     pub fn held(&self) -> Vec<&str> {
         if self.folders.is_empty() { self.folder.as_deref().into_iter().collect() } else { self.folders.iter().map(String::as_str).collect() }
     }
-}
-
-/// What puts a run in a project, whole: written back as it was read.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct Tie {
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
 }
 
 /// The accents he picks among for a project: the ones that stay apart on a small dot.
@@ -186,6 +211,63 @@ pub fn rule(known: &[&str], roots: &[String], folder: &str) -> String {
     }
 }
 
+/// A path as two of them are compared: without its last separators.
+fn bare(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+}
+
+impl Rule {
+    /// The folder it puts in a project.
+    pub fn folder(&self) -> Option<&str> {
+        self.path.as_deref().filter(|_| self.kind == "folder")
+    }
+
+    fn is(&self, folder: &str) -> bool {
+        self.folder().is_some_and(|held| bare(held) == bare(folder))
+    }
+}
+
+/// `rules` with one more folder; one already there is not added twice.
+pub fn with(rules: &[Rule], folder: &str) -> Vec<Rule> {
+    let more = (!rules.iter().any(|rule| rule.is(folder))).then(|| Rule { kind: "folder".into(), path: Some(bare(folder).to_owned()), id: None });
+    rules.iter().cloned().chain(more).collect()
+}
+
+pub fn without(rules: &[Rule], folder: &str) -> Vec<Rule> {
+    rules.iter().filter(|rule| !rule.is(folder)).cloned().collect()
+}
+
+/// `rules` with `folder` before the others: agents start in the first of a computer's folders.
+pub fn first(rules: &[Rule], folder: &str) -> Vec<Rule> {
+    let (mut moved, others): (Vec<Rule>, Vec<Rule>) = rules.iter().cloned().partition(|rule| rule.is(folder));
+    moved.extend(others);
+    moved
+}
+
+/// Where a project's folders are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stand<'a> {
+    pub folders: usize,
+    /// On how many computers.
+    pub pcs: usize,
+    /// The ones none of his computers has.
+    pub nowhere: Vec<&'a str>,
+    /// One of them is off: what it holds is not known.
+    pub away: bool,
+}
+
+pub fn stand<'a>(placed: &[Placement], rules: &'a [Rule]) -> Stand<'a> {
+    let held: Vec<Vec<&str>> = placed.iter().map(Placement::held).filter(|held| !held.is_empty()).collect();
+    // A folder an offline computer may hold is not lost.
+    let there: Vec<&str> = held.iter().flatten().copied().chain(placed.iter().flat_map(|pc| pc.unread.iter().map(String::as_str))).map(bare).collect();
+    Stand {
+        folders: held.iter().map(Vec::len).sum(),
+        pcs: held.len(),
+        nowhere: rules.iter().filter_map(Rule::folder).filter(|folder| !there.contains(&bare(folder))).collect(),
+        away: placed.iter().any(Placement::away),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +296,29 @@ mod tests {
         let project = |name: &str, colour: &str| serde_json::from_value::<Project>(serde_json::json!({ "id": name, "name": name, "colour": colour })).unwrap();
         let projects = [project("Site", "red"), project("Shop", "magenta")];
         assert_eq!((colour(&projects), colour(&[]), taken(" site ", &projects), taken("Sit", &projects)), ("pink", "red", true, false));
+    }
+
+    fn tie(path: &str) -> Rule {
+        Rule { kind: "folder".into(), path: Some(path.into()), id: None }
+    }
+
+    #[test]
+    fn a_folder_comes_goes_and_goes_first_among_the_rules() {
+        let agent = Rule { kind: "agent".into(), path: None, id: Some("a".into()) };
+        let held = [agent.clone(), tie("/a/one"), tie("/a/two/")];
+        assert_eq!(with(&held, "/a/one/"), held);
+        assert_eq!(with(&held, "/a/three").len(), 4);
+        assert_eq!(without(&held, "/a/two"), [agent.clone(), tie("/a/one")]);
+        assert_eq!(first(&held, "/a/two"), [tie("/a/two/"), agent, tie("/a/one")]);
+        assert_eq!(first(&held, "/nowhere"), held);
+    }
+
+    #[test]
+    fn a_project_s_folders_are_counted_where_they_are() {
+        let on = |state: &str, folders: &[&str], unread: &[&str]| Placement { machine_id: format!("{state}{}", folders.len()), state: state.into(), folders: folders.iter().map(|one| (*one).to_owned()).collect(), unread: unread.iter().map(|one| (*one).to_owned()).collect(), ..Placement::default() };
+        let rules = [tie("/a/one/"), tie("/a/two"), tie("/a/lost")];
+        let placed = [on("ready", &["/a/one", "/a/two"], &[]), on("no_folder", &[], &[]), on("offline", &["/a/one"], &["/a/lost"])];
+        assert_eq!(stand(&placed, &rules), Stand { folders: 3, pcs: 2, nowhere: vec![], away: true });
+        assert_eq!(stand(&placed[..2], &rules), Stand { folders: 2, pcs: 1, nowhere: vec!["/a/lost"], away: false });
     }
 }

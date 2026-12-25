@@ -237,6 +237,12 @@ impl Media {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bytes(String);
 
+impl Bytes {
+    pub fn at(path: String) -> Self {
+        Self(path)
+    }
+}
+
 impl Ask for Bytes {
     type Answer = Vec<u8>;
 

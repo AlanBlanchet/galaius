@@ -10,7 +10,7 @@ use galaius_ui_core::platform::Pending;
 use gpui_kit::assets::IconName;
 use serde_json::json;
 
-use super::{page_of, CHAT};
+use super::{page_of, CHAT, PROJECTS};
 use crate::sheet::{finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Page, Part, Place, Read, Shape, Tone, Word, Writing};
 use crate::view::ago;
 use crate::words::{fill, Language, Words as _};
@@ -93,7 +93,7 @@ impl Making {
 }
 
 fn go_on(project: Named) -> After<Making> {
-    After { put: Some(Box::new(|data| *data = Making::default())), act: Act::Project(project), clears: vec![NAME.into(), FOLDER.into()] }
+    After { put: Some(Box::new(|data| *data = Making::default())), act: Act::Project(project), clears: vec![NAME.into(), FOLDER.into()], ..After::default() }
 }
 
 /// The empty folder of `project` made on `machine`, followed until it is there; refused: the project stays, and why is said.
@@ -284,6 +284,6 @@ impl Place for Making {
         if !away.is_empty() {
             parts.push(Part { hint: language.offline().into(), items: away, first: 3, ..Part::default() });
         }
-        Page { above: vec![Key::new(language.projects(), Act::go(CHAT))], title: language.new_project().into(), parts, ..Page::default() }
+        Page { above: vec![Key::new(language.projects(), Act::go(PROJECTS))], title: language.new_project().into(), parts, ..Page::default() }
     }
 }
