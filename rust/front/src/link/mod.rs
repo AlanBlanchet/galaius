@@ -47,8 +47,9 @@ const BEAT: Duration = Duration::from_secs(3);
 const BEAT_LATE: Duration = Duration::from_secs(8);
 /// How long a stop, or a worker told that the link is over, may take.
 const STOP_WITHIN: Duration = Duration::from_secs(6);
-/// The worker's exit codes that end the link, as they end a link in one process: done, refused its settings, leaving for a new release.
-const FINAL: [i32; 3] = [0, 2, 75];
+/// The worker's exit codes that end the link, as they end a link in one process: done, refused its settings, leaving for a new release,
+/// to be started again as this computer is now set up.
+const FINAL: [i32; 4] = [0, 2, 75, 76];
 /// Workers in a row that lived less than this before the link gives up.
 const SHORT_LIFE: Duration = Duration::from_secs(60);
 const SHORT_LIVES: usize = 5;

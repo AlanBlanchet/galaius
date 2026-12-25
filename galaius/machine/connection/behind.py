@@ -89,6 +89,8 @@ class NativeLink(BaseModel):
     mark: Path
     trust: Path
     agent: str = USER_AGENT
+    #: Beside the machine file.
+    marked: ClassVar[str] = "machine-link.json"
 
     @classmethod
     def program(cls, endpoint: str, mark: Path) -> str | None:
@@ -99,9 +101,17 @@ class NativeLink(BaseModel):
         return program if (program := native_program()) is not None and answers(program, "machine", "link") else None
 
     @classmethod
+    def due(cls, endpoint: str, folder: Path, behind: "Behind | None") -> bool:
+        """Whether the runner started next would hold the link the other way than this one (`behind`: what it works behind): switched on
+        or off since, or the hour after a native link's death is over."""
+        if behind is not None:
+            return not switched("native_machine_link")
+        return cls.program(endpoint, folder / cls.marked) is not None
+
+    @classmethod
     def take_over(cls, endpoint: str, folder: Path, paused: Path) -> None:
         """This process becomes the native link, which starts it again behind itself; returns when it goes on as it is."""
-        mark = folder / "machine-link.json"
+        mark = folder / cls.marked
         if (program := cls.program(endpoint, mark)) is None:
             return
         link = cls(worker=[sys.executable, *sys.orig_argv[1:]], paused=paused, mark=mark, trust=Path(certifi.where()))

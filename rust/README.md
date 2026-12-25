@@ -85,6 +85,25 @@ Interrupted (Ctrl-C) while the front waits, it ends as the Python wait does. Whe
   starting, and the place entry stays until that process is gone;
 - a record written by hand that Python's model refuses but the front reads is waited on, then refused.
 
+## The link
+
+`galaius-front machine link <json>` holds a computer's connection to its server, where the setting `native_machine_link`
+is on (Linux, no proxy on the way). `galaius machine connect` becomes it (`NativeLink.take_over`, the same process id)
+and is started again by it as its worker, on a socket pair at the worker's input:
+
+- one JSON text per line; the server's messages both ways are passed on word for word, unread. What the two say to each
+  other starts with `{"type":"link"`: where to connect, the connection up or down, a ping, the token refused;
+- the native side connects with the computer's own token, beats, tries again with the same waits as the Python runner, and
+  sees to a pause and to the computer's sleep. Everything else (runs, messages, files, terminals) is the worker's;
+- a worker that ends with 0, 2, 75 or 76 ends the link with the same code. Any other end starts it again, the connection
+  kept when nothing asked of it was left unanswered; five short lives in a row end the link;
+- a native link that ends without an orderly word leaves `machine-link.json` beside the machine file: the link is then held
+  by Python for an hour. A restart of the computer is no such end;
+- the switch is looked at every ten seconds, while nothing asked over the link is being answered: the worker leaves with 76
+  (`StartAgain`) and is started again as the setting now says. Agents at work are not its children to end, and go on.
+
+Not as the Python link: messages are not compressed, and a proxy is not gone through.
+
 The public `native` workflow (started by hand until its attest step has passed once) builds it as one platform wheel per
 system (Linux x86_64, Windows x86_64, macOS arm64; `front/pyproject.toml`, maturin) and attests each with GitHub build
 provenance. A release's builder

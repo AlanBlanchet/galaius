@@ -36,6 +36,9 @@ from galaius.host.windowless import console_python
 #: A worker exits with this at its quiet point when the pointer names another runtime: "start the
 #: active one in my place" (EX_TEMPFAIL, unused by anything else galaius exits with).
 EXIT_UPGRADE = 75
+#: A worker exits with this at its quiet point to be started again as it is now set up, its runtime unchanged (a supervisor older than
+#: this code counts one crash, and starts it again too).
+EXIT_AGAIN = 76
 #: A supervisor exits with this to be started again from the active runtime by the process waiting
 #: on it (Windows, where a process cannot replace itself).
 EXIT_HANDOVER = 76

@@ -34,6 +34,9 @@ WORKER = textwrap.dedent('''\
     log = here.parent / "starts.log"
     with open(log, "a") as stream:
         stream.write(f"{{version}} {{os.getpid()}}\\n")
+    if mode == "again" and not (here / "again").exists():  # its first start leaves to be started as it is now set up
+        (here / "again").touch()
+        sys.exit(76)
     if mode == "crash-on-start":
         sys.exit(3)
     if mode in ("slow-start", "crash-later"):  # a real worker imports its server for seconds before it reads a line
@@ -333,6 +336,24 @@ def test_passthrough_worker_leaves_at_its_quiet_point_and_a_failed_start_rolls_b
     while "0.3.0" not in starts() and time.time() < deadline + 20:
         time.sleep(0.05)
     assert starts()[-1] == "0.3.0" and client.process.poll() is None
+    client.process.terminate()
+    client.process.wait(10)
+
+
+def test_a_passthrough_worker_that_asks_to_be_started_again_is_no_crash_of_its_runtime(store: RuntimeStore) -> None:
+    """A new runtime whose first start leaves so (its settings hold the link the other way) stays the active one, judged on the start after."""
+    old, new = fake_runtime(store, "0.1.0", 1), fake_runtime(store, "0.2.0", 2, mode="again")
+    store.activate(old)
+    client = Client(store, "machine", "connect")
+    log, deadline = store.root / "starts.log", time.time() + 20
+    while not log.exists() and time.time() < deadline:
+        time.sleep(0.05)
+    store.activate(new)
+    while (log.read_text() if log.exists() else "").count("0.2.0") < 2 and time.time() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    assert [line.split()[0] for line in log.read_text().splitlines()] == ["0.1.0", "0.2.0", "0.2.0"] and client.process.poll() is None
+    assert store.pointer().active == new.path and store.pointer().failed == () and not any(event.kind == "failed" for event in store.events())
     client.process.terminate()
     client.process.wait(10)
 

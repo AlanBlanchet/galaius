@@ -110,6 +110,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
     problem_within = 30.0
     #: How long a try waits for its socket (name resolved, TCP open; `transport.opened`), then as long again for the handshake.
     open_within = 10.0
+    #: How often a link that holds nothing looks whether it is to be held the other way (`NativeLink.due`).
+    link_look_seconds = 10.0
 
     def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = config_path or self.default_config_path()
@@ -489,7 +491,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         heartbeat = asyncio.create_task(self._heartbeat(socket, config))
         usage = asyncio.create_task(self._report_usage(socket))
         asked = asyncio.create_task(self._ask_usage())
-        upgrade = asyncio.create_task(self._leave_when_quiet(commands))
+        upgrade = asyncio.create_task(self._leave_when_quiet(commands, transport.channel_url(config.server_url)))
         prompts = asyncio.create_task(self._sync_prompts())
         policy = asyncio.create_task(self._renew_policy())
         fence = asyncio.create_task(self._tell_fence(socket))
@@ -567,14 +569,29 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             finally:
                 self._executing -= 1
 
-    async def _leave_when_quiet(self, commands: asyncio.Queue[MachineCommand | None]) -> None:
+    def take_place(self, config: MachineConfig) -> None:
+        """Before `connect`: behind the native link that started this process, else that link in this process's place where it is used."""
+        self.behind = Behind.current(AGENT_IMAGES_WIRE)
+        if self.behind is None:
+            NativeLink.take_over(transport.channel_url(config.server_url), self.config_path.parent, self.presence.files.pause_path)
+
+    async def _leave_when_quiet(self, commands: asyncio.Queue[MachineCommand | None], endpoint: str) -> None:
         """Supervised: once another runtime is active and no command, query, agent request or web
         session turn is in flight, raise `UpgradeReady` (looked at on this loop, so nothing starts
-        between the look and the connection closing)."""
+        between the look and the connection closing); `StartAgain` too, once the native link was switched on or off (`NativeLink.due`)."""
         if self._quiet is None:
             await asyncio.Event().wait()
+        looked = time.monotonic()
+
+        def held_otherwise() -> bool:
+            nonlocal looked
+            if time.monotonic() - looked < self.link_look_seconds:
+                return False
+            looked = time.monotonic()
+            return NativeLink.due(endpoint, self.config_path.parent, self.behind)
+
         await self._quiet.watch(lambda: not commands.empty() or bool(self._executing) or bool(self._queries) or (self._sessions is not None and self._sessions.busy) or MachineWorkspaces.busy()
-                                or (self._screen_desk is not None and self._screen_desk.live is not None), every=1)
+                                or (self._screen_desk is not None and self._screen_desk.live is not None), every=1, again=held_otherwise)
 
     async def _receive(self, socket, config: MachineConfig, commands: asyncio.Queue[MachineCommand | None]) -> bool:
         async for payload in socket:
@@ -693,9 +710,7 @@ async def connect_command(server_url: str | None, workspace_id: UUID | None, mac
         package = logging.getLogger("galaius")
         package.addHandler(printer)
         package.setLevel(logging.INFO)
-        if (behind := Behind.current(AGENT_IMAGES_WIRE)) is None:
-            NativeLink.take_over(transport.channel_url(config.server_url), runner.config_path.parent, runner.presence.files.pause_path)
-        runner.behind = behind
+        runner.take_place(config)
         await runner.connect(config)
     except LinkGone as error:
         logger.error("%s", error)

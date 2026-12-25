@@ -9,16 +9,25 @@ import asyncio
 import os
 import time
 from collections.abc import Callable
+from typing import ClassVar
 
 from pydantic import BaseModel, ConfigDict
 
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.upgrade.store import Addressed, RuntimeStore
+from galaius.upgrade.store import EXIT_AGAIN, EXIT_UPGRADE, Addressed, RuntimeStore
 from galaius.upgrade.supervisor import Supervision, WorkerState
 
 
 class UpgradeReady(Exception):
     """This worker is quiet and another runtime is active: leave so the supervisor starts it."""
+
+    exit_code: ClassVar[int] = EXIT_UPGRADE
+
+
+class StartAgain(UpgradeReady):
+    """This worker is quiet and a setting only its start reads was changed: leave so the supervisor starts it again."""
+
+    exit_code: ClassVar[int] = EXIT_AGAIN
 
 
 class QuietPoint(BaseModel):
@@ -58,9 +67,13 @@ class QuietPoint(BaseModel):
         except OSError:
             pass
 
-    async def watch(self, holds: Callable[[], bool], every: float = 0.5, alive: Callable[[], bool] = lambda: True) -> None:
+    async def watch(self, holds: Callable[[], bool], every: float = 0.5, alive: Callable[[], bool] = lambda: True,
+                    again: Callable[[], bool] = lambda: False) -> None:
         """`step` every `every` seconds on this event loop (so nothing starts between the look and
-        the leaving) while `alive()`."""
+        the leaving) while `alive()`. `again`: whether this worker is to be started again for another reason, asked while it holds nothing."""
         while alive():
-            self.step(holds())
+            held = holds()
+            self.step(held)
+            if not held and again():
+                raise StartAgain("a setting its start reads was changed")
             await asyncio.sleep(every)

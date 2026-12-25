@@ -23,8 +23,9 @@ impl Beats {
             let roots = trust.roots.iter().map(|root| Certificate::from_der(root).to_owned()).collect::<Vec<_>>();
             let tls = TlsConfig::builder().root_certs(RootCerts::Specific(Arc::new(roots))).build();
             let within = every.saturating_sub(Duration::from_secs(1)).max(Duration::from_secs(1));
-            let http: Agent =
-                Agent::config_builder().tls_config(tls).proxy(None).timeout_global(Some(within)).http_status_as_error(false).user_agent(trust.agent.as_str()).build().into();
+            // `max_idle_age`: a connection as old as the last beat may be closed by the server just as this one goes out on it.
+            let asked = Agent::config_builder().tls_config(tls).proxy(None).timeout_global(Some(within)).max_idle_age(within);
+            let http: Agent = asked.http_status_as_error(false).user_agent(trust.agent.as_str()).build().into();
             let mut failed = String::new();
             while ended.recv_timeout(every) == Err(RecvTimeoutError::Timeout) {
                 let said = match http.post(&address).header("Authorization", &bearer).send_empty().map(|answer| answer.status().as_u16()) {

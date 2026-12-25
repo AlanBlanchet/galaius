@@ -14,7 +14,7 @@ from galaius.mcp.endpoint import SharedEndpoint
 from galaius.upgrade.quiet import UpgradeReady
 from galaius.upgrade.handoff import Handoff
 from galaius.upgrade.release import BuildIdentity
-from galaius.upgrade.store import EXIT_UPGRADE, Addressed, Runtime, RuntimeStore
+from galaius.upgrade.store import Addressed, Runtime, RuntimeStore
 from galaius.upgrade.supervisor import Supervisor
 from galaius.versioning import force_utf8_io
 
@@ -167,7 +167,7 @@ def run() -> None:
     """Every command continues in the active runtime (`Handoff`). `mcp` then becomes a relay to this
     computer's shared MCP server (`galaius.mcp_relay`, where a Unix socket exists); another
     long-lived one (`machine connect`, the TUI) starts as its supervisor, which runs it again as a
-    worker; a worker at its quiet point exits `EXIT_UPGRADE` for the supervisor to start the new runtime."""
+    worker; a worker at its quiet point exits (`UpgradeReady.exit_code`) for the supervisor to start it anew."""
     force_utf8_io()
     Addressed.take()
     command = Supervisor.command(tuple(sys.argv[1:]), sys.stdout is not None and sys.stdout.isatty())  # pythonw: no stdout
@@ -183,8 +183,8 @@ def run() -> None:
             raise SystemExit(supervisor.run())
     try:
         app(list(command))
-    except UpgradeReady:
-        raise SystemExit(EXIT_UPGRADE) from None
+    except UpgradeReady as leaving:
+        raise SystemExit(leaving.exit_code) from None
 
 
 __all__ = ["app", "run", "runs_here", "version"]
