@@ -36,6 +36,7 @@ def runtime(tmp_path, monkeypatch) -> Path:
     interpreter.chmod(0o755)
     shutil.copy(FRONT, folder / PLACE_RULES.line.native_program)
     monkeypatch.setattr(spawn_line, "active_interpreter", lambda: str(interpreter))
+    monkeypatch.setattr("galaius.upgrade.store.active_interpreter", lambda: str(interpreter))   # where the program is looked for (`host.front`)
     monkeypatch.delenv("GALAIUS_FRONT", raising=False)
     return folder
 
@@ -194,7 +195,7 @@ def test_queued_spawns_are_held_with_no_python_process_until_a_place_frees(runti
 
 
 def test_without_the_native_program_the_lean_waiter_holds_the_place(tmp_path, monkeypatch):
-    monkeypatch.setattr(spawn_line, "active_interpreter", lambda: str(tmp_path / "python"))
+    monkeypatch.setattr("galaius.upgrade.store.active_interpreter", lambda: str(tmp_path / "python"))
     assert SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)._native_waiter("r") is None
 
 
