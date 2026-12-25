@@ -8,11 +8,11 @@ use galaius_ui_core::tokens::{Theme, Tokens};
 use crate::words::{Language, Words as _};
 
 /// The faces the tokens name, built in (OFL): a computer without them draws the same letters.
-const BODY: &[u8] = include_bytes!("../../window/brand/fonts/geologica/regular.ttf");
-const BODY_STRONG: &[u8] = include_bytes!("../../window/brand/fonts/geologica/semibold.ttf");
-const HEADING: &[u8] = include_bytes!("../../window/brand/fonts/nunito/bold.ttf");
-const MARK: &str = include_str!("../../window/brand/mark.svg");
-const MARK_DARK: &str = include_str!("../../window/brand/mark-dark.svg");
+const BODY: &[u8] = include_bytes!("../../identity/Manrope-400.ttf");
+const BODY_STRONG: &[u8] = include_bytes!("../../identity/Manrope-600.ttf");
+const HEADING: &[u8] = include_bytes!("../../identity/Manrope-700.ttf");
+const MARK: &str = include_str!("../../identity/mark.svg");
+const MARK_DARK: &str = include_str!("../../identity/mark-dark.svg");
 
 /// A press on the card: its words, what it tells the app (`rules::Said`, or `copy` for the page itself), its weight.
 pub struct Press {
@@ -89,9 +89,9 @@ for(const button of document.querySelectorAll('button'))button.addEventListener(
 {retry}
 </script></html>"#,
         theme = theme.name(),
-        body_face = face("Geologica", 400, BODY),
-        strong_face = face("Geologica", 600, BODY_STRONG),
-        heading_face = face("Nunito", 700, HEADING),
+        body_face = face("Manrope", 400, BODY),
+        strong_face = face("Manrope", 600, BODY_STRONG),
+        heading_face = face("Manrope", 700, HEADING),
         body = token("typography", "body-font-family"),
         heading = token("typography", "heading-font-family"),
         page = token("surface", "page"),

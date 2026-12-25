@@ -55,6 +55,9 @@ impl Reply {
     }
 }
 
+/// Where the theme he chose is kept.
+const THEME_KEY: &str = "window/theme";
+
 /// How calls reach the server.
 pub trait Transport: Clone + 'static {
     /// `call` sent now (not when first awaited: two calls asked together run together), its answer turned into `T` by
@@ -130,8 +133,17 @@ pub trait Platform: Transport + Store + Default {
     /// The language spoken until its person's is known.
     fn language(&self) -> Language;
 
-    /// The theme this start is drawn in.
+    /// The theme this start is drawn in: the one set for it, else the one he chose here, else light.
     fn theme(&self) -> Theme {
-        if self.setting("theme").as_deref() == Some(Theme::Light.name()) { Theme::Light } else { Theme::Dark }
+        self.setting("theme").or_else(|| self.theme_kept()).and_then(|name| Theme::named(name.trim())).unwrap_or(Theme::Light)
+    }
+
+    fn theme_kept(&self) -> Option<String> {
+        String::from_utf8(self.read(THEME_KEY)?).ok()
+    }
+
+    /// The theme he chooses, for the next starts.
+    fn keep_theme(&self, theme: Theme) {
+        let _ = self.write(THEME_KEY, theme.name().as_bytes());
     }
 }

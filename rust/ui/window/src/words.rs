@@ -5,9 +5,51 @@ pub use galaius_ui_core::words::Language;
 galaius_ui_core::words! {
     /// What the window says. `{}`: what it speaks of.
     pub trait Words {
+        home: "Accueil", "Home";
+        chat: "Chat", "Chat";
+        library: "Bibliothèque", "Library";
+        computers: "PC", "PCs";
+        organisation: "Organisation", "Organisation";
+        billing: "Facturation", "Billing";
+        me: "Moi", "Me";
+        my_account: "Mon compte", "My account";
+        light: "Clair", "Light";
+        dark: "Sombre", "Dark";
+        all_projects: "Tous les projets", "All projects";
+        new_project: "Nouveau projet", "New project";
+        by_name: "Trier par nom", "Sort by name";
+        by_activity: "Trier par activité", "Sort by activity";
+        without_project: "Sans projet", "No project";
+        nothing_asked: "Rien demandé pour l’instant", "Nothing asked yet";
+        one_waits: "{} vous attend", "{} waits for you";
+        many_wait: "{} vous attendent", "{} wait for you";
+        choose_project: "Choisir un projet", "Choose a project";
+        choose_then_ask: "Choisissez un projet, puis demandez à Galaius…", "Choose a project, then ask Galaius…";
+        attach: "Joindre un fichier", "Attach a file";
+        back: "Retour", "Back";
+        meeting: "Réunion", "Meeting";
+        files: "Fichiers", "Files";
+        team: "Équipe", "Team";
+        your_requests: "Vos demandes", "Your requests";
+        nothing_requested: "Rien demandé ici.", "Nothing asked here.";
+        earlier: "Plus tôt", "Earlier";
+        more: "{} de plus", "{} more";
+        at_work: "Au travail", "At work";
+        nobody: "Personne ne travaille", "Nobody is working";
+        one_at_work: "{} agent au travail", "{} agent working";
+        many_at_work: "{} agents au travail", "{} agents working";
+        in_wait: "{} en attente", "{} waiting";
+        seconds_ago: "il y a {} s", "{} s ago";
+        minutes_ago: "il y a {} min", "{} min ago";
+        hours_ago: "il y a {} h", "{} h ago";
+        months: "janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.", "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec";
+        news_of_all: "Nouvelles", "News";
+        your_agents_may: "Ce que vos agents peuvent utiliser", "What your agents may use";
+        find_connector: "Rechercher : mail, signature, GitHub…", "Search: mail, signature, GitHub…";
+        yours: "Les vôtres", "Yours";
+        every_other: "Tous les autres connecteurs", "Every other connector";
         conversations: "Conversations", "Conversations";
         for_you: "Pour vous", "For you";
-        projects: "Projets", "Projects";
         connectors: "Connecteurs", "Connectors";
         nothing_waits: "Rien ne vous attend.", "Nothing is waiting on you.";
         no_project: "Aucun projet pour l’instant.", "No project yet.";
@@ -22,7 +64,6 @@ galaius_ui_core::words! {
         settings: "Réglages", "Settings";
         no_graphics: "Ce navigateur n’a pas de quoi dessiner Galaius ici : ses graphismes sont coupés.", "This browser cannot draw Galaius here: its graphics are off.";
         open_web_page: "Ouvrir la page web", "Open the web page";
-        choose_item: "Choisissez ce que vous voulez lire.", "Choose what to read.";
         back_to_for_you: "Retour à Pour vous", "Back to For you";
         delete: "Supprimer", "Delete";
         mail_to_send: "Mail à envoyer", "Mail to send";
@@ -46,7 +87,7 @@ galaius_ui_core::words! {
         used_in: "Utilisé dans {}", "Used in {}";
         every_conversation: "Toutes les conversations", "All conversations";
         search: "Rechercher une conversation", "Search a conversation";
-        write: "Écrire à l’agent…", "Write to the agent…";
+        write: "Demandez à Galaius…", "Ask Galaius…";
         not_sent: "Message non envoyé : {}", "Message not sent: {}";
         not_changed: "Non changé : {}", "Not changed: {}";
         not_updated: "Liste non mise à jour : {}", "List not updated: {}";
@@ -77,7 +118,6 @@ galaius_ui_core::words! {
         connecting: "Connexion à Galaius…", "Connecting to Galaius…";
         reading: "Lecture de vos conversations…", "Reading your conversations…";
         no_conversation: "Aucune conversation pour l’instant.", "No conversation yet.";
-        choose: "Choisissez une conversation.", "Choose a conversation.";
         resuming: "Message envoyé · l’agent reprend…", "Message sent · the agent is resuming…";
         retry: "Réessayer", "Try again";
         reading_older: "Lecture des messages précédents…", "Reading earlier messages…";
@@ -87,7 +127,7 @@ galaius_ui_core::words! {
         sending: "Envoi…", "Sending…";
         new_conversation: "Nouvelle conversation", "New conversation";
         start_in: "Nouvelle conversation dans {}", "New conversation in {}";
-        start: "Lancer", "Start";
+        start: "Lancer", "Launch";
         starting: "La conversation démarre…", "The conversation is starting…";
         not_started: "La conversation n’a pas démarré.", "The conversation did not start.";
         stop: "Arrêter", "Stop";
@@ -130,7 +170,7 @@ galaius_ui_core::words! {
         done: "Terminée", "Done";
         failed: "Échouée", "Failed";
         stopped: "Arrêtée", "Stopped";
-        lost: "Perdue", "Lost";
+        lost: "Interrompue", "Interrupted";
         step: "Étape", "Step";
         command: "Commande", "Command";
         edit: "Modification", "Edit";
@@ -157,7 +197,6 @@ galaius_ui_core::words! {
         minutes: "{} min", "{} min";
         hours: "{} h", "{} h";
         yesterday: "hier", "yesterday";
-        days: "{} j", "{} d";
     }
 }
 

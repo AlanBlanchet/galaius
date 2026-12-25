@@ -155,6 +155,11 @@ impl Waiting {
         Some(self.about.as_str()).filter(|about| !about.trim().is_empty()).or(self.title.as_deref()).filter(|about| *about != self.text)
     }
 
+    /// Whether one of its sentences is a question.
+    pub fn asks(&self) -> bool {
+        self.text.split_whitespace().any(|word| word.trim_end_matches(['»', '”', '"', '\'', ')', ']']).ends_with(['?', '？']))
+    }
+
     /// Whether he chooses among its answers here: a mail and a signature are answered on their own card.
     pub fn choices(&self) -> bool {
         self.waits() && !self.answers.is_empty() && !matches!(self.what.as_str(), "mail" | "signature")
@@ -221,6 +226,9 @@ pub struct Rule {
 pub struct Project {
     pub id: String,
     pub name: String,
+    /// The accent he gave its tile, by name.
+    #[serde(default)]
+    pub colour: Option<String>,
     #[serde(default)]
     pub rules: Vec<Rule>,
     #[serde(default)]
@@ -233,6 +241,46 @@ impl Listed for Project {
 
     fn id(&self) -> &str {
         &self.id
+    }
+}
+
+/// A computer of his (`GET /v1/workspaces/{w}/machines`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Machine {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub state: String,
+    /// Connected, and starts no agent; answers nothing; its Galaius is too old.
+    #[serde(default)]
+    pub runs_nothing: bool,
+    #[serde(default)]
+    pub not_answering: bool,
+    #[serde(default)]
+    pub outdated: bool,
+}
+
+impl Machine {
+    pub fn connected(&self) -> bool {
+        self.state == "online"
+    }
+
+    pub fn answers(&self) -> bool {
+        self.connected() && !self.waits()
+    }
+}
+
+impl Listed for Machine {
+    type Page = Vec<Self>;
+    const PATH: &'static str = "machines";
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Connected, and he has something to set right on it.
+    fn waits(&self) -> bool {
+        self.connected() && (self.runs_nothing || self.not_answering || self.outdated)
     }
 }
 
@@ -274,6 +322,11 @@ impl Listed for Connector {
 
     fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Connected once, and no more.
+    fn waits(&self) -> bool {
+        !self.connected && self.account.is_some()
     }
 }
 

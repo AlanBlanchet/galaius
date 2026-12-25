@@ -91,7 +91,7 @@ pub struct State {
     pub workspace: Option<String>,
     /// His list as read so far: its top page (read again and again) and the pages under it read as he scrolls.
     pub conversations: Vec<Conversation>,
-    /// The project whose conversations the list holds; None: all of his.
+    /// The project he is in: the open conversation's, or the one his next conversation starts in.
     pub project: Option<Named>,
     /// The open conversation when no list row says it (opened from another screen): its name, as that screen says it.
     pub visiting: Option<Conversation>,
@@ -244,22 +244,10 @@ impl State {
         }
     }
 
-    /// The list becomes the one of `project` (None: all of his): its rows are read anew, the open conversation stays.
-    pub fn list_of(&mut self, project: Option<Named>) -> Effect {
-        // A row the new list may not hold still names the open conversation.
-        self.visiting = self.selected_conversation().cloned();
-        self.project = project;
-        self.conversations.clear();
-        (self.total, self.found, self.list_end, self.reading_more, self.list_error) = (None, None, false, false, None);
-        self.query.clear();
-        Effect::List { follow: None }
-    }
-
     /// `run` opened from another screen, which names it `title`.
     pub fn visit(&mut self, run: String, title: String) -> Event {
-        let now = Utc::now();
         if self.conversation(&run).is_none() {
-            self.visiting = Some(Conversation { run_id: run.clone(), title, state: RunState::Other, started_at: now, updated_at: now, last: String::new(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: None });
+            self.visiting = Some(Conversation::named(run.clone(), title));
         }
         Event::Selected(run)
     }
@@ -314,14 +302,7 @@ impl State {
                 rows.sort_by_key(|conversation| std::cmp::Reverse(conversation.moved_at()));
                 rows.extend(under);
                 self.place(rows);
-                // A first list opens the conversation at work, else the newest.
-                match &self.selected {
-                    Some(_) => Effect::None,
-                    None => {
-                        let first = self.conversations.iter().find(|conversation| !conversation.state.ended()).or(self.conversations.first());
-                        first.map(|conversation| conversation.run_id.clone()).map_or(Effect::None, |run| self.apply(Event::Selected(run)))
-                    }
-                }
+                Effect::None
             }
             Event::ListedMore(page) => {
                 self.reading_more = false;
@@ -606,7 +587,7 @@ mod tests {
 
     fn row(run: &str, state: RunState, minute: u32) -> Conversation {
         let at = Utc.with_ymd_and_hms(2026, 12, 1, 10, minute, 0).unwrap();
-        Conversation { run_id: run.into(), title: run.into(), state, started_at: at, updated_at: at, last: String::new(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: None }
+        Conversation { state, started_at: at, updated_at: at, ..Conversation::named(run.into(), run.into()) }
     }
 
     fn line(text: &str) -> TranscriptItem {
@@ -626,12 +607,10 @@ mod tests {
     }
 
     #[test]
-    fn the_first_list_opens_the_conversation_at_work_newest_first() {
+    fn a_list_reads_newest_first_and_opens_nothing_by_itself() {
         let mut state = State::default();
         let effect = state.apply(Event::Listed(Ok(vec![row("old-working", RunState::Working, 1), row("new-done", RunState::Done, 9)])));
-        assert_eq!(effect, Effect::Follow("old-working".into()));
-        assert_eq!(state.conversations[0].run_id, "new-done");
-        assert_eq!(state.apply(Event::Listed(Ok(vec![row("x", RunState::Working, 5)]))), Effect::None);
+        assert_eq!((effect, state.conversations[0].run_id.as_str(), state.selected.is_none()), (Effect::None, "new-done", true));
     }
 
     #[test]
@@ -646,6 +625,7 @@ mod tests {
         assert_eq!(state.matching("logs SERVEUR"), [1]);
         assert_eq!(state.matching("déploie logs"), Vec::<usize>::new());
         assert_eq!(state.matching("DEPLOIE"), [0]);
+        state.apply(Event::Selected("a".into()));
         let all = state.shown();
         assert_eq!(state.selected.as_deref(), Some("a"));
         assert_eq!(state.neighbour(&all, 1).as_deref(), Some("b"));
@@ -734,16 +714,12 @@ mod tests {
     }
 
     #[test]
-    fn a_projects_list_replaces_the_rows_and_keeps_the_open_conversation() {
+    fn a_conversation_opened_from_another_screen_is_named_as_it_says_until_its_row_is_read() {
         let mut state = State::default();
-        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Done, 2)])));
-        assert_eq!(state.list_of(Some(Named { id: "p".into(), name: "Site".into() })), Effect::List { follow: None });
-        assert_eq!((state.conversations.len(), state.selected.as_deref(), state.selected_conversation().map(|row| row.title.as_str())), (0, Some("a"), Some("a")));
-        state.apply(Event::Listed(Ok(vec![row("c", RunState::Done, 1)])));
-        assert_eq!((ids(&state.shown()), state.selected.as_deref()), (vec!["c".to_owned()], Some("a")));
-        // Opened from another screen: named as that screen says it, until a list holds its row.
         let opened = state.visit("far".into(), "A question".into());
         assert_eq!((state.apply(opened), state.selected_conversation().map(|row| row.title.as_str())), (Effect::Follow("far".into()), Some("A question")));
+        state.apply(Event::Listed(Ok(vec![row("far", RunState::Done, 1)])));
+        assert_eq!(state.selected_conversation().map(|row| row.title.as_str()), Some("far"));
     }
 
     #[test]
@@ -811,6 +787,7 @@ mod tests {
     fn a_start_shows_the_last_snapshot_at_once_and_reads_it_again() {
         let mut first = State::default();
         first.apply(Event::Listed(Ok(vec![row("a", RunState::Working, 3), row("b", RunState::Done, 2)])));
+        first.apply(Event::Selected("a".into()));
         first.apply(opened("a", &["hello"], Some(42)));
         let snapshot: Snapshot = serde_json::from_str(&serde_json::to_string(&first.snapshot()).unwrap()).unwrap();
         let mut state = State::starting(Some(snapshot));

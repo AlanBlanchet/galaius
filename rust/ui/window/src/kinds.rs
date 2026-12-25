@@ -18,7 +18,7 @@ const AFTER_LINES: Duration = Duration::from_millis(600);
 const AT_WORK: Duration = Duration::from_secs(3);
 /// Reads after which a step its record says nothing of is left without a size: the record is written a moment after the
 /// conversation.
-const TRIES: u8 = 3;
+const TRIES: u8 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Size {
@@ -208,7 +208,9 @@ impl Galaius {
         if self.facts.reading.is_some() {
             return;
         }
-        let wait = if self.open_at_work() { AT_WORK } else { AFTER_LINES };
+        // Each read that found nothing waits longer for the next.
+        let tries = due.iter().filter_map(|step| self.facts.asked.get(step)).max().copied().unwrap_or(0);
+        let wait = if self.open_at_work() { AT_WORK } else { AFTER_LINES * 3u32.pow(tries.into()) };
         self.facts.reading = Some(cx.spawn(async move |view, cx| {
             cx.background_executor().timer(wait).await;
             let read = reads.ask(StepFacts { workspace: reads.workspace().to_owned(), run, since }).await;

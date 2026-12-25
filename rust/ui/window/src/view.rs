@@ -6,15 +6,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike as _, Utc};
 use galaius_ui_core::api::{self, Conversation, ItemKind, RunState, TranscriptItem};
 use galaius_ui_core::client::{self, Client, Error, Refusal, Server};
-use galaius_ui_core::lists::{Connector, Named, Project, Waiting};
+use galaius_ui_core::lists::{Connector, Listed, Machine, Named, Project, Waiting};
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
 use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State, LINE_BASE};
 use galaius_ui_core::stream::Update;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use galaius_ui_core::tokens::Theme as Mode;
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::text::TextView;
@@ -25,13 +26,15 @@ use gpui_kit::*;
 use web_time::Instant;
 
 use crate::bench::{self, Bench};
-use crate::board::{Board, Card, Leads, Press, Tone};
-use crate::brand;
-use crate::files::{Attachment, Picture};
+use crate::board::{Board, Leads, Press, Tone};
+use crate::brand::Worn;
+use crate::feed::{Feed, Over};
+use crate::files::{self, Attachment, Picture};
 use crate::kinds::{self, Facts};
 use crate::kit::Drawn;
 use crate::launch::Launch;
 use crate::opened::{Did, Opened};
+use crate::project::Beside;
 use crate::room::{self, Room};
 use crate::shown::{self, Row};
 use crate::step::{self, Fields};
@@ -39,16 +42,16 @@ use crate::theme::Theme;
 use crate::words::{fill, Language, Words as _};
 
 /// How close to an end of what is read a page is asked: the list's last row, the conversation's first one.
-const PAGE_AHEAD: usize = 30;
+pub(crate) const PAGE_AHEAD: usize = 30;
 const ROWS_AHEAD: usize = 6;
 /// How often what the window shows is kept for the next start, when it changed.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(3);
-const ROW_HEIGHT: f32 = 64.0;
-const SIDEBAR_WIDTH: f32 = 320.0;
-/// The column of the window's screens, on its left.
-const RAIL_WIDTH: f32 = 84.0;
+/// How often the look is asked again.
+const WORN_EVERY: Duration = Duration::from_secs(600);
 /// How narrow and wide he can drag the list.
-const SIDEBAR_RANGE: (f32, f32) = (240.0, 520.0);
+const LIST_RANGE: (f32, f32) = (240.0, 520.0);
+/// Between the box he writes in and the edges of a pane without a reading column.
+const GUTTER: f32 = 16.0;
 /// How long the list keeps its order after an arrow press: the next press walks the rows he sees.
 const WALK_HOLD: Duration = Duration::from_secs(8);
 /// Read ahead, as the platform's page (its `openAhead`): a row pointed at this long, and the list's first rows a step apart.
@@ -59,6 +62,8 @@ const RESUME_WAIT: Duration = Duration::from_secs(90);
 const AHEAD_STEP: Duration = Duration::from_millis(150);
 /// A step's card is at most this wide (less in a narrow window).
 const CARD_WIDTH: f32 = 640.0;
+/// The lines of an answer, one from the next.
+const ANSWER_LINE: f32 = 28.0;
 /// How long a key says its words are copied.
 const SAID_COPIED: Duration = Duration::from_secs(2);
 /// How long a line arriving live takes to fade in.
@@ -118,13 +123,13 @@ impl Render for EdgeDrag {
 /// A part of the window drawn as a view of its own: its last frame is reused while nothing it shows changed. The list is
 /// told (`Galaius::list_changed`); the stream follows every change of the window. So the list scrolled or pointed at, a
 /// caret blinking, his words typed draw nothing of the conversation, and the conversation scrolled nothing of the list.
-struct Pane {
+pub(crate) struct Pane {
     of: WeakEntity<Galaius>,
     draw: fn(&mut Galaius, &mut Window, &mut Context<Galaius>) -> AnyElement,
 }
 
 impl Pane {
-    fn cached(pane: &Entity<Self>, style: StyleRefinement) -> impl IntoElement {
+    pub(crate) fn cached(pane: &Entity<Self>, style: StyleRefinement) -> impl IntoElement {
         AnyView::from(pane.clone()).cached(style)
     }
 }
@@ -149,23 +154,49 @@ impl Clock for Timer {
     }
 }
 
-/// The window's screens, in his order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The window's own screens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Screen {
-    Conversations,
-    ForYou,
-    Projects,
+    /// What waits on him, alone: a phone's first place.
+    Home,
+    /// His projects, and what is open.
+    #[default]
+    Chat,
     Connectors,
 }
 
 pub struct Galaius {
-    screen: Screen,
-    for_you: Entity<Board<Waiting>>,
+    pub(crate) screen: Screen,
+    pub(crate) waiting: Entity<Feed<Waiting>>,
     /// The one of them he reads, in the conversation's place.
-    read: Option<Entity<Opened>>,
-    projects: Entity<Board<Project>>,
-    connectors: Entity<Board<Connector>>,
+    pub(crate) read: Option<Entity<Opened>>,
+    pub(crate) projects: Entity<Feed<Project>>,
+    pub(crate) machines: Entity<Feed<Machine>>,
+    pub(crate) connectors: Entity<Board<Connector>>,
+    /// The project's page is open, its first conversation not started yet.
+    pub(crate) in_project: bool,
+    pub(crate) beside: Beside,
+    /// The list holds every conversation; its lines are ordered by name; the conversations of no project are shown in it.
+    pub(crate) every: bool,
+    pub(crate) by_name: bool,
+    pub(crate) loose: bool,
+    /// The list's search is open; the projects his next conversation may go to; what his face opens.
+    pub(crate) finding: bool,
+    choosing: bool,
+    pub(crate) menu: bool,
+    /// His organisation's logo and his photo, where they have one.
+    pub(crate) logo: Option<Arc<Image>>,
+    pub(crate) photo: Option<Arc<Image>>,
+    /// As narrow as a phone; where the conversation's pane begins, and how wide what stands on each side of it is.
+    pub(crate) phone: bool,
+    pane_left: Pixels,
+    pub(crate) side: Pixels,
+    /// What the box he writes in says before he does.
+    hint: &'static str,
     pub(crate) state: State,
+    /// The look its server gave, and how it draws in his theme.
+    pub(crate) worn: Worn,
+    wearing: Task<()>,
     pub(crate) theme: Theme,
     /// The language it speaks: his, once he is known.
     pub(crate) language: Language,
@@ -188,9 +219,9 @@ pub struct Galaius {
     drawn: bool,
     filled: bool,
     pub(crate) lines: ListState,
-    rows: UniformListScrollHandle,
+    pub(crate) rows: UniformListScrollHandle,
     opened: Instant,
-    listed_after: Option<Duration>,
+    pub(crate) listed_after: Option<Duration>,
     /// When the open conversation was chosen, until its lines are read: its log line says how long the read took.
     chosen_at: Option<Instant>,
     pub(crate) bench: Option<Bench>,
@@ -235,7 +266,7 @@ pub struct Galaius {
     /// The step a press outside its card just closed: that press's click on the step's own row does not open it again.
     closed_step: Option<(usize, Instant)>,
     /// The pointer is over the list.
-    pointing: bool,
+    pub(crate) pointing: bool,
     /// The row under the pointer.
     hovered: Option<String>,
     /// When an arrow last walked the list.
@@ -243,13 +274,13 @@ pub struct Galaius {
     /// The conversation pane's width at the last frame.
     pub(crate) pane_width: Pixels,
     /// Lines that arrived while he read above the end.
-    unseen: usize,
+    pub(crate) unseen: usize,
     /// The first line that arrived live (the ones before it were there when the conversation opened): those fade in.
     arrived_from: usize,
-    search: Entity<InputState>,
-    query: String,
+    pub(crate) search: Entity<InputState>,
+    pub(crate) query: String,
     list_pane: Entity<Pane>,
-    stream_pane: Entity<Pane>,
+    pub(crate) stream_pane: Entity<Pane>,
     /// His message to the open conversation, being written.
     pub(crate) composer: Entity<TextareaState>,
     /// A message is on its way.
@@ -264,14 +295,14 @@ pub struct Galaius {
     /// The last message the server refused: its words and idempotency key (the same words sent again are the same message,
     /// never a second one), and why, in his words.
     pub(crate) refused: Option<(String, String, String)>,
-    focus: FocusHandle,
-    sidebar_width: Pixels,
+    pub(crate) focus: FocusHandle,
+    pub(crate) sidebar_width: Pixels,
     /// When « Réessayer » was last pressed: the failure card says the try happened.
     tried_at: Option<DateTime<chrono::Local>>,
 }
 
 impl Galaius {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, here: Here, theme: Theme, bench: Option<Bench>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, here: Here, worn: Worn, theme: Theme, bench: Option<Bench>) -> Self {
         let server = here.server();
         // A kept session draws the window at once: what it showed last time (its reads refresh it), never a sign-in card.
         let state = if here.session(&server).is_some() { State::starting(Snapshot::load(&here, &server)) } else { State::default() };
@@ -296,7 +327,7 @@ impl Galaius {
         })
         .detach();
         let me = cx.weak_entity();
-        let list_pane = cx.new(|_| Pane { of: me.clone(), draw: |view, window, cx| view.sidebar(window, cx).into_any_element() });
+        let list_pane = cx.new(|_| Pane { of: me.clone(), draw: |view, window, cx| view.list(window, cx) });
         let stream_pane = cx.new(|_| Pane { of: me, draw: |view, window, cx| view.stream(window, cx).into_any_element() });
         cx.observe_self(|view, cx| view.stream_pane.update(cx, |_, cx| cx.notify())).detach();
         let focus = cx.focus_handle();
@@ -311,7 +342,7 @@ impl Galaius {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(SNAPSHOT_EVERY).await;
             let kept = this.update(cx, |view, _| {
-                let due = std::mem::take(&mut view.snapshot_due) && view.state.phase == Phase::Ready && view.state.project.is_none();
+                let due = std::mem::take(&mut view.snapshot_due) && view.state.phase == Phase::Ready;
                 due.then(|| (view.state.snapshot(), view.here, view.server.clone()))
             });
             match kept {
@@ -321,14 +352,36 @@ impl Galaius {
             }
         })
         .detach();
+        let connectors = cx.new(|cx| Board::new(here, theme.clone(), language, window, cx));
+        cx.subscribe_in(&connectors, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
+        // Its place counts the ones that need him.
+        cx.observe(&connectors, |_, _, cx| cx.notify()).detach();
+        let list = theme.size.list;
         let mut view = Self {
-            screen: Screen::Conversations,
-            for_you: Self::board(here, &theme, language, window, cx),
+            screen: Screen::default(),
+            waiting: Self::feed(cx),
             read: None,
-            projects: Self::board(here, &theme, language, window, cx),
-            connectors: Self::board(here, &theme, language, window, cx),
+            projects: Self::feed(cx),
+            machines: Self::feed(cx),
+            connectors,
+            in_project: false,
+            beside: Beside::default(),
+            every: false,
+            by_name: false,
+            loose: false,
+            finding: false,
+            choosing: false,
+            menu: false,
+            logo: None,
+            photo: None,
+            phone: false,
+            pane_left: px(0.0),
+            side: px(0.0),
+            hint: language.write(),
             state,
-            mark: brand::mark(theme.mode),
+            mark: worn.mark(theme.mode),
+            worn,
+            wearing: Task::ready(()),
             theme,
             language,
             here,
@@ -386,7 +439,7 @@ impl Galaius {
             said: None,
             refused: None,
             focus,
-            sidebar_width: px(SIDEBAR_WIDTH),
+            sidebar_width: list,
             tried_at: None,
         };
         view.rows_changed(true);
@@ -400,16 +453,19 @@ impl Galaius {
         view
     }
 
-    /// A screen of every `T`, where its presses lead.
-    fn board<T: Card>(here: Here, theme: &Theme, language: Language, window: &mut Window, cx: &mut Context<Self>) -> Entity<Board<T>> {
-        let board = cx.new(|_| Board::new(here, theme.clone(), language));
-        cx.subscribe_in(&board, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
-        // The rail counts what waits.
-        cx.observe(&board, |_, _, cx| cx.notify()).detach();
-        board
+    /// A list the window follows: what draws or counts it is drawn again when it changes.
+    fn feed<T: Listed>(cx: &mut Context<Self>) -> Entity<Feed<T>> {
+        let feed = cx.new(|_| Feed::new());
+        cx.observe(&feed, |view, _, cx| {
+            view.list_changed(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&feed, |view, _, _: &Over, cx| view.sign_in(true, cx)).detach();
+        feed
     }
 
-    fn led(&mut self, leads: &Leads, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn led(&mut self, leads: &Leads, window: &mut Window, cx: &mut Context<Self>) {
         match leads {
             Leads::To(press, title) => self.lead(press.clone(), title.clone(), window, cx),
             Leads::SignedOut => self.sign_in(true, cx),
@@ -417,7 +473,7 @@ impl Galaius {
     }
 
     /// Where a press on another screen leads: its conversation, or its project's.
-    fn lead(&mut self, press: Press, title: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn lead(&mut self, press: Press, title: String, window: &mut Window, cx: &mut Context<Self>) {
         match press {
             Press::Read(item) => {
                 let Some(reads) = self.reads.clone() else { return };
@@ -427,7 +483,7 @@ impl Galaius {
                 cx.subscribe(&opened, |view, _, did: &Did, cx| {
                     view.read = None;
                     if let Did::Settled(id) = did {
-                        view.for_you.update(cx, |board, cx| board.settled(id, cx));
+                        view.waiting.update(cx, |waiting, cx| waiting.settled(id, cx));
                     }
                     cx.notify();
                 })
@@ -436,74 +492,63 @@ impl Galaius {
                 cx.notify();
             }
             Press::Conversation(run) => {
+                self.read = None;
                 let opened = self.state.visit(run, title);
-                self.show(Screen::Conversations, cx);
+                self.show(Screen::Chat, cx);
                 self.receive(opened, cx);
-            }
-            Press::Project { id, name } => {
-                self.show(Screen::Conversations, cx);
-                self.list_of(Some(Named { id, name }), cx);
             }
             Press::Allow(_) | Press::Page(_) => {}
         }
     }
 
-    /// The list becomes one project's conversations, or all of his again.
-    fn list_of(&mut self, project: Option<Named>, cx: &mut Context<Self>) {
-        self.reads = self.reads.take().map(|reads| reads.within(project.as_ref().map(|project| project.id.clone())));
-        self.query.clear();
-        self.lanes.remove(&Lane::Search);
-        self.listed_after = None;
-        let effect = self.state.list_of(project);
-        self.run(effect, cx);
-        self.list_changed(cx);
-        cx.notify();
-    }
-
-    /// `screen` in the window. A hidden list rests, what waits on him excepted (the rail counts it).
+    /// `screen` in the window.
     pub(crate) fn show(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.screen = screen;
-        let reads = self.reads.clone().map(|reads| reads.within(None));
-        self.for_you.update(cx, |board, cx| board.follow(reads.clone(), cx));
-        self.projects.update(cx, |board, cx| board.follow(reads.clone().filter(|_| screen == Screen::Projects), cx));
-        self.connectors.update(cx, |board, cx| board.follow(reads.filter(|_| screen == Screen::Connectors), cx));
+        self.menu = false;
         cx.notify();
     }
 
-    /// The window's screens, one key each, and how much waits on him.
-    fn rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
-        let waiting = self.for_you.read(cx).waiting();
-        let screens = [
-            (Screen::Conversations, IconName::MessageCircle, language.conversations()),
-            (Screen::ForYou, IconName::Inbox, language.for_you()),
-            (Screen::Projects, IconName::Folder, language.projects()),
-            (Screen::Connectors, IconName::Plug, language.connectors()),
-        ];
-        div().flex_none().w(px(RAIL_WIDTH)).h_full().py(size.s12).flex().flex_col().gap(size.s4).bg(colour.page).border_r_1().border_color(colour.border_weak).children(screens.into_iter().map(|(screen, icon, words)| {
-            let shown = self.screen == screen;
-            div()
-                .id(words)
-                .relative()
-                .mx(size.s4)
-                .py(size.s8)
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(size.s4)
-                .rounded(size.radius_control)
-                .text_size(px(10.5))
-                .text_color(if shown { colour.text_strong } else { colour.text_weak })
-                .cursor_pointer()
-                .when(shown, |key| key.bg(colour.primary_ground))
-                .when(!shown, |key| key.hover(move |style| style.bg(colour.hover)))
-                .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.show(screen, cx)))
-                .child(svg().path(icon.path()).size(px(20.0)).text_color(if shown { colour.text_strong } else { colour.text_weak }))
-                .child(words)
-                .when(screen == Screen::ForYou && waiting > 0, |key| {
-                    key.child(div().absolute().top(px(3.0)).right(px(14.0)).px(px(5.0)).rounded_full().bg(colour.primary).text_color(colour.on_primary).text_size(px(10.0)).font_weight(FontWeight::BOLD).child(waiting.to_string()))
-                })
-        }))
+    /// Every list of his, read from now on; his connectors now, and again and again while he is on them.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(reads) = self.reads.clone() else { return };
+        self.waiting.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
+        self.projects.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
+        self.machines.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
+        let connectors = self.connectors.read(cx).feed().clone();
+        connectors.update(cx, |feed, cx| feed.follow(reads, true, cx));
+    }
+
+    /// The open conversation left: none is.
+    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
+        if self.state.selected.is_some() {
+            self.state.leave();
+            self.lanes.remove(&Lane::Follow);
+            self.closed();
+        }
+        (self.in_project, self.launch, self.beside) = (false, None, Beside::default());
+        cx.notify();
+    }
+
+    /// His organisation's logo and his photo, where they have one.
+    fn read_images(&mut self, cx: &mut Context<Self>) {
+        let (Some(reads), Some(account)) = (self.reads.clone(), self.state.account.as_ref().map(|account| account.account_id.clone())) else { return };
+        cx.spawn(async move |view, cx| {
+            let Ok(images) = reads.ask(api::AllImages {}).await else { return };
+            let read = |of: Option<api::Bytes>| {
+                let asked = of.map(|of| reads.ask(of));
+                async move {
+                    let bytes = asked?.await.ok()?;
+                    Some(Arc::new(Image::from_bytes(files::format(&bytes)?, bytes)))
+                }
+            };
+            let (logo, photo) = (read(images.logo(reads.workspace())), read(images.photo(&account)));
+            let (logo, photo) = (logo.await, photo.await);
+            let _ = view.update(cx, |view, cx| {
+                (view.logo, view.photo) = (logo, photo);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Signs in: the kept session, else (or when `again`) a new one. Every read under way ends with the old one.
@@ -527,13 +572,51 @@ impl Galaius {
             let _ = view.update(cx, |view, cx| match entered {
                 Ok((client, bootstrap)) => {
                     view.reads = Some(Reads::new(client, Timer(cx.background_executor().clone()), bootstrap.current_workspace_id.clone()));
-                    view.state.project = None;
                     view.receive(Event::SignedIn(bootstrap), cx);
-                    view.show(view.screen, cx);
+                    view.follow(cx);
+                    view.wear(cx);
+                    view.read_images(cx);
+                    if let Some(open) = view.state.selected.clone() {
+                        view.read_beside(open, cx);
+                    }
                 }
                 Err(error) => view.receive(Event::SignInFailed(error), cx),
             });
         });
+    }
+
+    /// The look his server gives, now and as it changes.
+    fn wear(&mut self, cx: &mut Context<Self>) {
+        self.wearing = cx.spawn(async move |view, cx| loop {
+            let Ok(Some((worn, reads, here, server))) = view.read_with(cx, |view, _| Some((view.worn.clone(), view.reads.clone()?, view.here, view.server.clone()))) else { return };
+            if let Some(worn) = worn.now(&reads, &here, &server).await {
+                if view.update(cx, |view, cx| view.dress(worn, view.theme.mode, cx)).is_err() {
+                    return;
+                }
+            }
+            cx.background_executor().timer(WORN_EVERY).await;
+        });
+    }
+
+    /// Everything drawn in `worn`, light or dark.
+    pub(crate) fn dress(&mut self, worn: Worn, mode: Mode, cx: &mut Context<Self>) {
+        let Ok(theme) = worn.theme(mode) else { return };
+        worn.load(cx);
+        theme.apply(cx);
+        self.mark = worn.mark(mode);
+        (self.worn, self.theme) = (worn, theme);
+        self.manner(cx);
+    }
+
+    /// Its theme and its language given to each of its parts.
+    fn manner(&mut self, cx: &mut Context<Self>) {
+        let (theme, language) = (self.theme.clone(), self.language);
+        self.connectors.update(cx, |board, _| board.theme = theme.clone());
+        if let Some(read) = &self.read {
+            read.update(cx, |read, _| (read.theme, read.language) = (theme.clone(), language));
+        }
+        self.list_changed(cx);
+        cx.refresh_windows();
     }
 
     /// An event into the state, and what the window shows of it.
@@ -612,6 +695,10 @@ impl Galaius {
             self.said = None;
             self.launch = None;
             self.facts = Facts::default();
+            self.in_project = false;
+            if let Some(open) = self.state.selected.clone() {
+                self.read_beside(open, cx);
+            }
         }
         if fresh || after < before {
             self.open_steps.clear();
@@ -852,7 +939,7 @@ impl Galaius {
     }
 
     /// The list draws again at the next frame (it is otherwise reused as it was).
-    fn list_changed(&self, cx: &mut Context<Self>) {
+    pub(crate) fn list_changed(&self, cx: &mut Context<Self>) {
         self.list_pane.update(cx, |_, cx| cx.notify());
     }
 
@@ -912,7 +999,7 @@ impl Galaius {
         self.state.open_state(Utc::now()).is_some_and(|state| !state.ended())
     }
 
-    fn state_colour(&self, state: RunState) -> Rgba {
+    pub(crate) fn state_colour(&self, state: RunState) -> Rgba {
         let colour = &self.theme.colour;
         match state {
             RunState::Working => colour.success,
@@ -924,7 +1011,7 @@ impl Galaius {
 
     /// A run's state as a mark of its own shape (never its colour alone): a lit ring at work, a pause, a tick, a cross, a
     /// square, a question.
-    fn dot(&self, state: RunState) -> Div {
+    pub(crate) fn dot(&self, state: RunState) -> Div {
         let colour = self.state_colour(state);
         let mark = div().size(px(20.0)).flex_none().flex().items_center().justify_center().rounded_full();
         match state {
@@ -940,46 +1027,15 @@ impl Galaius {
         }
     }
 
-    fn row(&self, index: usize, conversation: &Conversation, now: DateTime<Utc>, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme, colour) = (&self.theme, &self.theme.colour);
-        let selected = self.state.selected.as_deref() == Some(conversation.run_id.as_str());
-        let hovered = !selected && self.hovered.as_deref() == Some(conversation.run_id.as_str());
-        let state = self.state.state_of(conversation, now);
-        let at_work = !state.ended();
+    /// One conversation in the list: read ahead as he points at it, opened as he presses it.
+    pub(crate) fn row(&self, index: usize, conversation: &Conversation, now: DateTime<Utc>, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (run, pointed, pressed) = (conversation.run_id.clone(), conversation.run_id.clone(), conversation.run_id.clone());
-        let last = preview(conversation, self.language);
-        let radius = theme.size.radius_control;
-        // The row's ground eases in under the pointer and on the open one (each ground keyed by its row: it plays once
-        // per arrival), never a one-frame swap (visual-critic 7595fe80).
-        let ground = |name: &'static str, fill: Rgba, ms: u64| {
-            div().absolute().top_0().left_0().size_full().rounded(radius).bg(fill).with_animation(
-                SharedString::from(format!("{name}-{}", conversation.run_id)),
-                Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()),
-                |ground, delta| ground.opacity(delta),
-            )
-        };
-        // A definite width: the list sizes its items to their content, which would push long titles past the panel.
-        div()
-            .id(index)
-            .relative()
-            .w(self.sidebar_width - theme.size.s8 * 2.0 - px(1.0))
-            .h(px(ROW_HEIGHT))
-            .mx(theme.size.s8)
-            .px(theme.size.s12)
-            .flex()
-            .items_center()
-            .gap(theme.size.s12)
-            .rounded(radius)
-            .cursor_pointer()
-            .when(hovered, |row| row.child(ground("hover", colour.hover, 140)))
-            .when(selected, |row| row.child(ground("open", colour.primary_ground, 220)))
-            // The keys move this row: it carries the focus ring while the list has the keyboard.
-            .when(selected && focused, |row| row.border_2().border_color(colour.primary_border))
+        let title = conversation.title.clone();
+        self.conversation_line(("row", index), conversation, now, focused, cx)
             .on_hover(cx.listener(move |view, inside: &bool, _, cx| {
                 let now = inside.then(|| pointed.clone());
-                if view.hovered != now && (*inside || view.hovered.as_deref() == Some(pointed.as_str())) {
+                if *inside || view.hovered.as_deref() == Some(pointed.as_str()) {
                     view.hovered = now;
-                    view.list_changed(cx);
                 }
                 // Resting on it `AHEAD_DWELL`: read ahead (a pass over the list reads nothing).
                 if *inside {
@@ -997,175 +1053,7 @@ impl Galaius {
             }))
             // Pressed: read now, before the press ends.
             .on_mouse_down(MouseButton::Left, cx.listener(move |view, _: &MouseDownEvent, _, cx| view.read_ahead(&pressed, cx)))
-            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.select(run.clone(), cx)))
-            .child(self.dot(state))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(theme.size.s8)
-                            // At work: its name strong; ended: quieter, so the list reads what is moving first.
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(theme.heading_font.clone())
-                                    .text_color(if at_work || selected { colour.text_strong } else { colour.text })
-                                    .font_weight(if at_work { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
-                                    .child(conversation.title.clone()),
-                            )
-                            .child(div().flex_none().text_size(theme.size.caption).text_color(if at_work { colour.success } else { colour.text_weak }).child(ago(conversation.moved_at(), now, self.language))),
-                    )
-                    .when(!last.is_empty(), |words| words.child(div().truncate().text_size(theme.size.caption).line_height(theme.size.caption_line).text_color(colour.text_weak).child(last))),
-            )
-    }
-
-    fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme, colour) = (&self.theme, &self.theme.colour);
-        let count = self.state.shown().len();
-        let total = self.state.shown_total();
-        let searching = !self.query.trim().is_empty();
-        let focused = self.focus.is_focused(window);
-        let who = self.state.account.as_ref().map(|account| account.name().to_owned()).unwrap_or_default();
-        let now = Utc::now();
-        div()
-            .w(self.sidebar_width)
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .bg(colour.panel)
-            .border_r_1()
-            .border_color(colour.border_weak)
-            .child(
-                div()
-                    .px(theme.size.s16)
-                    .pt(theme.size.s16)
-                    .pb(theme.size.s12)
-                    .flex()
-                    .items_center()
-                    .gap(theme.size.s12)
-                    .child(img(self.mark.clone()).flex_none().size(theme.size.mark))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(div().font_family(theme.heading_font.clone()).text_size(theme.size.body).text_color(colour.text_strong).font_weight(FontWeight::SEMIBOLD).child("Galaius"))
-                            .child(div().truncate().text_size(theme.size.caption).text_color(colour.text_weak).child(who)),
-                    )
-                    .child(div().flex_1())
-                    .child({
-                        let words = self.language.new_conversation();
-                        self.button("new", "", false).px(px(12.0)).child(self.icon(IconName::Plus, 18.0, colour.text)).tooltip(move |_, cx| cx.new(|_| Words(words.into(), px(0.0))).into()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.begin(window, cx)))
-                    }),
-            )
-            .child(
-                div()
-                    .px(theme.size.s16)
-                    .pb(theme.size.s8)
-                    .flex()
-                    .gap(theme.size.s8)
-                    .text_size(theme.size.caption)
-                    .text_color(colour.text_weak)
-                    .children(self.state.project.as_ref().map(|project| {
-                        // One project's: its name, and the way back to all of his.
-                        let every = self.language.every_conversation();
-                        div().id("every").flex().items_center().gap(theme.size.s4).cursor_pointer().text_color(colour.primary_text).child(self.icon(IconName::ChevronLeft, 12.0, colour.primary_text)).child(project.name.clone())
-                            .tooltip(move |_, cx| cx.new(|_| Words(every.into(), px(0.0))).into())
-                            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.list_of(None, cx)))
-                    }))
-                    .when(self.state.project.is_none(), |line| line.child(self.language.conversations()))
-                    // A failed read is said on this one line (the rows keep their place), its full words on hover.
-                    .when_some(self.state.list_error.as_ref(), |line, error| {
-                        let words = fill(self.language.not_updated(), error_words(error, false, self.language));
-                        line.child(div().id("list-error").flex_1().min_w_0().truncate().text_color(colour.warning).child(words.clone()).tooltip(move |_, cx| cx.new(|_| Words(words.clone(), px(0.0))).into()))
-                    })
-                    .when(self.state.list_error.is_none(), |line| line.child(div().flex_1()))
-                    // Under a search: what it found of the whole list; else every row he has (read or not yet).
-                    // No number before the server's: never « 0 », then the rows read, then the whole count (visual-critic e2b7f56c).
-                    .child(match (searching, total) {
-                        (_, Some(total)) => total.to_string(),
-                        (true, None) => "…".into(),
-                        (false, None) => String::new(),
-                    }),
-            )
-            .child(div().px(theme.size.s16).pb(theme.size.s8).child(Input::new(&self.search).large().min_h(px(44.0)).cleanable(true)))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .w_full()
-                    .child(
-                        uniform_list(
-                            "conversations",
-                            count,
-                            cx.processor(move |view, range: std::ops::Range<usize>, _window, cx| {
-                                // Near the last row read, the page under it is asked.
-                                if range.end + PAGE_AHEAD >= count {
-                                    let more = view.state.want_more();
-                                    view.run(more, cx);
-                                }
-                                let rows: Vec<Conversation> = view.state.shown().get(range.clone()).unwrap_or_default().iter().map(|row| (*row).clone()).collect();
-                                // A search's rows ease in as the server's answer comes (keyed by its words: each answer plays once).
-                                let found = view.state.found.as_ref().filter(|(query, _, _)| *query == view.state.query).map(|(query, _, _)| query.clone());
-                                rows.iter()
-                                    .zip(range)
-                                    .map(|(row, index)| match &found {
-                                        Some(query) => {
-                                            let key = format!("found-{query}-{}", row.run_id);
-                                            let drawn = view.row(index, row, now, focused, cx);
-                                            view.arriving(key, drawn).into_any_element()
-                                        }
-                                        None => view.row(index, row, now, focused, cx).into_any_element(),
-                                    })
-                                    .collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(&self.rows)
-                        .size_full()
-                        .pb(theme.size.s8),
-                    )
-                    .child(Scrollbar::vertical(&self.rows))
-                    // Nothing read yet: the rows' places, so the list never opens blank.
-                    .when(count == 0 && !searching && self.listed_after.is_none() && self.state.conversations.is_empty(), |pane| {
-                        pane.child(self.places(ROW_HEIGHT).absolute().top_0())
-                    })
-                    // The server is asked: said, never an empty list with a count of 0.
-                    .when(self.state.searching(), |pane| {
-                        pane.child(div().absolute().top(theme.size.s16).w_full().flex().justify_center().child(self.arriving("pill-search", self.pill(self.language.searching()))))
-                    })
-                    .when(count == 0 && searching && self.state.found.is_some(), |pane| {
-                        pane.child(div().absolute().top(theme.size.s16).w_full().px(theme.size.s16).text_color(colour.text_weak).child(fill(self.language.none_found(), self.query.trim())))
-                    })
-                    // The page under the read rows, on its way.
-                    .when(self.state.reading_more, |pane| {
-                        pane.child(div().absolute().bottom(theme.size.s8).w_full().flex().justify_center().child(self.arriving("pill-more", self.pill(self.language.loading_more()))))
-                    })
-                    // While he points at the list, its rows stay where they are.
-                    .id("list-pane")
-                    .on_hover(cx.listener(|view, hovered: &bool, _, _| view.pointing = *hovered)),
-            )
-    }
-
-    /// Who speaks at `index` when the speaker changes there: « Vous » or « Agent », and the time.
-    fn turn(&self, index: usize) -> Option<(bool, String)> {
-        let item = self.state.lines.get(index)?;
-        let mine = item.kind == ItemKind::Sent;
-        let previous = index.checked_sub(1).and_then(|before| self.state.lines.get(before));
-        if previous.is_some_and(|before| (before.kind == ItemKind::Sent) == mine) {
-            return None;
-        }
-        let at = DateTime::<Utc>::from_timestamp(item.at as i64, 0).map(|at| at.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
-        Some((mine, at))
+            .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Conversation(run.clone()), title.clone(), window, cx)))
     }
 
     /// Words that read as a document: markdown drawn (headings, lists, code, links), each line where it was written,
@@ -1232,36 +1120,6 @@ impl Galaius {
         (px(self.room.left), px(self.room.right))
     }
 
-    /// A speaker's face: his initials on the primary colour, the agent's the platform's mark (who speaks reads before the
-    /// name does, as in a chat app).
-    fn avatar(&self, mine: bool) -> Div {
-        let colour = &self.theme.colour;
-        let face = div().flex_none().size(px(24.0)).rounded_full().flex().items_center().justify_center();
-        if !mine {
-            return face.bg(colour.raised).border_1().border_color(colour.border_weak).child(img(self.mark.clone()).size(px(16.0)));
-        }
-        let name = self.state.account.as_ref().map(|account| account.name().to_owned()).unwrap_or_default();
-        let initials: String = name.split(|letter: char| !letter.is_alphanumeric()).filter(|part| !part.is_empty()).take(2).filter_map(|part| part.chars().next()).flat_map(char::to_uppercase).collect();
-        face.bg(colour.primary).text_color(colour.on_primary).text_size(px(10.0)).font_weight(FontWeight::BOLD).child(if initials.is_empty() { self.language.you().chars().take(1).collect() } else { initials })
-    }
-
-    /// Who speaks, over a turn's first row.
-    fn speaker(&self, index: usize, block: Div) -> Div {
-        let (theme, colour) = (&self.theme, &self.theme.colour);
-        match self.turn(index) {
-            Some((mine, at)) => block.pt(theme.size.s16).child(
-                div()
-                    .flex()
-                    .gap(theme.size.s8)
-                    .items_center()
-                    .child(self.avatar(mine))
-                    .child(div().font_family(theme.heading_font.clone()).text_color(colour.text_strong).font_weight(FontWeight::BOLD).child(if mine { self.language.you() } else { self.language.agent() }))
-                    .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(at)),
-            ),
-            None => block,
-        }
-    }
-
     /// The work starting at line `first` folded, or opened.
     fn fold(&mut self, first: usize, open: bool, cx: &mut Context<Self>) {
         self.folds.insert(self.state.line_key(first), !open);
@@ -1282,7 +1140,7 @@ impl Galaius {
         let now = (going && !open).then(|| lines.iter().rev().map(step_words).find(|words| !words.is_empty()).unwrap_or_default());
         let (left, right) = self.column();
         let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().gap(theme.size.s4);
-        self.speaker(first, block)
+        block
             .child(
                 div()
                     .id(("work", self.state.line_key(first)))
@@ -1524,7 +1382,7 @@ impl Galaius {
 
     /// The drawer beside the stream: the group's count and tools, a way to close it, and each of its steps and the agent's
     /// words between them in a list of its own. It slides in from the right as it fades in, and back out.
-    fn drawer(&self, width: Pixels, over: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn drawer(&self, width: Pixels, over: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let drawer = self.drawer.as_ref()?;
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let (first, end) = drawer.range;
@@ -1618,6 +1476,24 @@ impl Galaius {
         Some(panel.opacity(shown).right(px(-slide * (1.0 - shown))).into_any_element())
     }
 
+    /// His words as he sent them: when, over them.
+    fn bubble(&self, when: String, words: impl IntoElement) -> Div {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        div()
+            .max_w(relative(0.8))
+            .px(size.s16)
+            .py(size.s12)
+            .rounded(size.radius_container)
+            .bg(colour.primary_ground)
+            .border_1()
+            .border_color(colour.primary_border.alpha(0.25))
+            .text_size(size.body)
+            .line_height(size.body_line)
+            .text_color(colour.text_strong)
+            .child(div().pb(size.s4).text_size(size.caption).line_height(size.caption_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.primary_text).child(format!("{} · {when}", self.language.you())))
+            .child(words)
+    }
+
     /// Line `index`; `within` an open work, it reads as one of its rows: smaller, and named by the work's head.
     fn line(&self, index: usize, within: bool, cx: &mut Context<Self>) -> AnyElement {
         let (theme, colour) = (&self.theme, &self.theme.colour);
@@ -1625,51 +1501,20 @@ impl Galaius {
         let mine = item.kind == ItemKind::Sent;
         let (left, right) = self.column();
         let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
-        let block = if within { block } else { self.speaker(index, block) };
         let body = match item.kind {
-            ItemKind::Sent => div()
-                .max_w(px(640.0))
-                .px(theme.size.s12)
-                .py(theme.size.s8)
-                .rounded(theme.size.radius_container)
-                .bg(colour.primary_ground)
-                .border_1()
-                .border_color(colour.primary_border)
-                .text_color(colour.text_strong)
-                .child(self.prose(index, &item.text))
-                .into_any_element(),
-            // The last word of a turn is its anchor: drawn as the answer it is.
-            // The turn's answer is its anchor: a card of its own, larger words, named (visual-critic 7595fe80: nothing stood out).
+            ItemKind::Sent => self.bubble(moment(item.at, self.language), self.prose(index, &item.text)).into_any_element(),
+            // The turn's answer, its copy key under it.
             ItemKind::Final => div()
                 .w_full()
-                .mt(theme.size.s8)
-                .px(theme.size.s24)
-                .py(theme.size.s16)
-                .rounded(theme.size.radius_shell)
-                .bg(colour.panel)
-                .border_1()
-                .border_color(colour.primary_border)
-                .shadow_md()
                 .flex()
                 .flex_col()
-                .gap(theme.size.s8)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme.size.s8)
-                        .child(div().size(px(8.0)).rounded_full().bg(colour.primary))
-                        .child(div().font_family(theme.heading_font.clone()).font_weight(FontWeight::BOLD).text_size(theme.size.caption).text_color(colour.primary_text).child(self.language.answer()))
-                        .child(div().flex_1())
-                        .child(self.copy_key(index, cx)),
-                )
-                .child(div().text_size(theme.size.body).line_height(theme.size.body_line).text_color(colour.text_strong).child(self.prose(index, &item.text)))
-                // Its frame eases in (once per answer): words seen streaming become the card without a cut.
-                .with_animation(("final", self.state.line_key(index)), Animation::new(ENTER).with_easing(ease_out_cubic), |card, delta| card.opacity(0.5 + 0.5 * delta))
+                .gap(theme.size.s4)
+                .child(div().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)))
+                .child(div().flex().ml(-theme.size.s8).child(self.copy_key(index, cx)))
                 .into_any_element(),
-            // At the answer card's size: a live answer becoming the card never re-wraps (visual-critic 02b78485 #4).
             ItemKind::Said | ItemKind::Stated if within => div().w_full().pl(theme.size.s4).text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
-            ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(theme.size.body_line).text_color(colour.text).child(self.prose(index, &item.text)).into_any_element(),
+            // At the answer's size: a live one becoming the answer never re-wraps (visual-critic 02b78485 #4).
+            ItemKind::Said | ItemKind::Stated => div().w_full().text_size(theme.size.body).line_height(px(ANSWER_LINE)).text_color(colour.text_strong).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Step => self.step(index, item, cx).into_any_element(),
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).child(self.prose(index, &item.text)).into_any_element(),
             ItemKind::Check => div().text_size(theme.size.caption).text_color(colour.text_weak).child(check_words(&item.text, self.language)).into_any_element(),
@@ -1691,7 +1536,7 @@ impl Galaius {
         }
     }
 
-    fn live_words(&self) -> (Rgba, String, Option<String>) {
+    pub(crate) fn live_words(&self) -> (Rgba, String, Option<String>) {
         let (colour, language) = (&self.theme.colour, self.language);
         match &self.state.live {
             Live::Opening => (colour.text_weak, language.opening().into(), None),
@@ -1701,11 +1546,40 @@ impl Galaius {
         }
     }
 
-    /// The first screen: his conversations beside the open one.
-    fn conversations(&mut self, body: Div, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// Just sent to a run that had ended: taken up, until the agent's first line or the list says so.
+    pub(crate) fn resuming(&self, open: &Conversation) -> bool {
+        let ended = self.state.state_of(open, Utc::now()).ended();
+        ended
+            && (self.sending
+                || self.sent_at.as_ref().is_some_and(|(run, at, held)| *run == open.run_id && at.elapsed() < RESUME_WAIT && held.is_none_or(|held| self.state.lines.iter().skip(held).all(|line| line.kind == ItemKind::Sent))))
+    }
+
+    /// What is open, whole; else his projects beside what waits on him, and the box that starts a conversation.
+    fn chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.state.selected.is_some() || self.in_project {
+            return self.page(window, cx);
+        }
         let theme = self.theme.clone();
-        body
-            .child(Pane::cached(&self.list_pane, StyleRefinement::default().w(self.sidebar_width).h_full().flex_none()))
+        let list = |width: StyleRefinement| Pane::cached(&self.list_pane, width);
+        let main = match &self.read {
+            Some(read) => div().flex_1().min_h_0().child(read.clone()).into_any_element(),
+            None => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .child(if self.phone { list(StyleRefinement::default().flex_1().w_full().min_h_0()).into_any_element() } else { self.waits_page(cx) })
+                .child(self.composer_bar(cx))
+                .into_any_element(),
+        };
+        let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(main);
+        if self.phone {
+            return main.into_any_element();
+        }
+        div()
+            .size_full()
+            .flex()
+            .child(list(StyleRefinement::default().w(self.sidebar_width).h_full().flex_none()))
             // The list's edge: dragged, it sets the list's width.
             .child(
                 div()
@@ -1718,136 +1592,12 @@ impl Galaius {
                     .hover(|style| style.bg(theme.colour.border_weak))
                     .on_drag(EdgeDrag, |drag, _, _, cx| cx.new(|_| drag.clone())),
             )
-            .child(self.conversation(window, cx))
+            .child(main)
             .on_drag_move(cx.listener(|view, event: &DragMoveEvent<EdgeDrag>, _, cx| {
-                view.sidebar_width = (event.event.position.x - px(RAIL_WIDTH)).clamp(px(SIDEBAR_RANGE.0), px(SIDEBAR_RANGE.1));
+                view.sidebar_width = (event.event.position.x - view.theme.size.rail).clamp(px(LIST_RANGE.0), px(LIST_RANGE.1));
+                view.list_changed(cx);
                 cx.notify();
             }))
-    }
-
-    /// What waits on him, and the one he reads beside it, in the conversation's place.
-    fn waiting_beside(&self, body: Div) -> Div {
-        let colour = self.theme.colour;
-        let read = match &self.read {
-            Some(opened) => opened.clone().into_any_element(),
-            None => div().size_full().flex().items_center().justify_center().text_color(colour.text_weak).child(self.language.choose_item()).into_any_element(),
-        };
-        body.child(div().flex_none().w(self.sidebar_width).h_full().flex().bg(colour.panel).border_r_1().border_color(colour.border_weak).child(self.for_you.clone())).child(div().flex_1().min_w_0().h_full().child(read))
-    }
-
-    fn conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.lines.is_following_tail() {
-            self.unseen = 0;
-        }
-        let (theme, colour) = (self.theme.clone(), self.theme.colour);
-        if let (None, Some(project)) = (&self.state.selected, self.state.project.clone()) {
-            return self.starting(&project.name, window, cx);
-        }
-        let Some(open) = self.state.selected_conversation().cloned() else {
-            let pane = div().flex_1().flex().items_center().justify_center().text_color(colour.text_weak);
-            return match (&self.state.phase, self.state.conversations.is_empty()) {
-                (Phase::Starting, _) => pane.child(self.pill(self.language.connecting())),
-                (_, true) if self.listed_after.is_none() => pane.child(self.pill(self.language.reading())),
-                (_, true) => pane.child(self.language.no_conversation()),
-                (_, false) => pane.flex_col().gap(theme.size.s16).child(self.language.choose()).child(self.button("begin", self.language.new_conversation(), true).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.begin(window, cx)))),
-            }
-            .into_any_element();
-        };
-        let state = self.state.state_of(&open, Utc::now());
-        let ended = state.ended();
-        let (live_colour, live, why) = self.live_words();
-        let place = open.machine_name.clone().map(|name| format!(" · {name}")).unwrap_or_default();
-        let asked = whole_ask(&open.title, &self.state.lines);
-        let title = open.title.clone();
-        // The pane's share: the reading column, and the drawer beside it (its rows measured again when the column moves).
-        let pane = f32::from(self.pane_width);
-        let room = self.shown_room(pane, window);
-        let drawer = self.drawer(px(room.drawer.max(room::DRAWER.0.min(pane))), room.over, cx);
-        let title_key = SharedString::from(format!("title-{}", open.run_id));
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px(theme.size.s24)
-                    .py(theme.size.s16)
-                    .flex()
-                    .items_center()
-                    .gap(theme.size.s12)
-                    .border_b_1()
-                    .border_color(colour.border_weak)
-                    .child(self.dot(state))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            // The title is known from its row: there from the press's frame, easing to full strength (from
-                            // nothing, the pane read as titleless: visual-critic e2b7f56c).
-                            .with_animation(title_key, Animation::new(ENTER).with_easing(ease_out_cubic), |title, delta| title.opacity(0.6 + 0.4 * delta))
-                            .child(
-                                div()
-                                    .id("title")
-                                    .truncate()
-                                    .font_family(theme.heading_font.clone())
-                                    .text_size(theme.size.heading)
-                                    .line_height(theme.size.heading_line)
-                                    .text_color(colour.text_strong)
-                                    .child(title)
-                                    // A name is its ask's first words (the platform's rule: 48 characters, whole words); the whole ask
-                                    // on hover, opened under the title (visual-critic 3b65b9a3 #10).
-                                    .when_some(asked, |title, asked| {
-                                        let below = theme.size.heading_line + theme.size.caption_line;
-                                        title.tooltip(move |_, cx| cx.new(|_| Words(asked.clone(), below)).into())
-                                    }),
-                            )
-                            .child({
-                                // Just sent to an ended run: taken up, until the agent's first line or the list says so.
-                                let resuming = (self.sending && ended) || self.sent_at.as_ref().is_some_and(|(run, at, held)| {
-                                    *run == open.run_id && at.elapsed() < RESUME_WAIT && ended && held.is_none_or(|held| self.state.lines.iter().skip(held).all(|line| line.kind == ItemKind::Sent))
-                                });
-                                let (tint, word) = if resuming { (colour.success, self.language.resuming()) } else { (colour.text_weak, state_words(state, self.language)) };
-                                div().text_size(theme.size.caption).text_color(tint).child(format!("{word}{place}"))
-                            }),
-                    )
-                    .when(!ended, |header| header.child(
-                        div()
-                            .id("live")
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(theme.size.s8)
-                            .px(theme.size.s12)
-                            .py(theme.size.s4)
-                            .rounded_full()
-                            .bg(colour.raised)
-                            .text_size(theme.size.caption)
-                            .text_color(live_colour)
-                            .child(div().size(px(8.0)).rounded_full().bg(live_colour))
-                            .child(live)
-                            .when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone(), px(0.0))).into())),
-                    )
-                    .child({
-                        let stopping = self.stopping.as_deref() == Some(open.run_id.as_str());
-                        let words = if stopping { self.language.stopping() } else { self.language.stop() };
-                        self.button("stop", words, false).when(stopping || self.state.channel.is_none(), |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
-                    })),
-            )
-            // The stream and the box under it; the drawer beside both, down to the window's edge (visual-critic e2b7f56c:
-            // it stopped 60 px above it, over the box's band).
-            .child(
-                div().relative().flex_1().min_h_0().w_full().flex().flex_col().child(
-                    Pane::cached(&self.stream_pane, StyleRefinement::default().flex_1().w_full().min_h_0()),
-                )
-                .children(self.pending_bubble())
-                .child(self.composer_bar(cx))
-                // The group's steps, beside the stream (over it only in a pane too narrow for both).
-                .children(drawer),
-            )
             .into_any_element()
     }
 
@@ -1960,54 +1710,132 @@ impl Galaius {
 
     /// The box he writes to the open conversation in, under its stream: open once its stream answered (its channel known).
     /// His message on its way, as his messages are drawn, under the stream: « Envoi… » until the server has it.
-    fn pending_bubble(&self) -> Option<impl IntoElement> {
+    pub(crate) fn pending_bubble(&self) -> Option<impl IntoElement> {
         let (_, words, _) = self.pending.as_ref().filter(|(run, _, _)| self.state.selected.as_deref() == Some(run.as_str()))?;
-        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let theme = &self.theme;
         let (left, right) = self.column();
         Some(
             div().flex_none().w_full().pl(left).pr(right).pt(theme.size.s8).flex().flex_col().items_end().gap(theme.size.s4)
-                .child(div().text_size(theme.size.caption).text_color(colour.text_weak).child(if self.sending { self.language.sending() } else { self.language.sent() }))
-                .child(
-                    div().max_w(px(640.0)).px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_container).bg(colour.primary_ground)
-                        .border_1().border_color(colour.primary_border).text_color(colour.text_strong).child(words.clone()),
-                )
+                .child(self.bubble(if self.sending { self.language.sending() } else { self.language.sent() }.to_owned(), words.clone()))
                 .with_animation("pending", Animation::new(FADE).with_easing(ease_out_quint()), |bubble, delta| bubble.opacity(delta)),
         )
     }
 
     pub(crate) fn composer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (theme, colour) = (&self.theme, &self.theme.colour);
+        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         // A new conversation needs no channel: its start makes one.
         let starting = self.state.selected.is_none();
+        // Under no conversation and in no project: he says which one it is for.
+        let apart = starting && !self.in_project;
         let going = matches!(self.launch, Some(Launch::Going(_)));
-        let ready = starting || self.state.channel.is_some();
-        // Under the reading column, where it stands with the drawer closed (the drawer opening never moves the box).
+        let ready = if starting { self.state.project.is_some() } else { self.state.channel.is_some() };
+        let empty = self.attached.is_empty() && self.composer.read(cx).value().trim().is_empty();
+        let open = ready && !self.sending && !going && self.files_ready() && !empty;
+        let words = if self.sending { language.sending() } else if starting { language.start() } else { language.send() };
+        let send = if self.phone { self.button("send", "", open).w(px(44.0)).px(px(0.0)).rounded_full().child(self.icon(IconName::ArrowUp, 20.0, if open { colour.on_primary } else { colour.text_weak })) } else { self.button("send", words, open).min_w(px(112.0)) };
+        let send = send.flex_none().when(!open, |key| key.border_0().bg(colour.primary_ground).text_color(colour.text_weak)).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx)));
+        let field = div().flex_1().min_w_0().child(Textarea::new(&self.composer).appearance(false).large().on_paste({
+            let view = cx.weak_entity();
+            move |item, _, cx| view.update(cx, |view, cx| view.paste(item, cx)).unwrap_or(false)
+        }));
+        let row = div().flex().items_center().gap(size.s8);
+        let at_work = self.open_at_work();
+        let computer = self.state.selected_conversation().and_then(|open| open.machine_name.clone());
+        let what = self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone())));
+        let what = what.or_else(|| match &self.launch {
+            Some(Launch::Refused(why)) if apart => Some((Tone::Bad, why.clone())),
+            Some(Launch::Going(said)) if apart => Some((Tone::Quiet, said.clone().unwrap_or_else(|| language.starting().to_owned()))),
+            _ => None,
+        });
         // Under the column wherever it stands (it slides beside the drawer: the box goes with it).
-        let room = self.room;
+        let (left, right) = if apart { (px(GUTTER), px(GUTTER)) } else { self.column() };
         div()
             .flex_none()
-            .pl(px(room.left))
-            .pr(px(room.right))
-            .pt(theme.size.s8)
-            .pb(theme.size.s16)
+            .pl(left)
+            .pr(right)
+            .pt(size.s8)
+            .pb(size.s12)
             .flex()
             .flex_col()
-            .gap(theme.size.s8)
-            .children(self.attachments(cx))
-            .when_some(self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone()))), |bar, (tone, words)| bar.child(div().text_size(theme.size.caption).text_color(tone.tint(colour)).child(words)))
+            .gap(size.s8)
+            .children(what.map(|(tone, words)| div().text_size(size.caption).text_color(tone.tint(&colour)).child(words)))
             .child(
-                // The box draws its own field (one border): the button beside it, on its last line.
-                div().flex().items_end().gap(theme.size.s8).child(self.attach_key(cx)).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer).large().min_h(px(44.0)).on_paste({
-                    let view = cx.weak_entity();
-                    move |item, _, cx| view.update(cx, |view, cx| view.paste(item, cx)).unwrap_or(false)
-                })))
-                    .child(
-                        // 44 px: the box's first line, a target a finger or a quick pointer hits (visual-critic e2b7f56c: 32).
-                        self.button("send", if self.sending { self.language.sending() } else if starting { self.language.start() } else { self.language.send() }, true)
-                            .when(!ready || self.sending || going || !self.files_ready() || (self.attached.is_empty() && self.composer.read(cx).value().trim().is_empty()), |button| button.opacity(0.4))
-                            .on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx))),
-                    ),
+                div()
+                    .w_full()
+                    .p(size.s12)
+                    .flex()
+                    .flex_col()
+                    .gap(size.s8)
+                    .rounded(size.radius_shell)
+                    .bg(colour.panel)
+                    .border_1()
+                    .border_color(colour.text_weak)
+                    .children(self.attachments(cx))
+                    .map(|card| {
+                        if apart {
+                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().child(self.choose_key(cx)))).child(row.child(field).child(self.attach_key(cx)).child(send));
+                        }
+                        card.child(field).child(
+                            row.children(computer.filter(|_| !self.phone).map(|name| self.chip_of(IconName::Monitor, name)))
+                                .child(self.attach_key(cx))
+                                .child(div().flex_1())
+                                .when(at_work, |row| row.child(self.stop_key(cx)))
+                                .child(send),
+                        )
+                    }),
             )
+    }
+
+    /// A round-ended word with its icon, in the box he writes in.
+    fn chip_of(&self, icon: IconName, words: impl Into<SharedString>) -> Div {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        div().min_w_0().h(px(32.0)).px(size.s12).flex().items_center().gap(size.s4).rounded_full().border_1().border_color(colour.border_strong).text_color(colour.text_strong).child(self.icon(icon, 16.0, colour.text)).child(div().min_w_0().truncate().child(words.into()))
+    }
+
+    /// Which project his next conversation is for, and the ones to choose among.
+    fn choose_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        let words = self.state.project.as_ref().map_or_else(|| self.language.choose_project().to_owned(), |project| project.name.clone());
+        let choices = self.choosing.then(|| {
+            let projects: Vec<Named> = self.projects.read(cx).rows().iter().map(|project| Named { id: project.id.clone(), name: project.name.clone() }).collect();
+            let lines = projects.into_iter().enumerate().map(|(at, project)| {
+                let tile = self.tile(self.letters(&project.id, cx), self.project(&project.id, cx).and_then(|project| project.colour).as_deref(), 24.0);
+                div().id(("choose", at)).h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().text_color(colour.text_strong).hover(move |style| style.bg(colour.hover)).child(tile).child(div().min_w_0().truncate().child(project.name.clone())).on_click(cx.listener(
+                    move |view, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        view.state.project = Some(project.clone());
+                        view.choosing = false;
+                        view.composer.update(cx, |composer, cx| composer.focus(window, cx));
+                        cx.notify();
+                    },
+                ))
+            });
+            let card = div().id("choices").occlude().w(px(280.0)).max_h(px(360.0)).overflow_y_scroll().p(size.s8).flex().flex_col().rounded(size.radius_container).bg(colour.panel).border_1().border_color(colour.border).shadow_lg().children(lines.collect::<Vec<_>>());
+            div().absolute().left_0().bottom(px(36.0)).child(deferred(card).with_priority(2))
+        });
+        div()
+            .id("choose")
+            .relative()
+            .cursor_pointer()
+            .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                view.choosing = !view.choosing;
+                cx.notify();
+            }))
+            .on_mouse_down_out(cx.listener(|view, _: &MouseDownEvent, _, cx| {
+                if std::mem::take(&mut view.choosing) {
+                    cx.notify();
+                }
+            }))
+            .child(self.chip_of(IconName::Folder, words).child(self.icon(IconName::ChevronRight, 14.0, colour.text)))
+            .children(choices)
+    }
+
+    /// The round key that stops the agent at work.
+    fn stop_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colour = self.theme.colour;
+        let stopping = self.stopping.is_some() && self.stopping == self.state.selected;
+        let words = if stopping { self.language.stopping() } else { self.language.stop() };
+        self.glyph("stop", IconName::Square, words).size(px(40.0)).rounded_full().border_1().border_color(colour.danger).when(stopping || self.state.channel.is_none(), |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
     }
 
     /// A step card's width: `CARD_WIDTH`, less where the pane is narrower (its padding and the card's offset kept clear).
@@ -2046,21 +1874,11 @@ impl Galaius {
             )
     }
 
-    /// The window's first frame: its grounds, the list's panel with the mark, nothing to lay out or shape.
+    /// The window's first frame: its grounds, nothing to lay out or shape.
     fn shell(&self) -> impl IntoElement {
-        let (theme, colour) = (&self.theme, &self.theme.colour);
-        div().size_full().flex().bg(colour.page).child(div().flex_none().w(px(RAIL_WIDTH)).h_full().border_r_1().border_color(colour.border_weak)).child(
-            div()
-                .w(self.sidebar_width)
-                .h_full()
-                .flex_none()
-                .bg(colour.panel)
-                .border_r_1()
-                .border_color(colour.border_weak)
-                .px(theme.size.s16)
-                .pt(theme.size.s16)
-                .child(img(self.mark.clone()).size(theme.size.mark)),
-        )
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        let ground = |width: Pixels| div().flex_none().w(width).h_full().bg(colour.panel).border_r_1().border_color(colour.border_weak);
+        div().size_full().flex().bg(colour.page).when(!self.phone, |shell| shell.child(ground(size.rail)).when(self.state.selected.is_none(), |shell| shell.child(ground(self.sidebar_width))))
     }
 
     /// The card shown while signing in, or when it failed: what happens, and what he can do about it.
@@ -2128,6 +1946,18 @@ impl Galaius {
             .into_any_element()
     }
 
+    /// How the window is shared `width` wide: his places, the list or what stands on each side, and the conversation's pane.
+    fn share(&mut self, width: Pixels) {
+        let size = self.theme.size;
+        self.phone = width <= size.phone;
+        let left = if self.phone { px(0.0) } else { size.rail };
+        let open = self.state.selected.is_some() || self.in_project;
+        self.side = if open { self.sides(width - left) } else { px(0.0) };
+        let beside = if open || self.phone { self.side } else { self.sidebar_width };
+        self.pane_left = left + beside;
+        self.pane_width = width - self.pane_left - self.side;
+    }
+
     /// Whether the open conversation is long and read: the bench plays on it.
     pub(crate) fn settled(&self) -> bool {
         self.state.live == Live::Following && self.state.lines.len() > 20
@@ -2135,7 +1965,7 @@ impl Galaius {
 
     /// The middle of the conversation's lines in the window.
     pub(crate) fn pane_middle(&self, window: &Window) -> Point<Pixels> {
-        point(px(RAIL_WIDTH) + self.sidebar_width + self.pane_width / 2.0, window.viewport_size().height / 2.0)
+        point(self.pane_left + self.pane_width / 2.0, window.viewport_size().height / 2.0)
     }
 
     /// The last work of the conversation opened, or closed when it is open.
@@ -2161,6 +1991,7 @@ impl Render for Galaius {
         if let Some(bench) = self.bench.as_mut() {
             bench.begin();
         }
+        self.share(window.viewport_size().width);
         let since = self.here.since_start().as_millis();
         if !std::mem::replace(&mut self.drawn, true) {
             log::info!("first frame {since} ms after the program started (the window's shell)");
@@ -2183,31 +2014,38 @@ impl Render for Galaius {
         if drawer_moving || self.progress(self.entered_since, ENTER) < 1.0 {
             window.request_animation_frame();
         }
-        self.pane_width = window.viewport_size().width - self.sidebar_width - px(RAIL_WIDTH);
         // His language, once he is known.
         if let Some(language) = language_of(&self.state).filter(|language| *language != self.language) {
             self.language = language;
             self.search.update(cx, |search, cx| search.set_placeholder(language.search(), window, cx));
-            self.composer.update(cx, |composer, cx| composer.set_placeholder(language.write(), window, cx));
-            self.list_changed(cx);
-            self.for_you.update(cx, |board, _| board.language = language);
-            self.projects.update(cx, |board, _| board.language = language);
-            self.connectors.update(cx, |board, _| board.language = language);
+            self.connectors.update(cx, |board, cx| board.speak(language, window, cx));
+            self.manner(cx);
+        }
+        let hint = if self.state.selected.is_none() && self.state.project.is_none() { self.language.choose_then_ask() } else { self.language.write() };
+        if std::mem::replace(&mut self.hint, hint) != hint {
+            self.composer.update(cx, |composer, cx| composer.set_placeholder(hint, window, cx));
         }
         let theme = self.theme.clone();
         let body = match self.state.phase.clone() {
             // A kept session draws the window from its first frame: its rows come as they are read.
-            Phase::Ready | Phase::Starting => div()
-                .size_full()
-                .flex()
-                .child(self.rail(cx))
-                .map(|body| match self.screen {
-                    Screen::Conversations => self.conversations(body, window, cx),
-                    Screen::ForYou => self.waiting_beside(body),
-                    Screen::Projects => body.child(self.projects.clone()),
-                    Screen::Connectors => body.child(self.connectors.clone()),
-                })
-                .into_any_element(),
+            Phase::Ready | Phase::Starting => {
+                let screen = match self.screen {
+                    Screen::Chat => self.chat(window, cx),
+                    Screen::Home => match &self.read {
+                        Some(read) => read.clone().into_any_element(),
+                        None => div().size_full().flex().flex_col().child(self.waits_page(cx)).into_any_element(),
+                    },
+                    Screen::Connectors => self.connectors.clone().into_any_element(),
+                };
+                let screen = div().flex_1().min_w_0().min_h_0().child(screen);
+                if self.phone {
+                    // What is open has a head of its own.
+                    let open = self.screen == Screen::Chat && (self.state.selected.is_some() || self.in_project);
+                    div().size_full().flex().flex_col().when(!open, |body| body.child(self.phone_head())).child(screen.w_full()).child(self.phone_bar(cx)).into_any_element()
+                } else {
+                    div().size_full().flex().child(self.rail(cx)).child(screen.h_full()).into_any_element()
+                }
+            }
             Phase::SigningIn => self.notice(self.language.signing_in(), self.language.allow().into(), None, cx),
             Phase::Failed(why) => self.notice(self.language.not_signed_in(), error_words(&why, true, self.language), Some(why), cx),
         };
@@ -2230,14 +2068,17 @@ impl Render for Galaius {
             })
             .on_action(cx.listener(|view, _: &NextConversation, _, cx| view.walk(1, cx)))
             .on_action(cx.listener(|view, _: &PreviousConversation, _, cx| view.walk(-1, cx)))
-            .on_action(cx.listener(|view, _: &Search, window, cx| view.search.update(cx, |search, cx| search.focus(window, cx))))
+            .on_action(cx.listener(|view, _: &Search, window, cx| {
+                view.finding = false;
+                view.find(window, cx);
+            }))
             .on_action(cx.listener(|view, _: &ClearSearch, window, cx| {
                 // A step's floated input closes first; then the drawer; then the search.
                 if !view.open_steps.is_empty() {
                     view.open_steps.clear();
                     return cx.notify();
                 }
-                if view.screen == Screen::ForYou && view.read.take().is_some() {
+                if std::mem::take(&mut view.menu) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
                     return cx.notify();
                 }
                 // The drawer next (its ✕ says « Fermer (Échap) »: visual-critic 02b78485), then the search.
@@ -2247,6 +2088,7 @@ impl Render for Galaius {
                 view.list_changed(cx);
                 view.search.update(cx, |search, cx| search.set_value("", window, cx));
                 view.query.clear();
+                view.finding = false;
                 // The whole list again (visual-critic 7595fe80: Escape emptied the field and kept the results).
                 let effect = view.state.search("");
                 view.run(effect, cx);
@@ -2324,7 +2166,7 @@ fn unread_words(row: &Conversation, why: &Error, language: Language) -> String {
     }
 }
 
-fn state_words(state: RunState, language: Language) -> &'static str {
+pub(crate) fn state_words(state: RunState, language: Language) -> &'static str {
     match state {
         RunState::Working => language.working(),
         RunState::Waiting => language.waiting(),
@@ -2362,25 +2204,13 @@ fn step_words(item: &TranscriptItem) -> String {
     input.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
 }
 
-/// A row's second line: its last words, or how it ended when its last line is no words of the agent (a vendor's quota
-/// line such as « seven_day limit: allowed_warning »: visual-critic 6d12db26).
-fn preview(row: &Conversation, language: Language) -> String {
-    let last = row.last.lines().find(|line| !line.trim().is_empty()).unwrap_or("");
-    if !status_line(last) {
-        return plain(last);
+/// How a conversation stands, in a word: a limit it stopped on before that it stopped.
+pub(crate) fn stands(row: &Conversation, state: RunState, language: Language) -> &'static str {
+    match row.ended_why.as_deref().filter(|_| state.ended()) {
+        Some("usage_limit") => language.usage_limit(),
+        Some("capped") => language.capped(),
+        _ => state_words(state, language),
     }
-    // Its mark says it stopped (never the same word beside it: visual-critic 7595fe80); a limit is what the mark cannot say.
-    match row.ended_why.as_deref() {
-        Some("usage_limit") => language.usage_limit().into(),
-        Some("capped") => language.capped().into(),
-        _ => String::new(),
-    }
-}
-
-/// A PC's status line about a vendor window (« five_hour limit: allowed », « seven_day limit: rejected; resets … »).
-fn status_line(line: &str) -> bool {
-    let word = |part: &str| !part.is_empty() && part.chars().all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '_');
-    line.trim().split_once(" limit: ").is_some_and(|(window, said)| word(window) && word(said.split(';').next().unwrap_or("").trim()))
 }
 
 /// Tags its harness wraps around what it adds to a message, dropped whole with what they hold (the platform's page never
@@ -2455,7 +2285,7 @@ fn step_whole(item: &TranscriptItem) -> String {
 }
 
 /// The words a conversation was started with, when its name (`title`) says less: its first message, up to `ASK_SHOWN` characters.
-fn whole_ask(title: &str, lines: &[TranscriptItem]) -> Option<String> {
+pub(crate) fn whole_ask(title: &str, lines: &[TranscriptItem]) -> Option<String> {
     const ASK_SHOWN: usize = 600;
     let asked = lines.iter().find(|item| item.kind == ItemKind::Sent)?.text.trim();
     let shown: String = asked.chars().take(ASK_SHOWN).collect();
@@ -2469,7 +2299,7 @@ fn holds_order(pointing: bool, walked_at: Option<Instant>, now: Instant) -> bool
 }
 
 /// A tooltip of words, opened `below` the pointer (a title's hover opens under the title, never over it).
-struct Words(String, Pixels);
+pub(crate) struct Words(pub(crate) String, pub(crate) Pixels);
 
 impl Render for Words {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2487,31 +2317,57 @@ fn lasted(seconds: i64, language: Language) -> String {
     }
 }
 
-/// How long ago, in his words.
+/// When, in his words, as short as a list has room for: the minutes, today's hour, yesterday, else the day.
 pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -> String {
-    let seconds = (now - at).num_seconds().max(0);
-    match seconds {
-        0..=59 => language.now().into(),
-        60..=3599 => fill(language.minutes(), seconds / 60),
-        3600..=86_399 => fill(language.hours(), seconds / 3600),
-        86_400..=172_799 => language.yesterday().into(),
-        _ => fill(language.days(), seconds / 86_400),
+    let (there, here) = (at.with_timezone(&chrono::Local), now.with_timezone(&chrono::Local));
+    match ((now - at).num_seconds().max(0), here.date_naive().signed_duration_since(there.date_naive()).num_days()) {
+        (0..=59, _) => language.now().into(),
+        (seconds @ 60..=3599, _) => fill(language.minutes(), seconds / 60),
+        (_, ..=0) => there.format("%H:%M").to_string(),
+        (_, 1) => language.yesterday().into(),
+        _ => day(there.date_naive(), language),
+    }
+}
+
+/// « Dec 23 », « 23 déc. ».
+fn day(date: chrono::NaiveDate, language: Language) -> String {
+    let month = language.months().split(' ').nth(date.month0() as usize).unwrap_or_default();
+    match language {
+        Language::French => format!("{} {month}", date.day()),
+        Language::English => format!("{month} {}", date.day()),
+    }
+}
+
+/// When a line was written (s since 1970): the hour, its day before it when that is not today.
+fn moment(at: f64, language: Language) -> String {
+    let Some(at) = DateTime::<Utc>::from_timestamp(at as i64, 0).map(|at| at.with_timezone(&chrono::Local)) else { return String::new() };
+    let hour = at.format("%H:%M").to_string();
+    if at.date_naive() == chrono::Local::now().date_naive() { hour } else { format!("{}, {hour}", day(at.date_naive(), language)) }
+}
+
+/// How long since, in his words: what is at work now.
+pub(crate) fn since(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -> String {
+    match (now - at).num_seconds().max(0) {
+        seconds @ 0..=59 => fill(language.seconds_ago(), seconds),
+        seconds @ 60..=3599 => fill(language.minutes_ago(), seconds / 60),
+        seconds => fill(language.hours_ago(), seconds / 3600),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, check_words, faithful, holds_order, reader_text, plain, preview, status_line, step_whole, step_words, unread_words, whole_ask, WALK_HOLD};
+    use super::{ago, check_words, faithful, holds_order, reader_text, plain, stands, step_whole, step_words, whole_ask, WALK_HOLD};
     use web_time::Instant;
-    use crate::words::Language::French;
+    use crate::words::Language::{English, French};
     use chrono::{TimeZone, Utc};
     use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
     #[test]
-    fn ago_says_minutes_hours_yesterday_days() {
-        let now = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
-        let said: Vec<String> = [5, 120, 7200, 90_000, 400_000, -30].iter().map(|back| ago(now - chrono::Duration::seconds(*back), now, French)).collect();
-        assert_eq!(said, ["à l’instant", "2 min", "2 h", "hier", "4 j", "à l’instant"]);
+    fn ago_says_minutes_the_hour_yesterday_then_the_day() {
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 23, 12, 0, 0).unwrap().with_timezone(&Utc);
+        let said = |language| [5, 120, 7200, 90_000, 400_000, -30].map(|back| ago(now - chrono::Duration::seconds(back), now, language));
+        assert_eq!(said(French), ["à l’instant", "2 min", "10:00", "hier", "18 déc.", "à l’instant"]);
+        assert_eq!(said(English), ["just now", "2 min", "10:00", "yesterday", "Dec 18", "just now"]);
     }
 
     #[test]
@@ -2562,22 +2418,10 @@ mod tests {
     }
 
     #[test]
-    fn a_rows_preview_is_never_a_vendors_status_line() {
+    fn a_conversation_stopped_by_a_limit_says_the_limit() {
         use galaius_ui_core::api::{Conversation, RunState};
-        assert!(status_line("seven_day limit: allowed_warning") && status_line("five_hour limit: rejected; resets 2026-10-04T19:00:00+00:00"));
-        assert!(!status_line("La limite: 3 appels") && !status_line("PRET"));
-        let at = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
-        let row = |last: &str, ended_why: Option<&str>| Conversation { run_id: "r".into(), title: "t".into(), state: RunState::Stopped, started_at: at, updated_at: at, last: last.into(), last_at: None, machine_name: None, machine_id: None, pc_removed: false, pc_off: false, agents: None, ended_why: ended_why.map(str::to_owned) };
-        assert_eq!(preview(&row("seven_day limit: allowed_warning", None), French), "");
-        assert_eq!(preview(&row("seven_day limit: rejected", Some("usage_limit")), French), "Limite d’usage atteinte");
-        assert_eq!(preview(&row("## **Fait** : 3 fichiers", None), French), "Fait : 3 fichiers");
-        // Unread lines say why: its PC removed, away, or the read's own failure.
-        use galaius_ui_core::client::Error;
-        let removed = Conversation { pc_removed: true, ..row("", None) };
-        assert!(unread_words(&removed, &Error::Refused(404.into()), French).starts_with("Son ordinateur a été retiré"));
-        assert!(unread_words(&row("", None), &Error::Refused(409.into()), French).starts_with("Son ordinateur n’est pas connecté"));
-        assert!(unread_words(&Conversation { pc_off: true, ..row("", None) }, &Error::Refused(404.into()), French).starts_with("Son ordinateur n’est pas connecté"));
-        assert!(unread_words(&row("", None), &Error::Refused(502.into()), French).contains("le serveur ne répond pas"));
+        let row = |why: &str| Conversation { ended_why: Some(why.into()), ..Conversation::named("r".into(), "t".into()) };
+        assert_eq!((stands(&row("usage_limit"), RunState::Failed, French), stands(&row("usage_limit"), RunState::Working, French), stands(&row("stopped"), RunState::Stopped, French)), ("Limite d’usage atteinte", "En cours", "Arrêtée"));
     }
 
     #[test]
