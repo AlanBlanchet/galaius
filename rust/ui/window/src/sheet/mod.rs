@@ -156,6 +156,11 @@ impl<D: 'static> Act<D> {
         Self::Send(Rc::new(Deed { key: key.into(), question: Some(question), send: Box::new(send) }))
     }
 
+    /// `deed` done only once he said yes to `question`.
+    pub fn asked(deed: Rc<Deed<D>>, question: Question) -> Self {
+        Self::Send(Rc::new(Deed { key: deed.key.clone(), question: Some(question), send: Box::new(move |errand| (deed.send)(errand)) }))
+    }
+
     fn deed(&self) -> Option<&Rc<Deed<D>>> {
         match self {
             Self::Send(deed) => Some(deed),
@@ -283,6 +288,8 @@ pub enum Shape {
     Plain,
     /// Cards side by side, each at least this wide.
     Cards(f32),
+    /// Faces side by side, each over its name.
+    Tiles,
 }
 
 pub struct Part<D> {
@@ -368,6 +375,8 @@ pub struct Line<D> {
     /// At its right: how it stands.
     pub aside: Vec<Word>,
     pub meters: Vec<Meter>,
+    /// The small faces under its name: who is in it, what it uses.
+    pub marks: Vec<Face>,
     pub keys: Vec<Key<D>>,
     pub act: Act<D>,
     pub lit: bool,
@@ -377,7 +386,7 @@ pub struct Line<D> {
 
 impl<D> Default for Line<D> {
     fn default() -> Self {
-        Self { face: Face::None, title: String::new(), words: Vec::new(), aside: Vec::new(), meters: Vec::new(), keys: Vec::new(), act: Act::Rest, lit: false, under: Vec::new() }
+        Self { face: Face::None, title: String::new(), words: Vec::new(), aside: Vec::new(), meters: Vec::new(), marks: Vec::new(), keys: Vec::new(), act: Act::Rest, lit: false, under: Vec::new() }
     }
 }
 

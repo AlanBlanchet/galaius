@@ -8,6 +8,7 @@ pub mod client;
 #[cfg(not(target_family = "wasm"))]
 pub mod host;
 pub mod identity;
+pub mod library;
 pub mod lists;
 pub mod making;
 pub mod pcs;
@@ -20,5 +21,6 @@ pub mod secrets;
 pub mod signin;
 pub mod state;
 pub mod stream;
+pub mod teams;
 pub mod tokens;
 pub mod words;

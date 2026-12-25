@@ -14,8 +14,11 @@ use crate::sheet::Place;
 use crate::view::{Galaius, Screen};
 
 mod billing;
+mod crew;
+mod library;
 mod making;
 mod pcs;
+mod teams;
 
 pub use making::NEW;
 
@@ -43,7 +46,7 @@ const fn made<P: Place>(under: &'static str) -> Made {
 pub const CHAT: &str = "#chat";
 
 /// Every place drawn as data; a new one is a line.
-pub const SHEETS: [Made; 3] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS)];
+pub const SHEETS: [Made; 5] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT)];
 
 /// The page of `address` without what follows it.
 pub fn page_of(address: &str) -> &str {
