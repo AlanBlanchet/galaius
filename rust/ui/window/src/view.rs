@@ -2,7 +2,7 @@
 //! turns clicks and network news into its events; what the state asks for runs as tasks (`Reads`), dropped to end them.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -302,6 +302,8 @@ pub struct Galaius {
     pub(crate) pictures: HashMap<String, Picture>,
     /// The files he gave for his next message, and how many he ever gave.
     pub(crate) attached: Vec<Attachment>,
+    /// The files of the stream on their way to him, by their names on the server.
+    pub(crate) handing: HashSet<String>,
     pub(crate) given: usize,
     /// What came of his last press, over the box, until the next one.
     pub(crate) said: Option<(Tone, String)>,
@@ -456,6 +458,7 @@ impl Galaius {
             sending: false,
             pictures: HashMap::new(),
             attached: Vec::new(),
+            handing: HashSet::new(),
             given: 0,
             said: None,
             refused: None,
@@ -509,8 +512,10 @@ impl Galaius {
                 cx.subscribe_in(&opened, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
                 cx.subscribe(&opened, |view, _, did: &Did, cx| {
                     view.read = None;
-                    if let Did::Settled(id) = did {
-                        view.waiting.update(cx, |waiting, cx| waiting.settled(id, cx));
+                    match did {
+                        Did::Back => {}
+                        Did::Settled(id) => view.waiting.update(cx, |waiting, cx| waiting.settled(id, cx)),
+                        Did::Thrown(id) => view.throw(id.clone(), cx),
                     }
                     cx.notify();
                 })
@@ -1718,8 +1723,10 @@ impl Galaius {
     fn stop_key(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colour = self.theme.colour;
         let stopping = self.stopping.is_some() && self.stopping == self.state.selected;
-        let words = if stopping { self.language.stopping() } else { self.language.stop() };
-        self.glyph_of("stop", IconName::CircleStop, 22.0, colour.danger, words).size(px(40.0)).rounded_full().border_1().border_color(colour.danger).when(stopping || self.state.channel.is_none(), |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
+        if stopping {
+            return div().id("stop").flex_none().h(px(40.0)).px(self.theme.size.s8).flex().items_center().gap(self.theme.size.s8).text_color(colour.danger).child(self.turning(20.0, colour.danger)).child(self.language.stopping());
+        }
+        self.glyph_of("stop", IconName::CircleStop, 22.0, colour.danger, self.language.stop()).size(px(40.0)).rounded_full().border_1().border_color(colour.danger).when(self.state.channel.is_none(), |key| key.opacity(0.4)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.stop(cx)))
     }
 
     /// Where a conversation's lines will be, while they are read: a speaker and lines of words, in the reading column.

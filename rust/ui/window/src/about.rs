@@ -296,13 +296,20 @@ impl Galaius {
         let (Some(reads), Some(open)) = (self.reads.clone(), self.state.selected_conversation().cloned()) else { return };
         let run = open.open_as().to_owned();
         let Some(machine) = open.host_id.or(open.machine_id) else { return };
+        // Lit at the press; as it was, if its computer refuses.
+        let was = self.beside.runs_on.clone();
+        self.beside.runs_on.iter_mut().for_each(|on| on.effort = Some(level.to_owned()));
+        cx.notify();
         let asked = reads.ask(Effort { workspace: reads.workspace().to_owned(), machine, run, level: level.to_owned() });
         self.beside.about = Some(cx.spawn(async move |view, cx| {
             let set: Result<RunsOn, _> = asked.await;
             let _ = view.update(cx, |view, cx| {
                 match set {
                     Ok(runs_on) => view.beside.runs_on = Some(runs_on),
-                    Err(error) => view.said = Some((Tone::Bad, fill(view.language.not_changed(), error_words(&error, false, view.language)))),
+                    Err(error) => {
+                        view.beside.runs_on = was;
+                        view.said = Some((Tone::Bad, fill(view.language.not_changed(), error_words(&error, false, view.language))));
+                    }
                 }
                 cx.notify();
             });

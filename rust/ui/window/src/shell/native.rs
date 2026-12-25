@@ -5,9 +5,9 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 
 use galaius_ui_core::platform::{Here, Pending, Platform};
-use gpui_kit::{App, PathPromptOptions};
+use gpui_kit::{App, BackgroundExecutor, PathPromptOptions};
 
-use super::{Given, Shell};
+use super::{Coming, Shell};
 
 const ICON: &[u8] = include_bytes!("../../brand/icon.svg");
 /// The icon's side in px: what window managers scale from.
@@ -41,16 +41,14 @@ impl log::Log for Said {
     fn flush(&self) {}
 }
 
-/// The files at `paths`; a folder, or one that does not read, is left out and logged.
-fn read(paths: Vec<PathBuf>) -> Vec<Given> {
-    let given = |path: PathBuf| match std::fs::read(&path) {
-        Ok(bytes) => Some(Given { name: path.file_name()?.to_string_lossy().into_owned(), bytes }),
-        Err(why) => {
-            log::warn!("{} not read: {why}", path.display());
-            None
-        }
+/// The files at `paths`, each read off the drawing thread.
+fn coming(paths: Vec<PathBuf>, executor: &BackgroundExecutor) -> Vec<Coming> {
+    let one = |path: PathBuf| {
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        let bytes = executor.spawn(async move { std::fs::read(&path).inspect_err(|why| log::warn!("{} not read: {why}", path.display())).ok() });
+        Some(Coming { name, bytes: Box::pin(bytes) })
     };
-    paths.into_iter().filter_map(given).collect()
+    paths.into_iter().filter_map(one).collect()
 }
 
 pub struct Desktop;
@@ -63,7 +61,7 @@ impl Shell for Desktop {
         true
     }
 
-    fn pick(cx: &App) -> Pending<Vec<Given>> {
+    fn pick(cx: &App) -> Pending<Vec<Coming>> {
         let asked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
         let executor = cx.background_executor().clone();
         Box::pin(async move {
@@ -75,12 +73,12 @@ impl Shell for Desktop {
                 }
                 Err(_) => Vec::new(),
             };
-            executor.spawn(async move { read(paths) }).await
+            coming(paths, &executor)
         })
     }
 
-    fn dropped(paths: Vec<PathBuf>, cx: &App) -> Pending<Vec<Given>> {
-        Box::pin(cx.background_executor().spawn(async move { read(paths) }))
+    fn dropped(paths: Vec<PathBuf>, cx: &App) -> Vec<Coming> {
+        coming(paths, cx.background_executor())
     }
 
     fn icon() -> Option<Arc<image::RgbaImage>> {

@@ -3,6 +3,7 @@
 
 use std::io::Read as _;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::component::speech::{AudioFormat, AudioInput, AudioSink, SpeechError};
 use gpui_kit::{App, Subscription};
@@ -32,31 +33,68 @@ fn samples(bytes: &mut Vec<u8>) -> Vec<i16> {
     samples
 }
 
+/// What the thread that records holds, and the window with it.
+#[derive(Default)]
+struct Recording {
+    recorder: Option<Child>,
+    over: bool,
+}
+
+/// Starts the recorder, hands on what it hears until it ends or `recording` is over, and gives why it ended. The start
+/// waits for a program read from the disk: never on the drawing thread.
+fn record(format: AudioFormat, recording: &Mutex<Recording>, heard: &async_channel::Sender<Result<Vec<i16>, SpeechError>>) -> SpeechError {
+    let Ok(mut recorder) = opened(format) else { return SpeechError::Unsupported };
+    let Some(mut sound) = recorder.stdout.take() else { return SpeechError::Unsupported };
+    {
+        let mut recording = recording.lock().unwrap_or_else(PoisonError::into_inner);
+        if recording.over {
+            let _ = recorder.kill();
+        }
+        recording.recorder = Some(recorder);
+    }
+    let (mut held, mut chunk) = (Vec::new(), [0; CHUNK]);
+    while let Ok(read @ 1..) = sound.read(&mut chunk) {
+        held.extend_from_slice(&chunk[..read]);
+        if heard.send_blocking(Ok(samples(&mut held))).is_err() {
+            break;
+        }
+    }
+    let ended = recording.lock().unwrap_or_else(PoisonError::into_inner).recorder.take();
+    if let Some(mut ended) = ended {
+        let _ = ended.kill();
+        let _ = ended.wait();
+    }
+    // It ended by itself: there is nothing to record from.
+    SpeechError::NoInputDevice
+}
+
 impl AudioInput for Recorder {
     fn start(&self, format: AudioFormat, sink: AudioSink, cx: &mut App) -> Result<Subscription, SpeechError> {
-        let mut recorder = opened(format)?;
-        let mut sound = recorder.stdout.take().ok_or(SpeechError::Unsupported)?;
+        let recording = Arc::new(Mutex::new(Recording::default()));
         let (heard, hears) = async_channel::unbounded();
-        std::thread::spawn(move || {
-            let (mut held, mut chunk) = (Vec::new(), [0; CHUNK]);
-            while let Ok(read @ 1..) = sound.read(&mut chunk) {
-                held.extend_from_slice(&chunk[..read]);
-                if heard.send_blocking(samples(&mut held)).is_err() {
-                    break;
-                }
+        std::thread::spawn({
+            let recording = recording.clone();
+            move || {
+                let why = record(format, &recording, &heard);
+                let _ = heard.send_blocking(Err(why));
             }
         });
         let task = cx.spawn(async move |cx| {
-            while let Ok(samples) = hears.recv().await {
-                cx.update(|cx| sink.push(samples, cx));
+            while let Ok(said) = hears.recv().await {
+                cx.update(|cx| match said {
+                    Ok(samples) => sink.push(samples, cx),
+                    Err(why) => sink.error(why, cx),
+                });
             }
-            // It ended by itself: there is nothing to record from.
-            cx.update(|cx| sink.error(SpeechError::NoInputDevice, cx));
         });
         Ok(Subscription::new(move || {
             drop(task);
-            let _ = recorder.kill();
-            let _ = recorder.wait();
+            let mut recording = recording.lock().unwrap_or_else(PoisonError::into_inner);
+            recording.over = true;
+            // Its thread reads the end of the sound then, and waits for it.
+            if let Some(recorder) = recording.recorder.as_mut() {
+                let _ = recorder.kill();
+            }
         }))
     }
 }

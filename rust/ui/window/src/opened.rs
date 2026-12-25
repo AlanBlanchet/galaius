@@ -32,8 +32,10 @@ const ANSWER: f32 = 416.0;
 pub enum Did {
     /// He goes back to the list.
     Back,
-    /// It was answered or deleted: it waits no more.
+    /// It was answered: it waits no more.
     Settled(String),
+    /// He throws it away.
+    Thrown(String),
 }
 
 /// An item's kind, as his app names it.
@@ -234,7 +236,7 @@ impl Render for Opened {
                     .items_center()
                     .child(key("back", IconName::ArrowLeft, language.back_to_for_you()).on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Did::Back))))
                     .child(div().flex_1())
-                    .child(key("delete", IconName::Trash, language.delete()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.answer(Some(DELETE.into()), None, cx)))),
+                    .child(key("delete", IconName::Trash, language.delete()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| cx.emit(Did::Thrown(view.item.id.clone()))))),
             )
             .child(
                 div().id("opened").flex_1().min_h_0().overflow_y_scroll().px(edge).pt(size.s4).pb(size.s24).child(

@@ -206,14 +206,15 @@ impl Galaius {
     }
 
     /// Item `id` thrown away, on every device of his.
-    fn throw(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn throw(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(reads) = self.reads.clone() else { return };
         let sent = reads.ask(Answered { id: id.clone(), key: Some(DELETE.into()), text: None, workspace: reads.workspace().to_owned() });
         let waiting = self.waiting.clone();
+        waiting.update(cx, |waiting, cx| waiting.leaves(&id, cx));
         cx.spawn(async move |_, cx| {
             let sent = sent.await;
             waiting.update(cx, |waiting, cx| match sent {
-                Err(error) if error.status() != Some(404) => waiting.failed(error, cx),
+                Err(error) if error.status() != Some(404) => waiting.stays(&id, error, cx),
                 _ => waiting.settled(&id, cx),
             });
         })

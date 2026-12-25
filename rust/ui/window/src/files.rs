@@ -12,7 +12,7 @@ use gpui_kit::*;
 
 use crate::board::Tone;
 use crate::kit::Drawn;
-use crate::shell::{self, Given, Shell};
+use crate::shell::{self, Coming, Shell};
 use crate::view::{error_words, Galaius, Screen};
 use crate::words::{fill, Language, Words as _};
 
@@ -33,8 +33,10 @@ pub struct Attachment {
     /// Its place among all he gave: its answer finds it, whatever he took away meanwhile.
     id: usize,
     pub name: String,
-    size: u64,
-    pub sent: Option<Result<Attached, Error>>,
+    /// None: its bytes are still being read.
+    size: Option<u64>,
+    /// On the server, or why it is not.
+    pub sent: Option<Result<Attached, String>>,
 }
 
 /// The format of a picture's bytes, by their first ones.
@@ -115,6 +117,7 @@ impl Galaius {
     fn file(&self, media: &Media, cx: &mut Context<Self>) -> Stateful<Div> {
         let pressed = media.clone();
         self.chip(SharedString::from(format!("file-{}", media.name)), &media.label, media.size)
+            .when(self.handing.contains(&media.name), |chip| chip.child(div().flex_none().text_size(self.theme.size.caption).child(self.language.opening())))
             .cursor_pointer()
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
@@ -124,19 +127,24 @@ impl Galaius {
 
     fn hand_over(&mut self, media: &Media, cx: &mut Context<Self>) {
         let (Some(reads), Some(run)) = (self.reads.clone(), self.state.selected.clone()) else { return };
-        let (here, name, asked) = (self.here, media.label.clone(), reads.ask(media.bytes(&run)));
+        if !self.handing.insert(media.name.clone()) {
+            return;
+        }
+        cx.notify();
+        let (here, name, key, asked) = (self.here, media.label.clone(), media.name.clone(), reads.ask(media.bytes(&run)));
         cx.spawn(async move |view, cx| {
             let handed = match asked.await {
                 Ok(bytes) => here.hand(&name, bytes),
                 Err(error) => Err(error),
             };
-            if let Err(error) = handed {
-                log::warn!("a file was not handed over: {error}");
-                let _ = view.update(cx, |view, cx| {
+            let _ = view.update(cx, |view, cx| {
+                view.handing.remove(&key);
+                if let Err(error) = handed {
+                    log::warn!("a file was not handed over: {error}");
                     view.said = Some((Tone::Bad, fill(view.language.file_not_read(), &name)));
-                    cx.notify();
-                });
-            }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -165,13 +173,17 @@ impl Galaius {
     /// He picks files for his next message.
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
         let picked = shell::Here::pick(cx);
-        self.give(picked, cx);
+        cx.spawn(async move |view, cx| {
+            let picked = picked.await;
+            let _ = view.update(cx, |view, cx| view.take_files(picked, cx));
+        })
+        .detach();
     }
 
     /// The files dropped on the window, for his next message.
     pub fn drop_files(&mut self, dropped: &ExternalPaths, cx: &mut Context<Self>) {
-        let read = shell::Here::dropped(dropped.paths().to_vec(), cx);
-        self.give(read, cx);
+        let dropped = shell::Here::dropped(dropped.paths().to_vec(), cx);
+        self.take_files(dropped, cx);
     }
 
     /// What the clipboard holds that is no words: a picture, copied files. Whether there was any.
@@ -183,7 +195,7 @@ impl Galaius {
             match entry {
                 ClipboardEntry::Image(picture) => {
                     let name = format!("{}.{}", self.language.pasted(), extension(picture.format));
-                    self.attach(Given { name, bytes: picture.bytes.clone() }, cx);
+                    self.attach(Coming { name, bytes: Box::pin(std::future::ready(Some(picture.bytes.clone()))) }, cx);
                 }
                 ClipboardEntry::ExternalPaths(paths) => self.drop_files(paths, cx),
                 ClipboardEntry::String(_) => {}
@@ -206,7 +218,7 @@ impl Galaius {
     }
 
     /// Files for his next message, wherever in the window he let them go: the conversation shows, with its box.
-    fn take_files(&mut self, files: Vec<Given>, cx: &mut Context<Self>) {
+    fn take_files(&mut self, files: Vec<Coming>, cx: &mut Context<Self>) {
         if files.is_empty() {
             return;
         }
@@ -214,28 +226,36 @@ impl Galaius {
         files.into_iter().for_each(|file| self.attach(file, cx));
     }
 
-    fn give(&mut self, given: galaius_ui_core::platform::Pending<Vec<Given>>, cx: &mut Context<Self>) {
-        cx.spawn(async move |view, cx| {
-            let given = given.await;
-            let _ = view.update(cx, |view, cx| view.take_files(given, cx));
-        })
-        .detach();
-    }
-
-    /// `file` on its way to the server now: his press on « Send » has nothing left to carry.
-    fn attach(&mut self, file: Given, cx: &mut Context<Self>) {
+    /// `file` over the box at once and on its way to the server: his press on « Send » has nothing left to carry.
+    fn attach(&mut self, file: Coming, cx: &mut Context<Self>) {
         let Some(reads) = self.reads.clone() else { return };
         self.given += 1;
         // Another message than the one refused.
         self.refused = None;
         let id = self.given;
-        self.attached.push(Attachment { id, name: file.name.clone(), size: file.bytes.len() as u64, sent: None });
-        let sent = reads.ask(Upload { workspace: reads.workspace().to_owned(), name: file.name, bytes: file.bytes });
+        self.attached.push(Attachment { id, name: file.name.clone(), size: None, sent: None });
         cx.spawn(async move |view, cx| {
-            let sent = sent.await;
+            let bytes = file.bytes.await;
+            let size = bytes.as_ref().map(|bytes| bytes.len() as u64);
+            // Taken away meanwhile: it is not sent.
+            let held = view.update(cx, |view, cx| {
+                cx.notify();
+                view.attached.iter_mut().find(|attachment| attachment.id == id).map(|attachment| attachment.size = size).is_some()
+            });
+            if !held.unwrap_or(false) {
+                return;
+            }
+            let sent = match bytes {
+                Some(bytes) => Some(reads.ask(Upload { workspace: reads.workspace().to_owned(), name: file.name.clone(), bytes }).await),
+                None => None,
+            };
             let _ = view.update(cx, |view, cx| {
+                let language = view.language;
                 if let Some(attachment) = view.attached.iter_mut().find(|attachment| attachment.id == id) {
-                    attachment.sent = Some(sent);
+                    attachment.sent = Some(match sent {
+                        Some(sent) => sent.map_err(|why| error_words(&why, false, language)),
+                        None => Err(fill(language.file_not_read(), &file.name)),
+                    });
                 }
                 cx.notify();
             });
@@ -253,9 +273,9 @@ impl Galaius {
                 let state = match &attachment.sent {
                     None => Some((colour.text_weak, self.language.sending().to_owned())),
                     Some(Ok(_)) => None,
-                    Some(Err(why)) => Some((colour.danger, error_words(why, false, self.language))),
+                    Some(Err(why)) => Some((colour.danger, why.clone())),
                 };
-                self.chip(("attached", id), &attachment.name, Some(attachment.size))
+                self.chip(("attached", id), &attachment.name, attachment.size)
                     .children(state.map(|(tint, words)| div().flex_none().max_w(px(160.0)).truncate().text_size(size.caption).text_color(tint).child(words)))
                     .child(div().id(("detach", id)).flex_none().px(size.s4).cursor_pointer().rounded(size.radius_control).hover(move |style| style.bg(colour.hover)).child(self.icon(IconName::Close, 14.0, colour.text_weak)).on_click(cx.listener(
                         move |view, _: &ClickEvent, _, cx| {
