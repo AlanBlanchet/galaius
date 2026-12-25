@@ -271,6 +271,8 @@ impl Step {
 pub struct Batch {
     steps: Vec<Step>,
     wait: Option<String>,
+    /// The part of the page the last lines tell of.
+    scope: Option<String>,
 }
 
 /// One capture of a step and the part of it the step asked for.
@@ -287,11 +289,12 @@ impl Batch {
             Value::String(text) => serde_json::from_str(&text).ok()?, // some clients write a list as its text
             actions => actions,
         };
-        let wait = match said.remove("wait") {
-            None => None,
-            Some(Value::String(wait)) if !wait.is_empty() => Some(wait),
-            Some(_) => return None,
+        let mut worded = |name: &str| match said.remove(name) {
+            None => Some(None),
+            Some(Value::String(word)) if !word.is_empty() => Some(Some(word)),
+            Some(_) => None,
         };
+        let (wait, scope) = (worded("wait")?, worded("scope")?);
         let plain = |(name, value): (&String, &Value)| match name.as_str() {
             "allow_self" => value.is_boolean(),
             "record" => *value == false,
@@ -302,7 +305,7 @@ impl Batch {
             return None;
         }
         let Value::Array(actions) = actions else { return None };
-        Some(Self { steps: actions.into_iter().map(Step::read).collect::<Option<_>>()?, wait })
+        Some(Self { steps: actions.into_iter().map(Step::read).collect::<Option<_>>()?, wait, scope })
     }
 
     /// Runs them all, a failed one told and passed (`_run_actions_browser`).
@@ -321,7 +324,7 @@ impl Batch {
             }
         }
         let waited = self.wait.as_ref().map_or(Ok(()), |wait| run.on.wait(wait));
-        let last = match waited.and_then(|()| run.on.see(false)) {
+        let last = match waited.and_then(|()| run.on.see_in(self.scope.as_deref(), false)) {
             Ok((seen, _)) => format!("{} — {}\n{}", seen.title, seen.url, first(&seen.text, 500)),
             Err(Fault::Stopped) => return Err(Fault::Stopped),
             Err(fault) => format!("ERROR capturing final state: {}", fault.text()),

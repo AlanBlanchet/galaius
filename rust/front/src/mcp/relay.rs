@@ -476,7 +476,7 @@ impl<W: Write> Relay<W> {
         self.connection += 1;
         self.phase = Phase::Opening;
         let (from, endpoint, events) = (self.connection, self.endpoint.clone(), self.events.clone());
-        std::thread::spawn(move || events.send(Event::Linked(from, endpoint.connect())));
+        std::thread::spawn(move || drop(events.send(Event::Linked(from, endpoint.connect()))));
     }
 
     /// Says who calls and replays the client's handshake; false when no server can be had and something needs one.

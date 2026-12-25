@@ -143,17 +143,31 @@ impl Session {
 
     /// The page as a report tells it, and its picture when `pictured` (`PageState.capture`).
     pub fn see(&mut self, pictured: bool) -> Result<(Seen, Vec<u8>), Fault> {
+        self.see_in(None, pictured)
+    }
+
+    /// The same, its text that of the first element `scope` matches, which is brought into view: refused when there is none.
+    pub fn see_in(&mut self, scope: Option<&str>, pictured: bool) -> Result<(Seen, Vec<u8>), Fault> {
         self.ensure()?;
         let title = self.arrived_title()?;
         let url = self.url().unwrap_or_default();
         self.settle()?;
-        let png = if pictured { self.screenshot()? } else { Vec::new() };
+        let scope = scope.map(|scope| nth(scope, 0));
+        let png = match &scope {
+            Some(scope) => self.element_shot(scope)?,
+            None if pictured => self.screenshot()?,
+            None => Vec::new(),
+        };
         let scripts = &self.settings()?.scripts;
         let (visible, focus) = (scripts.visible_text.clone(), scripts.focus.clone());
-        let text = match self.evaluate(&visible, &json!({"cap": TEXT_MAX})) {
+        let read = match &scope {
+            Some(scope) => self.on_element(scope, &visible, &json!({"cap": TEXT_MAX})),
+            None => self.evaluate(&visible, &json!({"cap": TEXT_MAX})),
+        };
+        let text = match read {
             Err(Fault::Stopped) => return Err(Fault::Stopped),
             Err(_) => {
-                let params = json!({"selector": "body", "timeout": self.timeout()?});
+                let params = json!({"selector": scope.as_deref().unwrap_or("body"), "timeout": self.timeout()?});
                 self.frame("innerText", &params, "Page.inner_text").map(|answer| answer["value"].as_str().unwrap_or_default().to_owned())
             }
             Ok(answer) => Ok(answer["s"].as_str().unwrap_or_default().to_owned()),
@@ -169,7 +183,24 @@ impl Session {
     fn screenshot(&mut self) -> Result<Vec<u8>, Fault> {
         let timeout = self.timeout()?;
         let answer = self.on_page("screenshot", &json!({"type": "png", "timeout": timeout}), "Page.screenshot")?;
-        STANDARD.decode(answer["binary"].as_str().unwrap_or_default()).map_err(|error| Fault::Said(format!("Page.screenshot: {error}")))
+        pixels(&answer, "Page.screenshot")
+    }
+
+    /// The picture of the one element `selector` means (`Locator.screenshot`).
+    fn element_shot(&mut self, selector: &str) -> Result<Vec<u8>, Fault> {
+        const API: &str = "Locator.screenshot";
+        let timeout = self.timeout()?;
+        let found = self.frame("waitForSelector", &json!({"selector": selector, "strict": true, "state": "attached", "timeout": timeout}), API)?;
+        let element = found["element"]["guid"].as_str().unwrap_or_default().to_owned();
+        let answer = self.ask(&element, "screenshot", &json!({"type": "png", "timeout": timeout}), API);
+        unless_stopped(self.ask(&element, "dispose", &json!({}), API), Value::Null)?;
+        pixels(&answer?, API)
+    }
+
+    /// What `script` answers of the one element `selector` means, in the driver's form of it.
+    fn on_element(&mut self, selector: &str, script: &str, with: &Value) -> Result<Value, Fault> {
+        let params = json!({"selector": selector, "strict": true, "timeout": self.timeout()?, "expression": script, "arg": argument(with)});
+        Ok(self.frame("evalOnSelector", &params, "Locator.evaluate")?["value"].take())
     }
 
     /// A step's `wait`: a load state, a duration, or a selector waited for until it shows (`capture._wait`).
@@ -302,6 +333,10 @@ impl Session {
             }
         })
     }
+}
+
+fn pixels(answer: &Value, api: &str) -> Result<Vec<u8>, Fault> {
+    STANDARD.decode(answer["binary"].as_str().unwrap_or_default()).map_err(|error| Fault::Said(format!("{api}: {error}")))
 }
 
 /// `result`, a refusal of the page read as `otherwise`.

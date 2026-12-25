@@ -419,8 +419,9 @@ class Config(BaseSettings):
     # runs to their end, and new ones go to a dispatcher of the kind asked for. The config file's word wins over a variable's
     # (`agent_queue.native_wanted`): every galaius process of the computer has to read the same one.
     agent_native_dispatcher: bool = False
-    # Each MCP client of this computer talks to galaius through the native program (`galaius-front mcp relay`), a few MB, and
-    # the shared Python server, once grown past `SharedServerSettings.retire_mb`, hands its clients to a fresh one. Off: the Python
+    # Each MCP client of this computer talks to galaius through the native program (`galaius-front mcp relay`), a few MB, to the
+    # native server (`mcp serve`), which starts the Python one at the first call it does not answer itself; that one, once grown
+    # past `SharedServerSettings.retire_mb`, hands its clients to a fresh one. Off: the Python
     # relay (`galaius.mcp_relay`), and a server that keeps what it grew to. Read when a relay starts, and by the server as it grows.
     native_mcp_relay: bool = False
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT

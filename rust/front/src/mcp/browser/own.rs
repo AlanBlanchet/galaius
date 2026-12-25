@@ -222,13 +222,13 @@ impl Own {
     /// The answer the client waits for, or what the Python server is to have, in order; one given up is nobody's.
     pub fn told(&mut self, told: Told) -> (Option<Line>, Vec<Line>) {
         match told {
-            Told::Answer(key, line) => (Some(line).filter(|_| self.asked.remove(&key).is_some()), Vec::new()),
+            Told::Answer(key, line) => (self.asked.remove(&key).map(|_| line), Vec::new()),
             Told::Over(line, session) => {
                 self.place = Place::There;
                 self.ended();
                 let waited = line.key().is_none_or(|key| self.asked.remove(&key).is_some());
                 let session = session.map(|session| Line::notice(TAKEN, &session));
-                (None, session.into_iter().chain(Some(line).filter(|_| waited)).collect())
+                (None, session.into_iter().chain(waited.then_some(line)).collect())
             }
         }
     }
