@@ -126,10 +126,10 @@ class Upkeep(Runs):
         while True:
             if not first:
                 await asyncio.sleep(self.heartbeat_seconds)
-                if self.slept(suspended_from):
+                if self.behind is None and self.slept(suspended_from):
                     raise Woke(f"this computer slept about {SuspendClock.seconds() - suspended_from:.0f} s")
                 suspended_from = SuspendClock.seconds()
-                if self.presence.files.paused:
+                if self.behind is None and self.presence.files.paused:
                     raise Paused
             first = False
             self._look_beside_beats()

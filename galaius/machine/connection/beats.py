@@ -26,9 +26,10 @@ class Beats:
         self._ended = threading.Event()
         self._thread = threading.Thread(target=self._run, name="galaius-beat", daemon=True)
 
-    def said(self) -> dict[str, float]:
+    @classmethod
+    def said(cls) -> dict[str, float]:
         """What the hello says of them (`{"beat": …}`): a server that reads it ends this link once it heard nothing for a few beats."""
-        return {"every": self.every}
+        return {"every": cls.every}
 
     def __enter__(self) -> "Beats":
         self._thread.start()
