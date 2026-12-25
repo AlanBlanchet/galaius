@@ -46,10 +46,11 @@ fn read(paths: Vec<PathBuf>) -> Vec<Given> {
 pub struct Desktop;
 
 impl Shell for Desktop {
-    fn begin() {
+    fn begin() -> bool {
         if log::set_logger(&Said).is_ok() {
             log::set_max_level(log::LevelFilter::Info);
         }
+        true
     }
 
     fn pick(cx: &App) -> Pending<Vec<Given>> {

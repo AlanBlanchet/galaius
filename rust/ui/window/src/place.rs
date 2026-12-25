@@ -1,0 +1,53 @@
+//! The window opened by the installed app (`galaius_ui_core::host`): it goes where the app asks, says where he is, and
+//! hands back what these screens do not have.
+
+use galaius_ui_core::host::{self, App as Opener, Asked, Said};
+use gpui_kit::*;
+
+use crate::view::{Galaius, Screen};
+
+impl Galaius {
+    /// From the window's first moment to its last, when the app opened it; nothing for a window that stands alone.
+    pub(crate) fn attend(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(app) = host::app() else { return };
+        // The second frame begins once the first is drawn.
+        window.on_next_frame(move |window, _| window.on_next_frame(move |_, _| app.say(&Said::Drawn)));
+        cx.observe_window_activation(window, move |_, window, _| app.say(&Said::Front { front: window.is_window_active() })).detach();
+        let mut place = None;
+        cx.observe(&cx.entity(), move |_, view, cx| {
+            let now = view.read(cx).place();
+            if now != place {
+                place.clone_from(&now);
+                now.into_iter().for_each(|place| app.say(&Said::At { place }));
+            }
+        })
+        .detach();
+        let (asked, asks) = async_channel::unbounded();
+        app.attend(move |open| drop(asked.try_send(open)));
+        cx.spawn_in(window, async move |view, cx| {
+            while let Ok(Some(open)) = asks.recv().await {
+                let _ = view.update_in(cx, |view, window, cx| {
+                    window.activate_window();
+                    if let Asked::Open { place: Some(place) } = open {
+                        view.open_place(app, place, cx);
+                    }
+                });
+            }
+            // The app is gone: so is its window.
+            let _ = cx.update(|_, cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// The place he is on, as the platform names it.
+    fn place(&self) -> Option<String> {
+        self.state.selected.as_ref().map(|run| format!("chat?run={run}"))
+    }
+
+    fn open_place(&mut self, app: &Opener, place: String, cx: &mut Context<Self>) {
+        let Some(run) = host::conversation_at(&place, self.state.workspace.as_deref()) else { return app.say(&Said::Elsewhere { place }) };
+        let opened = self.state.visit(run, String::new());
+        self.show(Screen::Conversations, cx);
+        self.receive(opened, cx);
+    }
+}

@@ -116,7 +116,6 @@ impl Galaius {
             .h_full()
             .flex()
             .flex_col()
-            .on_drop(cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx)))
             .child(
                 div().flex_1().flex().flex_col().items_center().justify_center().gap(size.s12).px(size.s24)
                     .child(img(self.mark.clone()).size(size.mark_large))

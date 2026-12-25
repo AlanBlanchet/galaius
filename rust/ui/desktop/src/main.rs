@@ -1,7 +1,8 @@
 //! `galaius-desktop [SERVER | galaius:…]`: the Galaius desktop app. The whole platform in its own native window (the
 //! system's web view), signed in once through the browser, kept between starts, with its tray icon, its notifications
 //! and its own updates. SERVER defaults to the one this computer signed in to (`galaius login`), else the build's.
-//! A second start, or a `galaius:` link, shows the app already open.
+//! A second start, or a `galaius:` link, shows the app already open. The tray's menu says which screens it shows: the
+//! platform's web page, or the Rust ones (`screens`).
 // Opened from the Start menu, the program shows its window alone: no console beside it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -9,15 +10,22 @@
 mod dropped;
 mod instance;
 mod pages;
+mod remembered;
 mod rules;
+mod screens;
 mod shell;
 mod signed;
 mod update;
 mod words;
 
 use galaius_ui_core::client::Server;
+use galaius_ui_core::host;
 
 fn main() -> std::process::ExitCode {
+    // Started again by the app as its window: it draws the Rust screens and nothing else.
+    if host::app().is_some() {
+        return galaius_window::run();
+    }
     let started = std::time::Instant::now();
     let word = std::env::args().nth(1).unwrap_or_default();
     if word == "--version" {

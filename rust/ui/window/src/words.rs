@@ -20,6 +20,8 @@ galaius_ui_core::words! {
         off: "Désactivé", "Off";
         connect: "Connecter", "Connect";
         settings: "Réglages", "Settings";
+        no_graphics: "Ce navigateur n’a pas de quoi dessiner Galaius ici : ses graphismes sont coupés.", "This browser cannot draw Galaius here: its graphics are off.";
+        open_web_page: "Ouvrir la page web", "Open the web page";
         choose_item: "Choisissez ce que vous voulez lire.", "Choose what to read.";
         back_to_for_you: "Retour à Pour vous", "Back to For you";
         delete: "Supprimer", "Delete";
@@ -87,6 +89,7 @@ galaius_ui_core::words! {
         stopping: "Arrêt…", "Stopping…";
         not_stopped: "L’agent n’a pas été arrêté : {}", "The agent was not stopped: {}";
         file_not_read: "Le fichier « {} » n’a pas pu être lu.", "The file “{}” could not be read.";
+        pasted: "Image collée", "Pasted picture";
         sent: "Envoyé", "Sent";
         send: "Envoyer", "Send";
         reopen: "Rouvrir la page", "Open the page again";
