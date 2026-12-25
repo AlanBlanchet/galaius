@@ -11,7 +11,8 @@
 //!   same process over, in this runtime, and says the result (`wait`).
 //! - galaius's own command lines, never typed (`resident`): `line wait` / `line gate`, the waiter holding a queued spawn's
 //!   place, which starts the Python full waiter only once its gates let the run start (`waiter`); `hub serve`, this
-//!   computer's dispatcher (`dispatch::hub`); `hub park`, the Python one while it only waits (`dispatch::park`).
+//!   computer's dispatcher (`dispatch::hub`); `hub park`, the Python one while it only waits (`dispatch::park`); `mcp relay`, one MCP client's side of this
+//!   computer's tool server (`mcp::relay`), and `mcp serve`, that server, the Python one behind it (`mcp::serve`).
 
 mod runtime;
 
@@ -26,6 +27,8 @@ mod gate;
 #[cfg(target_os = "linux")]
 mod line;
 #[cfg(target_os = "linux")]
+mod mcp;
+#[cfg(target_os = "linux")]
 mod memory;
 #[cfg(target_os = "linux")]
 mod places;
@@ -33,8 +36,6 @@ mod places;
 mod process;
 #[cfg(target_os = "linux")]
 mod records;
-#[cfg(target_os = "linux")]
-mod relay;
 #[cfg(target_os = "linux")]
 mod resident;
 #[cfg(target_os = "linux")]
@@ -58,7 +59,7 @@ fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Started by galaius from the active runtime: these need no Python CLI beside the program.
     #[cfg(target_os = "linux")]
-    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, dispatch::hub::Serve, dispatch::park::Park, relay::McpRelay) {
+    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, dispatch::hub::Serve, dispatch::park::Park, mcp::relay::McpRelay, mcp::serve::McpServe) {
         return code;
     }
     let runtime = match Runtime::here() {

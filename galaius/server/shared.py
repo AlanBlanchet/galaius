@@ -34,13 +34,15 @@ from galaius.agents.limits.ceiling import Ceiling, contained
 from galaius.config.switches import switched
 from galaius.config.user import UserConfig
 from galaius.mcp.endpoint import SharedEndpoint
-from galaius.mcp_relay import HELLO, SWITCH, Endpoint
+from galaius.mcp_relay import HELLO, REST, SWITCH, Endpoint
 from galaius.host.processes import share_malloc_arenas
 from galaius.server import browser_sandbox
 from galaius.server.core import CONNECTION, _auto_session_names, _lifespan, _sessions, mcp
 from galaius.upgrade.store import Runtime, RuntimeStore
 
 _log = logging.getLogger("galaius.shared")
+#: Longest line a client may send: a tool call carrying a report or a page. asyncio's own limit, 64 KiB, ended the connection.
+LINE_MAX = 64 << 20
 
 
 def listed(store: RuntimeStore, runtime: Runtime, pid: int) -> None:
@@ -65,6 +67,10 @@ class SharedServerSettings(BaseModel):
     retire_mb: int = 450
     #: Seconds between two looks at the runtime pointer, the clients and the release schedule.
     tick_seconds: float = 1.0
+    #: Seconds a connection from the native server stays with nothing asked and nothing held (`REST`), and how long this server then
+    #: stays with no client.
+    rest_seconds: float = 300.0
+    rested_seconds: float = 60.0
     #: Seconds a connection has to say hello.
     hello_seconds: float = 10.0
     #: What a release check claims before it runs (the check sets the real next one).
@@ -87,9 +93,12 @@ class Connection:
         self.in_flight: set[str] = set()
         self.moving = False
         self.inbound: anyio.abc.ObjectSendStream | None = None
+        #: Its hello says it may be told to rest (`REST`), and when a message last went either way.
+        self.rests, self.heard = False, time.monotonic()
 
     def track(self, body: dict, inbound: bool) -> None:
         """Keep `in_flight` current with one message: a request opens its id on its side, an answer closes it."""
+        self.heard = time.monotonic()
         if "id" not in body:
             return
         asking = "method" in body
@@ -112,6 +121,7 @@ class Connection:
         body = json.loads(raw)
         if body.get("method") != HELLO:
             raise ValueError(f"expected {HELLO}, got {body.get('method')!r}")
+        self.rests = body["params"].get("rests") is True
         runtime = body["params"].get("runtime")
         return Caller.model_validate(body["params"]), (Path(runtime) if isinstance(runtime, str) and runtime else None)
 
@@ -160,13 +170,14 @@ class Connection:
                 self.writer.write(json.dumps(body, separators=(",", ":")).encode() + b"\n")
                 await self.writer.drain()
 
-    async def move(self, endpoint: Endpoint) -> None:
-        """Tell the relay to move to `endpoint` and run nothing more of it here: only while it is still quiet
+    async def move(self, endpoint: Endpoint | None) -> None:
+        """Tell the relay to move to `endpoint` (None: to rest) and run nothing more of it here: only while it is still quiet
         and holds nothing, decided with no await before `moving` (a request read meanwhile would run twice)."""
         if self.moving or not self.quiet() or self.holds():
             return
         self.moving = True
-        self.writer.write(json.dumps({"jsonrpc": "2.0", "method": SWITCH, "params": endpoint.dumped()}).encode() + b"\n")
+        said = {"method": REST} if endpoint is None else {"method": SWITCH, "params": endpoint.dumped()}
+        self.writer.write(json.dumps({"jsonrpc": "2.0", **said}).encode() + b"\n")
         await self.writer.drain()
         await self.inbound.aclose()  # its session ends: nothing it sent later runs here
 
@@ -184,8 +195,10 @@ class SharedServer:
         #: When it last started one, or itself started.
         self.renewed_at = time.monotonic()
         self.checker = None
-        #: The newer runtime whose server answered: quiet connections move there.
-        self.verified: Path | None = None
+        #: The newer runtime whose server answered, and where: quiet connections move there.
+        self.verified: tuple[Path, Endpoint] | None = None
+        #: Its last client came from the native server, which starts another at the first need.
+        self.rested = False
         #: When each newer runtime's server last did not answer.
         self.refused: dict[Path, float] = {}
 
@@ -205,7 +218,7 @@ class SharedServer:
         async with _lifespan(mcp):
             Endpoint.private_folder(str(self.socket))
             self.socket.unlink(missing_ok=True)
-            listener = await asyncio.start_unix_server(self._accept, path=str(self.socket))
+            listener = await asyncio.start_unix_server(self._accept, path=str(self.socket), limit=LINE_MAX)
             os.chmod(self.socket, 0o600)
             bound = self.socket.stat().st_ino
             _log.info("galaius MCP server for %s listening on %s", Runtime.own().label(), self.socket)
@@ -234,7 +247,8 @@ class SharedServer:
         if self.connections:
             self.idle_since = time.monotonic()
             return False
-        return time.monotonic() - self.idle_since > (self.settings.outdated_seconds if self.replaced or self.outdated() else self.settings.idle_seconds)
+        waits = self.settings
+        return time.monotonic() - self.idle_since > (waits.outdated_seconds if self.replaced or self.outdated() else waits.rested_seconds if self.rested else waits.idle_seconds)
 
     async def follow_active(self) -> Endpoint | None:
         """Where quiet connections move: the active runtime's shared server, once it answers; None while this
@@ -242,23 +256,24 @@ class SharedServer:
         server does not answer (asked again after `start_seconds`). Its clients then stay here: a server never
         moves the runtime pointer, the upgrade's own checks judge a build."""
         active, now = self.store.active(), time.monotonic()
-        site = active.site_packages
-        if active.path == Runtime.own().path or site is None or not (site / "galaius" / "server" / "shared.py").is_file():
+        if active.path == Runtime.own().path or now - self.refused.get(active.path, -self.settings.start_seconds) < self.settings.start_seconds:
             return None
-        endpoint = SharedEndpoint.of(active)
-        if self.verified != active.path:
-            if now - self.refused.get(active.path, -self.settings.start_seconds) < self.settings.start_seconds:
-                return None
+        if self.verified is None or self.verified[0] != active.path:
             try:
-                await asyncio.to_thread(lambda: endpoint.connect(self.settings.start_seconds).close())
+                endpoint = await asyncio.to_thread(SharedEndpoint.active_elsewhere, self.store, self.settings.start_seconds)
             except OSError as error:
                 self.refused[active.path] = now
                 _log.warning("the active runtime's MCP server did not answer (%s): clients stay here", error)
                 return None
-            self.verified = active.path
-        return endpoint
+            if endpoint is None:
+                return None
+            self.verified = active.path, endpoint
+        return self.verified[1]
 
     async def move_quiet(self) -> None:
+        for connection in list(self.connections):
+            if connection.rests and time.monotonic() - connection.heard > self.settings.rest_seconds:
+                await connection.move(None)
         if not self.connections or (endpoint := await self.follow_active() or (self.own_endpoint() if self.replaced else None)) is None:
             return  # no client to move: an outdated server simply leaves (`done`)
         for connection in list(self.connections):
@@ -266,7 +281,7 @@ class SharedServer:
 
     def own_endpoint(self) -> Endpoint:
         """Where this server's own runtime listens, started as this process was."""
-        return Endpoint(socket=str(self.socket), start=contained(list(sys.orig_argv), shared=True), log=SharedEndpoint.of(Runtime.own()).log)
+        return Endpoint(socket=str(self.socket), start=contained(list(sys.orig_argv), shared=True), log=SharedEndpoint.python_of(Runtime.own()).log)
 
     def outgrown(self) -> bool:
         """Past `retire_mb`, for longer than one takes to start, with nothing here a new client would ask a fresh server for: no
@@ -300,6 +315,7 @@ class SharedServer:
             _log.warning("a client connection ended: %s", error)
         finally:
             self.connections.discard(connection)
+            self.rested = connection.rests
 
 
 @asynccontextmanager

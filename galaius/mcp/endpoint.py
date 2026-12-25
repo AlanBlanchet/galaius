@@ -12,7 +12,7 @@ from typing import NoReturn
 
 from galaius import mcp_relay
 
-from galaius.agents.limits.ceiling import contained
+from galaius.agents.limits.ceiling import Ceiling, contained
 from galaius.config.switches import switched
 from galaius.host.front import answers, front_beside
 from galaius.mcp.announcement import GatewayServed, McpAnnouncement
@@ -26,9 +26,39 @@ from galaius.upgrade.supervisor import RelayHandover
 class SharedEndpoint:
     """Where a runtime's shared server listens and how a relay starts it (`galaius.mcp_relay.Endpoint`)."""
 
+    @classmethod
+    def of(cls, runtime: Runtime) -> Endpoint:
+        """Where `runtime`'s clients connect: its native server where asked for (`native_mcp_relay`), the Python one behind it, else
+        the Python one."""
+        python = cls.python_of(runtime)
+        if not switched("native_mcp_relay") or (native := front_beside(runtime.python)) is None or not answers(native, "mcp", "serve"):
+            return python
+        return cls.native_of(python, native, runtime.path, [str(runtime.python), "-I", "-m", "galaius.mcp.endpoint"])
+
     @staticmethod
-    def of(runtime: Runtime) -> Endpoint:
-        """The endpoint of `runtime`'s server for this user and agents folder (a probe's own folder gets its own server)."""
+    def native_of(python: Endpoint, native: str, runtime: Path, follow: list[str]) -> Endpoint:
+        """The program `native` serving in front of `python` (`rust/front`, `mcp serve`), in a socket of its own: a client that does not
+        use it still finds the Python one. `follow` prints where the active runtime's clients connect (`active_elsewhere`)."""
+        beside = Path(python.socket)
+        socket = str(beside.with_name(f"native-{beside.name}"))
+        server = {"socket": socket, "python": python.dumped(), "runtime": str(runtime), "follow": follow, "score": Ceiling.shared_score()}
+        return Endpoint(socket=socket, start=contained([native, "mcp", "serve", json.dumps(server)], shared=True), log=python.log, native=True)
+
+    @classmethod
+    def active_elsewhere(cls, store: RuntimeStore, wait: float) -> Endpoint | None:
+        """Where the active runtime's clients connect, once its server answers within `wait` (OSError when it does not); None while this
+        runtime is the active one, or the active one has no shared server (an older build)."""
+        active = store.active()
+        site = active.site_packages
+        if active.path == Runtime.own().path or site is None or not (site / "galaius" / "server" / "shared.py").is_file():
+            return None
+        endpoint = cls.of(active)
+        endpoint.connect(wait).close()
+        return endpoint
+
+    @staticmethod
+    def python_of(runtime: Runtime) -> Endpoint:
+        """The endpoint of `runtime`'s Python server for this user and agents folder (a probe's own folder gets its own server)."""
         key = hashlib.sha256(f"{runtime.path}\0{UserPaths.agents()}".encode()).hexdigest()[:16]
         runtime_folder = os.environ.get("XDG_RUNTIME_DIR")
         folder = Path(runtime_folder) / "galaius" if runtime_folder else Path.home() / ".galaius" / "run"
@@ -80,3 +110,11 @@ class SharedEndpoint:
         carried = [] if handover is None else [handover.model_dump_json()]  # the client's session, picked up as the relay's own
         program = cls.program(runtime)
         os.execv(program[0], [*program, json.dumps(cls.for_client(runtime).dumped()), *carried])
+
+
+if __name__ == "__main__":
+    try:
+        found = SharedEndpoint.active_elsewhere(RuntimeStore.default(), 60.0)
+    except OSError as error:
+        sys.exit(f"the active runtime's MCP server did not answer ({error}): clients stay here")
+    print("null" if found is None else json.dumps(found.dumped()))
