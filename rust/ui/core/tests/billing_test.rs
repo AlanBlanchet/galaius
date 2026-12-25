@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Duration, TimeZone as _, Utc};
-use galaius_ui_core::billing::{agent_keys, cards, on_plan, percent, stands, stop, Account, HeldKey, Login, PaidUse, Policy, Stands, Subscription, Tried, Why};
+use galaius_ui_core::billing::{agent_keys, cards, on_plan, percent, signed_in, stands, stop, Account, HeldKey, Login, PaidUse, Policy, Stands, Subscription, Tried, Why};
 use serde_json::{json, Value};
 
 fn now() -> DateTime<Utc> {
@@ -43,6 +43,7 @@ fn a_row_says_one_state() {
         (week(96.0), json!({}), Stands::Aside, "past his rule, another one has room"),
         (week(50.0), json!({ "limits": { "weekly_percent": 40.0 } }), Stands::Held, "his own stop"),
         (family, json!({}), Stands::Limit(Some("weekly_fable".into()), None), "a family's end is said"),
+        (json!([{ "window": "weekly", "used_percent": 60.0, "observed_at": now() }, { "window": "weekly_fable", "used_percent": 100.0 }]), json!({ "tried": { "outcome": "limit_reached", "at": past } }), Stands::Limit(Some("weekly_fable".into()), None), "the limit it met is over, a family's is not"),
         (week(5.0), json!({ "tried": { "outcome": "limit_reached", "at": past } }), Stands::Ready, "read since, under its limit"),
         (week(5.0), json!({ "tried": { "outcome": "failed", "detail": "402 payment", "at": past } }), Stands::Refused(Why::PlanNeeded), "its vendor's answer"),
         (week(5.0), json!({ "tried": { "outcome": "failed", "detail": "tool intent: no tools", "at": past } }), Stands::Ready, "never sent"),
@@ -78,6 +79,21 @@ fn an_account_is_one_row_however_many_logins_reach_it() {
     assert_eq!(stands(&rows[0], &rows, None, &["codex".into()], true, now()), Stands::ProgramOff);
     let unread = cards(None, &subscriptions, &[]);
     assert_eq!(stands(&unread[0], &unread, None, &[], true, now()), Stands::Reading);
+}
+
+#[test]
+fn a_vendor_reached_by_key_has_no_sign_in_row_and_covers_nothing() {
+    let logins: Vec<Login> = serde_json::from_value(json!([
+        { "provider": { "id": "anthropic", "program": { "provider": "claude", "sign_in": { "flow": "paste_code" } } }, "keys": [] },
+        { "provider": { "id": "gemini", "program": null, "api": { "plan": false } }, "keys": [] },
+        { "provider": { "id": "mistral", "program": null, "api": { "plan": true } }, "keys": [] },
+    ]))
+    .unwrap();
+    let held = |provider: &str| serde_json::from_value::<Subscription>(json!({ "id": provider, "provider": provider, "email": "a@x.org" })).unwrap();
+    let rows = signed_in(cards(None, &[held("claude"), held("gemini"), held("mistral")], &[]), &logins);
+    assert_eq!(rows.iter().map(|row| row.provider.as_str()).collect::<Vec<_>>(), ["claude"]);
+    // A gemini program on a computer is no plan: his key there is still paid per use.
+    assert_eq!(on_plan(["claude", "gemini", "mistral"], &logins), ["claude", "mistral"]);
 }
 
 #[test]

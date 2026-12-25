@@ -387,7 +387,7 @@ def turn_opener(message: Mapping[str, object], *, askers: Collection[str], by_ag
     sender, relation_ = str(message.get("from_run") or ""), message.get("relation")
     if message.get("reports") or relation_ in (Relation.REPORT, Relation.REPORT_ASKING):
         return "report"
-    if sender in reg.SYSTEM_SENDERS or str(message.get("text") or "").startswith(reg.RESUME_BRIEF):
+    if sender in reg.SYSTEM_SENDERS or str(message.get("text") or "").startswith(reg.SYSTEM_BRIEFS):
         return "continuation"
     if sender not in askers and by_agent(sender):
         return "peer"

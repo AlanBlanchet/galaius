@@ -117,8 +117,8 @@ class RunRow(BaseModel):
 OPERATOR = "operator"
 #: The id a message the person typed in the web app keeps end to end (`agents send --message-id`: the app's own outbox row, a hyphenated
 #: uuid); a command's own messages carry 32 hex digits. The one mark that tells his words from an agent's `agents send`.
-#: What the runtime itself sends a run under the same id shape, never his words (`registry.RESUME_BRIEF`).
-SYSTEM_MESSAGES = ("Resumed after your run was cut",)   # a test holds it equal to the start of `registry.RESUME_BRIEF`
+#: What the runtime itself sends a run under the same id shape, never his words (`registry.SYSTEM_BRIEFS`).
+SYSTEM_MESSAGES = ("Resumed after your run was cut", "Your previous turn got no response from the model")   # a test holds each equal to the start of its `registry.SYSTEM_BRIEFS`
 #: How far before `since` his messages are read, for the ask a message raises again (`FRUSTRATION`'s repeat rule).
 REPEAT_LOOKBACK = 14 * 86400.0
 WEB_MESSAGE_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")

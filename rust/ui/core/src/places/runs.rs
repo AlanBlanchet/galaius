@@ -136,7 +136,8 @@ impl Run {
         Conversation {
             state: self.state,
             started_at: instant(self.started_at).unwrap_or(named.started_at),
-            updated_at: self.finished_at.or(Some(self.started_at)).and_then(instant).unwrap_or(named.updated_at),
+            // At work, it moves now, whenever it began.
+            updated_at: self.finished_at.or(self.state.ended().then_some(self.started_at)).and_then(instant).unwrap_or(named.updated_at),
             last: self.title.clone(),
             machine_id: self.machine_id.clone(),
             machine_name: self.machine_name.clone(),

@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 
 use super::super::teams::TeamWords as _;
 use super::super::roster::{amends, saved};
-use super::{above, agent_tile, Library, Says as _, PROMPTS};
+use super::{above, agent_tile, called, Library, Says as _, PROMPTS};
 use crate::sheet::{finds, Act, After, Errand, Face, Field, Item, Key, On, Over, Page, Part, Question, Shape, Word, Writing};
 use crate::view::day;
 use crate::words::{fill, Language};
@@ -89,7 +89,7 @@ pub fn page(on: &On<Library>, key: &PromptKey, page: &mut Page<Library>) {
     page.above = vec![above(language), Key::new(language.prompts(), Act::go(PROMPTS))];
     let held = data.prompts.get(key);
     let listed = data.pages.values().flat_map(|page| &page.items).find(|item| item.key.as_ref() == Some(key));
-    page.title = listed.map(|item| item.name.clone()).or_else(|| held.map(|prompt| prompt.name.clone())).filter(|name| !name.is_empty()).unwrap_or_else(|| key.slug.clone());
+    page.title = called(Some(key), listed.map(|item| &item.name).or(held.map(|prompt| &prompt.name)).map_or("", String::as_str), &data.book, language);
     page.note.extend(listed.map(|item| Word::quiet(fill(language.in_tokens(), tokens(item.tokens, language)))));
     page.parts.extend(super::super::teams::said(on));
     let Some(prompt) = held else {

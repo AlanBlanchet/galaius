@@ -295,8 +295,13 @@ class MessageTurn(QueuedTurn):
         message = reg.message_for(run.run_id, message_id)
         if message is None:
             return None
-        text = (message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run))) + handed_lines(message.files, run.run_id, run.fence)
-        return "\n\n".join(part for part in (None if mid_turn else card(run), heading(message, run, mid_turn=mid_turn), self._inline(run, text)) if part)
+        return "\n\n".join(part for part in (None if mid_turn else card(run), heading(message, run, mid_turn=mid_turn),
+                                               self.said(run, message, native_images=native_images)) if part)
+
+    def said(self, run: reg.AgentRun, message: AgentEvent, *, native_images: bool = False) -> str:
+        """The words of `message`, its transcript entry, as a turn of `run` takes them: its images and files named, no heading."""
+        text = message.text if native_images else reg.RunMedia.mentioned(message.text, self.shown(run))
+        return self._inline(run, text + handed_lines(message.files, run.run_id, run.fence))
 
     def _inline(self, run: reg.AgentRun, text: str) -> str:
         """`text` as its turn takes it: whole up to `limit`, or for a fenced run (its sandbox shows none of galaius's own
@@ -1437,15 +1442,74 @@ READ: frozenset[QueueState] = frozenset({"running", "replied", "uncertain"})
 
 
 def read_ids(run_id: str) -> list[str]:
-    """The message ids (`QueueItem.message_id`) its agent has read (`READ`), the latest read first."""
-    read = [item for item in items(run_id) if item.state in READ]
+    """The message ids (`QueueItem.message_id`) its agent has read (`READ`, or handed to a turn its provider never responded
+    to), the latest read first."""
+    read = [item for item in items(run_id) if item.state in READ or item.error == NO_RESPONSE]
     return [item.message_id for item in sorted(read, key=lambda item: item.started_at or item.enqueued_at, reverse=True)]
+
+
+#: What an item is settled with when its turn got no response from its provider and did nothing (`registry.no_response`): read by
+#: that turn, still to answer. It is no message that never reached its agent (`failed_items`): the run's next turn answers it.
+NO_RESPONSE = "the model did not respond"
+#: How the id of a run's own « answer it now » opens (`MachineAgents.resume_paused`): it asks nothing by itself.
+RETRY_ID = "no-response-"
+
+
+def unanswered_locked(run_id: str) -> list[QueueItem]:
+    """The messages of `run_id` no turn answered, oldest first, while the caller owns its lock: each opened a turn its provider
+    never responded to (`NO_RESPONSE`), and no turn has replied since (`_answered_locked`)."""
+    return [item for item in _items(_state(run_id)) if _still_asks(item)]
+
+
+def _still_asks(item: QueueItem) -> bool:
+    return item.state == "failed" and item.error == NO_RESPONSE and not item.message_id.startswith(RETRY_ID)
+
+
+def _unanswered_words_locked(run: reg.AgentRun, opening: QueueItem) -> str | None:
+    """What the turn `opening` starts reads ahead of its own message when the turn before it got no response: that it did nothing, and
+    each message it left unanswered, whole; None: nothing is. One turn then answers them all. His same words sent again are said once."""
+    words = {opening.message_id: said.text} if (said := reg.message_for(run.run_id, opening.message_id)) is not None else {}
+    asked: list[str] = []
+    for item in unanswered_locked(run.run_id):
+        message = reg.message_for(run.run_id, item.message_id)
+        if message is None or message.text in words.values() or not isinstance(item.turn, MessageTurn):
+            continue
+        words[item.message_id] = message.text
+        asked.append("\n\n".join(part for part in (heading(message, run, mid_turn=False), item.turn.said(run, message)) if part))
+    retry = opening.message_id.startswith(RETRY_ID)
+    if run.task and reg.no_response(run) and not any(event.kind == "done" for event in reg.StreamReader(run.run_id)):
+        # Its first brief, which no message carried, is unanswered too.
+        asked.insert(0, reg.RunMedia.mentioned(run.task, tuple(reg.RunMedia.path(run.run_id, name) for name in run.media)))
+    if retry:   # its own words are the line
+        return "\n\n".join(asked) or None
+    return "\n\n".join((reg.NO_RESPONSE_BRIEF, *asked, NEXT_MESSAGE)) if asked else None
+
+
+#: What stands between the messages a turn takes up again and the one that opened it.
+NEXT_MESSAGE = "And the message that came since, to answer in this same turn:"
+
+
+def _answered_locked(run_id: str) -> None:
+    """A turn of `run_id` replied, while the caller owns its lock: it answered what the turns before it left unanswered
+    (`_unanswered_words_locked`), so none is answered again."""
+    _rewrite_locked(run_id, _state(run_id), lambda item: item.model_copy(update={"state": "replied", "error": ""}) if _still_asks(item) else None)
+
+
+def _superseded_locked(run_id: str, item: QueueItem) -> bool:
+    """Whether `item`, this computer's own « answer it now », is let go for a message that came after it, while the caller owns the
+    run lock: that message's turn takes the unanswered ones up (`_unanswered_words_locked`), so one turn answers all."""
+    if not item.message_id.startswith(RETRY_ID) or not any(
+            other.state == "pending" and other.id != item.id and isinstance(other.turn, MessageTurn) for other in _items(_state(run_id))):
+        return False
+    _replace_item_locked(run_id, item.id, state="cancelled", finished_at=time.time(), error="a later message's turn answers what it asked")
+    return True
 
 
 def failed_items(run_id: str) -> list[QueueItem]:
     """The person's messages its run could not open a turn for, or whose turn ended before it replied (`failed`), the
-    latest first: what the web says was not delivered, and sends again ahead of his next message (`rearm_locked`)."""
-    failed = [item for item in items(run_id) if item.state == "failed" and item.sender == reg.PERSON_SENDER]
+    latest first: what the web says was not delivered, and sends again ahead of his next message (`rearm_locked`). Never one its
+    agent was handed and the model did not respond to (`NO_RESPONSE`)."""
+    failed = [item for item in items(run_id) if item.state == "failed" and item.sender == reg.PERSON_SENDER and item.error != NO_RESPONSE]
     return sorted(failed, key=lambda item: item.finished_at or item.enqueued_at, reverse=True)
 
 
@@ -1654,6 +1718,8 @@ def settle(run_id: str, item: QueueItem, code: int) -> None:
     One whose CLI exited non-zero is replied when its turn answered all the same; tried again (`_again_locked`) when it
     died having answered and done nothing; refused by a provider limit before it did anything, it is sent again at once on
     the next model (`_fall_back_locked`), failed only once none answers; else failed, and a child that died saying nothing fails the run's turn."""
+    if _settle_unanswered(run_id, item):
+        return
     events = _attempt_events(run_id, item)
     attempt_state, attempt_error = _classify_attempt(item, events)
     # A limit is the vendor's word on the result line, whatever the exit code (the CLI's recorded refusals all exit 1; a wrapper or a
@@ -1676,6 +1742,8 @@ def settle(run_id: str, item: QueueItem, code: int) -> None:
                        for event in events)
         if not limited and said is not None and said.kind == "error" and (cut := reg.get_run(run_id)) is not None and _login_cut(cut, said.text):
             limited = True   # a refused login is a refusal of that login like a limit: the same turn goes on elsewhere (`_fall_back_locked`)
+        # Its provider went silent on a turn that had begun (one that had not is settled above): that turn's own failure, not sent again.
+        silent = said is not None and said.kind == "error" and (ended := reg.get_run(run_id)) is not None and provider_for(ended.provider).gave_no_response(said.text)
         if limited and not (stopped or answered) and (refused := reg.get_run(run_id)) is not None:
             usage_asks.read_for_resume(refused, refused=True)   # outside the lock: the walk below judges every login read
         with reg.record_lock(run_id):
@@ -1684,7 +1752,7 @@ def settle(run_id: str, item: QueueItem, code: int) -> None:
                 return
             if limited and not (stopped or answered) and _fall_back_locked(run_id, current, reg.get_run(run_id), said.text):
                 return
-            if not (stopped or answered or limited) and _again_locked(run_id, current, error):
+            if not (stopped or answered or limited or silent) and _again_locked(run_id, current, error):
                 return
             _replace_item_locked(run_id, item.id, state="failed", finished_at=time.time(), error=error)
             if not stopped and (said is None or said.kind != "error" or not said.text.strip()):
@@ -1695,7 +1763,24 @@ def settle(run_id: str, item: QueueItem, code: int) -> None:
         current = item_locked(run_id, item.id)
         if current is not None and current.state == "running":
             _replace_item_locked(run_id, item.id, state=attempt_state, finished_at=time.time(), error=attempt_error)
+            if attempt_state == "replied" and isinstance(item.turn, MessageTurn):
+                _answered_locked(run_id)
         reg.end_resume_locked(run_id)
+
+
+def _settle_unanswered(run_id: str, item: QueueItem) -> bool:
+    """`item` settled as unanswered (`NO_RESPONSE`) when the turn it opened got no response from its provider and did nothing: the run
+    is then a cut one, which comes back by itself (`registry.cut_resume`) or on the next message, its turn taking `item` up again;
+    never sent again here, beside that. False: another ending, this one's own to settle."""
+    run = reg.get_run(run_id)   # it still reads `starting` here, `item` in flight: its stream alone says how its turn ended, never its status
+    if run is None or run.stopped_by is not None or run.held_at is not None or not reg.no_response(run):
+        return False
+    with reg.record_lock(run_id):
+        current = item_locked(run_id, item.id)
+        if current is not None and current.state == "running":
+            _replace_item_locked(run_id, item.id, state="failed", finished_at=time.time(), error=NO_RESPONSE)
+        reg.end_resume_locked(run_id)
+    return True
 
 
 def _hand_on_locked(run_id: str) -> None:
@@ -1829,6 +1914,8 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                     # before replaying the message.
                     recover = (running, run)
                     item = None
+                elif _superseded_locked(run_id, pending):
+                    continue
                 elif not _due(pending):
                     # Its pause before the next try (`RESUME_BACKOFF`); the run reads at work meanwhile (`_again_locked`).
                     item, pause = None, max(pending.not_before - time.time(), _POLL_SECONDS)
@@ -1873,6 +1960,8 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                             owes = prompt is not None and isinstance(item.turn, MessageTurn) and (known is None or known.refused is None)
                             if owes and (note := withdrawn_note_locked(run_id)):
                                 prompt = f"{note}\n\n{prompt}"
+                            if owes and (unanswered := _unanswered_words_locked(run, item)):
+                                prompt = f"{prompt}\n\n{unanswered}" if item.message_id.startswith(RETRY_ID) else f"{unanswered}\n\n{prompt}"
                             if owes and run_id in _FREED:
                                 _FREED.discard(run_id)
                                 prompt = f"{FREED_NOTE}\n\n{prompt}"
@@ -1984,6 +2073,8 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                 continue
             if recover is not None:
                 recovered_item, _ = recover
+                if _settle_unanswered(run_id, recovered_item):
+                    continue
                 recovered_events = _attempt_events(run_id, recovered_item)
                 attempt_state, attempt_error = _classify_attempt(recovered_item, recovered_events)
                 with reg.record_lock(run_id):
@@ -1998,6 +2089,8 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                                 run_id, current.id, state=attempt_state,
                                 finished_at=time.time(), error=attempt_error,
                             )
+                            if attempt_state == "replied" and isinstance(current.turn, MessageTurn):
+                                _answered_locked(run_id)
                     if attempt_state is not None:
                         reg.end_resume_locked(run_id)
                 continue
@@ -2055,6 +2148,10 @@ async def wait_for_item(run_id: str, item_id: str) -> QueueItem | None:
     recovery_attempted = False
     while True:
         current = item(run_id, item_id)
+        if current is not None and _still_asks(current) and (run := reg.get_run(run_id)) is not None and (
+                run.status in ("starting", "running", "waiting") or reg.self_resuming(run)):
+            await asyncio.sleep(1.0)   # the model did not respond, and this computer asks it again: no answer to give yet
+            continue
         if current is None or current.state in {"handed", "replied", "failed", "cancelled", "uncertain"}:
             return current
         try:

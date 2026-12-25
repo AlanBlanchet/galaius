@@ -43,7 +43,7 @@ from galaius_core import AGENT_PROGRAMS, KEY_HARNESS, AgentMedia, AgentProgram, 
 
 from galaius import installed_version
 from galaius.agents.catalog.entries import AgentCatalog
-from galaius.agents.transport.events import HARNESS_INPUT, AgentEvent, CompactionTrigger, RunCut, UsageLedger, instant, stream_lines
+from galaius.agents.transport.events import HARNESS_INPUT, MODEL_ITEM, AgentEvent, CompactionTrigger, RunCut, UsageLedger, instant, stream_lines
 from galaius.usage_dialects import UsageDialect
 from galaius.agents.limits import held, login_accounts
 from galaius.agents.limits.quota import OVERLOADED as _OVERLOADED, POOLS, REFUSAL, ModelPool
@@ -721,6 +721,17 @@ class AgentProvider(ABC):
     #: What a turn says when its provider's API answered that it could not take it (`RunCut.overloaded`): `quota.OVERLOADED`, read in one
     #: place; a status the program gave decides first (`CUT_STATUS`).
     OVERLOADED: ClassVar[re.Pattern[str]] = _OVERLOADED
+    #: What a turn says when its provider took the request and never answered it, or stopped before answering (`gave_no_response`): each
+    #: program's own sentences, recorded on the program itself against a server that stays silent or hangs up (2026-12-25).
+    #: Never a `RunCut`: the same words after a tool call are that turn's own failure, so only `registry.cut_cause`, which knows whether
+    #: the turn produced anything, reads a cut in them. The common words: a request timed out, no response.
+    NO_RESPONSE: ClassVar[re.Pattern[str]] = re.compile(r"\bno response from (?:the )?API\b|\brequest timed out\b", re.IGNORECASE)
+
+    @classmethod
+    def gave_no_response(cls, text: str) -> bool:
+        """Whether a failed turn saying `text` says its provider never answered (`NO_RESPONSE`)."""
+        return cls.NO_RESPONSE.search(text) is not None
+
     #: The words a failed turn says each cut in when its program gives no status (`cut_of`), checked in order: a usage
     #: refusal first — one is answered by the vendor's own server, so it reached it.
     cut_words: ClassVar[Mapping[RunCut, re.Pattern[str]]] = {RunCut.usage_limit: REFUSAL, RunCut.network_lost: NETWORK_LOST, RunCut.overloaded: OVERLOADED}
@@ -1248,6 +1259,9 @@ class ClaudeCodeProvider(AgentProvider):
     """
 
     program = AGENT_PROGRAMS["claude"]
+    #: Claude Code 2.1.351: « API Error: No response from API (waited 6m, then 10m on the retry). … », « Request timed out. If the API is slow
+    #: to answer … », « … Connection to the API was lost (… », « Stream idle timeout - no chunks received ».
+    NO_RESPONSE = re.compile(rf"{AgentProvider.NO_RESPONSE.pattern}|\bconnection to the API was lost\b|\bstream idle timeout - no chunks received\b", re.IGNORECASE)
     exact_tools = True   # `--agents` tools, `--allowedTools`, `--disallowedTools`: the full list, enforced by the CLI
     fenced = FencedCli(folder=".claude", read=(".credentials.json", "settings.json", "CLAUDE.md", "agents", "rules", "skills", "commands", "hooks", "plugins"),
                        sign_in={".credentials.json": (), ".claude.json": ("primaryApiKey",)},
@@ -2409,6 +2423,11 @@ class CodexProvider(AgentProvider):
     """
 
     program = AGENT_PROGRAMS["codex"]
+    #: Codex 0.155.1, its `turn.failed` after its own retries, each « stream disconnected before completion: … ». « error sending request »
+    #: is a provider that hung up: one it cannot connect to at all it waits for within its turn (« waiting for network »), never ending it.
+    #: What its provider answered comes behind the same opening (« … Unable to verify model access right now. »): no silence, not read here.
+    NO_RESPONSE = re.compile(rf"{AgentProvider.NO_RESPONSE.pattern}|\bidle timeout waiting for (?:SSE|websocket)\b"
+                             r"|\bclosed (?:by server )?before response\.completed\b|stream disconnected before completion: error sending request", re.IGNORECASE)
     #: `codex exec`'s `turn.completed.usage`: OpenAI's meaning, cached and cache-write tokens inside `input_tokens`.
     USAGE: ClassVar[UsageDialect] = UsageDialect(input=("input_tokens",), output=("output_tokens",), cache_read=("cached_input_tokens",),
                                                  cache_write=("cache_write_input_tokens",), whole_prompt=True)
@@ -3069,6 +3088,8 @@ class CodexProvider(AgentProvider):
                     tool_input=_clip(detail), text=_clip(detail) if completed else "",
                     status=("failed" if item.get("status") == "failed" else "completed") if completed else "running",
                 )
+            if item_type != "error":   # reasoning, a call to an MCP server, a web search: no event of its own kind, still the model's (`TurnOutput`)
+                return AgentEvent(kind="other", session_id=session_id, turn_id=turn_id, raw_type=MODEL_ITEM, text=_clip(line, 200))
         if kind == "turn.completed":
             # `usage` is the THREAD's cumulative total — a resumed `exec` reports every earlier
             # turn again (monotonic in all 615 recorded turns) — in OpenAI's meaning: cached and
@@ -3179,6 +3200,8 @@ class KeyProgramProvider(AgentProvider):
     row: ClassVar[Provider]
     binary = KEY_HARNESS
     can_resume = True
+    #: Vibe 3.1.0: « The model produced no output within 5 seconds » (its `api_timeout`), the turn's `infrastructure_failure`.
+    NO_RESPONSE = re.compile(rf"{AgentProvider.NO_RESPONSE.pattern}|\bmodel produced no output within\b", re.IGNORECASE)
     vocabulary = VIBE_VOCABULARY
     installers = {"posix": ProgramInstaller(url="https://mistral.ai/vibe/install.sh", hosts=frozenset({"mistral.ai"}), shell=("bash",), bin_dirs=("~/.local/bin",))}
     #: Vibe's built-in tools each role tool stands for: a role without it has them refused (`config`); a tool named

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::client::{decode, encode, said_of, Ask, Body, Error, Server};
 use crate::file::{ending, Shown};
+use crate::places::reach::Standing;
 use crate::platform::Reply;
 
 /// A thing the server lists whole.
@@ -108,6 +109,9 @@ impl Joined {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Anchor {
     pub run: String,
+    /// When it was told, on the conversation's clock (s).
+    #[serde(default)]
+    pub at: Option<f64>,
 }
 
 /// What waits on him, or that an agent wants him to see (`GET /v1/workspaces/{w}/for-you`).
@@ -160,6 +164,9 @@ pub struct Waiting {
     /// His own words answer it too.
     #[serde(default)]
     pub own_words: bool,
+    /// He opened it already: his conversation keeps it where it was told.
+    #[serde(default)]
+    pub read: bool,
     /// What answers it: `act` (he does something), `choice`, `words`.
     #[serde(default)]
     pub expects: String,
@@ -228,6 +235,16 @@ impl Waiting {
     /// its first words.
     pub fn side_line(&self) -> String {
         if self.what == "failure" { self.name().to_owned() } else { side_line(self.name()) }
+    }
+
+    /// When it was told (s).
+    pub fn told_at(&self) -> f64 {
+        self.anchor.as_ref().and_then(|anchor| anchor.at).unwrap_or_else(|| self.created_at.timestamp_millis() as f64 / 1000.0)
+    }
+
+    /// Its line in the conversation it was told in.
+    pub fn told_line(&self) -> String {
+        self.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| side_line(self.act.as_deref().unwrap_or(&self.text)))
     }
 
     /// What it is about, where its words do not begin with it.
@@ -408,6 +425,9 @@ pub struct Connector {
     /// The projects it is used in.
     #[serde(default)]
     pub used_in: Vec<Named>,
+    /// How it stands, once its account or its settings are read too (`reach::his`).
+    #[serde(skip)]
+    pub standing: Option<Standing>,
 }
 
 page!(ConnectorPage { connectors } of Connector);
@@ -420,9 +440,9 @@ impl Listed for Connector {
         &self.id
     }
 
-    /// Connected once, and no more.
+    /// It needs a press of his; before its account is read: connected once, and no more.
     fn waits(&self) -> bool {
-        !self.connected && self.account.is_some()
+        self.standing.as_ref().map_or(!self.connected && self.account.is_some(), |standing| standing.holds || standing.stands.asks())
     }
 }
 
@@ -480,7 +500,7 @@ pub struct SavedAs {
     pub provider: Option<String>,
 }
 
-/// A place his agents may read once he connects it: a mailbox, a drive, a bucket (`GET /v1/workspaces/{w}/data/sources`).
+/// A place his agents may read once he connects it: a mailbox, a drive, a bucket.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Source {
     pub id: String,
@@ -493,23 +513,15 @@ pub struct Source {
     pub setup: Option<String>,
     #[serde(default)]
     pub category: Option<String>,
+    /// The rights it is read and written with.
+    #[serde(default)]
+    pub rights: Vec<String>,
 }
 
 impl Source {
     /// Its short name: the service's own where one signs in to it.
     pub fn key(&self) -> &str {
         self.connection.as_ref().filter(|saved| saved.kind == "service_connector").and_then(|saved| saved.provider.as_deref()).unwrap_or(&self.id)
-    }
-}
-
-page!(SourcePage { catalog } of Source);
-
-impl Listed for Source {
-    type Page = SourcePage;
-    const PATH: &'static str = "data/sources";
-
-    fn id(&self) -> &str {
-        &self.id
     }
 }
 

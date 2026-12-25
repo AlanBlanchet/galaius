@@ -1,5 +1,8 @@
 //! What an organisation says it is: its name, its logo, and the company it is on paper.
 
+pub(super) mod integrations;
+pub(super) mod tokens;
+
 use std::rc::Rc;
 
 use galaius_ui_core::api::Bytes;

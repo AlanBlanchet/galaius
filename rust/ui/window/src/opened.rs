@@ -83,6 +83,8 @@ pub struct Opened {
     pub(crate) language: Language,
     reads: HisReads,
     item: Waiting,
+    /// It stands over a conversation, which its « Back » shows again.
+    pub(crate) within: bool,
     /// The answer he took.
     taken: Option<usize>,
     words: Entity<TextareaState>,
@@ -114,7 +116,7 @@ impl Opened {
         let write = if item.answers.is_empty() { language.your_answer() } else { language.other_answer() };
         let words = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).placeholder(write));
         // Opened: read, on every device of his.
-        if !item.waits() {
+        if !item.waits() && !item.read {
             let read = reads.ask(Answered { id: item.id.clone(), key: Some(SEEN.into()), text: None, workspace: reads.workspace().to_owned() });
             cx.spawn(async move |_, _| drop(read.await)).detach();
         }
@@ -126,6 +128,7 @@ impl Opened {
             language,
             reads,
             item,
+            within: false,
             taken: None,
             words,
             writing,
@@ -333,7 +336,7 @@ impl Render for Opened {
                     .pt(size.s8)
                     .flex()
                     .items_center()
-                    .child(key("back", IconName::ArrowLeft, language.back_to_for_you()).on_press(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Did::Back))))
+                    .child(key("back", IconName::ArrowLeft, if self.within { language.back_to_it() } else { language.back_to_for_you() }).on_press(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Did::Back))))
                     .child(div().flex_1())
                     .child(key("delete", IconName::Trash, language.delete()).on_press(cx.listener(|view, _: &ClickEvent, _, cx| cx.emit(Did::Thrown(view.item.id.clone()))))),
             )

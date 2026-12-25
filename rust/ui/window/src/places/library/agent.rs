@@ -71,7 +71,7 @@ fn runtime(name: &str, language: Language) -> &str {
 fn carried(one: &Carried, aside: &str, language: Language) -> Item<Library> {
     let act = one.key.as_ref().map_or(Act::Rest, |key| Act::go(key.address()));
     let words = vec![Word::quiet(aside), Word::of(Tone::Asks, one.reason.clone().unwrap_or_default())];
-    Item::Line(Line { title: one.name.clone(), words, aside: vec![Word::quiet(fill(language.in_tokens(), tokens(one.tokens, language)))], act, ..Line::default() })
+    Item::Line(Line { title: one.key.as_ref().map_or_else(|| one.name.clone(), |key| key.called(&one.name)), words, aside: vec![Word::quiet(fill(language.in_tokens(), tokens(one.tokens, language)))], act, ..Line::default() })
 }
 
 /// One change of an agent, sent under `key`.
