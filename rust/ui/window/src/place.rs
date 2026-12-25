@@ -18,6 +18,7 @@ impl Galaius {
         // The second frame begins once the first is drawn.
         window.on_next_frame(move |window, _| window.on_next_frame(move |_, _| app.say(&Said::Drawn)));
         cx.observe_window_activation(window, move |_, window, _| app.say(&Said::Front { front: window.is_window_active() })).detach();
+        crate::shell::stand::say(app, window, cx);
         let mut place = None;
         cx.observe(&cx.entity(), move |view, _, cx| {
             let now = view.place(cx);

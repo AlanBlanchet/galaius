@@ -42,7 +42,9 @@ CRATE = tomllib.loads((REPO / "rust" / "ui" / "desktop" / "Cargo.toml").read_tex
 def test_the_deb_installs_the_program_its_menu_entry_and_icon_needing_the_web_view_and_the_newest_c_library_it_names(tmp_path):
     program = tmp_path / "galaius-desktop"
     program.write_bytes(PROGRAM)
-    built = desktop.deb(program, AT, tmp_path / "a")
+    notices = tmp_path / "NOTICES.txt"
+    notices.write_bytes(b"the licences of its crates\n")
+    built = desktop.deb(program, notices, AT, tmp_path / "a")
     assert desktop.version(AT) == f"{CRATE}+20261205130000" and built.name == f"galaius-desktop_{CRATE}+20261205130000_amd64.deb"
     parts = members(built.read_bytes())
     assert list(parts) == ["debian-binary", "control.tar.xz", "data.tar.xz"] and parts["debian-binary"] == b"2.0\n"
@@ -54,9 +56,11 @@ def test_the_deb_installs_the_program_its_menu_entry_and_icon_needing_the_web_vi
     data = files(parts["data.tar.xz"])
     inside = data["./usr/bin/galaius-desktop"]
     assert (inside.mode, inside.uname, inside.mtime) == (0o755, "root", int(AT.timestamp()))
+    with tarfile.open(fileobj=io.BytesIO(lzma.decompress(parts["data.tar.xz"]))) as tar:
+        assert tar.extractfile("./usr/share/doc/galaius-desktop/copyright").read() == notices.read_bytes()
     assert {"./usr/share/applications/galaius.desktop", "./usr/share/icons/hicolor/scalable/apps/galaius.svg"} <= set(data)
     assert list(data).index("./usr") < list(data).index("./usr/bin") < list(data).index("./usr/bin/galaius-desktop")
-    assert desktop.deb(program, AT, tmp_path / "b").read_bytes() == built.read_bytes(), "one commit, one .deb"
+    assert desktop.deb(program, notices, AT, tmp_path / "b").read_bytes() == built.read_bytes(), "one commit, one .deb"
 
 
 def test_the_mac_app_holds_its_program_its_icon_and_opens_galaius_links(tmp_path):
@@ -67,14 +71,14 @@ def test_the_mac_app_holds_its_program_its_icon_and_opens_galaius_links(tmp_path
     assert icon[16:20] == desktop.PNG and b"ic08" in icon, "pictures a Mac reads, the largest among them"
     if desktop.shutil.which("codesign"):  # a Mac seals only a real program
         return
-    built = desktop.macos(program, AT, tmp_path / "a")
+    built = desktop.macos(program, REPO / "LICENSE", AT, tmp_path / "a")
     assert built.name == f"galaius-desktop_{CRATE}+20261205130000_macos-arm64.zip"
     with zipfile.ZipFile(built) as archive:
         assert archive.getinfo("Galaius.app/Contents/MacOS/galaius-desktop").external_attr >> 16 == 0o100755
         assert archive.read("Galaius.app/Contents/Resources/galaius.icns") == icon
         about = plistlib.loads(archive.read("Galaius.app/Contents/Info.plist"))
     assert about["CFBundleExecutable"] == "galaius-desktop" and about["CFBundleURLTypes"][0]["CFBundleURLSchemes"] == ["galaius"]
-    assert desktop.macos(program, AT, tmp_path / "b").read_bytes() == built.read_bytes(), "one commit, one zip"
+    assert desktop.macos(program, REPO / "LICENSE", AT, tmp_path / "b").read_bytes() == built.read_bytes(), "one commit, one zip"
 
 
 def test_the_menu_entry_opens_galaius_links_and_matches_the_windows_class():

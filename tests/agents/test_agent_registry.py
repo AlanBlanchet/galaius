@@ -17,6 +17,7 @@ import errno
 import hashlib
 import json
 import os
+import pickle
 import shutil
 import stat
 import subprocess
@@ -27,6 +28,7 @@ import uuid
 from collections.abc import Collection, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
@@ -130,6 +132,89 @@ def test_a_record_cache_nobody_listed_from_is_dropped_and_listing_fills_it_again
         time.sleep(0.02)
     assert not reg._RECORD_CACHE
     assert [run.run_id for run in reg._stored_records()] == ["r1"] and reg._RECORD_CACHE
+
+
+def _ended_run(run_id: str, **fields: Any) -> reg.AgentRun:
+    return reg.save_run(reg.AgentRun(**{
+        "run_id": run_id, "provider": "claude", "name": "r", "cwd": str(Path.cwd()), "started_at": 1.0, "finished_at": 2.0, "exit_code": 0, "status": "done",
+        "task": "the brief " * 50, "own_task": "own", "capabilities": ["resume"], "usage": {"input": 3, "output": 4}, "tools": ["Bash"], "last": "answered", **fields}))
+
+
+def _listed_afresh(monkeypatch) -> dict[str, reg.AgentRun]:
+    """The records as the next process on this computer lists them."""
+    monkeypatch.setattr(reg, "_LISTING", reg._Listing())
+    reg._RECORD_CACHE.clear()
+    return {run.run_id: run for run in reg._stored_records()}
+
+
+@pytest.mark.parametrize("from_file", [False, True], ids=["read-from-records", "read-from-the-file-kept-beside-them"])
+def test_a_listed_run_answers_every_field_as_its_record(monkeypatch, from_file):
+    """2026-12-25: 8,120 runs held whole were 230 MB in every process that lists them. A listing keeps the light part."""
+    monkeypatch.setattr(reg.KeptRuns, "WORTH", 1)
+    _ended_run("long")
+    _ended_run("cut", exit_code=1, status="failed", stream_digest={"source": "s", "events": True, "ending": "error", "ending_text": "limit"})
+    _ended_run("bare", task="", own_task="", capabilities=[], usage={}, tools=[], last="")
+    register_run(run_id="working")
+    listed = _listed_afresh(monkeypatch)
+    if from_file:
+        assert reg.KeptRuns.path(reg.agents_dir()).stat().st_mode & 0o777 == 0o600
+        read = []
+        real = reg._read_record
+        monkeypatch.setattr(reg, "_read_record", lambda run_id: read.append(run_id) or real(run_id))
+        listed = _listed_afresh(monkeypatch)
+        assert read == ["working"], "an ended run is taken from the file"
+    assert {run_id: type(run) for run_id, run in listed.items()} == {"bare": reg.KeptRun, "cut": reg.KeptRun, "long": reg.KeptRun, "working": reg.AgentRun}
+    for run_id, run in listed.items():
+        stored = reg.get_run(run_id)
+        assert {name: getattr(run, name) for name in reg.AgentRun.model_fields} == {name: getattr(stored, name) for name in reg.AgentRun.model_fields}
+        assert run == stored and stored == run and run.model_dump() == stored.model_dump() and run.model_dump_json() == stored.model_dump_json()
+        assert pickle.loads(pickle.dumps(run)) == stored and dict(run) == dict(stored)
+        for update in ({"name": "other"}, {"task": "other"}):
+            assert run.model_copy(update=update).model_dump() == stored.model_copy(update=update).model_dump()
+    assert "task" not in listed["long"].__dict__ and listed["cut"].__dict__["stream_digest"].ending_text == "limit"
+    with pytest.raises(TypeError, match="read only"):
+        listed["long"].name = "changed"
+
+
+def test_a_kept_run_is_taken_only_for_the_record_it_was_read_from(monkeypatch):
+    monkeypatch.setattr(reg.KeptRuns, "WORTH", 1)
+    _ended_run("a")
+    _ended_run("b")
+    _ended_run("gone")
+    _listed_afresh(monkeypatch)
+    reg._update_fields("a", {"name": "renamed"})
+    reg._record_path("gone").unlink()
+    _ended_run("new")
+    assert {run_id: run.name for run_id, run in _listed_afresh(monkeypatch).items()} == {"a": "renamed", "b": "r", "new": "r"}
+    kept = reg.KeptRuns.path(reg.agents_dir())
+    whole = kept.read_text()
+    for broken in ("", "[]", '{"a.json": [1]}', whole[:len(whole) // 2], whole.replace('"run_id":"a"', '"other":"a"'), whole.replace('"run_id":"a"', '"run_id":"b"')):
+        kept.write_text(broken)
+        assert set(_listed_afresh(monkeypatch)) == {"a", "b", "new"}, broken
+    kept.unlink()
+    monkeypatch.setattr(reg.PRIVATE_FILES.__class__, "write_text", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full")))
+    assert set(_listed_afresh(monkeypatch)) == {"a", "b", "new"} and not kept.exists()
+
+
+def test_every_run_listed_again_derives_only_what_moved(monkeypatch):
+    """A listing of them all derived each run again in every process: 9 s of a core for 8,120 runs (2026-12-25)."""
+    monkeypatch.setattr(reg.KeptRuns, "WORTH", 1)
+    line = '{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"auto","pre_tokens":9,"post_tokens":7}}\n'
+    for run_id in ("a", "b"):
+        _ended_run(run_id, usage={})
+        reg.raw_events_path(run_id).write_text(line)
+    derived, real = [], reg._derive
+    monkeypatch.setattr(reg, "_derive", lambda run: derived.append(run.run_id) or real(run))
+    reg.list_runs()   # writes back what the stream says; the next look reads it
+    first = [run.model_dump() for run in reg.list_runs()]
+    assert first == [real(reg.get_run(run_id)).model_dump() for run_id in ("a", "b")] and first[0]["compacted_to"] == 7
+    derived.clear()
+    _listed_afresh(monkeypatch)
+    again = [run.model_dump() for run in reg.list_runs()]
+    assert [(name, was.get(name), now.get(name)) for was, now in zip(first, again, strict=True) for name in was | now if was.get(name) != now.get(name)] == [] and derived == []
+    reg.raw_events_path("b").write_text(line * 2)
+    reg.list_runs()
+    assert set(derived) == {"b"}
 
 
 def test_historical_record_does_not_enable_mesh_on_resume():

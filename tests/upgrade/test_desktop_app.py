@@ -36,7 +36,7 @@ def installer(folder: Path, starts: bool = True) -> tuple[str, bytes]:
     """A real .deb of a stand-in program: it names its version as the app does, or fails as one whose libraries are missing."""
     program = folder / "program"
     program.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo "galaius-desktop {OFFERED}" && exit 0\nexit 1\n' if starts else "#!/bin/sh\nexit 127\n")
-    path = desktop.deb(program, AT, folder / "out")
+    path = desktop.deb(program, REPO / "LICENSE", AT, folder / "out")
     return path.name, path.read_bytes()
 
 

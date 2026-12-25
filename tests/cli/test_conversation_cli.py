@@ -3,6 +3,7 @@ folder, written the way the registry writes it (`<run id>.json` beside its trans
 
 import json
 import os
+import sys
 import threading
 import time
 from datetime import UTC, datetime
@@ -234,8 +235,9 @@ def test_stats_prints_the_axes_and_json_carries_the_same_numbers(folder: Path, m
     assert json.loads(capsys.readouterr().out)["stats"]["cuts"] == {"usage_limit": 1}
 
 
-def test_a_listing_that_cannot_finish_says_whether_a_lock_holds_it_or_it_is_only_slow(capsys) -> None:
+def test_a_listing_that_cannot_finish_says_whether_a_lock_holds_it_or_it_is_only_slow(capsys, monkeypatch) -> None:
     release = threading.Event()
+    monkeypatch.setattr(agents_runs.os, "_exit", sys.exit)   # it leaves at once, its thread still at work
 
     def record_lock() -> None:   # a function of this name on the stack is the registry's wait for another process's lock
         release.wait(30)

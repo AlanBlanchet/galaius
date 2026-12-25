@@ -20,6 +20,8 @@ use super::{Act, Deed, Errand, Face, Field, Item, Key, Line, Meter, On, Over, Pa
 use crate::board::{Leads, Press};
 use crate::brand::{Logos, Worn};
 use crate::kit::{Drawn, Pressed as _};
+use crate::reader::{fenced, File, Reader, With};
+use crate::shell::{self, Shell as _};
 use crate::theme::Theme;
 use crate::view::{error_words, faithful, HisReads, Words as Said, LATE};
 use crate::words::{fill, Language, Words as _};
@@ -35,8 +37,6 @@ const TILE_FACE: f32 = 48.0;
 const MARK: f32 = 20.0;
 const MARKS: usize = 5;
 const METER: f32 = 88.0;
-/// The highest a picture is drawn.
-const PICTURE: f32 = 640.0;
 /// The question he answers first.
 const QUESTION: f32 = 460.0;
 /// What stands over the page.
@@ -101,6 +101,9 @@ pub struct Sheet<P: Place> {
     copied: Option<String>,
     /// Where he was on each page of it.
     scrolls: HashMap<String, ScrollHandle>,
+    /// The files it shows, and the draw each was last seen in.
+    readers: Vec<(File, Entity<Reader>, usize)>,
+    draws: usize,
     logos: Entity<Logos>,
     /// The window is a phone's.
     narrow: bool,
@@ -138,6 +141,8 @@ impl<P: Place> Sheet<P> {
             whole: HashSet::new(),
             copied: None,
             scrolls: HashMap::new(),
+            readers: Vec::new(),
+            draws: 0,
             logos,
             narrow: false,
             drawn: 0,
@@ -242,7 +247,10 @@ impl<P: Place> Sheet<P> {
         self.refused = None;
         match act {
             Act::Rest => {}
-            Act::Go(address) if P::draws(address) => self.go(address.clone(), cx),
+            Act::Go(address) if P::draws(address) => {
+                P::left(&mut self.data);
+                self.go(address.clone(), cx);
+            }
             Act::Go(address) => cx.emit(Leads::Go(address.clone())),
             Act::Web(address) => self.ground.here.open(&self.ground.here.server().page(address)),
             Act::Out(address) => self.ground.here.open(address),
@@ -268,7 +276,9 @@ impl<P: Place> Sheet<P> {
             return;
         }
         let (news, told) = async_channel::unbounded::<Put<P::Data>>();
-        let sent = (deed.send)(Errand { reads, fields: self.fields(cx), news });
+        // Asked during his press: a browser opens its chooser at no other time.
+        let picked = deed.given.then(|| shell::Here::pick(cx));
+        let fields = self.fields(cx);
         cx.spawn(async move |sheet, cx| {
             while let Ok(put) = told.recv().await {
                 let heard = sheet.update(cx, |sheet, cx| {
@@ -282,7 +292,24 @@ impl<P: Place> Sheet<P> {
         })
         .detach();
         cx.spawn_in(window, async move |sheet, cx| {
-            let sent = sent.await;
+            let given = match picked {
+                Some(picked) => picked.await.into_iter().next(),
+                None => None,
+            };
+            let (name, given) = match given {
+                Some(given) => (Some(given.name), given.bytes.await),
+                None => (None, None),
+            };
+            if deed.given && given.is_none() {
+                let _ = sheet.update(cx, |sheet, cx| {
+                    sheet.busy.remove(&deed.key);
+                    // Picked, and not read; a chooser he closed says nothing.
+                    sheet.refused = name.map(|name| (deed.key.clone(), fill(sheet.ground.language.file_not_read(), &name)));
+                    cx.notify();
+                });
+                return;
+            }
+            let sent = (deed.send)(Errand { reads, fields, given, news }).await;
             let _ = sheet.update_in(cx, |sheet, window, cx| {
                 sheet.busy.remove(&deed.key);
                 match sent {
@@ -403,12 +430,13 @@ impl<P: Place> Sheet<P> {
         let tint = if meter.tone == Tone::Quiet { colour.primary } else { meter.tone.tint(&colour) };
         div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(size.s8)
+            .gap_x(size.s8)
             .text_size(size.caption)
-            .child(div().min_w_0().truncate().text_color(colour.text).child(meter.name.clone()))
+            .child(div().max_w_full().truncate().text_color(colour.text).child(meter.name.clone()))
             .child(div().flex_none().w(px(METER)).h(px(6.0)).rounded_full().bg(colour.strong).child(div().h_full().rounded_full().bg(tint).w(relative(meter.part.clamp(0.0, 1.0)))))
-            .child(div().flex_none().text_color(colour.text_weak).child(meter.words.clone()))
+            .child(div().text_color(colour.text_weak).child(meter.words.clone()))
     }
 
     fn face_of(&self, face: &Face, edge: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -555,11 +583,12 @@ impl<P: Place> Sheet<P> {
             window.defer(cx, move |_, cx| drop(sheet.update(cx, |_, cx| cx.notify())));
         }
         let written = match &self.written[&field.name] {
-            Written::Text(text) => Textarea::new(text).large().into_any_element(),
+            Written::Text(text) => Textarea::new(text).large().appearance(false).into_any_element(),
             Written::Line(line) if field.writing == Writing::Search => Input::new(line).large().appearance(false).cleanable(true).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak))).into_any_element(),
             Written::Line(line) => Input::new(line).large().appearance(false).into_any_element(),
         };
-        let boxed = if field.writing == Writing::Text { div().w_full().rounded(size.radius_control).bg(colour.panel).child(written) } else { div().w_full().h(px(40.0)).flex().items_center().rounded(size.radius_control).border_1().border_color(if field.problem.is_empty() { colour.border_strong } else { colour.danger }).bg(colour.panel).child(written) };
+        let boxed = div().w_full().rounded(size.radius_control).border_1().border_color(if field.problem.is_empty() { colour.border_strong } else { colour.danger }).bg(colour.panel);
+        let boxed = if field.writing == Writing::Text { boxed.py(size.s4) } else { boxed.h(px(40.0)).flex().items_center() }.child(written);
         div()
             .w_full()
             .flex()
@@ -629,7 +658,7 @@ impl<P: Place> Sheet<P> {
             Item::Head(words) => div().pt(size.s8).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(words.clone()).into_any_element(),
             Item::Prose(words) => div().w_full().min_w_0().text_color(colour.text).child(TextView::markdown(self.id("prose"), faithful(words)).selectable(true)).into_any_element(),
             Item::Code(words, language) => div().w_full().min_w_0().child(TextView::markdown(self.id("code"), fenced(words, language)).selectable(true)).into_any_element(),
-            Item::Picture(picture) => div().w_full().flex().child(img(picture.clone()).flex_none().max_w_full().max_h(px(PICTURE)).object_fit(ObjectFit::ScaleDown).rounded(size.radius_control)).into_any_element(),
+            Item::File(file) => self.file(file, window, cx),
             Item::Field(field) => self.field(field, window, cx),
             Item::Choice(name, keys) => self.choice(name, keys, cx),
             Item::Keys(keys) => {
@@ -639,6 +668,20 @@ impl<P: Place> Sheet<P> {
             }
             Item::Meter(meter) => self.meter(meter).into_any_element(),
         }
+    }
+
+    /// `file` as it was read when it was first shown here.
+    fn file(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some((_, reader, seen)) = self.readers.iter_mut().find(|(held, ..)| held == file) {
+            *seen = self.draws;
+            return reader.clone().into_any_element();
+        }
+        let Some(reads) = self.ground.reads.clone() else { return Empty.into_any_element() };
+        let with = With { here: self.ground.here, theme: self.ground.theme.clone(), language: self.ground.language, reads };
+        let scroll = self.scrolls.entry(self.address.clone()).or_default().clone();
+        let reader = cx.new(|cx| Reader::new(file.clone(), with, scroll, Rc::default(), window, cx));
+        self.readers.push((file.clone(), reader.clone(), self.draws));
+        reader.into_any_element()
     }
 
     fn part(&mut self, part: &Part<P::Data>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -686,10 +729,11 @@ impl<P: Place> Sheet<P> {
                         .min_h(px(36.0))
                         .when(panel, |head| head.px(size.s8).pb(size.s4))
                         .flex()
+                        .when(self.narrow, |head| head.flex_wrap())
                         .items_center()
                         .gap(size.s8)
                         .children(part.icon.map(|icon| self.icon(icon, 18.0, colour.text)))
-                        .child(div().min_w_0().truncate().text_size(size.body).line_height(size.body_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(part.title.clone()))
+                        .child(div().min_w_0().when(!self.narrow, |name| name.truncate()).text_size(size.body).line_height(size.body_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(part.title.clone()))
                         .children((!part.about.is_empty()).then(|| self.about(&part.about)))
                         .children(part.count.map(|count| div().text_color(colour.text_weak).child(count.to_string())))
                         .child(div().flex_1())
@@ -723,7 +767,7 @@ impl<P: Place> Sheet<P> {
         let face = self.face_of(&line.face, 32.0, cx);
         let keys = self.keys(&line.keys, cx);
         let refusal = self.refusal(line.keys.iter().map(|key| &key.act));
-        let name = div().truncate().font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(line.title.clone());
+        let name = div().when(!narrow, |name| name.truncate()).font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(line.title.clone());
         let row = div()
             .w_full()
             .flex()
@@ -773,7 +817,7 @@ impl<P: Place> Sheet<P> {
                 self.pressed(key, &tab.act, cx)
             })
             .collect();
-        let name = div().min_w_0().truncate().text_color(colour.text_strong);
+        let name = div().min_w_0().when(!narrow, |name| name.truncate()).text_color(colour.text_strong);
         div()
             .w_full()
             .flex()
@@ -888,6 +932,9 @@ impl<P: Place> Render for Sheet<P> {
             self.settle(cx);
         }
         self.drawn = 0;
+        // A file no longer shown is let go.
+        self.readers.retain(|(.., seen)| *seen == self.draws);
+        self.draws += 1;
         self.enters.clear();
         let page = self.on(narrow, cx, P::page);
         let edge = size.s16;
@@ -973,6 +1020,7 @@ impl<P: Place> Room for Entity<Sheet<P>> {
     fn leave(&self, cx: &mut App) {
         self.update(cx, |sheet, _| {
             sheet.reading.clear();
+            sheet.readers.clear();
             sheet.question = None;
             // What stood over the page does not wait for his return.
             match std::mem::replace(&mut sheet.close, Act::Rest) {
@@ -989,9 +1037,13 @@ impl<P: Place> Room for Entity<Sheet<P>> {
             // Another person holds nothing of the one before.
             if sheet.ground.reads.as_ref().zip(ground.reads.as_ref()).is_some_and(|(held, now)| held.workspace() != now.workspace()) {
                 (sheet.data, sheet.errors, sheet.answered) = (P::Data::default(), HashMap::new(), HashMap::new());
+                sheet.readers.clear();
             }
             if sheet.ground.language != ground.language {
                 sheet.written.clear();
+            }
+            for (_, reader, _) in &sheet.readers {
+                reader.update(cx, |reader, cx| reader.dress(ground.theme.clone(), ground.language, cx));
             }
             sheet.ground = ground;
             // Read with the session of now.
@@ -1012,23 +1064,5 @@ impl<P: Place> Room for Entity<Sheet<P>> {
             sheet.press(&close, window, cx);
             !matches!(close, Act::Rest)
         })
-    }
-}
-
-/// `words` as a block of code: its fence longer than any they hold.
-fn fenced(words: &str, language: &str) -> String {
-    let held = words.split(|letter| letter != '`').map(str::len).max().unwrap_or_default();
-    let fence = "`".repeat(held.max(2) + 1);
-    format!("{fence}{language}\n{words}\n{fence}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fenced;
-
-    #[test]
-    fn code_that_holds_a_fence_stays_whole() {
-        assert_eq!(fenced("a", "rust"), "```rust\na\n```");
-        assert_eq!(fenced("```\nb\n```", ""), "````\n```\nb\n```\n````");
     }
 }

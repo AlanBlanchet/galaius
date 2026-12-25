@@ -1,4 +1,4 @@
-//! `GALAIUS_WINDOW_BENCH=<file>` (a tab: `?window_bench=1`): once a long conversation is open, the window plays what he does
+//! `GALAIUS_WINDOW_BENCH=<file>` (a tab: `?window_bench=1`): once a long conversation, or a file, is open, the window plays what he does
 //! in it, as events of a mouse, and measures its own work for each frame it draws: from its first word built to its last
 //! element painted. The copy to the screen is left out (a private display makes it the larger part), and so is the time other
 //! programs held the processor. Written to the file and to the log.
@@ -19,8 +19,8 @@ const LENGTH: Duration = Duration::from_secs(6);
 const BUDGET: Duration = Duration::from_millis(16);
 /// Between two openings or closings of the last work.
 const TICK: Duration = Duration::from_millis(500);
-/// How far one event of the wheel goes, and one of a wheel thrown (px).
-const TURN: f32 = 48.0;
+/// How far one event of the wheel goes, in a conversation and in a file (through all of its pages), and one of a wheel thrown (px).
+const TURNS: (f32, f32) = (48.0, 160.0);
 const THROW: f32 = 240.0;
 /// The slow frames a part names.
 const NAMED: usize = 4;
@@ -184,7 +184,7 @@ pub fn play(view: WeakEntity<Galaius>, window: &mut Window) {
     window.on_next_frame(move |window, cx| {
         let Some(held) = view.upgrade() else { return };
         let turn = held.update(cx, |view, _| {
-            let (ready, lines, place) = (view.settled(), view.state.lines.len(), view.reading_at());
+            let (ready, lines, place) = (view.settled() || view.reads(), view.state.lines.len(), view.reading_at());
             let bench = view.bench.as_mut()?;
             if !ready {
                 return Some(None);
@@ -201,7 +201,12 @@ pub fn play(view: WeakEntity<Galaius>, window: &mut Window) {
         let pane = held.read(cx).pane_middle(window);
         let wheel = |by: f32| PlatformInput::Scroll(ScrollEvent { position: pane, delta: ScrollDelta::Pixels(point(px(0.0), px(by))), ..Default::default() });
         match turn {
-            Some((Part::Wheel, tick)) => drop(window.dispatch_event(wheel(if (tick / 90) % 2 == 0 { TURN } else { -TURN }), cx)),
+            Some((Part::Wheel, tick)) => {
+                let file = held.read(cx).reads();
+                // A conversation opens at its end, a file at its start.
+                let (up, turn) = if file { (tick >= 280, TURNS.1) } else { ((tick / 90) % 2 == 0, TURNS.0) };
+                window.dispatch_event(wheel(if up { turn } else { -turn }), cx);
+            }
             Some((Part::Up, _)) => drop(window.dispatch_event(wheel(THROW), cx)),
             Some((Part::Down, _)) => drop(window.dispatch_event(wheel(-THROW), cx)),
             Some((Part::Pointer, tick)) => {

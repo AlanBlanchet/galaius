@@ -41,7 +41,7 @@ from galaius.desktop import ocr as desktop_ocr
 from galaius.desktop.frames import Framing
 from galaius.desktop.waits import until_text, until_window
 from galaius.vision.detect import _desktop_context
-from galaius.browser.state import DesktopState, PageState, StateChange, ref_locator
+from galaius.browser.state import PAGE_TEXT_JS, DesktopState, PageState, StateChange, ref_locator
 from galaius.desktop.accessibility.element import DesktopElement
 from galaius.desktop.cursor import Cursor
 from galaius.desktop.nested import NestedBackend
@@ -305,9 +305,7 @@ async def _final_state_digest(page) -> str:
     try:
         url = page.url
         title = await page.title()
-        text = await page.evaluate(
-            "() => (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim()"
-        )
+        text = await page.evaluate(PAGE_TEXT_JS)
         digest = text[:200] + ("…" if len(text) > 200 else "")
         return f"Page state: {title!r} @ {url} — {digest!r}"
     except Exception as e:

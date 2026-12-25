@@ -1,5 +1,6 @@
 """The enrolled machine's settings file."""
 
+import json
 import stat
 from pathlib import Path, PurePosixPath
 from typing import Self
@@ -12,6 +13,7 @@ from galaius import USER_AGENT
 from galaius.account.holdings import AccountHoldings
 from galaius.workflows.functions import PermissionLevel
 from galaius.host.paths import UserPaths
+from galaius.host.private_files import PRIVATE_FILES
 from galaius.upgrade.store import RuntimeStore
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.machine.places.levels import LEVEL_RANK, PlaceMap, split
@@ -210,6 +212,24 @@ class MachineConfig(MachineAgentSettings):
         paths relative to the working directory."""
         return list(self.place_map().in_force("read"))
 
+
+    @staticmethod
+    def default_path() -> Path:
+        return UserPaths.config() / "machine.json"
+
+    @classmethod
+    def read(cls, path: Path) -> Self:
+        """The machine file at `path`."""
+        values = json.loads(PRIVATE_FILES.read_text(path))
+        values["token"] = PRIVATE_FILES.unseal(values["token"])
+        # Machine files written before levels: each file root was read + write apart from every
+        # other root, i.e. a sandbox (kept as it was; the next save drops `file_roots`).
+        for name in values.pop("file_roots", ()):
+            values.setdefault("places", {}).setdefault(name, "sandbox")
+        # Machine files written while a web widening waited for a confirm here: the web's level
+        # now applies at once, so a widening still waiting is dropped (the web asks it again).
+        values.pop("pending_places", None)
+        return cls.model_validate(values)
 
     @staticmethod
     def endpoint_on(server_url: str, path: str, *, socket: bool = False) -> str:

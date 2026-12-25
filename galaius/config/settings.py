@@ -419,10 +419,18 @@ class Config(BaseSettings):
     # runs to their end, and new ones go to a dispatcher of the kind asked for. The config file's word wins over a variable's
     # (`agent_queue.native_wanted`): every galaius process of the computer has to read the same one.
     agent_native_dispatcher: bool = False
-    # Each MCP client of this computer talks to galaius through the native program (`galaius-front mcp relay`), a few MB, and
-    # the shared Python server, once grown past `SharedServerSettings.retire_mb`, hands its clients to a fresh one. Off: the Python
+    # Each MCP client of this computer talks to galaius through the native program (`galaius-front mcp relay`), a few MB, to the
+    # native server (`mcp serve`), which starts the Python one at the first call it does not answer itself; that one, once grown
+    # past `SharedServerSettings.retire_mb`, hands its clients to a fresh one. Off: the Python
     # relay (`galaius.mcp_relay`), and a server that keeps what it grew to. Read when a relay starts, and by the server as it grows.
     native_mcp_relay: bool = False
+    # Where both native programs above are used while their own setting is off: project folders (each with what lies below it,
+    # worktrees included) and run ids, comma-separated. A run's messages go by the folder it works in, a client by the one it
+    # starts in. Empty: nowhere. The two settings on: everywhere, whatever this says.
+    native_for: str = ""
+    # This computer's link to its server is held by the native program (`galaius-front machine link`), with the Python one behind it for what
+    # comes over it. Read as the link starts; a native link that died is left aside for an hour (`galaius.machine.connection.link.behind`).
+    native_machine_link: bool = False
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
     vlm_min_dim: int = VLM_MIN_DIM_DEFAULT
     detection_max_retries: int = 3  # judge-driven re-detection passes to recover missed elements

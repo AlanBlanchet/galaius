@@ -1,18 +1,18 @@
 //! A project's files, as a computer of his holds them: a folder's list, a file's words or picture, a search by name.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use galaius_ui_core::api::Bytes;
-use galaius_ui_core::client::{encode, said_of};
+use galaius_ui_core::client::{address, encode, said_of};
+use galaius_ui_core::file::Shown;
 use galaius_ui_core::folder::{child, crumbs, folder_of, is_folder, laid_out, name_of, At, Entry, FileView, FolderView, Found, Kind, Mark, Text};
 use galaius_ui_core::lists::{Named, Project};
 use gpui_kit::assets::IconName;
-use gpui_kit::Image;
 
 use super::{page_of, CHAT};
-use crate::files::{format as picture_format, size_words};
+use crate::files::size_words;
+use crate::reader::{icon, File, LINES};
 use crate::sheet::{Act, After, Errand, Face, Field, Item, Key, Line, On, Page, Part, Place, Read, Shape, Tone, Word, Writing};
 use crate::view::{ago, day};
 use crate::words::{fill, Language, Words as _};
@@ -20,8 +20,6 @@ use crate::words::{fill, Language, Words as _};
 const FIND: &str = "find-file";
 /// A search asks once he stops typing.
 const PAUSE: Duration = Duration::from_millis(250);
-/// The lines of a file drawn at once: more on a press.
-const LINES: usize = 600;
 
 galaius_ui_core::words! {
     trait Says {
@@ -44,8 +42,6 @@ galaius_ui_core::words! {
         older: "{} versions", "{} versions";
         download: "Télécharger", "Download";
         see_more: "Afficher la suite", "Show more";
-        see_there: "Ouvrir sur la page web", "Open on the web page";
-        not_words: "Ce fichier ne se lit pas ici.", "This file is not read here.";
     }
 }
 
@@ -57,7 +53,6 @@ struct Opened {
     /// Where its next words start; None: they are all here.
     next: Option<u64>,
     lines: usize,
-    picture: Option<Arc<Image>>,
 }
 
 impl Opened {
@@ -65,8 +60,7 @@ impl Opened {
         let text = view.text();
         let next = text.as_ref().filter(|text| text.more).map(|text| text.to);
         let words = text.map(|text| laid_out(name_of(path), &text.words));
-        let picture = view.picture().and_then(|bytes| picture_format(&bytes).map(|format| Arc::new(Image::from_bytes(format, bytes))));
-        Self { view, words, next, lines: LINES, picture }
+        Self { view, words, next, lines: LINES }
     }
 
     fn more(&mut self, text: Text) {
@@ -125,17 +119,6 @@ impl Spot {
     fn asks(&self, path: &str, more: &str) -> String {
         let pc = self.pc.as_ref().map(|pc| format!("&pc={}", encode(pc))).unwrap_or_default();
         format!("?path={}{pc}{more}", encode(path))
-    }
-}
-
-fn icon(name: &str) -> IconName {
-    let kind = name.rsplit_once('.').map(|(_, kind)| kind.to_lowercase()).unwrap_or_default();
-    match kind.as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif" => IconName::Image,
-        "csv" | "tsv" | "xlsx" | "parquet" | "db" | "sqlite" => IconName::Database,
-        "md" | "txt" | "pdf" | "docx" | "log" => IconName::FileText,
-        "zip" | "gz" | "tar" | "7z" => IconName::Archive,
-        _ => IconName::File,
     }
 }
 
@@ -217,13 +200,16 @@ fn found(on: &On<Files>, spot: &Spot, sought: &str) -> Part<Files> {
     Part { items, ..Part::default() }
 }
 
-/// The file at `spot`, handed over whole: its bytes, or its words where only those leave the computer.
-fn download(spot: &Spot, text: bool) -> Act<Files> {
-    let (project, name) = (spot.project.clone(), name_of(&spot.path).to_owned());
-    let asks = spot.asks(&spot.path, "&download=1");
+/// What asks for the file at `spot` whole: its bytes, or its words where only those leave the computer.
+fn whole(reads: &str, spot: &Spot, text: bool, more: &str) -> Bytes {
+    Bytes::at(format!("{}/{}{}", address(&["workspaces", reads, "projects", &spot.project, "files"]), if text { "text" } else { "raw" }, spot.asks(&spot.path, more)))
+}
+
+/// The file at `spot`, handed over.
+fn download(on: &On<Files>, spot: &Spot, text: bool) -> Act<Files> {
+    let (bytes, name) = (whole(on.workspace, spot, text, "&download=1"), name_of(&spot.path).to_owned());
     Act::send("download", move |errand: Errand<Files>| {
-        let path = errand.reads.under(&["projects", &project, "files", if text { "text" } else { "raw" }]);
-        let (asked, name) = (errand.reads.ask(Bytes::at(format!("{path}{asks}"))), name.clone());
+        let (asked, name) = (errand.reads.ask(bytes.clone()), name.clone());
         Box::pin(async move { asked.await.map(|bytes| After { hand: Some((name, bytes)), ..After::default() }) })
     })
 }
@@ -239,11 +225,11 @@ fn file(on: &On<Files>, spot: &Spot, page: &mut Page<Files>) {
     let facts = [Some(size_words(content.size, language)), content.modified_at.map(|at| ago(at, on.now, language))];
     page.note = vec![Word::quiet(facts.into_iter().flatten().collect::<Vec<_>>().join(" · ")), marked(content.git, false, language)];
     page.note.extend(opened.view.kept_at.map(|at| Word::of(Tone::Asks, fill(language.kept(), day(at.date_naive(), language)))));
-    page.keys.push(Key::new(language.download(), download(spot, opened.words.is_some())).icon(IconName::Download));
+    page.keys.push(Key::new(language.download(), download(on, spot, opened.words.is_some())).icon(IconName::Download));
     let mut items = Vec::new();
-    if let Some(picture) = &opened.picture {
-        items.push(Item::Picture(picture.clone()));
-    } else if let Some(words) = &opened.words {
+    let shown = Shown::of(&spot.path);
+    let words = opened.words.as_ref().filter(|_| matches!(shown, Shown::Prose | Shown::Words));
+    if let Some(words) = words {
         items.push(drawn(&spot.path, words, opened.lines, opened.view.language.as_deref()));
         let more = if words.match_indices('\n').nth(opened.lines.saturating_sub(1)).is_some() {
             Some(Act::set(|data: &mut Files| {
@@ -269,8 +255,8 @@ fn file(on: &On<Files>, spot: &Spot, page: &mut Page<Files>) {
         };
         items.extend(more.map(|more| Item::Keys(vec![Key::new(language.see_more(), more)])));
     } else {
-        items.push(Item::Words(Word::quiet(language.not_words())));
-        items.push(Item::Keys(vec![Key::new(language.see_there(), Act::web(on.address)).icon(IconName::ExternalLink)]));
+        let drawn = (shown == Shown::Office).then(|| Bytes::at(format!("{}{}", address(&["workspaces", on.workspace, "projects", &spot.project, "files", "view"]), spot.asks(&spot.path, ""))));
+        items.push(Item::File(File { name: name_of(&spot.path).to_owned(), bytes: whole(on.workspace, spot, opened.words.is_some(), ""), size: Some(content.size), at: content.modified_at, drawn }));
     }
     page.parts.push(Part { items, ..Part::default() });
 }

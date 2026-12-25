@@ -16,6 +16,7 @@ mod places;
 mod project;
 mod projects;
 mod rail;
+mod reader;
 mod sheet;
 mod shell;
 mod thread;
@@ -30,6 +31,8 @@ use gpui_kit::*;
 
 use crate::look::{brand, kit, ring, theme};
 use crate::shell::Shell;
+#[cfg(not(target_family = "wasm"))]
+use crate::shell::stand::{opens_on, settle};
 use crate::thread::{kinds, output, room, shown, step, texts, viewer};
 
 /// Opens the window and draws until it closes.
@@ -55,7 +58,7 @@ pub fn run() -> std::process::ExitCode {
         view::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(opens_on().unwrap_or(WindowBounds::Windowed(bounds))),
             titlebar: Some(TitlebarOptions { title: Some("Galaius".into()), ..Default::default() }),
             app_id: Some("galaius".into()),
             // The platform's mark on its tile, for the taskbar and the window switcher (visual-critic 3b65b9a3 #15).
@@ -64,7 +67,10 @@ pub fn run() -> std::process::ExitCode {
             window_min_size: Some(size(px(360.0), px(480.0))),
             ..Default::default()
         };
-        let opened = gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| view::Galaius::new(window, cx, here, worn, theme, bench)));
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            settle(window);
+            cx.new(|cx| view::Galaius::new(window, cx, here, worn, theme, bench))
+        });
         cx.spawn(async move |cx| {
             if let Err(error) = opened.await {
                 log::error!("the window did not open: {error}");
@@ -83,6 +89,15 @@ pub fn run() -> std::process::ExitCode {
     });
     std::process::ExitCode::SUCCESS
 }
+
+/// A browser's tab stands where the browser has it.
+#[cfg(target_family = "wasm")]
+fn opens_on() -> Option<WindowBounds> {
+    None
+}
+
+#[cfg(target_family = "wasm")]
+fn settle(_: &Window) {}
 
 /// Every weight drawn, looked up beside the drawing: the text system opens each font of the computer (there can be a
 /// thousand) the first time it meets one, which would hold a frame of his scroll. The first ones are the first drawn.

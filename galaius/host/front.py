@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from galaius.config.place_rules import PLACE_RULES
+from galaius.host.paths import UserPaths
 
 #: How long the program may take to say what it answers.
 PROBE_SECONDS = 20.0
@@ -19,6 +20,15 @@ def front_beside(interpreter: str | Path) -> str | None:
     if sys.platform != "linux" or os.environ.get("GALAIUS_FRONT") == "off" or not program.is_file() or not os.access(program, os.X_OK):
         return None
     return str(program)
+
+
+def native_program() -> str | None:
+    """The native program of the active runtime; None where there is none to use, or with a registry outside the home folder (the
+    program opens it from there only)."""
+    from galaius.upgrade.store import active_interpreter  # noqa: PLC0415 - most of its callers look beside an interpreter they name
+
+    program = front_beside(active_interpreter())
+    return program if program is not None and UserPaths.agents().is_relative_to(Path.home()) else None
 
 
 @functools.cache

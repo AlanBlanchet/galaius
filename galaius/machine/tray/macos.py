@@ -58,6 +58,7 @@ class MacTray(TrayBackend):
             self.show(self.driver.tick())
 
     def show(self, view: TrayView | None) -> None:
+        self.item.setVisible_(not self.driver.withdrawn)
         if view is None:
             return
         buffer = BytesIO()

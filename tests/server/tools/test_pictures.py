@@ -11,6 +11,7 @@ import galaius.server as srv
 from galaius.account.caller import Caller
 from galaius.actions.models import ScreenshotAction
 from galaius.agents import registry as run_registry
+from galaius.catalog import calling_model
 from galaius.catalog import models as model_catalog
 from galaius.server import pictures
 from galaius.server.core import mcp
@@ -157,7 +158,7 @@ def test_a_litellm_catalog_never_calls_a_model_text_only(monkeypatch):
 def test_a_model_the_local_daemon_serves_is_answered_by_the_daemon(monkeypatch, capabilities, reads):
     from galaius.inference.ollama import OllamaModel
 
-    monkeypatch.setattr(pictures.ollama, "discover_cached", lambda: [OllamaModel(name="qwen3:0.6b", capabilities=capabilities)])
+    monkeypatch.setattr(calling_model.ollama, "discover_cached", lambda: [OllamaModel(name="qwen3:0.6b", capabilities=capabilities)])
     assert CallerModel._image_input("qwen3:0.6b") is reads
 
 

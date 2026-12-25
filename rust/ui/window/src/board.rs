@@ -6,7 +6,6 @@ use std::collections::HashSet;
 use galaius_ui_core::client::Error;
 use galaius_ui_core::api::ChannelsAsked;
 use galaius_ui_core::lists::{sort_of, All, Allow, Channel, Connector, Listed, Named, Service, Source, Waiting, SORTS};
-use galaius_ui_core::platform::{Here, Platform};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable as _;
@@ -293,7 +292,6 @@ pub enum Leads {
 
 /// The screen of every `T`.
 pub struct Board<T: Card> {
-    here: Here,
     pub theme: Theme,
     language: Language,
     feed: Entity<Feed<T>>,
@@ -324,7 +322,7 @@ impl<T: Card> Drawn for Board<T> {
 }
 
 impl<T: Card> Board<T> {
-    pub fn new(here: Here, worn: Worn, theme: Theme, language: Language, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(worn: Worn, theme: Theme, language: Language, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let feed = cx.new(|_| Feed::new());
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&feed, |_, _, _: &Over, cx| cx.emit(Leads::SignedOut)).detach();
@@ -340,7 +338,7 @@ impl<T: Card> Board<T> {
             }
         })
         .detach();
-        Self { here, worn, theme, language, feed, offers, places, channels: Vec::new(), sort: None, helping: false, logos, answering: HashSet::new(), open: None, search, refused: None }
+        Self { worn, theme, language, feed, offers, places, channels: Vec::new(), sort: None, helping: false, logos, answering: HashSet::new(), open: None, search, refused: None }
     }
 
     /// Its list, which the window follows.
@@ -458,8 +456,7 @@ impl<T: Card> Board<T> {
                 })
                 .detach();
             }
-            Press::Page(place) => self.here.open(&self.here.server().page(&place)),
-            Press::Go(place) => cx.emit(Leads::Go(place)),
+            Press::Page(place) | Press::Go(place) => cx.emit(Leads::Go(place)),
             other => cx.emit(Leads::To(other, title.to_owned())),
         }
         cx.notify();

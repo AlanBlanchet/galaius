@@ -293,7 +293,9 @@ class ScrollAction(_CoordinateTargetMixin):
             await page.mouse.wheel(dx, dy)
 
 
-_CLOSEST_CANDIDATES_JS = """
+#: Whether the page shows a text.
+HAS_TEXT_JS = "t => !!document.body && document.body.innerText.includes(t)"
+CLOSEST_CANDIDATES_JS = """
 () => {
   const els = Array.from(document.querySelectorAll(
     'a,button,input,select,textarea,[role],[onclick],[tabindex]'
@@ -319,7 +321,7 @@ async def _closest_candidates(page: Page) -> str:
     dead-selector error to embed directly, instead of pointing at a separate
     get_interactive_elements call to find them (#140)."""
     try:
-        candidates = await page.evaluate(_CLOSEST_CANDIDATES_JS)
+        candidates = await page.evaluate(CLOSEST_CANDIDATES_JS)
     except Exception:
         return ""
     if not candidates:
@@ -611,11 +613,7 @@ class WaitForAction(ObservationAction):
         if self.region != "window":
             raise ValueError("region= reads part of a desktop screen — a browser page has no region")
         if self.text is not None:
-            await page.wait_for_function(
-                "t => !!document.body && document.body.innerText.includes(t)",
-                arg=self.text,
-                timeout=self.timeout,
-            )
+            await page.wait_for_function(HAS_TEXT_JS, arg=self.text, timeout=self.timeout)
             return f"text {self.text!r} appeared"
         await page.wait_for_selector(
             self.selector, state=self.state, timeout=self.timeout

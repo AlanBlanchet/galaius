@@ -11,3 +11,4 @@ package-lock.json
 .gitignore
 **/*.map
 *.vsix
+out/*.meta.json

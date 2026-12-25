@@ -36,7 +36,7 @@ _WALL_CLOCK_CAP = 2.0
 # compositor on a frame of its own choosing, and under CPU load can still be at its origin two
 # frames after the call that requested it — measured by watching this check pass an annotated
 # capture of the pre-scroll screen on a loaded machine.
-_SETTLE_JS = """
+SETTLE_JS = """
 () => new Promise((resolve) => {
   const CAP = %d, QUIET = 3;
   let frames = 0, lastScroll = 0;
@@ -61,6 +61,15 @@ _SETTLE_JS = """
 """ % _SCROLL_FRAMES
 
 
+#: Whether every finite animation of the page is over.
+ANIMATIONS_OVER_JS = (
+    "() => document.getAnimations()"
+    "  .filter(a => { try { return a.effect.getComputedTiming().iterations !== Infinity; }"
+    "                 catch (e) { return true; } })"
+    "  .every(a => a.playState !== 'running')"
+)
+
+
 async def settle_animations(page: Page, timeout: float = _ANIMATION_TIMEOUT_MS) -> None:
     """Wait (bounded) for FINITE CSS transitions/animations to finish, so a capture taken right
     after a hover shows the FINAL hovered state, not a mid-transition frame — the real cause
@@ -68,13 +77,7 @@ async def settle_animations(page: Page, timeout: float = _ANIMATION_TIMEOUT_MS) 
     a `duration-500` transition at t≈0 (transform≈none). Infinite animations (spinners) are
     ignored so they can't block; the whole wait is best-effort (#49)."""
     try:
-        await page.wait_for_function(
-            "() => document.getAnimations()"
-            "  .filter(a => { try { return a.effect.getComputedTiming().iterations !== Infinity; }"
-            "                 catch (e) { return true; } })"
-            "  .every(a => a.playState !== 'running')",
-            timeout=timeout,
-        )
+        await page.wait_for_function(ANIMATIONS_OVER_JS, timeout=timeout)
     except Exception:
         pass  # a looping/again-restarting animation, or no animations API — never block the action
 
@@ -86,6 +89,6 @@ async def settle_page(page: Page) -> None:
         # Bounded in TIME as well as frames. The frame cap assumes rAF keeps firing, which it
         # doesn't in an occluded or backgrounded window — hanging the whole tool call on a wait
         # whose entire purpose is cheap insurance.
-        await asyncio.wait_for(page.evaluate(_SETTLE_JS), _WALL_CLOCK_CAP)
+        await asyncio.wait_for(page.evaluate(SETTLE_JS), _WALL_CLOCK_CAP)
     except Exception:
         pass  # navigated mid-wait, a frozen rAF, or a context that cannot run it — never block

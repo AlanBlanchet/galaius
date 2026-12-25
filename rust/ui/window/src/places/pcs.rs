@@ -13,9 +13,9 @@ use gpui_kit::assets::IconName;
 use serde_json::{json, Value};
 
 use super::billing::SUBSCRIPTIONS;
-use super::page_of;
+use super::{page_of, PROJECTS};
 use crate::sheet::{done, finds, Act, After, Errand, Face, Field, Item, Key, Line, On, Over, Page, Part, Place, Question, Read, Shape, Tone, Word, Writing};
-use crate::view::ago;
+use crate::view::{ago, lasted};
 use crate::words::{fill, Language, Words as _};
 
 pub const PCS: &str = "#data";
@@ -50,7 +50,6 @@ galaius_ui_core::words! {
         never_yet: "Pas encore connecté", "Not connected yet";
         offline: "Hors ligne", "Offline";
         offline_since: "Hors ligne depuis {}", "Offline for {}";
-        days: "{} j", "{} d";
         client: "Client Galaius {}", "Galaius client {}";
         no_build: "version non communiquée", "build not reported";
         turn_on: "Allumez-le : Galaius s’y reconnecte tout seul. Ses dossiers s’affichent dès son retour.", "Turn it on: Galaius reconnects there by itself. Its folders show once it is back.";
@@ -306,16 +305,6 @@ fn current<'a>(on: &On<'a, Pcs>) -> Option<&'a Pc> {
     }
 }
 
-/// How long ago, in one unit.
-fn since(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -> String {
-    let minutes = (now - at).num_minutes().max(1);
-    match minutes {
-        0..=59 => fill(language.minutes(), minutes),
-        60..=2879 => fill(language.hours(), minutes / 60),
-        _ => fill(language.days(), minutes / 1440),
-    }
-}
-
 fn state(pc: &Pc, on: &On<Pcs>) -> Word {
     let language = on.language;
     match pc.stands(joined(on.data, &pc.machine.id), on.now) {
@@ -325,7 +314,7 @@ fn state(pc: &Pc, on: &On<Pcs>) -> Word {
         Stands::Stuck => Word::framed(Tone::Bad, language.stuck()),
         Stands::Connecting => Word::framed(Tone::Asks, language.joining()),
         Stands::NeverYet => Word::framed(Tone::Asks, language.never_yet()),
-        Stands::Offline => Word::framed(Tone::Quiet, pc.last_seen_at.map_or_else(|| language.offline().to_owned(), |at| fill(language.offline_since(), since(at, on.now, language)))),
+        Stands::Offline => Word::framed(Tone::Quiet, pc.last_seen_at.map_or_else(|| language.offline().to_owned(), |at| fill(language.offline_since(), lasted((on.now - at).num_seconds().max(60), language)))),
     }
 }
 
@@ -412,7 +401,7 @@ fn runs(on: &On<Pcs>, pc: &Pc, own: &Own, name: &str) -> Part<Pcs> {
     let count = own.runs.as_ref().map(Vec::len);
     let keys = [
         (count.unwrap_or_default() > 0).then(|| Key::new(language.open(), open(id, Open::Runs)).icon(IconName::ChevronRight).small()),
-        Some(Key::new(language.write_there(), Act::web(format!("#chat?project=*&pc={}&on={}", encode(id), encode(name))))),
+        Some(Key::new(language.write_there(), Act::go(format!("{PROJECTS}&pc={}&on={}", encode(id), encode(name))))),
     ];
     Part { icon: Some(IconName::MessageSquare), title: language.runs().into(), count, keys: keys.into_iter().flatten().collect(), ..Part::default() }
 }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{encode, Ask, Body, Error, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
+use crate::client::{encode, Ask, Body, Error, Server, FIRST_PAGE, HOLD_SECONDS, LIST_PAGE};
 use crate::platform::Reply;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -252,6 +252,12 @@ impl Bytes {
     /// The same, small and drawn at every start: kept.
     pub fn kept(path: String) -> Self {
         Self(path, true)
+    }
+
+    /// The same by its whole address; None: `server` does not hold it.
+    pub fn of(address: &str, server: &Server) -> Option<Self> {
+        let place = address.strip_prefix(server.origin()).unwrap_or(address);
+        place.strip_prefix("/v1").filter(|path| path.starts_with('/')).map(|path| Self::at(path.to_owned()))
     }
 }
 
@@ -816,12 +822,14 @@ impl Ask for Message {
 }
 
 /// A conversation started in one of his projects with his first words; `request` makes a repeated press start it once.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Launch {
     pub workspace: String,
     pub project: String,
     pub text: String,
     pub files: Vec<Attached>,
+    /// The agent it starts with (None: the main one).
+    pub agent: Option<String>,
     pub request: String,
     /// The computer he picked (None: the best one), and the conversation that moves there with these words.
     pub machine: Option<String>,
@@ -840,7 +848,7 @@ impl Ask for Launch {
         if !self.files.is_empty() {
             said["files"] = serde_json::json!(self.files);
         }
-        for (field, value) in [("machine_id", &self.machine), ("moves", &self.moves)] {
+        for (field, value) in [("agent_id", &self.agent), ("machine_id", &self.machine), ("moves", &self.moves)] {
             if let Some(value) = value {
                 said[field] = serde_json::json!(value);
             }
@@ -1100,7 +1108,7 @@ mod tests {
 
     #[test]
     fn words_sent_to_a_computer_name_it_only_when_he_picked_it() {
-        let launch = Launch { workspace: "w".into(), project: "p".into(), text: "go".into(), files: Vec::new(), request: "r".into(), machine: None, moves: None };
+        let launch = Launch { workspace: "w".into(), project: "p".into(), text: "go".into(), request: "r".into(), ..Launch::default() };
         let said = |launch: &Launch| match launch.body() {
             Some(Body::Json(said)) => said,
             other => panic!("{other:?}"),

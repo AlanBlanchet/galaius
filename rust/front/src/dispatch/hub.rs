@@ -226,7 +226,7 @@ impl<D: Decide> Hub<D> {
         let idle = self.idle_since.elapsed().as_secs_f64() >= RULES.hub.idle_seconds;
         let known = self.seen.is_some();
         // Another dispatcher may have taken the new runs: the state says so, read again only when it changed.
-        if !idle && known && Hubs::seen(&self.watch.folder).is_ok_and(|hubs| hubs.current.is_some_and(|hub| hub.token == self.token)) {
+        if !idle && known && Hubs::seen(&self.watch.folder).is_ok_and(|hubs| hubs.takes(&self.token)) {
             return false;
         }
         // A state it cannot change any more (its registry removed) hands it no run either.

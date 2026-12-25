@@ -211,7 +211,8 @@ class RunLedger:
         self._raw: dict[str, dict | None] = {}
         self._keys: dict[str, str] = {}
         self._cache: dict[str, list] | None = None
-        self._dirty = False
+        #: Records read afresh since the kept ones were read or written.
+        self._afresh = 0
         self._listed: set[str] | None = None
 
     def status_of(self, raw: dict, *, depth: int = 0) -> str:
@@ -309,27 +310,28 @@ class RunLedger:
         trimmed = _trim(loaded) if isinstance(loaded, dict) and loaded.get("run_id") == run_id else None
         if trimmed is not None and stamp is not None:
             self._cached()[name] = {"stamp": stamp, "record": trimmed}
-            self._dirty = True
+            self._afresh += 1
         self._raw[run_id] = trimmed
         return trimmed
 
     def keep_cache(self) -> None:
-        """Write what this instance read afresh, if anything, for the next command: one rename, a failed write loses only the speed-up."""
+        """Write what this instance read afresh, once worth a write of them all, for the next command: one rename, a failed write loses only
+        the speed-up. A few of thousands are read again sooner than written: with agents at work, some moved at every command."""
         if self._cache is None or not self._use_cache:
             return
         target = self.root / CACHE
         if self._listed is not None and (gone := self._cache.keys() - self._listed):   # a run forgotten since leaves nothing of its words behind
             self._cache = {name: kept for name, kept in self._cache.items() if name not in gone}
-            self._dirty = True
-        if not self._dirty:
+        elif self._afresh <= len(self._cache) // 100:
             return
         temporary = target.with_name(f"{CACHE}.{os.getpid()}.tmp")
         try:
             descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump({"version": CACHE_VERSION, "records": self._cache}, handle, separators=(",", ":"))
+                # One string: `json.dump` writes it in a million parts, 2.5 s of a listing's 20 (2026-12-25).
+                handle.write(json.dumps({"version": CACHE_VERSION, "records": self._cache}, separators=(",", ":")))
             os.replace(temporary, target)
-            self._dirty = False
+            self._afresh = 0
         except OSError:
             with contextlib.suppress(OSError):
                 temporary.unlink()

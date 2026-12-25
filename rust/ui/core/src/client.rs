@@ -542,6 +542,12 @@ pub fn encode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
+/// `part` of an address as its name was written, before `encode`.
+pub fn decode(part: &str) -> String {
+    let whole = part.replace('+', "%2B").replace('&', "%26").replace('=', "%3D");
+    form_urlencoded::parse(whole.as_bytes()).next().map(|(name, _)| name.into_owned()).unwrap_or_default()
+}
+
 /// What an address says of `name` (`#data?pc=x` of `pc`: `x`).
 pub fn said_of(address: &str, name: &str) -> Option<String> {
     let (_, query) = address.split_once('?')?;

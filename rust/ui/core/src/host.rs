@@ -19,6 +19,53 @@ use crate::platform::Pending;
 /// is one word alone: it never says this.
 pub const WORD: &str = "--screens";
 
+/// Where a window of the app stands on the screen, in the screen's own pixels. The web page and the Rust screens take each
+/// other's place: the app gives it to the window it opens (`Stand::GIVEN`), and the window says each one it is moved to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stand {
+    /// The corner of what it draws on Linux, of its frame elsewhere.
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    /// Thousandths of a screen pixel to one of the window's own.
+    pub scale: u32,
+    /// It fills the screen: the rest is where it stood before.
+    pub filled: bool,
+}
+
+impl Stand {
+    /// The setting of the window's start that holds it.
+    pub const GIVEN: &'static str = "GALAIUS_WINDOW_STAND";
+    /// The least a window is drawn at.
+    const LEAST: u32 = 200;
+
+    pub fn word(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// As `word` wrote it; None: it is no place a window can stand on.
+    pub fn of(word: &str) -> Option<Self> {
+        serde_json::from_str(word).ok().filter(|stand: &Self| stand.width.min(stand.height) >= Self::LEAST && (250..=8000).contains(&stand.scale))
+    }
+
+    /// The one the app gave this window.
+    pub fn given() -> Option<Self> {
+        Self::of(&std::env::var(Self::GIVEN).ok()?)
+    }
+
+    /// `pixels` of the screen, in the window's own.
+    pub fn own(&self, pixels: f64) -> f64 {
+        pixels * 1000.0 / f64::from(self.scale)
+    }
+
+    /// Now at `now`: filling the screen, it keeps where it stood.
+    #[must_use]
+    pub fn moved(self, now: Self) -> Self {
+        if now.filled { Self { filled: true, ..self } } else { now }
+    }
+}
+
 /// What the app tells its window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -39,6 +86,8 @@ pub enum Said {
     Front { front: bool },
     /// He is on this place now.
     At { place: String },
+    /// It was moved here, or resized.
+    Stands { stand: Stand },
     /// A place asked for that these screens do not have: the web page's.
     Elsewhere { place: String },
     /// No session, or one that is over: the app signs him in.
@@ -131,7 +180,7 @@ mod tests {
     fn each_side_reads_what_the_other_wrote_and_passes_over_what_it_does_not_know() {
         let (asked, said) = (
             [Asked::Open { place: Some("chat?run=1".into()) }, Asked::Open { place: None }, Asked::SignedIn],
-            [Said::Drawn, Said::Front { front: true }, Said::At { place: "chat?run=1".into() }, Said::Elsewhere { place: "data".into() }, Said::SignIn],
+            [Said::Drawn, Said::Front { front: true }, Said::At { place: "chat?run=1".into() }, Said::Elsewhere { place: "data".into() }, Said::Stands { stand: STAND }, Said::SignIn],
         );
         fn over<T: Serialize + DeserializeOwned>(words: &[T]) -> Vec<T> {
             let mut wire = Vec::new();
@@ -145,6 +194,23 @@ mod tests {
         }
         assert_eq!(over(&asked), asked);
         assert_eq!(over(&said), said);
+    }
+
+    const STAND: Stand = Stand { x: -1900, y: 40, width: 1200, height: 800, scale: 1250, filled: false };
+
+    #[test]
+    fn a_stand_reads_back_and_one_that_fills_the_screen_keeps_where_it_stood() {
+        let filling = Stand { x: 0, y: 0, width: 1920, height: 1080, filled: true, ..STAND };
+        for stand in [STAND, filling] {
+            assert_eq!(Stand::of(&stand.word()), Some(stand));
+        }
+        for bad in [Stand { width: 0, ..STAND }, Stand { height: 199, ..STAND }, Stand { scale: 0, ..STAND }] {
+            assert_eq!(Stand::of(&bad.word()), None, "{bad:?}");
+        }
+        assert_eq!((Stand::of(""), Stand::of("{}"), Stand::of("web")), (None, None, None));
+        assert_eq!(STAND.own(1250.0), 1000.0);
+        assert_eq!(STAND.moved(filling), Stand { filled: true, ..STAND });
+        assert_eq!(STAND.moved(filling).moved(Stand { x: 5, ..STAND }), Stand { x: 5, ..STAND });
     }
 
     #[test]

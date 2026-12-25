@@ -11,12 +11,17 @@ description = "Native front of the galaius CLI: answers what it can prove it ans
 rustc = "1.99.1"
 
 [dependencies]
+base64 = "0.22"
+png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 signal-hook = { version = "0.3", default-features = false }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tempfile = "3"

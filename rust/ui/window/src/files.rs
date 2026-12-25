@@ -4,13 +4,12 @@
 use std::sync::Arc;
 
 use galaius_ui_core::api::{Attached, Media, MediaKind, Upload};
-use galaius_ui_core::platform::Platform;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::board::Tone;
 use crate::kit::{Drawn, Pressed as _};
+use crate::reader::{Closed, File, Over, With};
 use crate::shell::{self, Coming, Shell};
 use crate::view::{error_words, Galaius, Screen};
 use crate::words::{fill, Language, Words as _};
@@ -94,7 +93,7 @@ impl Galaius {
         }
     }
 
-    /// What `media` shows: its pictures, then its files as keys that hand them over.
+    /// What `media` shows: its pictures, then its files; pressed, either is read over the page.
     pub fn media<'a>(&self, media: impl Iterator<Item = &'a Media> + Clone, cx: &mut Context<Self>) -> Option<Div> {
         media.clone().next()?;
         let size = self.theme.size;
@@ -105,46 +104,39 @@ impl Galaius {
                 .flex_col()
                 .gap(size.s8)
                 .children(pictures.into_iter().map(|media| match self.pictures.get(&media.name) {
-                    Some(Picture::Shown(picture)) => img(picture.clone()).max_w(px(PICTURE.0)).max_h(px(PICTURE.1)).object_fit(ObjectFit::ScaleDown).rounded(size.radius_container).into_any_element(),
+                    Some(Picture::Shown(picture)) => self.reads_on_press(div().id(SharedString::from(format!("picture-{}", media.name))).flex(), media, cx).child(img(picture.clone()).max_w(px(PICTURE.0)).max_h(px(PICTURE.1)).object_fit(ObjectFit::ScaleDown).rounded(size.radius_container)).into_any_element(),
                     _ => div().w(px(PLACE * 1.6)).h(px(PLACE)).rounded(size.radius_container).bg(self.theme.colour.raised).into_any_element(),
                 }))
                 .when(!files.is_empty(), |shown| shown.child(div().flex().flex_wrap().gap(size.s8).children(files.into_iter().map(|media| self.file(media, cx))))),
         )
     }
 
-    /// A file of the stream: pressed, it goes to his downloads and opens.
     fn file(&self, media: &Media, cx: &mut Context<Self>) -> Stateful<Div> {
-        let pressed = media.clone();
-        self.chip(SharedString::from(format!("file-{}", media.name)), &media.label, media.size)
-            .when(self.handing.contains(&media.name), |chip| chip.child(div().flex_none().text_size(self.theme.size.caption).child(self.language.opening())))
-            .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                cx.stop_propagation();
-                view.hand_over(&pressed, cx);
-            }))
+        self.reads_on_press(self.chip(SharedString::from(format!("file-{}", media.name)), &media.label, media.size), media, cx)
     }
 
-    fn hand_over(&mut self, media: &Media, cx: &mut Context<Self>) {
-        let (Some(reads), Some(run)) = (self.reads.clone(), self.state.selected.clone()) else { return };
-        if !self.handing.insert(media.name.clone()) {
-            return;
-        }
-        cx.notify();
-        let (here, name, key, asked) = (self.here, media.label.clone(), media.name.clone(), reads.ask(media.bytes(&run)));
-        cx.spawn(async move |view, cx| {
-            let handed = match asked.await {
-                Ok(bytes) => here.hand(&name, bytes),
-                Err(error) => Err(error),
-            };
-            let _ = view.update(cx, |view, cx| {
-                view.handing.remove(&key);
-                if let Err(error) = handed {
-                    log::warn!("a file was not handed over: {error}");
-                    view.said = Some((Tone::Bad, fill(view.language.file_not_read(), &name)));
-                }
-                cx.notify();
-            });
+    /// `element`, which opens `media` over the page.
+    fn reads_on_press(&self, element: Stateful<Div>, media: &Media, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pressed = media.clone();
+        element.on_press(cx.listener(move |view, _: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            let Some(run) = view.state.selected.clone() else { return };
+            view.read_file(File { name: pressed.label.clone(), bytes: pressed.bytes(&run), size: pressed.size, at: None, drawn: None }, window, cx);
+        }))
+    }
+
+    /// `file` over the page, until he closes it.
+    fn read_file(&mut self, file: File, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reads) = self.reads.clone() else { return };
+        let with = With { here: self.here, theme: self.theme.clone(), language: self.language, reads };
+        let over = cx.new(|cx| Over::new(file, with, window, cx));
+        cx.subscribe(&over, |view, _, _: &Closed, cx| {
+            view.file = None;
+            cx.notify();
         })
         .detach();
+        self.file = Some(over);
+        cx.notify();
     }
 
     /// A file's name and size on a small card.

@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn a_colour_its_own_text_gives_an_agent_is_its_colour() {
         let agent = |id: &str, slug: &str| serde_json::from_value(serde_json::json!({ "id": id, "name": id, "role_key": format!("role-{id}"), "prompt": { "key": { "namespace": "mine", "slug": slug }, "channel": "draft" } })).unwrap();
-        let prompt = |slug: &str, content: &str| Prompt { key: PromptKey { namespace: "mine".into(), slug: slug.into() }, name: String::new(), content: content.into() };
+        let prompt = |slug: &str, content: &str| -> Prompt { serde_json::from_value(serde_json::json!({ "key": { "namespace": "mine", "slug": slug }, "content": content })).unwrap() };
         let agents: Vec<Agent> = vec![agent("one", "one"), agent("two", "two"), agent("three", "three")];
         let prompts = [prompt("one", "---\nname: one\ncolor: purple\n---\nWords."), prompt("two", "---\nname: two\n---\ncolor: red"), prompt("three", "---\ncolor: mauve\n---\n")];
         let (chosen, plain) = (tints(&agents, &prompts), tints(&agents, &[]));

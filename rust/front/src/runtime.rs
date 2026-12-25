@@ -95,6 +95,15 @@ impl Runtime {
     }
 }
 
+/// Whether the store names another active runtime than the one at `root`.
+#[cfg(target_os = "linux")]
+pub fn left_behind(root: &Path) -> bool {
+    let pointer = store_folder().and_then(|store| std::fs::read(store.join("current.json")).ok());
+    let pointer: Option<serde_json::Value> = pointer.and_then(|raw| serde_json::from_slice(&raw).ok());
+    let active = pointer.as_ref().and_then(|pointer| pointer.get("active")).and_then(serde_json::Value::as_str);
+    active.and_then(|active| Path::new(active).canonicalize().ok()).is_some_and(|active| root.canonicalize().map_or(true, |root| root != active))
+}
+
 /// `RuntimeStore.default().root`: `GALAIUS_RUNTIMES`, else `<data folder>/runtimes`.
 fn store_folder() -> Option<PathBuf> {
     if let Some(store) = std::env::var_os("GALAIUS_RUNTIMES").filter(|value| !value.is_empty()) {

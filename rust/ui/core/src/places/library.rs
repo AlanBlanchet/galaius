@@ -3,8 +3,11 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::client::encode;
+use crate::graph::points_at;
 use crate::teams;
 use crate::words::Language;
 
@@ -153,7 +156,52 @@ pub struct Prompt {
     #[serde(default)]
     pub name: String,
     #[serde(default)]
-    pub content: String,
+    content: String,
+    /// Which words these are.
+    #[serde(default)]
+    pub digest: String,
+    #[serde(default)]
+    revision: String,
+    /// What else the server says of it, kept for the next time it is written.
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+impl Prompt {
+    /// What is written at its head for the programs that read it, then its words.
+    fn parts(&self) -> (&str, &str) {
+        let end = self.content.strip_prefix("---\n").and_then(|rest| rest.find("\n---\n")).map_or(0, |end| end + 9);
+        let start = end + self.content[end..].len() - self.content[end..].trim_start().len();
+        self.content.split_at(start)
+    }
+
+    pub fn body(&self) -> &str {
+        self.parts().1
+    }
+
+    /// What it is for, as its head says it to the agents that choose by it.
+    pub fn says(&self) -> String {
+        let line = self.parts().0.lines().find_map(|line| line.strip_prefix("description:")).unwrap_or_default().trim().trim_matches(['"', '\'']);
+        let when = line.get(..8).filter(|start| start.eq_ignore_ascii_case("use when")).map_or(line, |_| line[8..].trim_start().trim_start_matches(':').trim_start());
+        when.to_owned()
+    }
+
+    /// What is sent to give it `body` for its words: its head stays, and it says which words it was made from.
+    pub fn rewritten(&self, body: &str) -> Value {
+        let (head, was) = self.parts();
+        let content = format!("{head}{}{}", body.trim(), if was.ends_with('\n') { "\n" } else { "" });
+        let digest: String = Sha256::digest(&content).iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut sent = self.rest.clone();
+        for (field, value) in [("key", json!({ "namespace": self.key.namespace, "slug": self.key.slug })), ("name", json!(self.name)), ("revision", json!(self.revision)), ("parent_digest", json!(self.digest)), ("content", json!(content)), ("digest", json!(digest))] {
+            sent.insert(field.into(), value);
+        }
+        sent.into()
+    }
+
+    /// How an agent points at it.
+    pub fn reference(&self) -> Value {
+        points_at(&self.key, &self.digest, &self.revision)
+    }
 }
 
 impl Prompt {
@@ -336,4 +384,23 @@ pub fn tokens(count: u64, language: Language) -> String {
     };
     let parted: String = digits.chars().enumerate().flat_map(|(at, digit)| (at > 0 && (digits.len() - at) % 3 == 0).then_some(mark).into_iter().chain([digit])).collect();
     format!("≈ {parted}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_words_keep_a_prompts_head_and_all_the_server_said_of_it() {
+        let of = |content: &str| -> Prompt { serde_json::from_value(json!({ "key": { "namespace": "n", "slug": "s" }, "name": "N", "digest": "d", "revision": "r", "content": content, "later": [1] })).unwrap() };
+        let headed = of("---\nname: x\ndescription: \"Use when: a mail is long\"\n---\n\n# Title\nwords\n");
+        assert_eq!((headed.body(), headed.says().as_str()), ("# Title\nwords\n", "a mail is long"));
+        let sent = headed.rewritten("  new  ");
+        assert_eq!(sent["content"], "---\nname: x\ndescription: \"Use when: a mail is long\"\n---\n\nnew\n");
+        assert_eq!((&sent["parent_digest"], &sent["later"], &sent["key"]["slug"]), (&json!("d"), &json!([1]), &json!("s")));
+        // The digest of « abc », as every program computes it.
+        assert_eq!(of("x").rewritten("abc")["digest"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!([of("# Title\n---\nrest").body(), of("---\nopen").body(), of("").body()], ["# Title\n---\nrest", "---\nopen", ""]);
+        assert_eq!([of("").says(), of("---\ndescription: é\n---\nx").says()], ["", "é"]);
+    }
 }

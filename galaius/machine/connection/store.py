@@ -5,7 +5,6 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 from galaius.host.file_lock import exclusive
-from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.account.holdings import AccountHoldings
 from galaius.machine.connection.config import MachineConfig
@@ -22,7 +21,7 @@ class MachineFile(Shared):
 
     @staticmethod
     def default_config_path() -> Path:
-        return UserPaths.config() / "machine.json"
+        return MachineConfig.default_path()
 
     def _config_lock(self):
         """Held by every writer of the machine file (`machine.lock` beside it, never replaced)."""
@@ -61,16 +60,7 @@ class MachineFile(Shared):
     @staticmethod
     def read(path: Path) -> MachineConfig:
         """The machine file at `path`, with no runner built around it."""
-        values = json.loads(PRIVATE_FILES.read_text(path))
-        values["token"] = PRIVATE_FILES.unseal(values["token"])
-        # Machine files written before levels: each file root was read + write apart from every
-        # other root, i.e. a sandbox (kept as it was; the next save drops `file_roots`).
-        for name in values.pop("file_roots", ()):
-            values.setdefault("places", {}).setdefault(name, "sandbox")
-        # Machine files written while a web widening waited for a confirm here: the web's level
-        # now applies at once, so a widening still waiting is dropped (the web asks it again).
-        values.pop("pending_places", None)
-        return MachineConfig.model_validate(values)
+        return MachineConfig.read(path)
 
     def _current_config(self, connected: MachineConfig) -> MachineConfig:
         """Current owner permissions, or refusal. A stale connection can never restore access."""

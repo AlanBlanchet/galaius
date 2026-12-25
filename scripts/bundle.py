@@ -6,7 +6,7 @@
 archive is a standalone CPython (python-build-standalone, its bytes pinned below) with every locked
 dependency and both wheels installed for that system, compiled, and `galaius` launchers that name the
 interpreter beside them: a computer unpacks it and runs it, nothing is resolved, downloaded or built
-there. `bundles.json` lists every archive with its sha256 and the release.json it was built from.
+there. `NOTICES.txt` at its top holds the licences of all of it (`galaius licences` prints them). `bundles.json` lists every archive with its sha256 and the release.json it was built from.
 Every system-specific value lives in `TARGETS`; nothing below it names a system.
 """
 
@@ -32,6 +32,9 @@ from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from galaius.licences.notices import NOTICES, Notice, PythonPackages, text_of
+from galaius.licences.notices import Interpreter as InterpreterLicences
+from galaius.licences.terms import Terms
 from galaius.upgrade.release import Release
 
 
@@ -207,8 +210,13 @@ class Bundler(BaseModel):
             uv.replace(target.scripts(root) / uv.name)
             for folder in programs:
                 shutil.rmtree(folder)
-            windows_launcher = (site / "pip" / "_vendor" / "distlib" / "t64.exe").read_bytes() if target.layout.launcher == "windows" else None
+            windows_launcher, carried = None, [InterpreterLicences.notice()]
+            if target.layout.launcher == "windows":
+                windows_launcher = (site / "pip" / "_vendor" / "distlib" / "t64.exe").read_bytes()
+                (licence,) = site.glob("pip-*.dist-info/licenses/src/pip/_vendor/distlib/LICENSE.txt")
+                carried.append(Notice.package("distlib", "(its launcher program)", Terms.read("PSF-2.0"), [text_of(licence)], "https://pypi.org/project/distlib/"))
             self.pruned(target, root, site)
+            PythonPackages.notices("galaius", site, carried).written(root / NOTICES)
             launchers = Launcher.of(site)
             for launcher in launchers:
                 launcher.write(target, root, windows_launcher)
@@ -219,7 +227,7 @@ class Bundler(BaseModel):
             compileall.compile_dir(root, quiet=2, workers=0, stripdir=root, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
             if target.native == f"{sys.platform}-{platform.machine()}":
                 self.started(target, root, release, work / "home")
-            ours = {path.relative_to(root) for path in site.glob("galaius*")} | {Path(Launcher.commands)}
+            ours = {path.relative_to(root) for path in site.glob("galaius*")} | {Path(Launcher.commands), Path(NOTICES)}
             ours |= {target.scripts(root).relative_to(root) / target.layout.program(launcher.name) for launcher in launchers}
             return self.packed(root, self.out / target.archive, frozenset(ours))
         finally:
@@ -246,6 +254,8 @@ class Bundler(BaseModel):
     #: editor, pip (uv installs upgrades), and the test suites packages ship.
     unused_folders: ClassVar[tuple[str, ...]] = ("include", "share")
     unused_stdlib: ClassVar[tuple[str, ...]] = ("idlelib", "turtledemo", "ensurepip")
+    #: `dbm.ndbm`, which no package here imports: its Berkeley DB (Sleepycat licence) asks for the source of the whole program.
+    unused_modules: ClassVar[str] = "lib-dynload/_dbm.*"
     unused_programs: ClassVar[tuple[str, ...]] = ("idle*", "pip*", "pydoc*", "*-config")
 
     def pruned(self, target: Target, root: Path, site: Path) -> None:
@@ -253,7 +263,7 @@ class Bundler(BaseModel):
         doomed = [root / name for name in self.unused_folders] + [stdlib / name for name in self.unused_stdlib] + [site / "pip"]
         doomed += [found for pattern in self.unused_programs for found in target.scripts(root).glob(pattern)]
         doomed += [found for pattern in ("*/**/tests", "*/**/test") for found in site.glob(pattern) if found.is_dir()]
-        doomed += list(site.glob("pip-*.dist-info"))
+        doomed += [*site.glob("pip-*.dist-info"), *stdlib.glob(self.unused_modules)]
         for path in doomed:
             if path.is_dir():
                 shutil.rmtree(path, ignore_errors=True)

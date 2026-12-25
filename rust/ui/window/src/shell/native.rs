@@ -51,6 +51,15 @@ fn coming(paths: Vec<PathBuf>, executor: &BackgroundExecutor) -> Vec<Coming> {
     paths.into_iter().filter_map(one).collect()
 }
 
+/// Nothing plays in a program's own window.
+pub enum Playing {}
+
+impl Playing {
+    pub fn draw(&self, _: &gpui_kit::ScrollHandle) -> gpui_kit::AnyElement {
+        match *self {}
+    }
+}
+
 pub struct Desktop;
 
 impl Shell for Desktop {

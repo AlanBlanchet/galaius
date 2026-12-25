@@ -64,6 +64,9 @@ class WindowsTray(TrayBackend):
         return self.icons[key]
 
     def _show(self, view: TrayView | None) -> None:
+        if self.driver.withdrawn:
+            self._remove()
+            return
         if view is not None:
             self.view = view
         elif self.added or self.view is None:
@@ -110,11 +113,16 @@ class WindowsTray(TrayBackend):
             self.driver.act(action)
         return 0
 
+    def _remove(self) -> None:
+        if self.added:
+            self.added = False
+            try:
+                win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (self.window, 0))
+            except win32gui.error:
+                pass
+
     def _destroyed(self, window: int, message: int, wparam: int, lparam: int) -> int:
-        try:
-            win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (self.window, 0))
-        except win32gui.error:
-            pass
+        self._remove()
         win32gui.PostQuitMessage(0)
         return 0
 

@@ -553,15 +553,15 @@
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
-    "compile": "npm run check-css && bash scripts/generate-types.sh && node scripts/sync-data.js && tsc -p ./ && tsc -p webview/tsconfig.json && node -e \"try{require('fs').cpSync('src/models.json','out/models.json')}catch{}\" && node -e \"try{require('fs').cpSync('src/benchmarks.json','out/benchmarks.json')}catch{}\" && node -e \"try{require('fs').cpSync('src/settings.json','out/settings.json')}catch{}\" && npm run build:webview && npm run build:workplace",
-    "build:webview": "esbuild webview/app.tsx --bundle --outfile=out/webview.js --format=iife --target=es2022 --jsx=automatic --jsx-import-source=. && cp webview/styles.css out/webview.css",
+    "compile": "npm run check-css && bash scripts/generate-types.sh && node scripts/sync-data.js && tsc -p ./ && tsc -p webview/tsconfig.json && node -e \"try{require('fs').cpSync('src/models.json','out/models.json')}catch{}\" && node -e \"try{require('fs').cpSync('src/benchmarks.json','out/benchmarks.json')}catch{}\" && node -e \"try{require('fs').cpSync('src/settings.json','out/settings.json')}catch{}\" && npm run build:webview && npm run build:workplace && node scripts/notices.js",
+    "build:webview": "esbuild webview/app.tsx --bundle --metafile=out/webview.meta.json --outfile=out/webview.js --format=iife --target=es2022 --jsx=automatic --jsx-import-source=. && cp webview/styles.css out/webview.css",
     "watch": "tsc -watch -p ./",
     "package": "npm run compile && npx @vscode/vsce package",
     "publish": "npm run compile && npx @vscode/vsce publish",
     "generate-models": "uv run --project .. python scripts/generate-models.py",
     "generate-benchmarks": "uv run --project .. python scripts/generate-benchmarks.py",
     "test:vscode": "npm run compile && tsc -p tsconfig.test.json && vscode-test",
-    "build:workplace": "esbuild webview/workplace/index.ts --bundle --outfile=out/workplace.js --format=cjs --platform=node --target=es2022",
+    "build:workplace": "esbuild webview/workplace/index.ts --bundle --metafile=out/workplace.meta.json --outfile=out/workplace.js --format=cjs --platform=node --target=es2022",
     "test": "node --test --experimental-strip-types \"{src,webview}/**/*.test.ts\"",
     "check-css": "node scripts/check-css.js"
   },

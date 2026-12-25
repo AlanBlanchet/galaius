@@ -41,7 +41,7 @@ from galaius.agents.catalog.connection import CatalogAuthenticationError, Catalo
 from galaius.agents import registry as reg
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
-from galaius.config.switches import switched
+from galaius.config.switches import native_here, native_somewhere, switched
 from galaius.config.user import UserConfig
 from galaius.account.caller import RUN_VARIABLES, Caller
 from galaius.agents.transport.events import AgentEvent, Author, MessageFields, RunCut
@@ -51,7 +51,7 @@ from galaius import editor_hook
 from galaius.inbox_hook import HEADING, OPERATOR
 from galaius.host.file_stamp import FileStamp
 from galaius.host.front import answers
-from galaius.host.processes import process_started, share_malloc_arenas
+from galaius.host.processes import SparedMemory, process_started, share_malloc_arenas
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
 
 if TYPE_CHECKING:
@@ -892,11 +892,24 @@ class Hubs(BaseModel):
     """`reg.shared_state(HUB)`: the dispatcher new runs are handed to, and the runs each one serving drains."""
 
     current: Hub | None = None
+    #: The native one beside it, where only some runs go to one (`Config.native_for`): it takes those, `current` the others.
+    native: Hub | None = None
+    #: When a native one was last found gone with runs still handed to it: for `NATIVE_ASIDE_SECONDS` the Python one takes every run.
+    native_failed: float | None = None
     runs: dict[str, tuple[str, ...]] = {}
+
+    def taking(self) -> tuple[Hub, ...]:
+        """Those a new run may be handed to."""
+        return tuple(hub for hub in (self.current, self.native) if hub is not None)
+
+    def native_aside(self) -> bool:
+        return self.native_failed is not None and time.time() - self.native_failed < NATIVE_ASIDE_SECONDS
 
 
 #: The registry-wide state naming this PC's dispatcher (`Hubs`).
 HUB = PLACE_RULES.hub.state
+#: How long a native dispatcher that died at work is not started again: what it left goes on in the Python one meanwhile.
+NATIVE_ASIDE_SECONDS = 3600.0
 #: How long the dispatcher waits with no run left before it ends (one more message soon reuses it).
 HUB_IDLE_SECONDS = PLACE_RULES.hub.idle_seconds
 
@@ -923,7 +936,7 @@ def _without_dead(hubs: Hubs, keep: str) -> Hubs:
     serving = _serving_tokens()
     if serving is None:
         return hubs
-    alive = serving | {keep} | ({hubs.current.token} if hubs.current is not None else set())
+    alive = serving | {keep} | {hub.token for hub in hubs.taking()}
     return hubs.model_copy(update={"runs": {token: runs for token, runs in hubs.runs.items() if token in alive}})
 
 
@@ -946,54 +959,67 @@ def _runs_still(hub: Hub) -> bool:
 
 
 def lost_hub() -> str | None:
-    """The token of this PC's dispatcher when it is gone with runs still handed to it (`revive_orphans` hands them to another);
-    None while it runs, or left none."""
+    """The token of a dispatcher of this PC that is gone with runs still handed to it (`revive_orphans` hands them to another);
+    None while each runs, or left none."""
     try:
         seen = Hubs.model_validate_json(reg.shared_state_seen(HUB) or b"{}")
     except ValueError:
         return None   # kept aside by the next change
-    hub = seen.current
-    return hub.token if hub is not None and seen.runs.get(hub.token) and not _runs_still(hub) else None
+    return next((hub.token for hub in seen.taking() if seen.runs.get(hub.token) and not _runs_still(hub)), None)
 
 
-def _serving(hub: Hub | None) -> bool:
+def _serving(hub: Hub | None, native: str | None) -> bool:
     """Whether `hub` is still that very process, on the runtime active now (`_dispatcher_matches`'s rule), and of the kind to
-    start now (`_native_program`): `agent_native_dispatcher` switched, or the program come after its runtime (`upgrade.native`), new runs
+    start now (`native`, `_native_program`): the switch changed, or the program come after its runtime (`upgrade.native`), new runs
     go to a new dispatcher and this one ends with those it has."""
-    return (hub is not None and _runs_still(hub)
-            and hub.interpreter == active_interpreter() and (hub.program() == "native") == (_native_program() is not None))
+    return hub is not None and _runs_still(hub) and hub.interpreter == active_interpreter() and (hub.program() == "native") == (native is not None)
 
 
 def ensure_dispatcher_locked(run_id: str, *, cwd: str = ".", environment: Mapping[str, str] | None = None) -> int:
-    """Hand run `run_id` to this PC's one dispatcher while the caller owns the run lock, starting it (in `environment`,
+    """Hand run `run_id` to this PC's dispatcher while the caller owns the run lock, starting it (in `environment`,
     this process's own when None) when none serves on the active runtime; its pid. The run's queue records it
-    (`dispatcher_pid`/`token`/`started`) until it drained the run (`dispatch`)."""
+    (`dispatcher_pid`/`token`/`started`) until it drained the run (`dispatch`). One dispatcher takes every run, or two where only
+    some go to the native one (`Hubs.native`)."""
     state = _state(run_id)
     if _dispatcher_matches(state):
         return state["dispatcher_pid"]
 
+    wanted = _native_program(run_id)
+
     def hand(hubs: Hubs) -> Hubs:
-        hub = hubs.current
-        if not _serving(hub):
+        nonlocal handed_to
+        failed = [hub for hub in hubs.taking() if hub.kind == "native" and hubs.runs.get(hub.token) and not _runs_still(hub)]
+        if failed:   # what it left is found in each run's own queue (`revive_orphans`)
+            hubs = hubs.model_copy(update={"native_failed": time.time(), "current": None if hubs.current in failed else hubs.current,
+                                           "native": None if hubs.native in failed else hubs.native})
+            log.warning("the native dispatcher ended with runs handed to it: the Python one takes them, and every run for %d s", NATIVE_ASIDE_SECONDS)
+        native = None if hubs.native_aside() else wanted
+        slot = "native" if native is not None and not switched("agent_native_dispatcher") else "current"
+        hub: Hub | None = getattr(hubs, slot)
+        if not _serving(hub, native):
             token = uuid.uuid4().hex
             interpreter = active_interpreter()
             # In a scope of its own, naming no run: it serves every run of this PC, never the one whose message started it.
             served = {name: value for name, value in (environment or os.environ).items() if name not in RUN_VARIABLES}
-            kind, process = _start_hub(token, cwd=cwd, environment=served)
+            kind, process = _start_hub(token, native, cwd=cwd, environment=served)
             hub = Hub(pid=process.pid, started=process_started(process.pid), token=token, interpreter=interpreter, kind=kind)
             hubs = _without_dead(hubs, token)
+        handed_to = hub
         handed = hubs.runs.get(hub.token, ())
-        return hubs.model_copy(update={"current": hub, "runs": {**hubs.runs, hub.token: handed if run_id in handed else (*handed, run_id)}})
+        return hubs.model_copy(update={slot: hub, "runs": {**hubs.runs, hub.token: handed if run_id in handed else (*handed, run_id)}})
 
-    hub = _hub_change(hand).current
+    handed_to: Hub | None = None
+    _hub_change(hand)
+    hub = handed_to
     _set_dispatcher_locked(run_id, hub.pid, hub.token, hub.started, hub.program())
     return hub.pid
 
 
-def _native_program() -> str | None:
-    """The active runtime's program when it is the dispatcher to start (`rust/front`, `hub serve`): asked for (`agent_native_dispatcher`) and
-    held by that runtime; None: the Python one (`serve`)."""
-    if not switched("agent_native_dispatcher"):
+def _native_program(run_id: str | None = None) -> str | None:
+    """The active runtime's program when it is the dispatcher to start for run `run_id` (None: whichever comes; `rust/front`, `hub
+    serve`): asked for (`agent_native_dispatcher`, `native_for`) and held by that runtime; None: the Python one (`serve`)."""
+    run = reg.get_run(run_id) if run_id is not None and native_somewhere("agent_native_dispatcher") else None
+    if not native_here("agent_native_dispatcher", cwd=run.cwd if run is not None else None, run_id=run_id):
         return None
     # Circular layers: spawn_line imports run (its turns' inbox hook) and machine_agents, both of which import this module.
     from galaius.agents.spawn_line import native_program
@@ -1001,20 +1027,18 @@ def _native_program() -> str | None:
     return program if (program := native_program()) is not None and answers(program, "hub", "serve") else None
 
 
-def _native_hub(token: str) -> list[str] | None:
-    """The command of the PC's native dispatcher `token`; None where there is none (`_native_program`)."""
+def _native_hub(program: str, token: str) -> list[str]:
+    """The command of the PC's native dispatcher `token` (`_native_program`)."""
     from galaius.agents.spawn_line import SpawnLine   # circular: `_native_program`
 
-    if (program := _native_program()) is None:
-        return None
     return deciding.native_command(program, token, SpawnLine.here().gates().model_dump_json(), active_interpreter(), Ceiling.shared_score())
 
 
-def _start_hub(token: str, *, cwd: str, environment: Mapping[str, str]) -> tuple[deciding.Kind, subprocess.Popen]:
-    """The PC's dispatcher `token` started, and which: the native one, else this module's own (`serve`)."""
+def _start_hub(token: str, native: str | None, *, cwd: str, environment: Mapping[str, str]) -> tuple[deciding.Kind, subprocess.Popen]:
+    """The PC's dispatcher `token` started, and which: the program `native`, else this module's own (`serve`)."""
     options = {"cwd": cwd, "environment": environment, "contain": True, "shared": True}
-    if (native := _native_hub(token)) is not None:
-        return "native", reg.start_detached(native, **options)
+    if native is not None:
+        return "native", reg.start_detached(_native_hub(native, token), **options)
     return "python", reg.start_participant("galaius.agents.agent_queue", "--serve", token, **options)
 
 
@@ -2090,12 +2114,14 @@ async def wait_for_item(run_id: str, item_id: str) -> QueueItem | None:
 def main() -> None:
     if len(sys.argv) in {3, 5} and sys.argv[1] == "--serve" and (len(sys.argv) == 3 or sys.argv[3] == "--resume"):
         Caller.serve_none()   # it serves every run of the PC, never as the run whose message started it
-        # Started by a galaius older than the active runtime, which knows this module alone: the native one takes its place.
-        if len(sys.argv) == 3 and (native := _native_hub(sys.argv[2])) is not None:
-            os.execv(native[0], native)
+        # Started by a galaius older than the active runtime, which knows this module alone: the native one takes its place, unless it
+        # was set aside (said once whoever started this one let the state's lock go).
+        if len(sys.argv) == 3 and (native := _native_program()) is not None and not _hub_change(lambda hubs: hubs).native_aside():
+            command = _native_hub(native, sys.argv[2])
+            os.execv(command[0], command)
         Ceiling.keep_shared()  # every run's messages and resumed turns go through this process
         RuntimeStore.default().register(Runtime.own(), os.getpid())  # a run can outlive an upgrade: its runtime stays until it ends
-        share_malloc_arenas()  # a thread per run: its own arena each would keep every run's peak
+        SparedMemory.keep()  # a thread per run: its own arena each would keep every run's peak
         serve(sys.argv[2], _resumed(parking.Kept.model_validate_json(sys.argv[4])) if len(sys.argv) == 5 else None)
         return
     if len(sys.argv) == 2 and sys.argv[1] == "--decide":

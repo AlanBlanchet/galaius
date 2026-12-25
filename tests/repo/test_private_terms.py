@@ -146,6 +146,29 @@ def test_push_lets_encoded_bytes_that_are_no_text_through(work: Path) -> None:
     assert result.returncode == 0, result.stderr
 
 
+#: A made-up home folder as Claude names a project by it; split, so this file holds none.
+DASHED = "-home" + "-casey"
+
+
+@pytest.mark.parametrize("where", ["line", "message", "base64"])
+@pytest.mark.parametrize("text", [
+    pytest.param(f"{DASHED}-dev-app/session.jsonl", id="a-dash-follows"), pytest.param(f"[{DASHED}]", id="a-bracket"), pytest.param(f'folder = "{DASHED}"', id="a-quote"),
+    pytest.param(f"kept in {DASHED}", id="the-end-of-the-line"), pytest.param(f"~/.claude/projects/{DASHED}/x", id="a-slash"), pytest.param(DASHED, id="alone"),
+])
+def test_push_refuses_a_home_folder_written_with_dashes(work: Path, text: str, where: str) -> None:
+    commit_unchecked(work, f"{encoded('see ' + text + ' for the rest') if where == 'base64' else text if where == 'line' else 'clean'}\n", text if where == "message" else "clean")
+    result = git(work, "push", "origin", "HEAD:refs/heads/main")
+    assert result.returncode != 0 and "home folder, written with dashes" in result.stderr
+    assert git(work, "ls-remote", "origin").stdout == ""
+
+
+@pytest.mark.parametrize("text", ["take-home-pay", "a -tmp-project-dev-my-app folder", "projects/-tmp-proj", "decoy-home/.ssh", "var(--home-gap)", 'data-home-seat="1"', "codex-home", "-home", "f'-home-{name}'"])
+def test_push_lets_what_only_looks_like_a_home_folder_through(work: Path, text: str) -> None:
+    commit_unchecked(work, f"{text}\n", f"keep {text}")
+    result = git(work, "push", "origin", "HEAD:refs/heads/main")
+    assert result.returncode == 0, result.stderr
+
+
 def test_push_lets_clean_commits_through(work: Path) -> None:
     commit_unchecked(work, "clean\n", "clean")
     assert git(work, "push", "origin", "HEAD:refs/heads/main").returncode == 0

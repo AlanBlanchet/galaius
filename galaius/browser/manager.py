@@ -18,6 +18,7 @@ from typing import Literal
 from playwright.async_api import async_playwright, Browser, BrowserContext, BrowserType, Page
 
 from galaius.config.settings import LOG_MAXLEN, Config
+from galaius.browser.handover import HandedBrowser
 from galaius.browser.site import LOOPBACK_PROXIED, SiteProxy, origin
 from galaius.browser.state import InteractiveElement
 from galaius.host.atomic_file import replace_held_open
@@ -916,6 +917,30 @@ class BrowserManager:
             "one — its state (including any evaluate_js result in flight) is gone."
         )
 
+    async def take(self, handed: HandedBrowser) -> None:
+        """This session goes on where the native server left it (`HandedBrowser`): its browser live when its driver answers, else
+        opened again from its cookies and address at the next use."""
+        self._device_override, self._media_override = dict(handed.device) or None, dict(handed.media)
+        self._dialog_next, self._recovery_notes = handed.dialog, list(handed.notes)
+        self._network_log.extend(handed.network)
+        self._console_log.extend(handed.console)
+        self._pending_state = handed.state
+        if handed.socket is None:
+            return
+        try:
+            self._playwright, self._browser = await handed.opened()
+            self._context = self._browser.contexts[0]
+            self._context.set_default_timeout(self._config.wait_timeout)
+            for page in self._context.pages:
+                self._attach_page_listeners(page)
+            if handed.crashed and self._context.pages:
+                self._crashed_pages[id(self._context.pages[0])] = handed.crashed
+        except Exception as error:   # the caller is told, and goes on in a fresh browser
+            logging.getLogger("galaius").warning("a browser session could not be taken over: %r", error)
+            self._browser = self._context = self._playwright = None
+            self._note_recovery("NOTE: this browser session could not be carried on where it stood — it goes on in a fresh browser with a "
+                                "blank tab. Page state from before is gone; navigate again before acting on refs.")
+
     def _attach_page_listeners(self, page: Page):
         page.on("crash", self._on_crash)
         page.on("dialog", self._on_dialog)
@@ -994,6 +1019,10 @@ class SessionRegistry:
         """The manager for a session IF it already exists — never creates one. For read-only
         inspection (e.g. noticing a session moved) that must not start a browser."""
         return self._sessions.get(session_id)
+
+    def holds(self, session_id: str) -> bool:
+        """Whether something of that session is here: itself, or its cookies kept for its next use (`close_idle`)."""
+        return session_id in self._sessions or session_id in self._stash
 
     async def close(self, session_id: str) -> bool:
         """Close `session_id`; False when no such session is open here."""

@@ -9,6 +9,8 @@ use gpui_kit::App;
 
 #[cfg(not(target_family = "wasm"))]
 mod native;
+#[cfg(not(target_family = "wasm"))]
+pub mod stand;
 #[cfg(target_family = "wasm")]
 mod web;
 
@@ -16,6 +18,11 @@ mod web;
 pub use native::Desktop as Here;
 #[cfg(target_family = "wasm")]
 pub use web::Tab as Here;
+
+#[cfg(not(target_family = "wasm"))]
+pub use native::Playing;
+#[cfg(target_family = "wasm")]
+pub use web::Playing;
 
 /// A file he gives: named at once, while its bytes are read. None: they do not read.
 pub struct Coming {
@@ -41,6 +48,16 @@ pub trait Shell {
 
     /// The files he drops or pastes that the window's own events do not carry, as they come. None: they carry them all.
     fn arriving() -> Option<async_channel::Receiver<Coming>> {
+        None
+    }
+
+    /// Whether a sound and a film play in the window (`play`): else his computer's own player has them.
+    fn plays() -> bool {
+        false
+    }
+
+    /// The player of the sound, or the film, `bytes` are; None: it cannot be made.
+    fn play(_name: &str, _bytes: Vec<u8>, _film: bool) -> Option<Playing> {
         None
     }
 

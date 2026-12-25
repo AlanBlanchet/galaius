@@ -17,6 +17,7 @@ import pytest
 import galaius
 import galaius.mcp_relay as relay_module
 from galaius.mcp.announcement import McpAnnouncement
+from galaius.mcp.endpoint import SharedEndpoint
 from tests.support.child_site import isolated_module
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="shared MCP server: Unix sockets")
@@ -36,10 +37,11 @@ FRONT = Path(os.environ.get("GALAIUS_FRONT_BIN") or ROOT / "rust" / "target" / "
 PYTHON_RELAY = [sys.executable, "-I", "-S", relay_module.__file__]
 
 
-@pytest.fixture(params=["python", "native"], autouse=True)
+@pytest.fixture(params=["python", "native", "served"], autouse=True)
 def relay(request, monkeypatch) -> str:
-    """Every scene through both relays: the module's own and the native one (`rust/front`, `mcp relay`)."""
-    if request.param == "native":
+    """Every scene through both relays: the module's own and the native one (`rust/front`, `mcp relay`), and through that one with
+    the native server (`mcp serve`) in front of the Python one (`endpoint`)."""
+    if request.param != "python":
         if sys.platform != "linux" or not FRONT.is_file():
             pytest.skip("the native front is built apart")
         monkeypatch.setattr(Client, "program", [str(FRONT), "mcp", "relay"])
@@ -92,14 +94,20 @@ class Client:
 
 
 @pytest.fixture
-def endpoint(tmp_path, monkeypatch):
+def endpoint(tmp_path, monkeypatch, relay):
     monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(tmp_path / "agents"))
     monkeypatch.setenv("GALAIUS_RUNTIMES", str(tmp_path / "runtimes"))
     for name in ("GALAIUS_PARENT_RUN_ID", "GALAIUS_RUN_ID", "GALAIUS_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
         monkeypatch.delenv(name, raising=False)
     socket = tmp_path / "s" / "mcp.sock"
-    yield {"socket": str(socket), "start": isolated_module("galaius.server.shared", str(socket)), "log": str(tmp_path / "server.log"), "ahead": None}
-    subprocess.run(["pkill", "-f", f"galaius.server.shared {socket}"], check=False)
+    python = {"socket": str(socket), "start": isolated_module("galaius.server.shared", str(socket)), "log": str(tmp_path / "server.log"), "ahead": None}
+    if relay == "served":
+        native = SharedEndpoint.native_of(relay_module.Endpoint.parsed(python), str(FRONT), FRONT.parent.parent, isolated_module("galaius.mcp.endpoint"),
+                                          isolated_module("galaius.mcp.own_browser"))
+        yield {**native.dumped(), "start": [str(FRONT), "mcp", "serve", native.start[-1]], "python": python}
+    else:
+        yield python
+    subprocess.run(["pkill", "-f", f"(galaius.server.shared|mcp serve) .*{socket}"], check=False)
 
 
 def serve(endpoint: dict, **environment: str) -> subprocess.Popen:
@@ -112,7 +120,7 @@ def serve(endpoint: dict, **environment: str) -> subprocess.Popen:
 
 
 def servers(endpoint: dict) -> list[int]:
-    found = subprocess.run(["pgrep", "-f", f"galaius.server.shared {endpoint['socket']}"], capture_output=True, text=True).stdout.split()
+    found = subprocess.run(["pgrep", "-f", f"galaius.server.shared {endpoint.get('python', endpoint)['socket']}"], capture_output=True, text=True).stdout.split()
     return [int(pid) for pid in found]
 
 
@@ -192,7 +200,7 @@ def test_a_relay_of_an_older_build_that_names_no_runtime_is_listed_from_its_comm
         relay.wait()
 
 
-def test_a_relay_whose_server_died_connects_again_and_answers(endpoint, tmp_path):
+def test_a_relay_whose_server_died_connects_again_and_answers(endpoint, tmp_path, relay):
     client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
     try:
         client.start()
@@ -201,14 +209,16 @@ def test_a_relay_whose_server_died_connects_again_and_answers(endpoint, tmp_path
         time.sleep(1)  # the relay sees its connection end before the next call
         assert client.tool("agent_list").startswith("Session conversation-a:")  # a new session on a new server
         assert servers(endpoint) and servers(endpoint) != [server]
-        assert "connected again" in client.process.stderr.read1().decode()
+        said = (tmp_path / "server.log").read_text() if relay == "served" else client.process.stderr.read1().decode()
+        assert "connected again" in said
     finally:
         client.close()
 
 
 @pytest.mark.parametrize("outdated", [True, False])
-def test_a_server_with_no_client_leaves_soon_once_another_runtime_is_active(endpoint, tmp_path, monkeypatch, outdated):
-    active = tmp_path / "runtimes" / "newer" if outdated else Path(sys.prefix)
+def test_a_server_with_no_client_leaves_soon_once_another_runtime_is_active(endpoint, tmp_path, monkeypatch, relay, outdated):
+    own = FRONT.parent.parent if relay == "served" else Path(sys.prefix)
+    active = tmp_path / "runtimes" / "newer" if outdated else own
     if outdated:
         (active / "bin").mkdir(parents=True)
         (active / "bin" / "python").symlink_to(sys.executable)
@@ -340,10 +350,15 @@ def test_a_client_an_older_supervisor_hands_over_keeps_its_session(tmp_path):
         relay.stdin.close()
         relay.wait(10)
 
-def test_a_relay_wakes_the_server_as_its_client_connects_and_answers_it_meanwhile(endpoint, tmp_path, relay):
+def announcement() -> McpAnnouncement:
     announced = McpAnnouncement.installed(Path(galaius.__file__).parents[1])
     if announced is None:   # an editable install: its snapshot read where it is
         announced = McpAnnouncement.read(Path(galaius.__file__).parent / "data" / "mcp_announcement.json").resolved("1.2.3", "1.0")
+    return announced
+
+
+def test_a_relay_wakes_the_server_as_its_client_connects_and_answers_it_meanwhile(endpoint, tmp_path, relay):
+    announced = announcement()
     ahead = tmp_path / "ahead.json"
     ahead.write_text(announced.model_dump_json())
     client = Client({**endpoint, "ahead": str(ahead)}, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
@@ -359,7 +374,7 @@ def test_a_relay_wakes_the_server_as_its_client_connects_and_answers_it_meanwhil
         deadline = time.time() + 60
         while not Path(endpoint["socket"]).exists() and time.time() < deadline:
             time.sleep(0.1)
-        assert len(servers(endpoint)) == 1, "with no call asked"
+        assert len(servers(endpoint)) == (0 if relay == "served" else 1), "with no call asked: the native server listens, the Python one is not needed yet"
         assert client.tool("agent_list").startswith("Session conversation-a:")
     finally:
         client.close()
@@ -367,20 +382,24 @@ def test_a_relay_wakes_the_server_as_its_client_connects_and_answers_it_meanwhil
 
 @pytest.mark.skipif(sys.platform != "linux", reason="a server reads its own size in /proc")
 @pytest.mark.parametrize("asked", ["true", "false"])
-def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits_for(endpoint, tmp_path, monkeypatch, asked):
-    monkeypatch.setenv("GALAIUS_NATIVE_MCP_RELAY", asked)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits_for(endpoint, tmp_path, monkeypatch, relay, asked):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".galaius").mkdir(exist_ok=True)
+    (tmp_path / ".galaius" / "config.env").write_text(f"GALAIUS_NATIVE_MCP_RELAY={asked}\n")
     first = serve(endpoint, GALAIUS_SHARED_MCP_RETIRE_MB="1", GALAIUS_SHARED_MCP_START_SECONDS="6", GALAIUS_SHARED_MCP_OUTDATED_SECONDS="1")
     client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
     try:
         client.start()
+        assert client.tool("agent_list").startswith("Session conversation-a:")
+        (grown,) = servers(endpoint)
         slowest, deadline = 0.0, time.time() + (90 if asked == "true" else 12)
-        while first.poll() is None and time.time() < deadline:
+        while grown in servers(endpoint) and time.time() < deadline:
             asking = time.time()
             assert client.tool("agent_list").startswith("Session conversation-a:"), "the same client, whichever server answers"
             slowest = max(slowest, time.time() - asking)
             time.sleep(0.2)
-        assert (first.poll() is not None) is (asked == "true"), "only where the native relay is asked for"
+        first.poll()   # collected: a zombie still reads as running
+        assert (grown not in servers(endpoint)) is (asked == "true"), "only where the native relay is asked for"
         assert client.tool("agent_list").startswith("Session conversation-a:") and slowest < 5, slowest
     finally:
         client.close()
@@ -430,7 +449,7 @@ def test_a_runtime_whose_shared_server_cannot_import_is_never_activated(tmp_path
     assert ("does not import" in str(refused.value) and "galaius.server.shared" in str(refused.value)) == poisoned
 
 
-@pytest.mark.parametrize(("lent", "answered_ahead"), [(None, True), ("5504d8e1-b3fa-4e91-997a-8c8079542e6a", False)])
+@pytest.mark.parametrize(("lent", "answered_ahead"), [(None, True), ("11111111-1111-4111-8111-111111111111", False)])
 def test_a_lent_run_s_relay_never_answers_its_tools_ahead(tmp_path, monkeypatch, lent, answered_ahead):
     """Live 2026-12-09: a member's holder was answered the announced list (every run's, without its member's tools) and its
     CLI kept it: « No such tool ». A lent connection waits for its own server's list; its announcement is still consumed."""
@@ -442,3 +461,220 @@ def test_a_lent_run_s_relay_never_answers_its_tools_ahead(tmp_path, monkeypatch,
         monkeypatch.setenv(relay_module.LENT_RUN, lent)
     relay = relay_module.McpRelay(relay_module.Endpoint(socket=str(tmp_path / "s.sock"), start=["false"], log=str(tmp_path / "log"), ahead=str(announced)))
     assert (relay.ahead is not None) == answered_ahead and not announced.exists()
+
+
+def test_a_client_that_asked_nothing_for_a_while_costs_no_python_server_until_it_asks_again(endpoint, tmp_path, monkeypatch, relay):
+    """The native server leaves the Python one once it holds nothing of the client's; a browser session open there keeps it."""
+    if relay != "served":
+        pytest.skip("only the native server lets it go")
+    for name, seconds in (("REST", "2"), ("RESTED", "1"), ("TICK", "0.2")):
+        monkeypatch.setenv(f"GALAIUS_SHARED_MCP_{name}_SECONDS", seconds)
+    ahead = tmp_path / "ahead.json"
+    ahead.write_text(announcement().model_dump_json())
+    client = Client({**endpoint, "ahead": str(ahead)}, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
+
+    def left(seconds: float) -> bool:
+        deadline = time.time() + seconds
+        while servers(endpoint) and time.time() < deadline:
+            time.sleep(0.2)
+        return not servers(endpoint)
+
+    try:
+        client.start()
+        assert servers(endpoint) == [] and client.call("ping")["result"] == {}
+        for _ in range(2):
+            assert client.tool("agent_list").startswith("Session conversation-a:") and servers(endpoint)
+            assert left(30), "nothing is held there"
+        for own, named in (({}, {}), ({"session": "shop"}, {"name": "shop"})):
+            client.tool("navigate", url="data:text/html,<p>here</p>", **own)
+            client.tool("get_page_state", **own)
+            assert not left(8), "a browser session it calls is open there"
+            client.call("tools/call", {"name": "session", "arguments": {"action": "close", **named}})
+            assert left(30)
+    finally:
+        client.close()
+
+
+#: What the native server asks about a caller, answered « no »; answered by a program that fails: it cannot be told.
+UNSURE = {"no": ["echo", "null"], "failing": ["false"], "nonsense": ["echo", "{}"], "missing": ["/nowhere/python"]}
+
+
+def acting(client: Client, *steps: dict, **arguments: str) -> str:
+    return client.tool("run_actions", actions=[*steps], **arguments)
+
+
+@pytest.fixture
+def told(endpoint, tmp_path, monkeypatch, relay):
+    """The endpoint of the native server for a client that knows its tools: only then does it answer any itself."""
+    if relay != "served":
+        pytest.skip("only the native server drives a browser itself")
+    monkeypatch.setenv("GALAIUS_HEADLESS", "true")
+    # A server a relay starts has the user's environment, not PLAYWRIGHT_BROWSERS_PATH: the browser is where this HOME has it.
+    cache = tmp_path / ".cache"
+    cache.mkdir(exist_ok=True)
+    (cache / "ms-playwright").symlink_to(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
+
+    def told(tools: list[str] | None = None, **server) -> dict:
+        ahead = tmp_path / "ahead.json"
+        body = announcement().model_dump(mode="json")
+        listed = body["lists"]["tools/list"]
+        listed["tools"] = [tool for tool in listed["tools"] if tools is None or tool["name"] in tools]
+        ahead.write_text(json.dumps(body))
+        *start, asked = endpoint["start"]
+        return {**endpoint, "start": [*start, json.dumps(json.loads(asked) | server)], "ahead": str(ahead)}
+
+    return told
+
+
+PAGE = {"type": "navigate", "url": "data:text/html,<title>Kept</title><button onclick=\"this.textContent='gone'\">Go</button><iframe srcdoc=in></iframe>"}
+
+
+def test_a_page_driven_natively_goes_on_in_the_python_server_with_the_call_it_answers(told, endpoint, tmp_path):
+    client = Client(told(), {}, tmp_path)
+    try:
+        client.start()
+        said = acting(client, PAGE, {"type": "evaluate_js", "script": "window.kept = 41; return document.title"}, {"type": "click", "name": "Go"})
+        assert "Kept" in said and servers(endpoint) == [], said
+        name = said.split("[session: ")[1].split("]")[0]
+        assert "Kept" in client.tool("get_page_state") and servers(endpoint)
+        after = acting(client, {"type": "evaluate_js", "script": "return [window.kept + 1, document.querySelector('button').textContent, frames.length]"})
+        assert f"[session: {name}]" in after and '[42, "gone", 1]' in after.replace("'", '"'), after
+        assert f"{name} (yours)" in client.tool("session", action="list")
+        assert "closed" in client.tool("session", action="close")
+        assert "Kept" in acting(client, PAGE)
+    finally:
+        client.close()
+
+
+def test_a_session_closed_natively_opens_again_blank(told, endpoint, tmp_path):
+    client = Client(told(), {}, tmp_path)
+    try:
+        client.start()
+        acting(client, PAGE)
+        assert "closed" in client.tool("session", action="close")
+        assert "about:blank" in acting(client, {"type": "evaluate_js", "script": "return location.href"}) and servers(endpoint) == []
+    finally:
+        client.close()
+
+
+def test_a_session_callers_name_is_theirs_together_wherever_it_is_driven(told, endpoint, tmp_path):
+    one, other = (Client(told(), {}, tmp_path) for _ in range(2))
+    kept = {"type": "evaluate_js", "script": "return window.kept"}
+    try:
+        one.start()
+        assert "[session: shop]" in acting(one, PAGE, {"type": "evaluate_js", "script": "window.kept = 41"}, session="shop")
+        assert "  shop — idle" in one.tool("session", action="list")
+        other.start()
+        assert "41" in acting(other, kept, session="shop")
+        one.close()
+        assert "41" in acting(other, kept, session="shop") and servers(endpoint) == [], "a caller leaving closes its own session only"
+        one = Client(told(), {}, tmp_path)
+        one.start()
+        assert "Kept" in other.tool("get_page_state", session="shop") and servers(endpoint)
+        assert "41" in acting(one, kept, session="shop"), "the other callers' calls follow it to the Python server"
+        acting(one, PAGE)
+        listed = one.tool("session", action="list")
+        assert listed.count("  shop") == 1 and " (yours)" in listed and listed.count("auto-close") == 1, listed
+        assert "closed" in one.call("tools/call", {"name": "session", "arguments": {"action": "close", "name": "shop"}})["result"]["content"][0]["text"]
+    finally:
+        one.close()
+        other.close()
+
+
+def test_a_name_no_session_may_have_is_refused_as_the_python_server_refuses_it(told, endpoint, tmp_path):
+    client = Client(told(), {}, tmp_path)
+    try:
+        client.start()
+        for name in ("../up", "nul", "com1.x", ".a", "a" * 65):
+            assert "invalid session name" in acting(client, PAGE, session=name), name
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("answer", UNSURE)
+def test_a_caller_the_native_server_may_not_serve_or_cannot_tell_is_the_python_server_s(told, endpoint, tmp_path, answer):
+    client = Client(told(browser=UNSURE[answer]), {}, tmp_path)
+    try:
+        client.start()
+        assert "Kept" in acting(client, PAGE, {"type": "evaluate_js", "script": "return document.title"}) and servers(endpoint)
+        assert client.tool("session", action="list").count("caller-") == 1
+    finally:
+        client.close()
+
+
+def test_a_tool_its_client_was_not_told_of_is_never_answered_natively(told, endpoint, tmp_path):
+    client = Client(told(tools=["agent_list"]), {}, tmp_path)
+    try:
+        client.start()
+        acting(client, PAGE)
+        assert servers(endpoint)
+    finally:
+        client.close()
+
+
+def test_a_call_given_up_stops_and_leaves_the_session_usable(told, endpoint, tmp_path):
+    client = Client(told(), {}, tmp_path)
+    try:
+        client.start()
+        acting(client, PAGE)
+        long = client.send("tools/call", {"name": "run_actions", "arguments": {"actions": [{"type": "sleep", "duration": 60}]}})
+        client.send("notifications/cancelled", {"requestId": long}, notify=True)
+        assert client.answer(long, 10)["error"]["message"] == "Request cancelled"
+        started = time.time()
+        assert "Kept" in acting(client, {"type": "evaluate_js", "script": "return document.title"})
+        assert time.time() - started < 30 and servers(endpoint) == []
+    finally:
+        client.close()
+
+
+def test_the_coordinator_reads_which_sites_a_run_shows_natively(told, tmp_path, monkeypatch):
+    """`core.shown_sites` lends what a run's own pages show, the ones the Python server never saw too."""
+    program = f"import sys, subprocess; body = subprocess.run({isolated_module('galaius.mcp.own_browser')!r}, stdin=sys.stdin, capture_output=True, check=True).stdout; " \
+              "print(__import__('json').dumps(__import__('json').loads(body) | {'run': 'r1'}))"
+    asked = told(browser=[sys.executable, "-c", program])
+    client = Client(asked, {}, tmp_path)
+    monkeypatch.setattr(SharedEndpoint, "python_of", staticmethod(lambda runtime: relay_module.Endpoint.parsed(asked["python"])))
+    from galaius.upgrade.store import Runtime
+    monkeypatch.setattr(Runtime, "own", classmethod(lambda cls: None))
+    try:
+        client.start()
+        acting(client, PAGE)
+        assert SharedEndpoint.shown_beside("r1") == [PAGE["url"]] and SharedEndpoint.shown_beside("r2") == []
+        client.tool("session", action="close")
+        assert SharedEndpoint.shown_beside("r1") == []
+    finally:
+        client.close()
+
+
+def test_a_client_goes_on_with_the_python_server_once_the_native_one_failed(told, endpoint, tmp_path):
+    """Killed under a client, or never able to start: the client is served by the Python one, for as long as it lives."""
+    serving = {**told(), "behind": endpoint["python"]}
+    first, second = Client(serving, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path), None
+    try:
+        first.start()
+        acting(first, PAGE)
+        subprocess.run(["pkill", "-KILL", "-f", f"mcp serve .*{endpoint['python']['socket']}"], check=True)
+        first.call("tools/call", {"name": "agent_list", "arguments": {}})   # may have been on its way to the one that died: refused then
+        assert first.tool("agent_list").startswith("Session conversation-a:") and servers(endpoint)
+        assert "Kept" in acting(first, PAGE)
+        broken = tmp_path / "ahead.json"
+        broken.write_text(announcement().model_dump_json())
+        second = Client({**serving, "start": ["false"], "ahead": str(broken), "socket": str(tmp_path / "s" / "none.sock")}, {"GALAIUS_SESSION_ID": "conversation-b"}, tmp_path)
+        second.start()
+        assert second.tool("agent_list").startswith("Session conversation-b:")
+    finally:
+        first.close()
+        if second is not None:
+            second.close()
+
+
+def test_a_call_longer_than_one_read_reaches_the_server(endpoint, tmp_path):
+    """asyncio reads a line of 64 KiB at most by itself: a longer call ended its client's connection."""
+    client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
+    try:
+        client.start()
+        long = client.call("tools/call", {"name": "conversation_search", "arguments": {"query": "x" * 200_000}})
+        assert "result" in long, str(long)[:300]
+        assert client.tool("agent_list").startswith("Session conversation-a:")
+    finally:
+        client.close()

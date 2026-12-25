@@ -7,7 +7,7 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::ahead::{Ahead, Read};
-use crate::api::{Before, Counting, Listing, BY_AGENTS};
+use crate::api::{Before, Counting, HeldLaunch, Launch, Launched, Listing, BY_AGENTS};
 use crate::client::{address, Answer, Ask, Body, Client, Error, Plain};
 use crate::platform::{Clock, Pending, Platform};
 use crate::state::{Effect, Event};
@@ -24,6 +24,17 @@ const LIST_HOLD: Duration = Duration::from_secs(4);
 const LIST_LOOK: Duration = Duration::from_millis(100);
 /// How long the search's words rest before the server is asked (each key press asks nothing).
 const SEARCH_REST: Duration = Duration::from_millis(250);
+
+/// How often a start its server holds is asked about.
+const HELD_AGAIN: Duration = Duration::from_secs(2);
+
+/// Why a conversation did not start.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoStart {
+    /// The server's own words, when it has some.
+    Said(Option<String>),
+    Failed(Error),
+}
 
 /// The reads of one signed-in person's workspace.
 #[derive(Clone)]
@@ -60,12 +71,52 @@ impl<P: Platform, C: Clock> Reads<P, C> {
 
     /// `body` written there.
     pub fn write<A: Answer>(&self, parts: &[&str], body: Body) -> Pending<Result<A, Error>> {
-        self.ask(Plain::write(self.under(parts), body))
+        self.send(self.under(parts), body)
+    }
+
+    /// `body` written at an address already made (`under`, with what is asked after it).
+    pub fn send<A: Answer>(&self, address: String, body: Body) -> Pending<Result<A, Error>> {
+        self.ask(Plain::write(address, body))
     }
 
     /// The address of what stands under the workspace at `parts`.
     pub fn under(&self, parts: &[&str]) -> String {
         address(&[&["workspaces", self.workspace.as_str()], parts].concat())
+    }
+
+    /// What stands at `parts`, under no workspace.
+    pub fn look<A: Answer>(&self, parts: &[&str]) -> Pending<Result<A, Error>> {
+        self.ask(Plain::read(address(parts)))
+    }
+
+    /// `body` written at `parts`, which stand under no workspace.
+    pub fn shared<A: Answer>(&self, parts: &[&str], body: Body) -> Pending<Result<A, Error>> {
+        self.send(address(parts), body)
+    }
+
+    /// `launch` until its run is there: one the server holds (its project put on a computer first, that computer away) is
+    /// followed, `told` what is happening meanwhile, until told that nobody listens.
+    pub async fn start(&self, launch: Launch, told: impl Fn(Option<String>) -> bool) -> Result<String, NoStart> {
+        let (workspace, project) = (launch.workspace.clone(), launch.project.clone());
+        let mut answer = self.ask(launch).await;
+        loop {
+            let (held, state) = match answer.map_err(NoStart::Failed)? {
+                Launched { run_id: Some(run), .. } => return Ok(run),
+                Launched { launch_id: Some(held), state, said, .. } if !Launched::over(&state) => {
+                    if !told(said) {
+                        return Err(NoStart::Said(None));
+                    }
+                    (held, state)
+                }
+                Launched { said, .. } => return Err(NoStart::Said(said)),
+            };
+            self.clock.rest(HELD_AGAIN).await;
+            answer = match self.ask(HeldLaunch { workspace: workspace.clone(), project: project.clone(), launch: held.clone() }).await {
+                // A read that did not come is asked again: the start goes on without it.
+                Err(Error::Network(_)) => Ok(Launched { launch_id: Some(held), state, ..Launched::default() }),
+                other => other,
+            };
+        }
     }
 
     pub fn rest(&self, time: Duration) -> Pending<()> {

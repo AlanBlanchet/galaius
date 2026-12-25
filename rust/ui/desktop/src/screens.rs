@@ -7,12 +7,12 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use galaius_ui_core::client::Server;
-use galaius_ui_core::host::{self, Asked, Said};
+use galaius_ui_core::host::{self, Asked, Said, Stand};
 use galaius_ui_core::tokens::Theme;
 
 /// How long the window has to draw its first frame before the web page stands in for it, and before it is given up: a
 /// computer's first start prepares its graphics card, which took 29 s on a busy one. How long to close once told to.
-const DRAWN_SOON: Duration = Duration::from_secs(8);
+const DRAWN_SOON: Duration = Duration::from_secs(3);
 const DRAWN_WITHIN: Duration = Duration::from_secs(120);
 const CLOSED_WITHIN: Duration = Duration::from_secs(3);
 
@@ -38,13 +38,14 @@ pub struct Opened {
 }
 
 impl Opened {
-    /// The window on `server`, in `theme`; what it says goes to `heard`, from a thread of its own.
-    pub fn start(server: &Server, theme: Theme, round: u64, heard: impl Fn(Heard) + Clone + Send + 'static) -> io::Result<Self> {
+    /// The window on `server`, in `theme`, standing on `stand`; what it says goes to `heard`, from a thread of its own.
+    pub fn start(server: &Server, theme: Theme, stand: Option<Stand>, round: u64, heard: impl Fn(Heard) + Clone + Send + 'static) -> io::Result<Self> {
         // An upgrade may have replaced its file since: on Linux the running program is still there under this name.
         let program = std::env::current_exe().ok().filter(|own| own.is_file()).unwrap_or_else(|| "/proc/self/exe".into());
         let mut child = Command::new(program)
             .args([server.as_str(), host::WORD])
             .env("GALAIUS_THEME", theme.name())
+            .envs(stand.map(|stand| (Stand::GIVEN, stand.word())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
