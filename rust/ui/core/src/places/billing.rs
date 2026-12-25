@@ -429,6 +429,8 @@ pub fn stands(card: &Card, cards: &[Card], policy: Option<&Policy>, off: &[Strin
         // Signed out where it can sign in from here: what a run said before no longer helps.
         (outcome, Stands::NotConnected) if online && !["login_refused", "running"].contains(&outcome) => rest,
         ("limit_reached", Stands::Limit(..)) => rest,
+        // The limit it met is over: another may be reached.
+        ("limit_reached", Stands::Ready) if tried.over(usage, now) => limited(rest),
         ("limit_reached", _) if tried.over(usage, now) => rest,
         ("works", Stands::Ready) => limited(if gone { rest } else { tried.stands() }),
         ("works", _) => rest,
@@ -480,6 +482,16 @@ pub struct Vendor {
 }
 
 impl Vendor {
+    /// It is reached with a key of his, never with a program signed in: of no program the server names, or of one that asks a key.
+    fn by_key(&self) -> bool {
+        self.program.as_ref().is_none_or(|program| program.sign_in.flow == "api_key")
+    }
+
+    /// The program it signs in as (a vendor of none: its own name).
+    fn runs(&self) -> &str {
+        self.program.as_ref().map_or(self.id.as_str(), |program| program.provider.as_str())
+    }
+
     /// Its account is signed in from here, no computer needed.
     pub fn online(&self) -> bool {
         self.program.as_ref().and_then(|program| program.held.as_ref()).and_then(|held| held.online.as_ref()).is_some_and(|online| *online != Value::Bool(false))
@@ -723,10 +735,17 @@ pub struct Runtimes {
     pub runtimes: Vec<Runtime>,
 }
 
+/// `cards` without the ones whose vendor is reached by key: their keys have their own rows (one a computer of his is signed in
+/// with stays).
+pub fn signed_in(mut cards: Vec<Card>, logins: &[Login]) -> Vec<Card> {
+    cards.retain(|card| card.held.is_empty() || !logins.iter().any(|login| login.provider.runs() == card.provider && login.provider.by_key()));
+    cards
+}
+
 /// The programs signed in on a plan somewhere, said to the server when it is asked what costs: it asks no computer itself.
 pub fn on_plan<'a>(running: impl IntoIterator<Item = &'a str>, logins: &[Login]) -> Vec<String> {
-    let vendors: HashMap<&str, &Vendor> = logins.iter().filter_map(|login| login.provider.program.as_ref().map(|program| (program.provider.as_str(), &login.provider))).collect();
-    let by_key = |vendor: &Vendor| vendor.program.as_ref().is_some_and(|program| program.sign_in.flow == "api_key") && !vendor.api.as_ref().is_some_and(|api| api.plan);
+    let vendors: HashMap<&str, &Vendor> = logins.iter().map(|login| (login.provider.runs(), &login.provider)).collect();
+    let by_key = |vendor: &Vendor| vendor.by_key() && !vendor.api.as_ref().is_some_and(|api| api.plan);
     let mut found: Vec<String> = running.into_iter().filter(|program| !vendors.get(program).is_some_and(|vendor| by_key(vendor))).map(str::to_owned).collect();
     found.sort();
     found.dedup();

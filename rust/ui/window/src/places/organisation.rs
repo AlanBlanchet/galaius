@@ -586,7 +586,7 @@ impl Place for Organisation {
 
     fn page(on: &On<Self>) -> Page<Self> {
         let (data, language) = (on.data, on.language);
-        let page = Page { face: Face::Icon(IconName::Building), title: language.organisation().into(), ..Page::default() };
+        let page = Page { face: Face::Own(on.workspace.to_owned(), IconName::Building), title: language.organisation().into(), ..Page::default() };
         let Some(chart) = &data.chart else {
             let failed = on.errors.contains_key("org");
             let parts = if failed { vec![projects(on), keys(language)] } else { vec![Part { waits: true, ..Part::default() }] };

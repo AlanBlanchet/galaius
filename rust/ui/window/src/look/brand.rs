@@ -30,8 +30,8 @@ const FACES: [(&str, &[u8]); 2] = built_in!("../../brand/fonts/": "mono/regular.
 gpui_kit::assets::icon_assets!(
     pub Icons,
     [
-        Archive, ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, BookOpen, Bot, Bug, Building, Building2, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck,
-        CircleQuestionMark, CircleStop, Close, Cloud, ContactRound, Copy, Cpu, CreditCard, Crown, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, FileText, Folder, Funnel, Globe,
+        Archive, ArrowDown, ArrowDownToLine, ArrowDownUp, ArrowLeft, ArrowUp, BookOpen, Bot, Bug, Building, Building2, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck, CircleDashed, CirclePause,
+        CircleQuestionMark, CircleStop, Close, Cloud, ContactRound, Copy, Cpu, CreditCard, Crown, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, FileText, Folder, Funnel, GitBranch, Globe,
         HardDrive, House, Image, Inbox, Info, KeyRound, Landmark, Layers, LibraryBig, Link, ListChecks, LoaderCircle, LogOut, Mail, MessageCircle, MessageSquare, MessageSquareText, Mic, Minus,
         Monitor, Moon, Palette, Paperclip, Pause, Pencil, Play, Plug, Plus, Receipt, RefreshCw, ScrollText, Search, Settings, Shapes, ShieldCheck, Signature, Sparkles, Square, SquareKanban,
         SquarePen, SquareTerminal, Star, Sun,
@@ -143,8 +143,23 @@ fn mark_of<'a, T>(id: &str, marks: &'a BTreeMap<String, T>) -> Option<(&'a str, 
     let id = id.trim().to_lowercase();
     id.rsplit('.').find_map(|part| {
         let other = ALIASES.iter().find(|(name, _)| *name == part).map(|(_, mark)| *mark);
-        [Some(part), other].into_iter().flatten().find_map(|name| marks.get_key_value(name))
+        // Its file says « google-drive », its service « google_drive ».
+        let same = |mark: &str, name: &str| mark.len() == name.len() && mark.bytes().zip(name.bytes()).all(|(one, other)| one == other || matches!((one, other), (b'-', b'_') | (b'_', b'-')));
+        [Some(part), other].into_iter().flatten().find_map(|name| marks.iter().find(|(mark, _)| same(mark, name)))
     }).map(|(name, mark)| (name.as_str(), mark))
+}
+
+/// The picture of a mark's file. One that only holds a photograph is that photograph: the text system draws lines, not photographs.
+fn picture(file: Vec<u8>) -> Image {
+    const HELD: &[u8] = b"href=\"data:image/png;base64,";
+    let held = file.windows(HELD.len()).position(|part| part == HELD).and_then(|at| {
+        let rest = &file[at + HELD.len()..];
+        galaius_ui_core::client::from_base64(&rest[..rest.iter().position(|byte| *byte == b'"')?])
+    });
+    match held {
+        Some(png) => Image::from_bytes(ImageFormat::Png, png),
+        None => Image::from_bytes(ImageFormat::Svg, file),
+    }
 }
 
 impl Logos {
@@ -156,7 +171,7 @@ impl Logos {
         }
         let (file, reads) = (file.clone(), reads?.clone());
         // As an earlier start drew it, until the server says what it is now.
-        let mark = |drawn| Some(Arc::new(Image::from_bytes(ImageFormat::Svg, drawn)));
+        let mark = |drawn| Some(Arc::new(picture(drawn)));
         let kept = reads.kept().ask(Part(file.clone())).now_or_never().and_then(Result::ok);
         let shown = kept.clone().and_then(mark);
         self.held.insert(key.to_owned(), shown.clone());
@@ -179,9 +194,9 @@ mod tests {
 
     #[test]
     fn a_service_has_its_mark_whatever_it_is_called() {
-        let marks = ["claude", "slack", "s3_compatible"].map(|name| (name.to_owned(), ())).into_iter().collect();
-        let found = ["anthropic", "Claude", "service_connector.slack", "workspace.0a.object_storage", "slack.unheard", "unheard"].map(|id| super::mark_of(id, &marks).map(|(name, _)| name.to_owned()));
-        assert_eq!(found, [Some("claude"), Some("claude"), Some("slack"), Some("s3_compatible"), Some("slack"), None].map(|name| name.map(str::to_owned)));
+        let marks = ["claude", "slack", "s3_compatible", "google-drive"].map(|name| (name.to_owned(), ())).into_iter().collect();
+        let found = ["anthropic", "Claude", "service_connector.slack", "workspace.0a.object_storage", "slack.unheard", "unheard", "google_drive"].map(|id| super::mark_of(id, &marks).map(|(name, _)| name.to_owned()));
+        assert_eq!(found, [Some("claude"), Some("claude"), Some("slack"), Some("s3_compatible"), Some("slack"), None, Some("google-drive")].map(|name| name.map(str::to_owned)));
     }
 
     #[test]

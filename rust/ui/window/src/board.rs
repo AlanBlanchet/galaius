@@ -3,9 +3,11 @@
 
 use std::collections::HashSet;
 
+use chrono::{Local, Utc};
 use galaius_ui_core::client::Error;
 use galaius_ui_core::api::ChannelsAsked;
 use galaius_ui_core::lists::{sort_of, All, Allow, Channel, Connector, Listed, Named, Service, Source, Waiting, SORTS};
+use galaius_ui_core::reach::{self, Saved, Sources, Standing, Stands};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable as _;
@@ -17,7 +19,7 @@ use crate::feed::{Feed, Over};
 use crate::kit::{Drawn, Pressed as _};
 use crate::places::OPENED;
 use crate::theme::{Colours, Theme};
-use crate::view::{error_words, HisReads};
+use crate::view::{day, error_words, HisReads};
 use crate::words::{fill, Language, Words as _};
 
 /// The least a card is wide, and one that is offered: as many stand side by side as have it.
@@ -70,12 +72,16 @@ pub struct Line {
     pub tone: Tone,
     pub title: String,
     pub words: Vec<String>,
-    /// How it stands.
+    /// How it stands: its icon and its word.
+    pub mark: Option<IconName>,
     pub note: String,
     /// Its settings, shown once it is pressed: each a name and its choices, the one in force marked.
     pub dials: Vec<(String, Vec<(String, Press, bool)>)>,
     /// Its keys, the advised one marked.
     pub keys: Vec<(String, Press, bool)>,
+    /// What it says once it is pressed, and its own page.
+    pub more: String,
+    pub page: String,
 }
 
 /// A list the window shows as a screen.
@@ -92,10 +98,12 @@ pub trait Card: Listed {
     /// The two lists of what is not his yet.
     type Offer: Listed;
     type Place: Listed;
+    /// What he saved of them with its address.
+    type Kept: Listed;
+    /// His, each with how it stands. `mail`: one waits to be sent.
+    fn his(rows: &[Self], places: &[Self::Place], kept: &[Self::Kept], mail: bool, language: Language) -> Vec<Self>;
     /// The name of those, and the page that has every one.
     fn others(language: Language) -> (&'static str, &'static str);
-    /// It is his: shown first, with its settings.
-    fn his(&self) -> bool;
     /// Every one of those two lists, each once.
     fn offered(places: &[Self::Place], offers: &[Self::Offer], channels: &[Channel], language: Language) -> Vec<Offered>;
     /// The sorts they are shown by, each its id and name.
@@ -132,7 +140,7 @@ fn connector_page(id: &str) -> String {
 }
 
 /// The marks no picture is given of: the generic kinds, and the names whose logo waits for its owner's leave.
-const DRAWN: [(&str, IconName); 26] = [
+const DRAWN: [(&str, IconName); 27] = [
     ("object_storage.azure_blob", IconName::Database),
     ("object_storage.s3_compatible", IconName::Archive),
     ("mail_server", IconName::Inbox),
@@ -141,6 +149,7 @@ const DRAWN: [(&str, IconName); 26] = [
     ("onedrive", IconName::Cloud),
     ("sharepoint", IconName::Building),
     ("microsoft", IconName::Building),
+    ("gitlab", IconName::GitBranch),
     ("hubspot", IconName::Users),
     ("asana", IconName::ListChecks),
     ("calendly", IconName::CalendarClock),
@@ -175,17 +184,22 @@ fn place_name(place: &Source, language: Language) -> &str {
 
 impl Card for Connector {
     type Offer = Service;
-    type Place = Source;
+    type Place = Sources;
+    type Kept = Saved;
 
-    fn his(&self) -> bool {
-        self.connected || self.account.is_some()
+    fn his(rows: &[Self], places: &[Sources], kept: &[Saved], mail: bool, language: Language) -> Vec<Self> {
+        match places.first() {
+            Some(places) => reach::his(rows, places, kept, |entry| place_name(entry, language).to_owned(), mail, Utc::now()),
+            // Not read, or refused: what its permissions say.
+            None => rows.iter().filter(|row| row.connected || row.account.is_some()).cloned().collect(),
+        }
     }
 
     fn mark(&self) -> &str {
         if self.service.is_empty() { self.id.rsplit(':').next().unwrap_or(&self.id) } else { &self.service }
     }
 
-    fn offered(places: &[Source], services: &[Service], channels: &[Channel], language: Language) -> Vec<Offered> {
+    fn offered(places: &[Sources], services: &[Service], channels: &[Channel], language: Language) -> Vec<Offered> {
         let of = |key: &str| services.iter().find(|service| service.key == key);
         let made = |key: &str, name: &str, category: Option<&str>, lacks: bool, service: Option<&Service>| {
             let finds = service.map(|service| service.finds.clone()).unwrap_or_default();
@@ -205,7 +219,7 @@ impl Card for Connector {
             Offered { name: name.to_owned(), mark: key.to_owned(), sort: sort_of(category, &finds), finds, page: connector_page(key), note, key: take, his: steps.is_some() }
         };
         // His computers have their own place.
-        let places = places.iter().filter(|place| place.kind != "machine");
+        let places = places.iter().flat_map(|places| &places.catalog).filter(|place| place.kind != "machine");
         let mut all: Vec<Offered> = places.map(|place| made(place.key(), place_name(place, language), place.category.as_deref(), place.setup.is_some(), of(place.key()))).collect();
         let held: HashSet<String> = all.iter().map(|offer| offer.mark.clone()).collect();
         all.extend(services.iter().filter(|service| !held.contains(&service.key)).map(|service| made(&service.key, &service.name, None, false, Some(service))));
@@ -267,14 +281,30 @@ impl Card for Connector {
         });
         let projects = self.used_in.iter().map(|project| project.name.clone()).collect::<Vec<_>>().join(", ");
         // Its own page: where he signs in to it, and gives it to a project or an agent.
-        let page = Press::Page(connector_page(&self.id));
+        let page = connector_page(&self.id);
+        let standing = self.standing.clone().unwrap_or_else(|| Standing { stands: if self.connected { Stands::Connected } else { Stands::Ended }, ..Standing::default() });
+        let (tone, mark, note, key) = match standing.stands {
+            Stands::Connected => (Tone::Good, IconName::CircleCheck, language.connected(), standing.mute.then(|| language.allow_sending())),
+            Stands::Untested => (Tone::Quiet, IconName::CircleDashed, language.not_tested(), None),
+            Stands::Unallowed => (Tone::Asks, IconName::CirclePause, language.needs_access(), Some(language.allow_it())),
+            Stands::Ended => (Tone::Asks, IconName::CirclePause, language.access_ended(), Some(language.reconnect())),
+            Stands::Partial => (Tone::Asks, IconName::CirclePause, language.access_partial(), Some(language.reconnect())),
+            Stands::Failed => (Tone::Bad, IconName::TriangleAlert, language.has_failed(), None),
+            Stands::Offline => (Tone::Quiet, IconName::CircleDashed, language.place_off(), None),
+        };
+        // The date first: a narrow card cuts what its key says again.
+        let ends = standing.ends.map(|ends| fill(language.ends_on(), day(ends.with_timezone(&Local).date_naive(), language)));
+        let says: Vec<String> = ends.into_iter().chain(standing.holds.then(|| language.mail_waits().to_owned())).chain(standing.mute.then(|| language.cannot_send().to_owned())).collect();
         Line {
-            tone: if self.connected { Tone::Good } else if self.waits() { Tone::Asks } else { Tone::Quiet },
+            tone,
+            mark: Some(mark),
             title: self.name.clone(),
-            words: [self.account.clone().unwrap_or_default(), if projects.is_empty() { projects } else { fill(language.used_in(), projects) }].into_iter().filter(|words| !words.is_empty()).collect(),
-            note: if self.connected { language.connected() } else { language.not_connected() }.into(),
+            words: [self.account.clone().unwrap_or_default(), says.join(" · ")].into_iter().filter(|words| !words.is_empty()).collect(),
+            note: note.into(),
             dials: dials.collect(),
-            keys: vec![if self.connected { (language.settings().to_owned(), page, false) } else { (language.connect().to_owned(), page, true) }],
+            keys: key.map(|words| (words.to_owned(), Press::Page(page.clone()), true)).into_iter().collect(),
+            more: if projects.is_empty() { projects } else { fill(language.used_in(), projects) },
+            page,
         }
     }
 }
@@ -297,6 +327,9 @@ pub struct Board<T: Card> {
     feed: Entity<Feed<T>>,
     offers: Entity<Feed<T::Offer>>,
     places: Entity<Feed<T::Place>>,
+    kept: Entity<Feed<T::Kept>>,
+    /// A mail waits to be sent.
+    mail: bool,
     /// The sort of the others that is shown (None: every one).
     sort: Option<&'static str>,
     channels: Vec<Channel>,
@@ -326,9 +359,10 @@ impl<T: Card> Board<T> {
         let feed = cx.new(|_| Feed::new());
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&feed, |_, _, _: &Over, cx| cx.emit(Leads::SignedOut)).detach();
-        let (offers, places, logos) = (cx.new(|_| Feed::new()), cx.new(|_| Feed::new()), cx.new(|_| Logos::default()));
+        let (offers, places, kept, logos) = (cx.new(|_| Feed::new()), cx.new(|_| Feed::new()), cx.new(|_| Feed::new()), cx.new(|_| Logos::default()));
         cx.observe(&offers, |_, _, cx| cx.notify()).detach();
         cx.observe(&places, |_, _, cx| cx.notify()).detach();
+        cx.observe(&kept, |_, _, cx| cx.notify()).detach();
         cx.observe(&logos, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(T::find(language)));
         cx.subscribe(&search, |view, _, event: &InputEvent, cx| {
@@ -338,12 +372,7 @@ impl<T: Card> Board<T> {
             }
         })
         .detach();
-        Self { worn, theme, language, feed, offers, places, channels: Vec::new(), sort: None, helping: false, logos, answering: HashSet::new(), open: None, search, refused: None }
-    }
-
-    /// Its list, which the window follows.
-    pub fn feed(&self) -> &Entity<Feed<T>> {
-        &self.feed
+        Self { worn, theme, language, feed, offers, places, kept, mail: false, channels: Vec::new(), sort: None, helping: false, logos, answering: HashSet::new(), open: None, search, refused: None }
     }
 
     /// Its lists read from now on: his again and again, what he could add once.
@@ -359,7 +388,35 @@ impl<T: Card> Board<T> {
         .detach();
         self.feed.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
         self.offers.update(cx, |feed, cx| feed.follow(reads.clone(), false, cx));
-        self.places.update(cx, |feed, cx| feed.follow(reads.clone(), false, cx));
+        self.places.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
+        self.kept.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
+    }
+
+    /// What was kept of them stands until they are read.
+    pub fn stand(&self, reads: &HisReads, cx: &mut Context<Self>) {
+        self.feed.update(cx, |feed, cx| feed.stand(reads, cx));
+        self.places.update(cx, |feed, cx| feed.stand(reads, cx));
+        self.kept.update(cx, |feed, cx| feed.stand(reads, cx));
+    }
+
+    /// Whether a mail waits to be sent: a mailbox that may not send is only his to repair then.
+    pub fn mail_waits(&mut self, waits: bool, cx: &mut Context<Self>) {
+        if self.mail != waits {
+            self.mail = waits;
+            cx.notify();
+        }
+    }
+
+    /// His, in the order they are shown; None: not all read yet. One that cannot be read holds the others back no more.
+    fn his(&self, cx: &App) -> Option<Vec<T>> {
+        let (feed, places, kept) = (self.feed.read(cx), self.places.read(cx), self.kept.read(cx));
+        let read = feed.known() && (places.known() || places.error().is_some()) && (kept.known() || kept.error().is_some());
+        read.then(|| T::his(feed.rows(), places.rows(), kept.rows(), self.mail, self.language))
+    }
+
+    /// How many of them need him.
+    pub fn waiting(&self, cx: &App) -> usize {
+        self.his(cx).map_or(0, |rows| rows.iter().filter(|row| row.waits()).count())
     }
 
     /// The round mark of a service: its own, else its letters.
@@ -466,7 +523,7 @@ impl<T: Card> Board<T> {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let line = row.line(workspace, self.language);
         let answering = self.answering.contains(row.id());
-        let open = self.open.as_deref() == Some(row.id()) && !line.dials.is_empty();
+        let open = self.open.as_deref() == Some(row.id());
         let mut dialled = 0;
         let dials = line.dials.iter().filter(|_| open).map(|(name, choices)| {
             let choices = choices.iter().map(|(words, press, chosen)| {
@@ -502,12 +559,18 @@ impl<T: Card> Board<T> {
             }))
         });
         let keys: Vec<_> = keys.collect();
+        let own = line.page.clone();
+        let settings = self.button(("own", at), self.language.settings(), false).flex_none().h(px(34.0)).px(size.s8).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
+            cx.stop_propagation();
+            view.press(Press::Page(own.clone()), "", cx);
+        }));
         let tint = line.tone.tint(&colour);
         let ground = match line.tone {
             Tone::Good => colour.success_ground,
             Tone::Asks | Tone::Bad => colour.warning_ground,
             Tone::Quiet => colour.panel,
         };
+        let (more, page, dialless) = (line.more.clone(), line.page.clone(), line.dials.is_empty());
         let (id, mark) = (row.id().to_owned(), self.mark_of(row.mark(), &line.title, cx));
         div()
             .id(("card", at))
@@ -524,12 +587,15 @@ impl<T: Card> Board<T> {
             .bg(colour.panel)
             .border_1()
             .border_color(colour.border)
-            .when(!line.dials.is_empty(), |card| {
-                card.hover(move |style| style.border_color(colour.border_strong)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                    view.open = if view.open.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
-                    cx.notify();
-                }))
-            })
+            .hover(move |style| style.border_color(colour.border_strong))
+            // Nothing to set here: its own page.
+            .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                if dialless {
+                    return view.press(Press::Page(page.clone()), "", cx);
+                }
+                view.open = if view.open.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
+                cx.notify();
+            }))
             .child(
                 div()
                     .min_h(px(50.0))
@@ -544,10 +610,12 @@ impl<T: Card> Board<T> {
                             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(title))
                             .children(line.words.into_iter().map(|words| div().truncate().line_height(px(18.0)).text_color(colour.text).child(words))),
                     )
-                    .child(div().flex_none().h(px(24.0)).px(size.s8).flex().items_center().gap(size.s4).rounded(size.radius_control).border_1().border_color(tint).bg(ground).text_size(size.caption).text_color(tint).when(line.tone == Tone::Good, |chip| chip.child(self.icon(IconName::Check, 14.0, tint))).when(line.tone != Tone::Good, |chip| chip.child(line.note)))
+                    .child(
+                        div().flex_none().h(px(24.0)).px(size.s8).flex().items_center().gap(size.s4).rounded(size.radius_control).border_1().border_color(if line.tone == Tone::Quiet { colour.border_strong } else { tint }).when(line.tone == Tone::Quiet, |chip| chip.border_dashed()).bg(ground).text_size(size.caption).text_color(tint).children(line.mark.map(|mark| self.icon(mark, 14.0, tint))).child(line.note),
+                    )
                     .children(keys),
             )
-            .when(open, |card| card.child(div().flex().flex_col().gap(size.s8).when(answering, |dials| dials.opacity(0.5)).children(dials)))
+            .when(open, |card| card.child(div().flex().flex_col().gap(size.s8).when(answering, |dials| dials.opacity(0.5)).children(dials).child(div().flex().items_center().gap(size.s8).child(div().flex_1().min_w_0().truncate().text_color(colour.text_weak).child(more)).child(settings))))
             .children(refused.map(|why| div().text_color(colour.danger).child(why)))
     }
 }
@@ -557,22 +625,23 @@ impl<T: Card> Render for Board<T> {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let narrow = window.viewport_size().width <= size.phone;
         let feed = self.feed.read(cx);
-        let (known, workspace) = (feed.known(), feed.reads().map(|reads| reads.workspace().to_owned()).unwrap_or_default());
+        let his = self.his(cx);
+        let (known, workspace) = (his.is_some(), feed.reads().map(|reads| reads.workspace().to_owned()).unwrap_or_default());
         let (offers, places) = (self.offers.read(cx), self.places.read(cx));
-        let error = feed.error().or(offers.error()).or(places.error()).map(|error| fill(language.not_updated(), error_words(error, false, language)));
+        let error = feed.error().or(offers.error()).or(places.error()).or(self.kept.read(cx).error()).map(|error| fill(language.not_updated(), error_words(error, false, language)));
         // What he could add comes too: said while it does.
         let coming = feed.reads().is_some() && error.is_none() && (feed.aged() || known && !(offers.known() && places.known()));
         let sought = self.search.read(cx).value().trim().to_lowercase();
         let found = |name: &str, finds: &[String]| sought.is_empty() || name.to_lowercase().contains(&sought) || finds.iter().any(|word| word.to_lowercase().contains(&sought));
         // The ones he never had stand among the others.
-        let rows: Vec<T> = feed.rows().iter().filter(|row| row.his()).cloned().collect();
+        let rows: Vec<T> = his.unwrap_or_default();
         let has: HashSet<&str> = rows.iter().map(T::mark).collect();
         let every = T::offered(self.places.read(cx).rows(), self.offers.read(cx).rows(), &self.channels, language).into_iter().filter(|offer| !has.contains(offer.mark.as_str()));
         let (asks, others): (Vec<Offered>, Vec<Offered>) = every.partition(|offer| offer.his);
         let sorts: Vec<_> = T::sorts(language).into_iter().filter(|(id, _)| others.iter().any(|offer| offer.sort == *id)).collect();
         let none = rows.is_empty() && asks.is_empty();
         let more = !others.is_empty();
-        let rows: Vec<T> = rows.into_iter().filter(|row| found(&row.line(&workspace, language).title, &[])).collect();
+        let rows: Vec<T> = rows.into_iter().filter(|row| { let line = row.line(&workspace, language); found(&line.title, &line.words) }).collect();
         let asks = asks.iter().filter(|offer| found(&offer.name, &offer.finds)).enumerate().map(|(at, offer)| self.offered(at, offer, cx).h(px(76.0)).flex_basis(px(LEAST)).into_any_element()).collect::<Vec<_>>();
         let others: Vec<_> = others.iter().filter(|offer| self.sort.is_none_or(|sort| offer.sort == sort) && found(&offer.name, &offer.finds)).enumerate().map(|(at, offer)| self.offered(asks.len() + at, offer, cx).into_any_element()).collect();
         let cards: Vec<_> = rows.iter().enumerate().map(|(at, row)| self.card(at, row, &workspace, cx).into_any_element()).chain(asks).collect();
@@ -651,10 +720,10 @@ mod tests {
         let found: Vec<Connector> = rows(serde_json::json!({"connectors": [{"id": "service:x", "name": "Mail", "account": "a@example.com", "connected": true, "kinds": [{"kind": "send", "label": "Send", "label_fr": "Envoyer", "level": "tap", "choices": ["tap", "off"]}], "used_in": [{"id": "p", "name": "Site"}]}]}));
         let line = |language| found[0].line("w", language);
         assert_eq!(line(English).tone, Tone::Good);
-        assert_eq!(line(English).words, ["a@example.com", "Used in Site"]);
+        assert_eq!((line(English).words, line(English).more), (vec!["a@example.com".to_owned()], "Used in Site".to_owned()));
         let (name, choices) = line(French).dials.remove(0);
         assert_eq!((name.as_str(), choices.iter().map(|(words, _, chosen)| (words.as_str(), *chosen)).collect::<Vec<_>>()), ("Envoyer", vec![("Vous demande", true), ("Désactivé", false)]));
         assert_eq!(choices[1].1, Press::Allow(Allow { workspace: "w".into(), connector: "service:x".into(), kind: "send".into(), level: "off".into() }));
-        assert_eq!(line(English).keys, [("Settings".to_owned(), Press::Page("#connectors/service%3Ax".into()), false)]);
+        assert_eq!((line(English).keys, line(English).page), (vec![], "#connectors/service%3Ax".to_owned()));
     }
 }

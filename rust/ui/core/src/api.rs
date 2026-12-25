@@ -190,7 +190,7 @@ pub enum ItemKind {
 const MACHINERY: [&str; 9] = ["cut-resume", "folder-restored", "hand-over", "limit-resume", "login-resume", "message-expiry", "placed-elsewhere", "silence-watch", "spawn-line"];
 pub const TASK_NOTICE: &str = "task-notice:";
 /// The words of « Resume », sent as his.
-const RESUMED: &str = "Resumed after your run was cut (";
+pub const RESUMED: &str = "Resumed after your run was cut (";
 /// What an agent with nothing to say ends its turn on.
 const NO_REPLY: [&str; 3] = ["[no reply]", "No response requested.", "No response requested"];
 
@@ -222,6 +222,12 @@ impl TranscriptItem {
     /// agent's a step of the work.
     fn plain(mut self) -> Self {
         if self.kind != ItemKind::Sent {
+            // The mark of a turn that asks nothing more, left under its words: the words alone.
+            if let Some((words, last)) = self.text.trim_end().rsplit_once('\n').filter(|(words, _)| !words.trim().is_empty()) {
+                if matches!(self.kind, ItemKind::Said | ItemKind::Stated | ItemKind::Final) && NO_REPLY.iter().any(|none| none.eq_ignore_ascii_case(last.trim())) {
+                    self.text = words.trim_end().to_owned();
+                }
+            }
             return self;
         }
         if self.input.starts_with(TASK_NOTICE) || MACHINERY.contains(&self.input.as_str()) || self.text.trim_start().starts_with(RESUMED) {
@@ -702,16 +708,17 @@ impl Worker {
     /// What it is, in his words: « App engineer ».
     pub fn called(&self) -> String {
         let role = self.role.as_deref().unwrap_or(&self.name);
-        self.label.clone().unwrap_or_else(|| {
+        self.label.clone().filter(|label| !label.trim().is_empty()).unwrap_or_else(|| {
             let words = role.replace(['-', '_'], " ");
             let mut letters = words.chars();
             letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
         })
     }
 
-    /// What it does.
+    /// What it does, without the file its order is written in (« … — /home/… »).
     pub fn does(&self) -> &str {
-        self.task.as_deref().unwrap_or(if self.role.is_some() && self.role.as_ref() != Some(&self.name) { &self.name } else { "" })
+        let said = self.task.as_deref().unwrap_or(if self.role.is_some() && self.role.as_ref() != Some(&self.name) { &self.name } else { "" });
+        said.split_once(" — /").map_or(said, |(said, _)| said)
     }
 }
 
@@ -744,6 +751,11 @@ impl Images {
         Self::at("workspace", id, LOGO_EDGE, self.workspace.get(id)?)
     }
 
+    /// Every one of them, by the id of whose it is: his organisations' first.
+    pub fn every(&self) -> Vec<(String, Bytes)> {
+        self.workspace.keys().map(|id| (id, self.logo(id))).chain(self.account.keys().map(|id| (id, self.photo(id)))).filter_map(|(id, picture)| Some((id.clone(), picture?))).collect()
+    }
+
     /// The photo of person `id`.
     pub fn photo(&self, id: &str) -> Option<Bytes> {
         Self::at("account", id, PHOTO_EDGE, self.account.get(id)?)
@@ -769,6 +781,8 @@ asks! {
             let before = ask.before.as_deref().map(|before| format!("&before={}", encode(before))).unwrap_or_default();
             format!("/workspaces/{}/project-conversations/{}/requests?limit={REQUESTS}{before}", encode(&ask.workspace), encode(&ask.run))
         };
+    /// What the agents of `run` told him, read or not, the newest first.
+    @kept Told { workspace: String, run: String } -> crate::lists::WaitingPage = |ask| format!("/workspaces/{}/project-conversations/{}/news", encode(&ask.workspace), encode(&ask.run));
     /// The ways into his chats.
     @kept ChannelsAsked {} -> crate::lists::Channels = |_ask| "/account/channels".to_owned();
     /// Whether what he says can be written down.
@@ -1275,5 +1289,13 @@ mod tests {
         assert_eq!(read(false, all()), [Step, Sent, Sent, Notice, Notice, Notice, Step]);
         let ended = |text: &str| TranscriptItem { at: 1.0, kind: ItemKind::Final, text: text.into(), tool: None, input: String::new(), message_id: None, media: vec![] };
         assert_eq!(["", " [no reply]\n", "No.", "[no reply] but"].map(|text| ended(text).silent()), [true, true, false, false]);
+        assert_eq!(["Sent.\n\n[no reply]\n", "One.\nTwo.", "[no reply]"].map(|text| ended(text).plain().text), ["Sent.", "One.\nTwo.", "[no reply]"]);
+    }
+
+    #[test]
+    fn a_worker_is_said_in_words() {
+        let worker = |label: &str, name: &str| -> Worker { serde_json::from_value(serde_json::json!({"run_id": "r", "role": "backend-engineer", "label": label, "name": name})).unwrap() };
+        assert_eq!((worker("", "Fix it — /tmp/orders/fix.md").called().as_str(), worker("", "Fix it — /tmp/orders/fix.md").does()), ("Backend engineer", "Fix it"));
+        assert_eq!((worker("API engineer", "Fix it").called().as_str(), worker("", "Fix it — all of it").does()), ("API engineer", "Fix it — all of it"));
     }
 }

@@ -42,7 +42,7 @@ use crate::opened::{Did, Opened};
 use crate::output::Output;
 use crate::project::Beside;
 use crate::room::{self, Room as Share};
-use crate::sheet::view::Room;
+use crate::sheet::view::{Portraits, Room};
 use crate::shown::{self, Row};
 use crate::step;
 use crate::texts::Texts;
@@ -54,6 +54,8 @@ use crate::words::{fill, Language, Words as _};
 
 /// How close to an end of what is read a page is asked: the list's last row, the conversation's first one.
 pub(crate) const PAGE_AHEAD: usize = 30;
+/// The keys beside the lines, with the space between.
+const BESIDE: f32 = 44.0;
 const ROWS_AHEAD: usize = 6;
 /// How often what the window shows is kept for the next start, when it changed.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(3);
@@ -213,9 +215,8 @@ pub struct Galaius {
     pub(crate) finding: bool,
     choosing: bool,
     pub(crate) menu: bool,
-    /// His organisation's logo and his photo, where they have one.
-    pub(crate) logo: Option<Arc<Image>>,
-    pub(crate) photo: Option<Arc<Image>>,
+    /// The pictures his organisations and people have.
+    pub(crate) portraits: Portraits,
     /// As narrow as a phone; where the conversation's pane begins, and how wide what stands on each side of it is.
     pub(crate) phone: bool,
     pane_left: Pixels,
@@ -420,8 +421,7 @@ impl Galaius {
             finding: false,
             choosing: false,
             menu: false,
-            logo: None,
-            photo: None,
+            portraits: Portraits::default(),
             phone: false,
             pane_left: px(0.0),
             side: px(0.0),
@@ -499,6 +499,11 @@ impl Galaius {
         };
         view.rows_changed(true);
         view.recall_microphone();
+        cx.observe(&view.waiting, |view, waiting, cx| {
+            let mail = waiting.read(cx).rows().iter().any(|item| matches!(item.what.as_str(), "mail" | "send"));
+            view.connectors.update(cx, |board, cx| board.mail_waits(mail, cx));
+        })
+        .detach();
         #[cfg(not(target_family = "wasm"))]
         view.attend(window, cx);
         view.sign_in(false, cx);
@@ -540,7 +545,12 @@ impl Galaius {
             Press::Read(item) => {
                 let Some(reads) = self.reads.clone() else { return };
                 let (here, theme, language) = (self.here, self.theme.clone(), self.language);
-                let opened = cx.new(|cx| Opened::new(*item, here, theme, language, reads, window, cx));
+                let within = self.state.selected.is_some();
+                let opened = cx.new(|cx| {
+                    let mut opened = Opened::new(*item, here, theme, language, reads, window, cx);
+                    opened.within = within;
+                    opened
+                });
                 cx.subscribe_in(&opened, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
                 cx.subscribe(&opened, |view, _, did: &Did, cx| {
                     view.read = None;
@@ -608,26 +618,33 @@ impl Galaius {
         cx.notify();
     }
 
-    /// His organisation's logo and his photo, where they have one.
+    /// The pictures of his organisations and people, where they have one.
     fn read_images(&mut self, reads: HisReads, cx: &mut Context<Self>) {
         let Some(account) = self.state.account.as_ref().map(|account| account.account_id.clone()) else { return };
         cx.spawn(async move |view, cx| {
             let Ok(images) = reads.ask(api::AllImages {}).await else { return };
-            let read = |of: Option<api::Bytes>| {
-                let asked = of.map(|of| reads.ask(of));
-                async move {
-                    let bytes = asked?.await.ok()?;
-                    Some(Arc::new(Image::from_bytes(files::format(&bytes)?, bytes)))
+            // His organisation's and his own first: the menu shows them.
+            let mut every = images.every();
+            every.sort_by_key(|(id, _)| id != reads.workspace() && *id != account);
+            let mut pictures = HashMap::new();
+            for (at, (id, picture)) in every.into_iter().enumerate() {
+                let read = reads.ask(picture).await.ok().and_then(|bytes| Some(Arc::new(Image::from_bytes(files::format(&bytes)?, bytes))));
+                pictures.extend(read.map(|picture| (id, picture)));
+                if at == 1 {
+                    let _ = view.update(cx, |view, cx| view.pictured(pictures.clone(), cx));
                 }
-            };
-            let (logo, photo) = (read(images.logo(reads.workspace())), read(images.photo(&account)));
-            let (logo, photo) = (logo.await, photo.await);
-            let _ = view.update(cx, |view, cx| {
-                (view.logo, view.photo) = (logo, photo);
-                cx.notify();
-            });
+            }
+            let _ = view.update(cx, |view, cx| view.pictured(pictures, cx));
         })
         .detach();
+    }
+
+    fn pictured(&mut self, pictures: HashMap<String, Arc<Image>>, cx: &mut Context<Self>) {
+        if *self.portraits != pictures {
+            self.portraits = Arc::new(pictures);
+            self.dress_rooms(cx);
+            cx.notify();
+        }
     }
 
     /// The colours his agents' faces are told apart by.
@@ -760,7 +777,7 @@ impl Galaius {
         // What an earlier start left open may be no row of his list.
         self.place_open(cx);
         // Drawn with what is kept of them until they are read.
-        self.connectors.update(cx, |board, cx| board.feed().update(cx, |feed, cx| feed.stand(&reads, cx)));
+        self.connectors.update(cx, |board, cx| board.stand(&reads, cx));
         self.read_images(reads.kept(), cx);
         self.read_tints(reads.kept(), cx);
         cx.spawn(async move |view, cx| {
@@ -1120,6 +1137,9 @@ impl Galaius {
     pub(crate) fn rows_changed(&mut self, fresh: bool) {
         let state = &self.state;
         let mut rows = shown::rows(&state.lines, &self.folds, self.open_at_work(), |at| state.line_key(at));
+        if state.under.is_none() {
+            shown::told(&mut rows, &state.lines, &self.beside.told_places(state.page().map(|page| page.open_as()).or(state.selected.as_deref())), state.history == History::Whole);
+        }
         if self.goes_on() {
             // What is planned is the conversation's own.
             if state.under.is_none() {
@@ -1677,6 +1697,7 @@ impl Galaius {
                                     Row::Output { .. } => view.output_room(),
                                     Row::Plan { first, end, open } => view.plan(first, end, open, cx),
                                     Row::Voice { .. } => view.voice(),
+                                    Row::Told { key, .. } => view.news(key, cx),
                                 }
                             }),
                         )
@@ -1730,15 +1751,45 @@ impl Galaius {
                             .text_size(theme.size.caption)
                             .font_weight(FontWeight::MEDIUM)
                             .child(self.language.counted(unseen, self.language.one_new(), self.language.new()))
-                            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
-                                view.lines.scroll_to_end();
-                                view.lines.set_follow_mode(FollowMode::Tail);
-                                view.unseen = 0;
-                                cx.notify();
-                            })),
+                            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.to_end(cx))),
                     ),
                 )
             })
+            // Beside the lines: his messages one by one, and the end.
+            .when(!self.phone && !empty, |pane| {
+                let keys = [("his-before", IconName::ArrowUp, self.language.his_before(), Some(false)), ("his-after", IconName::ArrowDown, self.language.his_after(), Some(true)), ("the-end", IconName::ArrowDownToLine, self.language.to_the_end(), None)];
+                let keys = keys.map(|(id, icon, words, way)| {
+                    self.glyph(id, icon, words).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| match way {
+                        Some(after) => view.to_his(after, cx),
+                        None => view.to_end(cx),
+                    }))
+                });
+                pane.child(div().absolute().bottom(theme.size.s8).right(px((self.room.right - BESIDE).max(0.0))).flex().flex_col().children(keys))
+            })
+    }
+
+    /// The conversation at its end, followed from there.
+    fn to_end(&mut self, cx: &mut Context<Self>) {
+        self.lines.scroll_to_end();
+        self.lines.set_follow_mode(FollowMode::Tail);
+        self.unseen = 0;
+        cx.notify();
+    }
+
+    /// The conversation at his message before what is shown, or the one after it; past the last one, its end.
+    fn to_his(&mut self, after: bool, cx: &mut Context<Self>) {
+        let top = self.lines.logical_scroll_top();
+        // Into a message's own lines, the one before is that message.
+        let at = top.item_ix + usize::from(!after && top.offset_in_item > px(1.0));
+        match shown::his_nearest(&self.rows_shown, &self.state.lines, at, after) {
+            None if after => return self.to_end(cx),
+            row => {
+                self.glide = None;
+                self.lines.pause_following_tail();
+                self.lines.scroll_to(ListOffset { item_ix: row.unwrap_or(0), offset_in_item: px(0.0) });
+            }
+        }
+        cx.notify();
     }
 
     /// The box he writes to the open conversation in, under its stream: open once its stream answered (its channel known).
@@ -2115,7 +2166,7 @@ impl Render for Galaius {
                 if self.phone {
                     // What is open has a head of its own.
                     let open = self.screen == Screen::Chat && (self.state.selected.is_some() || self.in_project);
-                    div().size_full().flex().flex_col().when(!open, |body| body.child(self.phone_head())).child(screen.w_full()).when(!open, |body| body.child(self.phone_bar(cx))).into_any_element()
+                    div().size_full().flex().flex_col().when(!open, |body| body.child(self.phone_head(cx))).child(screen.w_full()).when(!open, |body| body.child(self.phone_bar(cx))).into_any_element()
                 } else {
                     div().size_full().flex().child(self.rail(cx)).child(screen.h_full()).into_any_element()
                 }
@@ -2274,14 +2325,16 @@ pub(crate) fn step_words(item: &TranscriptItem) -> String {
         return about.lines().next().unwrap_or("").to_owned();
     }
     if let Ok(serde_json::Value::Object(arguments)) = serde_json::from_str::<serde_json::Value>(input) {
-        if let Some(value) = arguments.values().find_map(serde_json::Value::as_str) {
-            return value.lines().next().unwrap_or("").to_owned();
+        let said: Vec<_> = arguments.values().filter_map(serde_json::Value::as_str).collect();
+        if !said.is_empty() {
+            let read = said.into_iter().find(|value| !kinds::machine_name(value)).unwrap_or("");
+            return read.lines().next().unwrap_or("").to_owned();
         }
     }
     // `key='value' other='…'`: the first value; unquoted (`actions=[…]`): what follows the `=`, on one line.
     if let Some((_, rest)) = input.split_once("='") {
         if let Some((value, _)) = rest.split_once('\'') {
-            return value.to_owned();
+            return if kinds::machine_name(value) { String::new() } else { value.to_owned() };
         }
     }
     if let Some((key, rest)) = input.split_once('=') {
@@ -2323,6 +2376,8 @@ fn notice_words(item: &TranscriptItem, language: Language) -> String {
         "silence-watch" => language.agent_silent().into(),
         "hand-over" => first.rsplit_once(" — suite sur ").map_or_else(|| first.to_owned(), |(_, on)| fill(language.went_on_on(), on)),
         "" | "operator" => language.you_resumed().into(),
+        // « Resume », pressed by an agent.
+        _ if first.starts_with(api::RESUMED) => language.resumed_after_cut().into(),
         _ => first.to_owned(),
     }
 }
@@ -2516,6 +2571,9 @@ mod tests {
         assert_eq!(step_words(&item), "journalctl -u galaius");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "file_path='/srv/app/main.rs' limit='40'".into(), ..item.clone() }), "/srv/app/main.rs");
+        for only_an_id in ["{\"file\":\"1cctHJjqah2FEnDHnkbACwll\"}", "file_id='f:1cctHJjqah2FEnDHnkbACwll' page='2'"] {
+            assert_eq!(step_words(&TranscriptItem { text: String::new(), input: only_an_id.into(), ..item.clone() }), "");
+        }
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "{\"pattern\":\"TODO\",\"path\":\"src\"}".into(), ..item.clone() }), "TODO");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "questions=[{'question': 'Which door?', 'options': []}]".into(), ..item.clone() }), "Which door?");
         assert_eq!(plain("## Cause : **4,1 s** dans `door`"), "Cause : 4,1 s dans door");
