@@ -4,6 +4,8 @@
 pub mod ahead;
 pub mod api;
 pub mod client;
+#[cfg(not(target_family = "wasm"))]
+pub mod host;
 pub mod lists;
 pub mod merge;
 pub mod platform;

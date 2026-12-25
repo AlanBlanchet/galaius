@@ -112,6 +112,12 @@ pub trait Platform: Transport + Store + Default {
         Session::load(self, server).filter(Session::lives)
     }
 
+    /// Whether this program keeps the session itself: renews it before it ends, forgets it once it is over. Two that renew
+    /// one session end it for both (the server takes the second for a stolen copy).
+    fn keeps_session(&self) -> bool {
+        true
+    }
+
     /// A new session of the person who allows it. `shown` is told the page that asks them.
     fn sign_in(&self, server: &Server, theme: Theme, shown: impl Fn(&str) + Send + 'static) -> Pending<Result<Session, Error>>;
 

@@ -1,9 +1,11 @@
 //! The /v1 client a galaius UI reads through: one signed-in session, every question a type of its own (`Ask`, in `api`)
 //! that names its path and its answer.
 
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -250,38 +252,50 @@ pub trait Ask {
 #[derive(Clone)]
 pub struct Client<P> {
     platform: P,
-    session: Session,
+    /// Shared by every copy of the client: a successor one of them reads serves them all.
+    session: Rc<RefCell<Session>>,
     /// What the server words its answers in.
-    language: Language,
+    language: Rc<Cell<Language>>,
 }
 
 impl<P: Platform> Client<P> {
     /// Signed in: the session kept from an earlier start, else (or when `again`) a new one, and what the server says of its
     /// person.
     pub async fn enter(platform: P, server: Server, theme: Theme, again: bool, shown: impl Fn(&str) + Send + 'static) -> Result<(Self, Bootstrap), Error> {
-        if again {
+        let kept = platform.keeps_session();
+        if again && kept {
             Session::end(&platform, &server);
         }
-        if let Some(session) = platform.session(&server) {
-            let mut client = Self { language: platform.language(), platform: platform.clone(), session };
+        if let Some(session) = platform.session(&server).filter(|_| kept || !again) {
+            let client = Self::of(platform.clone(), session);
             match client.open().await {
-                Err(Error::SignedOut) => Session::end(&platform, &server),
+                Err(Error::SignedOut) if kept => Session::end(&platform, &server),
+                Err(Error::SignedOut) => {}
                 opened => return opened.map(|bootstrap| (client, bootstrap)),
             }
         }
         let session = platform.sign_in(&server, theme, shown).await?;
-        let mut client = Self { language: platform.language(), platform, session };
+        let client = Self::of(platform, session);
         let bootstrap = client.open().await?;
         Ok((client, bootstrap))
     }
 
+    fn of(platform: P, session: Session) -> Self {
+        Self { language: Rc::new(Cell::new(platform.language())), platform, session: Rc::new(RefCell::new(session)) }
+    }
+
     /// Who signed in, their session renewed when it ends within the hour.
-    async fn open(&mut self) -> Result<Bootstrap, Error> {
-        let bootstrap = self.ask(crate::api::Boot).await?;
-        self.session.csrf_token.clone_from(&bootstrap.csrf_token);
-        self.session.expires_at = bootstrap.session_expires_at;
-        self.language = bootstrap.account.locale.as_deref().map_or(self.language, Language::of);
-        if self.session.expires_at - Utc::now() < chrono::Duration::hours(1) {
+    async fn open(&self) -> Result<Bootstrap, Error> {
+        let bootstrap = self.sent(&crate::api::Boot).await?;
+        {
+            let mut session = self.session.borrow_mut();
+            session.csrf_token.clone_from(&bootstrap.csrf_token);
+            session.expires_at = bootstrap.session_expires_at;
+        }
+        if let Some(chosen) = bootstrap.account.locale.as_deref() {
+            self.language.set(Language::of(chosen));
+        }
+        if self.platform.keeps_session() && bootstrap.session_expires_at - Utc::now() < chrono::Duration::hours(1) {
             self.renew().await?;
         }
         Ok(bootstrap)
@@ -289,12 +303,39 @@ impl<P: Platform> Client<P> {
 
     /// `ask`'s answer; asked now, whenever it is awaited.
     pub fn ask<A: Ask + 'static>(&self, ask: A) -> Pending<Result<A::Answer, Error>> {
+        let (client, held, sent) = (self.clone(), self.session.borrow().token.clone(), self.sent(&ask));
+        Box::pin(async move {
+            match sent.await {
+                Err(Error::SignedOut) if client.succeeded(&held).await => client.sent(&ask).await,
+                answer => answer,
+            }
+        })
+    }
+
+    /// Whether the session of token `held` has a successor, renewed by the program that keeps it: this client goes on with it.
+    async fn succeeded(&self, held: &str) -> bool {
+        let server = self.session.borrow().server.clone();
+        let Some(kept) = self.platform.session(&server).filter(|kept| kept.token != held) else { return false };
+        // Another call saw it first.
+        if self.session.borrow().token == kept.token {
+            return true;
+        }
+        // Taken once the server has answered it: what a write proves itself with comes with that first read.
+        let next = Self::of(self.platform.clone(), kept);
+        let taken = next.open().await.is_ok();
+        if taken {
+            self.session.replace(next.session.borrow().clone());
+        }
+        taken
+    }
+
+    fn sent<A: Ask + 'static>(&self, ask: &A) -> Pending<Result<A::Answer, Error>> {
         self.platform.call(self.call(&ask.path(), ask.body(), ask.key()), |reply| A::read(reply.taken()?))
     }
 
     fn call(&self, path: &str, body: Option<Body>, key: Option<&str>) -> Call {
-        let session = &self.session;
-        let mut headers = vec![("accept", "application/json".to_owned()), ("accept-language", self.language.tag().to_owned()), ("cookie", format!("{}={}", session.cookie, session.token))];
+        let session = self.session.borrow();
+        let mut headers = vec![("accept", "application/json".to_owned()), ("accept-language", self.language.get().tag().to_owned()), ("cookie", format!("{}={}", session.cookie, session.token))];
         let write = body.map(Body::sent);
         if let Some((_, kind, _)) = &write {
             headers.extend([("x-csrf-token", session.csrf_token.clone()), ("origin", session.server.origin().to_owned())]);
@@ -318,14 +359,15 @@ impl<P: Platform> Client<P> {
     }
 
     /// Its session traded for a successor before it ends (`POST /v1/auth/session/renew`), kept for the next start.
-    async fn renew(&mut self) -> Result<(), Error> {
+    async fn renew(&self) -> Result<(), Error> {
         let (renewal, cookies) = self.platform.call(self.call("/auth/session/renew", Some(Body::Empty), None), |reply| reply.taken().and_then(|reply| Ok((reply.json::<Renewal>()?, reply.cookies)))).await?;
+        let mut session = self.session.borrow_mut();
         if let Some(cookies) = cookies {
-            let named = format!("{}=", self.session.cookie);
-            self.session.token = cookies.iter().find_map(|cookie| cookie.strip_prefix(&named)).ok_or_else(|| Error::Unreadable("a renewal without its cookie".into()))?.to_owned();
+            let named = format!("{}=", session.cookie);
+            session.token = cookies.iter().find_map(|cookie| cookie.strip_prefix(&named)).ok_or_else(|| Error::Unreadable("a renewal without its cookie".into()))?.to_owned();
         }
-        (self.session.csrf_token, self.session.expires_at) = (renewal.csrf_token, renewal.session_expires_at);
-        let _ = self.session.save(&self.platform, &self.session.server);
+        (session.csrf_token, session.expires_at) = (renewal.csrf_token, renewal.session_expires_at);
+        let _ = session.save(&self.platform, &session.server);
         Ok(())
     }
 }
@@ -361,5 +403,88 @@ mod tests {
         let local = Server::from("http://127.0.0.1:8817");
         assert_eq!(["/x?y", "#connectors/z", "https://example.com/a"].map(|place| public.page(place)), ["https://galaius.example/x?y", "https://galaius.example/plateform/#connectors/z", "https://example.com/a"]);
         assert_eq!((local.origin(), local.file_name().as_str()), ("http://127.0.0.1:8817", "127.0.0.1_8817"));
+    }
+
+    #[test]
+    fn a_session_known_by_its_cookie_alone_reads_back_from_its_file_and_lives() {
+        let session = Session { cookie: "name".into(), token: "word".into(), ..Session::of_page(&Server::from("https://galaius.example")) };
+        let back: Session = serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        assert!(back.lives());
+        assert_eq!(back, session);
+    }
+
+    /// A place whose session another program keeps: the server takes the token `new` alone.
+    #[derive(Clone, Default)]
+    struct Lodger(std::sync::Arc<std::sync::Mutex<(Option<Session>, Vec<String>)>>);
+
+    impl crate::platform::Transport for Lodger {
+        fn call<T: Send + 'static>(&self, call: Call, read: impl FnOnce(Reply) -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
+            let cookie = call.headers.iter().find(|(name, _)| *name == "cookie").map(|(_, value)| value.clone()).unwrap_or_default();
+            let known = cookie == "name=new";
+            self.0.lock().unwrap().1.push(call.url);
+            let body = br#"{"account":{"account_id":"a","email":"a@example.com"},"workspaces":[],"current_workspace_id":"w","csrf_token":"proof","session_expires_at":"2030-01-01T00:00:00Z"}"#;
+            let answer = read(Reply { status: if known { 200 } else { 401 }, body: if known { body.to_vec() } else { Vec::new() }, cookies: None });
+            Box::pin(std::future::ready(answer))
+        }
+    }
+
+    impl Store for Lodger {
+        fn read(&self, _: &str) -> Option<Vec<u8>> {
+            serde_json::to_vec(self.0.lock().unwrap().0.as_ref()?).ok()
+        }
+        fn write(&self, _: &str, _: &[u8]) -> io::Result<()> {
+            panic!("the session is another program's to write");
+        }
+        fn remove(&self, _: &str) {
+            panic!("the session is another program's to forget");
+        }
+    }
+
+    impl Platform for Lodger {
+        fn server(&self) -> Server {
+            Server::from("https://galaius.example")
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn since_start(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn keeps_session(&self) -> bool {
+            false
+        }
+        fn sign_in(&self, _: &Server, _: Theme, _: impl Fn(&str) + Send + 'static) -> Pending<Result<Session, Error>> {
+            Box::pin(std::future::ready(Err(Error::SignedOut)))
+        }
+        fn open(&self, _: &str) {}
+        fn hand(&self, _: &str, _: Vec<u8>) -> Result<(), Error> {
+            Ok(())
+        }
+        fn language(&self) -> crate::words::Language {
+            crate::words::Language::English
+        }
+    }
+
+    #[test]
+    fn a_session_renewed_by_the_program_that_keeps_it_is_followed_and_never_written_here() {
+        use futures_util::FutureExt;
+        let named = |token: &str| Session { cookie: "name".into(), token: token.into(), ..Session::of_page(&Server::from("https://galaius.example")) };
+        let place = Lodger::default();
+        let client = Client::of(place.clone(), named("old"));
+        let ask = |client: &Client<Lodger>| client.ask(crate::api::Boot);
+        // Nothing newer kept: it is over.
+        place.0.lock().unwrap().0 = Some(named("old"));
+        assert_eq!(ask(&client).now_or_never().unwrap().unwrap_err(), Error::SignedOut);
+        // A successor: two calls sent with the old one both come through, the next goes with the new one at once.
+        place.0.lock().unwrap().0 = Some(named("new"));
+        let (first, second) = (ask(&client), ask(&client.clone()));
+        assert!(first.now_or_never().unwrap().is_ok() && second.now_or_never().unwrap().is_ok());
+        assert_eq!((client.session.borrow().token.as_str(), client.session.borrow().csrf_token.as_str()), ("new", "proof"));
+        place.0.lock().unwrap().1.clear();
+        assert!(ask(&client).now_or_never().unwrap().is_ok());
+        assert_eq!(place.0.lock().unwrap().1.len(), 1);
+        // Over for good: nothing of the kept session is forgotten here (`Lodger::remove` would panic).
+        place.0.lock().unwrap().0 = Some(named("gone"));
+        assert!(Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, |_| {}).now_or_never().unwrap().is_err());
     }
 }

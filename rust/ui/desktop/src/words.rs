@@ -20,6 +20,10 @@ galaius_ui_core::words! {
         unreadable: "Galaius a répondu d’une façon que cette version ne comprend pas. Réessayez dans un instant.", "Galaius answered in a way this version does not understand. Try again in a moment.";
         downloaded: "Téléchargement terminé", "Download finished";
         open_app: "Ouvrir Galaius", "Open Galaius";
+        web_screens: "Écrans web", "Web screens";
+        rust_screens: "Écrans Rust", "Rust screens";
+        no_rust_screens: "Les écrans Rust ne s’affichent pas sur cet ordinateur : voici les écrans web.", "The Rust screens cannot be shown on this computer: these are the web screens.";
+        close: "Fermer", "Close";
         quit: "Quitter", "Quit";
         open: "Ouvrir", "Open";
         updated_title: "Mise à jour installée", "Update installed";

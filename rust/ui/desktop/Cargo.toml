@@ -1,13 +1,15 @@
 [package]
 name = "galaius-desktop"
 version = "0.2.0"
-description = "The Galaius desktop app: the whole platform in its own native window (the system's web view), signed in through the browser, with its tray icon, notifications and updates."
+description = "The Galaius desktop app: the whole platform in its own native window (the system's web view, or the Rust screens), signed in through the browser, with its tray icon, notifications and updates."
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
 galaius-ui-core = { path = "../core" }
+# The Rust screens: this program started again as their window (`src/screens.rs`), so an installer carries one file.
+galaius-window = { path = "../window" }
 # The native window and its event loop, the system's web view in it (WebKitGTK on Linux, WebView2 on Windows).
 tao = "0.37"
 wry = "0.57"
