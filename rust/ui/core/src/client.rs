@@ -214,6 +214,8 @@ pub enum Body {
     Delete,
     /// A file's own bytes, put as they are.
     File(Vec<u8>),
+    /// A sound (WAV), posted.
+    Sound(Vec<u8>),
     /// Posted with nothing to say.
     Empty,
 }
@@ -226,6 +228,7 @@ impl Body {
             Self::Put(value) => ("PUT", Some("application/json"), value.to_string().into_bytes()),
             Self::Patch(value) => ("PATCH", Some("application/json"), value.to_string().into_bytes()),
             Self::File(bytes) => ("PUT", Some("application/octet-stream"), bytes),
+            Self::Sound(bytes) => ("POST", Some("audio/wav"), bytes),
             Self::Empty => ("POST", None, Vec::new()),
             Self::Delete => ("DELETE", None, Vec::new()),
         }

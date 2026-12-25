@@ -13,11 +13,10 @@ use gpui_kit::*;
 
 use crate::kit::Drawn;
 use crate::places::NEW;
+use crate::ring;
 use crate::view::{ago, error_words, stands, Galaius, Words, PAGE_AHEAD};
 use crate::words::{fill, Words as _};
 
-/// How much wider than a ring the icon of its arc is.
-const ARC: f32 = 1.24;
 /// A line's height.
 pub(crate) const LINE: f32 = 60.0;
 
@@ -48,6 +47,41 @@ impl Galaius {
                 view.list_changed(cx);
             }))
         };
+        let bins = |cx: &mut Context<Self>| {
+            let (icon, words) = if self.clearing { (IconName::X, language.bins_away()) } else { (IconName::Trash, language.bins()) };
+            self.glyph("bins", icon, words).when(self.clearing, |key| key.rounded_full().bg(colour.primary_ground)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                view.clearing = !view.clearing;
+                view.list_changed(cx);
+                cx.notify();
+            }))
+        };
+        // A phone's list has no line for them: a key of its head.
+        let started = |cx: &mut Context<Self>| {
+            div()
+                .id("started")
+                .flex_none()
+                .h(px(44.0))
+                .px(size.s4)
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(size.caption)
+                .line_height(size.caption_line)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(colour.text_strong)
+                .child(self.icon(IconName::Bot, 18.0, colour.text_strong))
+                .child(language.started_by_agents())
+                .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(true, cx)))
+        };
+        let guide = |cx: &mut Context<Self>| {
+            let key = self.glyph_of("guide", IconName::CircleQuestionMark, 16.0, colour.text_weak, language.what_is_this()).size(px(24.0)).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
+                view.guiding = !view.guiding;
+                cx.notify();
+            }));
+            div().relative().flex_none().child(key).children(self.guiding.then(|| self.guide(cx)))
+        };
         div()
             .size_full()
             .flex()
@@ -71,7 +105,7 @@ impl Galaius {
                     .child(div().min_w_0().truncate().text_color(colour.text_strong).map(|name| if self.phone { name.text_size(size.heading).line_height(size.heading_line).font_family(self.theme.heading_font.clone()) } else { name.flex_1().text_size(size.body).font_weight(FontWeight::SEMIBOLD) }).child(named))
                     .when(!self.every, |head| head.child(self.glyph("new", IconName::Plus, language.new_project()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(NEW, window, cx)))))
                     // A phone's head holds its keys too.
-                    .when(self.phone, |head| head.child(div().flex_1()).child(find(cx)).when(!self.every, |head| head.child(order(cx)))),
+                    .when(self.phone, |head| head.child(div().flex_1()).when(!self.every, |head| head.child(started(cx))).child(find(cx)).child(if self.every { bins(cx) } else { order(cx) })),
             )
             .when(self.phone && (self.finding || searching), |list| list.child(div().flex_none().px(size.s12).pb(size.s8).child(Input::new(&self.search).large().cleanable(true))))
             .when(!self.phone, |list| list.child(
@@ -87,7 +121,9 @@ impl Galaius {
                     } else {
                         div().flex_1().pl(px(40.0)).child(find(cx)).into_any_element()
                     })
-                    .when(!self.every, |keys| keys.child(order(cx))),
+                    .when(!self.every, |keys| keys.child(order(cx)))
+                    .child(bins(cx))
+                    .child(guide(cx)),
             ))
             // A failed read is said on this one line: the rows keep their place.
             .children(error.map(|words| {
@@ -96,6 +132,35 @@ impl Galaius {
             }))
             .child(if every { self.conversations(window, cx) } else { self.project_lines(cx) })
             .into_any_element()
+    }
+
+    /// What this page is for.
+    fn guide(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
+        let close = |view: &mut Self, cx: &mut Context<Self>| {
+            view.guiding = false;
+            cx.notify();
+        };
+        let card = div()
+            .id("guide-card")
+            .occlude()
+            .w(px(if self.phone { 320.0 } else { 382.0 }))
+            .p(size.s16)
+            .flex()
+            .flex_col()
+            .gap(size.s8)
+            .rounded(size.radius_container)
+            .bg(colour.panel)
+            .border_1()
+            .border_color(colour.border)
+            .shadow_lg()
+            .child(div().text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(language.chat()))
+            .child(div().text_color(colour.text).child(language.about_chat()))
+            .child(div().flex().child(self.button("guide-close", language.close_it(), false).h(px(36.0)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| close(view, cx)))))
+            .on_mouse_down_out(cx.listener(move |view, _: &MouseDownEvent, _, cx| close(view, cx)));
+        // Beside the list, over what is open; a phone has no beside.
+        let at = div().absolute().top(px(-4.0));
+        if self.phone { at.top(px(32.0)).right_0() } else { at.left(px(36.0)) }.child(deferred(card).with_priority(2)).into_any_element()
     }
 
     /// The search's field shown and ready, or gone when it holds nothing.
@@ -137,7 +202,8 @@ impl Galaius {
         let rows: Vec<_> = lines.iter().map(|line| self.project_line(line, letters.get(line.project.id.as_str()).cloned().unwrap_or_default(), now, cx)).collect();
         let loose: Vec<Conversation> = self.state.conversations.iter().filter(|row| row.projects.is_empty() && !row.by_agents).cloned().collect();
         let loose_waits = roster::waits(None, &waiting);
-        let folder = div().flex_none().size(px(24.0)).mx(size.s4).rounded_full().border_1().border_color(colour.border_strong).flex().items_center().justify_center().child(self.icon(IconName::Folder, 14.0, colour.text));
+        let at_work = loose.iter().any(|row| self.state.state_of(row, now) == RunState::Working).then_some(RunState::Working);
+        let folder = div().flex_none().size(px(24.0)).rounded_full().border_1().border_color(colour.border_strong).flex().items_center().justify_center().child(self.icon(IconName::Folder, 14.0, colour.text));
         let open = self.loose;
         let without = (!loose.is_empty() || loose_waits > 0).then(|| {
             self.line_box("loose", false)
@@ -146,8 +212,8 @@ impl Galaius {
                     view.loose = !view.loose;
                     view.list_changed(cx);
                 }))
-                .child(folder)
-                .child(self.line_words(language.without_project().into(), String::new(), if loose_waits > 0 { self.line_note(loose_waits, None, None) } else { Some(language.counted(loose.len(), language.one_conversation(), language.many_conversations()).into_any_element()) }))
+                .child(div().flex_none().w(px(32.0)).flex().justify_center().child(self.ringed(folder, 34.0, at_work).mx(px(-1.0))))
+                .child(self.line_words(language.without_project().into(), String::new().into_any_element(), if loose_waits > 0 { self.line_note(loose_waits, None, None) } else { Some(language.counted(loose.len(), language.one_conversation(), language.many_conversations()).into_any_element()) }))
                 .child(self.icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 16.0, colour.text_strong))
         });
         let tasks = self.state.total;
@@ -162,7 +228,7 @@ impl Galaius {
             .children(without)
             .when(open, |list| list.children(loose.iter().enumerate().map(|(at, row)| self.row(at, row, now, false, cx).into_any_element()).collect::<Vec<_>>()))
             // Not counted yet: its line stands with « … », so its count moves nothing.
-            .children((tasks != Some(0)).then(|| {
+            .children((tasks != Some(0) && !self.phone).then(|| {
                 let count = tasks.map_or("…".into(), |tasks| language.counted(tasks as usize, language.one_task(), language.many_tasks()));
                 self.line_box("every", false)
                     .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(true, cx)))
@@ -183,7 +249,7 @@ impl Galaius {
     }
 
     /// A line's name, when it moved, and what stands under them.
-    fn line_words(&self, name: SharedString, when: String, note: Option<AnyElement>) -> Div {
+    fn line_words(&self, name: SharedString, when: AnyElement, note: Option<AnyElement>) -> Div {
         let (size, colour) = (self.theme.size, self.theme.colour);
         div()
             .flex_1()
@@ -193,6 +259,13 @@ impl Galaius {
             .gap(px(2.0))
             .child(div().flex().items_center().gap(size.s8).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name)).child(div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(when)))
             .children(note.map(|note| div().flex().items_center().text_size(size.caption).line_height(size.caption_line).text_color(colour.text_weak).child(note)))
+    }
+
+    /// What ends a line: when it moved, or its bin while he clears the list.
+    fn line_end(&self, conversation: Option<&Conversation>, when: String, cx: &mut Context<Self>) -> AnyElement {
+        let bin = conversation.filter(|row| !row.read_only && (self.clearing || self.deleting.contains_key(&row.run_id)));
+        // As high as the date it stands for: no line moves.
+        bin.map_or_else(|| when.into_any_element(), |row| div().h(self.theme.size.body_line).flex().items_center().child(self.delete_key(row, cx)).into_any_element())
     }
 
     /// Under a line's name: how much waits on him, where it works, else how it stands.
@@ -218,16 +291,11 @@ impl Galaius {
     /// A tile, ringed by how its conversation stands.
     pub(crate) fn ringed(&self, tile: Div, edge: f32, state: Option<RunState>) -> Div {
         let colour = self.theme.colour;
-        let ring = div().relative().flex_none().size(px(edge)).rounded_full().flex().items_center().justify_center();
-        // The icon's own circle is a part of its square: as wide as the ring's middle.
-        let (arc, out) = (edge * ARC, (edge - edge * ARC) / 2.0);
+        let held = |ring: Div| ring.flex().items_center().justify_center().child(tile);
         match state {
-            Some(RunState::Working) => ring
-                .child(div().absolute().size_full().rounded_full().border_2().border_color(colour.primary_ground))
-                .child(self.icon(IconName::LoaderCircle, arc, colour.primary).absolute().top(px(out)).left(px(out)))
-                .child(tile),
-            Some(RunState::Waiting) => ring.border_2().border_dashed().border_color(colour.warning).child(tile).child(div().absolute().top(px(-1.0)).right(px(-1.0)).size(px(12.0)).rounded_full().border_2().border_color(colour.panel).bg(colour.warning_strong)),
-            _ => ring.child(tile),
+            Some(RunState::Working) => held(ring::working(edge, colour.primary)),
+            Some(RunState::Waiting) => held(ring::waiting(edge, colour.warning)).child(div().absolute().top(px(-1.0)).right(px(-1.0)).size(px(12.0)).rounded_full().border_2().border_color(colour.panel).bg(colour.warning_strong)),
+            _ => held(div().relative().flex_none().size(px(edge))),
         }
     }
 
@@ -242,12 +310,12 @@ impl Galaius {
             .when(self.phone, |line| line.rounded_none().border_b_1().border_color(self.theme.colour.border_weak))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.enter(project.clone(), cx)))
             .child(div().flex_none().w(px(32.0)).flex().justify_center().child(self.ringed(self.tile(letters, line.project.colour.as_deref(), 24.0), 34.0, state).mx(px(-1.0))))
-            .child(self.line_words(line.project.name.clone().into(), moved.map(|at| ago(at, now, self.language)).unwrap_or_default(), note))
+            .child(self.line_words(line.project.name.clone().into(), self.line_end(line.main, moved.map(|at| ago(at, now, self.language)).unwrap_or_default(), cx), note))
             .into_any_element()
     }
 
     /// One conversation of the list.
-    pub(crate) fn conversation_line(&self, id: impl Into<ElementId>, conversation: &Conversation, now: DateTime<Utc>, focused: bool, cx: &App) -> Stateful<Div> {
+    pub(crate) fn conversation_line(&self, id: impl Into<ElementId>, conversation: &Conversation, now: DateTime<Utc>, focused: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let selected = self.state.selected.as_deref() == Some(conversation.run_id.as_str());
         let state = self.state.state_of(conversation, now);
@@ -256,7 +324,7 @@ impl Galaius {
             .when(selected && focused, |row| row.border_2().border_color(colour.primary_border))
             .gap(size.s12)
             .child(self.dot(state))
-            .child(self.line_words(conversation.title.clone().into(), ago(conversation.moved_at(), now, self.language), self.line_note(waits, Some((state, stands(conversation, state, self.language))), conversation.machine_name.clone())))
+            .child(self.line_words(conversation.title.clone().into(), self.line_end(Some(conversation), ago(conversation.moved_at(), now, self.language), cx), self.line_note(waits, Some((state, stands(conversation, state, self.language))), conversation.machine_name.clone())))
     }
 
     /// Every conversation of his, or the ones his search finds: read page by page as he scrolls.
@@ -282,7 +350,7 @@ impl Galaius {
                         }
                         let rows: Vec<Conversation> = view.state.shown().get(range.clone()).unwrap_or_default().iter().map(|row| (*row).clone()).collect();
                         // A search's rows ease in as the server's answer comes (keyed by its words: each answer plays once).
-                        let found = view.state.found.as_ref().filter(|(query, _, _)| *query == view.state.query).map(|(query, _, _)| query.clone());
+                        let found = view.state.found.as_ref().filter(|found| found.query == view.state.query).map(|found| found.query.clone());
                         rows.iter()
                             .zip(range)
                             .map(|(row, index)| {

@@ -12,10 +12,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::aboard::session;
 use crate::board::{Press, Tone};
 use crate::kit::Drawn;
 use crate::project::LEAD;
-use crate::view::{error_words, state_words, Galaius, Words};
+use crate::view::{error_words, state_words, Galaius};
 use crate::words::{fill, Language, Words as _};
 
 /// How long a deletion can be taken back.
@@ -29,6 +30,7 @@ const FACE: f32 = 24.0;
 pub enum Card {
     Details,
     Model,
+    Computer,
 }
 
 /// The levels of `EFFORTS` a press gives, by name.
@@ -49,19 +51,10 @@ impl Galaius {
     /// Who works in its project and what its next turn runs on, read as it opens.
     pub(crate) fn read_about(&mut self, cx: &mut Context<Self>) {
         let (Some(reads), Some(open)) = (self.reads.clone(), self.state.selected_conversation().cloned()) else { return };
+        self.read_team(cx);
         let workspace = reads.workspace().to_owned();
-        let team = self.its_project(Some(&open), cx).map(|project| reads.ask(Team { workspace: workspace.clone(), project: project.id }));
-        let runs_on = open.host_id.clone().or(open.machine_id.clone()).map(|machine| reads.ask(RunsOnAsked { workspace, machine, run: open.run_id.clone() }));
+        let runs_on = open.host_id.clone().or(open.machine_id.clone()).filter(|_| session(open.open_as()).is_none()).map(|machine| reads.ask(RunsOnAsked { workspace, machine, run: open.open_as().to_owned() }));
         self.beside.about = Some(cx.spawn(async move |view, cx| {
-            if let Some(Ok(team)) = match team {
-                Some(team) => Some(team.await),
-                None => None,
-            } {
-                let _ = view.update(cx, |view, cx| {
-                    view.beside.team = team.agents;
-                    cx.notify();
-                });
-            }
             if let Some(Ok(runs_on)) = match runs_on {
                 Some(runs_on) => Some(runs_on.await),
                 None => None,
@@ -74,13 +67,27 @@ impl Galaius {
         }));
     }
 
-    fn toggle(&mut self, card: Card, cx: &mut Context<Self>) {
+    /// Who works on what is open: read as it opens, and as he comes back to it.
+    pub(crate) fn read_team(&mut self, cx: &mut Context<Self>) {
+        let (Some(reads), Some(project)) = (self.reads.clone(), self.its_project(self.state.selected_conversation(), cx)) else { return };
+        let team = reads.ask(Team { workspace: reads.workspace().to_owned(), project: project.id });
+        self.beside.reads_team = Some(cx.spawn(async move |view, cx| {
+            if let Ok(team) = team.await {
+                let _ = view.update(cx, |view, cx| {
+                    view.beside.team = team.agents;
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
+    pub(crate) fn toggle(&mut self, card: Card, cx: &mut Context<Self>) {
         self.beside.card = if self.beside.card == Some(card) { None } else { Some(card) };
         cx.notify();
     }
 
     /// A card over the page, gone at a press outside it.
-    fn over(&self, card: Div, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn over(&self, card: Div, cx: &mut Context<Self>) -> Stateful<Div> {
         let (size, colour) = (self.theme.size, self.theme.colour);
         card.id("over").occlude().p(size.s16).flex().flex_col().gap(size.s12).rounded(size.radius_container).bg(colour.panel).border_1().border_color(colour.border).shadow_lg().on_mouse_down_out(cx.listener(|view, _: &MouseDownEvent, _, cx| {
             if view.beside.card.take().is_some() {
@@ -141,7 +148,10 @@ impl Galaius {
     /// The page's bin; while a deletion can be taken back, the key that does.
     pub(crate) fn delete_key(&self, open: &Conversation, cx: &mut Context<Self>) -> AnyElement {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
-        if self.deleting.as_ref().is_some_and(|(run, _)| *run == open.run_id) {
+        let run = open.run_id.clone();
+        let key = |does: &str| SharedString::from(format!("{does}-{run}"));
+        if self.deleting.contains_key(&run) {
+            let back = self.button(key("undelete"), language.undo(), false).h(size.s32).px(size.s8);
             return div()
                 .flex()
                 .flex_none()
@@ -149,14 +159,19 @@ impl Galaius {
                 .gap(size.s8)
                 .text_color(colour.text)
                 .child(language.deleting())
-                .child(self.button("undelete", language.undo(), false).h(size.s32).px(size.s8).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                    view.deleting = None;
+                .child(back.on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    view.deleting.remove(&run);
                     cx.notify();
                 })))
                 .into_any_element();
         }
-        let run = open.run_id.clone();
-        self.glyph("delete", IconName::Trash, language.delete()).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.delete(run.clone(), cx))).into_any_element()
+        self.glyph(key("delete"), IconName::Trash, language.delete())
+            .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                view.delete(run.clone(), cx);
+            }))
+            .into_any_element()
     }
 
     /// Conversation `run` deleted, unless he takes it back in the next seconds.
@@ -168,22 +183,29 @@ impl Galaius {
             wait.await;
             let gone = reads.ask(Forget { workspace: reads.workspace().to_owned(), run: forgotten.clone() }).await;
             let _ = view.update(cx, |view, cx| {
-                view.deleting = None;
                 match gone {
-                    Ok(()) if view.state.selected_conversation().is_some_and(|open| open.is(&forgotten)) => view.back(cx),
-                    Ok(()) => {}
+                    Ok(()) => {
+                        if view.state.selected_conversation().is_some_and(|open| open.is(&forgotten)) {
+                            view.back(cx);
+                        }
+                        view.state.forget(&forgotten);
+                    }
                     Err(error) => view.said = Some((Tone::Bad, fill(view.language.not_deleted(), error_words(&error, false, view.language)))),
                 }
                 view.run(Effect::List { follow: None }, cx);
                 cx.notify();
+                // Last: it is the one running.
+                if let Some(task) = view.deleting.remove(&forgotten) {
+                    task.detach();
+                }
             });
         });
-        self.deleting = Some((run, task));
+        self.deleting.insert(run, task);
         cx.notify();
     }
 
     /// Its program or model by name, and the key of its mark.
-    fn runs_on_words(&self, open: &Conversation) -> Option<(String, String)> {
+    pub(crate) fn runs_on_words(&self, open: &Conversation) -> Option<(String, String)> {
         let runs_on = self.beside.runs_on.as_ref();
         let provider = runs_on.and_then(|on| on.provider.clone()).or_else(|| open.provider.clone())?;
         let model = runs_on.and_then(|on| on.next_model.as_deref()).map(model_name);
@@ -200,7 +222,7 @@ impl Galaius {
 
     /// What its next turn runs on, in the box he writes in: pressed, the strength he may give it.
     pub(crate) fn model_key(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
+        let (size, colour) = (self.theme.size, self.theme.colour);
         let open = self.state.selected_conversation()?;
         let (name, provider) = self.runs_on_words(open)?;
         let reads = self.reads.clone();
@@ -209,27 +231,9 @@ impl Galaius {
             Some(mark) => img(mark).flex_none().size(px(16.0)).object_fit(ObjectFit::Contain).into_any_element(),
             None => self.icon(IconName::Bot, 16.0, colour.text).into_any_element(),
         };
-        let runs_on = self.beside.runs_on.as_ref();
-        let effort = runs_on.and_then(|on| on.effort.clone());
-        let account = runs_on.map(|on| on.label.clone().unwrap_or_else(|| on.account.clone())).filter(|account| !account.is_empty());
+        let effort = self.beside.runs_on.as_ref().and_then(|on| on.effort.clone());
         let card = (self.beside.card == Some(Card::Model)).then(|| {
-            let keys = levels(language).into_iter().enumerate().map(|(at, (level, words))| {
-                let lit = effort.as_deref() == Some(level);
-                self.button(("effort", at), words, false).flex_1().h(size.s32).px(size.s4).when(lit, |key| key.bg(colour.primary_ground).border_color(colour.primary_border).text_color(colour.text_strong)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    view.think(level, cx);
-                }))
-            });
-            let keys: Vec<_> = keys.collect();
-            let subscriptions = self.link("subscriptions", language.manage_subscriptions()).on_click(cx.listener(|view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page("#company/subscriptions"))));
-            let card = div()
-                .w(px(320.0))
-                .text_size(size.body)
-                .child(div().font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(name.clone()))
-                .children(account.map(|account| div().text_color(colour.text).child(account)))
-                .child(div().text_color(colour.text_weak).child(language.effort()))
-                .child(div().flex().gap(size.s4).children(keys))
-                .child(div().flex().child(subscriptions));
+            let card = div().w(px(320.0)).text_size(size.body).children(self.model_card(cx));
             div().absolute().right_0().bottom(px(36.0)).child(deferred(self.over(card, cx)).with_priority(2))
         });
         Some(
@@ -256,11 +260,43 @@ impl Galaius {
         )
     }
 
+    /// What its next turn runs on by name, on which account, and the strength he may give it.
+    pub(crate) fn model_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
+        let open = self.state.selected_conversation()?;
+        let (name, _) = self.runs_on_words(open)?;
+        let runs_on = self.beside.runs_on.as_ref();
+        let effort = runs_on.and_then(|on| on.effort.clone());
+        let account = runs_on.map(|on| on.label.clone().unwrap_or_else(|| on.account.clone())).filter(|account| !account.is_empty());
+        // His editor's own runs as his editor set it.
+        let locked = session(open.open_as()).is_some();
+        let keys = levels(language).into_iter().enumerate().map(|(at, (level, words))| {
+            let lit = effort.as_deref() == Some(level);
+            self.button(("effort", at), words, false).flex_1().h(size.s32).px(size.s4).when(lit, |key| key.bg(colour.primary_ground).border_color(colour.primary_border).text_color(colour.text_strong)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                view.think(level, cx);
+            }))
+        });
+        let keys: Vec<_> = keys.collect();
+        let subscriptions = self.link("subscriptions", language.manage_subscriptions()).on_click(cx.listener(|view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page("#company/subscriptions"))));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(size.s8)
+                .child(div().font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(name))
+                .children(account.map(|account| div().text_color(colour.text).child(account)))
+                .map(|card| if locked { card.child(div().text_color(colour.text).child(language.set_in_editor())) } else { card.child(div().text_color(colour.text_weak).child(language.effort())).child(div().flex().gap(size.s4).children(keys)) })
+                .child(div().flex().child(subscriptions)),
+        )
+    }
+
     /// Its next turn thinks at `level`.
     fn think(&mut self, level: &'static str, cx: &mut Context<Self>) {
         let (Some(reads), Some(open)) = (self.reads.clone(), self.state.selected_conversation().cloned()) else { return };
+        let run = open.open_as().to_owned();
         let Some(machine) = open.host_id.or(open.machine_id) else { return };
-        let asked = reads.ask(Effort { workspace: reads.workspace().to_owned(), machine, run: open.run_id, level: level.to_owned() });
+        let asked = reads.ask(Effort { workspace: reads.workspace().to_owned(), machine, run, level: level.to_owned() });
         self.beside.about = Some(cx.spawn(async move |view, cx| {
             let set: Result<RunsOn, _> = asked.await;
             let _ = view.update(cx, |view, cx| {
@@ -309,37 +345,6 @@ impl Galaius {
                         .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Read(Box::new(asked.clone())), String::new(), window, cx))),
                 )
                 .into_any_element(),
-        )
-    }
-
-    /// The computer it is on, and whether it is connected.
-    pub(crate) fn computer_chip(&self, open: &Conversation, cx: &App) -> Option<Stateful<Div>> {
-        let (size, colour) = (self.theme.size, self.theme.colour);
-        let name = open.machine_name.clone()?;
-        let machine = open.host_id.as_deref().or(open.machine_id.as_deref());
-        let on = self.machines.read(cx).rows().iter().find(|row| machine == Some(row.id())).map(|row| row.connected());
-        let words = match on {
-            Some(true) => fill(self.language.connected_there(), &name),
-            _ => fill(self.language.away_there(), &name),
-        };
-        let tint = if on == Some(true) { colour.success } else { colour.text_weak };
-        let icon = div().relative().flex_none().child(self.icon(IconName::Monitor, 16.0, colour.text)).child(div().absolute().bottom(px(-1.0)).right(px(-2.0)).size(px(8.0)).rounded_full().border_1().border_color(colour.panel).bg(tint));
-        Some(
-            div()
-                .id("computer")
-                .min_w_0()
-                .h(size.s32)
-                .px(size.s12)
-                .flex()
-                .items_center()
-                .gap(size.s4)
-                .rounded_full()
-                .border_1()
-                .border_color(colour.border_strong)
-                .text_color(colour.text_strong)
-                .child(icon)
-                .child(div().min_w_0().truncate().child(name))
-                .tooltip(move |_, cx| cx.new(|_| Words(words.clone(), px(0.0))).into()),
         )
     }
 }

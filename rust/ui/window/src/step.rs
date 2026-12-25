@@ -1,43 +1,102 @@
-//! A step's input read as fields (its JSON object, or the `key='value' other=…` words some PCs send): what its card shows as
-//! words, never as the raw call (visual-critic e2b7f56c: « command='ls' description='…' »).
+//! A step's input read as fields (its JSON object, or the `key='value' other=…` words some PCs send): what its card shows,
+//! line by line, never as the raw call.
 
-/// The fields a card leads with, in this order: what the step does to (its command, file, pattern, address, question).
-const MAIN: [&str; 9] = ["command", "cmd", "file_path", "path", "pattern", "url", "query", "prompt", "code"];
-/// The field that says, in words, why the step runs.
+use galaius_ui_core::api::TranscriptItem;
+use serde_json::Value;
+
+/// The fields that say, in words, why the step runs.
 const WHY: [&str; 2] = ["description", "reason"];
 
-/// A step as its card shows it: why (words), what it acts on (code), and its other fields (name, value).
+/// One line of what a step was given: how deep it stands, its number in a list (« » under one), its name and its words.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Fields {
-    pub why: Option<String>,
-    pub main: Option<String>,
-    pub rest: Vec<(String, String)>,
+pub struct Argument {
+    pub depth: usize,
+    pub mark: Option<String>,
+    pub name: String,
+    pub words: String,
 }
 
-impl Fields {
-    pub fn read(input: &str) -> Option<Self> {
-        let pairs = json(input).or_else(|| keywords(input))?;
-        let mut fields = Self::default();
-        for (name, value) in pairs {
-            if value.trim().is_empty() {
-                continue;
-            }
-            if name == "questions" {
-                fields.why = question(&value).or(Some(value));
-            } else if fields.why.is_none() && WHY.contains(&name.as_str()) {
-                fields.why = Some(value);
-            } else if fields.main.is_none() && MAIN.contains(&name.as_str()) {
-                fields.main = Some(value);
-            } else {
-                fields.rest.push((name, value));
-            }
-        }
-        // No field named as one: the first one is what it acts on.
-        if fields.main.is_none() && !fields.rest.is_empty() {
-            fields.main = Some(fields.rest.remove(0).1);
-        }
-        Some(fields)
+pub fn says_why(name: &str) -> bool {
+    WHY.contains(&name)
+}
+
+/// What a step was given, line by line; None: words that name no field.
+pub fn arguments(input: &str) -> Option<Vec<Argument>> {
+    let mut pairs = json(input).or_else(|| keywords(input))?;
+    pairs.retain(|(_, value)| !value.trim().is_empty());
+    let alone = pairs.len() == 1;
+    let mut lines = Vec::new();
+    for (name, words) in pairs {
+        let held = serde_json::from_str::<Value>(&words).ok().or_else(|| literal(&words)).filter(|value| value.is_array() || value.is_object());
+        let value = held.unwrap_or(Value::String(words));
+        // A list alone needs no name over it.
+        let name = if alone && !value.is_string() { String::new() } else { name };
+        outline(&value, 0, None, name, &mut lines);
     }
+    Some(lines)
+}
+
+/// `[{'question': 'Which?', 'many': True}]`, a list as a program writes it, read as the same list in JSON.
+fn literal(text: &str) -> Option<Value> {
+    let mut json = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(letter) = rest.chars().next() {
+        if matches!(letter, '\'' | '"') {
+            let (words, after) = quoted(&rest[1..], letter)?;
+            json += &Value::String(words).to_string();
+            rest = after;
+        } else if letter.is_alphabetic() {
+            let end = rest.find(|letter: char| !letter.is_alphanumeric()).unwrap_or(rest.len());
+            json += match &rest[..end] {
+                "True" => "true",
+                "False" => "false",
+                "None" => "null",
+                _ => return None,
+            };
+            rest = &rest[end..];
+        } else {
+            json.push(letter);
+            rest = &rest[letter.len_utf8()..];
+        }
+    }
+    serde_json::from_str(&json).ok()
+}
+
+fn outline(value: &Value, depth: usize, mark: Option<String>, name: String, lines: &mut Vec<Argument>) {
+    let words = match value {
+        Value::Array(items) if !items.is_empty() => {
+            let bare = name.is_empty() && mark.is_none();
+            if !bare {
+                lines.push(Argument { depth, mark, name, words: String::new() });
+            }
+            for (at, item) in items.iter().enumerate() {
+                outline(item, depth + usize::from(!bare), Some(format!("{}.", at + 1)), String::new(), lines);
+            }
+            return;
+        }
+        Value::Object(members) if !members.is_empty() => {
+            let bare = name.is_empty();
+            let mut mark = mark;
+            if !bare {
+                lines.push(Argument { depth, mark: mark.take(), name, words: String::new() });
+            }
+            for (name, member) in members {
+                outline(member, depth + usize::from(!bare), mark.clone(), name.clone(), lines);
+                // Under a number, the others stand under the first.
+                mark = mark.map(|_| String::new());
+            }
+            return;
+        }
+        Value::String(words) => words.clone(),
+        other => other.to_string(),
+    };
+    lines.push(Argument { depth, mark, name, words });
+}
+
+/// A step's own sentence: the question it asks, else why it runs; None when it says neither.
+pub fn titled(item: &TranscriptItem) -> Option<String> {
+    let asked = [&item.text, &item.input].into_iter().filter(|said| said.contains("[{")).find_map(|said| question(said));
+    asked.or_else(|| item.text.lines().find(|line| !line.trim().is_empty()).map(|line| line.trim().to_owned()))
 }
 
 /// The first question of a list of them, in its own words.
@@ -48,13 +107,8 @@ pub fn question(list: &str) -> Option<String> {
     quoted(&after[1..], quote).map(|(words, _)| words)
 }
 
-/// A field's name as words: `file_path` → « file path ».
-pub fn name_words(name: &str) -> String {
-    name.replace('_', " ")
-}
-
 fn json(input: &str) -> Option<Vec<(String, String)>> {
-    let serde_json::Value::Object(map) = serde_json::from_str::<serde_json::Value>(input.trim()).ok()? else { return None };
+    let Value::Object(map) = serde_json::from_str::<Value>(input.trim()).ok()? else { return None };
     Some(map.into_iter().map(|(name, value)| (name, value.as_str().map_or_else(|| value.to_string(), str::to_owned))).collect())
 }
 

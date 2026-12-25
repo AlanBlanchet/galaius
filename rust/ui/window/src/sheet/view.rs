@@ -302,8 +302,8 @@ impl<P: Place> Sheet<P> {
             let track = div().flex_none().w(px(40.0)).h(px(20.0)).p(px(2.0)).rounded_full().bg(ground).flex().when(on, |track| track.justify_end()).child(div().size(px(16.0)).rounded_full().bg(colour.panel));
             div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.hover)).child(track).child(div().font_weight(FontWeight::SEMIBOLD).text_color(colour.text).child(words))
         } else if let Some(icon) = icon.filter(|_| key.small) {
-            let edge = if self.going(&key.act) { IconName::LoaderCircle } else { icon };
-            div().id(id).flex_none().size(px(36.0)).flex().items_center().justify_center().rounded(size.radius_control).cursor_pointer().when(key.lit, |key| key.bg(colour.primary_ground)).hover(move |style| style.bg(colour.strong)).child(self.icon(edge, 18.0, tint)).tooltip(move |_, cx| cx.new(|_| Said(words.to_string(), px(0.0))).into())
+            let mark = if self.going(&key.act) { self.turning(18.0, tint) } else { self.icon(icon, 18.0, tint).into_any_element() };
+            div().id(id).flex_none().size(px(36.0)).flex().items_center().justify_center().rounded(size.radius_control).cursor_pointer().when(key.lit, |key| key.bg(colour.primary_ground)).hover(move |style| style.bg(colour.strong)).child(mark).tooltip(move |_, cx| cx.new(|_| Said(words.to_string(), px(0.0))).into())
         } else {
             let ink = if key.strong && !off { colour.on_primary } else { tint };
             // One that does nothing now stays still under the pointer.

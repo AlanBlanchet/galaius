@@ -10,6 +10,7 @@ use gpui_kit::*;
 use crate::board::Press;
 use crate::kinds;
 use crate::kit::Drawn;
+use crate::ring;
 use crate::shown::Row;
 use crate::view::{day, lasted, plain, since, step_words, Galaius, Words as Said};
 use crate::words::{fill, Language, Words as _};
@@ -274,14 +275,14 @@ impl Galaius {
     /// How a line stands, by the shape of its mark first.
     fn standing_mark(&self, state: Standing) -> Div {
         let colour = self.theme.colour;
-        let ring = |edge: f32| div().size(px(edge)).rounded_full();
+        let round = |edge: f32| div().size(px(edge)).rounded_full();
         let mark = match state {
-            Standing::Doing => self.turning(16.0, colour.primary).into_any_element(),
-            Standing::Waiting => ring(16.0).border_2().border_dashed().border_color(colour.warning).into_any_element(),
+            Standing::Doing => self.turning(16.0, colour.primary),
+            Standing::Waiting => ring::waiting(16.0, colour.warning).into_any_element(),
             Standing::Done => self.icon(IconName::CircleCheck, 18.0, colour.success).into_any_element(),
-            Standing::Ended => ring(8.0).bg(colour.text_weak).into_any_element(),
+            Standing::Ended => round(8.0).bg(colour.text_weak).into_any_element(),
             Standing::Stopped => self.icon(IconName::CircleStop, 18.0, colour.text_weak).into_any_element(),
-            Standing::Todo | Standing::Other => ring(14.0).border_2().border_color(colour.border_strong).into_any_element(),
+            Standing::Todo | Standing::Other => round(14.0).border_2().border_color(colour.border_strong).into_any_element(),
         };
         div().flex_none().size(px(20.0)).flex().items_center().justify_center().child(mark)
     }
@@ -329,7 +330,7 @@ impl Galaius {
         let row = self.plan_row(("plan", at)).child(self.standing_mark(line.state)).map(|row| {
             if self.phone {
                 // Its title whole on two lines, who does it and where it stands under it.
-                row.child(div().flex_1().min_w_0().flex().flex_col().child(task.line_clamp(2)).child(div().w_full().flex().items_center().justify_between().gap(size.s8).children(who).children(state)))
+                row.child(div().flex_1().min_w_0().flex().flex_col().child(task.line_clamp(2)).child(div().w_full().flex().items_center().justify_between().gap(size.s8).children(who.map(|who| who.flex_shrink_1().min_w_0())).children(state)))
             } else {
                 row.child(task.flex_1().min_w_0().truncate()).children(who.map(|who| who.w(px(WHO)))).children(state.map(|state| state.w(px(wide)).text_right()))
             }

@@ -19,6 +19,8 @@ const TICK: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
+    /// Nothing done: what turns by itself is the only thing that moves.
+    Rest,
     /// The wheel turned up, then down, over the conversation.
     Wheel,
     /// The pointer moved over its lines.
@@ -27,16 +29,22 @@ enum Part {
     Work,
 }
 
-const PARTS: [Part; 3] = [Part::Wheel, Part::Pointer, Part::Work];
+const PARTS: [Part; 4] = [Part::Rest, Part::Wheel, Part::Pointer, Part::Work];
 
 pub struct Bench {
     out: PathBuf,
     /// The part playing and when it began.
     playing: Option<(usize, Instant)>,
     ticks: u32,
-    built: Option<Instant>,
+    built: Option<(Instant, Duration)>,
     frames: Vec<Duration>,
     report: String,
+}
+
+/// How long this thread has waited for a processor other programs held, where the computer says it (Linux): no work of its own.
+fn kept_waiting() -> Duration {
+    let said = std::fs::read_to_string("/proc/thread-self/schedstat").ok();
+    said.and_then(|said| said.split(' ').nth(1)?.parse().ok()).map_or(Duration::ZERO, Duration::from_nanos)
 }
 
 impl Bench {
@@ -46,13 +54,13 @@ impl Bench {
 
     /// A frame begins to be built.
     pub fn begin(&mut self) {
-        self.built = Some(Instant::now());
+        self.built = Some((Instant::now(), kept_waiting()));
     }
 
     /// Its last element is painted.
     pub fn end(&mut self) {
-        if let Some(built) = self.built.take().filter(|_| self.playing.is_some()) {
-            self.frames.push(built.elapsed());
+        if let Some((built, waited)) = self.built.take().filter(|_| self.playing.is_some()) {
+            self.frames.push(built.elapsed().saturating_sub(kept_waiting() - waited));
         }
     }
 
@@ -122,7 +130,7 @@ pub fn play(view: WeakEntity<Galaius>, window: &mut Window) {
                     held.update(cx, |view, cx| view.play_work(cx));
                 }
             }
-            None => {}
+            Some((Part::Rest, _)) | None => {}
         }
         play(view, window);
     });

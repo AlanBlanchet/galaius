@@ -7,6 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::board::Tone;
+use crate::ring;
 use crate::theme::Theme;
 use crate::view::Words as Said;
 use crate::words::{Language, Words as _};
@@ -43,7 +44,7 @@ pub trait Drawn {
 
     /// What is at work: a ring that turns.
     fn turning(&self, edge: f32, tint: Rgba) -> AnyElement {
-        self.icon(IconName::LoaderCircle, edge, tint).into_any_element()
+        ring::working(edge, tint).into_any_element()
     }
 
     /// A key: `strong`, the one to press.

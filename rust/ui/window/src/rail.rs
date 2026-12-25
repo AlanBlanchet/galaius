@@ -3,6 +3,7 @@
 
 use galaius_ui_core::lists::{Listed as _, Machine};
 use galaius_ui_core::platform::Platform as _;
+use galaius_ui_core::state::Phase;
 use galaius_ui_core::tokens::Theme as Mode;
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
@@ -147,6 +148,13 @@ impl Galaius {
         div().flex_none().w(px(wide)).h(px(high)).flex().items_center().justify_center().child(img(self.logo.clone().unwrap_or_else(|| self.mark.clone())).flex_none().h(px(high + past)).max_w(px(wide + past)).object_fit(ObjectFit::Contain))
     }
 
+    /// His face with, on its corner, that he is signed in.
+    fn me_here(&self, edge: f32) -> Div {
+        let colour = self.theme.colour;
+        let here = matches!(self.state.phase, Phase::Ready);
+        div().relative().flex_none().size(px(edge)).child(self.me(edge)).when(here, |face| face.child(div().absolute().right(px(-2.0)).bottom(px(-2.0)).size(px(16.0)).rounded_full().border_2().border_color(colour.raised).bg(colour.success_strong)))
+    }
+
     fn me_key(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         div().id("me").cursor_pointer().on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
             view.menu = !view.menu;
@@ -173,7 +181,7 @@ impl Galaius {
             .child(div().h(px(76.0)).pt(px(15.0)).child(self.logo(48.0, 34.0)))
             .children((0..PLACES.len()).filter(|at| PLACES[*at].wide).map(|at| self.place_key(at, false, cx)).collect::<Vec<_>>())
             .child(div().flex_1())
-            .child(self.me_key(cx).pb(size.s16).child(self.me(40.0)))
+            .child(self.me_key(cx).pb(size.s16).child(self.me_here(40.0)))
             .children(self.menu.then(|| self.account_menu(false, cx)))
     }
 
@@ -197,7 +205,7 @@ impl Galaius {
             .border_t_1()
             .border_color(colour.border_weak)
             .children((0..PLACES.len()).filter(|at| PLACES[*at].phone).map(|at| self.place_key(at, true, cx)).collect::<Vec<_>>())
-            .child(self.me_key(cx).flex_1().flex().flex_col().items_center().gap(px(2.0)).text_size(size.caption).line_height(size.caption_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_weak).child(div().h(px(32.0)).flex().items_center().child(self.me(28.0))).child(self.language.me()))
+            .child(self.me_key(cx).flex_1().flex().flex_col().items_center().gap(px(2.0)).text_size(size.caption).line_height(size.caption_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_weak).child(div().h(px(32.0)).flex().items_center().child(self.me_here(28.0))).child(self.language.me()))
             .children(self.menu.then(|| self.account_menu(true, cx)))
     }
 

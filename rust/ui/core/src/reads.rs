@@ -83,7 +83,10 @@ impl<P: Platform, C: Clock> Reads<P, C> {
         match effect {
             Effect::None | Effect::SignIn => {}
             Effect::List { .. } => self.list(say).await,
-            Effect::ListMore(before) => drop(say(Event::ListedMore(self.ask(list("", Some(before))).await))),
+            Effect::ListMore { query, before } => {
+                let page = self.ask(list(&query, Some(before))).await;
+                say(Event::ListedMore { query, page });
+            }
             Effect::Search(query) => {
                 // He may type on: this task then ends here.
                 self.clock.rest(SEARCH_REST).await;
