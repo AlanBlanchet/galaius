@@ -1741,7 +1741,7 @@
     },
     {
      "name": "keep_file",
-     "description": "Keep a file you made any way you like — a shell, a program on this PC, another tool — under its key, so the person sees it\nin their chat and other agents are handed it by that key.\n\npath: the file, relative to your working folder; any format; never a hidden file, a credential store, a file whose name says secret, token, password or key, nor one holding a private key. Its key is the\nhash of its bytes: the same bytes are the same key on every PC, and a copy of it is kept for your run, whatever you do\nto the file after. from_files: the keys of the kept files you made it from; replaces: the key of the one it takes\nthe place of — both said by you (keys you made or were handed), never read from a name. Returns its key.",
+     "description": "Keep a file you made any way you like — a shell, a program on this PC, another tool — under its key, so the person sees it\nin their chat and other agents are handed it by that key.\n\npath: the file, relative to your working folder; any format; never a hidden file, a credential store, a file whose name says secret, token, password or key, one in a folder that says so, nor one holding a private key. Its key is the\nhash of its bytes: the same bytes are the same key on every PC, and a copy of it is kept for your run, whatever you do\nto the file after. from_files: the keys of the kept files you made it from; replaces: the key of the one it takes\nthe place of — both said by you (keys you made or were handed), never read from a name. Returns its key.",
      "inputSchema": {
       "properties": {
        "path": {
