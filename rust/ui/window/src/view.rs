@@ -28,6 +28,7 @@ use crate::bench::{self, Bench};
 use crate::board::{Board, Card, Leads, Press, Tone};
 use crate::brand;
 use crate::files::{Attachment, Picture};
+use crate::kinds::{self, Facts};
 use crate::kit::Drawn;
 use crate::launch::Launch;
 use crate::opened::{Did, Opened};
@@ -199,9 +200,10 @@ pub struct Galaius {
     /// The steps whose whole input is shown (indexes in `state.lines`).
     open_steps: HashSet<usize>,
     /// The conversation's rows as drawn (`shown`) and their identities.
-    rows_shown: Vec<Row>,
+    pub(crate) rows_shown: Vec<Row>,
     /// The works he opened or folded himself.
     folds: shown::Folds,
+    pub(crate) facts: Facts,
     /// The answer just copied (its line's key): its key says so for `SAID_COPIED`.
     copied_line: Option<usize>,
     row_ids: Vec<shown::Identity>,
@@ -350,6 +352,7 @@ impl Galaius {
             open_steps: HashSet::new(),
             rows_shown: Vec::new(),
             folds: shown::Folds::new(),
+            facts: Facts::default(),
             copied_line: None,
             row_ids: Vec::new(),
             drawer: None,
@@ -608,6 +611,7 @@ impl Galaius {
             self.attached.clear();
             self.said = None;
             self.launch = None;
+            self.facts = Facts::default();
         }
         if fresh || after < before {
             self.open_steps.clear();
@@ -656,6 +660,8 @@ impl Galaius {
             }
         }
         self.snapshot_due = true;
+        self.read_facts(cx);
+        self.keep_time(cx);
         self.run(effect, cx);
         cx.notify();
     }
@@ -902,7 +908,7 @@ impl Galaius {
     // ---- drawing ------------------------------------------------------------------------------------------------
 
     /// Whether the open conversation's agent is at work now.
-    fn open_at_work(&self) -> bool {
+    pub(crate) fn open_at_work(&self) -> bool {
         self.state.open_state(Utc::now()).is_some_and(|state| !state.ended())
     }
 
@@ -1260,6 +1266,7 @@ impl Galaius {
     fn fold(&mut self, first: usize, open: bool, cx: &mut Context<Self>) {
         self.folds.insert(self.state.line_key(first), !open);
         self.rows_changed(false);
+        self.read_facts(cx);
         cx.notify();
     }
 
@@ -1311,6 +1318,22 @@ impl Galaius {
         let at_work = end == self.state.lines.len() && self.open_at_work();
         let (left, right) = self.column();
         let worded = !last.text.trim().is_empty();
+        let told = self.facts.told(&self.state.lines, first, end);
+        // At its right, how long it has been at work, that it did not go through, or its size.
+        let (mark, said) = if at_work {
+            let since = (Utc::now().timestamp_millis() as f64 / 1e3 - last.at).max(0.0);
+            (colour.info, vec![(colour.text_weak, lasted(since as i64, self.language))])
+        } else if told.failed > 0 {
+            let words = if steps.len() > 1 { fill(self.language.some_failed(), told.failed) } else { self.language.step_failed().to_owned() };
+            (colour.danger, vec![(colour.danger, words)])
+        } else if told.refused > 0 {
+            let words = if steps.len() > 1 { fill(self.language.some_refused(), told.refused) } else { self.language.step_refused().to_owned() };
+            (colour.warning, vec![(colour.warning, words)])
+        } else {
+            let size = told.size(kinds::kind(last.tool.as_deref()).size, self.language);
+            let tint = |put_in: Option<bool>| put_in.map_or(colour.text_weak, |put_in| if put_in { colour.success } else { colour.danger });
+            (if told.done { colour.success } else { colour.border }, size.into_iter().map(|(put_in, words)| (tint(put_in), words)).collect())
+        };
         div()
             .w_full()
             .pl(left)
@@ -1334,11 +1357,12 @@ impl Galaius {
                     .when(shown, |row| row.bg(colour.primary_ground))
                     .hover(|style| style.bg(colour.hover))
                     .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.toggle_drawer(first, end, cx)))
-                    .child(div().flex_none().size(px(7.0)).rounded_full().bg(if at_work { colour.success } else { colour.border }))
-                    .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(colour.text).child(tool_words(last.tool.as_deref(), self.language)))
+                    .child(div().flex_none().size(px(7.0)).rounded_full().bg(mark))
+                    .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(colour.text).child(kinds::words(last.tool.as_deref(), self.language)))
                     .when(steps.len() > 1, |row| row.child(div().flex_none().text_color(colour.text_weak).child(format!("×{}", steps.len()))))
                     // The agent's sentence in the reading face; what a silent step acts on in the code face.
-                    .child(div().flex_1().min_w_0().truncate().font_family(if worded { theme.body_font.clone() } else { theme.code_font.clone() }).text_color(colour.text_weak).child(step_words(last))),
+                    .child(div().flex_1().min_w_0().truncate().font_family(if worded { theme.body_font.clone() } else { theme.code_font.clone() }).text_color(colour.text_weak).child(step_words(last)))
+                    .children(said.into_iter().map(|(tint, words)| div().flex_none().text_color(tint).child(words))),
             )
             .children(self.media(steps.iter().flat_map(|step| &step.media).filter(|media| media.kind == api::MediaKind::File), cx))
             .into_any_element()
@@ -1407,7 +1431,7 @@ impl Galaius {
                 }
                 cx.notify();
             }))
-            .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(tool_words(item.tool.as_deref(), self.language)))
+            .child(div().flex_none().text_color(colour.info).font_weight(FontWeight::MEDIUM).child(kinds::words(item.tool.as_deref(), self.language)))
             // What the step is for (its own words) reads as prose; only its raw input reads as code.
             .child(div().flex_1().min_w_0().truncate().font_family(if item.text.trim().is_empty() { theme.code_font.clone() } else { theme.body_font.clone() }).text_color(colour.text_weak).child(step_words(item)));
         div()
@@ -1463,7 +1487,7 @@ impl Galaius {
             .flex()
             .flex_col()
             .gap(theme.size.s8)
-            .child(div().flex().gap(theme.size.s8).items_baseline().child(div().font_weight(FontWeight::BOLD).text_color(colour.info).child(tool_words(item.tool.as_deref(), self.language))).when_some(
+            .child(div().flex().gap(theme.size.s8).items_baseline().child(div().font_weight(FontWeight::BOLD).text_color(colour.info).child(kinds::words(item.tool.as_deref(), self.language))).when_some(
                 fields.why.clone(),
                 |head, why| head.child(div().text_size(theme.size.body).text_color(colour.text_strong).child(why)),
             ))
@@ -1505,7 +1529,7 @@ impl Galaius {
         let (theme, colour) = (&self.theme, &self.theme.colour);
         let (first, end) = drawer.range;
         let steps = self.state.lines.get(first..end)?;
-        let (count, tools) = shown::summary(steps, |tool| tool_words(tool, self.language));
+        let (count, tools) = shown::summary(steps, |tool| kinds::words(tool, self.language));
         let at_work = end == self.state.lines.len() && self.open_at_work();
         let said = steps.len() - count;
         let messages = (said > 0).then(|| self.language.counted(said, self.language.one_message(), self.language.messages()));
@@ -2312,24 +2336,6 @@ fn state_words(state: RunState, language: Language) -> &'static str {
     }
 }
 
-/// A tool as he would name what it does.
-fn tool_words(tool: Option<&str>, language: Language) -> String {
-    let named = match tool.unwrap_or("") {
-        "" => language.step(),
-        "Bash" | "shell" | "exec_command" => language.terminal(),
-        "thinking" => language.thinking(),
-        "Read" | "read_file" => language.file_read(),
-        "Edit" | "Write" | "MultiEdit" | "apply_patch" => language.file_written(),
-        "Grep" | "Glob" => language.looked_up(),
-        "WebSearch" | "WebFetch" => language.web(),
-        "Task" | "Agent" => language.agent(),
-        "ToolSearch" => language.tools(),
-        "TodoWrite" => language.tasks(),
-        other => return other.trim_start_matches("mcp__").replace("__", " · "),
-    };
-    named.into()
-}
-
 /// A step as one line: the words the stream gives it, else what it acts on (its first argument's value: the path, the
 /// pattern, the address), else its input's first line.
 fn step_words(item: &TranscriptItem) -> String {
@@ -2495,7 +2501,7 @@ pub fn ago(at: DateTime<Utc>, now: DateTime<Utc>, language: Language) -> String 
 
 #[cfg(test)]
 mod tests {
-    use super::{ago, check_words, faithful, holds_order, reader_text, plain, preview, status_line, step_whole, step_words, tool_words, unread_words, whole_ask, WALK_HOLD};
+    use super::{ago, check_words, faithful, holds_order, reader_text, plain, preview, status_line, step_whole, step_words, unread_words, whole_ask, WALK_HOLD};
     use web_time::Instant;
     use crate::words::Language::French;
     use chrono::{TimeZone, Utc};
@@ -2519,7 +2525,6 @@ mod tests {
         assert_eq!(plain("## Cause : **4,1 s** dans `door`"), "Cause : 4,1 s dans door");
         assert_eq!(plain("- une étape"), "une étape");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "actions=[{'type': 'click'}]".into(), ..item.clone() }), "[{'type': 'click'}]");
-        assert_eq!((tool_words(Some("Bash"), French).as_str(), tool_words(Some("thinking"), French).as_str(), tool_words(Some("mcp__galaius__screenshot"), French).as_str()), ("Terminal", "Réflexion", "galaius · screenshot"));
     }
 
     #[test]

@@ -8,6 +8,8 @@ use std::ops::Range;
 
 use galaius_ui_core::api::{ItemKind, TranscriptItem};
 
+use crate::kinds;
+
 /// One row of the conversation's list; indexes are the lines'.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
@@ -82,7 +84,7 @@ fn inside(lines: &[TranscriptItem], work: Range<usize>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for at in work.filter(|at| says(&lines[*at])) {
         match rows.last_mut() {
-            Some(Row::Steps { end, .. }) if lines[at].kind == ItemKind::Step && lines[*end - 1].tool == lines[at].tool && *end == at => *end = at + 1,
+            Some(Row::Steps { end, .. }) if lines[at].kind == ItemKind::Step && kinds::alike(lines[*end - 1].tool.as_deref(), lines[at].tool.as_deref()) && *end == at => *end = at + 1,
             _ if lines[at].kind == ItemKind::Step => rows.push(Row::Steps { first: at, end: at + 1 }),
             _ => rows.push(Row::Line(at)),
         }

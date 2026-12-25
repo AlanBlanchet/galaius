@@ -5,6 +5,7 @@ mod bench;
 mod board;
 mod brand;
 mod files;
+mod kinds;
 mod kit;
 mod launch;
 mod meter;
