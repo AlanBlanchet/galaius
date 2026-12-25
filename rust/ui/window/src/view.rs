@@ -54,6 +54,8 @@ use crate::words::{fill, Language, Words as _};
 
 /// How close to an end of what is read a page is asked: the list's last row, the conversation's first one.
 pub(crate) const PAGE_AHEAD: usize = 30;
+/// The keys beside the lines, with the space between.
+const BESIDE: f32 = 44.0;
 const ROWS_AHEAD: usize = 6;
 /// How often what the window shows is kept for the next start, when it changed.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(3);
@@ -1749,15 +1751,45 @@ impl Galaius {
                             .text_size(theme.size.caption)
                             .font_weight(FontWeight::MEDIUM)
                             .child(self.language.counted(unseen, self.language.one_new(), self.language.new()))
-                            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
-                                view.lines.scroll_to_end();
-                                view.lines.set_follow_mode(FollowMode::Tail);
-                                view.unseen = 0;
-                                cx.notify();
-                            })),
+                            .on_press(cx.listener(|view, _: &ClickEvent, _, cx| view.to_end(cx))),
                     ),
                 )
             })
+            // Beside the lines: his messages one by one, and the end.
+            .when(!self.phone && !empty, |pane| {
+                let keys = [("his-before", IconName::ArrowUp, self.language.his_before(), Some(false)), ("his-after", IconName::ArrowDown, self.language.his_after(), Some(true)), ("the-end", IconName::ArrowDownToLine, self.language.to_the_end(), None)];
+                let keys = keys.map(|(id, icon, words, way)| {
+                    self.glyph(id, icon, words).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| match way {
+                        Some(after) => view.to_his(after, cx),
+                        None => view.to_end(cx),
+                    }))
+                });
+                pane.child(div().absolute().bottom(theme.size.s8).right(px((self.room.right - BESIDE).max(0.0))).flex().flex_col().children(keys))
+            })
+    }
+
+    /// The conversation at its end, followed from there.
+    fn to_end(&mut self, cx: &mut Context<Self>) {
+        self.lines.scroll_to_end();
+        self.lines.set_follow_mode(FollowMode::Tail);
+        self.unseen = 0;
+        cx.notify();
+    }
+
+    /// The conversation at his message before what is shown, or the one after it; past the last one, its end.
+    fn to_his(&mut self, after: bool, cx: &mut Context<Self>) {
+        let top = self.lines.logical_scroll_top();
+        // Into a message's own lines, the one before is that message.
+        let at = top.item_ix + usize::from(!after && top.offset_in_item > px(1.0));
+        match shown::his_nearest(&self.rows_shown, &self.state.lines, at, after) {
+            None if after => return self.to_end(cx),
+            row => {
+                self.glide = None;
+                self.lines.pause_following_tail();
+                self.lines.scroll_to(ListOffset { item_ix: row.unwrap_or(0), offset_in_item: px(0.0) });
+            }
+        }
+        cx.notify();
     }
 
     /// The box he writes to the open conversation in, under its stream: open once its stream answered (its channel known).

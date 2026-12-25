@@ -30,7 +30,7 @@ const FACES: [(&str, &[u8]); 2] = built_in!("../../brand/fonts/": "mono/regular.
 gpui_kit::assets::icon_assets!(
     pub Icons,
     [
-        Archive, ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, BookOpen, Bot, Bug, Building, Building2, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck, CircleDashed, CirclePause,
+        Archive, ArrowDown, ArrowDownToLine, ArrowDownUp, ArrowLeft, ArrowUp, BookOpen, Bot, Bug, Building, Building2, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck, CircleDashed, CirclePause,
         CircleQuestionMark, CircleStop, Close, Cloud, ContactRound, Copy, Cpu, CreditCard, Crown, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, FileText, Folder, Funnel, GitBranch, Globe,
         HardDrive, House, Image, Inbox, Info, KeyRound, Landmark, Layers, LibraryBig, Link, ListChecks, LoaderCircle, LogOut, Mail, MessageCircle, MessageSquare, MessageSquareText, Mic, Minus,
         Monitor, Moon, Palette, Paperclip, Pause, Pencil, Play, Plug, Plus, Receipt, RefreshCw, ScrollText, Search, Settings, Shapes, ShieldCheck, Signature, Sparkles, Square, SquareKanban,

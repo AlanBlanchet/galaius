@@ -61,6 +61,9 @@ galaius_ui_core::words! {
         more_lines: "{} autres lignes", "{} more lines";
         each_line: "Chaque ligne de ce travail", "Each line of this work";
         everything_done: "Tout ce qui a été fait pour cette demande", "Everything done for this request";
+        his_before: "Votre message précédent", "Your previous message";
+        his_after: "Votre message suivant", "Your next message";
+        to_the_end: "Aller à la fin", "Go to the end";
         back_to_request: "Revenir à cette demande", "Back to this request";
         no_new_step: "Aucune nouvelle étape depuis {}", "No new step for {}";
         step_for: "{} depuis {}…", "{} for {}…";

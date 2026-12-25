@@ -190,6 +190,12 @@ pub fn change(old: &[Identity], new: &[Identity]) -> Option<(Range<usize>, usize
     Some((first..old.len() - last, new.len() - first - last))
 }
 
+/// The row of his nearest message before row `at`, or after it.
+pub fn his_nearest(rows: &[Row], lines: &[TranscriptItem], at: usize, after: bool) -> Option<usize> {
+    let his = |row: &usize| matches!(rows[*row], Row::Line(line) if lines.get(line).is_some_and(|line| line.kind == ItemKind::Sent));
+    if after { (at + 1..rows.len()).find(his) } else { (0..at.min(rows.len())).rev().find(his) }
+}
+
 #[cfg(test)]
 #[path = "shown_test.rs"]
 mod tests;

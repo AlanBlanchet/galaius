@@ -505,7 +505,7 @@ impl<P: Place> Sheet<P> {
             .id(self.id("tile"))
             .relative()
             .w_full()
-            .h(px(136.0))
+            .h(px(152.0))
             .p(size.s8)
             .pt(size.s12)
             .flex()
