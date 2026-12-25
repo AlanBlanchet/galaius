@@ -1,9 +1,8 @@
 //! His projects beside what is open: one line each, the conversations of none, and what his search finds.
 
 use chrono::{DateTime, Utc};
-use galaius_ui_core::api::{Conversation, RunState};
+use galaius_ui_core::api::{Conversation, RunState, BY_AGENTS};
 use galaius_ui_core::lists::{Listed as _, Named, Project};
-use galaius_ui_core::platform::Platform;
 use galaius_ui_core::roster;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -13,11 +12,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::kit::Drawn;
+use crate::places::NEW;
 use crate::view::{ago, error_words, stands, Galaius, Words, PAGE_AHEAD};
 use crate::words::{fill, Words as _};
 
-/// The page that makes a project.
-const NEW: &str = "#chat?new=1";
 /// How much wider than a ring the icon of its arc is.
 const ARC: f32 = 1.24;
 /// A line's height.
@@ -40,7 +38,7 @@ impl Galaius {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let searching = !self.query.trim().is_empty();
         let every = self.every || searching;
-        let named = if self.every { language.conversations() } else { language.all_projects() };
+        let named = if self.every { language.launched_by_agents() } else { language.all_projects() };
         let error = self.state.list_error.as_ref().or(self.projects.read(cx).error()).map(|error| fill(language.not_updated(), error_words(error, false, language)));
         let by_name = self.by_name;
         let find = |cx: &mut Context<Self>| self.glyph("find", IconName::Search, language.search()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.find(window, cx)));
@@ -67,12 +65,11 @@ impl Galaius {
                     .gap(size.s4)
                     .when(self.every, |head| {
                         head.child(self.glyph("every-back", IconName::ArrowLeft, language.all_projects()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                            view.every = false;
-                            view.list_changed(cx);
+                            view.whose(false, cx);
                         })))
                     })
                     .child(div().min_w_0().truncate().text_color(colour.text_strong).map(|name| if self.phone { name.text_size(size.heading).line_height(size.heading_line).font_family(self.theme.heading_font.clone()) } else { name.flex_1().text_size(size.body).font_weight(FontWeight::SEMIBOLD) }).child(named))
-                    .when(!self.every, |head| head.child(self.glyph("new", IconName::Plus, language.new_project()).on_click(cx.listener(|view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(NEW))))))
+                    .when(!self.every, |head| head.child(self.glyph("new", IconName::Plus, language.new_project()).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.go_to(NEW, window, cx)))))
                     // A phone's head holds its keys too.
                     .when(self.phone, |head| head.child(div().flex_1()).child(find(cx)).when(!self.every, |head| head.child(order(cx)))),
             )
@@ -110,6 +107,21 @@ impl Galaius {
         self.list_changed(cx);
     }
 
+    /// The list of what his agents started, or his projects again.
+    pub(crate) fn whose(&mut self, agents: bool, cx: &mut Context<Self>) {
+        self.every = agents;
+        self.seek(cx);
+    }
+
+    /// The rows of the search's words, among his agents' while their list is shown.
+    pub(crate) fn seek(&mut self, cx: &mut Context<Self>) {
+        let words = if self.every { format!("{BY_AGENTS} {}", self.query) } else { self.query.clone() };
+        let effect = self.state.search(words.trim());
+        self.run(effect, cx);
+        self.list_changed(cx);
+        cx.notify();
+    }
+
     fn project_lines(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
         let now = Utc::now();
@@ -138,26 +150,29 @@ impl Galaius {
                 .child(self.line_words(language.without_project().into(), String::new(), if loose_waits > 0 { self.line_note(loose_waits, None, None) } else { Some(language.counted(loose.len(), language.one_conversation(), language.many_conversations()).into_any_element()) }))
                 .child(self.icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 16.0, colour.text_strong))
         });
-        let total = self.state.total;
+        let tasks = self.state.total;
         div()
             .id("projects")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.projects_at)
             .pb(size.s8)
             .children(rows)
             .children(without)
             .when(open, |list| list.children(loose.iter().enumerate().map(|(at, row)| self.row(at, row, now, false, cx).into_any_element()).collect::<Vec<_>>()))
-            .child(
+            // Not counted yet: its line stands with « … », so its count moves nothing.
+            .children((tasks != Some(0)).then(|| {
+                let count = tasks.map_or("…".into(), |tasks| language.counted(tasks as usize, language.one_task(), language.many_tasks()));
                 self.line_box("every", false)
-                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| {
-                        view.every = true;
-                        view.list_changed(cx);
-                    }))
+                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.whose(true, cx)))
+                    .mt(size.s4)
+                    .pl(size.s16)
                     .gap(size.s8)
-                    .child(self.icon(IconName::Bot, 16.0, colour.text_weak))
-                    .child(self.line_words(language.every_conversation().into(), String::new(), total.map(|total| div().text_color(colour.text_weak).child(total.to_string()).into_any_element()))),
-            )
+                    .text_color(colour.text_weak)
+                    .child(self.icon(IconName::Bot, 14.0, colour.text_weak))
+                    .child(div().min_w_0().child(div().truncate().line_height(px(18.0)).font_weight(FontWeight::MEDIUM).child(language.launched_by_agents())).child(div().text_size(size.caption).line_height(px(18.0)).child(count)))
+            }))
             .into_any_element()
     }
 
@@ -248,7 +263,7 @@ impl Galaius {
     fn conversations(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let (count, now) = (self.state.shown().len(), Utc::now());
-        let searching = !self.query.trim().is_empty();
+        let searching = self.every || !self.query.trim().is_empty();
         let focused = self.focus.is_focused(window);
         div()
             .relative()
@@ -290,7 +305,7 @@ impl Galaius {
             // The server is asked: said, never an empty list.
             .when(self.state.searching(), |pane| pane.child(div().absolute().top(size.s16).w_full().flex().justify_center().child(self.arriving("pill-search", self.pill(self.language.searching())))))
             .when(count == 0 && searching && self.state.found.is_some(), |pane| {
-                pane.child(div().absolute().top(size.s16).w_full().px(size.s16).text_color(colour.text_weak).child(fill(self.language.none_found(), self.query.trim())))
+                pane.child(div().absolute().top(size.s16).w_full().px(size.s16).text_color(colour.text_weak).child(if self.query.trim().is_empty() { self.language.nothing_requested().to_owned() } else { fill(self.language.none_found(), self.query.trim()) }))
             })
             // The page under the read rows, on its way.
             .when(self.state.reading_more, |pane| pane.child(div().absolute().bottom(size.s8).w_full().flex().justify_center().child(self.arriving("pill-more", self.pill(self.language.loading_more())))))

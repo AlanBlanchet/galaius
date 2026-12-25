@@ -19,6 +19,14 @@ fn quotes_inside_values_and_lists_stay_whole() {
 }
 
 #[test]
+fn a_question_reads_in_its_own_words() {
+    for input in [r#"questions=[{'question': "Which one's best?", 'options': [{'label': 'A'}]}]"#, r#"{"questions": [{"question": "Which one's best?", "options": []}]}"#] {
+        let fields = Fields::read(input).unwrap();
+        assert_eq!((fields.why.as_deref(), fields.main), (Some("Which one's best?"), None));
+    }
+}
+
+#[test]
 fn json_inputs_read_the_same_and_anything_else_is_no_fields() {
     let fields = Fields::read(r#"{"pattern": "TODO", "path": "src", "output_mode": "content"}"#).unwrap();
     assert_eq!((fields.main.as_deref(), fields.rest.len()), (Some("TODO"), 2));

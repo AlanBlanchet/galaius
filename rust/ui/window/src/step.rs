@@ -22,7 +22,9 @@ impl Fields {
             if value.trim().is_empty() {
                 continue;
             }
-            if fields.why.is_none() && WHY.contains(&name.as_str()) {
+            if name == "questions" {
+                fields.why = question(&value).or(Some(value));
+            } else if fields.why.is_none() && WHY.contains(&name.as_str()) {
                 fields.why = Some(value);
             } else if fields.main.is_none() && MAIN.contains(&name.as_str()) {
                 fields.main = Some(value);
@@ -36,6 +38,14 @@ impl Fields {
         }
         Some(fields)
     }
+}
+
+/// The first question of a list of them, in its own words.
+pub fn question(list: &str) -> Option<String> {
+    let (_, after) = list.split_once("question\"").or_else(|| list.split_once("question'"))?;
+    let after = after.trim_start().strip_prefix(':')?.trim_start();
+    let quote = after.chars().next().filter(|quote| matches!(quote, '\'' | '"'))?;
+    quoted(&after[1..], quote).map(|(words, _)| words)
 }
 
 /// A field's name as words: `file_path` → « file path ».

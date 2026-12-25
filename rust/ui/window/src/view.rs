@@ -3,12 +3,14 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike as _, Utc};
 use galaius_ui_core::api::{self, Conversation, ItemKind, RunState, TranscriptItem};
 use galaius_ui_core::client::{self, Client, Error, Refusal, Server};
+use galaius_ui_core::pcs;
 use galaius_ui_core::lists::{Connector, Listed, Machine, Named, Project, Waiting};
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
@@ -27,7 +29,7 @@ use web_time::Instant;
 
 use crate::bench::{self, Bench};
 use crate::board::{Board, Leads, Press, Tone};
-use crate::brand::Worn;
+use crate::brand::{Logos, Worn};
 use crate::feed::{Feed, Over};
 use crate::files::{self, Attachment, Picture};
 use crate::kinds::{self, Facts};
@@ -36,7 +38,8 @@ use crate::launch::Launch;
 use crate::opened::{Did, Opened};
 use crate::output::Output;
 use crate::project::Beside;
-use crate::room::{self, Room};
+use crate::room::{self, Room as Share};
+use crate::sheet::view::Room;
 use crate::shown::{self, Row};
 use crate::step::{self, Fields};
 use crate::theme::Theme;
@@ -167,6 +170,8 @@ pub enum Screen {
     #[default]
     Chat,
     Connectors,
+    /// One of the places drawn from data (`places::SHEETS`), by its number.
+    Sheet(usize),
 }
 
 pub struct Galaius {
@@ -177,9 +182,16 @@ pub struct Galaius {
     pub(crate) projects: Entity<Feed<Project>>,
     pub(crate) machines: Entity<Feed<Machine>>,
     pub(crate) connectors: Entity<Board<Connector>>,
+    /// The places he has been on, each where he left it.
+    pub(crate) rooms: HashMap<usize, Rc<dyn Room>>,
+    /// Where he is in his projects' list.
+    pub(crate) projects_at: ScrollHandle,
     /// The project's page is open, its first conversation not started yet.
     pub(crate) in_project: bool,
     pub(crate) beside: Beside,
+    /// The conversation being deleted, while he can take it back.
+    pub(crate) deleting: Option<(String, Task<()>)>,
+    pub(crate) logos: Entity<Logos>,
     /// The list holds every conversation; its lines are ordered by name; the conversations of no project are shown in it.
     pub(crate) every: bool,
     pub(crate) by_name: bool,
@@ -247,7 +259,7 @@ pub struct Galaius {
     /// How the pane is shared as shown at the last frame (a new column width measures the stream's rows again), and the
     /// column's slide under way (from where, to where, since when), and the pane's width at the last frame (a resize
     /// moves the column at once, never slides it).
-    room: Room,
+    room: Share,
     slide: Option<(f32, f32, Duration)>,
     pane_was: f32,
     /// Numbers the motions: the conversation's content coming in (`entered`), each drawer's.
@@ -315,11 +327,8 @@ impl Galaius {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(language.search()));
         cx.subscribe(&search, |view, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                view.list_changed(cx);
                 view.query = search.read(cx).value().to_string();
-                let effect = view.state.search(&view.query);
-                view.run(effect, cx);
-                cx.notify();
+                view.seek(cx);
             }
         })
         .detach();
@@ -369,8 +378,12 @@ impl Galaius {
             projects: Self::feed(cx),
             machines: Self::feed(cx),
             connectors,
+            rooms: HashMap::new(),
+            projects_at: ScrollHandle::new(),
             in_project: false,
             beside: Beside::default(),
+            deleting: None,
+            logos: cx.new(|_| Logos::default()),
             every: false,
             by_name: false,
             loose: false,
@@ -475,6 +488,8 @@ impl Galaius {
         match leads {
             Leads::To(press, title) => self.lead(press.clone(), title.clone(), window, cx),
             Leads::SignedOut => self.sign_in(true, cx),
+            Leads::Go(address) => self.go_to(address, window, cx),
+            Leads::Changed => self.follow(cx),
         }
     }
 
@@ -503,12 +518,18 @@ impl Galaius {
                 self.show(Screen::Chat, cx);
                 self.receive(opened, cx);
             }
+            Press::Project(project) => self.enter(project, cx),
             Press::Allow(_) | Press::Page(_) => {}
         }
     }
 
     /// `screen` in the window.
     pub(crate) fn show(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        if let Screen::Sheet(at) = self.screen {
+            if screen != self.screen {
+                self.rooms.get(&at).into_iter().for_each(|room| room.leave(cx));
+            }
+        }
         self.screen = screen;
         self.menu = false;
         cx.notify();
@@ -520,10 +541,7 @@ impl Galaius {
         self.waiting.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
         self.projects.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
         self.machines.update(cx, |feed, cx| feed.follow(reads.clone(), true, cx));
-        let connectors = self.connectors.read(cx).feed().clone();
-        let offers = self.connectors.read(cx).offers().clone();
-        offers.update(cx, |feed, cx| feed.follow(reads.clone(), false, cx));
-        connectors.update(cx, |feed, cx| feed.follow(reads, true, cx));
+        self.connectors.update(cx, |board, cx| board.follow(&reads, cx));
     }
 
     /// The open conversation left: none is.
@@ -582,6 +600,7 @@ impl Galaius {
                     view.reads = Some(Reads::new(client, Timer(cx.background_executor().clone()), bootstrap.current_workspace_id.clone()));
                     view.receive(Event::SignedIn(bootstrap), cx);
                     view.follow(cx);
+                    view.dress_rooms(cx);
                     view.wear(cx);
                     view.read_images(cx);
                     if let Some(open) = view.state.selected.clone() {
@@ -625,6 +644,7 @@ impl Galaius {
         if let Some(read) = &self.read {
             read.update(cx, |read, _| (read.theme, read.language) = (theme.clone(), language));
         }
+        self.dress_rooms(cx);
         self.list_changed(cx);
         cx.refresh_windows();
     }
@@ -1078,9 +1098,9 @@ impl Galaius {
 
     /// How the pane is shared at this frame: the drawer's room, the column sliding to its place beside it over `ENTER`
     /// (its width never changes with the drawer: `room::share`), at once when the pane itself was resized.
-    pub(crate) fn shown_room(&mut self, pane: f32, window: &mut Window) -> Room {
+    pub(crate) fn shown_room(&mut self, pane: f32, window: &mut Window) -> Share {
         let target = room::share(pane, self.drawer.as_ref().is_some_and(|drawer| !drawer.closing));
-        let width = |room: &Room| pane - room.left - room.right;
+        let width = |room: &Share| pane - room.left - room.right;
         let resized = std::mem::replace(&mut self.pane_was, pane) != pane;
         if (width(&target) - width(&self.room)).abs() > 0.5 {
             // A new column width (the pane resized): every row measured again.
@@ -1095,7 +1115,7 @@ impl Galaius {
             Some((from, to, since)) if self.progress(since, ENTER) < 1.0 => {
                 window.request_animation_frame();
                 let left = from + (to - from) * ease_out_cubic(self.progress(since, ENTER));
-                Room { left, right: pane - left - width(&target), ..target }
+                Share { left, right: pane - left - width(&target), ..target }
             }
             _ => {
                 self.slide = None;
@@ -1761,7 +1781,8 @@ impl Galaius {
         }));
         let row = div().flex().items_center().gap(size.s8);
         let at_work = self.open_at_work();
-        let computer = self.state.selected_conversation().and_then(|open| open.machine_name.clone());
+        let computer = self.state.selected_conversation().and_then(|open| self.computer_chip(open, cx));
+        let model = self.model_key(cx);
         let what = self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone())));
         let what = what.or_else(|| match &self.launch {
             Some(Launch::Refused(why)) if apart => Some((Tone::Bad, why.clone())),
@@ -1798,9 +1819,10 @@ impl Galaius {
                             return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().child(self.choose_key(cx)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).child(send));
                         }
                         card.child(field).child(
-                            row.children(computer.filter(|_| !self.phone).map(|name| self.chip_of(IconName::Monitor, name)))
+                            row.children(computer.filter(|_| !self.phone))
                                 .child(self.attach_key(cx))
                                 .child(div().flex_1())
+                                .children(model)
                                 .when(at_work, |row| row.child(self.stop_key(cx)))
                                 .child(send),
                         )
@@ -2058,6 +2080,7 @@ impl Render for Galaius {
                         None => div().size_full().flex().flex_col().child(self.waits_page(cx)).into_any_element(),
                     },
                     Screen::Connectors => self.connectors.clone().into_any_element(),
+                    Screen::Sheet(at) => self.rooms.get(&at).map(|room| room.view().into_any_element()).unwrap_or_else(|| Empty.into_any_element()),
                 };
                 let screen = div().flex_1().min_w_0().min_h_0().child(screen);
                 if self.phone {
@@ -2100,6 +2123,10 @@ impl Render for Galaius {
                     view.open_steps.clear();
                     return cx.notify();
                 }
+                if let Screen::Sheet(at) = view.screen {
+                    let room = view.rooms[&at].clone();
+                    return drop(room.close(window, cx));
+                }
                 if std::mem::take(&mut view.menu) || std::mem::take(&mut view.choosing) || view.read.take().is_some() {
                     return cx.notify();
                 }
@@ -2107,13 +2134,11 @@ impl Render for Galaius {
                 if view.drawer.as_ref().is_some_and(|drawer| !drawer.closing) {
                     return view.close_drawer(cx);
                 }
-                view.list_changed(cx);
                 view.search.update(cx, |search, cx| search.set_value("", window, cx));
                 view.query.clear();
                 view.finding = false;
                 // The whole list again (visual-critic 7595fe80: Escape emptied the field and kept the results).
-                let effect = view.state.search("");
-                view.run(effect, cx);
+                view.seek(cx);
                 view.open_steps.clear();
                 window.focus(&view.focus, cx);
                 cx.notify();
@@ -2164,6 +2189,9 @@ fn refusal_words(refusal: &Refusal, language: Language) -> String {
         "permission_denied" => language.not_yours(),
         "rate_limited" => language.too_often(),
         "file_not_found" => language.file_gone(),
+        "key_refused" => language.key_refused(),
+        "provider_refused" => language.key_unchecked(),
+        pcs::HOLDS_EVERYTHING => language.holds_everything(),
         _ => match (&refusal.said, refusal.status) {
             (Some(said), _) => return said.clone(),
             (None, 403) => language.not_allowed(),
@@ -2203,6 +2231,10 @@ pub(crate) fn state_words(state: RunState, language: Language) -> &'static str {
 /// A step as one line: the words the stream gives it, else what it acts on (its first argument's value: the path, the
 /// pattern, the address), else its input's first line.
 fn step_words(item: &TranscriptItem) -> String {
+    let asked = [&item.text, &item.input].into_iter().filter(|said| said.contains("[{")).find_map(|said| step::question(said));
+    if let Some(asked) = asked {
+        return asked;
+    }
     if !item.text.trim().is_empty() {
         return item.text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned();
     }
@@ -2411,6 +2443,7 @@ mod tests {
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "file_path='/srv/app/main.rs' limit='40'".into(), ..item.clone() }), "/srv/app/main.rs");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "{\"pattern\":\"TODO\",\"path\":\"src\"}".into(), ..item.clone() }), "TODO");
+        assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "questions=[{'question': 'Which door?', 'options': []}]".into(), ..item.clone() }), "Which door?");
         assert_eq!(plain("## Cause : **4,1 s** dans `door`"), "Cause : 4,1 s dans door");
         assert_eq!(plain("- une étape"), "une étape");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "actions=[{'type': 'click'}]".into(), ..item.clone() }), "[{'type': 'click'}]");

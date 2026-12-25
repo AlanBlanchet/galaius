@@ -7,8 +7,8 @@ use std::time::Duration;
 use web_time::Instant;
 
 use crate::ahead::{Ahead, Read};
-use crate::api::{Before, Counting, Listing};
-use crate::client::{Ask, Client, Error};
+use crate::api::{Before, Counting, Listing, BY_AGENTS};
+use crate::client::{address, Answer, Ask, Body, Client, Error, Plain};
 use crate::platform::{Clock, Pending, Platform};
 use crate::state::{Effect, Event};
 use crate::stream;
@@ -46,6 +46,25 @@ impl<P: Platform, C: Clock> Reads<P, C> {
     /// `ask`'s answer; asked now, whenever it is awaited.
     pub fn ask<A: Ask + 'static>(&self, ask: A) -> Pending<Result<A::Answer, Error>> {
         self.client.ask(ask)
+    }
+
+    /// What stands under the workspace at `parts`, `query` after it (empty: none).
+    pub fn get<A: Answer>(&self, parts: &[&str], query: &str) -> Pending<Result<A, Error>> {
+        self.ask(Plain::read(format!("{}{query}", self.under(parts))))
+    }
+
+    /// `body` written there.
+    pub fn write<A: Answer>(&self, parts: &[&str], body: Body) -> Pending<Result<A, Error>> {
+        self.ask(Plain::write(self.under(parts), body))
+    }
+
+    /// The address of what stands under the workspace at `parts`.
+    pub fn under(&self, parts: &[&str]) -> String {
+        address(&[&["workspaces", self.workspace.as_str()], parts].concat())
+    }
+
+    pub fn rest(&self, time: Duration) -> Pending<()> {
+        self.clock.rest(time)
     }
 
     /// `run`'s first page asked ahead of its open: the read to run (None: a fresh one is there or out).
@@ -107,7 +126,7 @@ impl<P: Platform, C: Clock> Reads<P, C> {
             }
             // The count after the rows (the rows draw first): when the top row moved, or once in a while.
             if std::mem::replace(&mut top, now_top.clone()) != now_top || counted.is_none_or(|at| at.elapsed() >= COUNT_EVERY) {
-                if let Ok(total) = self.count("").await {
+                if let Ok(total) = self.count(BY_AGENTS).await {
                     say(Event::Counted(total.count));
                     counted = Some(Instant::now());
                 }
