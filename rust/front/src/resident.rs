@@ -39,6 +39,10 @@ pub fn json<T: DeserializeOwned>(word: &OsString, what: &str) -> Result<T, Strin
     serde_json::from_str(text).map_err(|error| format!("unreadable {what}: {error}"))
 }
 
+pub fn number<T: std::str::FromStr>(word: &OsString) -> Result<T, String> {
+    word.to_str().and_then(|text| text.parse().ok()).ok_or_else(|| format!("not a number: {}", word.to_string_lossy()))
+}
+
 /// The first resident `argv` is the command line of answers it.
 macro_rules! residents {
     ($argv:expr; $($resident:ty),+ $(,)?) => {

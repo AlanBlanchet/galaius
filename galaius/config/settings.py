@@ -435,6 +435,10 @@ class Config(BaseSettings):
     # prove it answers alike (`agents list`, `agents events`) and hands every other command line to the Python one. Read as the launcher is pointed at a runtime
     # (`RuntimeStore.follow`): at each update check, and as this setting changes.
     native_commands: bool = False
+    # What this computer's agent runs may upload together, in kilobits a second (0: no limit; about three quarters of what the line uploads
+    # leaves the rest to the person), less while the line is full. It holds a run and every command it starts, from its next turn on; not a
+    # fenced run, nor one behind a proxy of the person's own. Linux, with the native program (`galaius.host.uploads`).
+    agent_upload_kbit: int = Field(default=0, ge=0)
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
     vlm_min_dim: int = VLM_MIN_DIM_DEFAULT
     detection_max_retries: int = 3  # judge-driven re-detection passes to recover missed elements

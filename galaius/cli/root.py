@@ -10,6 +10,7 @@ from rich.text import Text
 
 from galaius import installed_version
 from galaius.host import person_desktop
+from galaius.host.uploads import leave_relay
 from galaius.mcp.endpoint import SharedEndpoint
 from galaius.machine.connection.link import first_of_all
 from galaius.upgrade.quiet import UpgradeReady
@@ -175,6 +176,7 @@ def run() -> None:
     worker; a worker at its quiet point exits (`UpgradeReady.exit_code`) for the supervisor to start it anew."""
     force_utf8_io()
     Addressed.take()
+    leave_relay()
     command = Supervisor.command(tuple(sys.argv[1:]), sys.stdout is not None and sys.stdout.isatty())  # pythonw: no stdout
     if command == ("mcp",):  # galaius's MCP server drives the person's screen, a run's own process never does
         person_desktop.restore(os.environ)

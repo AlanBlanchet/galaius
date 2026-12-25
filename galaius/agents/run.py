@@ -48,7 +48,7 @@ from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.catalog.connection import RoleAbsent
 from galaius.agents.catalog import community as community_agents
 from galaius.agents.catalog.community import LENT_TOOLS, REQUEST_TOOL, CommunityAgent
-from galaius.agents.limits.ceiling import contained
+from galaius.agents.limits.ceiling import contained, settled_config
 from galaius.agents.transport.events import model_spoke, stream_lines
 from galaius.isolation.fence import MEDIA_SOCKET, TOOLS_PIPE, TOOLS_SOCKET, FenceSpec, available, fenced, inside_environment
 from galaius.host.processes import process_group_options, spawnable
@@ -66,6 +66,7 @@ from galaius.models.registry import Model
 from galaius.models.capability import ModelCapability
 from galaius.prompts.projection import coordinator_instructions, unloaded_rules
 from galaius.runtime import config
+from galaius.host.uploads import paced
 from galaius.host.windowless import console_python
 from galaius.mcp.announcement import GatewayServed
 
@@ -974,8 +975,10 @@ def _galaius_command() -> tuple[str, list[str]]:
 def _fenced(argv: list[str], fence: FenceSpec | None, provider: AgentProvider, run_id: str) -> list[str]:
     """`argv`, a turn of `provider`, inside `fence` with the galaius its server starts (`mesh_config`, or its CLI's own
     entry) as this process finds it now, and every image run `run_id` was shown readable (`RunMedia.held`: the paths its
-    messages name, in a folder the fence otherwise hides) (`fenced`)."""
-    return fenced(argv, fence, provider, (_galaius_command()[0],), reg.RunMedia.held(run_id) if fence is not None else ())
+    messages name, in a folder the fence otherwise hides) (`fenced`). Outside a fence, its uploads within the runs' budget (`paced`)."""
+    if fence is None:
+        return paced(argv, settled_config().agent_upload_kbit)
+    return fenced(argv, fence, provider, (_galaius_command()[0],), reg.RunMedia.held(run_id))
 
 
 #: How every brief the launcher hands a role begins: a session that opens with it is agent work

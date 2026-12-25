@@ -1,0 +1,230 @@
+//! One run's way out: a proxy on this computer's own address that only `CONNECT`s, for the holder of the run's secret, and
+//! passes both ways the bytes it cannot read.  What goes up leaves when the budget lets it.
+
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use base64::prelude::{Engine, BASE64_STANDARD};
+use rustix::event::{poll, PollFd, PollFlags};
+use rustix::process::{getppid, pidfd_open, Pid, PidfdFlags};
+
+use super::budget::Budget;
+use super::round_trip;
+
+/// A request to connect is this long at most, and this quick.
+const ASKED: usize = 16 * 1024;
+const ASKED_WITHIN: Duration = Duration::from_secs(30);
+const REACHED_WITHIN: Duration = Duration::from_secs(10);
+/// What goes up at once: a sixth of a second of a line of 400 kbit/s.
+const PIECE: usize = 8 * 1024;
+/// Beyond this many connections at once, the next waits at the door.
+const AT_ONCE: usize = 256;
+/// How often a relay whose agent ended looks whether anything it left behind still runs, and how long one is kept that nothing
+/// calls while something does.
+const LEFT_BEHIND: Duration = Duration::from_millis(300);
+const UNCALLED: Duration = Duration::from_secs(60);
+
+pub struct Relay {
+    signed: String,
+    budget: Budget,
+    open: AtomicUsize,
+}
+
+impl Relay {
+    pub fn new(user: &str, secret: &str, budget: Budget) -> Arc<Self> {
+        Arc::new(Self { signed: format!("Basic {}", BASE64_STANDARD.encode(format!("{user}:{secret}"))), budget, open: AtomicUsize::new(0) })
+    }
+
+    /// Serves until the agent `pid`, its parent, has ended and nothing it left behind calls any more.
+    pub fn serve(self: Arc<Self>, door: &TcpListener, pid: i32) -> io::Result<()> {
+        let agent = pidfd_open(Pid::from_raw(pid).ok_or(io::ErrorKind::InvalidInput)?, PidfdFlags::empty())?;
+        if getppid().map(|parent| parent.as_raw_nonzero().get()) != Some(pid) {
+            return Ok(());   // it ended already: the number may be another's
+        }
+        door.set_nonblocking(true)?;
+        let (mut ended, mut called) = (false, Instant::now());
+        loop {
+            let mut looked = [PollFd::new(door, PollFlags::IN), PollFd::new(&agent, PollFlags::IN)];
+            let watched = if ended { &mut looked[..1] } else { &mut looked[..] };
+            let wait = ended.then(|| LEFT_BEHIND.try_into().unwrap_or_default());
+            let heard = match poll(watched, wait.as_ref()) {
+                Err(rustix::io::Errno::INTR) => continue,
+                heard => heard?,
+            };
+            if heard > 0 || self.open.load(Ordering::Relaxed) > 0 {
+                called = Instant::now();
+            } else if ended && (called.elapsed() > UNCALLED || alone()) {
+                return Ok(());
+            }
+            ended = ended || !looked[1].revents().is_empty();
+            while self.open.load(Ordering::Relaxed) < AT_ONCE {
+                let Ok((client, _)) = door.accept() else { break };
+                self.clone().carry(client);
+            }
+            if self.open.load(Ordering::Relaxed) >= AT_ONCE {
+                std::thread::sleep(LEFT_BEHIND);
+            }
+        }
+    }
+
+    fn carry(self: Arc<Self>, client: TcpStream) {
+        self.open.fetch_add(1, Ordering::Relaxed);
+        let relay = self.clone();
+        let started = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
+            let _ = relay.carried(client);
+            relay.open.fetch_sub(1, Ordering::Relaxed);
+        });
+        if started.is_err() {
+            self.open.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    fn carried(&self, mut client: TcpStream) -> io::Result<()> {
+        client.set_nonblocking(false)?;
+        client.set_read_timeout(Some(ASKED_WITHIN))?;
+        let mut asked = Vec::new();
+        let ends = loop {
+            if let Some(at) = asked.windows(4).position(|end| end == b"\r\n\r\n") {
+                break at + 4;
+            }
+            let mut piece = [0; 2048];
+            match client.read(&mut piece)? {
+                0 => return Ok(()),
+                _ if asked.len() > ASKED => return answer(&mut client, "431 Request Header Fields Too Large"),
+                read => asked.extend_from_slice(&piece[..read]),
+            }
+        };
+        let place = match self.asked(&asked[..ends]) {
+            Ok(place) => place,
+            Err(refused) => return answer(&mut client, refused),
+        };
+        let Some(mut server) = reached(&place) else { return answer(&mut client, "502 Bad Gateway") };
+        client.set_read_timeout(None)?;
+        for link in [&client, &server] {
+            link.set_nodelay(true)?;
+        }
+        client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
+        let (mut from, mut back) = (client.try_clone()?, server.try_clone()?);
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                let _ = io::copy(&mut back, &mut client);
+                let _ = client.shutdown(Shutdown::Write);
+            });
+            let _ = self.up(&asked[ends..], &mut from, &mut server, &place);
+            let _ = server.shutdown(Shutdown::Write);
+        });
+        Ok(())
+    }
+
+    /// The `host:port` a request asks to be connected to, or how it is refused.
+    fn asked(&self, request: &[u8]) -> Result<String, &'static str> {
+        let request = std::str::from_utf8(request).map_err(|_| "400 Bad Request")?;
+        let mut lines = request.split("\r\n");
+        let mut first = lines.next().unwrap_or("").split(' ');
+        let (method, place) = (first.next(), first.next());
+        let signed = lines.filter_map(|line| line.split_once(':')).any(|(name, value)| name.eq_ignore_ascii_case("proxy-authorization") && value.trim() == self.signed);
+        match (signed, method, place) {
+            (false, ..) => Err("407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"galaius\""),
+            (_, Some("CONNECT"), Some(place)) if place.contains(':') => Ok(place.to_owned()),
+            _ => Err("405 Method Not Allowed"),
+        }
+    }
+
+    fn up(&self, first: &[u8], from: &mut TcpStream, server: &mut TcpStream, place: &str) -> io::Result<()> {
+        let mut piece = vec![0; PIECE];
+        let mut send = |bytes: &[u8]| {
+            self.budget.take(bytes.len());
+            server.write_all(bytes)?;
+            if let Some(trip) = round_trip(server) {
+                self.budget.heard(place, trip);
+            }
+            Ok::<(), io::Error>(())
+        };
+        if !first.is_empty() {
+            send(first)?;
+        }
+        loop {
+            match from.read(&mut piece) {
+                Ok(0) => return Ok(()),
+                Ok(read) => send(&piece[..read])?,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+fn answer(client: &mut TcpStream, said: &str) -> io::Result<()> {
+    client.write_all(format!("HTTP/1.1 {said}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
+}
+
+/// Each address of the place in its order, the first that answers.
+fn reached(place: &str) -> Option<TcpStream> {
+    place.to_socket_addrs().ok()?.find_map(|address| TcpStream::connect_timeout(&address, REACHED_WITHIN).ok())
+}
+
+/// Whether this is the last process of its scope, the run's (`ceiling.contained`).  True where none can be read.
+fn alone() -> bool {
+    let listed = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let Some(group) = listed.lines().find_map(|line| line.strip_prefix("0::")).filter(|group| group.ends_with(".scope")) else { return true };
+    std::fs::read_to_string(format!("/sys/fs/cgroup{group}/cgroup.procs")).map_or(true, |inside| inside.lines().count() <= 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A relay's door, and a server behind it that says back what it is sent once its client is done.
+    fn scene(kbit: u64) -> (tempfile::TempDir, String, String) {
+        let folder = tempfile::tempdir().unwrap();
+        let relay = Relay::new("u", "s", Budget::new(folder.path(), kbit));
+        let (door, server) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+        let names = [&door, &server].map(|listener| listener.local_addr().unwrap().to_string());
+        std::thread::spawn(move || door.incoming().for_each(|client| relay.clone().carry(client.unwrap())));
+        std::thread::spawn(move || {
+            for link in server.incoming() {
+                let (mut link, mut said) = (link.unwrap(), Vec::new());
+                link.read_to_end(&mut said).unwrap();
+                link.write_all(&said).unwrap();
+            }
+        });
+        let [door, server] = names;
+        (folder, door, server)
+    }
+
+    fn call(door: &str, request: &str, body: &[u8]) -> Vec<u8> {
+        let mut link = TcpStream::connect(door).unwrap();
+        link.write_all(&[request.as_bytes(), body].concat()).unwrap();
+        link.shutdown(Shutdown::Write).unwrap();
+        let mut said = Vec::new();
+        link.read_to_end(&mut said).unwrap();
+        said
+    }
+
+    #[test]
+    fn it_passes_the_bytes_as_they_are_and_no_faster_than_the_budget() {
+        let (_folder, door, server) = scene(800);
+        let body: Vec<u8> = (0..60_000u32).map(|n| (n % 251) as u8).collect();
+        let started = std::time::Instant::now();
+        let said = call(&door, &format!("CONNECT {server} HTTP/1.1\r\nHost: x\r\nproxy-authorization: Basic dTpz\r\n\r\n"), &body);
+        assert_eq!(said, [b"HTTP/1.1 200 Connection established\r\n\r\n", body.as_slice()].concat());
+        assert!(started.elapsed() > Duration::from_millis(350), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn only_the_run_connects_through_it() {
+        let (_folder, door, server) = scene(800);
+        for (request, code) in [
+            (format!("CONNECT {server} HTTP/1.1\r\n\r\n"), "407"),
+            (format!("CONNECT {server} HTTP/1.1\r\nProxy-Authorization: Basic dTpx\r\n\r\n"), "407"),
+            ("GET http://example.com/ HTTP/1.1\r\nProxy-Authorization: Basic dTpz\r\n\r\n".to_owned(), "405"),
+            ("CONNECT 127.0.0.1:1 HTTP/1.1\r\nProxy-Authorization: Basic dTpz\r\n\r\n".to_owned(), "502"),
+        ] {
+            let said = String::from_utf8(call(&door, &request, b"")).unwrap();
+            assert_eq!(said.split(' ').nth(1), Some(code), "{request}");
+        }
+    }
+}

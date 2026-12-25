@@ -187,7 +187,9 @@ name = "galaius-front"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
+ "libc",
  "png",
+ "ring",
  "rustix",
  "rustls",
  "serde",

@@ -57,6 +57,7 @@ from galaius.host.processes import ask_process, run_isolated_process, shell_entr
 from galaius.host.windowless import console_python
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
+from galaius.host.uploads import without_relay
 from galaius.mcp.announcement import GatewayServed
 
 if TYPE_CHECKING:  # the model registry stays out of every CLI start
@@ -3332,8 +3333,9 @@ MEDIA_PROVIDERS: dict[str, _MediaSessionProvider] = {_claude.name: _claude}
 
 def held_environment(environment: Mapping[str, str]) -> dict[str, str]:
     """`environment` for one launch: each CLI's held variable (`HeldLoginForm.variable`) set from the subscription folder
-    its login variable names when that folder holds a held login, removed otherwise (`held.environment`)."""
-    return held.environment(environment, {provider.auth_home_env[0]: provider.held for provider in PROVIDERS.values()
+    its login variable names when that folder holds a held login, removed otherwise (`held.environment`); less another run's relay
+    (`without_relay`)."""
+    return held.environment(without_relay(environment), {provider.auth_home_env[0]: provider.held for provider in PROVIDERS.values()
                                            if provider.held is not None and provider.held.variable is not None and provider.auth_home_env})
 
 

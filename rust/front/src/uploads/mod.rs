@@ -1,0 +1,123 @@
+//! What an agent run uploads, held to a budget every run of the computer shares, so the person's own traffic finds the
+//! line free (`agent_upload_kbit`; off by default).
+//!
+//! `uploads paced` starts beside a run's agent CLI the relay its connections go through (`relay`), named in its
+//! environment as any HTTPS proxy, then becomes that CLI: same process, same output.  The relay passes the encrypted bytes
+//! on as they come, opening nothing, and ends with the run.  Each asks the shared file (`budget`) when it may send: no
+//! process of its own holds the budget, so none has to live for the others.
+
+mod budget;
+mod relay;
+
+use std::ffi::OsString;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, ExitCode, Stdio};
+
+use crate::agents::ask::fresh_id;
+use crate::process::leading;
+use crate::resident::{number, Resident};
+use budget::Budget;
+use relay::Relay;
+
+/// The name the CLI signs in to its relay with, by which a galaius process knows such an address (`galaius.host.uploads`).
+const USER: &str = "galaius-uploads";
+/// A run's relay reads its secret here, never on its command line.
+const SECRET: &str = "GALAIUS_UPLOADS_SECRET";
+/// Where the CLIs and the tools under them look for a proxy, and for the addresses reached without it.
+const PROXY: [&str; 2] = ["HTTPS_PROXY", "https_proxy"];
+const DIRECT: [&str; 2] = ["NO_PROXY", "no_proxy"];
+const THIS_COMPUTER: &str = "localhost,127.0.0.1,::1";
+
+/// `uploads paced <kbit/s> <the agent's command line>`.
+pub struct Paced {
+    kbit: u64,
+    agent: Vec<OsString>,
+}
+
+impl Paced {
+    /// The address of a relay just started for this process.
+    fn relay(&self) -> std::io::Result<String> {
+        let secret = fresh_id().ok_or(std::io::ErrorKind::NotFound)?;
+        let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = door.local_addr()?.port();
+        let mut relay = Command::new(std::env::current_exe()?);
+        // The door is its input: a connection made before it runs waits there.
+        relay.args(["uploads", "relay", &self.kbit.to_string(), &std::process::id().to_string()]).env(SECRET, &secret);
+        leading(&mut relay).stdin(Stdio::from(OwnedFd::from(door))).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        Ok(format!("http://{USER}:{secret}@127.0.0.1:{port}"))
+    }
+}
+
+impl Resident for Paced {
+    const CALL: [&'static str; 2] = ["uploads", "paced"];
+    const TAKES: &'static str = "<kbit/s> <command> [arguments]";
+
+    fn read(words: &[OsString]) -> Result<Self, String> {
+        match words {
+            [kbit, agent @ ..] if !agent.is_empty() => Ok(Self { kbit: number(kbit)?, agent: agent.to_vec() }),
+            _ => Err(Self::usage()),
+        }
+    }
+
+    fn run(self) -> ExitCode {
+        let mut agent = Command::new(&self.agent[0]);
+        agent.args(&self.agent[1..]);
+        // The person's own proxy is the way out of his network: the run keeps it, unpaced.  So does one whose relay cannot start.
+        if !PROXY.iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())) {
+            match self.relay() {
+                Ok(address) => {
+                    agent.envs(PROXY.map(|name| (name, address.clone())));
+                    for name in DIRECT {
+                        let own = std::env::var(name).ok().filter(|own| !own.is_empty());
+                        agent.env(name, own.map_or_else(|| THIS_COMPUTER.to_owned(), |own| format!("{own},{THIS_COMPUTER}")));
+                    }
+                }
+                Err(why) => eprintln!("galaius-front: this run's uploads are not paced: {why}"),
+            }
+        }
+        let why = agent.exec();
+        eprintln!("ERROR: galaius-front: {}: {why}", self.agent[0].to_string_lossy());
+        ExitCode::from(127)
+    }
+}
+
+/// `uploads relay <kbit/s> <the agent's pid>`, started by `Paced` with its door as input.
+pub struct Relayed {
+    kbit: u64,
+    agent: i32,
+}
+
+impl Resident for Relayed {
+    const CALL: [&'static str; 2] = ["uploads", "relay"];
+    const TAKES: &'static str = "<kbit/s> <pid>";
+
+    fn read(words: &[OsString]) -> Result<Self, String> {
+        let [kbit, agent] = words else { return Err(Self::usage()) };
+        Ok(Self { kbit: number(kbit)?, agent: number(agent)? })
+    }
+
+    fn run(self) -> ExitCode {
+        let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join("galaius");
+        let door = rustix::io::fcntl_dupfd_cloexec(std::io::stdin(), 3).map(TcpListener::from);
+        let (Ok(door), Some(secret)) = (door, std::env::var(SECRET).ok()) else { return ExitCode::from(2) };
+        let relay = Relay::new(USER, &secret, Budget::new(&folder, self.kbit));
+        ExitCode::from(u8::from(relay.serve(&door, self.agent).is_err()))
+    }
+}
+
+/// The round trip of `link`'s last bytes as the kernel measures it, in microseconds.
+fn round_trip(link: &TcpStream) -> Option<u64> {
+    use std::os::fd::AsRawFd;
+    let mut read = libc::socklen_t::try_from(std::mem::size_of::<libc::tcp_info>()).ok()?;
+    // SAFETY: `tcp_info` is plain numbers, for which all zeros is a value; the kernel writes at most `read` bytes, the size of
+    // the struct it is given, into a live descriptor's answer.  Neither std nor rustix reads TCP_INFO.
+    let info = unsafe {
+        let mut info: libc::tcp_info = std::mem::zeroed();
+        let asked = libc::getsockopt(link.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_INFO, std::ptr::from_mut(&mut info).cast(), &mut read);
+        (asked == 0).then_some(info)?
+    };
+    (info.tcpi_rtt > 0).then_some(u64::from(info.tcpi_rtt))
+}
