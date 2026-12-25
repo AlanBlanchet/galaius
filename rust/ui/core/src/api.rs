@@ -222,6 +222,12 @@ impl TranscriptItem {
     /// agent's a step of the work.
     fn plain(mut self) -> Self {
         if self.kind != ItemKind::Sent {
+            // The mark of a turn that asks nothing more, left under its words: the words alone.
+            if let Some((words, last)) = self.text.trim_end().rsplit_once('\n').filter(|(words, _)| !words.trim().is_empty()) {
+                if matches!(self.kind, ItemKind::Said | ItemKind::Stated | ItemKind::Final) && NO_REPLY.iter().any(|none| none.eq_ignore_ascii_case(last.trim())) {
+                    self.text = words.trim_end().to_owned();
+                }
+            }
             return self;
         }
         if self.input.starts_with(TASK_NOTICE) || MACHINERY.contains(&self.input.as_str()) || self.text.trim_start().starts_with(RESUMED) {
@@ -774,6 +780,8 @@ asks! {
             let before = ask.before.as_deref().map(|before| format!("&before={}", encode(before))).unwrap_or_default();
             format!("/workspaces/{}/project-conversations/{}/requests?limit={REQUESTS}{before}", encode(&ask.workspace), encode(&ask.run))
         };
+    /// What the agents of `run` told him, read or not, the newest first.
+    @kept Told { workspace: String, run: String } -> crate::lists::WaitingPage = |ask| format!("/workspaces/{}/project-conversations/{}/news", encode(&ask.workspace), encode(&ask.run));
     /// The ways into his chats.
     @kept ChannelsAsked {} -> crate::lists::Channels = |_ask| "/account/channels".to_owned();
     /// Whether what he says can be written down.
@@ -1280,5 +1288,6 @@ mod tests {
         assert_eq!(read(false, all()), [Step, Sent, Sent, Notice, Notice, Notice, Step]);
         let ended = |text: &str| TranscriptItem { at: 1.0, kind: ItemKind::Final, text: text.into(), tool: None, input: String::new(), message_id: None, media: vec![] };
         assert_eq!(["", " [no reply]\n", "No.", "[no reply] but"].map(|text| ended(text).silent()), [true, true, false, false]);
+        assert_eq!(["Sent.\n\n[no reply]\n", "One.\nTwo.", "[no reply]"].map(|text| ended(text).plain().text), ["Sent.", "One.\nTwo.", "[no reply]"]);
     }
 }

@@ -543,7 +543,12 @@ impl Galaius {
             Press::Read(item) => {
                 let Some(reads) = self.reads.clone() else { return };
                 let (here, theme, language) = (self.here, self.theme.clone(), self.language);
-                let opened = cx.new(|cx| Opened::new(*item, here, theme, language, reads, window, cx));
+                let within = self.state.selected.is_some();
+                let opened = cx.new(|cx| {
+                    let mut opened = Opened::new(*item, here, theme, language, reads, window, cx);
+                    opened.within = within;
+                    opened
+                });
                 cx.subscribe_in(&opened, window, |view, _, leads: &Leads, window, cx| view.led(leads, window, cx)).detach();
                 cx.subscribe(&opened, |view, _, did: &Did, cx| {
                     view.read = None;
@@ -1130,6 +1135,9 @@ impl Galaius {
     pub(crate) fn rows_changed(&mut self, fresh: bool) {
         let state = &self.state;
         let mut rows = shown::rows(&state.lines, &self.folds, self.open_at_work(), |at| state.line_key(at));
+        if state.under.is_none() {
+            shown::told(&mut rows, &state.lines, &self.beside.told_places(state.page().map(|page| page.open_as()).or(state.selected.as_deref())), state.history == History::Whole);
+        }
         if self.goes_on() {
             // What is planned is the conversation's own.
             if state.under.is_none() {
@@ -1687,6 +1695,7 @@ impl Galaius {
                                     Row::Output { .. } => view.output_room(),
                                     Row::Plan { first, end, open } => view.plan(first, end, open, cx),
                                     Row::Voice { .. } => view.voice(),
+                                    Row::Told { key, .. } => view.news(key, cx),
                                 }
                             }),
                         )

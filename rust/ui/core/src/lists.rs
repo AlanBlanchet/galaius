@@ -109,6 +109,9 @@ impl Joined {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Anchor {
     pub run: String,
+    /// When it was told, on the conversation's clock (s).
+    #[serde(default)]
+    pub at: Option<f64>,
 }
 
 /// What waits on him, or that an agent wants him to see (`GET /v1/workspaces/{w}/for-you`).
@@ -161,6 +164,9 @@ pub struct Waiting {
     /// His own words answer it too.
     #[serde(default)]
     pub own_words: bool,
+    /// He opened it already: his conversation keeps it where it was told.
+    #[serde(default)]
+    pub read: bool,
     /// What answers it: `act` (he does something), `choice`, `words`.
     #[serde(default)]
     pub expects: String,
@@ -229,6 +235,16 @@ impl Waiting {
     /// its first words.
     pub fn side_line(&self) -> String {
         if self.what == "failure" { self.name().to_owned() } else { side_line(self.name()) }
+    }
+
+    /// When it was told (s).
+    pub fn told_at(&self) -> f64 {
+        self.anchor.as_ref().and_then(|anchor| anchor.at).unwrap_or_else(|| self.created_at.timestamp_millis() as f64 / 1000.0)
+    }
+
+    /// Its line in the conversation it was told in.
+    pub fn told_line(&self) -> String {
+        self.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| side_line(self.act.as_deref().unwrap_or(&self.text)))
     }
 
     /// What it is about, where its words do not begin with it.

@@ -165,11 +165,13 @@ galaius_ui_core::words! {
         settings: "Réglages", "Settings";
         no_graphics: "Ce navigateur n’a pas de quoi dessiner Galaius ici : ses graphismes sont coupés.", "This browser cannot draw Galaius here: its graphics are off.";
         open_web_page: "Ouvrir la page web", "Open the web page";
+        back_to_it: "Retour à la conversation", "Back to the conversation";
         back_to_for_you: "Retour à Pour vous", "Back to For you";
         delete: "Supprimer", "Delete";
         mail_to_send: "Mail à envoyer", "Mail to send";
         to_sign: "À signer", "To sign";
         problem: "Problème", "Problem";
+        and_more: "et {} de plus", "and {} more";
         news: "Nouvelle", "News";
         access: "Accès", "Access";
         question: "Question", "Question";
