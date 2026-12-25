@@ -537,24 +537,42 @@ def story_of(run: "reg.AgentRun | None", sources: Iterable[str], replaces: str |
         raise ValueError(str(error).splitlines()[0]) from error
 
 
-#: Words in a file's name that say it holds a secret, and the line that opens a private key: `keep` refuses both (a card is read by everyone who
-#: reads the conversation). The fence blanks credential files by their exact names only; this adds the names and contents a person would not share.
+#: What says a file holds a secret, refused by `keep` (a card is read by everyone who reads the conversation): a word in its name, or a name
+#: that ends on « key » as a word (`key.txt`, `serverKey.json`; never « key figures » nor « turkey »); the same of a folder it is in, but
+#: for « token » (a folder of design tokens holds colours); the line that opens a private key. The fence blanks credential files by their
+#: exact names only; this adds the names and contents a person would not share.
 SECRET_WORDS = ("secret", "token", "passw", "credential", "apikey", "api_key", "api-key", "private_key", "private-key", "privatekey")
-_PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
-SECRET_SCAN_BYTES = 4 * 1024 * 1024
+_KEY_NAME = re.compile(r"(?:^|[^A-Za-z]|(?<=[a-z])(?=K))(?i:keys?)[\W\d_]*?(?:\.|$)")
+_PRIVATE_KEY = re.compile(rb"-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----")
+#: The most `_PRIVATE_KEY` matches: what one part of a file is searched with of the part before.
+_PRIVATE_KEY_MOST = 80
 
 
 def secret_refusal(path: str) -> str | None:
-    """Why file `path` (by its name) is never kept, None when its name says nothing."""
-    name = PurePosixPath(path).name.casefold()
-    word = next((word for word in SECRET_WORDS if word in name), None)
-    return None if word is None else f"{path}: its name says it holds a secret (« {word} »): a kept file is shown to everyone who reads this conversation"
+    """Why file `path` (by its name and its folders') is never kept, None when they say nothing."""
+    *folders, name = PurePosixPath(path).parts
+    for part, words in ((name, SECRET_WORDS), *((folder, tuple(word for word in SECRET_WORDS if word != "token")) for folder in folders)):
+        said = next((word for word in words if word in part.casefold()), None) or ("key" if _KEY_NAME.search(part) else None)
+        if said is not None:
+            whose = "its name says it holds" if part is name else f"its folder « {part} » says it holds"
+            return f"{path}: {whose} a secret (« {said} »): a kept file is shown to everyone who reads this conversation"
+    return None
+
+
+def _holds_private_key(path: Path) -> bool:
+    """Whether the file at `path` opens a private key anywhere in it, read in parts."""
+    last = b""
+    for part in reg.file_parts(path):
+        if _PRIVATE_KEY.search(last + part):
+            return True
+        last = part[-_PRIVATE_KEY_MOST:]
+    return False
 
 
 def _screened(path: str, into: Path, max_bytes: int) -> tuple[str, int]:
     """The file at `path` in the caller's working folder copied to `into`: its key and its size. What leaves an agent's folder for the
     person is read through this one gate: as any working file is (`_working`: no link, no hidden or credential-store name, its
-    fence's levels), its name saying no secret and no private key in it, at most `max_bytes`. ValueError / PermissionError: why not."""
+    fence's levels), neither its name nor its folder's saying a secret, no private key anywhere in it, at most `max_bytes`. ValueError / PermissionError: why not."""
     if any(project_hidden(part) for part in PurePosixPath(path).parts):
         raise ValueError(f"{path}: a hidden file or a credential store is never kept")
     if any(category(char) == "Cf" and char != "\u200d" for char in path):   # joins an emoji's parts; any other one hides or turns what is read
@@ -562,9 +580,8 @@ def _screened(path: str, into: Path, max_bytes: int) -> tuple[str, int]:
     if (said := secret_refusal(path)) is not None:
         raise ValueError(said)
     size = copy_working(path, into, max_bytes)
-    with into.open("rb") as handle:
-        if _PRIVATE_KEY.search(handle.read(SECRET_SCAN_BYTES)):
-            raise ValueError(f"{path}: it holds a private key: never kept")
+    if _holds_private_key(into):
+        raise ValueError(f"{path}: it holds a private key: never kept")
     return file_key(reg.file_parts(into), key_suffix(PurePosixPath(path).name)), size
 
 

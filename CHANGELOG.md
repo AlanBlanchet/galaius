@@ -6,6 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A file named like a key (`key.txt`, `my_key.json`), one in a folder named for secrets, and one that opens a private key anywhere in it are never kept nor sent to you; before, only the first 4 MiB were read, and the folder was not looked at.
 - The desktop app has a second set of screens, drawn by Galaius itself instead of a web page: « Rust screens » in its tray icon's menu shows them at once, « Web screens » goes back, and the app opens on the ones chosen last. The web page stays the first choice. Sign-in, notifications and links are the same with either; what the new screens do not have yet opens on the web page. On a computer that cannot draw them, the web page opens and says so. The Linux package grows from 2.5 to about 14 MB.
 - A later version of the desktop app opens as soon as you close its window and open it again. Before, only quitting it from its tray icon did. Starting the app a second time while it runs no longer makes it refuse the version it kept.
 - The desktop app remembers a conversation read under all projects as the place to come back to.
