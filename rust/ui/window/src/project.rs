@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, Requests, RunState, Worker, Workers};
+use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, RequestPage, Requests, RunState, Worker, Workers};
 use galaius_ui_core::client::encode;
 use galaius_ui_core::lists::{Listed as _, Named};
 use galaius_ui_core::platform::Platform;
@@ -44,6 +44,28 @@ impl Beside {
     /// The agent he talks to is done: it is none of the ones at work.
     pub(crate) fn rests(&mut self) {
         self.workers.retain(|worker| worker.role.as_deref() != Some(LEAD));
+    }
+
+    /// Its last requests, read again: they take the place of the ones they overlap.
+    fn asks(&mut self, page: RequestPage) {
+        let since = page.items.iter().map(|request| request.entry.at).fold(f64::INFINITY, f64::min);
+        let read = self.asked.len();
+        self.asked.retain(|request| request.entry.at < since);
+        // None overlaps: others may stand between the two, read by « Earlier ».
+        if self.asked.is_empty() || self.asked.len() == read {
+            self.asked.clear();
+            self.earlier = page.next;
+        }
+        self.asked.extend(page.items.into_iter().rev());
+    }
+
+    /// The ones before them, the newest first as they are read.
+    fn asked_earlier(&mut self, mut page: RequestPage) {
+        let first = self.asked.first().map_or(f64::INFINITY, |request| request.entry.at);
+        page.items.retain(|request| request.entry.at < first);
+        page.items.reverse();
+        self.earlier = page.next;
+        self.asked.splice(0..0, page.items);
     }
 
     fn waiting(&self) -> usize {
@@ -133,15 +155,8 @@ impl Galaius {
                 let told = view.update(cx, |view, cx| {
                     let beside = &mut view.beside;
                     beside.known = true;
-                    if let Ok(mut page) = requests {
-                        page.items.reverse();
-                        // The ones read before these stay above them.
-                        let first = page.items.first().map(|request| request.entry.at);
-                        let kept = beside.asked.iter().take_while(|request| first.is_some_and(|first| request.entry.at < first)).cloned().collect::<Vec<_>>();
-                        if kept.is_empty() {
-                            beside.earlier = page.next;
-                        }
-                        beside.asked = kept.into_iter().chain(page.items).collect();
+                    if let Ok(page) = requests {
+                        beside.asks(page);
                     }
                     if let Ok(mut workers) = workers {
                         workers.retain(|worker| worker.stands().is_some_and(|state| !state.ended()));
@@ -176,11 +191,7 @@ impl Galaius {
                     return;
                 }
                 match asked {
-                    Ok(mut page) => {
-                        page.items.reverse();
-                        view.beside.earlier = page.next;
-                        view.beside.asked.splice(0..0, page.items);
-                    }
+                    Ok(page) => view.beside.asked_earlier(page),
                     // Asked again at his next press.
                     Err(_) => view.beside.earlier = Some(before),
                 }
@@ -471,4 +482,37 @@ impl Galaius {
             })
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Beside;
+    use galaius_ui_core::api::{Entry, Request, RequestPage};
+
+    /// A page as it is read: the newest first.
+    fn page(ats: impl DoubleEndedIterator<Item = u32>, next: Option<&str>) -> RequestPage {
+        let items = ats.rev().map(|at| Request { words: format!("request {at}"), state: None, entry: Entry { run: "run".into(), at: f64::from(at) } }).collect();
+        RequestPage { items, next: next.map(Into::into) }
+    }
+
+    fn shown(beside: &Beside) -> Vec<u32> {
+        beside.asked.iter().map(|request| request.entry.at as u32).collect()
+    }
+
+    #[test]
+    fn each_request_stands_once_the_newest_last_however_often_they_are_read() {
+        let mut beside = Beside::default();
+        beside.asks(page(5..9, Some("5")));
+        beside.asks(page(5..9, Some("5")));
+        assert_eq!(shown(&beside), [5, 6, 7, 8]);
+        beside.asked_earlier(page(3..6, Some("3")));
+        beside.asks(page(6..10, Some("6")));
+        beside.asks(page(7..11, Some("7")));
+        assert_eq!(shown(&beside), [3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(beside.earlier.as_deref(), Some("3"));
+        beside.asks(page(20..24, Some("20")));
+        assert_eq!((shown(&beside), beside.earlier.as_deref()), (vec![20, 21, 22, 23], Some("20")));
+        beside.asks(page(0..0, None));
+        assert!(shown(&beside).is_empty() && beside.earlier.is_none());
+    }
 }
