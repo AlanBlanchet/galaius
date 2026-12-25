@@ -21,7 +21,6 @@ mod community;
 mod company;
 mod crew;
 mod files;
-mod integrations;
 mod library;
 mod making;
 mod opened;
@@ -34,7 +33,6 @@ mod run;
 mod settings;
 mod sharing;
 mod teams;
-mod tokens;
 mod workflows;
 
 pub use billing::SUBSCRIPTIONS;
@@ -84,7 +82,7 @@ pub const OVERVIEW: &str = "#home";
 const CONNECTORS: &str = "#connectors";
 
 /// Every place drawn as data; a new one is a line.
-pub const SHEETS: [Made; 18] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT), made::<settings::Settings>(CHAT), made::<files::Files>(CHAT), made::<organisation::Organisation>(organisation::COMPANY), made::<people::People>(organisation::COMPANY), made::<community::Community>(library::PROMPTS), made::<actions::Actions>(library::PROMPTS), made::<workflows::Workflows>(library::PROMPTS), made::<company::Filed>(organisation::COMPANY), made::<integrations::Integrations>(organisation::COMPANY), made::<tokens::Tokens>(organisation::COMPANY), made::<run::Runs>(CHAT), made::<opened::Opened>(CONNECTORS), made::<overview::Overview>(OVERVIEW)];
+pub const SHEETS: [Made; 18] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS), made::<library::Library>(library::PROMPTS), made::<crew::Crew>(CHAT), made::<settings::Settings>(CHAT), made::<files::Files>(CHAT), made::<organisation::Organisation>(organisation::COMPANY), made::<people::People>(organisation::COMPANY), made::<community::Community>(library::PROMPTS), made::<actions::Actions>(library::PROMPTS), made::<workflows::Workflows>(library::PROMPTS), made::<company::Filed>(organisation::COMPANY), made::<company::integrations::Integrations>(organisation::COMPANY), made::<company::tokens::Tokens>(organisation::COMPANY), made::<run::Runs>(CHAT), made::<opened::Opened>(CONNECTORS), made::<overview::Overview>(OVERVIEW)];
 
 /// Whether a page that is data is still the platform's own to draw: its key says so.
 pub fn on_web(address: &str) -> bool {
