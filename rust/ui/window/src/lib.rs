@@ -6,6 +6,7 @@ mod board;
 mod brand;
 mod feed;
 mod files;
+mod kinds;
 mod kit;
 mod launch;
 mod meter;

@@ -150,8 +150,6 @@ impl Opened {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let (choice, taken) = (&self.item.answers[at], self.taken == Some(at));
         let advised = self.item.advised == Some(at) && self.item.answers.len() > 1;
-        let key = choice.key.clone();
-        let direct = self.item.direct();
         div()
             .id(("choice", at))
             .w_full()
@@ -170,9 +168,6 @@ impl Opened {
             .when(!taken, |row| row.hover(move |style| style.bg(colour.hover)))
             .when(self.sending, |row| row.opacity(0.5))
             .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| {
-                if direct {
-                    return view.answer(Some(key.clone()), None, cx);
-                }
                 view.taken = if view.taken == Some(at) { None } else { Some(at) };
                 cx.notify();
             }))
@@ -210,7 +205,7 @@ impl Render for Opened {
         let written = self.written(cx);
         // One key sends: the answer he took, his words with it, or his words alone.
         let ready = self.taken.is_some() || written.is_some();
-        let writes = item.own_words && !item.direct();
+        let writes = item.own_words;
         let place = place(item, language).map(|(words, press)| {
             let strong = !choices && !writes;
             self.button("place", words, strong || item.press != "here").on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(press.clone(), cx)))
@@ -252,7 +247,12 @@ impl Render for Opened {
                         .children([&item.why, &item.reach, &item.cause].into_iter().flatten().map(|words| div().text_color(colour.text).child(words.clone())))
                         .when(!files.is_empty(), |page| page.child(div().flex().flex_wrap().gap(size.s8).children(files)))
                         .children(place.map(|key| div().flex().child(key)))
-                        .when(choices, |page| page.child(div().flex().flex_col().gap(size.s8).children((0..item.answers.len()).map(|at| self.choice(at, cx)))))
+                        .when(choices && !item.direct(), |page| page.child(div().flex().flex_col().gap(size.s8).children((0..item.answers.len()).map(|at| self.choice(at, cx)))))
+                        // One thing to do is a key, not a choice to take first.
+                        .children(item.answers.first().filter(|_| item.direct()).map(|done| {
+                            let key = done.key.clone();
+                            div().flex().child(self.button("done", done.label.clone(), true).when(self.sending, |key| key.opacity(0.4)).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.answer(Some(key.clone()), None, cx))))
+                        }))
                         .when(writes, |page| page.child(div().max_w(px(ANSWER)).rounded(size.radius_control).bg(colour.panel).child(Textarea::new(&self.words).large().min_h(px(44.0)))))
                         .when(writes || (choices && !item.direct()), |page| {
                             let words = if self.sending { language.sending() } else if news { language.reply() } else { language.send_my_answer() };

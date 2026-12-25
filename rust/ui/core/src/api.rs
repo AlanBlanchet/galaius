@@ -351,6 +351,24 @@ impl Channel {
     }
 }
 
+/// Steps asked in one read of a run's record.
+const FACTS: usize = 500;
+
+/// What a run's record says of one of its steps: how it went (None: still at work), and its size.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct StepFact {
+    pub at: f64,
+    pub kind: String,
+    pub tool: Option<String>,
+    pub ok: Option<bool>,
+    /// A step that never ran: a rule or its person said no.
+    pub refused: bool,
+    pub lines: Option<u64>,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
+}
+
 /// The questions a UI asks: each a struct of what it needs, its path and the type of its answer.
 macro_rules! asks {
     ($($(#[$doc:meta])* $name:ident { $($field:ident: $type:ty),* $(,)? } -> $answer:ty = |$ask:ident| $path:expr;)*) => {$(
@@ -530,6 +548,9 @@ asks! {
             let seen = ask.seen.as_deref().filter(|seen| !seen.is_empty()).map(|seen| format!("&seen={}", encode(seen))).unwrap_or_default();
             format!("{}/events?cursor={}&wait={HOLD_SECONDS}{seen}", ask.channel.path(&ask.workspace, &ask.run), ask.cursor)
         };
+    /// How the steps of `run` since `since` went and their sizes, without their texts.
+    StepFacts { workspace: String, run: String, since: f64 } -> Vec<StepFact>
+        = |ask| format!("/workspaces/{}/agent-runs/{}/steps?since={}&limit={FACTS}", encode(&ask.workspace), encode(&ask.run), ask.since);
     /// Where a start the server holds stands.
     HeldLaunch { workspace: String, project: String, launch: String } -> Launched
         = |ask| format!("/workspaces/{}/projects/{}/launches/{}", encode(&ask.workspace), encode(&ask.project), encode(&ask.launch));
