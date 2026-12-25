@@ -83,7 +83,7 @@ crate::words! {
 
 /// The tab's last words, in the window's theme and tokens: a dark window is never followed by a white tab, nor a light one
 /// by a black tab.
-fn page(words: &str, theme: Theme) -> String {
+pub(crate) fn page(words: &str, theme: Theme) -> String {
     let tokens = Tokens::built_in();
     let token = |group: &str, key: &str| tokens.text(theme, group, key).unwrap_or("inherit").to_owned();
     format!(
@@ -96,7 +96,7 @@ fn page(words: &str, theme: Theme) -> String {
     )
 }
 
-fn answer(stream: &mut TcpStream, status: &str, body: &str) {
+pub(crate) fn answer(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncache-control: no-store\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
 }
 

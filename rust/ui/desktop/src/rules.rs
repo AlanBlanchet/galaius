@@ -80,6 +80,11 @@ pub enum Said {
     },
     /// The platform page traded his session for its successor.
     Renewed,
+    /// A service's sign-in was pressed: a port of this computer is asked for its answer. `ask` is the app's own script's name
+    /// for that one press of that one page load; the page gives nothing.
+    Port { ask: String },
+    /// That press started nothing: its port closes.
+    Shut { ask: String },
     /// The app's own page: open the sign-in page again.
     Reopen,
     /// The app's own page: the server's sign-in card instead (a password account).
@@ -106,6 +111,7 @@ pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> 
     let platform = origin(from).is_some_and(|found| found == server.to_ascii_lowercase());
     match said {
         Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed => (platform && !key.is_empty() && shown == key).then_some(said),
+        Said::Port { ref ask } | Said::Shut { ref ask } => (platform && !key.is_empty() && shown == key && ask.len() <= 64).then_some(said),
         Said::Reopen | Said::Password | Said::Retry => from.starts_with("about:").then_some(said),
     }
 }
@@ -281,6 +287,20 @@ mod tests {
         assert_eq!(goes(SERVER, "https://galaius.example@evil.test/"), Goes::Browser);
         assert_eq!(goes(SERVER, "javascript:alert(1)"), Goes::Nowhere);
         assert_eq!(goes(SERVER, "file:///etc/passwd"), Goes::Nowhere);
+    }
+
+    #[test]
+    fn a_port_is_asked_by_the_platforms_page_alone_and_with_nothing_else() {
+        let server = "https://app.example";
+        let asks = |from: &str, message: &str| said(server, "KEY", from, message);
+        for (kind, said) in [("port", Said::Port { ask: "load-1".into() }), ("shut", Said::Shut { ask: "load-1".into() })] {
+            let message = format!(r#"{{"kind":"{kind}","ask":"load-1","key":"KEY"}}"#);
+            assert_eq!(asks("https://app.example/x", &message), Some(said));
+            // Another site's page, the app's own cards, a frame that holds no key, a name no press of ours has.
+            assert_eq!([asks("https://evil.example/", &message), asks("about:blank", &message)], [None, None]);
+            assert_eq!(asks("https://app.example/x", &message.replace(r#","key":"KEY""#, "")), None);
+            assert_eq!(asks("https://app.example/x", &message.replace("load-1", &"x".repeat(65))), None);
+        }
     }
 
     #[test]

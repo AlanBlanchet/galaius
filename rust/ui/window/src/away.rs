@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use galaius_ui_core::client::Error;
 use galaius_ui_core::lists::{All, Service};
-use galaius_ui_core::reach::{Begun, Consent, Fell, Way};
+use galaius_ui_core::reach::{Answer, At, Begun, Consent, Fell, Way};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use web_time::Instant;
@@ -45,6 +45,8 @@ enum Stands {
 pub struct Away {
     way: Way,
     stands: Stands,
+    /// The service's answer comes back to this window: no session of his browser counts.
+    comes_back: bool,
     theme: Theme,
     language: Language,
     reads: HisReads,
@@ -53,6 +55,21 @@ pub struct Away {
 }
 
 impl EventEmitter<Came> for Away {}
+
+/// The port of this computer a service's answer comes back to, while its press lasts.
+struct Port {
+    at: At,
+    came: async_channel::Receiver<Answer>,
+    #[cfg(not(target_family = "wasm"))]
+    _open: galaius_ui_core::comeback::Waiting,
+}
+
+impl Port {
+    /// The answer, waited for by the port as a whole: a task holding its receiver alone would close it at once.
+    async fn answer(self) -> Result<Answer, Fell> {
+        self.came.recv().await.map_err(|_| Fell::Failed)
+    }
+}
 
 impl Drawn for Away {
     fn theme(&self) -> &Theme {
@@ -70,6 +87,11 @@ fn late(since: Option<Instant>, now: Instant) -> bool {
     since.is_some_and(|since| now.duration_since(since) >= GRACE)
 }
 
+/// Whether the service `key` is his now, as the server says it.
+async fn joined(reads: &HisReads, key: &str) -> bool {
+    reads.ask(All::<Service>::of(reads.workspace())).await.is_ok_and(|services| services.iter().any(|service| service.key == key && service.state == "connected"))
+}
+
 fn fell(why: Fell, language: Language) -> &'static str {
     match why {
         Fell::Denied => language.sign_in_denied(),
@@ -81,7 +103,7 @@ fn fell(why: Fell, language: Language) -> &'static str {
 
 impl Away {
     pub fn new(way: Way, reads: HisReads, theme: Theme, language: Language, cx: &mut Context<Self>) -> Self {
-        let mut away = Self { way, stands: Stands::Open, theme, language, reads, tasks: Vec::new() };
+        let mut away = Self { way, stands: Stands::Open, comes_back: false, theme, language, reads, tasks: Vec::new() };
         away.begin(cx);
         away
     }
@@ -93,23 +115,46 @@ impl Away {
 
     /// Begun, or begun again: the one before is followed no more.
     fn begin(&mut self, cx: &mut Context<Self>) {
-        self.stands = Stands::Open;
-        let (address, body) = self.way.begins(self.reads.workspace());
+        (self.stands, self.comes_back) = (Stands::Open, false);
+        let port = self.port();
+        let (address, body) = self.way.begins(self.reads.workspace(), port.as_ref().map(|port| &port.at));
         let begun = self.reads.send::<Begun>(address, body);
         self.tasks = vec![cx.spawn(async move |away, cx| {
             let begun = begun.await;
-            let _ = away.update(cx, |away, cx| away.began(begun, cx));
+            let _ = away.update(cx, |away, cx| away.began(begun, port, cx));
         })];
         cx.notify();
     }
 
-    fn began(&mut self, begun: Result<Begun, Error>, cx: &mut Context<Self>) {
+    /// Where a service's answer is waited for. None: the provider's own way, or a window with no port to open.
+    #[cfg(not(target_family = "wasm"))]
+    fn port(&self) -> Option<Port> {
+        let Way::Service(_) = self.way else { return None };
+        let door = galaius_ui_core::comeback::Door::open().ok()?;
+        let (tell, came) = async_channel::bounded(1);
+        let at = door.at().clone();
+        Some(Port { at, came, _open: door.wait(self.theme.mode, self.language, move |answer| drop(tell.try_send(answer))) })
+    }
+
+    /// A browser's tab has none.
+    #[cfg(target_family = "wasm")]
+    fn port(&self) -> Option<Port> {
+        None
+    }
+
+    fn began(&mut self, begun: Result<Begun, Error>, port: Option<Port>, cx: &mut Context<Self>) {
         match begun {
             Ok(begun) => match begun.page() {
                 Some(page) => {
                     cx.emit(Came::Page(page.to_owned()));
-                    let looks = self.look(begun.consent.clone(), cx);
-                    self.tasks = vec![looks, self.glance(cx)];
+                    let followed = match port.filter(|_| begun.comes_back()) {
+                        Some(port) => {
+                            self.comes_back = true;
+                            self.finish(begun, port, cx)
+                        }
+                        None => self.look(begun.consent.clone(), cx),
+                    };
+                    self.tasks = vec![followed, self.glance(cx)];
                 }
                 // Signed in already, on another screen of his.
                 None => cx.emit(Came::Gave),
@@ -125,6 +170,36 @@ impl Away {
         cx.notify();
     }
 
+    /// The service's answer waited for at this press's `port`, then finished here, in the window's own session.
+    fn finish(&self, begun: Begun, port: Port, cx: &mut Context<Self>) -> Task<()> {
+        let (reads, way) = (self.reads.clone(), self.way.clone());
+        cx.spawn(async move |away, cx| {
+            let answer = port.answer().await;
+            // He answered: the window he pressed in is the one he looks at next.
+            let _ = cx.update(|cx| cx.activate(true));
+            let ended = match answer.and_then(|answer| begun.finished(reads.workspace(), answer)) {
+                Err(why) => Err(why),
+                Ok((address, body)) => match reads.send::<serde::de::IgnoredAny>(address, body).await {
+                    Ok(_) => Ok(()),
+                    Err(Error::SignedOut) => return drop(away.update(cx, |_, cx| cx.emit(Came::SignedOut))),
+                    // Its answer may be lost and the sign-in done: the server says which.
+                    Err(_) => match &way {
+                        Way::Service(key) if joined(&reads, key).await => Ok(()),
+                        _ => Err(Fell::Failed),
+                    },
+                },
+            };
+            let _ = away.update(cx, |away, cx| away.over(ended, cx));
+        })
+    }
+
+    fn over(&mut self, ended: Result<(), Fell>, cx: &mut Context<Self>) {
+        match ended {
+            Ok(()) => cx.emit(Came::Gave),
+            Err(why) => self.ends(fell(why, self.language).to_owned(), cx),
+        }
+    }
+
     /// Looked at until it ends: by what the server says of the consent, else by the service being his.
     fn look(&self, consent: Option<String>, cx: &mut Context<Self>) -> Task<()> {
         let (reads, way) = (self.reads.clone(), self.way.clone());
@@ -133,14 +208,11 @@ impl Away {
                 cx.background_executor().timer(LOOK).await;
                 let ended = match (&consent, &way) {
                     (Some(consent), _) => reads.get::<Consent>(&["data", "consents", consent], "").await.ok().and_then(|consent| consent.ended()),
-                    (None, Way::Service(key)) => reads.ask(All::<Service>::of(reads.workspace())).await.ok().and_then(|services| services.iter().any(|service| service.key == *key && service.state == "connected").then_some(Ok(()))),
+                    (None, Way::Service(key)) => joined(&reads, key).await.then_some(Ok(())),
                     (None, Way::Provider { .. }) => None,
                 };
                 let Some(ended) = ended else { continue };
-                let _ = away.update(cx, |away, cx| match ended {
-                    Ok(()) => cx.emit(Came::Gave),
-                    Err(why) => away.ends(fell(why, away.language).to_owned(), cx),
-                });
+                let _ = away.update(cx, |away, cx| away.over(ended, cx));
                 return;
             }
             let _ = away.update(cx, |away, cx| away.ends(away.language.sign_in_undone().to_owned(), cx));
@@ -178,7 +250,7 @@ impl Away {
         match &self.stands {
             Stands::Open => (language.answer_there().to_owned(), false),
             // Its answer is taken in the browser's own session of his.
-            Stands::Late if self.way.needs_session() => (language.sign_in_late_there().to_owned(), true),
+            Stands::Late if self.way.needs_session() && !self.comes_back => (language.sign_in_late_there().to_owned(), true),
             Stands::Late => (language.sign_in_late().to_owned(), true),
             Stands::Ended(why) => (why.clone(), true),
         }

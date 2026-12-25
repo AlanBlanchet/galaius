@@ -55,13 +55,29 @@ pub enum Way {
     Service(String),
 }
 
+/// Where a window waits for a service's answer: a port of this computer, and the word the answer carries there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct At {
+    pub port: u16,
+    pub back: String,
+}
+
+/// A service's answer as it reached the window: whose round trip it is said to be, and its code (with who says it gave it), or
+/// why there is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub state: String,
+    pub gave: Result<(String, Option<String>), Fell>,
+}
+
 impl Way {
-    /// Where it is begun, and with what: pressed in a window that stays, its page shown in his browser.
-    pub fn begins(&self, workspace: &str) -> (String, Body) {
+    /// Where it is begun, and with what: pressed in a window that stays, its page shown in his browser. `at`: where a
+    /// service's answer is waited for (None: a window that cannot, a browser's own).
+    pub fn begins(&self, workspace: &str, at: Option<&At>) -> (String, Body) {
         let under = format!("/workspaces/{}", encode(workspace));
         match self {
             Self::Provider { kind, rights, account } => (format!("{under}/data/sources/{}/connect", encode(kind)), Body::Json(serde_json::json!({ "rights": rights, "account": account, "app": true }))),
-            Self::Service(key) => (format!("{under}/services/{}/sign-in", encode(key)), Body::Empty),
+            Self::Service(key) => (format!("{under}/services/{}/sign-in", encode(key)), at.map_or(Body::Empty, |at| Body::Json(serde_json::json!({ "app": { "port": at.port, "back": at.back } })))),
         }
     }
 
@@ -79,9 +95,29 @@ pub struct Begun {
     authorization_url: Option<String>,
     #[serde(default)]
     pub consent: Option<String>,
+    /// « app »: the service's answer comes to the window that pressed, which finishes the sign-in itself.
+    #[serde(default)]
+    returns: Option<String>,
 }
 
 impl Begun {
+    /// Whether its answer comes back to the window.
+    pub fn comes_back(&self) -> bool {
+        self.returns.as_deref() == Some("app")
+    }
+
+    /// What finishes it with `answer`, in the window's own session (its address, its body); why there is nothing to finish. The
+    /// round trip is the one the window began: an answer to any other is none.
+    pub fn finished(&self, workspace: &str, answer: Answer) -> Result<(String, Body), Fell> {
+        let (code, iss) = answer.gave?;
+        let state = self.page().and_then(|page| said_of(page, "state")).filter(|state| *state == answer.state).ok_or(Fell::Failed)?;
+        let mut body = serde_json::json!({ "state": state, "code": code });
+        if let Some(iss) = iss {
+            body["iss"] = iss.into();
+        }
+        Ok((format!("/workspaces/{}/mcp-sign-ins/finish", encode(workspace)), Body::Json(body)))
+    }
+
     /// None: he was signed in already.
     pub fn page(&self) -> Option<&str> {
         self.authorization_url.as_deref().filter(|page| web(page))
@@ -429,7 +465,7 @@ mod tests {
         // Not his yet: its first rights, whichever account he takes. One he saves with its address has no sign-in.
         let whole = places(&[], json!({"state": "ready"}));
         assert_eq!((whole.joins(&whole.catalog[0]), whole.joins(&whole.catalog[3])), (asks("gmail", &["read", "send"], None), None));
-        assert_eq!(Way::Service("sign".into()).begins("w"), ("/workspaces/w/services/sign/sign-in".into(), Body::Empty));
+        assert_eq!(Way::Service("sign".into()).begins("w", None), ("/workspaces/w/services/sign/sign-in".into(), Body::Empty));
     }
 
     #[test]
@@ -437,7 +473,21 @@ mod tests {
         let provider = |account: Option<&str>| Way::Provider { kind: "gmail".into(), rights: vec!["send".into()], account: account.map(str::to_owned) };
         assert_eq!([provider(Some("a@example.com")), provider(None), Way::Service("sign".into())].map(|way| way.needs_session()), [false, true, true]);
         // Pressed in a window that stays: the server is told so.
-        assert_eq!(provider(Some("a@example.com")).begins("w").1, Body::Json(json!({"rights": ["send"], "account": "a@example.com", "app": true})));
+        assert_eq!(provider(Some("a@example.com")).begins("w", None).1, Body::Json(json!({"rights": ["send"], "account": "a@example.com", "app": true})));
+    }
+
+    #[test]
+    fn a_service_answers_the_window_that_began_and_no_other_round_trip() {
+        let at = At { port: 41234, back: "word".into() };
+        assert_eq!(Way::Service("sign".into()).begins("w", Some(&at)).1, Body::Json(json!({"app": {"port": 41234, "back": "word"}})));
+        let begun = read::<Begun>(json!({"authorization_url": "https://sign.example/authorize?client_id=c&state=his%2Done&x=1", "returns": "app"}));
+        let answered = |state: &str, gave| begun.finished("w", Answer { state: state.into(), gave });
+        let gave = |iss: Option<&str>| Ok(("c0de".to_owned(), iss.map(str::to_owned)));
+        assert_eq!(answered("his-one", gave(Some("https://sign.example"))), Ok(("/workspaces/w/mcp-sign-ins/finish".into(), Body::Json(json!({"state": "his-one", "code": "c0de", "iss": "https://sign.example"})))));
+        assert_eq!(answered("his-one", gave(None)), Ok(("/workspaces/w/mcp-sign-ins/finish".into(), Body::Json(json!({"state": "his-one", "code": "c0de"})))));
+        assert_eq!((answered("another", gave(None)), answered("his-one", Err(Fell::Denied))), (Err(Fell::Failed), Err(Fell::Denied)));
+        // An older server says nothing of it: followed as before.
+        assert_eq!([begun.comes_back(), read::<Begun>(json!({"authorization_url": "https://sign.example"})).comes_back()], [true, false]);
     }
 
     #[test]
