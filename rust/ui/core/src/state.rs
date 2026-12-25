@@ -315,6 +315,7 @@ impl State {
                     rows.extend(under);
                 }
                 self.place(rows);
+                self.leave_gone();
                 Effect::None
             }
             Event::ListedMore { query, page } => {
@@ -384,7 +385,10 @@ impl State {
                         self.live = Live::Following;
                     }
                     Update::Failed { error, retry: Some(_), .. } => self.live = Live::Retrying(error),
-                    Update::Failed { error, retry: None, .. } => self.live = Live::Stopped(error),
+                    Update::Failed { error, retry: None, .. } => {
+                        self.live = Live::Stopped(error);
+                        self.leave_gone();
+                    }
                 }
                 Effect::None
             }
@@ -564,6 +568,15 @@ impl State {
             }
         }
         (self.lines, self.history, self.channel, self.prepended) = (Vec::new(), History::Whole, None, 0);
+    }
+
+    /// The open conversation left when the server no longer has it and no list names it: there is nothing to show of it.
+    fn leave_gone(&mut self) {
+        let gone = matches!(&self.live, Live::Stopped(error) if matches!(error.status(), Some(404 | 410)));
+        if gone && self.selected_conversation().is_none() {
+            self.lines.clear();
+            self.leave();
+        }
     }
 
     /// `run` opened: its kept lines at once (the stream reads it again), the open one kept in their place.
@@ -882,7 +895,23 @@ mod tests {
         state.apply(Event::Selected("a".into()));
         state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Network("x".into()), retry: Some(std::time::Duration::from_secs(1)) }));
         assert!(matches!(state.live, Live::Retrying(_)));
-        state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Refused(404.into()), retry: None }));
+        state.apply(Event::Stream(Update::Failed { run: "a".into(), error: Error::Refused(403.into()), retry: None }));
         assert!(matches!(state.live, Live::Stopped(_)));
+    }
+
+    #[test]
+    fn a_conversation_the_server_no_longer_has_is_left_once_no_list_names_it() {
+        let gone = || Event::Stream(Update::Failed { run: "a".into(), error: Error::Refused(404.into()), retry: None });
+        let mut state = State::default();
+        state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 1)])));
+        state.apply(Event::Selected("a".into()));
+        state.apply(gone());
+        assert_eq!(state.selected.as_deref(), Some("a"));
+        state.apply(Event::Listed(Ok(vec![])));
+        assert_eq!((state.selected.clone(), state.held.len()), (None, 0));
+
+        state.apply(Event::Selected("a".into()));
+        state.apply(gone());
+        assert_eq!(state.selected, None);
     }
 }

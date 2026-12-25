@@ -376,12 +376,13 @@ impl<P: Place> Sheet<P> {
         let tint = if meter.tone == Tone::Quiet { colour.primary } else { meter.tone.tint(&colour) };
         div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap(size.s8)
+            .gap_x(size.s8)
             .text_size(size.caption)
-            .child(div().min_w_0().truncate().text_color(colour.text).child(meter.name.clone()))
+            .child(div().max_w_full().truncate().text_color(colour.text).child(meter.name.clone()))
             .child(div().flex_none().w(px(METER)).h(px(6.0)).rounded_full().bg(colour.strong).child(div().h_full().rounded_full().bg(tint).w(relative(meter.part.clamp(0.0, 1.0)))))
-            .child(div().flex_none().text_color(colour.text_weak).child(meter.words.clone()))
+            .child(div().text_color(colour.text_weak).child(meter.words.clone()))
     }
 
     fn face_of(&self, face: &Face, edge: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -674,10 +675,11 @@ impl<P: Place> Sheet<P> {
                         .min_h(px(36.0))
                         .when(panel, |head| head.px(size.s8).pb(size.s4))
                         .flex()
+                        .when(self.narrow, |head| head.flex_wrap())
                         .items_center()
                         .gap(size.s8)
                         .children(part.icon.map(|icon| self.icon(icon, 18.0, colour.text)))
-                        .child(div().min_w_0().truncate().text_size(size.body).line_height(size.body_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(part.title.clone()))
+                        .child(div().min_w_0().when(!self.narrow, |name| name.truncate()).text_size(size.body).line_height(size.body_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(part.title.clone()))
                         .children((!part.about.is_empty()).then(|| self.about(&part.about)))
                         .children(part.count.map(|count| div().text_color(colour.text_weak).child(count.to_string())))
                         .child(div().flex_1())
@@ -711,7 +713,7 @@ impl<P: Place> Sheet<P> {
         let face = self.face_of(&line.face, 32.0, cx);
         let keys = self.keys(&line.keys, cx);
         let refusal = self.refusal(line.keys.iter().map(|key| &key.act));
-        let name = div().truncate().font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(line.title.clone());
+        let name = div().when(!narrow, |name| name.truncate()).font_family(self.ground.theme.heading_font.clone()).text_size(size.heading).line_height(size.heading_line).text_color(colour.text_strong).child(line.title.clone());
         let row = div()
             .w_full()
             .flex()
@@ -762,7 +764,7 @@ impl<P: Place> Sheet<P> {
                 self.pressed(key, &tab.act, cx)
             })
             .collect();
-        let name = div().min_w_0().truncate().text_color(colour.text_strong);
+        let name = div().min_w_0().when(!narrow, |name| name.truncate()).text_color(colour.text_strong);
         div()
             .w_full()
             .flex()
