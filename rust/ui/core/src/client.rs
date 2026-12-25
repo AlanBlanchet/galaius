@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
+use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -207,6 +208,10 @@ pub enum Body {
     Json(serde_json::Value),
     /// Put: it takes the place of what was there.
     Put(serde_json::Value),
+    /// Changed: only what it names.
+    Patch(serde_json::Value),
+    /// Taken away.
+    Delete,
     /// A file's own bytes, put as they are.
     File(Vec<u8>),
     /// Posted with nothing to say.
@@ -219,6 +224,8 @@ impl Body {
         match self {
             Self::Json(value) => ("POST", Some("application/json"), value.to_string().into_bytes()),
             Self::Put(value) => ("PUT", Some("application/json"), value.to_string().into_bytes()),
+            Self::Patch(value) => ("PATCH", Some("application/json"), value.to_string().into_bytes()),
+            Self::Delete => ("DELETE", None, Vec::new()),
             Self::File(bytes) => ("PUT", Some("application/octet-stream"), bytes),
             Self::Empty => ("POST", None, Vec::new()),
         }
@@ -246,6 +253,52 @@ pub trait Ask {
     fn read(reply: Reply) -> Result<Self::Answer, Error> {
         reply.json()
     }
+}
+
+/// An answer nobody reads.
+pub type Done = serde::de::IgnoredAny;
+
+/// A question that is its address, what it carries and the type of its answer: the ones a place asks (`Reads::get`,
+/// `Reads::write`).
+pub struct Plain<A> {
+    path: String,
+    body: Option<Body>,
+    key: Option<String>,
+    of: PhantomData<fn() -> A>,
+}
+
+impl<A> Plain<A> {
+    pub fn read(path: String) -> Self {
+        Self { path, body: None, key: None, of: PhantomData }
+    }
+
+    /// Posted, it is one write however often it is sent.
+    pub fn write(path: String, body: Body) -> Self {
+        let key = matches!(body, Body::Json(_) | Body::Empty).then(|| random(18));
+        Self { path, body: Some(body), key, of: PhantomData }
+    }
+}
+
+impl<A: DeserializeOwned + Send + 'static> Ask for Plain<A> {
+    type Answer = A;
+
+    fn path(&self) -> String {
+        self.path.clone()
+    }
+
+    fn body(&self) -> Option<Body> {
+        self.body.clone()
+    }
+
+    fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+}
+
+/// An address made of `parts`, each as an address carries it.
+pub fn address(parts: &[&str]) -> String {
+    // A space there is never a plus.
+    parts.iter().map(|part| format!("/{}", encode(part).replace('+', "%20"))).collect()
 }
 
 /// The /v1 client of one session, on the platform it is asked from.
@@ -393,6 +446,12 @@ pub fn encode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
+/// What an address says of `name` (`#data?pc=x` of `pc`: `x`).
+pub fn said_of(address: &str, name: &str) -> Option<String> {
+    let (_, query) = address.split_once('?')?;
+    form_urlencoded::parse(query.as_bytes()).find(|(said, _)| said == name).map(|(_, value)| value.into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,6 +463,13 @@ mod tests {
         let local = Server::from("http://127.0.0.1:8817");
         assert_eq!(["/x?y", "#connectors/z", "https://example.com/a"].map(|place| public.page(place)), ["https://galaius.example/x?y", "https://galaius.example/plateform/#connectors/z", "https://example.com/a"]);
         assert_eq!((local.origin(), local.file_name().as_str()), ("http://127.0.0.1:8817", "127.0.0.1_8817"));
+    }
+
+    #[test]
+    fn an_address_carries_what_it_is_given_and_says_it_back() {
+        assert_eq!(address(&["workspaces", "a b", "x/y"]), "/workspaces/a%20b/x%2Fy");
+        let page = format!("#chat?project={}&settings=1", encode("p&q"));
+        assert_eq!((said_of(&page, "project").as_deref(), said_of(&page, "settings").as_deref(), said_of(&page, "team"), said_of("#chat", "project")), (Some("p&q"), Some("1"), None, None));
     }
 
     #[test]

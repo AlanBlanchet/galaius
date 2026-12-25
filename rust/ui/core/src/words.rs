@@ -44,6 +44,24 @@ impl Language {
     }
 }
 
+/// The letters of Latin that are another with a mark on it, by the one they are without it.
+const MARKED: [(&str, char); 8] = [("àâäáãå", 'a'), ("éèêë", 'e'), ("îïíì", 'i'), ("ôöóòõ", 'o'), ("ûüúù", 'u'), ("ç", 'c'), ("ñ", 'n'), ("ýÿ", 'y')];
+
+/// `letter` without its mark.
+pub fn unmarked(letter: char) -> char {
+    let small = letter.to_lowercase().next().unwrap_or(letter);
+    match MARKED.iter().find(|(marked, _)| marked.contains(small)) {
+        Some((_, plain)) if small == letter => *plain,
+        Some((_, plain)) => plain.to_ascii_uppercase(),
+        None => letter,
+    }
+}
+
+/// `words` as they are looked for: case and accents aside.
+pub fn plain(words: &str) -> String {
+    words.chars().map(unmarked).flat_map(char::to_lowercase).collect()
+}
+
 /// A UI's words as a trait of `Language`: each its name, then French, then English.
 #[macro_export]
 macro_rules! words {
@@ -99,6 +117,11 @@ mod tests {
         assert_eq!(Language::first(["".to_owned(), "fr_FR.UTF-8".to_owned(), "en_US.UTF-8".to_owned()]), Language::French);
         assert_eq!(Language::first(["en_GB:fr".to_owned(), "fr_FR.UTF-8".to_owned()]), Language::English);
         assert_eq!(Language::first([]), Language::English);
+    }
+
+    #[test]
+    fn words_are_found_whatever_their_case_and_accents() {
+        assert_eq!((plain("Écrits Ça"), unmarked('É'), unmarked('ñ'), unmarked('z')), ("ecrits ca".into(), 'E', 'n', 'z'));
     }
 
     #[test]

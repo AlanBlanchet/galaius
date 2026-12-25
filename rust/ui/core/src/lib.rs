@@ -8,6 +8,7 @@ pub mod client;
 pub mod host;
 pub mod identity;
 pub mod lists;
+pub mod making;
 pub mod merge;
 pub mod platform;
 pub mod reads;

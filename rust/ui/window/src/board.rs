@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use galaius_ui_core::client::Error;
-use galaius_ui_core::lists::{All, Allow, Connector, Listed, Service, Waiting};
+use galaius_ui_core::lists::{All, Allow, Connector, Listed, Named, Service, Waiting};
 use galaius_ui_core::platform::{Here, Platform};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -35,6 +35,7 @@ pub enum Press {
     /// How far agents may go with a connector.
     Allow(Allow),
     Conversation(String),
+    Project(Named),
     /// A page of the platform, in his browser.
     Page(String),
 }
@@ -188,6 +189,10 @@ impl Card for Connector {
 pub enum Leads {
     /// A conversation, or an item, and its name.
     To(Press, String),
+    /// The page at an address, wherever it is drawn.
+    Go(String),
+    /// Something was made, changed or taken away: the window's own lists are read again.
+    Changed,
     SignedOut,
 }
 
