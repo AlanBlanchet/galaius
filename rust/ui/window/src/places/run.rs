@@ -14,7 +14,7 @@ use gpui_kit::assets::IconName;
 use super::page_of;
 use crate::about::program;
 use crate::sheet::{Act, Face, Item, Key, Line, On, Page, Part, Place, Read, Tone, Word};
-use crate::view::{day, lasted, plain, state_words};
+use crate::view::{day, lasted, state_words};
 use crate::words::{fill, Language, Words as _};
 
 const RUN: &str = "#run/";
@@ -24,7 +24,7 @@ const AGAIN: u64 = 5;
 /// The lines and letters of a text shown before he asks for all of it.
 const HEAD: (usize, usize) = (12, 1600);
 /// The steps and the files shown before he asks for the rest.
-const FIRST: usize = 60;
+const FIRST: usize = 40;
 const FILES: usize = 12;
 
 galaius_ui_core::words! {
@@ -81,6 +81,13 @@ galaius_ui_core::words! {
         read_times: "lu {}×", "read {}×";
     }
 }
+
+/// The countries of the companies known: their code, in French, in English.
+const COUNTRIES: [(&str, &str, &str); 13] = [
+    ("US", "États-Unis", "United States"), ("FR", "France", "France"), ("DE", "Allemagne", "Germany"), ("NL", "Pays-Bas", "Netherlands"), ("GB", "Royaume-Uni", "United Kingdom"),
+    ("CN", "Chine", "China"), ("CA", "Canada", "Canada"), ("FI", "Finlande", "Finland"), ("SE", "Suède", "Sweden"), ("CH", "Suisse", "Switzerland"), ("IT", "Italie", "Italy"),
+    ("ES", "Espagne", "Spain"), ("IL", "Israël", "Israel"),
+];
 
 /// The page of `run`.
 pub fn page(run: &str) -> String {
@@ -156,9 +163,9 @@ fn step(on: &On<Runs>, run: &Run, step: &StepRead) -> Item<Runs> {
     // Read whole once he asked for one of its texts.
     let step = on.data.steps.get(&id).map_or(step, |whole| if step.ok.is_some() || whole.ok.is_none() { whole } else { step });
     let said = step.output.as_ref().or(step.input.as_ref());
-    let title = if step.title.trim().is_empty() { said.map(|said| plain(said.text.trim().lines().next().unwrap_or_default())).unwrap_or_default() } else { step.title.clone() };
+    let tooled = step.kind == "tool";
     let mut under = Vec::new();
-    if open && step.kind == "tool" {
+    if open && tooled {
         for (name, held, out) in [(language.entry(), &step.input, false), (language.output_of(), &step.output, true)] {
             under.push(Item::Head(name.into()));
             match held {
@@ -166,7 +173,7 @@ fn step(on: &On<Runs>, run: &Run, step: &StepRead) -> Item<Runs> {
                 None => under.push(Item::Words(Word::quiet(if out && step.ok.is_none() { language.not_yet() } else { language.not_recorded() }))),
             }
         }
-    } else if let Some(said) = said.filter(|_| open) {
+    } else if let Some(said) = said.filter(|_| !tooled) {
         text(on, (id.0.clone(), Some((id.1, step.output.is_some()))), said, false, &mut under);
     }
     let (icon, tone) = match step.kind.as_str() {
@@ -175,15 +182,15 @@ fn step(on: &On<Runs>, run: &Run, step: &StepRead) -> Item<Runs> {
         "sent" => (IconName::UserRound, Tone::Quiet),
         _ => (IconName::Bot, Tone::Quiet),
     };
-    let tool = step.tool.clone().filter(|_| step.kind == "tool");
-    let words = [Word::quiet((step.index + 1).to_string()), Word::quiet(kind(step, language))].into_iter().chain(tool.map(Word::quiet)).chain((failed && step.kind == "tool").then(|| Word::of(tone, language.failed())));
+    let tool = step.tool.clone().filter(|_| tooled);
+    let words = [Word::quiet((step.index + 1).to_string())].into_iter().chain(tool.map(Word::quiet)).chain((failed && tooled).then(|| Word::of(tone, language.failed())));
     Item::Line(Line {
         face: Face::Icon(icon),
-        title: if title.is_empty() { kind(step, language).into() } else { title },
+        title: if tooled && !step.title.trim().is_empty() { step.title.clone() } else { kind(step, language).into() },
         words: words.collect(),
         keys: step.child_run_id.iter().map(|child| Key::new(language.sub_agent(), Act::go(page(child)))).collect(),
-        act: turned(|data| &mut data.open, id),
-        lit: open,
+        act: if tooled { turned(|data| &mut data.open, id) } else { Act::Rest },
+        lit: open && tooled,
         under,
         ..Line::default()
     })
@@ -239,7 +246,8 @@ fn facts(run: &Run, language: Language) -> Vec<Item<Runs>> {
         .to_owned()
     });
     items.push(fact(language.provider(), from.company.clone().or(from.provider.clone()), language));
-    items.push(fact(language.country(), from.company_country.clone(), language));
+    let country = from.company_country.as_deref().map(|code| COUNTRIES.iter().find(|(known, ..)| *known == code).map_or(code, |(_, french, english)| if language == Language::French { french } else { english }).to_owned());
+    items.push(fact(language.country(), country, language));
     items.push(fact(language.hosting(), hosting, language));
     items.push(fact(language.level(), level, language));
     items.push(fact(language.computer(), run.machine_name.clone(), language));
@@ -338,9 +346,9 @@ impl Place for Runs {
             page.parts.push(Part { items: vec![Item::Keys(vec![more])], shape: crate::sheet::Shape::Plain, ..Part::default() });
         }
 
-        page.parts.push(Part { title: language.where_ran().into(), items: facts(run, language), ..Part::default() });
+        page.side.push(Part { title: language.where_ran().into(), items: facts(run, language), ..Part::default() });
         let children: Vec<_> = run.children.iter().map(|one| Item::Line(other(one, language))).collect();
-        page.parts.push(Part { title: language.sub_agents().into(), count: Some(children.len()), items: if children.is_empty() { vec![Item::Words(Word::quiet(language.asked_nobody()))] } else { children }, first: FILES, ..Part::default() });
+        page.side.push(Part { title: language.sub_agents().into(), count: Some(children.len()), items: if children.is_empty() { vec![Item::Words(Word::quiet(language.asked_nobody()))] } else { children }, first: FILES, ..Part::default() });
         let files: Vec<_> = run
             .touched()
             .into_iter()
@@ -349,7 +357,7 @@ impl Place for Runs {
                 Item::Line(Line { face: Face::Icon(IconName::File), title: file.path.clone(), aside: done.collect(), ..Line::default() })
             })
             .collect();
-        page.parts.push(Part { title: language.touched().into(), count: Some(files.len()), items: if files.is_empty() { vec![Item::Words(Word::quiet(language.no_file()))] } else { files }, first: FILES, ..Part::default() });
+        page.side.push(Part { title: language.touched().into(), count: Some(files.len()), items: if files.is_empty() { vec![Item::Words(Word::quiet(language.no_file()))] } else { files }, first: FILES, ..Part::default() });
         page
     }
 }

@@ -184,7 +184,13 @@ pub struct Agent {
     pub reports_to: Option<String>,
     /// The text that says what it is.
     #[serde(default)]
-    pub prompt: Option<PromptKey>,
+    pub prompt: Option<OwnText>,
+}
+
+/// Where an agent's own text is.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct OwnText {
+    pub key: PromptKey,
 }
 
 impl Agent {

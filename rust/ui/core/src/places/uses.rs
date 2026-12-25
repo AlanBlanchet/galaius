@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use crate::words::Language;
+use crate::words::{spoken, Language};
 
 /// One use, its content never told.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -98,24 +98,6 @@ const TOOLS: [(&str, Both); 15] = [
     ("read_run", ("a lu une exécution d’un workflow", "read a workflow run")),
 ];
 
-/// `id` as words: « makeFolder », « make_folder » → « Make folder ».
-fn plain(id: &str) -> String {
-    let mut words = String::new();
-    for letter in id.chars() {
-        if matches!(letter, '_' | '-' | '.') {
-            words.push(' ');
-        } else {
-            if letter.is_uppercase() && words.ends_with(char::is_lowercase) {
-                words.push(' ');
-            }
-            words.extend(letter.to_lowercase());
-        }
-    }
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut letters = words.chars();
-    letters.next().map_or_else(|| id.to_owned(), |first| first.to_uppercase().chain(letters).collect())
-}
-
 impl Use {
     /// `places` and `agents`: their names by id.
     pub fn told(&self, places: &HashMap<String, String>, agents: &HashMap<String, String>, language: Language) -> Told {
@@ -130,7 +112,7 @@ impl Use {
             }
             match (own, tool) {
                 (Some((_, done)), _) => say(*done).to_owned(),
-                (None, Some(tool)) => say(("a utilisé « {} »", "used “{}”")).replace("{}", &plain(tool)),
+                (None, Some(tool)) => say(("a utilisé « {} »", "used “{}”")).replace("{}", &spoken(tool)),
                 (None, None) => say(("a utilisé un outil", "used a tool")).to_owned(),
             }
         } else {

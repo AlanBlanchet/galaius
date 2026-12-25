@@ -132,7 +132,7 @@ pub fn tints(agents: &[Agent], prompts: &[Prompt]) -> HashMap<String, Tint> {
     }
     let names = |agent: &Agent| [Some(agent.id.clone()), agent.role_key.clone()].into_iter().flatten();
     agents.iter().zip(places).flat_map(|((agent, _), place)| {
-        let tint = agent.prompt.as_ref().and_then(|prompt| given.get(prompt)).copied().unwrap_or_else(|| Tint::at(place));
+        let tint = agent.prompt.as_ref().and_then(|prompt| given.get(&prompt.key)).copied().unwrap_or_else(|| Tint::at(place));
         names(agent).map(move |name| (name, tint))
     }).collect()
 }
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn a_colour_its_own_text_gives_an_agent_is_its_colour() {
-        let agent = |id: &str, slug: &str| serde_json::from_value(serde_json::json!({ "id": id, "name": id, "role_key": format!("role-{id}"), "prompt": { "namespace": "mine", "slug": slug, "revision": 4 } })).unwrap();
+        let agent = |id: &str, slug: &str| serde_json::from_value(serde_json::json!({ "id": id, "name": id, "role_key": format!("role-{id}"), "prompt": { "key": { "namespace": "mine", "slug": slug }, "channel": "draft" } })).unwrap();
         let prompt = |slug: &str, content: &str| Prompt { key: PromptKey { namespace: "mine".into(), slug: slug.into() }, name: String::new(), content: content.into() };
         let agents: Vec<Agent> = vec![agent("one", "one"), agent("two", "two"), agent("three", "three")];
         let prompts = [prompt("one", "---\nname: one\ncolor: purple\n---\nWords."), prompt("two", "---\nname: two\n---\ncolor: red"), prompt("three", "---\ncolor: mauve\n---\n")];

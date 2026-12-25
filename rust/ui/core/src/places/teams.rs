@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::lists::Named;
-use crate::words::Language;
+use crate::words::{spoken, Language};
 
 /// The role every conversation starts with: it stands in every team by itself.
 pub const MAIN: &str = "main";
@@ -21,11 +21,13 @@ pub fn called(name: &str, name_fr: Option<&str>, role: Option<&str>, language: L
     let stored = name_fr.map(str::trim).filter(|name| language == Language::French && !name.is_empty()).unwrap_or(name.trim());
     let former = FORMER.iter().any(|former| stored.contains(former));
     match role {
-        Some(MAIN) if stored.is_empty() || former => NAME.into(),
+        Some(MAIN) if stored.is_empty() || stored == MAIN || former => NAME.into(),
         Some(WORKFLOWS) if stored == NAME => match language {
             Language::French => "Lanceur de workflows".into(),
             Language::English => "Workflow runner".into(),
         },
+        // Named by its role alone.
+        Some(role) if stored == role => spoken(role),
         _ if stored.contains("Main thread") || stored.contains("session coordinator") => NAME.into(),
         _ => stored.to_owned(),
     }

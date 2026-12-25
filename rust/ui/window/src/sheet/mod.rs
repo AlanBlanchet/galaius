@@ -260,6 +260,8 @@ pub struct Page<D> {
     /// The one he chose there, over its parts.
     pub chosen: Option<Line<D>>,
     pub parts: Vec<Part<D>>,
+    /// What stands at the right of its parts, under them on a phone.
+    pub side: Vec<Part<D>>,
     /// What stands over the page until he closes it.
     pub over: Option<Over<D>>,
 }
@@ -281,7 +283,7 @@ impl<D> Default for Over<D> {
 
 impl<D> Default for Page<D> {
     fn default() -> Self {
-        Self { above: Vec::new(), face: Face::None, title: String::new(), note: Vec::new(), keys: Vec::new(), tabs: Vec::new(), aside: None, chosen: None, parts: Vec::new(), over: None }
+        Self { above: Vec::new(), face: Face::None, title: String::new(), note: Vec::new(), keys: Vec::new(), tabs: Vec::new(), aside: None, chosen: None, parts: Vec::new(), side: Vec::new(), over: None }
     }
 }
 

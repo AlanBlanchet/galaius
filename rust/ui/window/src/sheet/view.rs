@@ -851,7 +851,10 @@ impl<P: Place> Render for Sheet<P> {
         let aside = page.aside.as_ref().filter(|_| !narrow || alone).map(|aside| self.part(aside, window, cx));
         let parts: Vec<_> = page.parts.iter().map(|part| self.part(part, window, cx)).collect();
         let chosen = page.chosen.as_ref().map(|line| self.chosen(line, narrow, cx));
+        let side: Vec<_> = page.side.iter().map(|part| self.part(part, window, cx)).collect();
+        let side = (!side.is_empty()).then(|| div().flex_none().w(if narrow { relative(1.0).into() } else { DefiniteLength::from(px(ASIDE)) }).flex().flex_col().gap(size.s16).children(side));
         let parts = div().flex_1().min_w_0().flex().flex_col().gap(size.s16).children(chosen).children(parts);
+        let parts = if narrow { parts.children(side) } else { div().flex_1().min_w_0().flex().items_start().gap(size.s16).child(parts).children(side) };
         self.close = page.over.as_ref().map_or(Act::Rest, |over| over.close.clone());
         let over = page.over.as_ref().map(|over| self.over(over, window, cx));
         let scroll = self.scrolls.entry(self.address.clone()).or_default().clone();

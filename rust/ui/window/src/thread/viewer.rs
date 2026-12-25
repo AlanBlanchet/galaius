@@ -13,6 +13,7 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::aboard::session;
 use crate::kinds::{self, steps_of};
 use crate::kit::Drawn as _;
 use crate::output::{placed, readable};
@@ -245,9 +246,15 @@ impl Galaius {
         let words = self.told(&told, 0, !alone);
         let copy = self.link("step-copy", language.copy()).px(size.s16).py(size.s8).text_size(size.small).font_weight(FontWeight::BOLD).text_color(colour.text_strong).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())));
         let run = self.state.selected.clone().unwrap_or_default();
-        let page = self.link("step-run", language.run_page()).text_decoration_1().on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.go_to(&run_page(&run), window, cx)));
+        // His editor's own conversation is no run.
+        let page = session(&run).is_none().then(|| {
+            self.link("step-run", language.run_page()).text_decoration_1().on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
+                view.close_step(cx);
+                view.go_to(&run_page(&run), window, cx);
+            }))
+        });
         let tool = item.tool.clone().unwrap_or_default();
-        let head = div().w_full().flex().items_center().text_size(size.small).child(div().flex_1().min_w_0().truncate().flex().gap(size.s4).child(language.tool()).child(div().font_family(self.theme.code_font.clone()).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(tool))).child(page);
+        let head = div().w_full().flex().items_center().text_size(size.small).child(div().flex_1().min_w_0().truncate().flex().gap(size.s4).child(language.tool()).child(div().font_family(self.theme.code_font.clone()).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(tool))).children(page);
         let input = div()
             .w_full()
             .rounded(size.radius_container)

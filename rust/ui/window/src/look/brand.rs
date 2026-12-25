@@ -2,7 +2,7 @@
 //! mark, and the theme it makes in light and dark.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use galaius_ui_core::client::Server;
@@ -127,13 +127,32 @@ pub struct Logos {
     held: HashMap<String, Option<Arc<Image>>>,
 }
 
+/// What a service is called elsewhere, and the name its mark goes by.
+const ALIASES: [(&str, &str); 34] = [
+    ("drive", "google_drive"), ("googledrive", "google_drive"), ("ssh_server", "sftp"), ("ssh", "sftp"), ("mail_server", "smtp"), ("mailbox", "smtp"), ("mail", "smtp"), ("imap", "smtp"),
+    ("http_server", "http"), ("object_storage", "s3_compatible"), ("s3", "s3_compatible"), ("workspace_storage", "storage_folder"), ("provider_api", "model_api"), ("service_connector", "app"),
+    ("discord_webhook", "discord"), ("teams_webhook", "teams"), ("microsoft_teams", "teams"), ("ovhcloud", "ovh"), ("computer", "machine"), ("anthropic", "claude"), ("chatgpt", "openai"),
+    ("google_ai", "gemini"), ("vertex_ai", "gemini"), ("dashscope", "qwen"), ("kimi", "moonshot"), ("zhipu", "zai"), ("grok", "xai"), ("copilot", "github_copilot"), ("bedrock", "aws"),
+    ("bedrock_converse", "aws"), ("amazon_nova", "aws"), ("azure_ai", "azure"), ("codex", "openai"), ("claude_code", "claude"),
+];
+
+/// The mark of service `id` among `marks`: the last of its dotted parts that has one, by its own name or another it goes by.
+fn mark_of<'a, T>(id: &str, marks: &'a BTreeMap<String, T>) -> Option<(&'a str, &'a T)> {
+    let id = id.trim().to_lowercase();
+    id.rsplit('.').find_map(|part| {
+        let other = ALIASES.iter().find(|(name, _)| *name == part).map(|(_, mark)| *mark);
+        [Some(part), other].into_iter().flatten().find_map(|name| marks.get_key_value(name))
+    }).map(|(name, mark)| (name.as_str(), mark))
+}
+
 impl Logos {
-    /// The mark of service `key`, when it is here.
-    pub fn of(&mut self, key: &str, worn: &Worn, reads: Option<&HisReads>, cx: &mut Context<Self>) -> Option<Arc<Image>> {
+    /// The mark of service `id`, when it is here.
+    pub fn of(&mut self, id: &str, worn: &Worn, reads: Option<&HisReads>, cx: &mut Context<Self>) -> Option<Arc<Image>> {
+        let (key, file) = mark_of(id, &worn.look.logos)?;
         if let Some(held) = self.held.get(key) {
             return held.clone();
         }
-        let (file, reads) = (worn.look.logos.get(key)?.clone(), reads?.clone());
+        let (file, reads) = (file.clone(), reads?.clone());
         self.held.insert(key.to_owned(), None);
         let key = key.to_owned();
         cx.spawn(async move |logos, cx| {
@@ -151,6 +170,13 @@ impl Logos {
 #[cfg(test)]
 mod tests {
     use super::{Look, LOOK};
+
+    #[test]
+    fn a_service_has_its_mark_whatever_it_is_called() {
+        let marks = ["claude", "slack", "s3_compatible"].map(|name| (name.to_owned(), ())).into_iter().collect();
+        let found = ["anthropic", "Claude", "service_connector.slack", "workspace.0a.object_storage", "slack.unheard", "unheard"].map(|id| super::mark_of(id, &marks).map(|(name, _)| name.to_owned()));
+        assert_eq!(found, [Some("claude"), Some("claude"), Some("slack"), Some("s3_compatible"), Some("slack"), None].map(|name| name.map(str::to_owned)));
+    }
 
     #[test]
     fn every_file_of_the_built_in_look_is_built_in() {
