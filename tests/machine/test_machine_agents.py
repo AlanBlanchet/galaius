@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2218,7 +2219,8 @@ class TransferServer:
         self.parts: dict[tuple[str, int], bytes] = {}
         self.ended: dict[str, dict] = {}
 
-        def request(method: str, url: str, headers: dict, timeout: float, content: bytes | None = None, json: dict | None = None) -> httpx.Response:
+        def request(method: str, url: str, headers: dict, timeout: httpx.Timeout, content: Iterable[bytes] = (), json: dict | None = None) -> httpx.Response:
+            content = b"".join(content)
             transfer, _, index = url.removeprefix("http://server/v1/machine/transfers/").partition("/")
             if method == "PUT":
                 assert headers["x-galaius-digest"] == hashlib.sha256(content).hexdigest()

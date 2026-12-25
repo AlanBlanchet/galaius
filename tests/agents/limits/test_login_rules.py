@@ -222,7 +222,7 @@ def _fence(tmp_path: Path) -> FenceSpec:
 @pytest.fixture
 def unfenced(monkeypatch: pytest.MonkeyPatch) -> None:
     """The child runs bare (no bubblewrap): what is judged is the fence the run records."""
-    monkeypatch.setattr(run_module, "_fenced", lambda argv, *_: argv)
+    monkeypatch.setattr(run_module, "_fenced", lambda argv, *_, **_k: argv)
 
 
 @pytest.mark.usefixtures("unfenced")
