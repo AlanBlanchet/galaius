@@ -71,15 +71,24 @@ class StatusNotifierTray(TrayBackend):
 
     def run(self, driver: TrayDriver) -> None:
         self.driver = driver
+        while not driver.leaving:
+            view = driver.tick()
+            if driver.withdrawn:
+                time.sleep(TrayView.frame_seconds)
+            elif not driver.leaving:
+                self.stand(driver, view)
+
+    def stand(self, driver: TrayDriver, view: TrayView | None) -> None:
+        """The item on the bus until the driver leaves or withdraws it: its connection closed, every host drops it."""
         with open_dbus_connection(bus="SESSION") as connection:
             connection.send_and_get_reply(message_bus.RequestName(self.name))
             rule = MatchRule(type="signal", sender="org.freedesktop.DBus", interface="org.freedesktop.DBus", member="NameOwnerChanged")
             rule.add_arg_condition(0, WATCHER)
             connection.send_and_get_reply(message_bus.AddMatch(rule))
-            self.show(connection, driver.tick())
+            self.show(connection, view)
             self.register(connection)
             due = time.monotonic()
-            while not driver.leaving:
+            while not (driver.leaving or driver.withdrawn):
                 try:
                     self.answer(connection, connection.receive(timeout=max(due - time.monotonic(), 0)))
                 except TimeoutError:

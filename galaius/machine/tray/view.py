@@ -24,6 +24,8 @@ class TrayDriver(Protocol):
     """What a backend drives (`galaius.machine.tray.app.TrayApp`)."""
 
     leaving: bool
+    #: The desktop app's icon stands for this one: nothing is on screen until it no longer does.
+    withdrawn: bool
 
     def tick(self) -> "TrayView | None": ...
 
@@ -36,7 +38,7 @@ class TrayBackend:
 
     def run(self, driver: TrayDriver) -> None:
         """Shows the icon, calls `driver.tick()` every `TrayView.frame_seconds` (showing what it returns)
-        and `driver.act` for a clicked row, until `driver.leaving`."""
+        and `driver.act` for a clicked row, until `driver.leaving`; no icon while `driver.withdrawn`."""
         raise NotImplementedError
 
     def open(self, url: str) -> None:

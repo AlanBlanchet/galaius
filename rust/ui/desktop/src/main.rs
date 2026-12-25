@@ -10,6 +10,7 @@
 mod dropped;
 mod instance;
 mod pages;
+mod pc;
 mod remembered;
 mod rules;
 mod screens;
