@@ -2342,6 +2342,8 @@ fn notice_words(item: &TranscriptItem, language: Language) -> String {
         "silence-watch" => language.agent_silent().into(),
         "hand-over" => first.rsplit_once(" — suite sur ").map_or_else(|| first.to_owned(), |(_, on)| fill(language.went_on_on(), on)),
         "" | "operator" => language.you_resumed().into(),
+        // « Resume », pressed by an agent.
+        _ if first.starts_with(api::RESUMED) => language.resumed_after_cut().into(),
         _ => first.to_owned(),
     }
 }

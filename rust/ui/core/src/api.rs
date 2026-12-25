@@ -190,7 +190,7 @@ pub enum ItemKind {
 const MACHINERY: [&str; 9] = ["cut-resume", "folder-restored", "hand-over", "limit-resume", "login-resume", "message-expiry", "placed-elsewhere", "silence-watch", "spawn-line"];
 pub const TASK_NOTICE: &str = "task-notice:";
 /// The words of « Resume », sent as his.
-const RESUMED: &str = "Resumed after your run was cut (";
+pub const RESUMED: &str = "Resumed after your run was cut (";
 /// What an agent with nothing to say ends its turn on.
 const NO_REPLY: [&str; 3] = ["[no reply]", "No response requested.", "No response requested"];
 
