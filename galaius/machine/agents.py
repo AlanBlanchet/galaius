@@ -120,6 +120,7 @@ _RESUMED_AFTER: dict[reg.CutCause, tuple[str, str]] = {
     "process_gone": (reg.CUT_RESUME_SENDER, "its process went away"),
     "killed": (reg.CUT_RESUME_SENDER, "its process was killed"),
     "model_refused": (reg.CUT_RESUME_SENDER, "its vendor refused its model to this login"),
+    "no_response": (reg.CUT_RESUME_SENDER, "its model did not respond"),
 }
 
 
@@ -1402,7 +1403,7 @@ class MachineAgents(BaseModel):
         tree the cut stopped resumes, deepest first (`registry.deepest_first`): its agents are at work again before a
         launcher reads where they stand, and its brief names them (`AGENTS_RESUMED`). A resume refused before its turn
         starts becomes the run's failure, with why (never resumed by itself again). Returns the ids it resumed."""
-        claimed: list[tuple[reg.AgentRun, str, str]] = []
+        claimed: list[tuple[reg.AgentRun, reg.CutCause]] = []
         signed_in: dict[tuple[str, UUID | None], bool | None] = {}
         accounts: dict[tuple[str, str], tuple[UUID | None, ...]] = {}
         # A lost login pausing this PC's turns (`quota.login_pause`) lifts once signed in again, held turns starting then.
@@ -1417,7 +1418,7 @@ class MachineAgents(BaseModel):
         for run, cut in await asyncio.to_thread(reg.schedule_resumes):
             if holdings.others(run.session_id):
                 continue   # started for the account this computer worked for before: it would go on as the current one
-            if cut.cause == "network_lost" and run.provider in PROVIDERS:
+            if cut.cause in reg.LINK_CUTS and run.provider in PROVIDERS:
                 if run.provider not in resolves:
                     resolves[run.provider] = await asyncio.to_thread(PROVIDERS[run.provider].api_resolves)
                 if not resolves[run.provider]:
@@ -1441,10 +1442,10 @@ class MachineAgents(BaseModel):
             if (took := await asyncio.to_thread(reg.claim_resume, run.run_id, signed_in=ready)) is not None:
                 if taking is not None and taking.unit.provider == run.provider:   # claimed first: on its new login the run reads cut no longer
                     run = await asyncio.to_thread(reg.carry_to, took, taking.unit.login)
-                claimed.append((run, *_RESUMED_AFTER[cut.cause]))
+                claimed.append((run, cut.cause))
         resumed: list[str] = [run.run_id for run in relaunching if await self._relaunch(run)]
-        for run, sender, after in claimed:  # deepest first, as scheduled
-            if await self._resume(run, sender, after, agents=await asyncio.to_thread(self._cut_with, run.run_id, resumed)):
+        for run, cause in claimed:  # deepest first, as scheduled
+            if await self._resume(run, cause, agents=await asyncio.to_thread(self._cut_with, run.run_id, resumed)):
                 resumed.append(run.run_id)
         return resumed
 
@@ -1512,14 +1513,20 @@ class MachineAgents(BaseModel):
         return [f"{run.agent}-{run.run_id[:8]}" if run.agent else run.run_id[:8] for run in reg.stored_tree(run_id)
                 if run.run_id != run_id and (run.run_id in resumed or reg.self_resuming(run))]
 
-    async def _resume(self, run: reg.AgentRun, sender: str, after: str, *, agents: Sequence[str] = ()) -> bool:
-        """Claimed run `run` resumed from `sender`, its brief naming `agents` of its own cut with it that are back or
-        will be by themselves (`AGENTS_RESUMED`); whatever stops it ends as the run's failure (« … after `after` failed: why »),
-        never a silent pause."""
-        brief = reg.RESUME_BRIEF + (f"\n\n{reg.AGENTS_RESUMED.format(runs=', '.join(agents))}" if agents else "")
+    async def _resume(self, run: reg.AgentRun, cause: reg.CutCause, *, agents: Sequence[str] = ()) -> bool:
+        """Claimed run `run` resumed after `cause` (`_RESUMED_AFTER`: from whom, after what), its brief naming `agents` of its own cut
+        with it that are back or will be by themselves (`AGENTS_RESUMED`); whatever stops it ends as the run's failure (« … after …
+        failed: why »), never a silent pause. One its provider never answered has no work to go on with: it is told to answer what it was
+        asked (`NO_RESPONSE_BRIEF`), and not even that when a message came meanwhile: that one's turn answers both."""
+        sender, after = _RESUMED_AFTER[cause]
+        silent = cause == "no_response"
+        brief = (reg.NO_RESPONSE_BRIEF if silent else reg.RESUME_BRIEF) + (f"\n\n{reg.AGENTS_RESUMED.format(runs=', '.join(agents))}" if agents else "")
+        retry = {"message_id": f"{agent_queue.RETRY_ID}{uuid4()}", "only_if_idle": True} if silent else {}
         try:
             environment = await asyncio.to_thread(self.launcher_environment_in, Path(run.cwd))
-            delivery = await asyncio.to_thread(deliver_message, run.run_id, brief, sender=sender, environment=environment)
+            delivery = await asyncio.to_thread(deliver_message, run.run_id, brief, sender=sender, environment=environment, **retry)
+            if silent and delivery.state == "error" and await asyncio.to_thread(self._taken_up, run.run_id):
+                return False
             refused = delivery.text.removeprefix("ERROR: ") if delivery.state == "error" else ""
         except Exception as error:  # claimed: never a silent pause
             refused = str(error) or type(error).__name__
@@ -1529,6 +1536,12 @@ class MachineAgents(BaseModel):
             return False
         logger.info("run %s resumed after %s", run.run_id[:8], after)
         return True
+
+    @staticmethod
+    def _taken_up(run_id: str) -> bool:
+        """Whether run `run_id` is at work again, or has a message waiting whose turn is coming."""
+        run = reg.get_run(run_id)
+        return run is not None and (run.working() or any(item.state in agent_queue.ACTIVE for item in agent_queue.items(run_id)))
 
     async def follow_up(self) -> None:
         """At the runner's start (`FollowUps`): messages its web runs still had queued go to their

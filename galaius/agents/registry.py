@@ -45,7 +45,7 @@ from galaius.usage_dialects import CountedTokens, OlderTokens
 from galaius_core import SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts
 
 from galaius.agents.transport.events import (
-    CONTEXT_FIELDS, PERSON_SENDER, AgentEvent, SESSION_SENDER_PREFIX, is_session_sender, session_sender, MessageFields, RunCut, UsageLedger, WakeReply, answered_line, its_work, model_spoke,
+    CONTEXT_FIELDS, PERSON_SENDER, AgentEvent, SESSION_SENDER_PREFIX, is_session_sender, session_sender, MessageFields, RunCut, TurnOutput, UsageLedger, WakeReply, answered_line, its_work, model_spoke,
     received, stream_lines,
 )
 from galaius.agents.catalog.connection import CatalogConnection
@@ -91,12 +91,12 @@ RunKind = Literal["process", "conversation", "provider_child"]
 #: has since moved); `workflow` a server step naming none: it and its children never leave the login they start on.
 RunOrigin = Literal["pc", "web", "workflow"]
 #: What cut a run from outside its work (`cut_cause`): its program's word (`RunCut`), its process gone with no word of
-#: its own, or a signal nobody it answers to sent.
-CutCause = Literal["login_lost", "usage_limit", "network_lost", "overloaded", "process_gone", "killed", "model_refused"]
+#: its own, a signal nobody it answers to sent, or a provider that never answered a turn that had done nothing yet.
+CutCause = Literal["login_lost", "usage_limit", "network_lost", "overloaded", "process_gone", "killed", "model_refused", "no_response"]
 #: A cut the build before it cannot read, written as the nearest cut that build reads, its own word kept beside in `<field>_exact`
 #: (`AgentRun.written`, read back by `AgentRun._older`): a rolled-back runtime still lists, stops and resumes a run cut by an
 #: overloaded API instead of dropping its record as unreadable. Goes with `OlderTokens` once no PC runs the older build.
-OLDER_READER_CUT: dict[str, str] = {"overloaded": "network_lost", "model_refused": "process_gone"}
+OLDER_READER_CUT: dict[str, str] = {"overloaded": "network_lost", "model_refused": "process_gone", "no_response": "network_lost"}
 #: Where a record holds a cut: the field, and the nested record it sits in (None: the run's own).
 CUT_FIELDS: tuple[tuple[str | None, str], ...] = (None, "resumed_cut"), ("stream_digest", "cut")
 #: The suffix of the field beside a cut written as an older word.
@@ -268,6 +268,8 @@ class StreamDigest(BaseModel):
     ending_text: str = ""
     #: What cut that ending's turn from outside its work (`AgentEvent.cut`); None: no cut, or mid-work.
     cut: RunCut | None = None
+    #: That turn produced something before it ended (`TurnOutput`). True where it was not kept: read as such, it is never run again.
+    produced: bool = True
     #: The raw stream line its newest turn's answer sits on (`answered_line`); None mid-work.
     answered: int | None = None
     cost_usd: float | None = None
@@ -287,6 +289,7 @@ class StreamDigest(BaseModel):
         seen, cost, usage, context = False, None, TokenCounts(), ContextGauge()
         work = answer = None  # its newest event about its own work (`ending_of`), the same past the messages sent to it (`answered_line`)
         compacted: int | None = None
+        output = TurnOutput()
         said: list[AgentEvent] = []  # its newest event that summarises to something without a lookup, then the messages after it
         for event in events:
             seen = True
@@ -294,6 +297,8 @@ class StreamDigest(BaseModel):
                 cost = (0 if cost is None else cost) + event.cost_usd
             usage += event.usage
             context = context.model_copy(update=event.gauge_onto(context))
+            if event.kind != "message":
+                output.feed(event)
             if its_work(event, viewer):
                 work = event
                 if not received(event, viewer):
@@ -310,6 +315,7 @@ class StreamDigest(BaseModel):
             ending=ending.kind if ending is not None else None,
             ending_text=(ending.text or "") if ending is not None else "",
             cut=ending.cut if ending is not None else None,
+            produced=ending is None or output.produced(ending.text or ""),
             answered=answer.raw_index if answer is not None and answer.kind == "done" else None,
             cost_usd=cost, usage=usage,
             last=next((line for e in reversed(said) if (line := e.summary(viewer=viewer))), None),
@@ -3519,7 +3525,9 @@ def note_hand_resume_locked(run: AgentRun) -> AgentRun | None:
             or run.held_at is not None or run.replaced_by is not None or run.taken_by is not None
             or (run.hand_resumed_at is not None and run.hand_resumed_at >= run.finished_at)):
         return None
-    return _merge_record_locked(run.run_id, {"hand_resumes": run.hand_resumes + 1, "hand_resumed_at": run.finished_at})
+    # His message is a turn of its own: a provider silent on it too is tried again for it, whatever the last one's tries.
+    afresh = {"resumed_cuts": 0} if run.resumed_cut == "no_response" else {}
+    return _merge_record_locked(run.run_id, {"hand_resumes": run.hand_resumes + 1, "hand_resumed_at": run.finished_at, **afresh})
 
 
 def note_fell_back_locked(run_id: str, refused: FellBack) -> None:
@@ -3787,6 +3795,14 @@ RESUME_BRIEF = (
     "and your last committed slice, then continue your task where it stopped; commit by pathspec, "
     "diff against HEAD first."
 )
+#: What a run reads in place of `RESUME_BRIEF` when its provider never answered its last turn (`no_response`): that turn did nothing, so
+#: there is no work to go on with, only what it was asked, given whole after this line (`agent_queue.unanswered_locked`).
+NO_RESPONSE_BRIEF = (
+    "Your previous turn got no response from the model: it did nothing, and what it was asked has no answer yet. "
+    "Answer it now, once, as if it had just been sent."
+)
+#: What this computer sends a run by itself, however its message entry names its sender: never a person's words.
+SYSTEM_BRIEFS = (RESUME_BRIEF, NO_RESPONSE_BRIEF)
 #: What a run resumed by itself after a cut reads after `RESUME_BRIEF` when agents it launched were cut with it and
 #: are back or will be by themselves (`MachineAgents.resume_paused`).
 AGENTS_RESUMED = "Your agents cut with you resume by themselves: {runs}. Their reports come back to you; never relaunch them."
@@ -3917,19 +3933,21 @@ CUT_RESUME_WINDOW = 24 * 3600.0
 #: The cuts that resume the moment they are seen, with nothing external to wait for (a limit's reset, a sign-in): the ones the
 #: window above bounds, with the cuts that wait only minutes (an overloaded API, a lost network: a runner looking days late
 #: would find them already due).
-WINDOWED_CUTS: frozenset[CutCause] = frozenset({"process_gone", "killed", "overloaded", "network_lost", "model_refused"})
+WINDOWED_CUTS: frozenset[CutCause] = frozenset({"process_gone", "killed", "overloaded", "network_lost", "model_refused", "no_response"})
 #: How many times in a row a run cut by the same cause (its usage limit apart: each reset is a new window) is resumed by
 #: itself before it is left to a person (`cut_resume`): a cut that comes back later than `RESUME_GRACE` each time (an
 #: OOM at the same peak, a time limit) never loops paid turns.
 AUTO_RESUMES_PER_CUT = 2
-#: How long after its end each automatic resume of a run cut by a network failure waits (`network_resume_at`), one step
-#: further per resume already made: a DNS or connect failure of seconds is waited out and costs one turn, one that
+#: How long after its end each automatic resume of a run cut by a network failure, or by a provider that never answered,
+#: waits (`network_resume_at`), one step further per resume already made for that cause: a DNS or connect failure of seconds is waited out and costs one turn, one that
 #: outlasts the whole backoff is no blip and the run is left to a person. Its length bounds the retries.
 NETWORK_RESUME_BACKOFF: tuple[float, ...] = (5.0, 20.0, 60.0, 180.0)
 #: The cuts that time their own automatic resume and count their own retries (`limit_resume_at`, `network_resume_at`):
 #: the shared loop guards (`RESUME_GRACE`, `AUTO_RESUMES_PER_CUT`) would read their backoff as a resume that did not
 #: come back, since each is EXPECTED to be heard again within it while the cause lasts.
-SELF_TIMED_CUTS: frozenset[CutCause] = frozenset({"usage_limit", "network_lost", "overloaded"})
+SELF_TIMED_CUTS: frozenset[CutCause] = frozenset({"usage_limit", "network_lost", "overloaded", "no_response"})
+#: The cuts of the link to a provider: retried after `NETWORK_RESUME_BACKOFF`, on the same login and model, once its name resolves.
+LINK_CUTS: frozenset[CutCause] = frozenset({"network_lost", "no_response"})
 #: Exit codes of a signal sent from outside the program (SIGHUP, SIGKILL, SIGTERM; `-N` as the launcher records them,
 #: `128 + N` through a shell): a kill. Any other (SIGABRT, SIGSEGV…) is the program's own crash, never resumed by itself.
 _KILLED_EXITS = frozenset(code for sig in platform_signals("SIGHUP", "SIGKILL", "SIGTERM") for code in (-sig, 128 + sig))
@@ -4002,14 +4020,14 @@ def limit_resume_at(run: AgentRun, *, now: float | None = None) -> float | None:
 
 
 def network_resume_at(run: AgentRun, *, now: float | None = None) -> float | None:
-    """When `run`, whose last turn its program ended saying it never reached its provider's API
-    (`RunCut.network_lost`), is resumed by itself: `NETWORK_RESUME_BACKOFF` after that end, one step further per
+    """When `run`, whose last turn its program ended saying it never reached its provider's API (`RunCut.network_lost`)
+    or got no response from it (`no_response`), is resumed by itself: `NETWORK_RESUME_BACKOFF` after that end, one step further per
     automatic resume already made for that cut. None past the last step: the failure outlasted the whole backoff,
     so it is no passing blip and the run is left to a person. `now` is unread — the moment is its own end plus the
     backoff, never when a runner happens to look (one looking late resumes it at once, as it is already due)."""
     if run.finished_at is None:
         return None
-    made = run.resumed_cuts if run.resumed_cut == "network_lost" else 0
+    made = run.resumed_cuts if run.resumed_cut == cut_cause(run) else 0
     return None if made >= len(NETWORK_RESUME_BACKOFF) else run.finished_at + NETWORK_RESUME_BACKOFF[made]
 
 
@@ -4032,7 +4050,7 @@ def overload_resume_at(run: AgentRun, *, now: float | None = None) -> float | No
 
 def cut_cause(run: AgentRun) -> CutCause | None:
     """What cut `run` from outside its work, None when nothing did: its program's word (`RunCut`: a lost login, a
-    usage limit, its provider's API never reached), its process gone without a word of its own (`process_gone`: a
+    usage limit, its provider's API never reached), its provider silent on a turn that had done nothing (`no_response`), its process gone without a word of its own (`process_gone`: a
     crash, the memory killer, the PC restarted or switched off), or a signal nobody it answers to sent (`killed`: an external SIGTERM / SIGKILL, a time
     limit). Never a stop someone recorded (`stopped_by`, `held_at`), its own subscription cap, its own program error, a launch
     another run took over (`replaced_by`, `taken_by`), nor a run galaius did not launch here."""
@@ -4055,7 +4073,18 @@ def cut_cause(run: AgentRun) -> CutCause | None:
     if run.stream_digest is not None and run.stream_digest.ending == "error" \
             and quota.classify(run.stream_digest.ending_text) == "model_capability_unsupported":
         return "model_refused"
+    if no_response(run):
+        return "no_response"
     return "killed" if signalled else None
+
+
+def no_response(run: AgentRun) -> bool:
+    """Whether `run`'s last turn failed because its provider never answered (`AgentProvider.gave_no_response`) before it produced
+    anything (`StreamDigest.produced`): what it was asked is still to answer, and running it again repeats nothing. The same words
+    after a tool call, reasoning or an answer are the turn's own failure."""
+    digest, program = run.stream_digest, PROVIDERS.get(run.provider)
+    return (digest is not None and digest.ending == "error" and not digest.produced
+            and program is not None and program.gave_no_response(digest.ending_text))
 
 
 #: How long after its first turn's limit refusal a run's brief is relaunched on another model (`relaunch_owed`): its
@@ -4147,7 +4176,7 @@ def _cut_owed(run: AgentRun, *, now: float | None = None) -> CutOwed | None:
             return None
         return CutOwed(cause, "itself", run.finished_at) if walk.elsewhere(run) is not None else CutOwed(cause, "sign_in", None)
     if cause in SELF_TIMED_CUTS:
-        at = {"usage_limit": limit_resume_at, "network_lost": network_resume_at, "overloaded": overload_resume_at}[cause](run, now=now)
+        at = {"usage_limit": limit_resume_at, "network_lost": network_resume_at, "no_response": network_resume_at, "overloaded": overload_resume_at}[cause](run, now=now)
         # A resume nobody took within `CUT_RESUME_WINDOW` of falling due is as stale as a process cut: the pool refusal or another
         # login open is due at the cut itself, a named reset at that instant (a reset a day away still resumes on time).
         return None if at is None or moment - at > CUT_RESUME_WINDOW else CutOwed(cause, "itself", at)
