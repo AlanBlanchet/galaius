@@ -3652,6 +3652,8 @@ def _digest(run: AgentRun) -> StreamDigest:
 
 
 def _derive(run: AgentRun) -> AgentRun:
+    if isinstance(run, KeptRun):
+        run = run.whole()
     original = run.model_dump(mode="json")
     if not run.project and run.cwd:
         run.project = project_for(run.cwd)
@@ -4350,7 +4352,7 @@ def _current(run: AgentRun) -> AgentRun:
         return kept[2]
     derived = _derive(run)
     if settled and derived.status in TERMINAL_STATUSES:
-        _SETTLED[run.run_id] = (run, source, derived)
+        _SETTLED[run.run_id] = (run, source, derived := KeptRun.of(derived))
     return derived
 
 
@@ -4447,6 +4449,104 @@ def session_ids() -> frozenset[str]:
 _RECORD_CACHE: dict[str, tuple[FileStamp, AgentRun | None]] = {}
 
 
+class KeptRun(AgentRun):
+    """A stored run as a listing keeps it, to be read only: the fields a poller asks of every run, those at their default left out. What
+    is long and asked of one run at a time (`ON_DISK`) stays on its record and is read there when asked, so any field answers as the
+    record does. 2026-12-25: 8,120 runs held whole were 230 MB in every process that lists them (the tool server, each
+    dispatcher, the machine service), a third of it their last answers, a fifth the set of field names each one carries."""
+
+    __slots__ = ("left",)
+    ON_DISK: ClassVar[frozenset[str]] = frozenset({
+        "task", "own_task", "stream_digest", "served_tools", "agent_ref", "candidates", "skipped", "definition_path", "prompt", "usage", "tools",
+        "capabilities", "denied_tools", "fence", "settled_questions"})
+    #: Said alike by many runs: one string for all.
+    REPEATED: ClassVar[frozenset[str]] = frozenset({"provider", "name", "cwd", "project", "model", "requested_model", "requested_criterion", "agent",
+                                                    "session_id", "parent_run_id", "root_run_id", "login", "last"})
+    #: What each other field reads as when a run does not hold it; the ones made anew at each read apart.
+    _DEFAULTS: ClassVar[dict[str, object]] = {name: field.default for name, field in AgentRun.model_fields.items() if field.default_factory is None}
+
+    @classmethod
+    def of(cls, run: AgentRun) -> AgentRun:
+        """`run` as kept; itself until it ended: a run at work is asked whole, and its record moves at every look."""
+        if isinstance(run, cls) or run.status not in TERMINAL_STATUSES:
+            return run
+        kept, held, left = cls.__new__(cls), {}, []
+        for name, value in run.__dict__.items():
+            if value == (cls._DEFAULTS[name] if name in cls._DEFAULTS else AgentRun.model_fields[name].get_default(call_default_factory=True)):
+                continue
+            if name in cls.ON_DISK and not (name == "stream_digest" and value.ending == "error"):   # what cut it is asked of every run (`cut_cause`)
+                left.append(name)
+            else:
+                held[name] = sys.intern(value) if type(value) is str and name in cls.REPEATED else value
+        for slot, value in (("__dict__", held), ("__pydantic_fields_set__", _NO_FIELDS), ("__pydantic_extra__", None), ("__pydantic_private__", None),
+                            ("left", tuple(left))):
+            object.__setattr__(kept, slot, value)
+        return kept
+
+    def __getattr__(self, name: str) -> object:
+        if name not in AgentRun.model_fields:
+            return super().__getattr__(name)
+        if name in self.left:
+            return getattr(self.whole(), name)
+        return self._DEFAULTS[name] if name in self._DEFAULTS else AgentRun.model_fields[name].get_default(call_default_factory=True)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise TypeError(f"run {self.run_id}: a listed run is read only; change its record")
+
+    def whole(self) -> AgentRun:
+        """Every field, its long ones from its record as it is now (at their default once the record is gone)."""
+        stored = _whole_record(self.run_id)
+        return AgentRun.model_construct(**{
+            **{name: getattr(stored, name) for name in self.left if stored is not None},
+            **self.__dict__})
+
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> AgentRun:
+        if deep or update is None or self.ON_DISK & update.keys():
+            return self.whole().model_copy(update=update, deep=deep)
+        kept = type(self).__new__(type(self))
+        for slot, value in (("__dict__", {**self.__dict__, **update}), ("__pydantic_fields_set__", _NO_FIELDS), ("__pydantic_extra__", None),
+                            ("__pydantic_private__", None), ("left", self.left)):
+            object.__setattr__(kept, slot, value)
+        return kept
+
+    def model_dump(self, **options: Any) -> dict[str, Any]:
+        return self.whole().model_dump(**options)
+
+    def model_dump_json(self, **options: Any) -> str:
+        return self.whole().model_dump_json(**options)
+
+    def __eq__(self, other: object) -> bool:
+        return self is other or (isinstance(other, AgentRun) and self.whole() == (other.whole() if isinstance(other, KeptRun) else other))
+
+    def __iter__(self) -> Iterator[tuple[str, Any]]:
+        return iter(self.whole())
+
+    def __repr__(self) -> str:
+        return repr(self.whole())
+
+    def __reduce__(self) -> tuple:
+        return _itself, (self.whole(),)
+
+
+def _itself(run: AgentRun) -> AgentRun:
+    return run
+
+
+#: Shared by every kept run, which sets none.
+_NO_FIELDS: set[str] = set()
+
+
+@functools.lru_cache(maxsize=256)
+def _whole_record_at(run_id: str, _stamp: FileStamp) -> AgentRun | None:
+    return _read_record(run_id)
+
+
+def _whole_record(run_id: str) -> AgentRun | None:
+    """`run_id`'s record, the ones asked last kept while their file stands: a list shown again reads nothing."""
+    stamp = FileStamp.at(_record_path(run_id))
+    return None if stamp is None else _whole_record_at(run_id, stamp)
+
+
 #: A record cache nobody read for this long is dropped (`_trim_idle_record_cache`).
 RECORD_CACHE_IDLE_SECONDS = 120.0
 _cache_read_at = 0.0
@@ -4481,6 +4581,7 @@ def _stat_cached_record(path: Path | os.DirEntry) -> AgentRun | None:
     if hit is not None and hit[0] == stamp:
         return hit[1]
     run = _read_record(path.name.removesuffix(".json"))
+    run = run if run is None else KeptRun.of(run)
     _RECORD_CACHE[key] = (stamp, run)
     return run
 
