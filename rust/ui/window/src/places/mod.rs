@@ -13,6 +13,7 @@ use crate::sheet::view::{Ground, Room, Sheet};
 use crate::sheet::Place;
 use crate::view::{Galaius, Screen};
 
+mod billing;
 mod making;
 mod pcs;
 
@@ -42,7 +43,7 @@ const fn made<P: Place>(under: &'static str) -> Made {
 pub const CHAT: &str = "#chat";
 
 /// Every place drawn as data; a new one is a line.
-pub const SHEETS: [Made; 2] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS)];
+pub const SHEETS: [Made; 3] = [made::<making::Making>(CHAT), made::<pcs::Pcs>(pcs::PCS), made::<billing::Billing>(billing::SUBSCRIPTIONS)];
 
 /// The page of `address` without what follows it.
 pub fn page_of(address: &str) -> &str {
@@ -122,7 +123,7 @@ mod tests {
 
     #[test]
     fn no_two_places_draw_the_same_page() {
-        let pages = ["#chat", "#chat?new=1", "#chat?project=p&settings=1", "#chat?project=p&files=", "#chat?project=p&team=1", "#data", "#data?pc=m", "#company", "#company/subscriptions", "#prompts", "#agents", "#connectors"];
+        let pages = ["#chat", "#chat?new=1", "#chat?project=p&settings=1", "#chat?project=p&files=", "#chat?project=p&team=1", "#data", "#data?pc=m", "#company", "#company/subscriptions", "#company/subscriptions?add=", "#credits", "#prompts", "#agents", "#connectors"];
         for page in pages {
             assert!(SHEETS.iter().filter(|made| (made.draws)(page)).count() <= 1, "{page}");
         }

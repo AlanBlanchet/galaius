@@ -3,6 +3,7 @@
 
 pub mod ahead;
 pub mod api;
+pub mod billing;
 pub mod client;
 #[cfg(not(target_family = "wasm"))]
 pub mod host;

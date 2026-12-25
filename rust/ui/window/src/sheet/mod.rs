@@ -86,6 +86,15 @@ impl<D: 'static> Read<D> {
         Self { key: key.into(), every: None, ask: Rc::new(ask) }
     }
 
+    /// The same where a server without it is no failure: it says nothing then.
+    pub fn maybe<A: Default + 'static>(key: impl Into<String>, ask: impl Fn(HisReads) -> Pending<Result<A, Error>> + 'static, put: impl Fn(&mut D, A) + 'static) -> Self {
+        let asked = move |reads| -> Pending<Result<A, Error>> {
+            let asked = ask(reads);
+            Box::pin(async move { asked.await.or_else(|error| if matches!(error.status(), Some(403 | 404)) { Ok(A::default()) } else { Err(error) }) })
+        };
+        Self::of(key, asked, put)
+    }
+
     pub fn every(self, seconds: u64) -> Self {
         Self { every: Some(Duration::from_secs(seconds)), ..self }
     }
@@ -198,7 +207,7 @@ pub struct After<D> {
     pub put: Option<Put<D>>,
     pub act: Act<D>,
     /// The fields emptied.
-    pub clears: Vec<&'static str>,
+    pub clears: Vec<String>,
 }
 
 impl<D> Default for After<D> {
@@ -216,8 +225,8 @@ impl<D> After<D> {
         Self { put: Some(Box::new(put)), ..Self::default() }
     }
 
-    pub fn clears(self, clears: &[&'static str]) -> Self {
-        Self { clears: clears.to_vec(), ..self }
+    pub fn clears(self, clears: &[&str]) -> Self {
+        Self { clears: clears.iter().map(|name| (*name).to_owned()).collect(), ..self }
     }
 }
 
@@ -380,6 +389,12 @@ pub struct Meter {
     pub part: f32,
     pub words: String,
     pub tone: Tone,
+}
+
+impl<D> Clone for Key<D> {
+    fn clone(&self) -> Self {
+        Self { words: self.words.clone(), act: self.act.clone(), ..*self }
+    }
 }
 
 pub struct Key<D> {

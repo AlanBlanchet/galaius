@@ -236,7 +236,7 @@ impl<P: Place> Sheet<P> {
                 match sent {
                     Ok(after) => {
                         for name in &after.clears {
-                            if let Some(field) = sheet.written.get(*name) {
+                            if let Some(field) = sheet.written.get(name) {
                                 field.write("", window, cx);
                             }
                         }
@@ -381,6 +381,7 @@ impl<P: Place> Sheet<P> {
         let keys = self.keys(&line.keys, cx);
         let refusal = self.refusal(line.keys.iter().map(|key| &key.act).chain([&line.act]));
         let going = self.going(&line.act);
+        let wraps = narrow && (!line.meters.is_empty() || line.keys.iter().any(|key| !key.small && key.words.chars().count() > LONG));
         let row = div()
             .id(self.id("line"))
             .w_full()
@@ -388,7 +389,7 @@ impl<P: Place> Sheet<P> {
             .px(size.s12)
             .py(size.s8)
             .flex()
-            .when(narrow && (!line.meters.is_empty() || line.keys.iter().any(|key| !key.small && key.words.chars().count() > LONG)), |row| row.flex_wrap())
+            .when(wraps, |row| row.flex_wrap())
             .items_center()
             .gap(size.s12)
             .rounded(size.radius_control)
@@ -403,7 +404,7 @@ impl<P: Place> Sheet<P> {
                     .when(!line.words.is_empty(), |words| words.child(div().flex().flex_wrap().items_center().gap_x(size.s8).text_size(size.caption).line_height(size.caption_line).children(self.words(&line.words)))),
             )
             .when(!line.meters.is_empty(), |row| row.child(div().flex_none().flex().flex_col().items_end().children(line.meters.iter().map(|meter| self.meter(meter)))))
-            .children(self.words(&line.aside).into_iter().map(|word| word.flex_none().max_w(px(if narrow { 160.0 } else { 320.0 })).truncate()))
+            .children(self.words(&line.aside).into_iter().map(|word| word.flex_none().max_w(px(if narrow && !wraps { 160.0 } else { 320.0 })).truncate()))
             .children(keys);
         let row = if leads { self.pressed(row.cursor_pointer().when(!line.lit, |row| row.hover(move |style| style.bg(colour.hover))), &line.act, cx) } else { row };
         let under: Vec<_> = line.under.iter().map(|item| self.item(item, window, cx)).collect();
@@ -453,12 +454,11 @@ impl<P: Place> Sheet<P> {
         let boxed = if field.writing == Writing::Text { div().w_full().rounded(size.radius_control).bg(colour.panel).child(written) } else { div().w_full().h(px(40.0)).flex().items_center().rounded(size.radius_control).border_1().border_color(if field.problem.is_empty() { colour.border_strong } else { colour.danger }).bg(colour.panel).child(written) };
         div()
             .w_full()
-            .max_w(px(field.wide))
             .flex()
             .flex_col()
             .gap(size.s4)
             .when(!field.label.is_empty(), |drawn| drawn.child(div().font_weight(FontWeight::MEDIUM).text_color(colour.text_strong).child(field.label.clone())))
-            .child(boxed)
+            .child(div().w_full().max_w(px(field.wide)).child(boxed))
             .when(!field.problem.is_empty(), |drawn| drawn.child(div().text_size(size.caption).text_color(colour.danger).child(field.problem.clone())))
             .children(self.refusal([&field.enter]).filter(|_| field.writing == Writing::Search))
             .into_any_element()
@@ -506,6 +506,7 @@ impl<P: Place> Sheet<P> {
         let (size, colour) = (self.ground.theme.size, self.ground.theme.colour);
         match item {
             Item::Line(line) => self.line(line, false, window, cx),
+            Item::Words(word) if word.framed => div().flex().child(self.word(word)).into_any_element(),
             Item::Words(word) => self.word(word).into_any_element(),
             Item::Head(words) => div().pt(size.s8).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(words.clone()).into_any_element(),
             Item::Prose(words) => div().w_full().min_w_0().text_color(colour.text).child(TextView::markdown(self.id("prose"), faithful(words)).selectable(true)).into_any_element(),
