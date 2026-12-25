@@ -282,7 +282,7 @@ class SharedServer:
             return None
         if self.verified is None or self.verified[0] != active.path:
             try:
-                endpoint = await asyncio.to_thread(SharedEndpoint.active_elsewhere, self.store, self.settings.start_seconds)
+                endpoint = await asyncio.to_thread(SharedEndpoint.active_elsewhere, self.store, self.settings.start_seconds, switched("native_mcp_relay"))
             except OSError as error:
                 self.refused[active.path] = now
                 _log.warning("the active runtime's MCP server did not answer (%s): clients stay here", error)

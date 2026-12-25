@@ -610,6 +610,28 @@ def test_the_coordinator_reads_which_sites_a_run_shows_natively(told, tmp_path, 
         client.close()
 
 
+def test_a_client_goes_on_with_the_python_server_once_the_native_one_failed(told, endpoint, tmp_path):
+    """Killed under a client, or never able to start: the client is served by the Python one, for as long as it lives."""
+    serving = {**told(), "behind": endpoint["python"]}
+    first, second = Client(serving, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path), None
+    try:
+        first.start()
+        acting(first, PAGE)
+        subprocess.run(["pkill", "-KILL", "-f", f"mcp serve .*{endpoint['python']['socket']}"], check=True)
+        first.call("tools/call", {"name": "agent_list", "arguments": {}})   # may have been on its way to the one that died: refused then
+        assert first.tool("agent_list").startswith("Session conversation-a:") and servers(endpoint)
+        assert "Kept" in acting(first, PAGE)
+        broken = tmp_path / "ahead.json"
+        broken.write_text(announcement().model_dump_json())
+        second = Client({**serving, "start": ["false"], "ahead": str(broken), "socket": str(tmp_path / "s" / "none.sock")}, {"GALAIUS_SESSION_ID": "conversation-b"}, tmp_path)
+        second.start()
+        assert second.tool("agent_list").startswith("Session conversation-b:")
+    finally:
+        first.close()
+        if second is not None:
+            second.close()
+
+
 def test_a_call_longer_than_one_read_reaches_the_server(endpoint, tmp_path):
     """asyncio reads a line of 64 KiB at most by itself: a longer call ended its client's connection."""
     client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)

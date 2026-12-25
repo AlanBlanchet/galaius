@@ -44,6 +44,11 @@ replaced and asked again, each time later.
 
 Both read and write the same files; a run's queue names the one it last went through (`dispatcher_kind`).
 
+`native_for` names the project folders and the runs that use this dispatcher and the MCP programs below while their settings are off
+(`galaius.config.switches.native_here`): the dispatchers' state then holds two, `current` and `native`, each taking the messages of its own
+runs. A native dispatcher found gone with runs handed to it is set aside for `agent_queue.NATIVE_ASIDE_SECONDS`: the Python one takes its runs, from their own queue files, and
+the ones to come.
+
 ## The MCP relay
 
 Each MCP client of a computer (an agent CLI, an editor) runs a relay to the one shared galaius server

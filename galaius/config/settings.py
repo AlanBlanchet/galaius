@@ -424,6 +424,10 @@ class Config(BaseSettings):
     # past `SharedServerSettings.retire_mb`, hands its clients to a fresh one. Off: the Python
     # relay (`galaius.mcp_relay`), and a server that keeps what it grew to. Read when a relay starts, and by the server as it grows.
     native_mcp_relay: bool = False
+    # Where both native programs above are used while their own setting is off: project folders (each with what lies below it,
+    # worktrees included) and run ids, comma-separated. A run's messages go by the folder it works in, a client by the one it
+    # starts in. Empty: nowhere. The two settings on: everywhere, whatever this says.
+    native_for: str = ""
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
     vlm_min_dim: int = VLM_MIN_DIM_DEFAULT
     detection_max_retries: int = 3  # judge-driven re-detection passes to recover missed elements

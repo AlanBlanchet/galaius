@@ -759,6 +759,48 @@ def test_two_runs_queued_at_once_are_drained_by_one_dispatcher_process(monkeypat
     assert not any(agent_queue._state(run_id)["dispatcher_pid"] for run_id in ("r1", "r2")) and agent_queue._hub_change(lambda hubs: hubs) == agent_queue.Hubs()
 
 
+def test_only_the_runs_named_go_to_the_native_dispatcher_and_all_to_the_python_one_once_it_died(monkeypatch, request, tmp_path):
+    """`native_for`: one project tries the native one beside the Python one every other run keeps; one that dies with runs in hand is not
+    started again meanwhile (`NATIVE_ASIDE_SECONDS`)."""
+    ensure, project = agent_queue.ensure_dispatcher_locked, tmp_path / "one"
+    provider = setup_queue(monkeypatch)
+    for run_id, cwd in (("there", project / "below"), ("there2", project), ("else", tmp_path / "one-more"), ("named", tmp_path)):
+        cwd.mkdir(parents=True, exist_ok=True)
+        reg.register(run_id=run_id, pid=999999, provider=provider.name, name=run_id, task="t", agent="tester", cwd=str(cwd))
+    monkeypatch.setenv("GALAIUS_NATIVE_FOR", f"{project}, named")
+    monkeypatch.setattr("galaius.agents.spawn_line.native_program", lambda: "/a/front")
+    monkeypatch.setattr(agent_queue, "answers", lambda *_: True)
+    kinds: dict[int, str] = {}
+    processes: list[subprocess.Popen] = []
+
+    def start(token, native, **_):
+        processes.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]))
+        kinds[processes[-1].pid] = kind = "python" if native is None else "native"
+        return kind, processes[-1]
+
+    def through(run_id: str) -> str:
+        with reg.record_lock(run_id):
+            return kinds[ensure(run_id)]
+
+    monkeypatch.setattr(agent_queue, "_start_hub", start)
+    request.addfinalizer(lambda: [process.kill() for process in processes])
+    assert [through(run_id) for run_id in ("there", "else", "named", "r1", "there2")] == ["native", "python", "native", "python", "native"]
+    assert len(processes) == 2, "one of each, side by side"
+    assert agent_queue.lost_hub() is None
+
+    native = next(process for process in processes if kinds[process.pid] == "native")
+    native.kill()
+    native.wait()
+    assert agent_queue.lost_hub() is not None, "its runs are swept at the next look"
+    assert (through("there"), through("else"), len(processes)) == ("python", "python", 2), "the Python one that serves takes them"
+    agent_queue._hub_change(lambda hubs: hubs.model_copy(update={"native_failed": time.time() - agent_queue.NATIVE_ASIDE_SECONDS}))
+    assert through("named") == "native"
+    monkeypatch.setenv("GALAIUS_NATIVE_FOR", "")
+    with reg.record_lock("there2"):
+        agent_queue._set_dispatcher_locked("there2", None)
+    assert (through("named"), through("there2")) == ("native", "python"), "what it has goes on there, what comes next does not"
+
+
 def test_a_run_its_dispatcher_drained_never_keeps_a_place_in_the_line(monkeypatch):
     """2026-10-21: a deployer run whose queued turn was cancelled while it waited for a place kept that place, first in
     line, held by the PC's dispatcher (which lives on): every resumed turn on the PC waited behind it, 2 places of 6 taken."""

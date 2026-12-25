@@ -49,6 +49,9 @@ pub struct Endpoint {
     /// Its server is the native one (`super::serve`), which answers a client from the announcement its hello carries.
     #[serde(default)]
     native: bool,
+    /// The Python server a native one stands in front of: a client goes on there once the native one broke off or did not answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    behind: Option<Box<Endpoint>>,
 }
 
 impl Endpoint {
@@ -486,6 +489,10 @@ impl<W: Write> Relay<W> {
             Err(error) => {
                 say(&error.to_string());
                 self.phase = Phase::Asleep;
+                if self.step_behind() {
+                    self.open();
+                    return true;
+                }
                 return self.ahead.is_some() && self.held.is_empty(); // tried again at the first request
             }
         };
@@ -698,6 +705,14 @@ impl<W: Write> Relay<W> {
     }
 
     /// False: the relay ends.
+    /// Leaves a native server that failed for the Python one it stood in front of, for as long as this client lives.
+    fn step_behind(&mut self) -> bool {
+        let Some(behind) = self.endpoint.behind.take() else { return false };
+        say(&format!("the native galaius MCP server at {} failed; going on with {}", self.endpoint.socket, behind.socket));
+        self.endpoint = *behind;
+        true
+    }
+
     fn server_ended(&mut self) -> bool {
         self.link = None;
         if let Some(own) = &mut self.own {
@@ -725,6 +740,7 @@ impl<W: Write> Relay<W> {
                 for request in waiting.iter().filter(|asked| asked.request()) {
                     self.tell_client(&request.refused(-32603, "galaius's MCP server connection dropped before answering; the call may or may not have run"));
                 }
+                self.step_behind();
                 let now = Instant::now();
                 self.crashes.retain(|at| now.duration_since(*at) < CRASH_WINDOW);
                 self.crashes.push(now);

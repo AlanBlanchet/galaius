@@ -13,7 +13,7 @@ from typing import NoReturn
 from galaius import mcp_relay
 
 from galaius.agents.limits.ceiling import Ceiling, contained
-from galaius.config.switches import switched
+from galaius.config.switches import native_here, native_somewhere, switched
 from galaius.host.front import answers, front_beside
 from galaius.mcp.announcement import GatewayServed, McpAnnouncement
 from galaius.mcp_relay import Endpoint
@@ -27,13 +27,19 @@ class SharedEndpoint:
     """Where a runtime's shared server listens and how a relay starts it (`galaius.mcp_relay.Endpoint`)."""
 
     @classmethod
-    def of(cls, runtime: Runtime) -> Endpoint:
-        """Where `runtime`'s clients connect: its native server where asked for (`native_mcp_relay`), the Python one behind it, else
-        the Python one."""
+    def of(cls, runtime: Runtime, native: bool) -> Endpoint:
+        """Where a client of `runtime` connects: its native server when `native` programs serve it (`wanted`), the Python one behind
+        it, else the Python one."""
         python = cls.python_of(runtime)
-        if not switched("native_mcp_relay") or (native := front_beside(runtime.python)) is None or not answers(native, "mcp", "serve"):
+        if not native or (native := front_beside(runtime.python)) is None or not answers(native, "mcp", "serve"):
             return python
         return cls.native_of(python, native, runtime.path, *([str(runtime.python), "-I", "-m", f"galaius.mcp.{module}"] for module in ("endpoint", "own_browser")))
+
+    @staticmethod
+    def wanted() -> bool:
+        """Whether this process's client is served by the native programs (`native_mcp_relay`, `native_for`)."""
+        run_id = os.environ.get("GALAIUS_RUN_ID") or os.environ.get("GALAIUS_PARENT_RUN_ID")
+        return native_here("native_mcp_relay", cwd=Path.cwd(), run_id=run_id)
 
     @staticmethod
     def _beside(python: str) -> str:
@@ -47,7 +53,7 @@ class SharedEndpoint:
         what a caller's own browser is opened with there, if it may have one (`own_browser`)."""
         socket = cls._beside(python.socket)
         server = {"socket": socket, "python": python.dumped(), "runtime": str(runtime), "follow": follow, "browser": browser, "score": Ceiling.shared_score()}
-        return Endpoint(socket=socket, start=contained([native, "mcp", "serve", json.dumps(server)], shared=True), log=python.log, native=True)
+        return Endpoint(socket=socket, start=contained([native, "mcp", "serve", json.dumps(server)], shared=True), log=python.log, native=True, behind=python)
 
     @classmethod
     def shown_beside(cls, run: str) -> list[str]:
@@ -62,14 +68,14 @@ class SharedEndpoint:
             return []
 
     @classmethod
-    def active_elsewhere(cls, store: RuntimeStore, wait: float) -> Endpoint | None:
-        """Where the active runtime's clients connect, once its server answers within `wait` (OSError when it does not); None while this
-        runtime is the active one, or the active one has no shared server (an older build)."""
+    def active_elsewhere(cls, store: RuntimeStore, wait: float, native: bool) -> Endpoint | None:
+        """Where the active runtime's clients connect, `native` ones or not (`of`), once its server answers within `wait` (OSError when it
+        does not); None while this runtime is the active one, or the active one has no shared server (an older build)."""
         active = store.active()
         site = active.site_packages
         if active.path == Runtime.own().path or site is None or not (site / "galaius" / "server" / "shared.py").is_file():
             return None
-        endpoint = cls.of(active)
+        endpoint = cls.of(active, native)
         endpoint.connect(wait).close()
         return endpoint
 
@@ -87,7 +93,7 @@ class SharedEndpoint:
     def for_client(cls, runtime: Runtime) -> Endpoint:
         """`runtime`'s endpoint with what to answer ahead while its server starts: its announcement with
         this client's tools (`McpAnnouncement.as_served`, read in the client's own environment)."""
-        endpoint = cls.of(runtime)
+        endpoint = cls.of(runtime, cls.wanted())
         site = runtime.site_packages
         announced = None if site is None else McpAnnouncement.installed(site)
         if announced is not None:
@@ -113,9 +119,9 @@ class SharedEndpoint:
 
     @classmethod
     def program(cls, runtime: Runtime) -> list[str]:
-        """What a relay to `runtime`'s server runs: that runtime's native one where asked for (`native_mcp_relay`), else the
+        """What a relay to `runtime`'s server runs: that runtime's native one where asked for (`wanted`), else the
         standard library alone, run as a file (`-I -S`: no package of this process stays loaded)."""
-        if switched("native_mcp_relay") and (native := front_beside(runtime.python)) is not None and answers(native, "mcp", "relay"):
+        if cls.wanted() and (native := front_beside(runtime.python)) is not None and answers(native, "mcp", "relay"):
             return [native, "mcp", "relay"]
         return [str(runtime.python), "-I", "-S", mcp_relay.__file__]
 
@@ -131,7 +137,8 @@ class SharedEndpoint:
 
 if __name__ == "__main__":
     try:
-        found = SharedEndpoint.active_elsewhere(RuntimeStore.default(), 60.0)
+        # Asked by a native server for its own clients: native ones for as long as any is wanted.
+        found = SharedEndpoint.active_elsewhere(RuntimeStore.default(), 60.0, native_somewhere("native_mcp_relay"))
     except OSError as error:
         sys.exit(f"the active runtime's MCP server did not answer ({error}): clients stay here")
     print("null" if found is None else json.dumps(found.dumped()))

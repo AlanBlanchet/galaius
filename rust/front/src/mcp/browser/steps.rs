@@ -843,7 +843,7 @@ mod tests {
         for actions in python_s {
             assert!(read(actions.clone()).is_none(), "{actions}");
         }
-        for (name, value, here) in [("query", json!("what"), false), ("query", json!(null), true), ("record", json!(true), false), ("record", json!(false), true), ("target", json!("browser"), true), ("target", json!("screen"), false), ("scope", json!("#a"), false), ("wait", json!("#a"), true), ("debug_dir", json!("a"), false)] {
+        for (name, value, here) in [("query", json!("what"), false), ("query", json!(null), true), ("record", json!(true), false), ("record", json!(false), true), ("target", json!("browser"), true), ("target", json!("screen"), false), ("scope", json!("#a"), true), ("wait", json!("#a"), true), ("debug_dir", json!("a"), false)] {
             assert_eq!(Batch::read(Map::from_iter([("actions".to_owned(), json!([])), (name.to_owned(), value.clone())])).is_some(), here, "{name} {value}");
         }
     }

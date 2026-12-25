@@ -86,20 +86,24 @@ NOT_CONNECTED = frozenset({errno.ENOTCONN, getattr(errno, "WSAENOTCONN", errno.E
 
 class Endpoint:
     """Where a runtime's shared server listens (`socket`), how to start it (`start`, run detached),
-    where its output goes (`log`), what to answer ahead while it starts (`ahead`: a file, or None) and whether it is the native
-    one (`native`), which a native relay hands its announcement to."""
+    where its output goes (`log`), what to answer ahead while it starts (`ahead`: a file, or None), whether it is the native
+    one (`native`), which a native relay hands its announcement to, and the Python one behind that (`behind`), where such a relay goes
+    on once the native one failed."""
 
-    def __init__(self, socket: str, start: list[str], log: str, ahead: str | None = None, native: bool = False) -> None:
-        self.socket, self.start, self.log, self.ahead, self.native = socket, start, log, ahead, native
+    def __init__(self, socket: str, start: list[str], log: str, ahead: str | None = None, native: bool = False, behind: "Endpoint | None" = None) -> None:
+        self.socket, self.start, self.log, self.ahead, self.native, self.behind = socket, start, log, ahead, native, behind
 
     @classmethod
     def parsed(cls, raw: str | dict) -> "Endpoint":
         data = json.loads(raw) if isinstance(raw, str) else raw
-        return cls(socket=data["socket"], start=list(data["start"]), log=data["log"], ahead=data.get("ahead"), native=bool(data.get("native")))
+        behind = data.get("behind")
+        return cls(socket=data["socket"], start=list(data["start"]), log=data["log"], ahead=data.get("ahead"), native=bool(data.get("native")),
+                   behind=None if behind is None else cls.parsed(behind))
 
     def dumped(self) -> dict:
         """As a relay reads it; `keeps`: `STARTER` and `STARTER_PREFIXES`, for the native relay."""
         return {"socket": self.socket, "start": self.start, "log": self.log, "ahead": self.ahead, "native": self.native,
+                "behind": None if self.behind is None else self.behind.dumped(),
                 "keeps": [*sorted(STARTER), *(f"{prefix}*" for prefix in STARTER_PREFIXES)]}
 
     @staticmethod
