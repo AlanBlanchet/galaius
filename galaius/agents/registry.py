@@ -4740,8 +4740,10 @@ class _Listing:
             self._put(name, None)
         for name, run in found.items():
             self._put(name, run)
-        self.listed_at = listed_at
+        first, self.listed_at = self.listed_at is None, listed_at
         self.keep()
+        if first:
+            return_free_memory()   # what reading them all left behind
 
     def keep(self) -> None:
         """What it holds written for the next process, once worth it (`KeptRuns`)."""

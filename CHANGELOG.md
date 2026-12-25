@@ -6,7 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
-- Listing the agents of a computer with a long history takes far less time and memory, in every galaius process that does it. What each ended run reads as is kept in one file beside the records, and its long parts are read from its record when asked. On 8,120 runs: a process's first look 0.9 s instead of 13.6 s, and 87 MB instead of 298 MB. The records themselves are as before.
+- Listing the agents of a computer with a long history takes far less time and memory, in every galaius process that does it. What each ended run reads as is kept in one file beside the records, and its long parts are read from its record when asked. On 8,120 runs: a process's first look 0.9 s instead of 13.6 s, and 45 MB instead of 298 MB. The records themselves are as before.
 - On Linux, each agent or editor can reach galaius's tools through the native program, a few MB, and the shared Python server, once it grew past 450 MB, hands its clients to a fresh one started beforehand: `galaius config set native_mcp_relay true`, and `false` to go back. Off by default; read when a client starts.
 - The desktop app on Linux: a file dropped anywhere on the window goes into the message you are writing, as in a browser. Before, the page was given the file's address and no file, so nothing was attached.
 - A step of an agent is said by the sentence the agent wrote for it, however long its command is. Before, a command past 300 characters cut that sentence off and the raw command showed instead.
