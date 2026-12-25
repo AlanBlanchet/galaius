@@ -759,6 +759,24 @@ def test_two_runs_queued_at_once_are_drained_by_one_dispatcher_process(monkeypat
     assert not any(agent_queue._state(run_id)["dispatcher_pid"] for run_id in ("r1", "r2")) and agent_queue._hub_change(lambda hubs: hubs) == agent_queue.Hubs()
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the native program is used on Linux")
+@pytest.mark.parametrize(("switch", "failed", "native"), [("true", None, True), ("true", 0.0, False), ("false", None, False)])
+def test_a_python_dispatcher_becomes_the_native_one_only_where_every_run_goes_there(monkeypatch, tmp_path, switch, failed, native):
+    """The dispatcher's own process, `--serve TOKEN`: one an older galaius starts takes the native one's place, never one set aside."""
+    home = Path.home() / "agents"
+    front = home / "galaius-front"
+    home.mkdir(parents=True, exist_ok=True)
+    front.write_text('#!/bin/sh\nif [ $# = 2 ]; then echo "usage: $1 $2 TOKEN" >&2; exit 2; fi\necho native "$1" "$2" "$3"\n')
+    front.chmod(0o755)
+    monkeypatch.setenv("GALAIUS_AGENTS_DIR", str(home))
+    monkeypatch.setenv("GALAIUS_AGENT_NATIVE_DISPATCHER", switch)
+    agent_queue._hub_change(lambda hubs: hubs.model_copy(update={"native_failed": None if failed is None else time.time() - failed}))
+    code = ("import sys\nfrom galaius.agents import agent_queue, spawn_line\n"
+            f"spawn_line.native_program = lambda: {str(front)!r}\nagent_queue.serve = lambda *_: print('python')\nagent_queue.main()")
+    said = subprocess.run([sys.executable, "-P", "-c", code, "--serve", "token"], capture_output=True, text=True, env=dict(os.environ), timeout=120)
+    assert said.stdout.split()[:4] == (["native", "hub", "serve", "token"] if native else ["python"]), said.stderr[-1500:]
+
+
 def test_only_the_runs_named_go_to_the_native_dispatcher_and_all_to_the_python_one_once_it_died(monkeypatch, request, tmp_path):
     """`native_for`: one project tries the native one beside the Python one every other run keeps; one that dies with runs in hand is not
     started again meanwhile (`NATIVE_ASIDE_SECONDS`)."""
