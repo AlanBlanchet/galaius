@@ -14,6 +14,7 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::api::{Bootstrap, FirstPage, OldPage, StreamPage};
 use crate::platform::{Call, Kept, Pending, Platform, Reply, Store};
@@ -166,6 +167,11 @@ impl Session {
 
     pub fn lives(&self) -> bool {
         self.expires_at > Utc::now()
+    }
+
+    /// Tells this session from every other without saying it; None: the browser holds it, and nothing here tells whose it is.
+    pub fn mark(&self) -> Option<String> {
+        (!self.token.is_empty()).then(|| URL_SAFE_NO_PAD.encode(&Sha256::digest(self.token.as_bytes())[..16]))
     }
 
     /// A new sign-in, kept for the next start. Whoever it is of, nothing the one before was shown stays.
@@ -375,6 +381,11 @@ impl<P: Platform> Client<P> {
         Self { kept_only: true, ..self.clone() }
     }
 
+    /// The session its server last answered (`Session::mark`).
+    pub fn mark(&self) -> Option<String> {
+        self.session.borrow().mark()
+    }
+
     /// Whose account it is, as far as it is known.
     pub fn owner(&self) -> Option<String> {
         self.shelf.borrow().as_ref().map(|shelf| shelf.owner().to_owned())
@@ -480,6 +491,10 @@ impl<P: Platform> Client<P> {
             // Taken once the server has answered it: what a write proves itself with comes with that first read.
             let next = Self::of(self.platform.clone(), kept);
             next.open().await?;
+            // Another account's: nothing of what this one shows is its own, so it ends here as a session that is over does.
+            if self.owner().is_some_and(|owner| next.owner().as_deref() != Some(owner.as_str())) {
+                return Err(Error::SignedOut);
+            }
             self.session.replace(next.session.borrow().clone());
         }
         Ok(())
@@ -598,17 +613,18 @@ mod tests {
         assert_eq!(back, session);
     }
 
-    /// A place whose session another program keeps, and the cookies sent from it: the server takes the token `new` alone.
+    /// A place whose session another program keeps, and the cookies sent from it: the server takes the tokens `new`, and
+    /// `other` of another account.
     #[derive(Clone, Default)]
     struct Lodger(std::sync::Arc<std::sync::Mutex<(Option<Session>, Vec<String>)>>);
 
     impl crate::platform::Transport for Lodger {
         fn call<T: Send + 'static>(&self, call: Call, read: impl FnOnce(Reply) -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
             let cookie = call.headers.iter().find(|(name, _)| *name == "cookie").map(|(_, value)| value.clone()).unwrap_or_default();
-            let known = cookie == "name=new";
+            let (known, id) = (cookie == "name=new" || cookie == "name=other", if cookie == "name=other" { "b" } else { "a" });
             self.0.lock().unwrap().1.push(cookie);
-            let body = br#"{"account":{"account_id":"a","email":"a@example.com"},"workspaces":[],"current_workspace_id":"w","csrf_token":"proof","session_expires_at":"2030-01-01T00:00:00Z"}"#;
-            let answer = read(Reply { status: if known { 200 } else { 401 }, body: if known { body.to_vec() } else { Vec::new() }, cookies: None, version: None });
+            let body = format!(r#"{{"account":{{"account_id":"{id}","email":"a@example.com"}},"workspaces":[],"current_workspace_id":"w","csrf_token":"proof","session_expires_at":"2030-01-01T00:00:00Z"}}"#);
+            let answer = read(Reply { status: if known { 200 } else { 401 }, body: if known { body.into_bytes() } else { Vec::new() }, cookies: None, version: None });
             Box::pin(std::future::ready(answer))
         }
     }
@@ -688,6 +704,12 @@ mod tests {
         place.0.lock().unwrap().1.clear();
         let entered = Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, Some(waited), |_| {});
         assert!(entered.now_or_never().unwrap().is_ok() && place.0.lock().unwrap().1.iter().all(|sent| sent == "name=new"));
+        // Another account signed in beside this window: its session answers nothing of what this one shows, and is not taken.
+        let mine = Client::of(place.clone(), named("new"));
+        assert!(mine.open().now_or_never().unwrap().is_ok());
+        place.0.lock().unwrap().0 = Some(named("other"));
+        assert_eq!(ask(&mine).now_or_never().unwrap().unwrap_err(), Error::SignedOut);
+        assert_eq!((mine.owner().as_deref(), mine.mark()), (Some("a"), named("new").mark()));
         // Over for good: nothing of the kept session is forgotten here (`Lodger::remove` would panic).
         place.0.lock().unwrap().0 = Some(named("gone"));
         assert!(Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, None, |_| {}).now_or_never().unwrap().is_err());

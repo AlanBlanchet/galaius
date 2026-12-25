@@ -63,6 +63,11 @@ impl<P: Platform, C: Clock> Reads<P, C> {
         (&self.owner, &self.workspace) == (&other.owner, &other.workspace)
     }
 
+    /// The session its server last answered (`Session::mark`).
+    pub fn mark(&self) -> Option<String> {
+        self.client.mark()
+    }
+
     pub fn workspace(&self) -> &str {
         &self.workspace
     }

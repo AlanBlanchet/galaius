@@ -339,7 +339,7 @@ impl Galaius {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, here: Here, worn: Worn, theme: Theme, bench: Option<Bench>) -> Self {
         let server = here.server();
         // A kept session draws the window at once: what it showed last time (its reads refresh it), never a sign-in card.
-        let state = if here.session(&server).is_some() { State::starting(Snapshot::load(&here, &server)) } else { State::default() };
+        let state = here.session(&server).map_or_else(State::default, |session| State::starting(Snapshot::of_session(&here, &server, &session)));
         let language = language_of(&state).unwrap_or_else(|| here.language());
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(language.search()));
         cx.subscribe(&search, |view, search, event: &InputEvent, cx| {
@@ -376,7 +376,7 @@ impl Galaius {
             cx.background_executor().timer(SNAPSHOT_EVERY).await;
             let kept = this.update(cx, |view, _| {
                 let due = std::mem::take(&mut view.snapshot_due) && view.state.phase == Phase::Ready;
-                due.then(|| (view.state.snapshot(), view.here, view.server.clone()))
+                due.then(|| (Snapshot { session: view.reads.as_ref().and_then(HisReads::mark), ..view.state.snapshot() }, view.here, view.server.clone()))
             });
             match kept {
                 Ok(Some((snapshot, here, server))) => cx.background_executor().spawn(async move { drop(snapshot.save(&here, &server)) }).detach(),
@@ -650,6 +650,10 @@ impl Galaius {
         }
         self.lanes.clear();
         self.sign_in_page = None;
+        if again {
+            // Whoever signs in next: nothing of this one stands meanwhile.
+            self.state.phase = Phase::SigningIn;
+        }
         // Known here: his reads leave now, beside the check, and not one round trip after it.
         let his = self.state.workspace.clone().zip(self.state.account.as_ref().map(|account| account.account_id.clone())).filter(|_| !again);
         let resumed = his.and_then(|(workspace, account)| {
@@ -665,9 +669,29 @@ impl Galaius {
         self.check(again, resumed, cx);
     }
 
+    /// Whether the session kept is another than the one of `mark`, which this window reads with.
+    fn changed(&self, mark: Option<String>) -> bool {
+        mark.is_some_and(|mark| self.here.session(&self.server).and_then(|kept| kept.mark()).is_some_and(|kept| kept != mark))
+    }
+
+    /// He comes back to this window.
+    pub(crate) fn comes_back(&mut self, cx: &mut Context<Self>) {
+        if self.checking.is_none() && self.changed(self.reads.as_ref().and_then(HisReads::mark)) {
+            self.lanes.clear();
+            self.check(false, None, cx);
+            cx.notify();
+        }
+    }
+
     /// Whether the session holds, and whose it is. `resumed`: what already reads with it.
     fn check(&mut self, again: bool, resumed: Option<Client<Here>>, cx: &mut Context<Self>) {
         self.checking = Some(false);
+        // The session was changed beside this window (the web page has one too): what stands may be another account's, so
+        // nothing does until the server says who he is.
+        let resumed = resumed.filter(|client| !self.changed(client.mark()));
+        if self.changed(self.reads.as_ref().and_then(HisReads::mark)) {
+            self.state.phase = Phase::SigningIn;
+        }
         // The page that asks him, shown and opened again on demand.
         let (page, asked) = async_channel::unbounded();
         cx.spawn(async move |view, cx| {
@@ -693,6 +717,12 @@ impl Galaius {
                             drop(view.state.apply(Event::SignedIn(bootstrap)));
                             view.list_changed(cx);
                             return cx.notify();
+                        }
+                        // Nothing stands yet: what was shown to the one the server now names may.
+                        if view.state.account.is_none() {
+                            if let Some(shown) = Snapshot::of_person(&view.here, &view.server, &bootstrap) {
+                                view.state.recall(shown);
+                            }
                         }
                         view.reads = Some(Reads::new(client, Timer(cx.background_executor().clone()), bootstrap.current_workspace_id.clone()));
                         view.receive(Event::SignedIn(bootstrap), cx);

@@ -7,10 +7,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{Account, Bootstrap, Channel, Conversation, ItemKind, RunState, TranscriptItem, TranscriptPage};
-use crate::client::{Error, LIST_PAGE};
+use crate::client::{Error, Server, Session, LIST_PAGE};
 use crate::lists::Named;
 use crate::merge;
-use crate::platform::Kept;
+use crate::platform::{Kept, Store};
 use crate::stream::Update;
 
 /// The conversations opened lately whose lines are kept: opened again, they show at once while the stream is read.
@@ -76,6 +76,23 @@ pub struct Snapshot {
     pub total: Option<u64>,
     pub selected: Option<String>,
     pub held: Vec<Held>,
+    /// The session it was shown with (`Session::mark`): the only one it is shown to before its server says whose it is.
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
+impl Snapshot {
+    /// What stands at once for `session`: only what was shown with that very one. A web page beside this program may have
+    /// put another account's in its place.
+    pub fn of_session(store: &impl Store, server: &Server, session: &Session) -> Option<Self> {
+        let mark = session.mark()?;
+        Self::load(store, server).filter(|shown| shown.session.as_deref() == Some(mark.as_str()))
+    }
+
+    /// What stands once the server has said who he is.
+    pub fn of_person(store: &impl Store, server: &Server, who: &Bootstrap) -> Option<Self> {
+        Self::load(store, server).filter(|shown| shown.workspace.as_deref() == Some(who.current_workspace_id.as_str()) && shown.account.as_ref().is_some_and(|account| account.account_id == who.account.account_id))
+    }
 }
 
 /// Kept beside the session it was shown with (readable by its user alone), so it is never shown under another settings
@@ -251,7 +268,15 @@ impl State {
             total: self.total,
             selected: self.selected.clone(),
             held,
+            session: None,
         }
+    }
+
+    /// His list as an earlier start left it, nothing being shown yet.
+    pub fn recall(&mut self, snapshot: Snapshot) {
+        (self.account, self.workspace) = (snapshot.account, snapshot.workspace);
+        (self.conversations, self.total) = (snapshot.conversations, snapshot.total);
+        self.held = snapshot.held.into_iter().take(HELD).collect();
     }
 
     /// `run` opened from another screen, which names it `title`.
@@ -904,6 +929,36 @@ mod tests {
             assert!(other.conversations.is_empty() && other.selected.is_none() && other.lines.is_empty());
         }
         assert_eq!(State::starting(None).phase, Phase::Starting);
+    }
+
+    #[test]
+    fn a_start_shows_the_last_snapshot_to_the_session_it_was_shown_with_alone() {
+        #[derive(Clone, Default)]
+        struct One(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Store for One {
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                Some(self.0.lock().unwrap().clone())
+            }
+            fn write(&self, _: &str, bytes: &[u8]) -> std::io::Result<()> {
+                *self.0.lock().unwrap() = bytes.into();
+                Ok(())
+            }
+            fn remove(&self, _: &str) {}
+            fn clear(&self, _: &str, _: std::time::Duration) {}
+        }
+        let (store, server) = (One::default(), Server::from("https://galaius.example"));
+        let with = |token: &str| Session { token: token.into(), ..Session::of_page(&server) };
+        let account = |id: &str| Account { account_id: id.into(), email: "x@example.com".into(), display_name: None, locale: None };
+        let who = |id: &str| Bootstrap { account: account(id), workspaces: vec![], current_workspace_id: "w".into(), csrf_token: String::new(), session_expires_at: Utc::now() };
+        let shown = |session: Option<String>| Snapshot { session, account: Some(account("me")), workspace: Some("w".into()), ..State::default().snapshot() };
+        shown(with("one").mark()).save(&store, &server).unwrap();
+        assert!(!String::from_utf8(store.0.lock().unwrap().clone()).unwrap().contains("one"), "the session itself is not written");
+        // Renewed or another account's, a session tells by itself of no one: the server's word is waited for.
+        assert_eq!(["one", "two", ""].map(|token| Snapshot::of_session(&store, &server, &with(token)).is_some()), [true, false, false]);
+        assert_eq!(["me", "you"].map(|id| Snapshot::of_person(&store, &server, &who(id)).is_some()), [true, false]);
+        // One written before sessions were told apart, and one shown with none.
+        shown(None).save(&store, &server).unwrap();
+        assert!(Snapshot::of_session(&store, &server, &with("")).is_none());
     }
 
     #[test]
