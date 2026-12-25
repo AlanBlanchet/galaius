@@ -55,7 +55,7 @@ impl Seen {
 }
 
 /// Playwright's selector for an accessible name, a role when one is given (`get_by_role`, `get_by_text`).
-fn by_name(name: &str, role: Option<&str>, exact: bool) -> String {
+pub fn by_name(name: &str, role: Option<&str>, exact: bool) -> String {
     let end = if exact { 's' } else { 'i' };
     match role {
         Some(role) => format!("internal:role={role}[name=\"{}\"{end}]", name.replace('\\', "\\\\").replace('"', "\\\"")),
@@ -180,10 +180,51 @@ impl Session {
         Ok((Seen { url, title, text: first(&text, TEXT_MAX).to_owned(), focus }, png))
     }
 
-    fn screenshot(&mut self) -> Result<Vec<u8>, Fault> {
+    pub fn screenshot(&mut self) -> Result<Vec<u8>, Fault> {
         let timeout = self.timeout()?;
         let answer = self.on_page("screenshot", &json!({"type": "png", "timeout": timeout}), "Page.screenshot")?;
         pixels(&answer, "Page.screenshot")
+    }
+
+    /// The same once the page stopped moving.
+    pub fn settled_shot(&mut self, selector: &str) -> Result<Vec<u8>, Fault> {
+        self.settle()?;
+        self.element_shot(selector)
+    }
+
+    /// What the one element `selector` means is: its tag, its words, its box.
+    pub fn portrait(&mut self, selector: &str) -> Result<String, Fault> {
+        let found = plain(&self.on_element(selector, "e => [e.tagName.toLowerCase(), e.innerText === undefined ? null : e.innerText]", &Value::Null)?);
+        let Some(text) = found[1].as_str() else { return Err(Fault::Said("Locator.inner_text: Error: Node is not an HTMLElement".to_owned())) };
+        let mut said = format!("{}: {}", found[0].as_str().unwrap_or_default(), quoted(first(text, 200)));
+        if let Some((x, y, width, height)) = self.boxed(selector, false)? {
+            said.push_str(&format!(" ({width:.0}x{height:.0} at {x:.0},{y:.0})"));
+        }
+        Ok(said)
+    }
+
+    /// The middle of the first element `selector` matches, brought into view; None: it has no box.
+    pub fn centre(&mut self, selector: &str) -> Result<Option<(f64, f64)>, Fault> {
+        Ok(self.boxed(&nth(selector, 0), true)?.map(|(x, y, width, height)| (x + width / 2.0, y + height / 2.0)))
+    }
+
+    fn boxed(&mut self, selector: &str, into_view: bool) -> Result<Option<(f64, f64, f64, f64)>, Fault> {
+        let (timeout, api) = (self.timeout()?, if into_view { "Locator.scroll_into_view_if_needed" } else { "Locator.bounding_box" });
+        let found = self.frame("waitForSelector", &json!({"selector": selector, "strict": true, "state": "attached", "timeout": timeout}), api)?;
+        let element = found["element"]["guid"].as_str().unwrap_or_default().to_owned();
+        let shown = if into_view { self.ask(&element, "scrollIntoViewIfNeeded", &json!({"timeout": timeout}), api).map(drop) } else { Ok(()) };
+        let found = shown.and_then(|()| self.ask(&element, "boundingBox", &json!({}), "Locator.bounding_box"));
+        unless_stopped(self.ask(&element, "dispose", &json!({}), api), Value::Null)?;
+        let place = found?["value"].take();
+        Ok((|| Some((place["x"].as_f64()?, place["y"].as_f64()?, place["width"].as_f64()?, place["height"].as_f64()?)))())
+    }
+
+    /// A line to the browser's own protocol on this page (`BrowserContext.new_cdp_session`).
+    pub fn protocol(&mut self) -> Result<String, Fault> {
+        let (page, _) = self.page()?;
+        let context = self.context_guid()?;
+        let opened = self.ask(&context, "newCDPSession", &json!({"page": {"guid": page}}), "BrowserContext.new_cdp_session")?;
+        opened["session"]["guid"].as_str().map(str::to_owned).ok_or_else(super::session::closed)
     }
 
     /// The picture of the one element `selector` means (`Locator.screenshot`).

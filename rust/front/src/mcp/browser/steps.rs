@@ -2,13 +2,14 @@
 //! otherwise than these, is the Python server's: it runs them all, or says what is wrong with it.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use super::page::by_name;
 use super::picture::Framing;
 use super::session::{Fault, Session};
 use super::value::{first, float_text, number_text, quoted, rendered};
@@ -109,6 +110,7 @@ enum Act {
         duration: f64,
     },
     Screenshot {
+        selector: Option<String>,
         path: Option<String>,
         region: Option<(i64, i64, i64, i64)>,
         max_width: Option<u32>,
@@ -176,6 +178,33 @@ enum Act {
         action: Dialog,
         prompt_text: Option<String>,
     },
+    UploadFile {
+        selector: String,
+        path: PathBuf,
+    },
+    Press(Press),
+}
+
+/// The pointer held down on a target, then let go (`models.PressAction`): the mouse, or a finger where the page takes touch.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Press {
+    selector: Option<String>,
+    x: Option<i64>,
+    y: Option<i64>,
+    name: Option<String>,
+    role: Option<String>,
+    #[serde(default = "one")]
+    hold: f64,
+    #[serde(default)]
+    button: Button,
+    #[serde(default = "yes")]
+    long_press: bool,
+    move_to: Option<(i64, i64)>,
+    move_at: Option<f64>,
+    #[serde(default)]
+    capture: bool,
+    path: Option<String>,
 }
 
 fn one() -> f64 {
@@ -210,6 +239,8 @@ impl Act {
             Self::WaitFor { .. } => "wait_for",
             Self::EmulateDevice { .. } => "emulate_device",
             Self::HandleDialog { .. } => "handle_dialog",
+            Self::UploadFile { .. } => "upload_file",
+            Self::Press(_) => "press",
         }
     }
 
@@ -217,7 +248,17 @@ impl Act {
     fn holds(&self) -> bool {
         match self {
             Self::Sleep { duration } => *duration > 0.0 && *duration <= 300.0,
-            Self::Screenshot { region, max_width, .. } => region.is_none_or(|(_, _, width, height)| width > 0 && height > 0) && *max_width != Some(0),
+            // Of an element, cut or shrunk to no size of its own: the Python server says what of it is not said there.
+            Self::Screenshot { selector, region, max_width, .. } => {
+                region.is_none_or(|(_, _, width, height)| width > 0 && height > 0) && *max_width != Some(0) && (selector.is_none() || region.is_none() && max_width.is_none())
+            }
+            Self::UploadFile { path, .. } => path.is_absolute() && !path.is_dir(),
+            Self::Press(press) => {
+                one_target(press.selector.is_some(), press.x.is_some(), press.y.is_some(), press.name.is_some(), press.role.is_some())
+                    && press.hold > 0.0
+                    && press.hold <= 30.0
+                    && press.move_at.is_none_or(|at| press.move_to.is_some() && (0.0..=press.hold).contains(&at))
+            }
             Self::Click { selector, x, y, name, role, .. } | Self::Hover { selector, x, y, name, role } => {
                 one_target(selector.is_some(), x.is_some(), y.is_some(), name.is_some(), role.is_some())
             }
@@ -234,6 +275,8 @@ impl Act {
     fn selector(&self) -> Option<&str> {
         match self {
             Self::Click { selector, .. } | Self::Hover { selector, .. } | Self::TypeText { selector, .. } | Self::Scroll { selector, .. } | Self::WaitFor { selector, .. } => selector.as_deref(),
+            Self::UploadFile { selector, .. } => Some(selector),
+            Self::Press(press) => press.selector.as_deref(),
             _ => None,
         }
     }
@@ -354,7 +397,13 @@ impl Run<'_> {
                 self.report(number, step, &format!("armed: the next dialog will be {action}ed{answer}"));
                 wait(self.on)
             }
-            Act::Screenshot { path, region, max_width, return_image } => {
+            Act::Screenshot { selector: Some(selector), path, return_image, .. } => {
+                wait(self.on)?;
+                let said = self.element(selector, path.as_deref(), *return_image)?;
+                self.report(number, step, &said);
+                Ok(())
+            }
+            Act::Screenshot { path, region, max_width, return_image, .. } => {
                 wait(self.on)?;
                 let framing = Framing { region: *region, max_width: *max_width, max_height: None };
                 let said = self.screenshot(framing, path.as_deref(), *return_image)?;
@@ -398,7 +447,9 @@ impl Run<'_> {
                     _ => None,
                 };
                 let (before, _) = self.on.see(false)?;
+                let mut told = String::new();
                 match (act, named) {
+                    (Act::Press(press), _) => told = self.press(press).or_else(|fault| self.explained(act, fault))?,
                     (Act::Click { name: Some(name), role, button, .. }, _) => {
                         let selector = self.on.named(name, role.as_deref())?;
                         self.on.click(&selector, button.name())?;
@@ -409,10 +460,10 @@ impl Run<'_> {
                 wait(self.on)?;
                 let (after, _) = self.on.see(false)?;
                 let pressed = match act {
-                    Act::Click { button, .. } if *button != Button::Left => format!("{}-clicked: ", button.name()),
+                    Act::Click { button, .. } | Act::Press(Press { button, .. }) if *button != Button::Left => format!("{}-clicked: ", button.name()),
                     _ => String::new(),
                 };
-                self.report(number, step, &format!("{pressed}{}", before.changed(&after)));
+                self.report(number, step, &format!("{pressed}{}{told}", before.changed(&after)));
                 Ok(())
             }
         }
@@ -447,6 +498,17 @@ impl Run<'_> {
                     self.on.on_page("mouseWheel", &json!({"deltaX": across, "deltaY": down}), "Mouse.wheel")?;
                 }
                 Ok(())
+            }
+            Act::UploadFile { selector, path } => {
+                if let Err(error) = std::fs::metadata(path) {
+                    let number = error.raw_os_error().unwrap_or_default();
+                    let said = error.to_string();
+                    let said = said.split(" (os error").next().unwrap_or_default();
+                    return Err(Fault::Said(format!("[Errno {number}] {said}: {}", quoted(&path.to_string_lossy()))));
+                }
+                let timeout = self.on.timeout()?;
+                let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+                self.on.frame("setInputFiles", &json!({"selector": selector, "strict": true, "timeout": timeout, "localPaths": [path]}), "Locator.set_input_files").map(drop)
             }
             Act::KeyPress { key } => self.on.on_page("keyboardPress", &json!({"key": key}), "Keyboard.press").map(drop),
             _ => Ok(()),
@@ -497,6 +559,64 @@ impl Run<'_> {
         let (method, field, api) = if clear_first { ("fill", "value", "Locator.fill") } else { ("type", "text", "Locator.type") };
         params[field] = text.into();
         self.on.frame(method, &params, api).map(drop)
+    }
+
+    /// A picture of the one element `selector` matches, and what it is (`capture._element_screenshot`).
+    fn element(&mut self, selector: &str, path: Option<&str>, shown: bool) -> Result<String, Fault> {
+        match self.on.count(selector)? {
+            0 => return Ok(format!("No element matches '{selector}'")),
+            1 => {}
+            count => return Ok(format!("'{selector}' matches {count} elements — use get_interactive_elements and element for precision")),
+        }
+        let mut said = self.on.portrait(selector)?;
+        let png = match self.on.settled_shot(selector) {
+            Err(Fault::Stopped) => return Err(Fault::Stopped),
+            Err(fault) => return Ok(format!("Cannot screenshot element: {}", fault.text())),
+            Ok(png) => png,
+        };
+        if let Some(path) = path {
+            let saved = saved(&self.on.settings()?.out, path, &png).map_err(|error| Fault::Said(error.to_string()))?;
+            said.push_str(&format!("\nSaved to {} ({} bytes)", saved.display(), png.len()));
+        }
+        if shown {
+            self.pictures.push(Picture { png, framing: Framing::default() });
+            said.push_str(&format!("  [picture {}]", self.pictures.len()));
+        }
+        Ok(said)
+    }
+
+    /// Holds the pointer as asked and lets it go, whatever happened meanwhile; what to say of it after what changed.
+    fn press(&mut self, press: &Press) -> Result<String, Fault> {
+        let at = match (press.x, press.y) {
+            (Some(x), Some(y)) => (x as f64, y as f64),
+            _ => {
+                let selector = match (&press.selector, &press.name) {
+                    (Some(selector), _) => selector.clone(),
+                    (None, name) => by_name(name.as_deref().unwrap_or_default(), Some(press.role.as_deref().unwrap_or("button")), false),
+                };
+                self.on.centre(&selector)?.ok_or_else(|| Fault::Said("press target has no layout box — is it visible?".to_owned()))?
+            }
+        };
+        let finger = self.on.evaluate("navigator.maxTouchPoints > 0", &Value::Null)?["b"] == true;
+        if finger && press.button != Button::Left {
+            return Err(Fault::Said("a touch has no buttons: use button=left, or a context without touch".to_owned()));
+        }
+        let mut hand = Hand::down(self.on, press.button, at, finger)?;
+        let held = hand.hold(press, at);
+        let (long, frame) = held.as_ref().map_or((false, None), |(long, frame)| (*long, frame.clone()));
+        let up = hand.up(long || held.is_err());
+        held.and(up)?;
+        let mut said = if long { "\n  result: long press: contextmenu sent, touch cancelled".to_owned() } else { String::new() };
+        if let Some(png) = frame {
+            if let Some(path) = &press.path {
+                let saved = saved(&self.on.settings()?.out, path, &png).map_err(|error| Fault::Said(error.to_string()))?;
+                said.push_str(&format!("  [picture {}]\n  held frame: Saved to {} ({} bytes)", self.pictures.len() + 1, saved.display(), png.len()));
+            } else {
+                said.push_str(&format!("  [picture {}]", self.pictures.len() + 1));
+            }
+            self.pictures.push(Picture { png, framing: Framing::default() });
+        }
+        Ok(said)
     }
 
     fn screenshot(&mut self, framing: Framing, path: Option<&str>, shown: bool) -> Result<String, Fault> {
@@ -626,6 +746,92 @@ impl Run<'_> {
         } else {
             format!("{kind} failed: {first}")
         }))
+    }
+}
+
+/// How long a finger rests before a phone takes it for a long press, how far it may drift meanwhile, and in how many steps it moves.
+const LONG_PRESS: f64 = 0.5;
+const DRIFT: f64 = 10.0;
+const MOVES: u32 = 8;
+const MOVE_EVERY: Duration = Duration::from_millis(16);
+
+/// A pointer held down: the mouse, or a finger, which the browser takes only from its own protocol.
+struct Hand<'a> {
+    on: &'a mut Session,
+    button: Button,
+    finger: Option<String>,
+}
+
+impl<'a> Hand<'a> {
+    fn down(on: &'a mut Session, button: Button, (x, y): (f64, f64), finger: bool) -> Result<Self, Fault> {
+        let finger = if finger { Some(on.protocol()?) } else { None };
+        let mut hand = Self { on, button, finger };
+        if hand.finger.is_some() {
+            hand.touch("touchStart", Some((x, y)))?;
+        } else {
+            hand.on.on_page("mouseMove", &json!({"x": x, "y": y}), "Mouse.move")?;
+            hand.on.on_page("mouseDown", &json!({"button": button.name()}), "Mouse.down")?;
+        }
+        Ok(hand)
+    }
+
+    fn protocol(&mut self, method: &str, params: &Value) -> Result<(), Fault> {
+        let session = self.finger.clone().unwrap_or_default();
+        self.on.ask(&session, "send", &json!({"method": method, "params": params}), "CDPSession.send").map(drop)
+    }
+
+    fn touch(&mut self, kind: &str, at: Option<(f64, f64)>) -> Result<(), Fault> {
+        let points: Vec<Value> = at.into_iter().map(|(x, y)| json!({"x": x, "y": y, "id": 0})).collect();
+        self.protocol("Input.dispatchTouchEvent", &json!({"type": kind, "touchPoints": points}))
+    }
+
+    fn moved(&mut self, (x, y): (f64, f64)) -> Result<(), Fault> {
+        match self.finger {
+            Some(_) => self.touch("touchMove", Some((x, y))),
+            None => self.on.on_page("mouseMove", &json!({"x": x, "y": y}), "Mouse.move").map(drop),
+        }
+    }
+
+    /// Through the hold: the move at its moment, the long press at its own unless the finger drifted off before, the picture at the end.
+    /// Whether it was a long press, and that picture (`PressAction._hold_timeline`).
+    fn hold(&mut self, press: &Press, (x, y): (f64, f64)) -> Result<(bool, Option<Vec<u8>>), Fault> {
+        let began = Instant::now();
+        let until = |on: &mut Session, at: f64| on.pause(Duration::from_secs_f64(at).saturating_sub(began.elapsed()));
+        let mut moments: Vec<(f64, Option<(f64, f64)>)> = Vec::new();
+        if self.finger.is_some() && press.long_press && press.hold >= LONG_PRESS {
+            moments.push((LONG_PRESS, None)); // before a move at that very moment: a sort keeps the order of equals
+        }
+        moments.extend(press.move_to.map(|(to_x, to_y)| (press.move_at.unwrap_or(press.hold), Some((to_x as f64, to_y as f64)))));
+        moments.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        let (mut drifted, mut pressed) = (false, false);
+        for (at, to) in moments {
+            until(self.on, at)?;
+            if let Some((to_x, to_y)) = to {
+                for step in 1..=MOVES {
+                    let part = f64::from(step) / f64::from(MOVES);
+                    self.moved((x + (to_x - x) * part, y + (to_y - y) * part))?;
+                    self.on.pause(MOVE_EVERY)?;
+                }
+                drifted = (to_x - x).hypot(to_y - y) > DRIFT;
+            } else if !drifted {
+                pressed = true;
+                for (kind, buttons) in [("mousePressed", 2), ("mouseReleased", 0)] {
+                    self.protocol("Input.dispatchMouseEvent", &json!({"type": kind, "x": x, "y": y, "button": "right", "buttons": buttons, "clickCount": 1}))?;
+                }
+            }
+        }
+        until(self.on, press.hold)?;
+        let shot = press.capture || press.path.is_some();
+        Ok((pressed, if shot { Some(self.on.screenshot()?) } else { None }))
+    }
+
+    /// Lets go.  A touch `cancelled` clicks nothing: a long press on a phone, or a hold cut short.
+    fn up(&mut self, cancelled: bool) -> Result<(), Fault> {
+        let Some(session) = self.finger.clone() else {
+            return self.on.on_page("mouseUp", &json!({"button": self.button.name()}), "Mouse.up").map(drop);
+        };
+        let lifted = self.touch(if cancelled { "touchCancel" } else { "touchEnd" }, None);
+        self.on.ask(&session, "detach", &json!({}), "CDPSession.detach").and(lifted.map(|()| Value::Null)).map(drop)
     }
 }
 
@@ -810,6 +1016,8 @@ mod tests {
         let answered = [
             json!([]),
             json!([{"type": "navigate", "url": "https://a.example", "wait": "networkidle"}, {"type": "eval_js", "code": "1", "args": null}]),
+            json!([{"type": "press", "x": 1, "y": 2, "hold": 0.2, "move_to": [3, 4], "move_at": 0.2, "long_press": false}, {"type": "press", "name": "Go", "capture": true}]),
+            json!([{"type": "upload_file", "selector": "#a", "path": "/no/such.txt"}, {"type": "screenshot", "selector": "#a", "path": "a.png"}]),
             json!([{"type": "click", "selector": "#a", "ref": null}, {"type": "click", "x": 1, "y": 2, "button": "right"}, {"type": "click", "name": "Go", "role": "button"}]),
             json!([{"type": "screenshot", "path": "a.png", "region": [0, 0, 10, 10], "max_width": 5, "return_image": false}]),
             json!([{"type": "wait_for"}, {"type": "wait_for", "text": "a"}, {"type": "type_text", "text": ""}, {"type": "scroll"}, {"type": "hover", "x": 1, "y": 1}]),
@@ -820,13 +1028,20 @@ mod tests {
             assert!(read(actions.clone()).is_some(), "{actions}");
         }
         let python_s = [
-            json!([{"type": "sleep"}, {"type": "press", "selector": "#a", "hold": 1}]),
+            json!([{"type": "sleep"}, {"type": "press", "selector": "#a", "query": "what"}]),
+            json!([{"type": "press", "selector": "#a", "move_at": 0.5}]),
+            json!([{"type": "press", "selector": "#a", "move_at": 2, "move_to": [1, 2]}]),
+            json!([{"type": "press", "hold": 31, "x": 1, "y": 1}]),
+            json!([{"type": "press"}]),
+            json!([{"type": "upload_file", "selector": "#a", "path": "a.txt"}]),
+            json!([{"type": "upload_file", "selector": "#a", "path": "/"}]),
             json!([{"type": "click", "ref": "e3"}]),
             json!([{"type": "click"}]),
             json!([{"type": "click", "selector": "#a", "name": "a"}]),
             json!([{"type": "click", "x": 1}]),
             json!([{"type": "click", "selector": "#a", "observe": "what"}]),
-            json!([{"type": "screenshot", "selector": "#a"}]),
+            json!([{"type": "screenshot", "selector": "#a", "max_width": 10}]),
+            json!([{"type": "screenshot", "element": 1}]),
             json!([{"type": "screenshot", "query": "what"}]),
             json!([{"type": "screenshot", "region": [0, 0, 0, 10]}]),
             json!([{"type": "sleep", "duration": 301}]),

@@ -450,6 +450,10 @@ impl Session {
         Ok((page.clone(), live.main(page).ok_or_else(closed)?.to_owned()))
     }
 
+    pub fn context_guid(&self) -> Result<String, Fault> {
+        self.live.as_ref().map(|live| live.context.clone()).ok_or_else(closed)
+    }
+
     /// The profile Playwright knows as `device`, under its Python names.
     pub fn described(&self, device: &str) -> Option<Map<String, Value>> {
         let (_, utils) = self.live.as_ref()?.driver.only("LocalUtils")?;
