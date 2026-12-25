@@ -155,7 +155,7 @@ pub fn said_over(theme: Theme, language: Language, words: &str) -> String {
     let key = "all:unset;cursor:pointer;font-weight:600;padding:4px 8px";
     let text = |words: &str| serde_json::Value::from(words).to_string();
     format!(
-        "(()=>{{const bar=document.createElement('div'),close=document.createElement('button');bar.setAttribute('role','status');bar.style.cssText={};close.style.cssText={};bar.append({},close);close.textContent={};close.onclick=()=>bar.remove();document.body.append(bar)}})()",
+        "(()=>{{document.getElementById('galaius-said')?.remove();const bar=document.createElement('div'),close=document.createElement('button');bar.id='galaius-said';bar.setAttribute('role','status');bar.style.cssText={};close.style.cssText={};bar.append({},close);close.textContent={};close.onclick=()=>bar.remove();document.body.append(bar)}})()",
         text(&bar),
         text(key),
         text(words),

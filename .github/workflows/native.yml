@@ -8,10 +8,11 @@ name: native
 # `window` (the GPU window, `rust/ui/window`) and `front` (the native front, `rust/front`), both Linux x86_64, run on each
 # push touching either's source. They cannot go red: every step that could fail continues, and a wheel that did not build
 # is only missing from the artifacts (computers then build the program themselves, as before); each summary says which
-# step failed. The same job builds the desktop app (`rust/ui/desktop`: the platform in the system's web view) and makes
-# its .deb, attested apart (`desktop-linux-x86_64`). `desktop-windows` makes the desktop app's Windows
+# step failed. The same job builds the desktop app (`rust/ui/desktop`: the platform in the system's web view, or the Rust screens) and makes
+# its .deb, attested apart (`desktop-linux-x86_64`); that program also holds the GPU window, as its Rust screens. `desktop-windows` makes the desktop app's Windows
 # installer the same way (`desktop-windows-x86_64`), never red either, every Windows program file in it Authenticode-signed
-# when the repository names a signing backend (its step says which). `wheel` (the native front, three systems) is still
+# when the repository names a signing backend (its step says which), and `desktop-macos` its Mac app
+# (`desktop-macos-arm64`), sealed with no publisher's name. Each says its package's size. `wheel` (the native front, three systems) is still
 # started by hand only (Actions → native → Run workflow).
 #
 # A job here holds `id-token: write`: whatever runs in it can get bytes attested as this workflow's, which computers take
@@ -203,6 +204,7 @@ jobs:
           OUTCOMES: "system=${{ steps.system.outcome }} uv=${{ steps.uv.outcome }} compiler=${{ steps.compiler.outcome }} build=${{ steps.build.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }} desktop=${{ steps.desktop_build.outcome }} deb=${{ steps.deb.outcome }} deb_upload=${{ steps.deb_upload.outcome }}"
         run: |
           if [ "${{ steps.upload.outcome }}" = success ]; then said="window wheel built, attested and uploaded"; else said="NO window wheel from this run"; fi
+          for package in desktop/galaius-desktop*; do case "$package" in *.sigstore.jsonl) ;; *) [ -f "$package" ] && printf '%s: %s bytes\n' "${package##*/}" "$(wc -c < "$package")" ;; esac; done | tee -a "$GITHUB_STEP_SUMMARY"
           printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"
 
   desktop-windows:
@@ -335,7 +337,84 @@ jobs:
           OUTCOMES: "compiler=${{ steps.compiler.outcome }} build=${{ steps.build.outcome }} signer=${{ steps.signer.outcome }} setup=${{ steps.setup.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }}"
         run: |
           if [ "${{ steps.upload.outcome }}" = success ]; then said="Windows installer built, attested and uploaded"; else said="NO Windows installer from this run"; fi
+          for package in desktop/galaius-desktop*; do case "$package" in *.sigstore.jsonl) ;; *) [ -f "$package" ] && printf '%s: %s bytes\n' "${package##*/}" "$(wc -c < "$package")" ;; esac; done | tee -a "$GITHUB_STEP_SUMMARY"
           printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  desktop-macos:
+    name: desktop (macos arm64)
+    runs-on: macos-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: The compiler its workspace names (rust/ui/rust-toolchain.toml)
+        id: compiler
+        continue-on-error: true
+        working-directory: rust/ui
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+
+      - name: Install uv
+        id: uv
+        continue-on-error: true
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: false
+
+      - name: Build the program
+        id: build
+        if: steps.uv.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 75
+        working-directory: rust/ui
+        run: |
+          GALAIUS_DESKTOP_VERSION="$(uv run --no-project --python 3.12 python ../../scripts/desktop.py version --released-at "$(git show -s --format=%cI HEAD)")" \
+            cargo build --release --locked -p galaius-desktop
+
+      - name: The app (.zip)
+        id: zip
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: uv run --no-project --python 3.12 python scripts/desktop.py macos --program rust/ui/target/release/galaius-desktop --released-at "$(git show -s --format=%cI HEAD)" --out desktop
+
+      - name: Attest it
+        id: attest
+        if: steps.zip.outcome == 'success'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: desktop/galaius-desktop_*.zip
+
+      - name: Its attestation beside it
+        id: bundle
+        if: steps.attest.outcome == 'success'
+        continue-on-error: true
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" "$(ls desktop/galaius-desktop_*.zip).sigstore.jsonl"
+
+      - name: Upload
+        id: upload
+        if: steps.bundle.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-macos-arm64
+          path: desktop/galaius-desktop_*
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: What this run left
+        if: always()
+        env:
+          OUTCOMES: "compiler=${{ steps.compiler.outcome }} uv=${{ steps.uv.outcome }} build=${{ steps.build.outcome }} zip=${{ steps.zip.outcome }} attest=${{ steps.attest.outcome }} upload=${{ steps.upload.outcome }}"
+        run: |
+          if [ "${{ steps.upload.outcome }}" = success ]; then said="Mac app built, attested and uploaded"; else said="NO Mac app from this run"; fi
+          printf '%s (%s)\n' "$said" "$OUTCOMES" | tee -a "$GITHUB_STEP_SUMMARY"
+          for package in desktop/galaius-desktop*; do case "$package" in *.sigstore.jsonl) ;; *) [ -f "$package" ] && printf '%s: %s bytes\n' "${package##*/}" "$(wc -c < "$package")" ;; esac; done | tee -a "$GITHUB_STEP_SUMMARY"
 
   front:
     name: front (linux x86_64)
