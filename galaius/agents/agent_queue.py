@@ -1625,8 +1625,8 @@ def _fall_back_locked(run_id: str, item: QueueItem, run: "reg.AgentRun | None", 
 
 def _uncertain_locked(run_id: str, item: QueueItem, events: list[AgentEvent], error: str) -> tuple[AttemptState | None, str]:
     """What becomes of a turn whose dispatcher went away (a power-off) with no end recorded, while the caller owns the run lock:
-    delivered once or reported, never left « uncertain » for someone to notice (some messages stayed
-    so). One that answered or acted (`settle`'s own test: its tool calls would run twice) was taken: it is `replied`,
+    delivered once or reported, never left « uncertain » for someone to notice (some messages
+    stayed so). One that answered or acted (`settle`'s own test: its tool calls would run twice) was taken: it is `replied`,
     the run's own resume continues it. One that did neither is sent again by the same tries as any turn that died saying nothing
     (`_again_locked`: state None, the item is pending again); once those are spent it `failed`, which its sender reads."""
     if any(item.turn.accepts(event) or event.kind == "tool" for event in events):

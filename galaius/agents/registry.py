@@ -602,8 +602,8 @@ class AgentRun(OlderTokens, ContextGauge):
     def prepare_continue(self) -> None:
         """His « Continuer » on this run, asked by every resume path (the web's `MachineAgents`, the CLI's `galaius agents
         resume`): refused, typed, only while its subscription is at one of HIS caps (`SubscriptionCapped`). A vendor's
-        usage limit never refuses it: the reset it named is a forecast (« session limit · resets 1:40pm » heard,
-        the same login answering well before), so what this PC remembers against its login is dropped and the
+        usage limit never refuses it: the reset it named is a forecast (« session limit · resets 1:40pm » heard, the
+        same login answering well before), so what this PC remembers against its login is dropped and the
         vendor answers the turn itself, unless a unit of its table can run (`walk.open_for`) or another login of its program was
         never read (`usage_asks`: its dispatcher reads it first); a refusal then is the run's ending again, its automatic
         resume rescheduled."""

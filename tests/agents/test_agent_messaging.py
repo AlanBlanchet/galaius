@@ -1055,8 +1055,8 @@ def test_an_agents_message_to_a_cut_run_is_never_refused_by_this_pcs_memory(monk
 
 
 def test_a_message_waits_while_the_catalog_is_unreachable_and_is_never_refused(monkeypatch):
-    """A PC up, its link down for some minutes: « Non transmis : votre PC a refusé » on a message its
-    person wrote. The policy read before recording resolves the run's pinned revision over the network; unreachable, the
+    """A PC up, its link down for some minutes: « Non transmis : votre PC a refusé » on a message its person
+    wrote. The policy read before recording resolves the run's pinned revision over the network; unreachable, the
     message is kept and waits for the link (`CatalogOffline`), and the dispatcher keeps it pending instead of failing
     the turn."""
     from galaius.agents.catalog.connection import CatalogOffline

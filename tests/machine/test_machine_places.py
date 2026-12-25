@@ -153,7 +153,7 @@ def test_a_fault_of_this_pcs_own_making_never_travels_to_the_web() -> None:
         MachineFence(platform="linux", available=False, on=False, reason="x" * 401)
     except ValidationError as error:
         # What it was DOING and the KIND of fault — the web reader is a continent from this PC and could act on
-        # neither « son journal, sur ce PC, dit pourquoi » alone (product-critic 2026-10-23, Laptop run fe4bf2c5).
+        # neither « son journal, sur ce PC, dit pourquoi » alone.
         said = said_of(error, doing="driving_agent").said
         assert said == OwnFault(doing="driving_agent", fault="contract").said
         assert said.startswith("this computer could not build its answer") and not internals(said)
