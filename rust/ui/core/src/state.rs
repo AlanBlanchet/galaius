@@ -338,6 +338,7 @@ impl State {
                 Effect::None
             }
             Event::Selected(run) => {
+                let run = self.conversation(&run).map_or(run.clone(), |row| row.open_as().to_owned());
                 if self.selected.as_deref() == Some(run.as_str()) {
                     return Effect::None;
                 }
@@ -469,7 +470,7 @@ impl State {
 
     /// The conversation `step` rows below (or above) the open one among `shown`, the first when none is open.
     pub fn neighbour(&self, shown: &[&Conversation], step: isize) -> Option<String> {
-        let at = self.selected.as_deref().and_then(|run| shown.iter().position(|row| row.run_id == run));
+        let at = self.selected.as_deref().and_then(|run| shown.iter().position(|row| row.is(run)));
         let next = match at {
             Some(at) => (at as isize + step).clamp(0, shown.len() as isize - 1) as usize,
             None => 0,
@@ -480,7 +481,8 @@ impl State {
     /// The row of `run`, read in the list, found by a search or named by the screen it was opened from.
     pub fn conversation(&self, run: &str) -> Option<&Conversation> {
         let found = self.found.iter().flat_map(|(_, rows, _)| rows.iter());
-        self.conversations.iter().chain(found).chain(&self.visiting).find(|conversation| conversation.run_id == run)
+        let known = self.conversations.iter().chain(found).chain(&self.visiting);
+        known.clone().find(|row| row.run_id == run).or_else(|| known.clone().find(|row| row.is(run)))
     }
 
     pub fn selected_conversation(&self) -> Option<&Conversation> {
@@ -491,7 +493,7 @@ impl State {
     /// run taken up again seconds after its first line is here). A line older than `STREAM_AHEAD` is ahead of nothing: the
     /// list was read since.
     pub fn state_of(&self, row: &Conversation, now: DateTime<Utc>) -> RunState {
-        let newest = self.lines.last().filter(|_| self.selected.as_deref() == Some(row.run_id.as_str()));
+        let newest = self.lines.last().filter(|_| self.selected.as_deref().is_some_and(|open| row.is(open)));
         let Some((line, at)) = newest.and_then(|line| Some((line, DateTime::<Utc>::from_timestamp_millis((line.at * 1000.0) as i64)?))) else { return row.state };
         if at <= row.updated_at + LINE_SLACK || now - at > STREAM_AHEAD {
             return row.state;

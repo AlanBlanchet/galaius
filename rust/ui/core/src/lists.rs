@@ -330,6 +330,34 @@ impl Listed for Connector {
     }
 }
 
+/// A service he may connect.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Service {
+    pub key: String,
+    pub name: String,
+    /// The words it is found by, beside its name.
+    #[serde(default)]
+    pub finds: Vec<String>,
+    #[serde(default)]
+    pub state: String,
+}
+
+impl Service {
+    /// The server has no way to sign in to it yet.
+    pub fn closed(&self) -> bool {
+        self.state == "registration_required"
+    }
+}
+
+impl Listed for Service {
+    type Page = Vec<Self>;
+    const PATH: &'static str = "services";
+
+    fn id(&self) -> &str {
+        &self.key
+    }
+}
+
 /// How far agents may take one kind of action of a connector, as he sets it (`PUT …/connector-permissions/{id}`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Allow {

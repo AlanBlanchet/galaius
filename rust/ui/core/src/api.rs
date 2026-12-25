@@ -81,6 +81,9 @@ pub struct Conversation {
     /// The PC it ran on (a PC conversation): its stream is read there when the by-id read no longer finds it.
     #[serde(default)]
     pub machine_id: Option<String>,
+    /// The PC its runs are on now.
+    #[serde(default)]
+    pub host_id: Option<String>,
     /// Its PC was removed from galaius (its lines are read nowhere now), or is not connected.
     #[serde(default)]
     pub pc_removed: bool,
@@ -130,6 +133,7 @@ impl Conversation {
             last_at: None,
             machine_name: None,
             machine_id: None,
+            host_id: None,
             pc_removed: false,
             pc_off: false,
             agents: None,
@@ -141,6 +145,11 @@ impl Conversation {
             latest: None,
             at_work: Vec::new(),
         }
+    }
+
+    /// The run it is read and written in: the last it went on through.
+    pub fn open_as(&self) -> &str {
+        self.latest.as_deref().unwrap_or(&self.run_id)
     }
 
     /// Whether `run` is it, or one of the runs it went on through.
@@ -409,9 +418,50 @@ pub struct Worker {
     #[serde(default)]
     pub state: Option<RunState>,
     #[serde(default)]
+    pub status: Option<RunState>,
+    #[serde(default, deserialize_with = "moment")]
     pub started_at: Option<f64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "moment")]
     pub last_at: Option<f64>,
+    /// Its role in his words.
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+impl Worker {
+    /// Where it stands, as whoever told of it says.
+    pub fn stands(&self) -> Option<RunState> {
+        self.state.or(self.status)
+    }
+
+    /// What it is, in his words: « App engineer ».
+    pub fn called(&self) -> String {
+        let role = self.role.as_deref().unwrap_or(&self.name);
+        self.label.clone().unwrap_or_else(|| {
+            let words = role.replace(['-', '_'], " ");
+            let mut letters = words.chars();
+            letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+        })
+    }
+
+    /// What it does.
+    pub fn does(&self) -> &str {
+        self.task.as_deref().unwrap_or(if self.role.is_some() && self.role.as_ref() != Some(&self.name) { &self.name } else { "" })
+    }
+}
+
+/// A moment, in seconds since 1970 or as a date.
+fn moment<'de, D: serde::Deserializer<'de>>(read: D) -> Result<Option<f64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Moment {
+        Seconds(f64),
+        Date(DateTime<Utc>),
+    }
+    Ok(Option::<Moment>::deserialize(read)?.map(|moment| match moment {
+        Moment::Seconds(seconds) => seconds,
+        Moment::Date(date) => date.timestamp_millis() as f64 / 1000.0,
+    }))
 }
 
 /// Which pictures his organisations and people have (`kind` → id → the picture's digest).
@@ -457,6 +507,9 @@ asks! {
     /// The agents `runs` on one computer.
     Workers { workspace: String, machine: String, runs: Vec<String> } -> Vec<Worker>
         = |ask| format!("/workspaces/{}/machines/{}/agents?{}", encode(&ask.workspace), encode(&ask.machine), ask.runs.iter().map(|run| format!("run={}", encode(run))).collect::<Vec<_>>().join("&"));
+    /// Every agent a conversation started, as the server keeps them: where its PC does not say.
+    Crew { workspace: String, run: String } -> Vec<Worker>
+        = |ask| format!("/workspaces/{}/project-conversations/{}/agents", encode(&ask.workspace), encode(&ask.run));
     /// His conversations as his « Tous » list says them, latest activity first: the page at or past `before` (the last
     /// row's `updated_at`; None: the top), only the ones holding every word of `query` (the server searches every one), of
     /// one `project` or of all.

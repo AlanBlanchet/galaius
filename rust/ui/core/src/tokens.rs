@@ -144,6 +144,14 @@ impl Tokens {
         table.get(key).ok_or_else(missing)
     }
 
+    /// Every number of `group`, by name.
+    pub fn numbers(&self, group: &str) -> Vec<(String, f32)> {
+        match self.groups.get(group) {
+            Some(Group::Plain(table)) => table.iter().filter_map(|(name, value)| match value { Value::Number(value) => Some((name.clone(), *value as f32)), Value::Text(_) => None }).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn number(&self, theme: Theme, group: &str, key: &str) -> Result<f32, Missing> {
         match self.value(theme, group, key)? {
             Value::Number(value) => Ok(*value as f32),

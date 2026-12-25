@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use galaius_ui_core::client::Error;
-use galaius_ui_core::lists::{All, Allow, Connector, Listed, Waiting};
+use galaius_ui_core::lists::{All, Allow, Connector, Listed, Service, Waiting};
 use galaius_ui_core::platform::{Here, Platform};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -12,14 +12,18 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::brand::{Logos, Worn};
 use crate::feed::{Feed, Over};
 use crate::kit::Drawn;
 use crate::theme::{Colours, Theme};
 use crate::view::error_words;
 use crate::words::{fill, Language, Words as _};
 
-/// The least a card is wide: two stand side by side where both have it.
+/// The least a card is wide, and one that is offered: as many stand side by side as have it.
 const LEAST: f32 = 420.0;
+const OFFERED: f32 = 320.0;
+/// The empty places after the last offer, so it keeps a card's width.
+const FILL: usize = 3;
 /// The search field at most.
 const FIELD: f32 = 512.0;
 
@@ -77,12 +81,60 @@ pub trait Card: Listed {
     fn about(language: Language) -> &'static str;
     fn find(language: Language) -> &'static str;
     fn empty(language: Language) -> &'static str;
-    /// The ones that are not his yet, and the page that has them.
+    /// What it is made from, for the ones that are not his yet.
+    type Offer: Listed;
+    /// The name of those, and the page that has every one.
     fn others(language: Language) -> (&'static str, &'static str);
+    /// It is his: shown first, with its settings.
+    fn his(&self) -> bool;
+    /// It, not his yet.
+    fn offered(&self) -> Offered;
+    /// Whether `offer` can be made his now, and what it is.
+    fn offer(offer: &Self::Offer) -> (bool, Offered);
+    /// The key of the one that makes `offer` his.
+    fn take(language: Language) -> &'static str;
+    /// The key of its own mark.
+    fn mark(&self) -> &str;
     fn line(&self, workspace: &str, language: Language) -> Line;
 }
 
+/// One that is not his yet: its name, the key of its mark, the words it is found by and the page that makes it his.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offered {
+    pub name: String,
+    pub mark: String,
+    pub finds: Vec<String>,
+    pub page: String,
+}
+
+/// A connector's own page.
+fn connector_page(id: &str) -> String {
+    format!("#connectors/{}", id.replace(':', "%3A"))
+}
+
 impl Card for Connector {
+    type Offer = Service;
+
+    fn his(&self) -> bool {
+        self.connected || self.account.is_some()
+    }
+
+    fn mark(&self) -> &str {
+        self.id.rsplit(':').next().unwrap_or(&self.id)
+    }
+
+    fn offered(&self) -> Offered {
+        Offered { name: self.name.clone(), mark: self.mark().to_owned(), finds: Vec::new(), page: connector_page(&self.id) }
+    }
+
+    fn offer(offer: &Service) -> (bool, Offered) {
+        (!offer.closed(), Offered { name: offer.name.clone(), mark: offer.key.clone(), finds: offer.finds.clone(), page: connector_page(&format!("service:{}", offer.key)) })
+    }
+
+    fn take(language: Language) -> &'static str {
+        language.connect()
+    }
+
     fn title(language: Language) -> &'static str {
         language.connectors()
     }
@@ -120,7 +172,7 @@ impl Card for Connector {
         });
         let projects = self.used_in.iter().map(|project| project.name.clone()).collect::<Vec<_>>().join(", ");
         // Its own page: where he signs in to it, and gives it to a project or an agent.
-        let page = Press::Page(format!("#connectors/{}", self.id.replace(':', "%3A")));
+        let page = Press::Page(connector_page(&self.id));
         Line {
             tone: if self.connected { Tone::Good } else if self.waits() { Tone::Asks } else { Tone::Quiet },
             title: self.name.clone(),
@@ -145,6 +197,9 @@ pub struct Board<T: Card> {
     pub theme: Theme,
     language: Language,
     feed: Entity<Feed<T>>,
+    offers: Entity<Feed<T::Offer>>,
+    logos: Entity<Logos>,
+    pub worn: Worn,
     /// The rows whose answer is on its way.
     answering: HashSet<String>,
     /// The card whose settings are shown.
@@ -161,10 +216,13 @@ impl<T: Card> Drawn for Board<T> {
 }
 
 impl<T: Card> Board<T> {
-    pub fn new(here: Here, theme: Theme, language: Language, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(here: Here, worn: Worn, theme: Theme, language: Language, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let feed = cx.new(|_| Feed::new());
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&feed, |_, _, _: &Over, cx| cx.emit(Leads::SignedOut)).detach();
+        let (offers, logos) = (cx.new(|_| Feed::new()), cx.new(|_| Logos::default()));
+        cx.observe(&offers, |_, _, cx| cx.notify()).detach();
+        cx.observe(&logos, |_, _, cx| cx.notify()).detach();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(T::find(language)));
         cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -172,12 +230,49 @@ impl<T: Card> Board<T> {
             }
         })
         .detach();
-        Self { here, theme, language, feed, answering: HashSet::new(), open: None, search }
+        Self { here, worn, theme, language, feed, offers, logos, answering: HashSet::new(), open: None, search }
     }
 
     /// Its list, which the window follows.
     pub fn feed(&self) -> &Entity<Feed<T>> {
         &self.feed
+    }
+
+    /// What he could add, read once.
+    pub fn offers(&self) -> &Entity<Feed<T::Offer>> {
+        &self.offers
+    }
+
+    /// The round mark of a service: its own, else its letters.
+    fn mark_of(&self, key: &str, name: &str, cx: &mut Context<Self>) -> Div {
+        let reads = self.feed.read(cx).reads().cloned();
+        let logo = self.logos.update(cx, |logos, cx| logos.of(key, &self.worn, reads.as_ref(), cx));
+        match logo {
+            Some(logo) => self.disc(rgb(0xffffff).into(), 24.0).border_1().border_color(self.theme.colour.border_weak).child(img(logo).flex_none().size(px(16.0)).object_fit(ObjectFit::Contain)),
+            None => self.tile(galaius_ui_core::roster::letters([(key, name)]).into_values().next().unwrap_or_default(), None, 24.0),
+        }
+    }
+
+    /// One he could add: its mark, its name and the key that adds it.
+    fn offered(&self, at: usize, offered: &Offered, cx: &mut Context<Self>) -> impl IntoElement {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        let page = offered.page.clone();
+        div()
+            .flex_1()
+            .flex_basis(px(OFFERED))
+            .min_w_0()
+            .h(px(60.0))
+            .px(size.s12)
+            .flex()
+            .items_center()
+            .gap(size.s8)
+            .rounded(size.radius_control)
+            .bg(colour.panel)
+            .border_1()
+            .border_color(colour.border)
+            .child(self.mark_of(&offered.mark, &offered.name, cx))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(offered.name.clone()))
+            .child(self.button(("offer", at), T::take(self.language), false).flex_none().h(size.s32).px(size.s8).text_color(colour.text).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.clone()), "", cx))))
     }
 
     pub fn speak(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
@@ -263,7 +358,7 @@ impl<T: Card> Board<T> {
             Tone::Asks | Tone::Bad => colour.warning_ground,
             Tone::Quiet => colour.panel,
         };
-        let (id, letters) = (row.id().to_owned(), galaius_ui_core::roster::letters([(row.id(), line.title.as_str())]).into_values().next().unwrap_or_default());
+        let (id, mark) = (row.id().to_owned(), self.mark_of(row.mark(), &line.title, cx));
         div()
             .id(("card", at))
             .flex_1()
@@ -291,7 +386,7 @@ impl<T: Card> Board<T> {
                     .flex()
                     .items_center()
                     .gap(size.s8)
-                    .child(self.tile(letters, None, 24.0))
+                    .child(mark)
                     .child(
                         div()
                             .flex_1()
@@ -314,11 +409,23 @@ impl<T: Card> Render for Board<T> {
         let (known, workspace) = (feed.known(), feed.reads().map(|reads| reads.workspace().to_owned()).unwrap_or_default());
         let error = feed.error().map(|error| fill(language.not_updated(), error_words(error, false, language)));
         let sought = self.search.read(cx).value().trim().to_lowercase();
-        let rows: Vec<T> = feed.rows().iter().filter(|row| sought.is_empty() || row.line(&workspace, language).title.to_lowercase().contains(&sought)).cloned().collect();
+        let found = |name: &str, finds: &[String]| sought.is_empty() || name.to_lowercase().contains(&sought) || finds.iter().any(|word| word.to_lowercase().contains(&sought));
+        let (rows, not_his): (Vec<T>, Vec<T>) = feed.rows().iter().cloned().partition(T::his);
+        let has: HashSet<&str> = rows.iter().map(T::mark).collect();
+        let (open, closed): (Vec<_>, Vec<_>) = self.offers.read(cx).rows().iter().map(T::offer).partition(|(open, _)| *open);
+        let closed: HashSet<&str> = closed.iter().map(|(_, offer)| offer.mark.as_str()).collect();
+        let listed = not_his.iter().map(T::offered).filter(|offer| !closed.contains(offer.mark.as_str()));
+        let mut offers: Vec<Offered> = open.into_iter().map(|(_, offer)| offer).chain(listed).filter(|offer| !has.contains(offer.mark.as_str()) && found(&offer.name, &offer.finds)).collect();
+        offers.sort_by_key(|offer| offer.name.to_lowercase());
+        offers.dedup_by(|one, other| one.mark == other.mark);
+        let none = rows.is_empty();
+        let rows: Vec<T> = rows.into_iter().filter(|row| found(&row.line(&workspace, language).title, &[])).collect();
+        let offered: Vec<_> = offers.iter().enumerate().map(|(at, offer)| self.offered(at, offer, cx).into_any_element()).collect();
         let cards: Vec<_> = rows.iter().enumerate().map(|(at, row)| self.card(at, row, &workspace, cx).into_any_element()).collect();
         // The last one alone in its line keeps a card's width.
         let odd = !narrow && cards.len() % 2 == 1;
         let (others, page) = T::others(language);
+        let title = |words: &'static str| div().pt(size.s4).text_size(size.body).line_height(size.body_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(words);
         let edge = if narrow { size.s16 } else { size.s24 * 2.0 };
         div().id("board").flex_1().min_w_0().h_full().overflow_y_scroll().child(
             div()
@@ -343,16 +450,18 @@ impl<T: Card> Render for Board<T> {
                                 .child(div().text_color(colour.text).child(T::about(language))),
                         ),
                 )
-                .child(div().w_full().max_w(px(FIELD)).child(Input::new(&self.search).large().cleanable(true).prefix(self.icon(IconName::Search, 16.0, colour.text_weak))))
+                .child(div().w_full().max_w(px(FIELD)).h(px(42.0)).flex().items_center().rounded(size.radius_control).border_1().border_color(colour.border).bg(colour.panel).child(Input::new(&self.search).large().appearance(false).cleanable(true).prefix(div().pl(size.s4).pr(size.s8).child(self.icon(IconName::Search, 16.0, colour.text_weak)))))
                 // A failed read is said here; the rows it had stay.
                 .children(error.map(|words| div().text_color(colour.warning).child(words)))
-                .child(div().pt(size.s8).text_size(size.body).line_height(size.body_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(language.yours()))
+                .when(!none || !known, |page| page.child(title(language.yours())))
                 .map(|page| match (known, cards.is_empty()) {
                     (false, _) => page.child(self.places(76.0)),
+                    (true, true) if none => page,
                     (true, true) => page.child(div().text_color(colour.text_weak).child(T::empty(language))),
                     _ => page.child(div().w_full().flex().flex_wrap().gap(size.s8).children(cards).when(odd, |cards| cards.child(div().flex_1().flex_basis(px(LEAST))))),
                 })
-                .child(div().pt(size.s16).flex().child(self.button("others", others, false).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.into()), "", cx))))),
+                .when(!offered.is_empty(), |list| list.child(title(others)).child(div().w_full().flex().flex_wrap().gap(size.s8).children(offered).children((0..FILL).map(|_| div().flex_1().flex_basis(px(OFFERED))))))
+                .child(div().pt(size.s8).flex().child(self.link("others", language.all_connectors()).on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.into()), "", cx))))),
         )
     }
 }
