@@ -4,7 +4,7 @@
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use crate::client::{encode, Body};
+use crate::client::{encode, said_of, Body};
 use crate::lists::{Connector, Listed, Source};
 use crate::signing::web;
 
@@ -64,6 +64,12 @@ impl Way {
             Self::Service(key) => (format!("{under}/services/{}/sign-in", encode(key)), Body::Empty),
         }
     }
+
+    /// Whether its answer is taken in the browser's own session of his: the server ends one by itself only for an account
+    /// that is his already, which the provider names in its answer. A service names nobody.
+    pub fn needs_session(&self) -> bool {
+        !matches!(self, Self::Provider { account: Some(_), .. })
+    }
 }
 
 /// A sign-in begun: the page to answer on, and what its end is asked with.
@@ -91,11 +97,30 @@ pub struct Consent {
     address: Option<String>,
 }
 
+/// Why a consent gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fell {
+    /// He refused, or its provider did.
+    Denied,
+    /// It was answered for another account than the one asked.
+    OtherAccount,
+    /// Accepted, the right asked left unticked.
+    NotGranted,
+    Failed,
+}
+
 impl Consent {
-    /// None: its provider has not answered. Else whether it gave what was asked.
-    pub fn ended(&self) -> Option<bool> {
-        let refused = self.address.as_ref().is_some_and(|address| address.contains("google_link_error="));
-        (self.state != "waiting").then_some(self.state == "ended" && !refused)
+    /// None: its provider has not answered. Else whether it gave what was asked, or why not.
+    pub fn ended(&self) -> Option<Result<(), Fell>> {
+        let why = self.address.as_deref().and_then(|address| said_of(address.split('#').next().unwrap_or_default(), "google_link_error"));
+        match (self.state.as_str(), why.as_deref()) {
+            ("waiting", _) => None,
+            ("ended", None) => Some(Ok(())),
+            (_, Some("denied")) => Some(Err(Fell::Denied)),
+            (_, Some("other_account")) => Some(Err(Fell::OtherAccount)),
+            (_, Some("not_granted")) => Some(Err(Fell::NotGranted)),
+            _ => Some(Err(Fell::Failed)),
+        }
     }
 }
 
@@ -408,9 +433,19 @@ mod tests {
     }
 
     #[test]
+    fn only_an_account_of_his_named_by_its_provider_ends_with_no_session_in_the_browser() {
+        let provider = |account: Option<&str>| Way::Provider { kind: "gmail".into(), rights: vec!["send".into()], account: account.map(str::to_owned) };
+        assert_eq!([provider(Some("a@example.com")), provider(None), Way::Service("sign".into())].map(|way| way.needs_session()), [false, true, true]);
+        // Pressed in a window that stays: the server is told so.
+        assert_eq!(provider(Some("a@example.com")).begins("w").1, Body::Json(json!({"rights": ["send"], "account": "a@example.com", "app": true})));
+    }
+
+    #[test]
     fn a_consent_ends_with_what_its_provider_gave() {
         let end = |state: &str, address: Option<&str>| read::<Consent>(json!({"state": state, "address": address})).ended();
-        assert_eq!([end("waiting", None), end("over", None), end("ended", Some("/?consent_kind=gmail#data")), end("ended", Some("/?google_link_error=denied#data"))], [None, Some(false), Some(true), Some(false)]);
+        assert_eq!([end("waiting", None), end("over", None), end("ended", Some("https://app.example/?consent_kind=gmail#data"))], [None, Some(Err(Fell::Failed)), Some(Ok(()))]);
+        let told = ["denied", "other_account", "not_granted", "signed_out"].map(|why| end("ended", Some(&format!("https://app.example/?google_link_error={why}#data"))));
+        assert_eq!(told, [Fell::Denied, Fell::OtherAccount, Fell::NotGranted, Fell::Failed].map(|why| Some(Err(why))));
         assert_eq!((read::<Begun>(json!({"state": "connected"})).page(), read::<Begun>(json!({"authorization_url": "https://sign.example"})).page()), (None, Some("https://sign.example")));
     }
 

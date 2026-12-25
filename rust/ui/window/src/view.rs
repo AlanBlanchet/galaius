@@ -859,7 +859,7 @@ impl Galaius {
     fn manner(&mut self, cx: &mut Context<Self>) {
         let (theme, language) = (self.theme.clone(), self.language);
         let worn = self.worn.clone();
-        self.connectors.update(cx, |board, _| (board.theme, board.worn) = (theme.clone(), worn));
+        self.connectors.update(cx, |board, cx| board.dress(theme.clone(), worn, cx));
         if let Some(read) = &self.read {
             read.update(cx, |read, cx| read.dress(theme.clone(), language, cx));
         }

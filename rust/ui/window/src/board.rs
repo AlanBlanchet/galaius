@@ -2,19 +2,19 @@
 //! `impl Card` that says its words and what each card shows.
 
 use std::collections::HashSet;
-use std::time::Duration;
 
 use chrono::{Local, Utc};
 use galaius_ui_core::client::Error;
 use galaius_ui_core::api::ChannelsAsked;
 use galaius_ui_core::lists::{sort_of, All, Allow, Channel, Connector, Listed, Named, Service, Source, Waiting, SORTS};
-use galaius_ui_core::reach::{self, Begun, Consent, Saved, Sources, Standing, Stands, Way};
+use galaius_ui_core::reach::{self, Saved, Sources, Standing, Stands, Way};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::away::{Away, Came};
 use crate::brand::{Logos, Worn};
 use crate::feed::{Feed, Over};
 use crate::kit::{Drawn, Pressed as _};
@@ -30,10 +30,6 @@ const OFFERED: f32 = 320.0;
 const FILL: usize = 3;
 /// The search field at most.
 const FIELD: f32 = 512.0;
-
-/// Between two looks at a sign-in he answers in his browser, and how many looks it is given.
-const ANSWERS: Duration = Duration::from_secs(3);
-const LOOKS: usize = 300;
 
 /// What a press on a card or one of its keys does.
 #[derive(Debug, Clone, PartialEq)]
@@ -332,13 +328,6 @@ pub enum Leads {
     SignedOut,
 }
 
-/// A sign-in he began here: at which row, and how it goes.
-struct Away {
-    row: String,
-    stands: Result<(), String>,
-    asking: Task<()>,
-}
-
 /// The screen of every `T`.
 pub struct Board<T: Card> {
     pub theme: Theme,
@@ -360,8 +349,8 @@ pub struct Board<T: Card> {
     answering: HashSet<String>,
     /// The row whose last change the server refused, and why: said on it until the next one.
     refused: Option<(String, Error)>,
-    /// The sign-in he last began.
-    away: Option<Away>,
+    /// The sign-in he last began, and at which row.
+    away: Option<(String, Entity<Away>)>,
     /// The card whose settings are shown.
     open: Option<String>,
     search: Entity<InputState>,
@@ -486,7 +475,7 @@ impl<T: Card> Board<T> {
     fn offered(&self, at: usize, offered: &Offered, cx: &mut Context<Self>) -> Div {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let press = offered.way.clone().map_or_else(|| Press::Page(offered.page.clone()), Press::SignIn);
-        let (away, row) = (self.away_words(&offered.mark), offered.mark.clone());
+        let (away, row) = (self.away_at(&offered.mark), offered.mark.clone());
         div()
             .flex_1()
             .flex_basis(px(OFFERED))
@@ -507,86 +496,47 @@ impl<T: Card> Board<T> {
             .children(offered.key.map(|words| self.button(("offer", at), words, false).flex_none().h(size.s32).px(size.s8).text_color(colour.text).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(press.clone(), &row, "", cx)))))
     }
 
+    pub fn dress(&mut self, theme: Theme, worn: Worn, cx: &mut Context<Self>) {
+        (self.theme, self.worn) = (theme, worn);
+        self.dress_away(cx);
+    }
+
+    fn dress_away(&self, cx: &mut Context<Self>) {
+        if let Some((_, away)) = &self.away {
+            away.update(cx, |away, cx| away.dress(self.theme.clone(), self.language, cx));
+        }
+    }
+
     pub fn speak(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
         self.language = language;
+        self.dress_away(cx);
         self.search.update(cx, |search, cx| search.set_placeholder(T::find(language), window, cx));
         cx.notify();
     }
 
-    /// How the sign-in he began at `row` goes, said there.
-    fn away_words(&self, row: &str) -> Option<Div> {
-        let (size, colour) = (self.theme.size, self.theme.colour);
-        let away = self.away.as_ref().filter(|away| away.row == row)?;
-        let (tint, words) = match &away.stands {
-            Ok(()) => (colour.text, self.language.answer_there().to_owned()),
-            Err(why) => (colour.danger, why.clone()),
-        };
-        Some(div().text_size(size.caption).line_height(size.caption_line).text_color(tint).child(words))
+    /// The sign-in he began at `row`, said there.
+    fn away_at(&self, row: &str) -> Option<Entity<Away>> {
+        self.away.as_ref().filter(|(at, _)| at == row).map(|(_, away)| away.clone())
     }
 
-    /// The sign-in `way` of `row` begun: its page opens in his browser, this one stays and is read again once he answered.
+    /// The sign-in `way` of `row` begun, in place of the one before.
     fn sign_in(&mut self, way: Way, row: String, cx: &mut Context<Self>) {
         let Some(reads) = self.feed.read(cx).reads().cloned() else { return };
-        let (address, body) = way.begins(reads.workspace());
-        let begun = reads.send::<Begun>(address, body);
-        let asking = cx.spawn(async move |view, cx| {
-            let begun = begun.await;
-            let consent = begun.as_ref().ok().and_then(|begun| begun.consent.clone());
-            let open = view.update(cx, |view, cx| {
-                let language = view.language;
-                let page = match &begun {
-                    Ok(begun) => begun.page().map(str::to_owned),
-                    Err(Error::SignedOut) => {
-                        cx.emit(Leads::SignedOut);
-                        None
-                    }
-                    Err(error) => {
-                        view.away_ends(Some(fill(language.sign_in_not_open(), error_words(error, false, language))), cx);
-                        return false;
-                    }
-                };
-                match page {
-                    Some(page) => cx.emit(Leads::Out(page)),
-                    // Signed in already, on another screen of his.
-                    None => {
-                        view.away_ends(None, cx);
-                        return false;
-                    }
+        let (theme, language) = (self.theme.clone(), self.language);
+        let away = cx.new(|cx| Away::new(way, reads, theme, language, cx));
+        cx.subscribe(&away, |view, _, came: &Came, cx| match came {
+            Came::Page(page) => cx.emit(Leads::Out(page.clone())),
+            Came::SignedOut => cx.emit(Leads::SignedOut),
+            Came::Gave => {
+                view.away = None;
+                if let Some(reads) = view.feed.read(cx).reads().cloned() {
+                    view.follow(&reads, cx);
                 }
-                true
-            });
-            if !matches!(open, Ok(true)) {
-                return;
+                cx.notify();
             }
-            for _ in 0..LOOKS {
-                cx.background_executor().timer(ANSWERS).await;
-                let ended = match (&consent, &way) {
-                    (Some(consent), _) => reads.get::<Consent>(&["data", "consents", consent], "").await.ok().and_then(|consent| consent.ended()),
-                    (None, Way::Service(key)) => reads.ask(All::<Service>::of(reads.workspace())).await.ok().and_then(|services| services.iter().any(|service| service.key == *key && service.state == "connected").then_some(true)),
-                    (None, Way::Provider { .. }) => return,
-                };
-                let Some(gave) = ended else { continue };
-                let _ = view.update(cx, |view, cx| view.away_ends((!gave).then(|| view.language.sign_in_undone().to_owned()), cx));
-                return;
-            }
-            let _ = view.update(cx, |view, cx| view.away_ends(Some(view.language.sign_in_undone().to_owned()), cx));
-        });
-        self.away = Some(Away { row, stands: Ok(()), asking });
-    }
-
-    /// The sign-in he began is over: `why` it gave nothing stays said at its row; else the lists say what it gave.
-    fn away_ends(&mut self, why: Option<String>, cx: &mut Context<Self>) {
-        match (why, &mut self.away) {
-            // Its own task runs this: left to end by itself.
-            (Some(why), Some(away)) => away.stands = Err(why),
-            _ => {
-                self.away.take().into_iter().for_each(|away| away.asking.detach());
-                if let Some(reads) = self.feed.read(cx).reads().cloned() {
-                    self.follow(&reads, cx);
-                }
-            }
-        }
-        cx.notify();
+        })
+        .detach();
+        self.away = Some((row, away));
     }
 
     fn press(&mut self, press: Press, row: &str, title: &str, cx: &mut Context<Self>) {
@@ -649,7 +599,7 @@ impl<T: Card> Board<T> {
         });
         let dials: Vec<_> = dials.collect();
         let refused = self.refused.as_ref().filter(|(id, _)| id == row.id()).map(|(_, error)| fill(self.language.not_changed(), error_words(error, false, self.language)));
-        let (title, away) = (line.title.clone(), self.away_words(row.id()));
+        let (title, away) = (line.title.clone(), self.away_at(row.id()));
         let its = row.id().to_owned();
         let keys = line.keys.into_iter().enumerate().map(|(key, (words, press, advised))| {
             let (title, row) = (title.clone(), its.clone());

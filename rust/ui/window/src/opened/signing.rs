@@ -6,12 +6,13 @@ use galaius_ui_core::api::Bytes;
 use galaius_ui_core::client::Error;
 use galaius_ui_core::lists::{All, Listed as _};
 use galaius_ui_core::platform::Platform as _;
-use galaius_ui_core::reach::{Begun, Way};
+use galaius_ui_core::reach::Way;
 use galaius_ui_core::signing::{web, Deed, Signature, Step, Went};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::{Did, Opened};
+use crate::away::{Away, Came};
 use crate::board::Leads;
 use crate::kit::{Drawn as _, Pressed as _};
 use crate::shell::{Here as Around, Shell as _};
@@ -32,6 +33,8 @@ pub(super) struct Signing {
     /// The PDF he gave, whose words are not the document's: his to give all the same.
     unproven: Option<Vec<u8>>,
     reading: Option<Task<()>>,
+    /// His sign-in at the service, once he began it.
+    joining: Option<Entity<Away>>,
 }
 
 /// Why the signed file he gave was not taken.
@@ -207,26 +210,34 @@ impl Opened {
         cx.notify();
     }
 
-    /// His sign-in at the service: its page opens in his browser, and the record says when it is done.
+    /// His sign-in at the service: followed under the keys, and the record read again once it gave.
     fn join_service(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(join) = self.record().and_then(|record| record.connect.clone()) else { return };
-        if !self.begins() {
-            return;
-        }
-        let (address, body) = Way::Service(join.key).begins(self.reads.workspace());
-        let asked = self.reads.send::<Begun>(address, body);
-        cx.spawn_in(window, async move |view, cx| {
-            let begun = asked.await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                let language = view.language;
-                if let Some(page) = begun.as_ref().ok().and_then(Begun::page) {
-                    cx.emit(Leads::Out(page.to_owned()));
+        let (reads, theme, language) = (self.reads.clone(), self.theme.clone(), self.language);
+        let joining = cx.new(|cx| Away::new(Way::Service(join.key), reads, theme, language, cx));
+        cx.subscribe_in(&joining, window, |view, _, came: &Came, window, cx| match came {
+            Came::Page(page) => cx.emit(Leads::Out(page.clone())),
+            Came::SignedOut => cx.emit(Leads::SignedOut),
+            Came::Gave => {
+                if let Some(signing) = &mut view.signing {
+                    signing.joining = None;
                 }
-                view.ends(begun.err().map(|error| fill(language.sign_in_not_open(), error_words(&error, false, language))), window, cx);
-            });
+                view.follow_signing(window, cx);
+                cx.notify();
+            }
         })
         .detach();
+        if let Some(signing) = &mut self.signing {
+            (signing.said, signing.joining) = (None, Some(joining));
+        }
         cx.notify();
+    }
+
+    /// Its sign-in drawn as the rest is.
+    pub(super) fn dress_joining(&self, cx: &mut Context<Self>) {
+        if let Some(joining) = self.signing.as_ref().and_then(|signing| signing.joining.clone()) {
+            joining.update(cx, |joining, cx| joining.dress(self.theme.clone(), self.language, cx));
+        }
     }
 
     /// He chooses the signed file.
@@ -325,6 +336,7 @@ impl Opened {
                 .when(!signers.is_empty(), |bar| bar.child(quiet(fill(language.sign_who(), signers))))
                 .when(!keys.is_empty(), |bar| bar.child(div().flex().flex_wrap().gap(size.s8).children(keys)))
                 .children(how.map(quiet))
+                .children(signing.joining.clone().filter(|_| step == Step::Joins))
                 .children(noted(record, language).map(quiet))
                 .children(wrong),
         )

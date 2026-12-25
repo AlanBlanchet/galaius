@@ -159,7 +159,12 @@ galaius_ui_core::words! {
         allow_sending: "Autoriser l’envoi", "Allow sending";
         reconnect: "Reconnecter", "Reconnect";
         answer_there: "Ouvert dans votre navigateur : répondez-y, cette page se met à jour ensuite.", "Open in your browser: answer there, this page updates after.";
-        sign_in_undone: "La connexion n’a pas abouti : rien n’a changé. Appuyez de nouveau pour recommencer.", "The sign-in did not go through: nothing changed. Press again to start over.";
+        sign_in_late: "Pas encore terminé : répondez dans la page ouverte dans votre navigateur, ou recommencez.", "Not finished yet: answer the page open in your browser, or start over.";
+        sign_in_late_there: "Pas encore connecté. Si votre navigateur vous a demandé de vous connecter à Galaius, faites-le d’abord, puis réessayez.", "Not connected yet. If your browser asked you to sign in to Galaius, do that first, then try again.";
+        sign_in_undone: "La connexion n’a pas abouti : rien n’a changé.", "The sign-in did not go through: nothing changed.";
+        sign_in_denied: "Rien n’a été autorisé là-bas : rien n’a changé.", "Nothing was allowed there: nothing changed.";
+        sign_in_other: "La réponse est venue d’un autre compte que celui demandé : choisissez le bon sur sa page.", "The answer came from another account than the one asked: choose the right one on its page.";
+        sign_in_unticked: "L’autorisation demandée est restée décochée là-bas : réessayez et cochez sa case.", "The permission asked was left unticked there: try again and tick its box.";
         sign_in_not_open: "La connexion ne s’est pas ouverte : {}", "The sign-in did not open: {}";
         ends_on: "Expire le {}", "Ends {}";
         mail_waits: "E-mail en attente", "Mail waiting";

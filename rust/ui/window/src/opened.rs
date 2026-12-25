@@ -171,6 +171,7 @@ impl Opened {
         if let Some(reader) = &self.reader {
             reader.update(cx, |reader, cx| reader.dress(theme, language, cx));
         }
+        self.dress_joining(cx);
         cx.notify();
     }
 
