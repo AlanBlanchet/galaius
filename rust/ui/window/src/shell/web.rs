@@ -1,13 +1,14 @@
 //! A browser tab: its console, the icon its page names, and the page's own file chooser.
 
-use galaius_ui_core::platform::Pending;
+use galaius_ui_core::platform::{Here, Pending, Platform};
 use gpui_kit::App;
 use wasm_bindgen::prelude::Closure;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{File, HtmlInputElement};
+use web_sys::{ClipboardEvent, DataTransfer, DragEvent, File, HtmlCanvasElement, HtmlInputElement};
 
 use super::{Given, Shell};
+use crate::words::Words as _;
 
 pub struct Tab;
 
@@ -17,9 +18,67 @@ async fn read(file: File) -> Option<Given> {
     Some(Given { name: file.name(), bytes: js_sys::Uint8Array::new(&bytes).to_vec() })
 }
 
+fn page() -> Option<web_sys::Document> {
+    web_sys::window()?.document()
+}
+
+/// Whether the browser draws with WebGL 2.
+fn webgl() -> bool {
+    let canvas = page().and_then(|page| page.create_element("canvas").ok()).and_then(|canvas| canvas.dyn_into::<HtmlCanvasElement>().ok());
+    canvas.and_then(|canvas| canvas.get_context("webgl2").ok().flatten()).is_some()
+}
+
+/// The browser's WebGPU, when it has one.
+fn gpu() -> Option<JsValue> {
+    let navigator = web_sys::window()?.navigator();
+    js_sys::Reflect::get(&navigator, &"gpu".into()).ok().filter(JsValue::is_truthy)
+}
+
+/// The files `given` holds: taken now, a page reads their list only while the event lasts.
+fn files(given: Option<DataTransfer>) -> Vec<File> {
+    let files = given.and_then(|given| given.files());
+    (0..files.as_ref().map_or(0, |files| files.length())).filter_map(|at| files.as_ref()?.item(at)).collect()
+}
+
 impl Shell for Tab {
-    fn begin() {
+    fn begin() -> bool {
         gpui_kit::platform::web_init();
+        if let Some(root) = page().and_then(|page| page.document_element()) {
+            let _ = root.set_attribute("lang", Here::default().language().tag());
+        }
+        if webgl() {
+            return true;
+        }
+        let Some(gpu) = gpu() else {
+            Self::undrawn();
+            return false;
+        };
+        // WebGPU alone, which a browser may name and still give no graphics card for: it says so when asked.
+        wasm_bindgen_futures::spawn_local(async move {
+            let asked = js_sys::Reflect::get(&gpu, &"requestAdapter".into()).and_then(|ask| ask.dyn_into::<js_sys::Function>()).and_then(|ask| ask.call0(&gpu));
+            let given = match asked {
+                Ok(asked) => JsFuture::from(js_sys::Promise::resolve(&asked)).await.is_ok_and(|card| card.is_truthy()),
+                Err(_) => false,
+            };
+            if !given {
+                Self::undrawn();
+            }
+        });
+        true
+    }
+
+    /// The page says why it stays empty, and gives the web page, which draws without graphics.
+    fn undrawn() {
+        let Some(page) = page() else { return };
+        let (Some(body), language) = (page.body(), Here::default().language()) else { return };
+        let (Ok(said), Ok(link)) = (page.create_element("p"), page.create_element("a")) else { return };
+        said.set_text_content(Some(&format!("{} ", language.no_graphics())));
+        link.set_text_content(Some(language.open_web_page()));
+        let _ = link.set_attribute("href", "/");
+        let _ = said.append_child(&link);
+        body.set_inner_html("");
+        body.set_class_name("said");
+        let _ = body.append_child(&said);
     }
 
     fn pick(_: &App) -> Pending<Vec<Given>> {
@@ -50,5 +109,39 @@ impl Shell for Tab {
             }
             given
         })
+    }
+
+    /// Dropped anywhere on the page, or pasted: a paste that carries words is the words'.
+    fn arriving() -> Option<async_channel::Receiver<Given>> {
+        let page = web_sys::window()?;
+        let (send, arriving) = async_channel::unbounded();
+        let take = move |files: Vec<File>| {
+            for file in files {
+                let send = send.clone();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Some(given) = read(file).await {
+                        let _ = send.try_send(given);
+                    }
+                });
+            }
+        };
+        let pasted = take.clone();
+        let drop = Closure::<dyn Fn(DragEvent)>::new(move |event: DragEvent| {
+            event.prevent_default();
+            take(files(event.data_transfer()));
+        });
+        let paste = Closure::<dyn Fn(ClipboardEvent)>::new(move |event: ClipboardEvent| {
+            let given = event.clipboard_data();
+            if given.as_ref().and_then(|given| given.get_data("text/plain").ok()).is_none_or(|words| words.is_empty()) {
+                pasted(files(given));
+            }
+        });
+        for (name, heard) in [("drop", drop.as_ref()), ("paste", paste.as_ref())] {
+            let _ = page.add_event_listener_with_callback_and_bool(name, heard.unchecked_ref(), true);
+        }
+        // They listen as long as the page lives.
+        drop.forget();
+        paste.forget();
+        Some(arriving)
     }
 }

@@ -13,7 +13,7 @@ use gpui_kit::*;
 use crate::board::Tone;
 use crate::kit::Drawn;
 use crate::shell::{self, Given, Shell};
-use crate::view::{error_words, Galaius};
+use crate::view::{error_words, Galaius, Screen};
 use crate::words::{fill, Words as _};
 
 /// The largest a picture is drawn in the stream, and the place kept for one still being read.
@@ -47,6 +47,11 @@ fn format(bytes: &[u8]) -> Option<ImageFormat> {
         [b'<', ..] => Some(ImageFormat::Svg),
         _ => None,
     }
+}
+
+/// How a picture's file name ends (`png`, `svg`).
+fn extension(format: ImageFormat) -> &'static str {
+    format.mime_type().split('/').nth(1).and_then(|kind| kind.split('+').next()).unwrap_or("png")
 }
 
 /// A size in words: `812 B`, `4.2 MB`.
@@ -163,16 +168,57 @@ impl Galaius {
         self.give(picked, cx);
     }
 
-    /// The files dropped on the conversation, for his next message.
+    /// The files dropped on the window, for his next message.
     pub fn drop_files(&mut self, dropped: &ExternalPaths, cx: &mut Context<Self>) {
         let read = shell::Here::dropped(dropped.paths().to_vec(), cx);
         self.give(read, cx);
     }
 
+    /// What the clipboard holds that is no words: a picture, copied files. Whether there was any.
+    pub fn paste(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
+        if item.entries().iter().any(|entry| matches!(entry, ClipboardEntry::String(words) if !words.text().trim().is_empty())) {
+            return false;
+        }
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::Image(picture) => {
+                    let name = format!("{}.{}", self.language.pasted(), extension(picture.format));
+                    self.attach(Given { name, bytes: picture.bytes.clone() }, cx);
+                }
+                ClipboardEntry::ExternalPaths(paths) => self.drop_files(paths, cx),
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        item.entries().iter().any(|entry| !matches!(entry, ClipboardEntry::String(_)))
+    }
+
+    /// The files the page itself hears of (a browser's drops and pastes), attached as they come.
+    pub fn hear_files(cx: &mut Context<Self>) {
+        let Some(arriving) = shell::Here::arriving() else { return };
+        cx.spawn(async move |view, cx| {
+            while let Ok(file) = arriving.recv().await {
+                if view.update(cx, |view, cx| view.take_files(vec![file], cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Files for his next message, wherever in the window he let them go: the conversation shows, with its box.
+    fn take_files(&mut self, files: Vec<Given>, cx: &mut Context<Self>) {
+        let writes = self.state.selected.is_some() || self.state.project.is_some();
+        if files.is_empty() || !writes {
+            return;
+        }
+        self.show(Screen::Conversations, cx);
+        files.into_iter().for_each(|file| self.attach(file, cx));
+    }
+
     fn give(&mut self, given: galaius_ui_core::platform::Pending<Vec<Given>>, cx: &mut Context<Self>) {
         cx.spawn(async move |view, cx| {
             let given = given.await;
-            let _ = view.update(cx, |view, cx| given.into_iter().for_each(|file| view.attach(file, cx)));
+            let _ = view.update(cx, |view, cx| view.take_files(given, cx));
         })
         .detach();
     }
@@ -249,6 +295,7 @@ mod tests {
     fn a_picture_is_known_by_its_first_bytes_and_a_size_reads_as_words() {
         assert_eq!(format(b"\x89PNG\r\n"), Some(ImageFormat::Png));
         assert_eq!(format(b"RIFF1234WEBPVP8 "), Some(ImageFormat::Webp));
+        assert_eq!([ImageFormat::Png, ImageFormat::Svg].map(super::extension), ["png", "svg"]);
         assert_eq!((format(b"%PDF-1.7"), format(b"")), (None, None));
         assert_eq!([12, 4_200, 48_000, 104_857_600].map(size_words), ["12 B", "4.2 KB", "48 KB", "105 MB"]);
     }

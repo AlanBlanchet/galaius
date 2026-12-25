@@ -385,6 +385,7 @@ impl Galaius {
         };
         view.rows_changed(true);
         view.sign_in(false, cx);
+        Self::hear_files(cx);
         if view.bench.is_some() {
             bench::play(cx.weak_entity(), window);
         }
@@ -1967,7 +1968,10 @@ impl Galaius {
             .when_some(self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone()))), |bar, (tone, words)| bar.child(div().text_size(theme.size.caption).text_color(tone.tint(colour)).child(words)))
             .child(
                 // The box draws its own field (one border): the button beside it, on its last line.
-                div().flex().items_end().gap(theme.size.s8).child(self.attach_key(cx)).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer).large().min_h(px(44.0))))
+                div().flex().items_end().gap(theme.size.s8).child(self.attach_key(cx)).child(div().flex_1().min_w_0().child(Textarea::new(&self.composer).large().min_h(px(44.0)).on_paste({
+                    let view = cx.weak_entity();
+                    move |item, _, cx| view.update(cx, |view, cx| view.paste(item, cx)).unwrap_or(false)
+                })))
                     .child(
                         // 44 px: the box's first line, a target a finger or a quick pointer hits (visual-critic e2b7f56c: 32).
                         self.button("send", if self.sending { self.language.sending() } else if starting { self.language.start() } else { self.language.send() }, true)
@@ -2182,6 +2186,19 @@ impl Render for Galaius {
             .size_full()
             .key_context("GalaiusWindow")
             .track_focus(&self.focus)
+            // A file let go anywhere in the window is for his next message.
+            .on_drop(cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx)))
+            .drag_over::<ExternalPaths>(|window, _, _, _| window.opacity(0.7))
+            // After keys, the toolkit takes no element for pointed at until the pointer moves, and a file dragged in
+            // is no such move: without this one, a file let go right after typing is ignored.
+            .on_drag_move::<ExternalPaths>(|drag, window, cx| {
+                if window.last_input_was_keyboard() {
+                    let moved = PlatformInput::MouseMove(drag.event.clone());
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(moved, cx);
+                    });
+                }
+            })
             .on_action(cx.listener(|view, _: &NextConversation, _, cx| view.walk(1, cx)))
             .on_action(cx.listener(|view, _: &PreviousConversation, _, cx| view.walk(-1, cx)))
             .on_action(cx.listener(|view, _: &Search, window, cx| view.search.update(cx, |search, cx| search.focus(window, cx))))

@@ -29,7 +29,9 @@ use crate::shell::Shell;
 
 fn main() -> std::process::ExitCode {
     let here = platform::Here::default();
-    shell::Here::begin();
+    if !shell::Here::begin() {
+        return std::process::ExitCode::FAILURE;
+    }
     let theme = match theme::Theme::read(&Tokens::built_in(), here.theme()) {
         Ok(theme) => theme,
         Err(missing) => {
@@ -58,6 +60,7 @@ fn main() -> std::process::ExitCode {
         cx.spawn(async move |cx| {
             if let Err(error) = opened.await {
                 log::error!("the window did not open: {error}");
+                shell::Here::undrawn();
                 cx.update(|cx| cx.quit());
             }
         })
