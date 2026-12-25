@@ -166,9 +166,12 @@ jobs:
 
       - name: The desktop app (.deb)
         id: deb
-        if: steps.desktop_build.outcome == 'success'
+        if: steps.desktop_build.outcome == 'success' && steps.uv.outcome == 'success'
         continue-on-error: true
-        run: python3 scripts/desktop.py deb --program rust/ui/target/release/galaius-desktop --released-at "$(git show -s --format=%cI HEAD)" --out desktop
+        # The licences of the crates inside it, read from its lock file: one with none, or that cannot be handed out, and no .deb is made.
+        run: |
+          uv run --frozen python -m galaius.licences crates --folder rust/ui --program galaius-desktop --out desktop-notices/NOTICES.txt
+          python3 scripts/desktop.py deb --program rust/ui/target/release/galaius-desktop --notices desktop-notices/NOTICES.txt --released-at "$(git show -s --format=%cI HEAD)" --out desktop
 
       # Attested apart: one subject per attestation, as every reader of the wheel's expects.
       - name: Attest the .deb
@@ -271,9 +274,24 @@ jobs:
           echo "$JSIGN_SHA256  $jar" | sha256sum -c - >/dev/null
           echo "GALAIUS_JSIGN_JAR=$jar" >> "$GITHUB_ENV"
 
+      - name: Install uv
+        id: uv
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          enable-cache: false
+
+      # Read from its lock file: a crate with no notice, or that cannot be handed out, and no installer is made.
+      - name: The licences of the crates inside it
+        id: notices
+        if: steps.uv.outcome == 'success'
+        continue-on-error: true
+        run: uv run --frozen python -m galaius.licences crates --folder rust/ui --program galaius-desktop --out desktop-notices/NOTICES.txt
+
       - name: The installer (NSIS), every program file in it signed
         id: setup
-        if: steps.build.outcome == 'success' && (vars.GALAIUS_SIGN_STORETYPE == '' || steps.signer.outcome == 'success')
+        if: steps.notices.outcome == 'success' && (vars.GALAIUS_SIGN_STORETYPE == '' || steps.signer.outcome == 'success')
         continue-on-error: true
         env:
           GALAIUS_SIGN_STORETYPE: ${{ vars.GALAIUS_SIGN_STORETYPE }}
@@ -291,7 +309,7 @@ jobs:
           fi
           export GALAIUS_SIGN_STOREPASS
           command -v makensis >/dev/null || [ -f "/c/Program Files (x86)/NSIS/makensis.exe" ] || choco install nsis -y --no-progress >/dev/null
-          python scripts/desktop.py windows --program "$CARGO_TARGET_DIR/release/galaius-desktop.exe" --released-at "$(git show -s --format=%cI HEAD)" --out desktop
+          python scripts/desktop.py windows --program "$CARGO_TARGET_DIR/release/galaius-desktop.exe" --notices desktop-notices/NOTICES.txt --released-at "$(git show -s --format=%cI HEAD)" --out desktop
 
       - name: Which program files it leaves unsigned
         id: unsigned
@@ -378,7 +396,9 @@ jobs:
         id: zip
         if: steps.build.outcome == 'success'
         continue-on-error: true
-        run: uv run --no-project --python 3.12 python scripts/desktop.py macos --program rust/ui/target/release/galaius-desktop --released-at "$(git show -s --format=%cI HEAD)" --out desktop
+        run: |
+          uv run --frozen python -m galaius.licences crates --folder rust/ui --program galaius-desktop --out desktop-notices/NOTICES.txt
+          uv run --no-project --python 3.12 python scripts/desktop.py macos --program rust/ui/target/release/galaius-desktop --notices desktop-notices/NOTICES.txt --released-at "$(git show -s --format=%cI HEAD)" --out desktop
 
       - name: Attest it
         id: attest

@@ -1,5 +1,5 @@
 ; The desktop app's Windows installer (scripts/desktop.py windows): the app's program, its Start menu entry and its
-; uninstaller, for the person alone (no administrator: %LOCALAPPDATA%\Programs). Defines: OUT, PROGRAM, ICON, VERSION,
+; uninstaller, for the person alone (no administrator: %LOCALAPPDATA%\Programs). Defines: OUT, PROGRAM, NOTICES, ICON, VERSION,
 ; FILE_VERSION (four numbers), PUBLISHER; SIGN, when given, the command that Authenticode-signs the file it is handed
 ; (scripts/authenticode.py sign): the uninstaller is signed as NSIS writes it, before it is packed (NSIS 3.08+).
 Unicode true
@@ -45,6 +45,7 @@ Section
   SetOutPath "$INSTDIR"
   ; An open window locks its program: NSIS's own Retry / Abort box then asks to close it.
   File "/oname=${EXE}" "${PROGRAM}"
+  File "/oname=NOTICES.txt" "${NOTICES}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
   ; `galaius:` links open the app (the web app's « Open desktop app »).
@@ -74,6 +75,7 @@ FunctionEnd
 Section "Uninstall"
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$INSTDIR\${EXE}"
+  Delete "$INSTDIR\NOTICES.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"

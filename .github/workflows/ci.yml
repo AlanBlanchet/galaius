@@ -97,6 +97,14 @@ jobs:
           cargo test --locked
           cargo build --release --locked
 
+      # Every crate of the three native programs, on every system they are built for: its licence and that licence's text.
+      - name: The licences of what the native programs contain
+        env:
+          GALAIUS_TEST_CRATES: required
+        run: |
+          (cd rust && cargo fetch --locked) && (cd rust/ui && cargo fetch --locked)
+          uv run pytest -q tests/licences/test_notices.py
+
       - name: The program against the Python CLI
         run: uv run pytest -q -rsR tests/agents/test_front.py tests/agents/limits/test_native_waiter.py tests/agents/turns/test_parking.py
 

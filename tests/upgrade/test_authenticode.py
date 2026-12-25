@@ -104,7 +104,7 @@ def credential(tmp_path: Path) -> tuple[dict[str, str], Path]:
 def test_without_a_backend_the_installer_builds_unsigned_and_check_names_every_program_file_in_it(tmp_path):
     program = tmp_path / "galaius-window.exe"
     program.write_bytes(windows_program())
-    built = desktop.windows(program, AT, tmp_path / "out", _makensis(), authenticode.Signer({}))
+    built = desktop.windows(program, REPO / "LICENSE", AT, tmp_path / "out", _makensis(), authenticode.Signer({}))
     missing = authenticode.unsigned([built])
     assert str(built) in missing and f"{built}!galaius-desktop.exe" in missing
     assert any(line.startswith(f"{built}!$PLUGINSDIR/") for line in missing), "the plugins the installer unpacks"
@@ -128,7 +128,7 @@ def test_with_a_backend_every_program_file_in_the_installer_is_signed_its_uninst
     program = tmp_path / "galaius-window.exe"
     program.write_bytes(windows_program())
     configured = authenticode.Signer.from_environment()
-    built = desktop.windows(program, AT, tmp_path / "out", _makensis(), KeepingSigner(configured.config, configured.jar))
+    built = desktop.windows(program, REPO / "LICENSE", AT, tmp_path / "out", _makensis(), KeepingSigner(configured.config, configured.jar))
     assert program.read_bytes() == windows_program(), "the built program stays as built (and attested): its copy is signed"
     assert authenticode.unsigned([built]) == [], "the installer, its program, its plugins"
     inside = tmp_path / "inside"
@@ -150,4 +150,4 @@ def test_a_hook_that_fails_to_sign_fails_the_build_never_an_unsigned_uninstaller
     nothing_else = authenticode.Signer({"STORETYPE": "PKCS12"}, tmp_path / "jsign.jar")
     monkeypatch.setattr(authenticode.Signer, "sign", lambda self, files: list(files))   # plugins and program "signed" by no one
     with pytest.raises(subprocess.CalledProcessError):
-        desktop.windows(program, AT, tmp_path / "out", _makensis(), nothing_else)
+        desktop.windows(program, REPO / "LICENSE", AT, tmp_path / "out", _makensis(), nothing_else)
