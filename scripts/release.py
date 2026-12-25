@@ -25,6 +25,8 @@ import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from galaius.licences.__main__ import rustc
+from galaius.licences.notices import NOTICES, Crates
 from galaius.upgrade.release import BuildIdentity, Release
 from galaius.upgrade.source import ReleaseSigner
 
@@ -98,8 +100,8 @@ class Publisher:
         and the commit's time as every file's, so two builds of one commit are the same bytes."""
         front = self.source / crate
         wanted = self.compiler(front)
-        found = subprocess.run(["rustc", "--version"], cwd=front, check=True, capture_output=True, text=True).stdout.split()[1]
-        if found != wanted:
+        compiler = rustc(front)
+        if (found := compiler["release"]) != wanted:
             raise SystemExit(f"{crate} builds with rustc {wanted}; this computer's is {found}")
         self.out.mkdir(parents=True, exist_ok=True)
         before = set(self.out.glob("*.whl"))
@@ -119,6 +121,9 @@ class Publisher:
                 "SOURCE_DATE_EPOCH": str(int(released_at.timestamp())),
                 "RUSTFLAGS": " ".join(f"--remap-path-prefix={path}={name}" for path, name in renamed),
             }
+            # In the wheel as its licence file (`license-files` of the crate's pyproject.toml).
+            program = tomllib.loads((front / "Cargo.toml").read_text(encoding="utf-8"))["package"]["name"]
+            Crates.notices(front, program, compiler["host"], found, environment).written(front / NOTICES)
             subprocess.run([str(programs / f"maturin{suffix}"), "build", "--release", "--locked", "--out", str(self.out.resolve())],
                            cwd=front, env=environment, check=True)
         (built,) = set(self.out.glob("*.whl")) - before

@@ -1,9 +1,9 @@
 """The desktop app's installers, made from its program (`rust/ui/desktop`) once it is built.
 
     desktop.py version --released-at <iso>
-    desktop.py deb --program <galaius-desktop> --released-at <iso> --out <folder>
-    desktop.py windows --program <galaius-desktop.exe> --released-at <iso> --out <folder> [--makensis <makensis>]
-    desktop.py macos --program <galaius-desktop> --released-at <iso> --out <folder>
+    desktop.py deb --program <galaius-desktop> --notices <file> --released-at <iso> --out <folder>
+    desktop.py windows --program <galaius-desktop.exe> --notices <file> --released-at <iso> --out <folder> [--makensis <makensis>]
+    desktop.py macos --program <galaius-desktop> --notices <file> --released-at <iso> --out <folder>
 
 `version` prints the version the installers carry: the build gives it to the program (`GALAIUS_DESKTOP_VERSION`), which
 compares it with the one its server offers and updates itself. `deb` writes `galaius-desktop_<version>_amd64.deb`
@@ -15,6 +15,7 @@ environment (none set: unsigned). `macos` writes `galaius-desktop_<version>_maco
 which opens `galaius:` links; made on a Mac it is sealed with no publisher's name (an ad-hoc signature), so macOS asks its
 owner to allow it once. The version is the app crate's plus the commit's UTC time, so every later commit's
 installer upgrades the one before; every file carries the commit's time, so one commit always makes the same bytes.
+`--notices` is the licences of the crates inside the program (`python -m galaius.licences crates`), installed with it.
 """
 
 import argparse
@@ -75,13 +76,14 @@ def glibc_needed(program: bytes) -> str:
     return ".".join(str(part) for part in (newest if newest[2] else newest[:2]))
 
 
-def deb(program: Path, released_at: datetime, out: Path) -> Path:
+def deb(program: Path, notices: Path, released_at: datetime, out: Path) -> Path:
     data = program.read_bytes()
     stamp = int(released_at.timestamp())
     files = {
         f"usr/bin/{COMMAND}": (data, 0o755),
         "usr/share/applications/galaius.desktop": ((PACKAGING / "galaius.desktop").read_bytes(), 0o644),
         "usr/share/icons/hicolor/scalable/apps/galaius.svg": ((BRAND / "icon.svg").read_bytes(), 0o644),
+        f"usr/share/doc/{COMMAND}/copyright": (notices.read_bytes(), 0o644),   # where Debian looks for them
     }
     control = "".join(f"{key}: {value}\n" for key, value in (
         ("Package", COMMAND),
@@ -134,7 +136,7 @@ def ar(members: tuple[tuple[str, bytes], ...], stamp: int) -> bytes:
     return b"".join(parts)
 
 
-def windows(program: Path, released_at: datetime, out: Path, makensis: str, signer: authenticode.Signer) -> Path:
+def windows(program: Path, notices: Path, released_at: datetime, out: Path, makensis: str, signer: authenticode.Signer) -> Path:
     """The installer, made by NSIS from `setup.nsi` (NSIS stamps no time of its own into it). With a signing backend every
     Windows program file in it is signed where it is built: the program and the NSIS plugins before NSIS packs them, the
     uninstaller as NSIS writes it (`!uninstfinalize`), then the installer; `authenticode.py check` finds none unsigned."""
@@ -147,7 +149,7 @@ def windows(program: Path, released_at: datetime, out: Path, makensis: str, sign
         shutil.copyfile(program, work / f"{COMMAND}.exe")
         makensis, environment = signed_nsis(makensis, work / "nsis", signer)
         signer.sign([work / f"{COMMAND}.exe"])
-        defines = {"OUT": path, "PROGRAM": work / f"{COMMAND}.exe", "ICON": BRAND / "icon.ico", "VERSION": named,
+        defines = {"OUT": path, "PROGRAM": work / f"{COMMAND}.exe", "NOTICES": notices.resolve(), "ICON": BRAND / "icon.ico", "VERSION": named,
                    "FILE_VERSION": ".".join(numbers), "PUBLISHER": publisher().split(" <")[0]}
         if signer.config:
             defines["SIGN"] = " ".join(f'"{part}"' for part in signer.command())
@@ -157,7 +159,7 @@ def windows(program: Path, released_at: datetime, out: Path, makensis: str, sign
     return path
 
 
-def macos(program: Path, released_at: datetime, out: Path) -> Path:
+def macos(program: Path, notices: Path, released_at: datetime, out: Path) -> Path:
     """Galaius.app in a zip, its program marked as one."""
     named = version(released_at)
     out.mkdir(parents=True, exist_ok=True)
@@ -173,7 +175,7 @@ def macos(program: Path, released_at: datetime, out: Path) -> Path:
     with tempfile.TemporaryDirectory() as scratch:
         app = Path(scratch) / "Galaius.app"
         for inside, body in {"Info.plist": plistlib.dumps(about), f"MacOS/{COMMAND}": program.read_bytes(),
-                             "Resources/galaius.icns": icns((BRAND / "icon.ico").read_bytes())}.items():
+                             "Resources/NOTICES.txt": notices.read_bytes(), "Resources/galaius.icns": icns((BRAND / "icon.ico").read_bytes())}.items():
             (app / "Contents" / inside).parent.mkdir(parents=True, exist_ok=True)
             (app / "Contents" / inside).write_bytes(body)
         (app / "Contents" / "MacOS" / COMMAND).chmod(0o755)
@@ -234,6 +236,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("format", choices=("version", "deb", "windows", "macos"))
     parser.add_argument("--program", type=Path)
+    parser.add_argument("--notices", type=Path)
     parser.add_argument("--released-at", type=datetime.fromisoformat, required=True)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--makensis")
@@ -241,18 +244,18 @@ def main() -> None:
     if args.format == "version":
         print(version(args.released_at))
         return
-    if args.program is None or args.out is None:
-        parser.error(f"{args.format} needs --program and --out")
+    if args.program is None or args.notices is None or args.out is None:
+        parser.error(f"{args.format} needs --program, --notices and --out")
     if args.format == "deb":
-        print(deb(args.program, args.released_at, args.out))
+        print(deb(args.program, args.notices, args.released_at, args.out))
     elif args.format == "macos":
-        print(macos(args.program, args.released_at, args.out))
+        print(macos(args.program, args.notices, args.released_at, args.out))
     else:
         try:
             signer = authenticode.Signer.from_environment()
         except authenticode.Refused as refusal:
             raise SystemExit(f"signing: {refusal}") from None
-        print(windows(args.program, args.released_at, args.out, found_makensis(args.makensis), signer))
+        print(windows(args.program, args.notices, args.released_at, args.out, found_makensis(args.makensis), signer))
 
 
 if __name__ == "__main__":

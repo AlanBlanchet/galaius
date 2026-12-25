@@ -55,6 +55,10 @@ app.command(
     help="Register the galaius MCP server with a coding client.",
 )
 app.command(
+    "galaius.licences.command:licences", name="licences",
+    help="Print the licences of the software galaius contains.",
+)
+app.command(
     "galaius.cli.commands.status:providers", name="providers",
     help="List subscription CLIs plus API/local providers and grounding models.",
 )

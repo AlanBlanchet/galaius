@@ -5,6 +5,8 @@ name = "galaius-front"
 dynamic = ["version"]
 description = "Native front of the galaius CLI"
 license = "MIT"
+# The licences of the crates inside, written there by the build (`scripts/release.py native`).
+license-files = ["NOTICES.txt"]
 requires-python = ">=3.11"
 
 [build-system]

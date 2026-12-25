@@ -6,6 +6,8 @@ name = "galaius-window"
 dynamic = ["version"]
 description = "galaius drawn on the GPU"
 license = "MIT"
+# The licences of the crates inside, written there by the build (`scripts/release.py native`).
+license-files = ["NOTICES.txt"]
 requires-python = ">=3.11"
 
 [build-system]
