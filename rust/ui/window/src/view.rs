@@ -43,6 +43,7 @@ use crate::sheet::view::Room;
 use crate::shown::{self, Row};
 use crate::step::{self, Fields};
 use crate::theme::Theme;
+use crate::voice::Voice;
 use crate::words::{fill, Language, Words as _};
 
 /// How close to an end of what is read a page is asked: the list's last row, the conversation's first one.
@@ -303,7 +304,10 @@ pub struct Galaius {
     /// His message to the open conversation, being written.
     pub(crate) composer: Entity<TextareaState>,
     /// The words not sent yet of each place he writes in, and the place the box holds the words of.
-    drafts: HashMap<String, String>,
+    pub(crate) drafts: HashMap<String, String>,
+    pub(crate) voice: Voice,
+    /// Words he said, written down, on their way to the box.
+    pub(crate) said_aloud: Option<String>,
     writing: String,
     /// A message is on its way.
     sending: bool,
@@ -458,6 +462,8 @@ impl Galaius {
             stream_pane,
             composer,
             drafts: HashMap::new(),
+            voice: Voice::new(cx),
+            said_aloud: None,
             writing: String::new(),
             sending: false,
             pictures: HashMap::new(),
@@ -909,6 +915,7 @@ impl Galaius {
         if place == self.writing {
             return;
         }
+        self.hush(cx);
         let held = self.composer.read(cx).value().to_string();
         let left = std::mem::replace(&mut self.writing, place.clone());
         if held.trim().is_empty() {
@@ -1846,6 +1853,7 @@ impl Galaius {
         let marks = self.sending_marks();
         let note = self.press_words();
         let model = self.model_key(cx);
+        let (voice, spoken) = (self.voice_key(cx), self.voice_said(cx));
         let what = self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone())));
         let what = what.or_else(|| match &self.launch {
             Some(Launch::Refused(why)) if apart || !starting => Some((Tone::Bad, why.clone())),
@@ -1867,6 +1875,8 @@ impl Galaius {
             .children(what.map(|(tone, words)| div().text_size(size.caption).text_color(tone.tint(&colour)).child(words)))
             .child(
                 div()
+                    .relative()
+                    .children(spoken)
                     .w_full()
                     .p(size.s12)
                     .flex()
@@ -1879,11 +1889,12 @@ impl Galaius {
                     .children(self.attachments(cx))
                     .map(|card| {
                         if apart {
-                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().gap(size.s8).child(self.choose_key(cx)).children(computer.filter(|_| !self.phone)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).child(send));
+                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().gap(size.s8).child(self.choose_key(cx)).children(computer.filter(|_| !self.phone)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).children(voice).child(send));
                         }
                         card.child(field).child(
                             row.children(computer.filter(|_| !self.phone))
                                 .child(self.attach_key(cx))
+                                .children(voice)
                                 .child(div().flex_1())
                                 .children(marks.into_iter().filter(|_| !self.phone))
                                 .children(model)
@@ -2104,6 +2115,7 @@ impl Render for Galaius {
         }
         self.share(window.viewport_size().width);
         self.turn_page(window, cx);
+        self.put_said(window, cx);
         let since = self.here.since_start().as_millis();
         if !std::mem::replace(&mut self.drawn, true) {
             log::info!("first frame {since} ms after the program started (the window's shell)");

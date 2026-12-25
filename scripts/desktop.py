@@ -48,9 +48,9 @@ COMMAND = "galaius-desktop"
 #: the Rust screens, linked in the same program: without one of them it does not start at all.
 DEPENDS = ("libgcc-s1", "libwebkit2gtk-4.1-0", "libgtk-3-0t64 | libgtk-3-0", "libsoup-3.0-0", "libayatana-appindicator3-1", "libdbus-1-3", "xdg-utils",
            "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0")
-#: What the web view plays and records sound and video with (voice, meetings), and what the Rust screens draw through (without a
-#: graphics driver the web page is shown): suggested, not required.
-RECOMMENDS = ("gstreamer1.0-plugins-good", "gstreamer1.0-plugins-bad", "gstreamer1.0-libav", "libvulkan1", "mesa-vulkan-drivers", "libegl1")
+#: What the web view plays and records sound and video with (voice, meetings), what the Rust screens record his voice with, and
+#: what they draw through (without a graphics driver the web page is shown): suggested, not required.
+RECOMMENDS = ("pulseaudio-utils | alsa-utils", "gstreamer1.0-plugins-good", "gstreamer1.0-plugins-bad", "gstreamer1.0-libav", "libvulkan1", "mesa-vulkan-drivers", "libegl1")
 #: The pictures of a Mac's icon file, by the side each is drawn at.
 ICNS = {16: b"icp4", 32: b"icp5", 64: b"icp6", 128: b"ic07", 256: b"ic08"}
 GLIBC = re.compile(rb"GLIBC_(\d+)\.(\d+)(?:\.(\d+))?\x00")

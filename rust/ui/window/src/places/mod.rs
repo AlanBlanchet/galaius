@@ -13,7 +13,7 @@ use crate::sheet::view::{Ground, Room, Sheet};
 use crate::sheet::Place;
 use crate::view::{Galaius, Screen};
 
-mod billing;
+pub(crate) mod billing;
 mod crew;
 mod library;
 mod making;

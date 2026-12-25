@@ -28,6 +28,7 @@ mod shown;
 mod step;
 mod theme;
 mod view;
+mod voice;
 mod waits;
 mod words;
 

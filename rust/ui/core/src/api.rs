@@ -276,6 +276,51 @@ impl Ask for Upload {
     }
 }
 
+/// What he said, to be written down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transcribe {
+    pub workspace: String,
+    pub sound: Vec<u8>,
+    /// Sent again, it is the same use, paid once.
+    pub key: String,
+}
+
+/// What was written down of it, and what that cost (None: not known).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Said {
+    pub text: String,
+    #[serde(default)]
+    pub seconds: Option<f64>,
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+}
+
+impl Ask for Transcribe {
+    type Answer = Said;
+
+    fn path(&self) -> String {
+        format!("/workspaces/{}/transcriptions", encode(&self.workspace))
+    }
+
+    fn body(&self) -> Option<Body> {
+        Some(Body::Sound(self.sound.clone()))
+    }
+
+    fn key(&self) -> Option<&str> {
+        Some(&self.key)
+    }
+}
+
+/// Whether the server can write down what he says now, with whom, and why it cannot.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Hears {
+    pub ready: bool,
+    #[serde(default)]
+    pub provider_name: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
 /// A window of a run's stream: a PC's, or the mirror's (whose cold read says its lines as `transcript`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct StreamWindow {
@@ -620,6 +665,8 @@ asks! {
             let before = ask.before.as_deref().map(|before| format!("&before={}", encode(before))).unwrap_or_default();
             format!("/workspaces/{}/project-conversations/{}/requests?limit={REQUESTS}{before}", encode(&ask.workspace), encode(&ask.run))
         };
+    /// Whether what he says can be written down.
+    HearsAsked { workspace: String } -> Hears = |ask| format!("/workspaces/{}/transcriptions/ready", encode(&ask.workspace));
     /// What works on the newest request of `run`.
     TurnAsked { workspace: String, run: String } -> Turn
         = |ask| format!("/workspaces/{}/project-conversations/{}/turn", encode(&ask.workspace), encode(&ask.run));

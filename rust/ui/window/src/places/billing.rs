@@ -211,7 +211,7 @@ impl Billing {
 // ---- figures and times ----------------------------------------------------------------------------------------------
 
 /// Dollars and cents; money spent under a cent is said so, never as nothing.
-fn usd(value: f64, language: Language) -> String {
+pub(crate) fn usd(value: f64, language: Language) -> String {
     let small = value != 0.0 && value.abs() < 0.005;
     let cents = if small { 1 } else { (value.abs() * 100.0).round() as u64 };
     let (whole, rest) = ((cents / 100).to_string(), cents % 100);

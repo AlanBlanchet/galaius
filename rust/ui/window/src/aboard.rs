@@ -49,6 +49,7 @@ fn stands(state: Placed, online: bool, language: Language) -> &'static str {
 impl Galaius {
     /// The computers his next message can go to, what the open conversation's allows, and what a message costs.
     pub(crate) fn read_aboard(&mut self, cx: &mut Context<Self>) {
+        self.read_voice(cx);
         let Some(reads) = self.reads.clone() else { return };
         let open = self.state.selected_conversation().cloned();
         let workspace = reads.workspace().to_owned();
