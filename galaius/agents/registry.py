@@ -3117,7 +3117,7 @@ def mirror_is_current(run_id: str) -> bool:
 @functools.cache
 def _reader_code() -> str:
     """Fingerprint of the code turning a run's streams into events and a digest: a release that
-    reads streams differently re-derives every run once (and rewrites the panel's mirror)."""
+    reads streams differently reads a run again where it is asked alone, or listed while it may still come back (`_over`)."""
     from galaius.agents.transport import events
     from galaius.agents import providers
 
@@ -3661,20 +3661,29 @@ def agent_wrote_at(run: AgentRun) -> float | None:
     return min(said, max(began)) if began else said
 
 
-def _digest(run: AgentRun) -> StreamDigest:
-    """Its stream's digest: the one on its record while the stream is unchanged, else read afresh."""
+def _digest(run: AgentRun, *, any_release: bool = False) -> StreamDigest:
+    """Its stream's digest: the one on its record while the stream is unchanged, else read afresh. `any_release`: one that another
+    release's code read from this very stream stands too."""
     # Stat before reading: a line appended meanwhile leaves the digest older than the stream,
     # so the next listing re-reads it rather than trusting a digest that never saw that line.
-    source = _stream_source(run.run_id)
-    digest = run.stream_digest
-    return digest if digest is not None and digest.source == source else StreamDigest.of(source, StreamReader(run.run_id), viewer=run.run_id)
+    source, digest = _stream_source(run.run_id), run.stream_digest
+    if digest is not None and (digest.source == source or any_release and digest.source.partition("|")[2] == source.partition("|")[2]):
+        return digest
+    return StreamDigest.of(source, StreamReader(run.run_id), viewer=run.run_id)
+
+
+def _over(run: AgentRun) -> bool:
+    """Whether `run`, as recorded, is done, or ended too long ago to come back by itself: nothing another release's code would read in its
+    stream is acted on, so a listing never reads it again for that. 2026-12-25: a release changed that code, and the next `agents spawn`
+    read the 10 GB of 2,135 ended runs under the line's lock, over two minutes, and wrote every record."""
+    return run.status == "done" or run.status in TERMINAL_STATUSES and run.finished_at is not None and time.time() - run.finished_at > CUT_RESUME_WINDOW
 
 
 #: What `_derive` writes back on a run's record.
 HEALED = frozenset({"project", "status", "finished_at", "cost_usd", "usage", *CONTEXT_FIELDS, "last", "unit", "interruption", "stream_digest"})
 
 
-def _derive(run: AgentRun) -> AgentRun:
+def _derive(run: AgentRun, *, listed: bool = False) -> AgentRun:
     if isinstance(run, KeptRun):
         run = run.whole()
     original = run.model_dump(mode="json")
@@ -3686,8 +3695,9 @@ def _derive(run: AgentRun) -> AgentRun:
     activity line have to be ON the record. Recomputing them here from the raw stream means a run
     whose supervising process died still reports what it actually did, instead of looking healthy
     and empty."""
+    over = listed and _over(run)   # as recorded: its status is asked again below, always before its stream is read
     run.status = _status_for(run)
-    digest = _digest(run)
+    digest = _digest(run, any_release=over)
     # The child's OWN stream is the authority on how it ended. If its last event about its own
     # work is an ending, the run finished — even if nothing was watching to record an exit code.
     # Without this, a run whose supervisor died reports "interrupted" while its transcript
@@ -4372,10 +4382,10 @@ def _derived(run: AgentRun) -> AgentRun:
     `_derive` once read as its record says is `run` itself, unread, while neither its record nor its stream moves: 8,120 runs were each
     read whole and derived again by every process that lists them all (2026-12-25)."""
     if not isinstance(run, KeptRun) or not (_ended_for_good(run, now=time.time()) or _status_for(run) in TERMINAL_STATUSES):
-        return _derive(run.model_copy())
+        return _derive(run.model_copy(), listed=True)
     source = hashlib.blake2b(_stream_source(run.run_id).encode(), digest_size=8).hexdigest()
     if run.stands is None or run.stands[0] != source:
-        whole, derived = run.whole(), _derive(run)
+        whole, derived = run.whole(), _derive(run, listed=True)
         beside = {name: value for name, value in derived if value != getattr(whole, name)}
         if beside.keys() & (HEALED | KeptRun.ON_DISK):
             return derived   # its record is written with it, or will be by the next look

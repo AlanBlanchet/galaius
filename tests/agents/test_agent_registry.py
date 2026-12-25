@@ -205,7 +205,7 @@ def test_every_run_listed_again_derives_only_what_moved(monkeypatch):
         _ended_run(run_id, usage={})
         reg.raw_events_path(run_id).write_text(line)
     derived, real = [], reg._derive
-    monkeypatch.setattr(reg, "_derive", lambda run: derived.append(run.run_id) or real(run))
+    monkeypatch.setattr(reg, "_derive", lambda run, **_how: derived.append(run.run_id) or real(run))
     reg.list_runs()   # writes back what the stream says; the next look reads it
     first = [run.model_dump() for run in reg.list_runs()]
     assert first == [real(reg.get_run(run_id)).model_dump() for run_id in ("a", "b")] and first[0]["compacted_to"] == 7
@@ -2415,6 +2415,7 @@ def _said_line(text: str) -> str:
 
 _ENDED = ('{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.25,'
           '"usage":{"input_tokens":40,"output_tokens":7},"session_id":"s"}\n')
+_FAILED = '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke","session_id":"s"}\n'
 
 
 @pytest.mark.parametrize(("ended", "change", "rereads"), [
@@ -2462,6 +2463,46 @@ def test_a_listing_rereads_a_transcript_only_when_it_changed(monkeypatch, ended,
     # A message after the ending means the run is addressed again: its stream no longer ends there.
     assert listed.status == {"nothing": "done", "process_died": "interrupted",
                              "stream_grew": "done", "message_arrived": "running"}[change]
+
+
+@pytest.mark.parametrize(("ending", "ended_hours_ago", "alone", "rereads"), [
+    pytest.param(_ENDED, 1, False, False, id="done"),
+    pytest.param(_ENDED, 1, True, True, id="done-asked-alone"),
+    pytest.param(_FAILED, 30, False, False, id="failed-too-long-ago-to-come-back"),
+    pytest.param(_FAILED, 1, False, True, id="failed-and-may-still-come-back"),
+    pytest.param("", 30, False, False, id="cut-too-long-ago-to-come-back"),
+    pytest.param("", 1, False, True, id="cut-and-may-still-come-back"),
+])
+def test_a_release_that_reads_streams_differently_reads_no_ended_run_again_in_a_listing(monkeypatch, ending, ended_hours_ago, alone, rereads):
+    """2026-12-25: 0.80.0 changed the code that reads streams; the next `agents spawn` read 10 GB of ended runs again, over two minutes, and
+    wrote 2,135 records. One listing reads and writes none that nothing brings back; what it says of them stays the same."""
+    monkeypatch.setattr(reg, "_alive", lambda pid: False)
+    register_run(pid=999999)
+    reg._update_fields("r1", {"pid_started": 111})
+    raw, ended_at = reg.raw_events_path("r1"), time.time() - ended_hours_ago * 3600
+    raw.write_text(_said_line("working") + ending)
+    os.utime(raw, (ended_at, ended_at))
+    before = next(run for run in reg.list_runs() if run.run_id == "r1")
+    assert before.finished_at == pytest.approx(ended_at, abs=1)
+    monkeypatch.setattr(reg, "_reader_code", lambda: "another release")
+    written = reg._record_path("r1").stat().st_mtime_ns
+    reads: list[str] = []
+
+    class Counted(reg.StreamReader):
+        def __iter__(self):
+            reads.append(self.run_id)
+            return super().__iter__()
+
+    monkeypatch.setattr(reg, "StreamReader", Counted)
+    _listed_afresh(monkeypatch)
+    after = reg.reconcile(reg.get_run("r1")) if alone else next(run for run in reg.current_runs(lambda run: True) if run.run_id == "r1")
+    assert (bool(reads), reg._record_path("r1").stat().st_mtime_ns != written) == (rereads, rereads)
+    assert after.model_dump(exclude={"stream_digest"}) == before.model_dump(exclude={"stream_digest"})
+
+    with raw.open("a") as stream:   # its stream moved: read whatever its state
+        stream.write(_said_line("more") + _ENDED)
+    reads.clear()
+    assert next(run for run in reg.list_runs() if run.run_id == "r1").status == "done" and reads == ["r1"]
 
 
 def test_a_listing_checks_the_registry_folder_once_not_per_record(monkeypatch, directory_backend):
@@ -2994,7 +3035,7 @@ def test_a_settled_derive_is_redone_once_its_stream_or_record_moves(monkeypatch)
     monkeypatch.setattr(reg, "_status_for", lambda run: "interrupted")
     derives = []
     real = reg._derive
-    monkeypatch.setattr(reg, "_derive", lambda run: derives.append(run.run_id) or real(run))
+    monkeypatch.setattr(reg, "_derive", lambda run, **_how: derives.append(run.run_id) or real(run))
     for _ in range(2):  # a derive may write its healed record back: the next listing derives that record once
         reg.forest(frozenset({"ended"}))
     derives.clear()

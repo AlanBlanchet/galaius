@@ -569,8 +569,8 @@ class Spawn(BaseModel):
         not taken over yet: the one it takes over from. One merely full is not handed the task (`_misfit`) yet keeps its
         asks: its CLI compacts it on its next turn."""
         role = self._role_name()
-        return next((peer for peer in self._conversation()
-                     if peer.plays(role) and peer.parent_run_id == self.parent_run_id
+        return next((peer for peer in self._conversation(role)
+                     if peer.parent_run_id == self.parent_run_id
                      and peer.taken_by is None and relations.outgrown(peer) and not self._busy(peer)), None)
 
     def _project(self) -> Path | None:
@@ -621,8 +621,8 @@ class Spawn(BaseModel):
                 return (f"{role} keeps one run {scope} ({relation.kind}), and {', '.join(sorted(reg.short_id(run_id) for run_id in live))} "
                         f"is at work or waiting to start: a second never starts beside it; send it your task (agent_send) or wait for it")
         if relation.max_live is not None and self.parent_run_id is not None:
-            mine = {run.run_id for run in self._conversation()
-                    if run.plays(role) and run.parent_run_id == self.parent_run_id and run.run_id not in gone and self._seen_busy(run)}
+            mine = {run.run_id for run in self._conversation(role)
+                    if run.parent_run_id == self.parent_run_id and run.run_id not in gone and self._seen_busy(run)}
             mine |= {place.run_id for place in lined if place.parent_run_id == self.parent_run_id}
             if len(mine) >= relation.max_live:
                 return (f"{self.asker.said()} may run {relation.max_live} {role} at once ({relation.kind}), and "
@@ -716,7 +716,7 @@ class Spawn(BaseModel):
         """The runs of `role` its task may go to: every one on this PC (`one`), every one working for its project
         (`per_project`, `relations.project`), else its conversation's (`single`); never its caller or a run above it."""
         if callees == "many":
-            return [run for run in self._conversation() if run.plays(role)]
+            return self._conversation(role)
         above = set(reg.ancestors(self.parent_run_id)) if self.parent_run_id is not None else set()
         runs = reg.current_runs(lambda run: run.plays(role) and run.run_id not in above)
         if callees == "one":
@@ -734,13 +734,13 @@ class Spawn(BaseModel):
         """Whether this spawn's folder is `run`'s own or inside it."""
         return Path(self.cwd).resolve().is_relative_to(Path(run.cwd or ".").resolve())
 
-    def _conversation(self) -> list[reg.AgentRun]:
-        """The runs of this spawn's conversation: its caller's launch tree (`reg.conversation_of`) — a PC's web
+    def _conversation(self, role: str) -> list[reg.AgentRun]:
+        """The runs of `role` in this spawn's conversation: its caller's launch tree (`reg.conversation_of`) — a PC's web
         conversations share one session id —, else its session's; never its caller or a run above it."""
         if self.parent_run_id is None:
-            return reg.current_runs(lambda run: run.session_id == self.session_id) if self.session_id is not None else []
+            return reg.current_runs(lambda run: run.session_id == self.session_id and run.plays(role)) if self.session_id is not None else []
         above = reg.ancestors(self.parent_run_id)
-        return [run for run in reg.trees(frozenset({above[-1]})) if run.run_id not in above]
+        return [run for run in reg.trees(frozenset({above[-1]})) if run.plays(role) and run.run_id not in above]
 
     def _brief(self, run: reg.AgentRun) -> str:
         """The task as `run` takes it: a run of another folder is told this task's."""
