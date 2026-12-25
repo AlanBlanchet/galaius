@@ -125,7 +125,8 @@ class NativeLink(BaseModel):
             return
         link = cls(worker=[sys.executable, *sys.orig_argv[1:]], paused=PresenceFiles(folder=folder).pause_path, mark=mark, trust=Path(certifi.where()))
         PRIVATE_FILES.write_text(mark, LinkMark(boot=LinkMark.this_boot()).model_dump_json())
-        os.execve(program, [program, "machine", "link", link.model_dump_json()], {**os.environ, **Addressed.taken})
+        os.environ.update(Addressed.taken)
+        os.execv(program, [program, "machine", "link", link.model_dump_json()])
 
 
 class BehindSocket:

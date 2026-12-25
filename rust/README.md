@@ -102,6 +102,10 @@ and is started again by it as its worker, on a socket pair at the worker's input
 - the switch is looked at every ten seconds, while nothing asked over the link is being answered: the worker leaves with 76
   (`StartAgain`) and is started again as the setting now says. Agents at work are not its children to end, and go on.
 
+The icon in the panel goes with the link: `python -m galaius.machine.tray` becomes `galaius-front machine tray <json>`, which draws
+the same item and menu on the session bus and reads the same three files, and becomes the Python program again once a newer
+runtime is active or the settings file changed.
+
 Not as the Python link: messages are not compressed, and a proxy is not gone through.
 
 The public `native` workflow (started by hand until its attest step has passed once) builds it as one platform wheel per

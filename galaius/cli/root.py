@@ -11,6 +11,7 @@ from rich.text import Text
 from galaius import installed_version
 from galaius.host import person_desktop
 from galaius.mcp.endpoint import SharedEndpoint
+from galaius.machine.connection.link import first_of_all
 from galaius.upgrade.quiet import UpgradeReady
 from galaius.upgrade.handoff import Handoff
 from galaius.upgrade.release import BuildIdentity
@@ -181,10 +182,7 @@ def run() -> None:
             SharedEndpoint.relay(Runtime.own())
         if (supervisor := Supervisor.for_command(command)) is not None:
             raise SystemExit(supervisor.run())
-    if command == ("machine", "connect") and sys.platform.startswith("linux"):
-        from galaius.machine.connection.link.behind import NativeLink
-
-        NativeLink.begin()
+    first_of_all(command)
     try:
         app(list(command))
     except UpgradeReady as leaving:

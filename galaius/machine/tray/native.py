@@ -36,6 +36,11 @@ class NativeTray(BaseModel):
         """Which settings file there is now: another one than the icon started with, and it starts again (`begin`)."""
         return FileStamp.at(UserConfig.PATH) if sys.platform == "linux" else None
 
+    @staticmethod
+    def again() -> None:
+        """This process starts anew as the icon's own command: from the active runtime, by the settings as they are now."""
+        os.execv((command := TrayLauncher.command())[0], command)
+
     @classmethod
     def begin(cls) -> None:
         """Before the icon loads what draws it: this process becomes the active runtime's icon when it is another one's, the native
@@ -43,7 +48,7 @@ class NativeTray(BaseModel):
         if sys.platform != "linux":
             return
         if TrayLauncher.moved_on():
-            os.execv((again := TrayLauncher.command())[0], again)
+            cls.again()
         if not switched("native_machine_link") or (program := native_program()) is None or not answers(program, "machine", "tray"):
             return
         active = RuntimeStore.default().active()

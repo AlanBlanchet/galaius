@@ -8,7 +8,6 @@ other programs' windows (`WindowsMachineService.ui_limits`), the taskbar's inclu
 that outlives a stopped or crashed service still says « Éteint » and offers to start it."""
 
 import logging
-import os
 import subprocess
 import sys
 import threading
@@ -78,7 +77,7 @@ class TrayApp(BaseModel):
                 self.leaving = True
                 return None
             if NativeTray.settings_read() != self._settings:
-                os.execv((again := TrayLauncher.command())[0], again)
+                NativeTray.again()
         if now - self._looked >= self.look_seconds:
             self._looked = now
             self._last = (self.files.read(), self.files.alive())
