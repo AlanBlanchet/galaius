@@ -493,6 +493,123 @@ def test_a_client_that_asked_nothing_for_a_while_costs_no_python_server_until_it
         client.close()
 
 
+#: What the native server asks about a caller, answered « no »; answered by a program that fails: it cannot be told.
+UNSURE = {"no": ["echo", "null"], "failing": ["false"], "nonsense": ["echo", "{}"], "missing": ["/nowhere/python"]}
+
+
+def acting(client: Client, *steps: dict) -> str:
+    return client.tool("run_actions", actions=[*steps])
+
+
+@pytest.fixture
+def told(endpoint, tmp_path, monkeypatch, relay):
+    """The endpoint of the native server for a client that knows its tools: only then does it answer any itself."""
+    if relay != "served":
+        pytest.skip("only the native server drives a browser itself")
+    monkeypatch.setenv("GALAIUS_HEADLESS", "true")
+    # A server a relay starts has the user's environment, not PLAYWRIGHT_BROWSERS_PATH: the browser is where this HOME has it.
+    cache = tmp_path / ".cache"
+    cache.mkdir(exist_ok=True)
+    (cache / "ms-playwright").symlink_to(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
+
+    def told(tools: list[str] | None = None, **server) -> dict:
+        ahead = tmp_path / "ahead.json"
+        body = announcement().model_dump(mode="json")
+        listed = body["lists"]["tools/list"]
+        listed["tools"] = [tool for tool in listed["tools"] if tools is None or tool["name"] in tools]
+        ahead.write_text(json.dumps(body))
+        *start, asked = endpoint["start"]
+        return {**endpoint, "start": [*start, json.dumps(json.loads(asked) | server)], "ahead": str(ahead)}
+
+    return told
+
+
+PAGE = {"type": "navigate", "url": "data:text/html,<title>Kept</title><button onclick=\"this.textContent='gone'\">Go</button><iframe srcdoc=in></iframe>"}
+
+
+def test_a_page_driven_natively_goes_on_in_the_python_server_with_the_call_it_answers(told, endpoint, tmp_path):
+    client = Client(told(), {}, tmp_path)
+    try:
+        client.start()
+        said = acting(client, PAGE, {"type": "evaluate_js", "script": "window.kept = 41; return document.title"}, {"type": "click", "name": "Go"})
+        assert "Kept" in said and servers(endpoint) == [], said
+        name = said.split("[session: ")[1].split("]")[0]
+        assert "Kept" in client.tool("get_page_state") and servers(endpoint)
+        after = acting(client, {"type": "evaluate_js", "script": "return [window.kept + 1, document.querySelector('button').textContent, frames.length]"})
+        assert f"[session: {name}]" in after and '[42, "gone", 1]' in after.replace("'", '"'), after
+        assert f"{name} (yours)" in client.tool("session", action="list")
+        assert "closed" in client.tool("session", action="close")
+        assert "Kept" in acting(client, PAGE)
+    finally:
+        client.close()
+
+
+def test_a_session_closed_natively_opens_again_blank(told, endpoint, tmp_path):
+    client = Client(told(), {}, tmp_path)
+    try:
+        client.start()
+        acting(client, PAGE)
+        assert "closed" in client.tool("session", action="close")
+        assert "about:blank" in acting(client, {"type": "evaluate_js", "script": "return location.href"}) and servers(endpoint) == []
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("answer", UNSURE)
+def test_a_caller_the_native_server_may_not_serve_or_cannot_tell_is_the_python_server_s(told, endpoint, tmp_path, answer):
+    client = Client(told(browser=UNSURE[answer]), {}, tmp_path)
+    try:
+        client.start()
+        assert "Kept" in acting(client, PAGE, {"type": "evaluate_js", "script": "return document.title"}) and servers(endpoint)
+        assert client.tool("session", action="list").count("caller-") == 1
+    finally:
+        client.close()
+
+
+def test_a_tool_its_client_was_not_told_of_is_never_answered_natively(told, endpoint, tmp_path):
+    client = Client(told(tools=["agent_list"]), {}, tmp_path)
+    try:
+        client.start()
+        acting(client, PAGE)
+        assert servers(endpoint)
+    finally:
+        client.close()
+
+
+def test_a_call_given_up_stops_and_leaves_the_session_usable(told, endpoint, tmp_path):
+    client = Client(told(), {}, tmp_path)
+    try:
+        client.start()
+        acting(client, PAGE)
+        long = client.send("tools/call", {"name": "run_actions", "arguments": {"actions": [{"type": "sleep", "duration": 60}]}})
+        client.send("notifications/cancelled", {"requestId": long}, notify=True)
+        assert client.answer(long, 10)["error"]["message"] == "Request cancelled"
+        started = time.time()
+        assert "Kept" in acting(client, {"type": "evaluate_js", "script": "return document.title"})
+        assert time.time() - started < 30 and servers(endpoint) == []
+    finally:
+        client.close()
+
+
+def test_the_coordinator_reads_which_sites_a_run_shows_natively(told, tmp_path, monkeypatch):
+    """`core.shown_sites` lends what a run's own pages show, the ones the Python server never saw too."""
+    program = f"import sys, subprocess; body = subprocess.run({isolated_module('galaius.mcp.own_browser')!r}, stdin=sys.stdin, capture_output=True, check=True).stdout; " \
+              "print(__import__('json').dumps(__import__('json').loads(body) | {'run': 'r1'}))"
+    asked = told(browser=[sys.executable, "-c", program])
+    client = Client(asked, {}, tmp_path)
+    monkeypatch.setattr(SharedEndpoint, "python_of", staticmethod(lambda runtime: relay_module.Endpoint.parsed(asked["python"])))
+    from galaius.upgrade.store import Runtime
+    monkeypatch.setattr(Runtime, "own", classmethod(lambda cls: None))
+    try:
+        client.start()
+        acting(client, PAGE)
+        assert SharedEndpoint.shown_beside("r1") == [PAGE["url"]] and SharedEndpoint.shown_beside("r2") == []
+        client.tool("session", action="close")
+        assert SharedEndpoint.shown_beside("r1") == []
+    finally:
+        client.close()
+
+
 def test_a_call_longer_than_one_read_reaches_the_server(endpoint, tmp_path):
     """asyncio reads a line of 64 KiB at most by itself: a longer call ended its client's connection."""
     client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
