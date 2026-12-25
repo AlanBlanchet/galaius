@@ -130,6 +130,21 @@ pub fn cut(whole: &[u8], width: usize, height: usize) -> Vec<Tile> {
         .collect()
 }
 
+/// `whole` at half its width and height, each pixel the mean of the four it stands for (at an odd edge, of the ones there are).
+pub fn halved(whole: &[u8], width: usize, height: usize) -> (Vec<u8>, usize, usize) {
+    let (wide, high) = (width.div_ceil(2), height.div_ceil(2));
+    let mut half = Vec::with_capacity(wide * high * 4);
+    for y in 0..high {
+        let (above, below) = (y * 2 * width, (y * 2 + 1).min(height - 1) * width);
+        for x in 0..wide {
+            let (left, right) = (x * 2, (x * 2 + 1).min(width - 1));
+            let from = [above + left, above + right, below + left, below + right];
+            half.extend((0..4).map(|byte| (from.iter().map(|at| whole[at * 4 + byte] as u16).sum::<u16>() / 4) as u8));
+        }
+    }
+    (half, wide, high)
+}
+
 #[cfg(test)]
 #[path = "lib_test.rs"]
 mod tests;

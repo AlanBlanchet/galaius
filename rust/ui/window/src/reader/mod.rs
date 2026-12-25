@@ -204,7 +204,7 @@ impl Reader {
         cx.notify();
     }
 
-    fn body_of(&self, shown: Shown, size: u64, picture: Option<Page>, mut bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) -> Body {
+    fn body_of(&self, shown: Shown, size: u64, picture: Option<Vec<Page>>, mut bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) -> Body {
         let (theme, language, scroll, under) = (self.with.theme.clone(), self.with.language, self.scroll.clone(), self.under.clone());
         if let Some(picture) = picture {
             return Body::Pages(cx.new(|cx| Pages::picture(picture, if ending(&self.file.name) == "svg" { VECTOR } else { 1.0 }, theme, language, scroll, under, window, cx)));

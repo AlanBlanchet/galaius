@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use galaius_pages::{cut, Desk, Heard, Shape, Sheet};
+use galaius_pages::{cut, halved, Desk, Heard, Shape, Sheet};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable as _;
@@ -32,6 +32,8 @@ const AHEAD: f32 = 900.0;
 const KEPT: f32 = 4000.0;
 /// The most tiles that go to the graphics card in one frame.
 const SENT: usize = 3;
+/// A picture is halved for the graphics card until it is no longer than this.
+const SMALLEST: usize = 1024;
 /// The keys over the pages.
 const BAR: f32 = 48.0;
 
@@ -63,14 +65,24 @@ impl Page {
         Self { scale: sheet.scale, width: sheet.width as f32, height: sheet.height as f32, tiles: tiles.collect() }
     }
 
-    /// A picture, in parts unless it moves.
-    pub fn picture(picture: Arc<RenderImage>) -> Self {
+    /// A picture, in parts unless it moves, then its half, the half of that…: shown small, the least that is sharp is drawn.
+    pub fn picture(picture: Arc<RenderImage>) -> Vec<Self> {
         let held = picture.size(0);
         let (wide, high) = (held.width.0.max(1) as usize, held.height.0.max(1) as usize);
         let (width, height) = (wide as f32, high as f32);
         match picture.as_bytes(0).filter(|_| picture.frame_count() == 1) {
-            Some(pixels) => Self::of(Sheet { page: 0, scale: 0.0, width: wide, height: high, tiles: cut(pixels, wide, high) }),
-            None => Self { scale: 0.0, width, height, tiles: vec![Part { place: Bounds::new(point(0.0, 0.0), size(width, height)), picture, sent: false }] },
+            Some(pixels) => {
+                let part = |pixels: &[u8], width, height| Self::of(Sheet { page: 0, scale: 0.0, width, height, tiles: cut(pixels, width, height) });
+                let mut halves = vec![part(pixels, wide, high)];
+                let mut last = (std::borrow::Cow::Borrowed(pixels), wide, high);
+                while last.1.max(last.2) > SMALLEST {
+                    let (half, wide, high) = halved(&last.0, last.1, last.2);
+                    halves.push(part(&half, wide, high));
+                    last = (half.into(), wide, high);
+                }
+                halves
+            }
+            None => vec![Self { scale: 0.0, width, height, tiles: vec![Part { place: Bounds::new(point(0.0, 0.0), size(width, height)), picture, sent: false }] }],
         }
     }
 }
@@ -107,6 +119,7 @@ pub struct Pages {
     /// None: a picture, whole from the start.
     desk: Option<Desk>,
     shapes: Vec<Shape>,
+    /// Each page drawn; of a picture, it and its halves.
     drawn: HashMap<usize, Page>,
     /// The ones that do not draw.
     blank: HashSet<usize>,
@@ -152,6 +165,11 @@ fn places(shapes: &[Shape], scale: f32) -> Vec<f32> {
     places
 }
 
+/// The smallest of a picture's halves with a pixel for each of the `wide` it is shown with.
+fn least(halves: &HashMap<usize, Page>, wide: f32) -> usize {
+    (1..halves.len()).take_while(|at| halves[at].width >= wide).last().unwrap_or_default()
+}
+
 /// The pages between `top` and `bottom`.
 fn between(places: &[f32], top: f32, bottom: f32) -> Range<usize> {
     let last = places.len().saturating_sub(1);
@@ -175,9 +193,9 @@ impl Pages {
 
     /// One picture, whole.
     /// `dots`: the pixels it was drawn with for each of its own.
-    pub fn picture(page: Page, dots: f32, theme: Theme, language: Language, scroll: ScrollHandle, under: Rc<Cell<f32>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let shapes = vec![Shape { width: page.width / dots, height: page.height / dots }];
-        Self { shapes, drawn: HashMap::from([(0, page)]), ..Self::new(theme, language, scroll, under, window, cx) }
+    pub fn picture(halves: Vec<Page>, dots: f32, theme: Theme, language: Language, scroll: ScrollHandle, under: Rc<Cell<f32>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let shapes = halves.first().map(|page| Shape { width: page.width / dots, height: page.height / dots }).into_iter().collect();
+        Self { shapes, drawn: halves.into_iter().enumerate().collect(), ..Self::new(theme, language, scroll, under, window, cx) }
     }
 
     fn new(theme: Theme, language: Language, scroll: ScrollHandle, under: Rc<Cell<f32>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -318,12 +336,13 @@ impl Pages {
         let ground = if self.desk.is_some() { rgb(0xffffff) } else { colour.panel };
         let placed = between(&places, seen.top, seen.bottom)
             .map(|at| {
-                let (shape, drawn) = (self.shapes[at], self.drawn.get_mut(&at));
+                let shape = self.shapes[at];
                 // As many of the screen's own pixels as were drawn, when it was drawn at this scale.
                 let sized = |points: f32| ((points * scale * sharp).floor() / sharp).max(1.0);
                 let (width, height) = (sized(shape.width), sized(shape.height));
                 let left = (((seen.width - width) / 2.0).max(0.0) * sharp).round() / sharp;
-                let tiles = drawn.map(|page| page.parts(at, places[at], (width, height), seen, &mut sends, &mut waits)).unwrap_or_default();
+                let drawn = if self.desk.is_some() { at } else { least(&self.drawn, width * sharp) };
+                let tiles = self.drawn.get_mut(&drawn).map(|page| page.parts(drawn, places[at], (width, height), seen, &mut sends, &mut waits)).unwrap_or_default();
                 let page = div().relative().w(px(width)).h(px(height)).bg(ground).shadow_sm().children(tiles);
                 (point(px(left), px(places[at])), page.into_any_element())
             })
@@ -343,7 +362,7 @@ impl Pages {
         div()
             .w_full()
             .h(px(BAR))
-            .occlude()
+            .block_mouse_except_scroll()
             .flex()
             .items_center()
             .gap(size.s8)

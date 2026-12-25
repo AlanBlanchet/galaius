@@ -1,4 +1,4 @@
-use super::{cut, fitting, Book, Desk, Heard, Press, Shape, TILE};
+use super::{cut, fitting, halved, Book, Desk, Heard, Press, Shape, TILE};
 
 /// A document of pages of these sizes, each with its left half filled with red.
 fn made(sizes: &[(u32, u32)]) -> Vec<u8> {
@@ -79,4 +79,13 @@ fn the_desk_opens_draws_and_says_what_it_could_not() {
     assert!(heard.recv_blocking().is_err());
     let (_desk, heard) = Desk::open(b"no".to_vec());
     assert_eq!(heard.recv_blocking(), Ok(Heard::Unread));
+}
+
+#[test]
+fn a_picture_is_halved_to_its_mean_odd_edges_included() {
+    let whole: Vec<u8> = [0u8, 100, 200, 40, 60, 20].iter().flat_map(|grey| [*grey, *grey, *grey, 255]).collect();
+    let (half, wide, high) = halved(&whole, 3, 2);
+    assert_eq!((half, wide, high), (vec![50, 50, 50, 255, 110, 110, 110, 255], 2, 1));
+    let (one, wide, high) = halved(&[7, 8, 9, 255], 1, 1);
+    assert_eq!((one, wide, high), (vec![7, 8, 9, 255], 1, 1));
 }

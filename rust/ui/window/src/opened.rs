@@ -313,7 +313,7 @@ impl Render for Opened {
         });
         let over = keyed.then(|| {
             let (keys, over) = (cx.entity(), self.over.clone());
-            pinned(0.0, move |_, cx| keys.update(cx, |view, cx| view.keys(cx)).occlude().into_any_element(), move |tall| over.set(tall))
+            pinned(0.0, move |_, cx| keys.update(cx, |view, cx| view.keys(cx)).block_mouse_except_scroll().into_any_element(), move |tall| over.set(tall))
         });
         div()
             .size_full()
