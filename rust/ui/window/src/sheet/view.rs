@@ -430,7 +430,8 @@ impl<P: Place> Sheet<P> {
         let marks = self.marks(&line.marks, cx);
         let refusal = self.refusal(line.keys.iter().map(|key| &key.act).chain([&line.act]));
         let going = self.going(&line.act);
-        let wraps = narrow && (!line.meters.is_empty() || line.keys.iter().any(|key| !key.small && key.words.chars().count() > LONG));
+        let said = line.aside.iter().any(|word| !word.words.is_empty());
+        let wraps = narrow && (!line.meters.is_empty() || said && line.keys.iter().any(|key| !key.small) || line.keys.iter().any(|key| !key.small && key.words.chars().count() > LONG));
         let row = div()
             .id(self.id("line"))
             .w_full()
