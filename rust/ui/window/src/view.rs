@@ -216,7 +216,7 @@ pub struct Galaius {
     pub(crate) loose: bool,
     /// The list's search is open; the projects his next conversation may go to; what his face opens.
     pub(crate) finding: bool,
-    choosing: bool,
+    pub(crate) choosing: bool,
     pub(crate) menu: bool,
     /// The pictures his organisations and people have.
     pub(crate) portraits: Portraits,

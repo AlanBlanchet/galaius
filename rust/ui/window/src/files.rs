@@ -249,14 +249,14 @@ impl Galaius {
 
     /// While he holds files over the window: the whole of it says it takes them, and does, over a menu, a file he reads or
     /// any card that keeps the pointer for itself.
-    pub fn held_files(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn held_files(&mut self, cx: &mut Context<Self>) -> Option<Deferred> {
         // Taken out of the window again: nothing is held any more.
         self.held &= cx.has_active_drag();
         let (size, colour) = (self.theme.size, self.theme.colour);
         self.held.then(|| {
             let let_go = cx.listener(|view, dropped: &ExternalPaths, _, cx| view.drop_files(dropped, cx));
             let ground = Rgba { a: 0.12, ..colour.primary };
-            div().absolute().inset_0().occlude().on_drop(let_go).p(px(4.0)).bg(ground).child(
+            let page = div().absolute().inset_0().occlude().on_drop(let_go).p(px(4.0)).bg(ground).child(
                 div().size_full().flex().items_center().justify_center().rounded(px(16.0)).border_2().border_dashed().border_color(colour.primary).child(
                     div()
                         .flex()
@@ -270,7 +270,9 @@ impl Galaius {
                         .child(self.icon(IconName::Paperclip, 20.0, colour.on_primary))
                         .child(self.language.let_go()),
                 ),
-            )
+            );
+            // Over every menu and the tour: they are drawn after the page, up to 3.
+            deferred(page).with_priority(4)
         })
     }
 
