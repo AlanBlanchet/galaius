@@ -31,11 +31,13 @@ pub struct Relay {
     signed: String,
     budget: Budget,
     open: AtomicUsize,
+    /// Those of them that carry something: a program that looks at every port of the computer opens one too, now and then.
+    carrying: AtomicUsize,
 }
 
 impl Relay {
     pub fn new(user: &str, secret: &str, budget: Budget) -> Arc<Self> {
-        Arc::new(Self { signed: format!("Basic {}", BASE64_STANDARD.encode(format!("{user}:{secret}"))), budget, open: AtomicUsize::new(0) })
+        Arc::new(Self { signed: format!("Basic {}", BASE64_STANDARD.encode(format!("{user}:{secret}"))), budget, open: AtomicUsize::new(0), carrying: AtomicUsize::new(0) })
     }
 
     /// Serves until the agent `pid`, its parent, has ended and nothing it left behind calls any more.
@@ -54,9 +56,9 @@ impl Relay {
                 Err(rustix::io::Errno::INTR) => continue,
                 heard => heard?,
             };
-            if heard > 0 || self.open.load(Ordering::Relaxed) > 0 {
+            if !ended || self.carrying.load(Ordering::Relaxed) > 0 {
                 called = Instant::now();
-            } else if ended && (called.elapsed() > UNCALLED || alone()) {
+            } else if heard == 0 && (called.elapsed() > UNCALLED || alone()) {
                 return Ok(());
             }
             ended = ended || !looked[1].revents().is_empty();
@@ -108,6 +110,7 @@ impl Relay {
         }
         client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
         let (mut from, mut back) = (client.try_clone()?, server.try_clone()?);
+        self.carrying.fetch_add(1, Ordering::Relaxed);
         std::thread::scope(|threads| {
             threads.spawn(move || {
                 let _ = io::copy(&mut back, &mut client);
@@ -116,6 +119,7 @@ impl Relay {
             let _ = self.up(&asked[ends..], &mut from, &mut server, &place);
             let _ = server.shutdown(Shutdown::Write);
         });
+        self.carrying.fetch_sub(1, Ordering::Relaxed);
         Ok(())
     }
 
