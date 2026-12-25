@@ -27,7 +27,6 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, BinaryIO, ClassVar, Literal, NamedTuple, Self
 from unicodedata import category
 
-import httpx
 from docx import Document
 from galaius_core import ATTACHED_FILE_MAX, CREATE_FILE_TYPES, FILE_CONTENT_TYPES, FILE_KEY, KEPT_FILE_MAX, FileStory, HandedFile, NewsFile, file_key, key_suffix, project_hidden
 from docx.shared import Mm
@@ -682,22 +681,25 @@ class NewsFiles:
 
     def send(self) -> dict[str, str]:
         """Each file put in Galaius's own keeping, so it opens with this computer off: the name of each not there within `SENT_WITHIN`,
-        and why. One still on its way goes on being sent."""
+        and why. One left goes on being sent, by this process then by the machine service (`FilesUp`)."""
         from galaius.machine.connection.store import MachineFile   # noqa: PLC0415 — circular: the link's modules read this one's registry
-        from galaius.machine.projects.workspace_copy import WorkspaceRefused, WorkspaceTransfers   # noqa: PLC0415
+        from galaius.machine.files_up import FilesUp   # noqa: PLC0415
 
-        late = {file.name: "still being sent" for file in self.files}
+        late = {file.name: FilesUp.ON_ITS_WAY for file in self.files}
+        for file in self.files:
+            FilesUp.note(self.run_id, file.key)
 
         def sending() -> None:
             for file in self.files:
                 try:
-                    link = MachineFile.read(MachineFile.default_config_path())
-                    WorkspaceTransfers(endpoint=link.endpoint, headers=link.authorization).push_file(file.key, reg.RunFiles.path(self.run_id, file.key))
-                except (OSError, ValueError, httpx.HTTPError, WorkspaceRefused) as error:
-                    logger.warning("run %s: its news' file %s is not kept by Galaius yet: %s", self.run_id[:8], file.key, error)
-                    late[file.name] = str(error) if isinstance(error, WorkspaceRefused) else "Galaius was not reached"
-                else:
+                    why = FilesUp.send(self.run_id, file.key, MachineFile.read(MachineFile.default_config_path()))
+                except (OSError, ValueError) as error:
+                    logger.warning("run %s: its news' file %s is not sent: %s", self.run_id[:8], file.key, error)
+                    why = "this computer is linked to no account"
+                if why is None:
                     late.pop(file.name, None)
+                else:
+                    late[file.name] = why
 
         if self.files:
             (sender := threading.Thread(target=sending, name="news-files", daemon=True)).start()
