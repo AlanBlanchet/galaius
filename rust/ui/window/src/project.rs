@@ -41,6 +41,11 @@ pub struct Beside {
 }
 
 impl Beside {
+    /// The agent he talks to is done: it is none of the ones at work.
+    pub(crate) fn rests(&mut self) {
+        self.workers.retain(|worker| worker.role.as_deref() != Some(LEAD));
+    }
+
     fn waiting(&self) -> usize {
         self.workers.iter().filter(|worker| worker.stands() == Some(RunState::Waiting)).count()
     }

@@ -11,6 +11,7 @@ mod kit;
 mod launch;
 mod meter;
 mod opened;
+mod output;
 #[cfg(not(target_family = "wasm"))]
 mod place;
 mod places;

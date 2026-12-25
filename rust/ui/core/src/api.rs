@@ -369,6 +369,32 @@ pub struct StepFact {
     pub removed: Option<u64>,
 }
 
+/// A step as its run's page reads it: with the texts it was given and returned.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StepRead {
+    pub at: f64,
+    pub kind: String,
+    #[serde(default)]
+    pub tool: Option<String>,
+    /// None: still at work.
+    #[serde(default)]
+    pub ok: Option<bool>,
+    #[serde(default)]
+    pub output: Option<StepText>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct StepText {
+    pub text: String,
+}
+
+/// A stretch of a run's steps.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StepsRead {
+    #[serde(default)]
+    pub steps: Vec<StepRead>,
+}
+
 /// The questions a UI asks: each a struct of what it needs, its path and the type of its answer.
 macro_rules! asks {
     ($($(#[$doc:meta])* $name:ident { $($field:ident: $type:ty),* $(,)? } -> $answer:ty = |$ask:ident| $path:expr;)*) => {$(
@@ -551,6 +577,9 @@ asks! {
     /// How the steps of `run` since `since` went and their sizes, without their texts.
     StepFacts { workspace: String, run: String, since: f64 } -> Vec<StepFact>
         = |ask| format!("/workspaces/{}/agent-runs/{}/steps?since={}&limit={FACTS}", encode(&ask.workspace), encode(&ask.run), ask.since);
+    /// The first `limit` steps of `run` since `since`, with their texts.
+    LatestSteps { workspace: String, run: String, since: f64, limit: usize } -> StepsRead
+        = |ask| format!("/workspaces/{}/agent-runs/{}?since={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.since, ask.limit);
     /// Where a start the server holds stands.
     HeldLaunch { workspace: String, project: String, launch: String } -> Launched
         = |ask| format!("/workspaces/{}/projects/{}/launches/{}", encode(&ask.workspace), encode(&ask.project), encode(&ask.launch));

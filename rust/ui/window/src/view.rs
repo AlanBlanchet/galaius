@@ -34,6 +34,7 @@ use crate::kinds::{self, Facts};
 use crate::kit::Drawn;
 use crate::launch::Launch;
 use crate::opened::{Did, Opened};
+use crate::output::Output;
 use crate::project::Beside;
 use crate::room::{self, Room};
 use crate::shown::{self, Row};
@@ -238,6 +239,7 @@ pub struct Galaius {
     /// The works he opened or folded himself.
     folds: shown::Folds,
     pub(crate) facts: Facts,
+    pub(crate) output: Output,
     /// The answer just copied (its line's key): its key says so for `SAID_COPIED`.
     copied_line: Option<usize>,
     row_ids: Vec<shown::Identity>,
@@ -409,6 +411,7 @@ impl Galaius {
             rows_shown: Vec::new(),
             folds: shown::Folds::new(),
             facts: Facts::default(),
+            output: Output::default(),
             copied_line: None,
             row_ids: Vec::new(),
             drawer: None,
@@ -680,6 +683,9 @@ impl Galaius {
         // Its row says so too (the list is a view of its own).
         if self.state.open_state(Utc::now()) != stood {
             self.list_changed(cx);
+            if !self.open_at_work() {
+                self.beside.rests();
+            }
         }
         if selected {
             self.chosen_at = Some(Instant::now());
@@ -701,7 +707,7 @@ impl Galaius {
             self.attached.clear();
             self.said = None;
             self.launch = None;
-            self.facts = Facts::default();
+            (self.facts, self.output) = (Facts::default(), Output::default());
             self.in_project = false;
             if let Some(open) = self.state.selected.clone() {
                 self.read_beside(open, cx);
@@ -755,6 +761,7 @@ impl Galaius {
         }
         self.snapshot_due = true;
         self.read_facts(cx);
+        self.read_output(cx);
         self.keep_time(cx);
         self.run(effect, cx);
         cx.notify();
@@ -857,7 +864,7 @@ impl Galaius {
     /// of it, a conversation opened).
     fn rows_changed(&mut self, fresh: bool) {
         let state = &self.state;
-        let rows = shown::rows(&state.lines, &self.folds, |at| state.line_key(at));
+        let rows = shown::rows(&state.lines, &self.folds, self.open_at_work(), |at| state.line_key(at));
         let ids: Vec<shown::Identity> = rows.iter().map(|row| shown::identity(*row, |at| state.line_key(at))).collect();
         if fresh {
             self.lines.reset(rows.len());
@@ -1123,7 +1130,7 @@ impl Galaius {
     }
 
     /// The column's insets as the pane is shared at this frame.
-    fn column(&self) -> (Pixels, Pixels) {
+    pub(crate) fn column(&self) -> (Pixels, Pixels) {
         (px(self.room.left), px(self.room.right))
     }
 
@@ -1658,6 +1665,7 @@ impl Galaius {
                                     Row::Line(at) => view.line(at, shown::within(&view.rows_shown, index), cx),
                                     Row::Work { first, end, open } => view.work(first, end, open, cx),
                                     Row::Steps { first, end } => view.steps(first, end, cx),
+                                    Row::Output { .. } => view.output_room(),
                                 }
                             }),
                         )
@@ -2216,6 +2224,17 @@ fn step_words(item: &TranscriptItem) -> String {
         }
     }
     input.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
+}
+
+/// The command a step runs; empty for a step that runs none.
+pub(crate) fn step_command(item: &TranscriptItem) -> String {
+    if !kinds::runs(item.tool.as_deref()) {
+        return String::new();
+    }
+    let input = item.input.trim();
+    let whole = serde_json::from_str::<serde_json::Value>(input).ok().and_then(|input| input["command"].as_str().map(str::to_owned));
+    // `command='…' timeout=…`: what the quotes hold.
+    whole.or_else(|| input.strip_prefix("command='").map(|rest| rest.split_once("' ").map_or(rest.trim_end_matches('\''), |(command, _)| command).to_owned())).unwrap_or_else(|| input.to_owned())
 }
 
 /// How a conversation stands, in a word: a limit it stopped on before that it stopped.

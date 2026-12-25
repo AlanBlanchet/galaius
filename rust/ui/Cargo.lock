@@ -2195,6 +2195,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "js-sys",
+ "regex",
  "serde",
  "serde_json",
  "sha2 0.10.9",
