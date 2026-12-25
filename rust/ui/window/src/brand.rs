@@ -29,10 +29,11 @@ const FACES: [(&str, &[u8]); 2] = built_in!("../brand/fonts/": "mono/regular.ttf
 gpui_kit::assets::icon_assets!(
     pub Icons,
     [
-        Archive, ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, BookOpen, Bot, Building, Building2, Check, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck, CircleQuestionMark, CircleStop,
-        Close, Cloud, Copy, Cpu, CreditCard, Crown, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, FileText, Folder, Globe, HardDrive, House, Image, Inbox, Info, KeyRound, Layers,
-        LibraryBig, Link, LoaderCircle, LogOut, Mail, MessageCircle, MessageSquare, MessageSquareText, Minus, Monitor, Moon, Paperclip, Pause, Pencil, Plug, Plus, RefreshCw, ScrollText, Search,
-        Settings, ShieldCheck, Sparkles, Square, SquarePen, SquareTerminal, Star, Sun, Tag, Trash, TriangleAlert, Undo2, Unplug, Upload, UserPlus, UserRound, Users, Wallet, Workflow, X, Zap
+        Archive, ArrowDown, ArrowDownUp, ArrowLeft, ArrowUp, BookOpen, Bot, Bug, Building, Building2, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, Circle, CircleCheck,
+        CircleQuestionMark, CircleStop, Close, Cloud, Copy, Cpu, CreditCard, Crown, Database, Download, Ellipsis, ExternalLink, Eye, EyeOff, File, FileText, Folder, Funnel, Globe, HardDrive, House,
+        Image, Inbox, Info, KeyRound, Landmark, Layers, LibraryBig, Link, ListChecks, LoaderCircle, LogOut, Mail, MessageCircle, MessageSquare, MessageSquareText, Minus, Monitor, Moon, Palette,
+        Paperclip, Pause, Pencil, Plug, Plus, Receipt, RefreshCw, ScrollText, Search, Settings, Shapes, ShieldCheck, Signature, Sparkles, Square, SquareKanban, SquarePen, SquareTerminal, Star, Sun,
+        Tag, Trash, TriangleAlert, Undo2, Unplug, Upload, UserPlus, UserRound, Users, Wallet, Workflow, X, Zap
     ]
 );
 
