@@ -8,17 +8,21 @@ other programs' windows (`WindowsMachineService.ui_limits`), the taskbar's inclu
 that outlives a stopped or crashed service still says « Éteint » and offers to start it."""
 
 import logging
+import os
 import subprocess
 import sys
 import threading
 import time
 from typing import ClassVar
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
+from galaius.host.file_stamp import FileStamp
 from galaius.machine.presence import PresenceFiles
 from galaius.machine.tray.launch import TrayLauncher
-from galaius.machine.tray.view import TrayAction, TrayBackend, TrayView, TrayWords
+from galaius.machine.tray.native import NativeTray
+from galaius.machine.tray.view import TrayBackend, TrayView
+from galaius.machine.tray.words import TrayAction, TrayWords
 
 if sys.platform == "win32":
     from galaius.machine.tray import windows
@@ -52,6 +56,8 @@ class TrayApp(BaseModel):
     _looked: float = float("-inf")
     _runtime_looked: float = float("-inf")
     _last: tuple = ()
+    #: The settings file it started with (`NativeTray.settings_read`).
+    _settings: FileStamp | None = PrivateAttr(default_factory=NativeTray.settings_read)
 
     def tick(self) -> TrayView | None:
         """The view to show now when it changed (a new state, or the next frame of the working pulse); an error
@@ -71,6 +77,8 @@ class TrayApp(BaseModel):
                 TrayLauncher.start()
                 self.leaving = True
                 return None
+            if NativeTray.settings_read() != self._settings:
+                os.execv((again := TrayLauncher.command())[0], again)
         if now - self._looked >= self.look_seconds:
             self._looked = now
             self._last = (self.files.read(), self.files.alive())

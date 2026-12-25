@@ -13,7 +13,8 @@
 //!   place, which starts the Python full waiter only once its gates let the run start (`waiter`); `hub serve`, this
 //!   computer's dispatcher (`dispatch::hub`); `hub park`, the Python one while it only waits (`dispatch::park`); `mcp relay`, one MCP client's side of this
 //!   computer's tool server (`mcp::relay`), and `mcp serve`, that server, the Python one behind it (`mcp::serve`); `machine link`, this
-//!   computer's link to its server, the Python program that answers over it behind it (`link`).
+//!   computer's link to its server, the Python program that answers over it behind it (`link`); `machine tray`, its icon in the panel
+//!   (`tray`).
 
 mod runtime;
 
@@ -46,6 +47,8 @@ mod rules;
 #[cfg(target_os = "linux")]
 mod shared;
 #[cfg(target_os = "linux")]
+mod tray;
+#[cfg(target_os = "linux")]
 mod wait;
 #[cfg(target_os = "linux")]
 mod waiter;
@@ -62,7 +65,8 @@ fn main() -> ExitCode {
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Started by galaius from the active runtime: these need no Python CLI beside the program.
     #[cfg(target_os = "linux")]
-    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, dispatch::hub::Serve, dispatch::park::Park, mcp::relay::McpRelay, mcp::serve::McpServe, link::MachineLink) {
+    if let Some(code) = resident::residents!(&argv; waiter::Wait, waiter::Ask, dispatch::hub::Serve, dispatch::park::Park, mcp::relay::McpRelay, mcp::serve::McpServe, link::MachineLink, tray::MachineTray)
+    {
         return code;
     }
     let runtime = match Runtime::here() {
