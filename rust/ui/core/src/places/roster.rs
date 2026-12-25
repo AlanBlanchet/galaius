@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use chrono::{DateTime, Local, Utc};
+
 use crate::api::Conversation;
 use crate::library::{Agent, Prompt, PromptKey};
 use crate::lists::{Listed as _, Project, Waiting};
@@ -16,13 +18,19 @@ pub struct Line<'a> {
     pub waiting: usize,
 }
 
-/// `projects` in the order they last moved, each with the conversation of `conversations` it opens on.
+/// When `line`'s project last moved, whichever of its conversations did.
+pub fn moved(line: &Line) -> Option<DateTime<Utc>> {
+    line.main.map(Conversation::moved_at).max(line.project.last_activity_at)
+}
+
+/// `projects`, those that moved on the latest day first, by name within a day: his agents write in several at once, and an
+/// order by the minute would be another one at every read. Each with the conversation of `conversations` it opens on.
 pub fn lines<'a>(projects: &'a [Project], conversations: &'a [Conversation], waiting: &[Waiting]) -> Vec<Line<'a>> {
     let mut lines: Vec<Line> = projects
         .iter()
         .map(|project| Line { project, main: main(&project.id, conversations), waiting: waits(Some(&project.id), waiting) })
         .collect();
-    lines.sort_by_key(|line| (std::cmp::Reverse(line.main.map(Conversation::moved_at)), line.project.name.to_lowercase()));
+    lines.sort_by_key(|line| (std::cmp::Reverse(moved(line).map(|at| at.with_timezone(&Local).date_naive())), line.project.name.to_lowercase()));
     lines
 }
 
@@ -169,6 +177,10 @@ mod tests {
         let projects = [project("a", "Site"), project("empty", "New"), project("b", "Shop")];
         let lines = lines(&projects, &rows, &[]);
         assert_eq!(lines.iter().map(|line| (line.project.id.as_str(), line.main.map(|row| row.run_id.as_str()))).collect::<Vec<_>>(), [("b", Some("b")), ("a", Some("ongoing")), ("empty", None)]);
+        // Several move on one day: by name. One moved later without its conversation: by its own word.
+        let later: Project = serde_json::from_value(serde_json::json!({ "id": "empty", "name": "New", "last_activity_at": "2027-01-02T12:00:00Z" })).unwrap();
+        let projects = [project("a", "Art"), project("b", "Shop"), later];
+        assert_eq!(super::lines(&projects, &rows, &[]).iter().map(|line| line.project.id.as_str()).collect::<Vec<_>>(), ["empty", "a", "b"]);
         assert!(rows[1].is("before") && !rows[0].is("before"));
     }
 

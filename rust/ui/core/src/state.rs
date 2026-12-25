@@ -122,6 +122,8 @@ pub struct State {
     pub project: Option<Named>,
     /// The open conversation when no list row says it (opened from another screen): its name, as that screen says it.
     pub visiting: Option<Conversation>,
+    /// The conversation the open run works in, when what is open is an agent's work: the page stays that conversation's.
+    pub under: Option<Conversation>,
     /// How many tasks his agents started (`/count?by=agents`).
     pub total: Option<u64>,
     /// The list's last page is read.
@@ -214,6 +216,7 @@ impl Default for State {
             conversations: Vec::new(),
             project: None,
             visiting: None,
+            under: None,
             total: None,
             list_end: false,
             reading_more: false,
@@ -285,6 +288,38 @@ impl State {
             self.visiting = Some(Conversation::named(run.clone(), title));
         }
         Event::Selected(run)
+    }
+
+    /// The work of an agent of the open page, named `title`, opened within it.
+    pub fn visit_agent(&mut self, run: String, title: String) -> Event {
+        let page = self.page().cloned();
+        let opened = self.visit(run.clone(), title);
+        // One with a row of its own is a conversation.
+        if self.visiting.as_ref().is_some_and(|agent| agent.run_id == run) {
+            self.under = page.filter(|page| !page.is(&run));
+        }
+        opened
+    }
+
+    /// What the server says of the open run no list row names: `whose` conversation it is part of, and what it is `itself`.
+    pub fn placed(&mut self, run: &str, whose: Conversation, itself: Option<Conversation>) {
+        if self.selected.as_deref() != Some(run) {
+            return;
+        }
+        if whose.is(run) {
+            (self.visiting, self.under) = (Some(whose), None);
+        } else {
+            self.visiting = itself.or_else(|| self.visiting.take());
+            self.under = Some(whose);
+        }
+    }
+
+    /// The conversation whose page is open: the open one, or the one the open agent works in.
+    pub fn page(&self) -> Option<&Conversation> {
+        match &self.under {
+            Some(under) => Some(self.conversations.iter().find(|row| row.run_id == under.run_id).unwrap_or(under)),
+            None => self.selected_conversation(),
+        }
     }
 
     pub fn apply(&mut self, event: Event) -> Effect {
@@ -431,8 +466,9 @@ impl State {
                 }
                 match page {
                     Ok(page) => {
-                        self.prepended += merge::prepend(&mut self.lines, page.items);
-                        self.history = History::of(page.before);
+                        let before = page.before;
+                        self.prepended += merge::prepend(&mut self.lines, page.lines());
+                        self.history = History::of(before);
                     }
                     Err(error) => self.history = History::Failed(before, error),
                 }
@@ -591,6 +627,7 @@ impl State {
 
     /// The open conversation left for none: its lines kept for when he comes back.
     pub fn leave(&mut self) {
+        self.under = None;
         if let Some(left) = self.selected.take() {
             let lines = std::mem::take(&mut self.lines);
             if !lines.is_empty() {
@@ -613,7 +650,9 @@ impl State {
 
     /// `run` opened: its kept lines at once (the stream reads it again), the open one kept in their place.
     fn open(&mut self, run: String) {
+        let under = self.under.take().filter(|_| self.visiting.as_ref().is_some_and(|agent| agent.run_id == run));
         self.leave();
+        self.under = under;
         let kept = self.held.iter().position(|held| held.run == run).and_then(|at| self.held.remove(at));
         (self.lines, self.history) = kept.map_or((Vec::new(), History::Whole), |held| (held.lines, History::of(held.older)));
         self.selected = Some(run);
@@ -810,6 +849,32 @@ mod tests {
         state.hold_order = false;
         state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Working, 9), row("new", RunState::Working, 8)])));
         assert_eq!(state.conversations[0].run_id, "b");
+    }
+
+    #[test]
+    fn an_agents_work_opens_within_the_page_of_its_conversation() {
+        let named = |run: &str| Conversation::named(run.into(), run.into());
+        let mut state = State { conversations: vec![named("main"), named("other")], ..State::default() };
+        let open = |state: &State| (state.selected.clone().unwrap_or_default(), state.page().map(|page| page.run_id.clone()).unwrap_or_default());
+        state.apply(Event::Selected("main".into()));
+        let opened = state.visit_agent("agent".into(), "Builder".into());
+        state.apply(opened);
+        assert_eq!(open(&state), ("agent".into(), "main".into()));
+        // One agent to the next, then back to the conversation, which is its own page.
+        let opened = state.visit_agent("second".into(), "Tester".into());
+        state.apply(opened);
+        assert_eq!(open(&state), ("second".into(), "main".into()));
+        state.apply(Event::Selected("main".into()));
+        assert_eq!((open(&state), state.under.is_none()), (("main".into(), "main".into()), true));
+        // Opened from elsewhere: the server says whose it is; an answer about one he left changes nothing.
+        let opened = state.visit("third".into(), "Third".into());
+        state.apply(opened);
+        assert_eq!(open(&state), ("third".into(), "third".into()));
+        state.placed("second", named("main"), None);
+        state.placed("third", named("other"), Some(Conversation { state: RunState::Done, ..named("third") }));
+        assert_eq!((open(&state), state.selected_conversation().map(|row| row.state)), (("third".into(), "other".into()), Some(RunState::Done)));
+        state.leave();
+        assert!(state.page().is_none());
     }
 
     #[test]

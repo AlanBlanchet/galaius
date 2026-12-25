@@ -220,6 +220,8 @@ galaius_ui_core::words! {
         choose_first: "Choisissez un projet…", "Choose a project…";
         so_many_working: "{} au travail", "{} working";
         all_connectors: "Voir sur le web", "See them on the web";
+        you_to: "Vous → {}", "You → {}";
+        write_to: "Écrire à {}…", "Write to {}…";
         you_to_lead: "Vous → Galaius", "You → Galaius";
         in_your_editor: "dans votre éditeur", "in your editor";
         one_conversation: "{} conversation", "{} conversation";
@@ -229,6 +231,19 @@ galaius_ui_core::words! {
         megabytes: "Mo", "MB";
         gigabytes: "Go", "GB";
         agent: "Agent", "Agent";
+        an_agent_asked: "Demandé par un agent", "Asked by an agent";
+        task_done: "Tâche de fond terminée", "Background task finished";
+        task_failed: "Tâche de fond en échec", "Background task failed";
+        task_timed_out: "Tâche de fond arrêtée à sa limite de temps", "Background task stopped at its time limit";
+        task_stopped: "Tâche de fond interrompue", "Background task interrupted";
+        resumed_after_limit: "Reprise automatique après la limite d’usage", "Resumed automatically after the usage limit";
+        resumed_after_login: "Reprise automatique après la reconnexion", "Resumed automatically after signing in again";
+        resumed_after_cut: "Reprise automatique après la coupure", "Resumed automatically after its process was cut";
+        you_resumed: "Vous avez repris", "You resumed";
+        folder_back: "Dossier recréé", "Folder recreated";
+        agent_not_started: "Agent non démarré", "Agent did not start";
+        agent_silent: "Agent silencieux au travail", "An agent is silent at work";
+        went_on_on: "Suite sur {}", "Continued on {}";
         one_step: "{} étape", "{} step";
         steps: "{} étapes", "{} steps";
         one_message: "{} message", "{} message";

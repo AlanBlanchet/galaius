@@ -16,6 +16,7 @@ use galaius_ui_core::lists::{Connector, Listed, Machine, Named, Project, Waiting
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
 use galaius_ui_core::roster;
+use galaius_ui_core::runs::Run;
 use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State, LINE_BASE};
 use galaius_ui_core::stream::Update;
 use galaius_ui_core::tokens::Theme as Mode;
@@ -193,6 +194,10 @@ pub struct Galaius {
     /// Its conversation is being looked for on the server; or why it could not be.
     pub(crate) seeking: Option<Option<Error>>,
     pub(crate) beside: Beside,
+    /// Whose the open run is, read when no list row says it.
+    pub(crate) placing: Option<Task<()>>,
+    /// The open agent's work, as its own page knows it.
+    pub(crate) agent_run: Option<Run>,
     /// The conversation being deleted, while he can take it back.
     pub(crate) deleting: HashMap<String, Task<()>>,
     /// A bin stands on each row of his list.
@@ -216,7 +221,7 @@ pub struct Galaius {
     pane_left: Pixels,
     pub(crate) side: Pixels,
     /// What the box he writes in says before he does.
-    hint: &'static str,
+    hint: SharedString,
     pub(crate) state: State,
     /// The look its server gave, and how it draws in his theme.
     pub(crate) worn: Worn,
@@ -403,6 +408,8 @@ impl Galaius {
             in_project: false,
             seeking: None,
             beside: Beside::default(),
+            placing: None,
+            agent_run: None,
             deleting: HashMap::new(),
             clearing: false,
             guiding: false,
@@ -418,7 +425,7 @@ impl Galaius {
             phone: false,
             pane_left: px(0.0),
             side: px(0.0),
-            hint: language.write(),
+            hint: language.write().into(),
             state,
             mark: worn.mark(theme.mode),
             worn,
@@ -597,6 +604,7 @@ impl Galaius {
             self.closed();
         }
         (self.in_project, self.seeking, self.launch, self.beside) = (false, None, None, Beside::default());
+        (self.placing, self.agent_run) = (None, None);
         cx.notify();
     }
 
@@ -675,6 +683,7 @@ impl Galaius {
     }
 
     /// He comes back to this window.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn comes_back(&mut self, cx: &mut Context<Self>) {
         if self.checking.is_none() && self.changed(self.reads.as_ref().and_then(HisReads::mark)) {
             self.lanes.clear();
@@ -697,7 +706,9 @@ impl Galaius {
         cx.spawn(async move |view, cx| {
             while let Ok(page) = asked.recv().await {
                 let _ = view.update(cx, |view, cx| {
-                    view.sign_in_page = Some(page);
+                    // A session the server refused: he is asked, where the window waited for his lists.
+                    view.state.phase = Phase::SigningIn;
+                    view.sign_in_page = Some(page).filter(|page: &String| !page.is_empty());
                     cx.notify();
                 });
             }
@@ -746,6 +757,8 @@ impl Galaius {
         let Some(reads) = self.reads.clone() else { return };
         self.follow_lists(&reads, cx);
         self.dress_rooms(cx);
+        // What an earlier start left open may be no row of his list.
+        self.place_open(cx);
         // Drawn with what is kept of them until they are read.
         self.connectors.update(cx, |board, cx| board.feed().update(cx, |feed, cx| feed.stand(&reads, cx)));
         self.read_images(reads.kept(), cx);
@@ -773,9 +786,7 @@ impl Galaius {
                 }
             }
             let _ = view.update(cx, |view, cx| {
-                if let Some(open) = view.state.selected.clone() {
-                    view.read_beside(open, cx);
-                }
+                view.read_beside(true, cx);
                 view.connectors.update(cx, |board, cx| board.follow(&reads, cx));
                 view.wear(cx);
                 view.read_images(reads.clone(), cx);
@@ -915,9 +926,8 @@ impl Galaius {
             self.launch = None;
             (self.facts, self.output, self.texts) = (Facts::default(), Output::default(), Texts::default());
             self.in_project = false;
-            if let Some(open) = self.state.selected.clone() {
-                self.read_beside(open, cx);
-            }
+            self.place_open(cx);
+            self.read_beside(false, cx);
         }
         if fresh || after < before {
             if selected {
@@ -1111,7 +1121,10 @@ impl Galaius {
         let state = &self.state;
         let mut rows = shown::rows(&state.lines, &self.folds, self.open_at_work(), |at| state.line_key(at));
         if self.goes_on() {
-            shown::planned(&mut rows, &state.lines);
+            // What is planned is the conversation's own.
+            if state.under.is_none() {
+                shown::planned(&mut rows, &state.lines);
+            }
             rows.push(Row::Voice { end: state.lines.len() });
         }
         let ids: Vec<shown::Identity> = rows.iter().map(|row| shown::identity(*row, |at| state.line_key(at))).collect();
@@ -1208,7 +1221,7 @@ impl Galaius {
 
     /// Whether the open conversation's agent is at work now.
     pub(crate) fn open_at_work(&self) -> bool {
-        self.state.open_state(Utc::now()).is_some_and(|state| !state.ended())
+        self.state.open_state(Utc::now()).is_some_and(|state| matches!(state, RunState::Working | RunState::Waiting))
     }
 
     pub(crate) fn state_colour(&self, state: RunState) -> Rgba {
@@ -1477,10 +1490,14 @@ impl Galaius {
     }
 
     /// His words as he sent them: when, over them.
-    /// Over his own words: to whom, when, and from where.
-    fn asked_on(&self, at: f64) -> String {
+    /// Over his own words: to whom, when, and from where; over what an agent asked of this one: that an agent did.
+    fn asked_on(&self, at: f64, his: bool) -> String {
+        if !his {
+            return format!("{} · {}", self.language.an_agent_asked(), moment(at, self.language));
+        }
+        let agent = self.agent().map(|agent| fill(self.language.you_to(), &agent.title));
         let editor = self.state.selected.as_deref().is_some_and(|run| run.starts_with(EDITOR));
-        [Some(self.language.you_to_lead()), Some(&moment(at, self.language)), editor.then(|| self.language.in_your_editor())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+        [Some(agent.as_deref().unwrap_or(self.language.you_to_lead())), Some(&moment(at, self.language)), editor.then(|| self.language.in_your_editor())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
     fn bubble(&self, when: String, words: impl IntoElement) -> Div {
@@ -1508,7 +1525,7 @@ impl Galaius {
         let (left, right) = self.column();
         let block = div().w_full().pl(left).pr(right).py(theme.size.s4).flex().flex_col().when(mine, |block| block.items_end()).gap(theme.size.s4);
         let body = match item.kind {
-            ItemKind::Sent => self.bubble(self.asked_on(item.at), self.prose(index).map_or_else(|| Empty.into_any_element(), IntoElement::into_any_element)).into_any_element(),
+            ItemKind::Sent => self.bubble(self.asked_on(item.at, item.by_person()), self.prose(index).map_or_else(|| Empty.into_any_element(), IntoElement::into_any_element)).into_any_element(),
             // The turn's answer, its copy key at the right of its first line.
             ItemKind::Final => div()
                 .relative()
@@ -1526,6 +1543,7 @@ impl Galaius {
             ItemKind::Step => return self.steps(index, index + 1, cx),
             ItemKind::Error => div().w_full().px(theme.size.s12).py(theme.size.s8).rounded(theme.size.radius_control).bg(colour.danger_ground).text_color(colour.danger).children(self.prose(index)).into_any_element(),
             ItemKind::Check => div().text_size(theme.size.caption).text_color(colour.text_weak).child(check_words(&item.text, self.language)).into_any_element(),
+            ItemKind::Notice => div().text_size(theme.size.caption).text_color(colour.text_weak).child(notice_words(item, self.language)).into_any_element(),
             ItemKind::Compacted | ItemKind::Other => div().text_size(theme.size.caption).text_color(colour.text_weak).italic().child(item.text.clone()).into_any_element(),
         };
         // Right-click: its words to the clipboard.
@@ -1783,7 +1801,7 @@ impl Galaius {
             .flex()
             .flex_col()
             .gap(size.s8)
-            .when(self.phone && !apart, |bar| bar.child(self.phone_keys(self.its_project(self.state.selected_conversation(), cx).as_ref(), cx)))
+            .when(self.phone && !apart, |bar| bar.child(self.phone_keys(self.its_project(self.state.page(), cx).as_ref(), cx)))
             .children(what.map(|(tone, words)| div().text_size(size.caption).text_color(tone.tint(&colour)).child(words)))
             .child(
                 div()
@@ -2074,8 +2092,10 @@ impl Render for Galaius {
             self.connectors.update(cx, |board, cx| board.speak(language, window, cx));
             self.manner(cx);
         }
+        let agent = self.agent().map(|agent| fill(self.language.write_to(), &agent.title));
         let hint = if self.state.selected.is_none() && self.state.project.is_none() { if self.phone { self.language.choose_first() } else { self.language.choose_then_ask() } } else { self.language.write() };
-        if std::mem::replace(&mut self.hint, hint) != hint {
+        let hint = agent.map_or(SharedString::from(hint), SharedString::from);
+        if std::mem::replace(&mut self.hint, hint.clone()) != hint {
             self.composer.update(cx, |composer, cx| composer.set_placeholder(hint, window, cx));
         }
         let theme = self.theme.clone();
@@ -2240,14 +2260,19 @@ pub(crate) fn state_words(state: RunState, language: Language) -> &'static str {
 /// A step as one line: the words the stream gives it, else what it acts on (its first argument's value: the path, the
 /// pattern, the address), else its input's first line.
 pub(crate) fn step_words(item: &TranscriptItem) -> String {
+    let said = reader_text(&item.text);
     let asked = [&item.text, &item.input].into_iter().filter(|said| said.contains("[{")).find_map(|said| step::question(said));
     if let Some(asked) = asked {
         return asked;
     }
-    if !item.text.trim().is_empty() {
-        return item.text.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned();
+    if let Some(line) = said.lines().find(|line| !line.trim().is_empty()) {
+        return line.trim().to_owned();
     }
     let input = item.input.trim();
+    // A message to another agent: what it is about, never the address it goes to.
+    if let Some(about) = argument(input, "summary").or_else(|| argument(input, "message")) {
+        return about.lines().next().unwrap_or("").to_owned();
+    }
     if let Ok(serde_json::Value::Object(arguments)) = serde_json::from_str::<serde_json::Value>(input) {
         if let Some(value) = arguments.values().find_map(serde_json::Value::as_str) {
             return value.lines().next().unwrap_or("").to_owned();
@@ -2265,6 +2290,41 @@ pub(crate) fn step_words(item: &TranscriptItem) -> String {
         }
     }
     input.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_owned()
+}
+
+/// What `name='…'` (or `"…"`) holds in a step's arguments as they are written.
+fn argument(input: &str, name: &str) -> Option<String> {
+    ['\'', '"'].into_iter().find_map(|quote| {
+        let (_, rest) = input.split_once(&format!("{name}={quote}")).filter(|(before, _)| before.is_empty() || before.ends_with(' '))?;
+        let end = rest.find(&format!("{quote} ")).or_else(|| rest.rfind(quote)).unwrap_or(rest.len());
+        Some(rest[..end].replace("\\n", "\n")).filter(|value| !value.trim().is_empty())
+    })
+}
+
+/// What the machinery of a conversation told it, in one line of ours.
+fn notice_words(item: &TranscriptItem, language: Language) -> String {
+    let said = reader_text(&item.text);
+    let first = said.lines().next().unwrap_or("").trim();
+    if let Some(end) = item.input.strip_prefix(api::TASK_NOTICE) {
+        let words = match end {
+            "completed" => language.task_done(),
+            "failed" => language.task_failed(),
+            "killed" => language.task_timed_out(),
+            _ => language.task_stopped(),
+        };
+        return if first.is_empty() { words.into() } else { format!("{words} · {first}") };
+    }
+    match item.input.as_str() {
+        "limit-resume" => language.resumed_after_limit().into(),
+        "login-resume" => language.resumed_after_login().into(),
+        "cut-resume" => language.resumed_after_cut().into(),
+        "folder-restored" => language.folder_back().into(),
+        "spawn-line" => language.agent_not_started().into(),
+        "silence-watch" => language.agent_silent().into(),
+        "hand-over" => first.rsplit_once(" — suite sur ").map_or_else(|| first.to_owned(), |(_, on)| fill(language.went_on_on(), on)),
+        "" | "operator" => language.you_resumed().into(),
+        _ => first.to_owned(),
+    }
 }
 
 /// The command a step runs; empty for a step that runs none.
@@ -2294,9 +2354,16 @@ const HARNESS_TAGS: [&str; 2] = ["reasoning_effort", "system-reminder"];
 /// A line's words as he reads them, as the platform's page reads them (`readerText`): its provenance line, the
 /// `[Agent content]` marks and the harness's own tags left out.
 fn reader_text(text: &str) -> String {
+    // Its line, and the record it opens written on the next one.
+    let mut opened = false;
     let mut words: String = text
         .lines()
-        .filter(|line| !(line.trim_start().starts_with('[') && line.contains(" agent provenance]")))
+        .filter(|line| {
+            let record = std::mem::take(&mut opened) && line.trim_start().starts_with('{');
+            let stamp = line.trim_start().starts_with('[') && line.contains(" agent provenance]");
+            opened = stamp && line.trim_end().ends_with(']');
+            !(stamp || record)
+        })
         .collect::<Vec<_>>()
         .join("\n")
         .replace("[Agent content]", "")
@@ -2453,6 +2520,8 @@ mod tests {
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "questions=[{'question': 'Which door?', 'options': []}]".into(), ..item.clone() }), "Which door?");
         assert_eq!(plain("## Cause : **4,1 s** dans `door`"), "Cause : 4,1 s dans door");
         assert_eq!(plain("- une étape"), "une étape");
+        assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "to='uds:/run/1.sock' summary=\"The line's traffic\" message='Long'".into(), ..item.clone() }), "The line's traffic");
+        assert_eq!(step_words(&TranscriptItem { text: "[Galaius agent provenance]\n{\"agent\": \"main\"}\nThe build is up".into(), ..item.clone() }), "The build is up");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "actions=[{'type': 'click'}]".into(), ..item.clone() }), "[{'type': 'click'}]");
     }
 

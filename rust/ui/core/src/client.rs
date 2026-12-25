@@ -409,7 +409,8 @@ impl<P: Platform> Client<P> {
 
     /// Signed in: the session kept from an earlier start, else (or when `again`) a new one, and what the server says of its
     /// person.
-    /// `resumed`: the client that already goes on with the kept one, confirmed here.
+    /// `resumed`: the client that already goes on with the kept one, confirmed here. `shown` hears « » once a sign-in is
+    /// needed, then the page that asks him, where there is one.
     pub async fn enter(platform: P, server: Server, theme: Theme, again: bool, resumed: Option<Self>, shown: impl Fn(&str) + Send + 'static) -> Result<(Self, Bootstrap), Error> {
         let kept = platform.keeps_session();
         if again && kept {
@@ -428,6 +429,7 @@ impl<P: Platform> Client<P> {
                 opened => return opened.map(|bootstrap| (client, bootstrap)),
             }
         }
+        shown("");
         let session = platform.sign_in(&server, theme, shown).await?;
         let client = Self::of(platform, session);
         let bootstrap = client.open().await?;
@@ -702,7 +704,7 @@ mod tests {
         // Nor by a window that checks again who he is.
         let waited = Client::of(place.clone(), named("old"));
         place.0.lock().unwrap().1.clear();
-        let entered = Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, Some(waited), |_| {});
+        let entered = Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, Some(waited), |_| panic!("nobody is asked to sign in"));
         assert!(entered.now_or_never().unwrap().is_ok() && place.0.lock().unwrap().1.iter().all(|sent| sent == "name=new"));
         // Another account signed in beside this window: its session answers nothing of what this one shows, and is not taken.
         let mine = Client::of(place.clone(), named("new"));
@@ -712,6 +714,9 @@ mod tests {
         assert_eq!((mine.owner().as_deref(), mine.mark()), (Some("a"), named("new").mark()));
         // Over for good: nothing of the kept session is forgotten here (`Lodger::remove` would panic).
         place.0.lock().unwrap().0 = Some(named("gone"));
-        assert!(Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, None, |_| {}).now_or_never().unwrap().is_err());
+        // The window hears that he must sign in as soon as the server refused it, before any page asks him.
+        let (told, heard) = std::sync::mpsc::channel();
+        assert!(Client::enter(place.clone(), Server::from("https://galaius.example"), Theme::Dark, false, None, move |page| drop(told.send(page.to_owned()))).now_or_never().unwrap().is_err());
+        assert_eq!(heard.try_iter().collect::<Vec<_>>(), [""]);
     }
 }

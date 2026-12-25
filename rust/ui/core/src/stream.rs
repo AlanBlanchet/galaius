@@ -70,21 +70,21 @@ impl Update {
     fn opened(run: &str, page: StreamPage, place: &mut Option<(Channel, i64, Option<String>)>) -> Self {
         let channel = Channel::from(page.machine_id);
         *place = Some((channel.clone(), page.events.cursor.unwrap_or(0), page.events.seen.clone()));
-        Self::Opened { run: run.into(), older: page.events.older(), lines: page.events.lines(), channel }
+        Self::Opened { run: run.into(), older: page.events.older(), lines: page.events.lines(true), channel }
     }
 
     /// The lines a held read brought. A cursor that moved back: the run's record was written again shorter (a resumed run)
     /// and the PC read it from its start, with no word of it (visual-critic 7595fe80: « 150 nouvelles lignes » of 135).
     /// Those lines are the whole stream again, never lines past what is shown.
     fn next(run: &str, window: StreamWindow, place: &mut Option<(Channel, i64, Option<String>)>) -> Self {
-        let Some((channel, cursor, seen)) = place.as_mut() else { return Self::More { run: run.into(), lines: window.lines() } };
+        let Some((channel, cursor, seen)) = place.as_mut() else { return Self::More { run: run.into(), lines: window.lines(false) } };
         let restarted = restarted(*cursor, window.cursor);
         *cursor = window.cursor.unwrap_or(*cursor);
         *seen = window.seen.clone().or(seen.take());
         if restarted {
-            Self::Opened { run: run.into(), older: window.older(), lines: window.lines(), channel: channel.clone() }
+            Self::Opened { run: run.into(), older: window.older(), lines: window.lines(true), channel: channel.clone() }
         } else {
-            Self::More { run: run.into(), lines: window.lines() }
+            Self::More { run: run.into(), lines: window.lines(false) }
         }
     }
 }

@@ -45,48 +45,60 @@ pub type Identity = (u8, usize, usize);
 /// The works he opened or folded himself, by their first line's key.
 pub type Folds = HashMap<usize, bool>;
 
-/// Lines a work holds: its steps and the agent's words about them.
-fn works(line: &TranscriptItem) -> bool {
-    matches!(line.kind, ItemKind::Step | ItemKind::Said | ItemKind::Stated)
+/// Whether line `at` belongs to a work: its steps and the agent's words about them, its checks, the end of a turn it said
+/// nothing in, and an answer a check sent back (the one after it takes its place).
+fn works(lines: &[TranscriptItem], at: usize) -> bool {
+    let line = &lines[at];
+    matches!(line.kind, ItemKind::Step | ItemKind::Said | ItemKind::Stated | ItemKind::Check) || line.silent() || sent_back(lines, at)
+}
+
+/// Whether line `at` is an answer an end-of-turn check sent back, said again after it.
+fn sent_back(lines: &[TranscriptItem], at: usize) -> bool {
+    let answers = |line: &TranscriptItem| matches!(line.kind, ItemKind::Said | ItemKind::Final) && !line.silent();
+    let mut after = lines[at + 1..].iter().skip_while(|line| line.silent());
+    answers(&lines[at]) && after.next().is_some_and(|line| line.kind == ItemKind::Check) && after.take_while(|line| line.kind != ItemKind::Sent).any(answers)
 }
 
 /// Whether a line of a work has anything to show: words of nothing are no row.
 fn says(line: &TranscriptItem) -> bool {
-    line.kind == ItemKind::Step || !line.text.trim().is_empty() || !line.media.is_empty()
+    matches!(line.kind, ItemKind::Step | ItemKind::Check) || !line.silent() && (!line.text.trim().is_empty() || !line.media.is_empty())
 }
 
 /// The rows of `lines`. A work runs from the first line after his message (or an answer) to the last step before the next
-/// one; the words after its last step are rows of their own: the agent's latest words are never folded away. The work under
-/// his newest message is open by itself, any other folded, unless he said otherwise (`folds`). `going`: its agent is at
+/// one; the words after its last step are rows of their own: the agent's latest words are never folded away. The newest
+/// work, under his newest message, is open by itself, any other folded, unless he said otherwise (`folds`). `going`: its agent is at
 /// work, and what it prints has its room under the work it is in.
 pub fn rows(lines: &[TranscriptItem], folds: &Folds, going: bool, key: impl Fn(usize) -> usize) -> Vec<Row> {
     let mut rows = Vec::with_capacity(lines.len());
     let newest = lines.iter().rposition(|line| line.kind == ItemKind::Sent).unwrap_or(0);
+    let latest = lines.iter().rposition(|line| line.kind == ItemKind::Step);
     let mut at = 0;
     while at < lines.len() {
-        let stretch = lines[at..].iter().take_while(|line| works(line)).count();
-        let Some(last) = lines[at..at + stretch].iter().rposition(|line| line.kind == ItemKind::Step) else {
+        let stretch = (at..lines.len()).take_while(|at| works(lines, *at)).count();
+        let work = &lines[at..at + stretch];
+        let last = work.iter().rposition(|line| matches!(line.kind, ItemKind::Step | ItemKind::Check)).filter(|_| work.iter().any(|line| line.kind == ItemKind::Step));
+        let Some(last) = last else {
             // No step: its words are the answer itself.
             let end = at + stretch.max(1);
-            rows.extend((at..end).filter(|at| !works(&lines[*at]) || says(&lines[*at])).map(Row::Line));
+            rows.extend((at..end).filter(|at| stretch == 0 || lines[*at].kind != ItemKind::Check && !sent_back(lines, *at) && says(&lines[*at])).map(Row::Line));
             at = end;
             continue;
         };
         let end = at + last + 1;
-        let open = folds.get(&key(at)).copied().unwrap_or(at >= newest);
+        let open = folds.get(&key(at)).copied().unwrap_or(at >= newest && latest.is_some_and(|latest| latest < end));
         rows.push(Row::Work { first: at, end, open });
         if open {
             rows.extend(inside(lines, at..end));
         }
         at = end;
         // The words after its last step, up to the answer.
-        while at < lines.len() && works(&lines[at]) {
+        while at < lines.len() && works(lines, at) {
             rows.extend(says(&lines[at]).then_some(Row::Line(at)));
             at += 1;
         }
     }
     let last = rows.iter().rev().find_map(|row| if let Row::Work { end, open, .. } = *row { Some((end, open)) } else { None });
-    if last.is_some_and(|(end, open)| going && open && lines[end..].iter().all(works)) {
+    if last.is_some_and(|(end, open)| going && open && (end..lines.len()).all(|at| works(lines, at))) {
         rows.push(Row::Output { end: lines.len() });
     }
     rows

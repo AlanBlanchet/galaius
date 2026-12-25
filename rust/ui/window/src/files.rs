@@ -21,7 +21,7 @@ const PLACE: f32 = 120.0;
 /// A picture of the stream, as it stands.
 pub enum Picture {
     Reading,
-    Shown(Arc<Image>),
+    Shown(Arc<RenderImage>),
     /// Its bytes did not come, or are no picture this window draws.
     Missing,
 }
@@ -65,6 +65,18 @@ pub(crate) fn size_words(bytes: u64, language: Language) -> String {
     if value < 10.0 { format!("{value:.1} {unit}") } else { format!("{value:.0} {unit}") }
 }
 
+/// `picture` at its own size, or as large as its room lets it, its shape kept.
+fn drawn(picture: &Arc<RenderImage>) -> Img {
+    let own = picture.size(0).map(|side| side.0.max(1) as f32);
+    let (width, height) = fitted(own.width, own.height);
+    img(picture.clone()).flex_none().max_w_full().w(px(width)).h(px(height)).object_fit(ObjectFit::ScaleDown)
+}
+
+fn fitted(width: f32, height: f32) -> (f32, f32) {
+    let share = (PICTURE.0 / width).min(PICTURE.1 / height).min(1.0);
+    (width * share, height * share)
+}
+
 impl Galaius {
     /// The pictures of line `line` asked for, the first time it is drawn.
     pub fn read_pictures(&mut self, line: usize, cx: &mut Context<Self>) {
@@ -78,7 +90,10 @@ impl Galaius {
             let (name, run, asked) = (media.name.clone(), run.clone(), reads.ask(media.bytes(&run)));
             cx.spawn(async move |view, cx| {
                 let bytes = asked.await.unwrap_or_default();
-                let picture = format(&bytes).map_or(Picture::Missing, |format| Picture::Shown(Arc::new(Image::from_bytes(format, bytes))));
+                // Made ready beside the drawing: its row takes its height at once.
+                let Ok((drawer, beside)) = view.update(cx, |_, cx| (cx.svg_renderer(), cx.background_executor().clone())) else { return };
+                let ready = beside.spawn(async move { format(&bytes).and_then(|format| Image::from_bytes(format, bytes).to_image_data(drawer).ok()) });
+                let picture = ready.await.map_or(Picture::Missing, Picture::Shown);
                 let _ = view.update(cx, |view, cx| {
                     if view.state.selected.as_deref() != Some(&*run) {
                         return;
@@ -104,7 +119,7 @@ impl Galaius {
                 .flex_col()
                 .gap(size.s8)
                 .children(pictures.into_iter().map(|media| match self.pictures.get(&media.name) {
-                    Some(Picture::Shown(picture)) => self.reads_on_press(div().id(SharedString::from(format!("picture-{}", media.name))).flex(), media, cx).child(img(picture.clone()).max_w(px(PICTURE.0)).max_h(px(PICTURE.1)).object_fit(ObjectFit::ScaleDown).rounded(size.radius_container)).into_any_element(),
+                    Some(Picture::Shown(picture)) => self.reads_on_press(div().id(SharedString::from(format!("picture-{}", media.name))).flex(), media, cx).child(drawn(picture).rounded(size.radius_container)).into_any_element(),
                     _ => div().w(px(PLACE * 1.6)).h(px(PLACE)).rounded(size.radius_container).bg(self.theme.colour.raised).into_any_element(),
                 }))
                 .when(!files.is_empty(), |shown| shown.child(div().flex().flex_wrap().gap(size.s8).children(files.into_iter().map(|media| self.file(media, cx))))),
@@ -298,6 +313,11 @@ impl Galaius {
 mod tests {
     use super::{format, size_words, Language};
     use gpui_kit::ImageFormat;
+
+    #[test]
+    fn a_picture_keeps_its_shape_in_its_room_and_is_never_drawn_larger_than_it_is() {
+        assert_eq!([(960.0, 160.0), (100.0, 640.0), (40.0, 30.0)].map(|(width, height)| super::fitted(width, height)), [(480.0, 80.0), (50.0, 320.0), (40.0, 30.0)]);
+    }
 
     #[test]
     fn a_picture_is_known_by_its_first_bytes_and_a_size_reads_as_words() {
