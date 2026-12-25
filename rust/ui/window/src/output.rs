@@ -111,7 +111,7 @@ impl Galaius {
         let line = theme.size.caption * HIGH;
         div()
             .w_full()
-            .pl(left)
+            .pl(left + theme.size.s24)
             .pr(right)
             .child(
                 div()

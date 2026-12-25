@@ -13,6 +13,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use crate::aboard::Aboard;
 use crate::about::Card;
 use crate::kit::Drawn;
 use crate::room;
@@ -45,6 +46,9 @@ pub struct Beside {
     pub(crate) team: Vec<Teammate>,
     pub(crate) runs_on: Option<RunsOn>,
     pub(crate) about: Option<Task<()>>,
+    /// Where his next message goes, and the read of it.
+    pub(crate) aboard: Aboard,
+    pub(crate) reads_aboard: Option<Task<()>>,
     /// The card open over the page.
     pub(crate) card: Option<Card>,
 }
@@ -99,6 +103,7 @@ impl Galaius {
         }
         self.leave(cx);
         self.in_project = true;
+        self.read_aboard(cx);
         self.show(crate::view::Screen::Chat, cx);
         // Its conversation may be further down than the list is read.
         let (Some(reads), true) = (self.reads.clone(), self.project(&project.id, cx).is_some_and(|project| project.last_activity_at.is_some())) else { return };
@@ -130,6 +135,7 @@ impl Galaius {
     pub(crate) fn read_beside(&mut self, run: String, cx: &mut Context<Self>) {
         self.beside = Beside::default();
         self.read_about(cx);
+        self.read_aboard(cx);
         self.beside.reading = Some(cx.spawn(async move |view, cx| loop {
             let Ok(asked) = view.read_with(cx, |view, _| {
                 let reads = view.reads.clone()?;
@@ -180,7 +186,7 @@ impl Galaius {
                         workers.retain(|worker| !leads(worker));
                         workers.sort_by(|one, other| one.started_at.unwrap_or(0.0).total_cmp(&other.started_at.unwrap_or(0.0)));
                         if let Some(open) = open.filter(|_| going) {
-                            workers.insert(0, Worker { run_id: open.open_as().to_owned(), name: String::new(), role: Some(LEAD.into()), task: beside.asked.last().map(|asked| asked.words.clone()), state: Some(RunState::Working), status: None, started_at: None, last_at: Some(open.moved_at().timestamp() as f64), label: None });
+                            workers.insert(0, Worker { run_id: open.open_as().to_owned(), name: String::new(), role: Some(LEAD.into()), task: beside.asked.last().map(|asked| asked.words.clone()), state: Some(RunState::Working), status: None, started_at: None, last_at: Some(open.moved_at().timestamp() as f64), label: None, uses: None });
                         }
                         beside.workers = workers;
                     }

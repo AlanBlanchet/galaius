@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use galaius_ui_core::api::{self, Launched};
-use galaius_ui_core::client::{self, Error};
+use galaius_ui_core::client::Error;
 use galaius_ui_core::platform::Clock as _;
 use galaius_ui_core::state::Effect;
 use gpui_kit::prelude::*;
@@ -24,18 +24,28 @@ pub enum Launch {
     Refused(String),
 }
 
+/// How a start ended.
+pub enum Started {
+    Runs(String),
+    /// Kept by its server, which sends it by itself: said in its words.
+    Kept(String),
+    Refused(Option<String>),
+}
+
 impl Galaius {
-    /// His first words sent: the conversation opens once its agent has started.
+    /// His words sent to a computer: a new conversation opens once its agent has started, the open one once it moved there.
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_owned();
-        let (Some(reads), Some(project)) = (self.reads.clone(), self.state.project.clone()) else { return };
+        let open = self.state.selected_conversation().cloned();
+        let (Some(reads), Some(project)) = (self.reads.clone(), self.its_project(open.as_ref(), cx)) else { return };
         if (text.is_empty() && self.attached.is_empty()) || matches!(self.launch, Some(Launch::Going(_))) || !self.files_ready() {
             return;
         }
         let files = self.files_sent();
         self.launch = Some(Launch::Going(None));
+        let from = self.writes_at();
         let (workspace, timer) = (reads.workspace().to_owned(), Timer(cx.background_executor().clone()));
-        let asked = reads.ask(api::Launch { workspace: workspace.clone(), project: project.id.clone(), text: text.clone(), files, request: client::uuid() });
+        let asked = reads.ask(api::Launch { workspace: workspace.clone(), project: project.id.clone(), text: text.clone(), files, request: self.request_for(&text), machine: self.beside.aboard.picked.clone(), moves: open.map(|open| open.open_as().to_owned()) });
         cx.spawn_in(window, async move |view, cx| {
             let mut answer = asked.await;
             // Held by the server: followed until its run is there, or it says why it will not be.
@@ -54,7 +64,7 @@ impl Galaius {
                         let held = reads.ask(api::HeldLaunch { workspace: workspace.clone(), project: project.id.clone(), launch: launch.clone() }).await;
                         // A read that did not come is asked again: the start goes on without it.
                         answer = match held {
-                            Err(Error::Network(_)) => Ok(Launched { run_id: None, launch_id: Some(launch), state, said: None }),
+                            Err(Error::Network(_)) => Ok(Launched { launch_id: Some(launch), state, ..Launched::default() }),
                             other => other,
                         };
                     }
@@ -66,24 +76,40 @@ impl Galaius {
                 }
             };
             let _ = view.update_in(cx, |view, window, cx| {
-                match started {
-                    Ok(run) => {
-                        view.launch = None;
-                        view.composer.update(cx, |composer, cx| composer.set_value("", window, cx));
-                        view.attached.clear();
-                        let opened = view.state.visit(run, text.lines().next().unwrap_or_default().to_owned());
-                        view.receive(opened, cx);
-                        view.run(Effect::List { follow: None }, cx);
-                    }
-                    Err(why) => {
-                        let why = why.unwrap_or_else(|| view.language.not_started().to_owned());
-                        view.launch = Some(Launch::Refused(why));
-                    }
-                }
-                cx.notify();
+                let started = match started {
+                    Ok(run) => Started::Runs(run),
+                    Err(why) => Started::Refused(why),
+                };
+                view.started(started, &from, text, window, cx);
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// What his start came to: its conversation open, or his words back in the box with why.
+    pub(crate) fn started(&mut self, started: Started, from: &str, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.launch = None;
+        if let Started::Refused(why) = started {
+            self.launch = Some(Launch::Refused(why.unwrap_or_else(|| self.language.not_started().to_owned())));
+            return cx.notify();
+        }
+        self.request = None;
+        self.beside.aboard.picked = None;
+        let here = self.writes_at() == from;
+        self.write_in(from, String::new(), window, cx);
+        if here {
+            self.attached.clear();
+        }
+        match started {
+            Started::Runs(run) if here && !self.state.selected_conversation().is_some_and(|open| open.is(&run)) => {
+                let opened = self.state.visit(run, text.lines().next().unwrap_or_default().to_owned());
+                self.receive(opened, cx);
+            }
+            Started::Kept(said) => self.said = Some((Tone::Quiet, said)),
+            _ => {}
+        }
+        self.run(Effect::List { follow: None }, cx);
         cx.notify();
     }
 

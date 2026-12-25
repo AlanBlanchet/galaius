@@ -540,6 +540,8 @@ pub struct Worker {
     /// Its role in his words.
     #[serde(default)]
     pub label: Option<String>,
+    #[serde(default, rename = "use")]
+    pub uses: Option<Uses>,
 }
 
 impl Worker {
@@ -627,6 +629,9 @@ asks! {
     /// Every agent a conversation started, as the server keeps them: where its PC does not say.
     Crew { workspace: String, run: String } -> Vec<Worker>
         = |ask| format!("/workspaces/{}/project-conversations/{}/agents", encode(&ask.workspace), encode(&ask.run));
+    /// His computers, for one project.
+    Placements { workspace: String, project: String } -> Vec<Placement>
+        = |ask| format!("/workspaces/{}/projects/{}/placements", encode(&ask.workspace), encode(&ask.project));
     /// Who works on a project.
     Team { workspace: String, project: String } -> ProjectTeam
         = |ask| format!("/workspaces/{}/projects/{}/team", encode(&ask.workspace), encode(&ask.project));
@@ -718,6 +723,9 @@ pub struct Launch {
     pub text: String,
     pub files: Vec<Attached>,
     pub request: String,
+    /// The computer he picked (None: the best one), and the conversation that moves there with these words.
+    pub machine: Option<String>,
+    pub moves: Option<String>,
 }
 
 impl Ask for Launch {
@@ -732,8 +740,83 @@ impl Ask for Launch {
         if !self.files.is_empty() {
             said["files"] = serde_json::json!(self.files);
         }
+        for (field, value) in [("machine_id", &self.machine), ("moves", &self.moves)] {
+            if let Some(value) = value {
+                said[field] = serde_json::json!(value);
+            }
+        }
         Some(Body::Json(said))
     }
+}
+
+/// His message to a conversation his editor holds, gone on with in a copy of it on its computer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Continue {
+    pub workspace: String,
+    pub machine: String,
+    pub session: String,
+    /// The conversation he wrote it in.
+    pub from: String,
+    pub text: String,
+    pub files: Vec<Attached>,
+    pub request: String,
+}
+
+impl Ask for Continue {
+    type Answer = Launched;
+
+    fn path(&self) -> String {
+        format!("/workspaces/{}/machines/{}/agents/editor-sessions/{}/continue", encode(&self.workspace), encode(&self.machine), encode(&self.session))
+    }
+
+    fn body(&self) -> Option<Body> {
+        let mut said = serde_json::json!({ "text": self.text, "from_run": self.from, "request_id": self.request });
+        if !self.files.is_empty() {
+            said["files"] = serde_json::json!(self.files);
+        }
+        Some(Body::Json(said))
+    }
+}
+
+/// Whether a conversation of a project can start on a computer now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placed {
+    Ready,
+    NoFolder,
+    AgentsOff,
+    NoPrograms,
+    SignedOut,
+    Outdated,
+    Offline,
+    #[serde(other)]
+    Other,
+}
+
+/// One of his computers, for a project.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Placement {
+    pub machine_id: String,
+    pub name: String,
+    pub online: bool,
+    pub state: Placed,
+    /// The one a new conversation starts on by itself.
+    #[serde(default)]
+    pub best: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// What an agent runs with, as its bill reads it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Uses {
+    /// `subscription`, `local`, `metered_api`.
+    #[serde(default)]
+    pub charge: String,
+    #[serde(default)]
+    pub charge_words: String,
+    #[serde(default)]
+    pub charge_words_fr: String,
 }
 
 /// How a start went: its run, or the launch the server holds until it can start (its project put on a computer first).
@@ -748,6 +831,9 @@ pub struct Launched {
     /// What is happening to a held one, in his words.
     #[serde(default)]
     pub said: Option<String>,
+    /// The message his editor's conversation keeps, read at its next step.
+    #[serde(default)]
+    pub kept_message: Option<String>,
 }
 
 impl Launched {
@@ -911,6 +997,20 @@ pub struct WindowSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_sent_to_a_computer_name_it_only_when_he_picked_it() {
+        let launch = Launch { workspace: "w".into(), project: "p".into(), text: "go".into(), files: Vec::new(), request: "r".into(), machine: None, moves: None };
+        let said = |launch: &Launch| match launch.body() {
+            Some(Body::Json(said)) => said,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(said(&launch), serde_json::json!({ "text": "go", "request_id": "r" }));
+        let moved = Launch { machine: Some("m".into()), moves: Some("run".into()), ..launch };
+        assert_eq!(said(&moved), serde_json::json!({ "text": "go", "request_id": "r", "machine_id": "m", "moves": "run" }));
+        let copy = Continue { workspace: "w".into(), machine: "m".into(), session: "s".into(), from: "session:s@1".into(), text: "go".into(), files: Vec::new(), request: "r".into() };
+        assert_eq!(copy.path(), "/workspaces/w/machines/m/agents/editor-sessions/s/continue");
+    }
 
     #[test]
     fn a_worker_reads_alike_from_its_computer_and_from_the_server() {

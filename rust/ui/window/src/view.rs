@@ -58,7 +58,7 @@ const LIST_RANGE: (f32, f32) = (240.0, 520.0);
 const GUTTER: f32 = 16.0;
 const PHONE_GUTTER: f32 = 12.0;
 /// How the id of a conversation held in his editor starts.
-const EDITOR: &str = "session:";
+pub(crate) const EDITOR: &str = "session:";
 /// How long the list keeps its order after an arrow press: the next press walks the rows he sees.
 const WALK_HOLD: Duration = Duration::from_secs(8);
 /// Read ahead, as the platform's page (its `openAhead`): a row pointed at this long, and the list's first rows a step apart.
@@ -228,6 +228,8 @@ pub struct Galaius {
     pub(crate) lanes: HashMap<Lane, Task<()>>,
     /// The conversation he is starting, and the one he told to stop.
     pub(crate) launch: Option<Launch>,
+    /// The words of his last start and the name it was sent under.
+    pub(crate) request: Option<(String, String)>,
     pub(crate) stopping: Option<String>,
     /// What the window shows changed since it was last kept for the next start.
     snapshot_due: bool,
@@ -300,6 +302,9 @@ pub struct Galaius {
     pub(crate) stream_pane: Entity<Pane>,
     /// His message to the open conversation, being written.
     pub(crate) composer: Entity<TextareaState>,
+    /// The words not sent yet of each place he writes in, and the place the box holds the words of.
+    drafts: HashMap<String, String>,
+    writing: String,
     /// A message is on its way.
     sending: bool,
     /// The pictures of the open conversation's lines, by their key.
@@ -408,6 +413,7 @@ impl Galaius {
             entering: Task::ready(()),
             lanes: HashMap::new(),
             launch: None,
+            request: None,
             stopping: None,
             snapshot_due: false,
             drawn: false,
@@ -451,6 +457,8 @@ impl Galaius {
             list_pane,
             stream_pane,
             composer,
+            drafts: HashMap::new(),
+            writing: String::new(),
             sending: false,
             pictures: HashMap::new(),
             attached: Vec::new(),
@@ -827,6 +835,12 @@ impl Galaius {
         if self.state.selected.is_none() {
             return self.start(window, cx);
         }
+        if self.moves_to().is_some() {
+            return self.start(window, cx);
+        }
+        if self.go_on(window, cx) {
+            return;
+        }
         let (Some(reads), Some(run), Some(channel)) = (self.reads.clone(), self.state.selected.clone(), self.state.channel.clone()) else { return };
         if (text.is_empty() && self.attached.is_empty()) || self.sending || !self.files_ready() {
             return;
@@ -861,7 +875,7 @@ impl Galaius {
                     Err(error) => {
                         view.pending = None;
                         view.attached.splice(0..0, given);
-                        view.composer.update(cx, |composer, cx| composer.set_value(text.clone(), window, cx));
+                        view.write_in(&sent_to, text.clone(), window, cx);
                         view.refused = Some((text, key, fill(view.language.not_sent(), error_words(&error, false, view.language))));
                     }
                 }
@@ -869,6 +883,41 @@ impl Galaius {
             });
         })
         .detach();
+    }
+
+    /// Where he writes: a conversation, a new one in a project, or his home page.
+    pub(crate) fn writes_at(&self) -> String {
+        match (&self.state.selected, &self.state.project) {
+            (Some(run), _) => run.clone(),
+            (None, Some(project)) if self.in_project => format!("project:{}", project.id),
+            _ => String::new(),
+        }
+    }
+
+    /// The words of place `at`, in the box when it is there he writes.
+    pub(crate) fn write_in(&mut self, at: &str, words: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing == at {
+            self.composer.update(cx, |composer, cx| composer.set_value(words, window, cx));
+        } else {
+            self.drafts.insert(at.to_owned(), words);
+        }
+    }
+
+    /// Another place's words in the box, the ones he leaves kept.
+    fn turn_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let place = self.writes_at();
+        if place == self.writing {
+            return;
+        }
+        let held = self.composer.read(cx).value().to_string();
+        let left = std::mem::replace(&mut self.writing, place.clone());
+        if held.trim().is_empty() {
+            self.drafts.remove(&left);
+        } else {
+            self.drafts.insert(left, held);
+        }
+        let words = self.drafts.remove(&place).unwrap_or_default();
+        self.composer.update(cx, |composer, cx| composer.set_value(words, window, cx));
     }
 
     /// The open conversation left for none: nothing of it stays drawn.
@@ -1775,10 +1824,16 @@ impl Galaius {
         // Under no conversation and in no project: he says which one it is for.
         let apart = starting && !self.in_project;
         let going = matches!(self.launch, Some(Launch::Going(_)));
-        let ready = if starting { self.state.project.is_some() } else { self.state.channel.is_some() };
+        let first = self.allows_first();
+        let ready = if starting { self.state.project.is_some() } else { self.state.channel.is_some() || first };
         let empty = self.attached.is_empty() && self.composer.read(cx).value().trim().is_empty();
         let open = ready && !self.sending && !going && self.files_ready() && !empty;
-        let words = if self.sending { language.sending() } else if starting { language.start() } else { language.send() };
+        let words = match () {
+            () if self.sending || going && !starting => language.sending(),
+            () if starting => language.start(),
+            () if first => language.allow_and_send(),
+            () => language.send(),
+        };
         let send = if self.phone { self.button("send", "", open).w(px(44.0)).px(px(0.0)).rounded_full().child(self.icon(IconName::ArrowUp, 20.0, if open { colour.on_primary } else { colour.text_weak })) } else { self.button("send", words, open).min_w(px(112.0)) };
         let send = send.flex_none().when(!open, |key| key.border_0().bg(colour.primary_ground).text_color(colour.text_weak)).on_click(cx.listener(|view, _: &ClickEvent, window, cx| view.send(window, cx)));
         let field = div().flex_1().min_w_0().child(Textarea::new(&self.composer).appearance(false).large().on_paste({
@@ -1787,12 +1842,14 @@ impl Galaius {
         }));
         let row = div().flex().items_center().gap(size.s8);
         let at_work = self.open_at_work();
-        let computer = self.state.selected_conversation().and_then(|open| self.computer_chip(open, cx));
+        let computer = self.computer_key(cx);
+        let marks = self.sending_marks();
+        let note = self.press_words();
         let model = self.model_key(cx);
         let what = self.said.clone().or_else(|| self.refused.as_ref().map(|(_, _, why)| (Tone::Bad, why.clone())));
         let what = what.or_else(|| match &self.launch {
-            Some(Launch::Refused(why)) if apart => Some((Tone::Bad, why.clone())),
-            Some(Launch::Going(said)) if apart => Some((Tone::Quiet, said.clone().unwrap_or_else(|| language.starting().to_owned()))),
+            Some(Launch::Refused(why)) if apart || !starting => Some((Tone::Bad, why.clone())),
+            Some(Launch::Going(said)) if apart || (!starting && said.is_some()) => Some((Tone::Quiet, said.clone().unwrap_or_else(|| language.starting().to_owned()))),
             _ => None,
         });
         // Under the column wherever it stands (it slides beside the drawer: the box goes with it).
@@ -1822,16 +1879,18 @@ impl Galaius {
                     .children(self.attachments(cx))
                     .map(|card| {
                         if apart {
-                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().child(self.choose_key(cx)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).child(send));
+                            return card.when(!self.phone || self.state.project.is_some(), |card| card.child(div().flex().gap(size.s8).child(self.choose_key(cx)).children(computer.filter(|_| !self.phone)))).child(row.map(|row| if self.phone { row.child(self.attach_key(cx)).child(field) } else { row.child(field).child(self.attach_key(cx)) }).child(send));
                         }
                         card.child(field).child(
                             row.children(computer.filter(|_| !self.phone))
                                 .child(self.attach_key(cx))
                                 .child(div().flex_1())
+                                .children(marks.into_iter().filter(|_| !self.phone))
                                 .children(model)
                                 .when(at_work, |row| row.child(self.stop_key(cx)))
                                 .child(send),
                         )
+                        .children(note.map(|note| div().px(size.s4).text_size(size.small).line_height(size.small_line).text_color(colour.text).child(note)))
                     }),
             )
     }
@@ -1855,6 +1914,8 @@ impl Galaius {
                         cx.stop_propagation();
                         view.state.project = Some(project.clone());
                         view.choosing = false;
+                        view.beside = Beside::default();
+                        view.read_aboard(cx);
                         view.composer.update(cx, |composer, cx| composer.focus(window, cx));
                         cx.notify();
                     },
@@ -2042,6 +2103,7 @@ impl Render for Galaius {
             bench.begin();
         }
         self.share(window.viewport_size().width);
+        self.turn_page(window, cx);
         let since = self.here.since_start().as_millis();
         if !std::mem::replace(&mut self.drawn, true) {
             log::info!("first frame {since} ms after the program started (the window's shell)");
