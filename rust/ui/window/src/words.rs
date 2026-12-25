@@ -220,6 +220,8 @@ galaius_ui_core::words! {
         choose_first: "Choisissez un projet…", "Choose a project…";
         so_many_working: "{} au travail", "{} working";
         all_connectors: "Voir sur le web", "See them on the web";
+        you_to: "Vous → {}", "You → {}";
+        write_to: "Écrire à {}…", "Write to {}…";
         you_to_lead: "Vous → Galaius", "You → Galaius";
         in_your_editor: "dans votre éditeur", "in your editor";
         one_conversation: "{} conversation", "{} conversation";

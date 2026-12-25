@@ -16,6 +16,7 @@ use galaius_ui_core::lists::{Connector, Listed, Machine, Named, Project, Waiting
 use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
 use galaius_ui_core::roster;
+use galaius_ui_core::runs::Run;
 use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State, LINE_BASE};
 use galaius_ui_core::stream::Update;
 use galaius_ui_core::tokens::Theme as Mode;
@@ -193,6 +194,10 @@ pub struct Galaius {
     /// Its conversation is being looked for on the server; or why it could not be.
     pub(crate) seeking: Option<Option<Error>>,
     pub(crate) beside: Beside,
+    /// Whose the open run is, read when no list row says it.
+    pub(crate) placing: Option<Task<()>>,
+    /// The open agent's work, as its own page knows it.
+    pub(crate) agent_run: Option<Run>,
     /// The conversation being deleted, while he can take it back.
     pub(crate) deleting: HashMap<String, Task<()>>,
     /// A bin stands on each row of his list.
@@ -216,7 +221,7 @@ pub struct Galaius {
     pane_left: Pixels,
     pub(crate) side: Pixels,
     /// What the box he writes in says before he does.
-    hint: &'static str,
+    hint: SharedString,
     pub(crate) state: State,
     /// The look its server gave, and how it draws in his theme.
     pub(crate) worn: Worn,
@@ -403,6 +408,8 @@ impl Galaius {
             in_project: false,
             seeking: None,
             beside: Beside::default(),
+            placing: None,
+            agent_run: None,
             deleting: HashMap::new(),
             clearing: false,
             guiding: false,
@@ -418,7 +425,7 @@ impl Galaius {
             phone: false,
             pane_left: px(0.0),
             side: px(0.0),
-            hint: language.write(),
+            hint: language.write().into(),
             state,
             mark: worn.mark(theme.mode),
             worn,
@@ -597,6 +604,7 @@ impl Galaius {
             self.closed();
         }
         (self.in_project, self.seeking, self.launch, self.beside) = (false, None, None, Beside::default());
+        (self.placing, self.agent_run) = (None, None);
         cx.notify();
     }
 
@@ -698,7 +706,9 @@ impl Galaius {
         cx.spawn(async move |view, cx| {
             while let Ok(page) = asked.recv().await {
                 let _ = view.update(cx, |view, cx| {
-                    view.sign_in_page = Some(page);
+                    // A session the server refused: he is asked, where the window waited for his lists.
+                    view.state.phase = Phase::SigningIn;
+                    view.sign_in_page = Some(page).filter(|page: &String| !page.is_empty());
                     cx.notify();
                 });
             }
@@ -747,6 +757,8 @@ impl Galaius {
         let Some(reads) = self.reads.clone() else { return };
         self.follow_lists(&reads, cx);
         self.dress_rooms(cx);
+        // What an earlier start left open may be no row of his list.
+        self.place_open(cx);
         // Drawn with what is kept of them until they are read.
         self.connectors.update(cx, |board, cx| board.feed().update(cx, |feed, cx| feed.stand(&reads, cx)));
         self.read_images(reads.kept(), cx);
@@ -774,9 +786,7 @@ impl Galaius {
                 }
             }
             let _ = view.update(cx, |view, cx| {
-                if let Some(open) = view.state.selected.clone() {
-                    view.read_beside(open, cx);
-                }
+                view.read_beside(true, cx);
                 view.connectors.update(cx, |board, cx| board.follow(&reads, cx));
                 view.wear(cx);
                 view.read_images(reads.clone(), cx);
@@ -916,9 +926,8 @@ impl Galaius {
             self.launch = None;
             (self.facts, self.output, self.texts) = (Facts::default(), Output::default(), Texts::default());
             self.in_project = false;
-            if let Some(open) = self.state.selected.clone() {
-                self.read_beside(open, cx);
-            }
+            self.place_open(cx);
+            self.read_beside(false, cx);
         }
         if fresh || after < before {
             if selected {
@@ -1112,7 +1121,10 @@ impl Galaius {
         let state = &self.state;
         let mut rows = shown::rows(&state.lines, &self.folds, self.open_at_work(), |at| state.line_key(at));
         if self.goes_on() {
-            shown::planned(&mut rows, &state.lines);
+            // What is planned is the conversation's own.
+            if state.under.is_none() {
+                shown::planned(&mut rows, &state.lines);
+            }
             rows.push(Row::Voice { end: state.lines.len() });
         }
         let ids: Vec<shown::Identity> = rows.iter().map(|row| shown::identity(*row, |at| state.line_key(at))).collect();
@@ -1209,7 +1221,7 @@ impl Galaius {
 
     /// Whether the open conversation's agent is at work now.
     pub(crate) fn open_at_work(&self) -> bool {
-        self.state.open_state(Utc::now()).is_some_and(|state| !state.ended())
+        self.state.open_state(Utc::now()).is_some_and(|state| matches!(state, RunState::Working | RunState::Waiting))
     }
 
     pub(crate) fn state_colour(&self, state: RunState) -> Rgba {
@@ -1483,8 +1495,9 @@ impl Galaius {
         if !his {
             return format!("{} · {}", self.language.an_agent_asked(), moment(at, self.language));
         }
+        let agent = self.agent().map(|agent| fill(self.language.you_to(), &agent.title));
         let editor = self.state.selected.as_deref().is_some_and(|run| run.starts_with(EDITOR));
-        [Some(self.language.you_to_lead()), Some(&moment(at, self.language)), editor.then(|| self.language.in_your_editor())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+        [Some(agent.as_deref().unwrap_or(self.language.you_to_lead())), Some(&moment(at, self.language)), editor.then(|| self.language.in_your_editor())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
     fn bubble(&self, when: String, words: impl IntoElement) -> Div {
@@ -1788,7 +1801,7 @@ impl Galaius {
             .flex()
             .flex_col()
             .gap(size.s8)
-            .when(self.phone && !apart, |bar| bar.child(self.phone_keys(self.its_project(self.state.selected_conversation(), cx).as_ref(), cx)))
+            .when(self.phone && !apart, |bar| bar.child(self.phone_keys(self.its_project(self.state.page(), cx).as_ref(), cx)))
             .children(what.map(|(tone, words)| div().text_size(size.caption).text_color(tone.tint(&colour)).child(words)))
             .child(
                 div()
@@ -2079,8 +2092,10 @@ impl Render for Galaius {
             self.connectors.update(cx, |board, cx| board.speak(language, window, cx));
             self.manner(cx);
         }
+        let agent = self.agent().map(|agent| fill(self.language.write_to(), &agent.title));
         let hint = if self.state.selected.is_none() && self.state.project.is_none() { if self.phone { self.language.choose_first() } else { self.language.choose_then_ask() } } else { self.language.write() };
-        if std::mem::replace(&mut self.hint, hint) != hint {
+        let hint = agent.map_or(SharedString::from(hint), SharedString::from);
+        if std::mem::replace(&mut self.hint, hint.clone()) != hint {
             self.composer.update(cx, |composer, cx| composer.set_placeholder(hint, window, cx));
         }
         let theme = self.theme.clone();

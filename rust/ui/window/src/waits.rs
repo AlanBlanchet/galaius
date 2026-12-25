@@ -114,6 +114,7 @@ impl Galaius {
             .group("wait")
             .w_full()
             .min_h(size.s32)
+            .py(px(3.0))
             .flex()
             .items_center()
             .gap(size.s4)

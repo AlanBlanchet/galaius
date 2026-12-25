@@ -817,6 +817,9 @@ asks! {
     /// The first `limit` steps of `run` since `since`, with their texts.
     LatestSteps { workspace: String, run: String, since: f64, limit: usize } -> StepsRead
         = |ask| format!("/workspaces/{}/agent-runs/{}?since={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.since, ask.limit);
+    /// The conversation `run` belongs to: its own row, or the one it was started in.
+    @kept Whose { workspace: String, run: String } -> Conversation
+        = |ask| format!("{}/{}", list_path(&ask.workspace, None), encode(&ask.run));
     /// All that is known of `run`, with `limit` of its steps from number `from` on.
     @kept RunWhole { workspace: String, run: String, from: usize, limit: usize } -> crate::runs::Run
         = |ask| format!("/workspaces/{}/agent-runs/{}?from={}&limit={}", encode(&ask.workspace), encode(&ask.run), ask.from, ask.limit);

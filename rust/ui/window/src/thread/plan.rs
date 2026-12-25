@@ -7,7 +7,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::board::Press;
 use crate::kinds;
 use crate::kit::{Drawn, Pressed as _};
 use crate::ring;
@@ -158,7 +157,7 @@ fn doing(last: Option<&TranscriptItem>, seed: usize, now: f64, language: Languag
 impl Galaius {
     /// Whether something works on his newest request: the open conversation's agent, else one it started.
     pub(crate) fn goes_on(&self) -> bool {
-        self.open_at_work() || self.state.selected.is_some() && !self.beside.workers.is_empty()
+        self.open_at_work() || self.state.selected.is_some() && self.state.under.is_none() && !self.beside.workers.is_empty()
     }
 
     /// Where the agents of the conversation stand, counted.
@@ -340,7 +339,7 @@ impl Galaius {
             .hover(move |style| style.bg(colour.hover))
             .tooltip(move |_, cx| cx.new(|_| Said(name.clone(), px(0.0))).into())
             .child(self.icon(IconName::ChevronRight, 16.0, colour.text))
-            .on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(Press::Conversation(run.clone()), named.clone(), window, cx)))
+            .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.open_agent(run.clone(), named.clone(), cx)))
             .into_any_element()
     }
 

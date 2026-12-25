@@ -6,6 +6,7 @@ use std::time::Duration;
 use chrono::Local;
 use futures_util::FutureExt as _;
 use galaius_ui_core::api::{model_name, Conversation, Effort, Forget, RunsOn, RunsOnAsked, Team, Teammate, EFFORTS};
+use galaius_ui_core::runs::Uses;
 use galaius_ui_core::lists::{Listed as _, Named, Waiting};
 use galaius_ui_core::state::Effect;
 use gpui_kit::assets::IconName;
@@ -79,7 +80,7 @@ impl Galaius {
 
     /// Who works on what is open: read as it opens, and as he comes back to it.
     pub(crate) fn read_team(&mut self, cx: &mut Context<Self>) {
-        let (Some(reads), Some(project)) = (self.reads.clone(), self.its_project(self.state.selected_conversation(), cx)) else { return };
+        let (Some(reads), Some(project)) = (self.reads.clone(), self.its_project(self.state.page(), cx)) else { return };
         let asked = Team { workspace: reads.workspace().to_owned(), project: project.id };
         if let Some(Ok(team)) = reads.kept().ask(asked.clone()).now_or_never() {
             self.beside.team = team.agents;
@@ -217,11 +218,16 @@ impl Galaius {
         cx.notify();
     }
 
+    /// What the open agent's work ran with, when nothing says what its next turn takes.
+    fn ran_with(&self) -> Option<&Uses> {
+        self.agent_run.as_ref().and_then(|run| run.uses.as_ref())
+    }
+
     /// Its program or model by name, and the key of its mark.
     pub(crate) fn runs_on_words(&self, open: &Conversation) -> Option<(String, String)> {
         let runs_on = self.beside.runs_on.as_ref();
         let provider = runs_on.and_then(|on| on.provider.clone()).or_else(|| open.provider.clone())?;
-        let model = runs_on.and_then(|on| on.next_model.as_deref()).map(model_name);
+        let model = runs_on.and_then(|on| on.next_model.as_deref()).or_else(|| self.ran_with()?.model.as_deref()).map(model_name);
         Some((model.unwrap_or_else(|| program(&provider)), provider))
     }
 
@@ -244,7 +250,7 @@ impl Galaius {
             Some(mark) => img(mark).flex_none().size(px(16.0)).object_fit(ObjectFit::Contain).into_any_element(),
             None => self.icon(IconName::Bot, 16.0, colour.text).into_any_element(),
         };
-        let effort = self.beside.runs_on.as_ref().and_then(|on| on.effort.clone());
+        let effort = self.beside.runs_on.as_ref().and_then(|on| on.effort.clone()).or_else(|| self.ran_with()?.reasoning.clone());
         let card = (self.beside.card == Some(Card::Model)).then(|| {
             let card = div().w(px(320.0)).text_size(size.body).children(self.model_card(cx));
             div().absolute().right_0().bottom(px(36.0)).child(deferred(self.over(card, cx)).with_priority(2))

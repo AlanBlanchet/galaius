@@ -2,9 +2,10 @@
 
 use std::cmp::Ordering;
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use crate::api::{RunState, StepRead};
+use crate::api::{Conversation, RunState, StepRead, Worker};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Run {
@@ -26,6 +27,8 @@ pub struct Run {
     pub provenance: Provenance,
     #[serde(default)]
     pub machine_name: Option<String>,
+    #[serde(default)]
+    pub machine_id: Option<String>,
     /// The conversation it worked in.
     #[serde(default)]
     pub conversation_id: Option<String>,
@@ -120,6 +123,29 @@ impl Sort {
 }
 
 impl Run {
+    /// It, among the agents at work of the conversation it is part of.
+    pub fn worker(&self) -> Worker {
+        let task = [&self.title, &self.task].into_iter().find(|words| !words.trim().is_empty()).cloned();
+        Worker { run_id: self.run_id.clone(), name: self.name.clone(), role: self.role.clone(), task, state: Some(self.state), status: None, started_at: Some(self.started_at), last_at: None, label: Some(self.name.clone()), uses: None }
+    }
+
+    /// It, as the row of a conversation he opens: an agent's work is named by its agent, what it is asked under it.
+    pub fn row(&self) -> Conversation {
+        let instant = |at: f64| DateTime::<Utc>::from_timestamp_millis((at * 1000.0) as i64);
+        let named = Conversation::named(self.run_id.clone(), self.name.clone());
+        Conversation {
+            state: self.state,
+            started_at: instant(self.started_at).unwrap_or(named.started_at),
+            updated_at: self.finished_at.or(Some(self.started_at)).and_then(instant).unwrap_or(named.updated_at),
+            last: self.title.clone(),
+            machine_id: self.machine_id.clone(),
+            machine_name: self.machine_name.clone(),
+            provider: self.uses.as_ref().map(|uses| uses.provider.clone()),
+            by_agents: true,
+            ..named
+        }
+    }
+
     /// It, as `newer` says it now: the steps `newer` has take the place of its own, the others stay.
     pub fn follow(&mut self, mut newer: Self) {
         let mut steps = std::mem::take(&mut self.steps);
