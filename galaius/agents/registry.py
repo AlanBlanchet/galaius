@@ -4341,7 +4341,7 @@ def _derived(run: AgentRun) -> AgentRun:
     """`run`, as a listing holds it, re-derived (`_derive`, in place on a copy: what the listing holds stays as read). One that ended and that
     `_derive` once read as its record says is `run` itself, unread, while neither its record nor its stream moves: 8,120 runs were each
     read whole and derived again by every process that lists them all (2026-12-25)."""
-    if not isinstance(run, KeptRun) or not _ended_for_good(run, now=time.time()):
+    if not isinstance(run, KeptRun) or not (_ended_for_good(run, now=time.time()) or _status_for(run) in TERMINAL_STATUSES):
         return _derive(run.model_copy())
     source = hashlib.blake2b(_stream_source(run.run_id).encode(), digest_size=8).hexdigest()
     if run.stands is None or run.stands[0] != source:
@@ -4581,7 +4581,7 @@ class KeptRuns:
                 for field in KeptRun.REPEATED & plain.keys():
                     plain[field] = sys.intern(plain[field])
                 found[name] = FileStamp(*stamp), KeptRun.holding(plain, tuple(left), stands)
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, AttributeError):
             return {}
         return found
 
