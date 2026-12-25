@@ -61,8 +61,9 @@ def _within(patience: float, work, what: str):
         where = f"{stack[-1].name} ({Path(stack[-1].filename).name}:{stack[-1].lineno})" if stack else "unknown"
         cause = (f"waiting on a lock another galaius process holds (`{locked.name}`, {Path(locked.filename).name}:{locked.lineno})" if locked is not None
                  else f"still working in {where}, no lock on its stack: slow, not stuck; narrow it with --since or --limit")
-        print(f"ERROR: {what} took more than {patience:g} s: {cause}. `galaius conversation recent` reads the same runs without any lock.", file=sys.stderr)
-        raise SystemExit(1)
+        print(f"ERROR: {what} took more than {patience:g} s: {cause}. `galaius conversation recent` reads the same runs without any lock.", file=sys.stderr, flush=True)
+        sys.stdout.flush()
+        os._exit(1)   # the interpreter's own end, under a thread still at work, crashed two of 24 (2026-12-25)
     if "error" in outcome:
         raise outcome["error"]
     return outcome["value"]

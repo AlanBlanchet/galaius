@@ -187,7 +187,8 @@ def test_a_kept_run_is_taken_only_for_the_record_it_was_read_from(monkeypatch):
     _ended_run("new")
     assert {run_id: run.name for run_id, run in _listed_afresh(monkeypatch).items()} == {"a": "renamed", "b": "r", "new": "r"}
     kept = reg.KeptRuns.path(reg.agents_dir())
-    for broken in ("", "{", "[]", '{"a.json": [1]}'):
+    whole = kept.read_text()
+    for broken in ("", "[]", '{"a.json": [1]}', whole[:len(whole) // 2], whole.replace('"run_id":"a"', '"other":"a"'), whole.replace('"run_id":"a"', '"run_id":"b"')):
         kept.write_text(broken)
         assert set(_listed_afresh(monkeypatch)) == {"a", "b", "new"}, broken
     kept.unlink()

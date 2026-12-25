@@ -4580,8 +4580,9 @@ class KeptRuns:
                     plain[field] = cls._adapter(field).validate_python(value)
                 for field in KeptRun.REPEATED & plain.keys():
                     plain[field] = sys.intern(plain[field])
-                found[name] = FileStamp(*stamp), KeptRun.holding(plain, tuple(left), stands)
-        except (OSError, ValueError, TypeError, AttributeError):
+                if f"{plain['run_id']}.json" == name:   # another's row would list one run twice and hide this one
+                    found[name] = FileStamp(*stamp), KeptRun.holding(plain, tuple(left), stands)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return {}
         return found
 
