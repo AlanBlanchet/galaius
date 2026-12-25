@@ -972,12 +972,13 @@ def _galaius_command() -> tuple[str, list[str]]:
     return console_python(), ["-m", "galaius", "mcp"]
 
 
-def _fenced(argv: list[str], fence: FenceSpec | None, provider: AgentProvider, run_id: str) -> list[str]:
+def _fenced(argv: list[str], fence: FenceSpec | None, provider: AgentProvider, run_id: str, *, person: bool = False) -> list[str]:
     """`argv`, a turn of `provider`, inside `fence` with the galaius its server starts (`mesh_config`, or its CLI's own
     entry) as this process finds it now, and every image run `run_id` was shown readable (`RunMedia.held`: the paths its
-    messages name, in a folder the fence otherwise hides) (`fenced`). Outside a fence, its uploads within the runs' budget (`paced`)."""
+    messages name, in a folder the fence otherwise hides) (`fenced`). Outside a fence, its uploads within the runs' budget, ahead of
+    the others' in the `person`'s own conversation (`paced`)."""
     if fence is None:
-        return paced(argv, settled_config().agent_upload_kbit)
+        return paced(argv, settled_config().agent_upload_kbit, person=person)
     return fenced(argv, fence, provider, (_galaius_command()[0],), reg.RunMedia.held(run_id))
 
 
@@ -1126,6 +1127,8 @@ class AheadLaunch(BaseModel):
     provider: AgentProvider
     cwd: str
     fence: FenceSpec | None = None
+    #: Whether what it sends goes ahead of the other runs' (`AgentRun.persons_own`).
+    person: bool = False
 
     @staticmethod
     def turn_arguments(provider: AgentProvider, run_id: str, fence: FenceSpec | None, *, role: str | None,
@@ -1174,7 +1177,7 @@ class AheadLaunch(BaseModel):
         stderr = stderr if later else reg.open_stderr(run_id, append=False)
         try:
             return await asyncio.create_subprocess_exec(
-                *contained(_fenced(spawnable(argv, env), self.fence, self.provider, run_id), run_id=run_id), cwd=self.cwd, env=env,
+                *contained(_fenced(spawnable(argv, env), self.fence, self.provider, run_id, person=self.person), run_id=run_id), cwd=self.cwd, env=env,
                 # Never the launcher's own stdin: Claude Code waits 3 s for input on one that is no
                 # terminal, and an MCP server's stdin carries its protocol.
                 stdin=asyncio.subprocess.PIPE if ahead else asyncio.subprocess.DEVNULL,
@@ -1332,7 +1335,7 @@ class ResumeLaunch(AheadLaunch):
         )
         env.update(provider.effort_environment(reasoning))
         return cls(provider=provider, run_id=run.run_id, session_id=session_id, cwd=run.cwd or ".", env=env, arguments=arguments,
-                   model=model, criterion=criterion, reasoning=reasoning, fence=run.fence)
+                   model=model, criterion=criterion, reasoning=reasoning, fence=run.fence, person=run.persons_own)
 
     def command(self, message: str) -> list[str]:
         return self.provider.resume_command(self.session_id, message, **self.arguments)
@@ -1589,7 +1592,7 @@ def _spawn_turn(
     settings = Config()
     env = provider.child_environment(reg.participant_environment(env), mcp_wait_seconds=settings.agent_mcp_startup_wait_seconds,
                                      mcp_connect_seconds=settings.agent_mcp_connect_seconds)
-    command, cwd = contained(_fenced(spawnable(argv, env), run.fence, provider, run.run_id), run_id=run.run_id), run.cwd or "."
+    command, cwd = contained(_fenced(spawnable(argv, env), run.fence, provider, run.run_id, person=run.persons_own), run_id=run.run_id), run.cwd or "."
     stderr_file = tempfile.TemporaryFile()
     try:
         if deciding.Host.here is not None:
@@ -2419,6 +2422,7 @@ async def run_agent(
             role=None if community else agent,
             isolated=community is not None,
             unloaded=_unloaded_rules(policy.catalog, None if community else agent, candidate_provider, env),
+            person=parent is None and community is None,
         )
         # A child started ahead for this very launch skips its CLI's own startup. Its run id is the
         # vendor session id, so it serves only the first child handed to that vendor.

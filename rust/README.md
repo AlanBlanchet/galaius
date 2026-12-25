@@ -47,7 +47,10 @@ run's relay, an HTTPS proxy on this computer's own address that only the run can
 environment, and becomes the CLI. The relay passes the encrypted bytes on as they come. All the runs' relays share one
 file (`uploads::budget`), which says when the next bytes may leave; its rate falls to a quarter of the setting while bytes
 wait in the line (their round trip 60 ms over the shortest known to the same place) and climbs back in some ten seconds
-once they no longer do. The relay ends with its run. A run in a fence, or behind a proxy of the person's own, is not
+once they no longer do. The person's own conversations go first, the runs
+their agents start next, what `git` sends over https last, with the copies galaius keeps of a
+conversation (`uploads turn`, asked before each piece); each of those behind still sends a piece every two seconds. The
+relay ends with its run. A run in a fence, or behind a proxy of the person's own, is not
 paced; what an agent starts through ssh is not either.
 
 ## The line

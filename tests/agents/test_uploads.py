@@ -21,7 +21,7 @@ RELAY = "http://galaius-uploads:0f@127.0.0.1:4000"
     (0, "/r/galaius-front", True, ["claude", "-p"]),
     (700, None, True, ["claude", "-p"]),
     (700, "/r/galaius-front", False, ["claude", "-p"]),   # the native program of an older runtime
-    (700, "/r/galaius-front", True, ["/r/galaius-front", "uploads", "paced", "700", "claude", "-p"]),
+    (700, "/r/galaius-front", True, ["/r/galaius-front", "uploads", "paced", "700", "agents", "claude", "-p"]),
 ])
 def test_an_agent_is_paced_where_a_budget_is_set_and_the_program_does_it(monkeypatch, kbit, program, takes, expected):
     monkeypatch.setenv("GALAIUS_AGENT_UPLOAD_KBIT", str(kbit))
@@ -45,7 +45,7 @@ def test_the_agent_is_the_process_started_with_a_relay_of_its_own(tmp_path):
     environment = {name: value for name, value in os.environ.items() if name.lower() not in ("https_proxy", "no_proxy")} | {"XDG_RUNTIME_DIR": str(tmp_path)}
 
     def started(**extra: str) -> tuple[int, list]:
-        agent = subprocess.Popen([str(FRONT), "uploads", "paced", "700", sys.executable, "-c", seen], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment | extra)
+        agent = subprocess.Popen([str(FRONT), "uploads", "paced", "700", "person", sys.executable, "-c", seen], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=environment | extra)
         out, _ = agent.communicate(b"the turn", timeout=60)   # ends though the relay may not have: it holds none of the agent's outputs
         return agent.pid, json.loads(out)
 

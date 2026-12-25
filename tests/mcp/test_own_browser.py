@@ -1,6 +1,7 @@
 """Who the native server may open a browser for, and what it opens it with (`galaius.mcp.own_browser`): each check the
 Python server makes of a caller leaves the call to that server here."""
 
+import subprocess
 import sys
 
 import pytest
@@ -53,6 +54,14 @@ def test_a_browser_the_native_server_does_not_drive_is_the_python_server_s(confi
 def test_a_program_from_the_store_opens_none_there(monkeypatch):
     monkeypatch.setattr(own_browser, "from_store", lambda: True)
     assert opened() is None
+
+
+def test_an_install_with_another_playwright_works_and_has_none_taken_over():
+    """2026-12-25: a runtime with Playwright 1.66, whose inner modules are named otherwise, could not import the server."""
+    code = ("import sys\nsys.modules['galaius.browser.handed_driver'] = None\n"
+            "import galaius.browser.handover as handover, galaius.browser.manager, galaius.server.shared\nprint(handover.takes_over())")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.stdout.split() == ["False"], done.stderr[-1500:]
 
 
 def test_a_model_that_takes_no_picture_is_named(monkeypatch):

@@ -4,7 +4,8 @@
 //! `uploads paced` starts beside a run's agent CLI the relay its connections go through (`relay`), named in its
 //! environment as any HTTPS proxy, then becomes that CLI: same process, same output.  The relay passes the encrypted bytes
 //! on as they come, opening nothing, and ends with the run.  Each asks the shared file (`budget`) when it may send: no
-//! process of its own holds the budget, so none has to live for the others.
+//! process of its own holds the budget, so none has to live for the others.  The person's own conversations go first, the runs
+//! their agents start next, a repository or a copy last (`budget::Turn`).
 
 mod budget;
 mod relay;
@@ -19,7 +20,7 @@ use std::process::{Command, ExitCode, Stdio};
 use crate::agents::ask::fresh_id;
 use crate::process::leading;
 use crate::resident::{number, Resident};
-use budget::Budget;
+use budget::{Budget, Turn};
 use relay::Relay;
 
 /// The name the CLI signs in to its relay with, by which a galaius process knows such an address (`galaius.host.uploads`).
@@ -31,9 +32,20 @@ const PROXY: [&str; 2] = ["HTTPS_PROXY", "https_proxy"];
 const DIRECT: [&str; 2] = ["NO_PROXY", "no_proxy"];
 const THIS_COMPUTER: &str = "localhost,127.0.0.1,::1";
 
-/// `uploads paced <kbit/s> <the agent's command line>`.
+/// Whose bytes they are, as the command lines here say it.
+fn turn(word: &OsString) -> Result<Turn, String> {
+    match word.to_str() {
+        Some("person") => Ok(Turn::Person),
+        Some("agents") => Ok(Turn::Agents),
+        Some("last") => Ok(Turn::Last),
+        _ => Err(format!("person, agents or last, not {}", word.to_string_lossy())),
+    }
+}
+
+/// `uploads paced <kbit/s> <person|agents> <the agent's command line>`.
 pub struct Paced {
     kbit: u64,
+    whose: OsString,
     agent: Vec<OsString>,
 }
 
@@ -45,7 +57,7 @@ impl Paced {
         let port = door.local_addr()?.port();
         let mut relay = Command::new(std::env::current_exe()?);
         // The door is its input: a connection made before it runs waits there.
-        relay.args(["uploads", "relay", &self.kbit.to_string(), &std::process::id().to_string()]).env(SECRET, &secret);
+        relay.args(["uploads", "relay", &self.kbit.to_string()]).arg(&self.whose).arg(std::process::id().to_string()).env(SECRET, &secret);
         leading(&mut relay).stdin(Stdio::from(OwnedFd::from(door))).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         Ok(format!("http://{USER}:{secret}@127.0.0.1:{port}"))
     }
@@ -53,11 +65,11 @@ impl Paced {
 
 impl Resident for Paced {
     const CALL: [&'static str; 2] = ["uploads", "paced"];
-    const TAKES: &'static str = "<kbit/s> <command> [arguments]";
+    const TAKES: &'static str = "<kbit/s> <person|agents> <command> [arguments]";
 
     fn read(words: &[OsString]) -> Result<Self, String> {
         match words {
-            [kbit, agent @ ..] if !agent.is_empty() => Ok(Self { kbit: number(kbit)?, agent: agent.to_vec() }),
+            [kbit, whose, agent @ ..] if !agent.is_empty() => Ok(Self { kbit: number(kbit)?, whose: turn(whose).map(|_| whose.clone())?, agent: agent.to_vec() }),
             _ => Err(Self::usage()),
         }
     }
@@ -84,26 +96,53 @@ impl Resident for Paced {
     }
 }
 
-/// `uploads relay <kbit/s> <the agent's pid>`, started by `Paced` with its door as input.
+/// The runs' own folder, where their budget is.
+fn budget(kbit: u64) -> Budget {
+    Budget::new(&std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join("galaius"), kbit)
+}
+
+/// `uploads turn <kbit/s> <person|agents|last> <bytes>`: ends once a program of galaius's own may send so many.
+pub struct Awaited {
+    kbit: u64,
+    turn: Turn,
+    bytes: usize,
+}
+
+impl Resident for Awaited {
+    const CALL: [&'static str; 2] = ["uploads", "turn"];
+    const TAKES: &'static str = "<kbit/s> <person|agents|last> <bytes>";
+
+    fn read(words: &[OsString]) -> Result<Self, String> {
+        let [kbit, whose, bytes] = words else { return Err(Self::usage()) };
+        Ok(Self { kbit: number(kbit)?, turn: turn(whose)?, bytes: number(bytes)? })
+    }
+
+    fn run(self) -> ExitCode {
+        budget(self.kbit).take(self.turn, self.bytes);
+        ExitCode::SUCCESS
+    }
+}
+
+/// `uploads relay <kbit/s> <person|agents> <the agent's pid>`, started by `Paced` with its door as input.
 pub struct Relayed {
     kbit: u64,
+    turn: Turn,
     agent: i32,
 }
 
 impl Resident for Relayed {
     const CALL: [&'static str; 2] = ["uploads", "relay"];
-    const TAKES: &'static str = "<kbit/s> <pid>";
+    const TAKES: &'static str = "<kbit/s> <person|agents> <pid>";
 
     fn read(words: &[OsString]) -> Result<Self, String> {
-        let [kbit, agent] = words else { return Err(Self::usage()) };
-        Ok(Self { kbit: number(kbit)?, agent: number(agent)? })
+        let [kbit, whose, agent] = words else { return Err(Self::usage()) };
+        Ok(Self { kbit: number(kbit)?, turn: turn(whose)?, agent: number(agent)? })
     }
 
     fn run(self) -> ExitCode {
-        let folder = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join("galaius");
         let door = rustix::io::fcntl_dupfd_cloexec(std::io::stdin(), 3).map(TcpListener::from);
         let (Ok(door), Some(secret)) = (door, std::env::var(SECRET).ok()) else { return ExitCode::from(2) };
-        let relay = Relay::new(USER, &secret, Budget::new(&folder, self.kbit));
+        let relay = Relay::new(USER, &secret, budget(self.kbit), self.turn);
         ExitCode::from(u8::from(relay.serve(&door, self.agent).is_err()))
     }
 }

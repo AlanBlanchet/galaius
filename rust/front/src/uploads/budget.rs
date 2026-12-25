@@ -3,6 +3,9 @@
 //! What is sent is spread at `rate`, which follows the line: it falls while bytes wait in it (their round trip grows over the
 //! shortest known to the same place) and climbs back to the budget once they no longer do.  So the runs give way to whatever
 //! else the computer uploads, which no fixed share would.
+//!
+//! Who goes first is a `Turn`: a piece waits while one of an earlier turn does.  Nothing is reserved ahead, so what the person
+//! sends waits for one piece at most, however many the agents have ready.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -29,6 +32,23 @@ const KNOWN: u64 = 3_600_000 * MILLI;
 /// No honest file is this far ahead: it is another boot's.
 const AHEAD: u64 = 600_000 * MILLI;
 const PLACES: usize = 64;
+/// A piece told when to ask again is waited for this long after; those of a later turn hold until then.
+const LATE: u64 = 20 * MILLI;
+/// What waits behind others still sends one piece this often: a connection that sends nothing is given up by its server.
+const AT_LEAST: u64 = 2_000 * MILLI;
+
+/// Whose bytes go first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// The person's own conversations.
+    Person,
+    /// The runs their agents started.
+    Agents,
+    /// What can wait: a repository going up, a copy kept elsewhere.
+    Last,
+}
+
+const TURNS: usize = 3;
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -38,17 +58,27 @@ struct State {
     looked: u64,
     /// Bytes a second.
     rate: u64,
+    /// Until when a piece of each turn is waited for, and when one last left.
+    waits: [u64; TURNS],
+    left: [u64; TURNS],
     /// The shortest round trip to each place, in microseconds, and when it was read.
     shortest: HashMap<String, (u64, u64)>,
 }
 
 impl State {
-    /// How long `bytes` asked for at `now` wait; their time is theirs from here on.
-    fn take(&mut self, bytes: usize, budget: u64, now: u64) -> Duration {
+    /// None: `bytes` asked for at `now` leave.  Else how long until they ask again.
+    fn take(&mut self, turn: Turn, bytes: usize, budget: u64, now: u64) -> Option<Duration> {
         self.settle(budget, now);
-        let starts = self.next.max(now.saturating_sub(BURST));
-        self.next = starts + bytes as u64 * 1_000 * MILLI / self.rate;
-        Duration::from_nanos(starts.saturating_sub(now))
+        let turn = turn as usize;
+        let before = self.waits[..turn].iter().copied().max().unwrap_or(0);
+        let from = if now.saturating_sub(self.left[turn]) < AT_LEAST { self.next.max(before) } else { self.next };
+        if from > now {
+            self.waits[turn] = self.waits[turn].max(from + LATE);
+            return Some(Duration::from_nanos(from - now));
+        }
+        self.left[turn] = now;
+        self.next = self.next.max(now.saturating_sub(BURST)) + bytes as u64 * 1_000 * MILLI / self.rate;
+        None
     }
 
     fn settle(&mut self, budget: u64, now: u64) {
@@ -95,8 +125,8 @@ impl Budget {
     }
 
     /// Waits until `bytes` may leave.  A budget nobody can read holds nobody back.
-    pub fn take(&self, bytes: usize) {
-        if let Ok(wait) = self.with(|state| state.take(bytes, self.limit, now())) {
+    pub fn take(&self, turn: Turn, bytes: usize) {
+        while let Ok(Some(wait)) = self.with(|state| state.take(turn, bytes, self.limit, now())) {
             std::thread::sleep(wait);
         }
     }
@@ -130,14 +160,44 @@ mod tests {
     const SECOND: u64 = 1_000 * MILLI;
     const LIMIT: u64 = 100_000;
 
+    /// Pieces of 10 kB, a tenth of a second each: when each of `asked` leaves, in tenths since the start, each asking again as told.
+    fn sent(asked: &[(Turn, usize)], within: u64) -> Vec<(Turn, u64)> {
+        let (mut state, start, mut sent) = (State::default(), 1_000 * SECOND, Vec::new());
+        state.left = [start; TURNS];
+        let mut waiting: Vec<(u64, Turn, usize)> = asked.iter().rev().map(|(turn, pieces)| (start, *turn, *pieces)).collect();
+        // Whoever asks again first goes first; at the same moment, the last named: the worst order for the first.
+        while let Some(at) = (0..waiting.len()).min_by_key(|at| waiting[*at].0).filter(|at| waiting[*at].0 < start + within) {
+            let (now, turn, pieces) = waiting[at];
+            match state.take(turn, 10_000, LIMIT, now) {
+                Some(wait) => waiting[at].0 += wait.as_nanos() as u64,
+                None => {
+                    sent.push((turn, (now - start) / (SECOND / 10)));
+                    waiting[at].2 = pieces - 1;
+                    waiting.retain(|(.., left)| *left > 0);
+                }
+            }
+        }
+        sent
+    }
+
     #[test]
     fn what_is_asked_together_leaves_at_the_rate() {
-        let (mut state, start) = (State::default(), 1_000 * SECOND);
-        let waits: Vec<u128> = (0..4).map(|_| state.take(10_000, LIMIT, start).as_millis()).collect();
-        assert_eq!(waits, [0, 0, 100, 200]);
+        assert_eq!(sent(&[(Turn::Agents, 1); 4], SECOND).iter().map(|(_, at)| *at).collect::<Vec<_>>(), [0, 0, 1, 2]);
         // A silence is not saved up beyond a burst.
-        assert_eq!([state.take(10_000, LIMIT, start + 60 * SECOND), state.take(10_000, LIMIT, start + 60 * SECOND)].map(|wait| wait.as_millis()), [0, 0]);
-        assert!(state.take(10_000, LIMIT, start + 60 * SECOND).as_millis() == 100);
+        let (mut state, start) = (State::default(), 1_000 * SECOND);
+        let mut take = |at: u64| state.take(Turn::Agents, 10_000, LIMIT, at).map(|wait| wait.as_millis());
+        assert_eq!([take(start), take(start + 60 * SECOND), take(start + 60 * SECOND), take(start + 60 * SECOND)], [None, None, None, Some(100)]);
+    }
+
+    #[test]
+    fn the_person_goes_first_then_the_agents_and_none_stops() {
+        let asked = [(Turn::Person, 30), (Turn::Agents, 100), (Turn::Agents, 100), (Turn::Last, 100)];
+        let sent = sent(&asked, 8 * SECOND);
+        let of = |turn: Turn, from: u64, to: u64| sent.iter().filter(|(whose, at)| *whose == turn && (from..to).contains(at)).count();
+        // All three seconds are the person's, but the two pieces that left before it asked and one of each other turn every two seconds.
+        assert!(of(Turn::Person, 0, 34) == 30, "{sent:?}");
+        assert!((1..=3).contains(&of(Turn::Agents, 1, 30)) && (1..=2).contains(&of(Turn::Last, 1, 30)), "{sent:?}");
+        assert!(of(Turn::Agents, 40, 80) >= 36 && (1..=3).contains(&of(Turn::Last, 40, 80)), "{sent:?}");
     }
 
     #[test]
@@ -169,7 +229,7 @@ mod tests {
         let budget = Budget::new(folder.path(), 800);
         for text in ["{\"next\": 18446744073709551000, \"rate\": 1}", "{\"next\": 1", "", "[]"] {
             std::fs::write(&budget.path, text).unwrap();
-            assert_eq!(budget.with(|state| state.take(1_000, budget.limit, now())).unwrap(), Duration::ZERO, "{text}");
+            assert_eq!(budget.with(|state| state.take(Turn::Last, 1_000, budget.limit, now())).unwrap(), None, "{text}");
         }
     }
 
@@ -180,7 +240,7 @@ mod tests {
         let started = std::time::Instant::now();
         std::thread::scope(|threads| {
             for _ in 0..2 {
-                threads.spawn(|| (0..5).for_each(|_| budget.take(5_000)));
+                threads.spawn(|| (0..5).for_each(|_| budget.take(Turn::Agents, 5_000)));
             }
         });
         // 50 kB at 100 kB/s, less the burst and the last piece, whose time is after it left; a busy computer takes longer.

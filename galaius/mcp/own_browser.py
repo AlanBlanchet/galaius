@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from galaius.account.caller import Caller
 from galaius.actions.models import CLOSEST_CANDIDATES_JS, HAS_TEXT_JS
 from galaius.agents import lending, messaging
+from galaius.browser.handover import takes_over
 from galaius.browser.manager import chromium_launch_kwargs
 from galaius.browser.settle import ANIMATIONS_OVER_JS, SETTLE_JS
 from galaius.browser.state import FOCUS_JS, PAGE_TEXT_JS, VISIBLE_TEXT_JS
@@ -69,10 +70,11 @@ class OwnBrowser(BaseModel):
     @classmethod
     def of(cls, caller: Caller, config: Config) -> "OwnBrowser | None":
         """`caller`'s, or None when the Python server is to open it: a community run's (its lent site alone), a read-only or fenced
-        run's (a server of its own), a browser the native server does not drive (another engine, a profile kept on disk)."""
+        run's (a server of its own), a browser the native server does not drive (another engine, a profile kept on disk), or whose
+        session it could not hand over (`takes_over`)."""
         if any(caller.environment.get(name) for name in (lending.LENT_RUN, *SharedEndpoint.CONFIGURING)) or config.scratch is not None:
             return None
-        if config.browser_type != "chromium" or config.browser_profile_dir or from_store():
+        if config.browser_type != "chromium" or config.browser_profile_dir or from_store() or not takes_over():
             return None
         with caller.bound():
             run = messaging.asking_run()

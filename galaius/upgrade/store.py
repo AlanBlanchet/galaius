@@ -455,7 +455,8 @@ class RuntimeStore(BaseModel):
                   "from importlib.metadata import version; "
                   "print(json.dumps({'galaius': version('galaius'), 'galaius-core': version('galaius-core'), "
                   "'sources': [galaius.__file__, galaius_core.__file__]}))")
-        output = subprocess.run([str(runtime.python), "-I", "-c", script], capture_output=True, text=True, check=False, env=Uv.environment())
+        output = subprocess.run([str(runtime.python), "-I", "-c", script], capture_output=True, encoding="utf-8", errors="replace",
+                                check=False, env=Uv.environment())
         if output.returncode != 0:
             raise RuntimeError(f"the new runtime does not import: {output.stderr.strip()[-2000:]}")
         try:

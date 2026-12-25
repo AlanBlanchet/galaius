@@ -157,7 +157,8 @@ def test_a_listed_run_answers_every_field_as_its_record(monkeypatch, from_file):
     register_run(run_id="working")
     listed = _listed_afresh(monkeypatch)
     if from_file:
-        assert reg.KeptRuns.path(reg.agents_dir()).stat().st_mode & 0o777 == 0o600
+        if sys.platform != "win32":   # Windows keeps no such mode
+            assert reg.KeptRuns.path(reg.agents_dir()).stat().st_mode & 0o777 == 0o600
         read = []
         real = reg._read_record
         monkeypatch.setattr(reg, "_read_record", lambda run_id: read.append(run_id) or real(run_id))

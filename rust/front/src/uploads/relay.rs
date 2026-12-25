@@ -11,12 +11,14 @@ use base64::prelude::{Engine, BASE64_STANDARD};
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::process::{getppid, pidfd_open, Pid, PidfdFlags};
 
-use super::budget::Budget;
+use super::budget::{Budget, Turn};
 use super::round_trip;
 
 /// A request to connect is this long at most, and this quick.
 const ASKED: usize = 16 * 1024;
 const ASKED_WITHIN: Duration = Duration::from_secs(30);
+/// How a program that sends a repository names itself as it asks (`git`, over https).
+const REPOSITORY: &str = "git/";
 const REACHED_WITHIN: Duration = Duration::from_secs(10);
 /// What goes up at once: a sixth of a second of a line of 400 kbit/s.
 const PIECE: usize = 8 * 1024;
@@ -30,14 +32,15 @@ const UNCALLED: Duration = Duration::from_secs(60);
 pub struct Relay {
     signed: String,
     budget: Budget,
+    turn: Turn,
     open: AtomicUsize,
     /// Those of them that carry something: a program that looks at every port of the computer opens one too, now and then.
     carrying: AtomicUsize,
 }
 
 impl Relay {
-    pub fn new(user: &str, secret: &str, budget: Budget) -> Arc<Self> {
-        Arc::new(Self { signed: format!("Basic {}", BASE64_STANDARD.encode(format!("{user}:{secret}"))), budget, open: AtomicUsize::new(0), carrying: AtomicUsize::new(0) })
+    pub fn new(user: &str, secret: &str, budget: Budget, turn: Turn) -> Arc<Self> {
+        Arc::new(Self { signed: format!("Basic {}", BASE64_STANDARD.encode(format!("{user}:{secret}"))), budget, turn, open: AtomicUsize::new(0), carrying: AtomicUsize::new(0) })
     }
 
     /// Serves until the agent `pid`, its parent, has ended and nothing it left behind calls any more.
@@ -99,8 +102,8 @@ impl Relay {
                 read => asked.extend_from_slice(&piece[..read]),
             }
         };
-        let place = match self.asked(&asked[..ends]) {
-            Ok(place) => place,
+        let (place, turn) = match self.asked(&asked[..ends]) {
+            Ok(asked) => asked,
             Err(refused) => return answer(&mut client, refused),
         };
         let Some(mut server) = reached(&place) else { return answer(&mut client, "502 Bad Gateway") };
@@ -116,31 +119,34 @@ impl Relay {
                 let _ = io::copy(&mut back, &mut client);
                 let _ = client.shutdown(Shutdown::Write);
             });
-            let _ = self.up(&asked[ends..], &mut from, &mut server, &place);
+            let _ = self.up(&asked[ends..], &mut from, &mut server, &place, turn);
             let _ = server.shutdown(Shutdown::Write);
         });
         self.carrying.fetch_sub(1, Ordering::Relaxed);
         Ok(())
     }
 
-    /// The `host:port` a request asks to be connected to, or how it is refused.
-    fn asked(&self, request: &[u8]) -> Result<String, &'static str> {
+    /// The `host:port` a request asks to be connected to and when what goes there leaves, or how it is refused.
+    fn asked(&self, request: &[u8]) -> Result<(String, Turn), &'static str> {
         let request = std::str::from_utf8(request).map_err(|_| "400 Bad Request")?;
         let mut lines = request.split("\r\n");
         let mut first = lines.next().unwrap_or("").split(' ');
         let (method, place) = (first.next(), first.next());
-        let signed = lines.filter_map(|line| line.split_once(':')).any(|(name, value)| name.eq_ignore_ascii_case("proxy-authorization") && value.trim() == self.signed);
+        let said: Vec<(&str, &str)> = lines.filter_map(|line| line.split_once(':')).map(|(name, value)| (name, value.trim())).collect();
+        let says = |name: &str, how: &dyn Fn(&str) -> bool| said.iter().any(|(named, value)| named.eq_ignore_ascii_case(name) && how(value));
+        let signed = says("proxy-authorization", &|value| value == self.signed);
+        let turn = if says("user-agent", &|value| value.starts_with(REPOSITORY)) { Turn::Last } else { self.turn };
         match (signed, method, place) {
             (false, ..) => Err("407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"galaius\""),
-            (_, Some("CONNECT"), Some(place)) if place.contains(':') => Ok(place.to_owned()),
+            (_, Some("CONNECT"), Some(place)) if place.contains(':') => Ok((place.to_owned(), turn)),
             _ => Err("405 Method Not Allowed"),
         }
     }
 
-    fn up(&self, first: &[u8], from: &mut TcpStream, server: &mut TcpStream, place: &str) -> io::Result<()> {
+    fn up(&self, first: &[u8], from: &mut TcpStream, server: &mut TcpStream, place: &str, turn: Turn) -> io::Result<()> {
         let mut piece = vec![0; PIECE];
         let mut send = |bytes: &[u8]| {
-            self.budget.take(bytes.len());
+            self.budget.take(turn, bytes.len());
             server.write_all(bytes)?;
             if let Some(trip) = round_trip(server) {
                 self.budget.heard(place, trip);
@@ -184,7 +190,7 @@ mod tests {
     /// A relay's door, and a server behind it that says back what it is sent once its client is done.
     fn scene(kbit: u64) -> (tempfile::TempDir, String, String) {
         let folder = tempfile::tempdir().unwrap();
-        let relay = Relay::new("u", "s", Budget::new(folder.path(), kbit));
+        let relay = Relay::new("u", "s", Budget::new(folder.path(), kbit), Turn::Person);
         let (door, server) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
         let names = [&door, &server].map(|listener| listener.local_addr().unwrap().to_string());
         std::thread::spawn(move || door.incoming().for_each(|client| relay.clone().carry(client.unwrap())));
@@ -216,6 +222,15 @@ mod tests {
         let said = call(&door, &format!("CONNECT {server} HTTP/1.1\r\nHost: x\r\nproxy-authorization: Basic dTpz\r\n\r\n"), &body);
         assert_eq!(said, [b"HTTP/1.1 200 Connection established\r\n\r\n", body.as_slice()].concat());
         assert!(started.elapsed() > Duration::from_millis(350), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_repository_goes_last_whoever_sends_it() {
+        let relay = Relay::new("u", "s", Budget::new(std::path::Path::new("/none"), 800), Turn::Person);
+        for (agent, turn) in [("git/2.43.0", Turn::Last), ("claude-cli/2.1 (git/none)", Turn::Person)] {
+            let asked = relay.asked(format!("CONNECT a:443 HTTP/1.1\r\nUser-Agent: {agent}\r\nProxy-Authorization: Basic dTpz\r\n\r\n").as_bytes());
+            assert_eq!(asked, Ok(("a:443".to_owned(), turn)));
+        }
     }
 
     #[test]

@@ -777,6 +777,7 @@ def test_a_python_dispatcher_becomes_the_native_one_only_where_every_run_goes_th
     assert said.stdout.split()[:4] == (["native", "hub", "serve", "token"] if native else ["python"]), said.stderr[-1500:]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the native program is used on Linux")
 def test_only_the_runs_named_go_to_the_native_dispatcher_and_all_to_the_python_one_once_it_died(monkeypatch, request, tmp_path):
     """`native_for`: one project tries the native one beside the Python one every other run keeps; one that dies with runs in hand is not
     started again meanwhile (`NATIVE_ASIDE_SECONDS`)."""

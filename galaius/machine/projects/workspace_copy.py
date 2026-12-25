@@ -42,6 +42,7 @@ from galaius_core import (
 
 from galaius.host.paths import UserPaths
 from galaius.host.pinned_directory import PinnedDirectory
+from galaius.host.uploads import copied
 from galaius.machine.places.levels import DEPENDENCY_FOLDERS, NEVER_GRANTABLE
 from galaius.machine.projects.workspace_git import Git, WorkspaceRefused
 
@@ -206,13 +207,20 @@ class WorkspaceTransfers(BaseModel):
     endpoint: Callable[[str], str]
     headers: dict[str, str]
     timeout: float = 120
+    #: What the system still holds of a part once it was handed over whole leaves within this, on a slow line too.
+    LEAVES: ClassVar[float] = 300
     WAITS: ClassVar[tuple[float, ...]] = (2, 8, 30)
 
-    def _call(self, method: str, path: str, headers: dict[str, str] | None = None, **options) -> httpx.Response:
+    def _call(self, method: str, path: str, headers: dict[str, str] | None = None, *, body: bytes | None = None, **options) -> httpx.Response:
+        """The answer to one part's call; `body` goes up piece by piece (`copied`): 2026-12-25, the time limit was the whole part's and
+        8 MB at 80 kB/s never met it."""
+        timeout = httpx.Timeout(self.timeout) if body is None else httpx.Timeout(self.timeout, read=self.timeout + self.LEAVES)
+        if body is not None:
+            headers = {**(headers or {}), "content-length": str(len(body))}
         waits, url, headers = iter(self.WAITS), self.endpoint(path), {**self.headers, **(headers or {})}
         while True:
             try:
-                response = httpx.request(method, url, headers=headers, timeout=self.timeout, **options)
+                response = httpx.request(method, url, headers=headers, timeout=timeout, **options | ({} if body is None else {"content": copied(body)}))
             except httpx.HTTPError as error:
                 failure = f"the server is unreachable ({type(error).__name__})"
             else:
@@ -294,7 +302,7 @@ class WorkspaceTransfers(BaseModel):
             while part := stream.read(WORKSPACE_TRANSFER_PART):
                 whole.update(part)
                 size += len(part)
-                self._call("PUT", WorkspaceArchive.part_route(transfer, index), content=part, headers={"x-galaius-digest": hashlib.sha256(part).hexdigest()})
+                self._call("PUT", WorkspaceArchive.part_route(transfer, index), body=part, headers={"x-galaius-digest": hashlib.sha256(part).hexdigest()})
                 index += 1
         sent = WorkspaceArchive(transfer=transfer, size=size, digest=whole.hexdigest(), files=files)
         self.ended(transfer, WorkspaceUpload(outcome=sent))

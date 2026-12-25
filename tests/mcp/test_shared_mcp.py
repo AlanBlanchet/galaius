@@ -99,6 +99,11 @@ def endpoint(tmp_path, monkeypatch, relay):
     monkeypatch.setenv("GALAIUS_RUNTIMES", str(tmp_path / "runtimes"))
     for name in ("GALAIUS_PARENT_RUN_ID", "GALAIUS_RUN_ID", "GALAIUS_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
         monkeypatch.delenv(name, raising=False)
+    # A server a relay starts has the user's environment, not PLAYWRIGHT_BROWSERS_PATH: the browser is where this HOME has it, else it
+    # downloads one.
+    cache = tmp_path / ".cache"
+    cache.mkdir(exist_ok=True)
+    (cache / "ms-playwright").symlink_to(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
     socket = tmp_path / "s" / "mcp.sock"
     python = {"socket": str(socket), "start": isolated_module("galaius.server.shared", str(socket)), "log": str(tmp_path / "server.log"), "ahead": None}
     if relay == "served":
@@ -509,10 +514,6 @@ def told(endpoint, tmp_path, monkeypatch, relay):
     if relay != "served":
         pytest.skip("only the native server drives a browser itself")
     monkeypatch.setenv("GALAIUS_HEADLESS", "true")
-    # A server a relay starts has the user's environment, not PLAYWRIGHT_BROWSERS_PATH: the browser is where this HOME has it.
-    cache = tmp_path / ".cache"
-    cache.mkdir(exist_ok=True)
-    (cache / "ms-playwright").symlink_to(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
 
     def told(tools: list[str] | None = None, **server) -> dict:
         ahead = tmp_path / "ahead.json"

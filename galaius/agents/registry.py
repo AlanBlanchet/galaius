@@ -585,6 +585,11 @@ class AgentRun(OlderTokens, ContextGauge):
         return bool(role) and self.community is None and self.agent == role
 
     @property
+    def persons_own(self) -> bool:
+        """A conversation of the person's own: no run started it, and it is no community agent's."""
+        return self.parent_run_id is None and self.community is None
+
+    @property
     def askers(self) -> frozenset[str]:
         """The runs it answers: its parent and every run it works for (`asked_by`)."""
         return frozenset(asker for asker in (self.parent_run_id, *self.asked_by) if asker)

@@ -2,11 +2,14 @@
 (`rust/front`, `uploads paced`), so the person's own traffic finds the line free."""
 
 import os
-from collections.abc import Mapping, Sequence
+import subprocess
+from collections.abc import Iterator, Mapping, Sequence
 
 #: The variables the relay is named in, and the user name of its address (`uploads::PROXY`, `uploads::USER`).
 PROXY = ("HTTPS_PROXY", "https_proxy")
 USER = "galaius-uploads"
+#: What a copy sends at once: a piece every two seconds, the least it is given, still ends 40 MB within the hour it has.
+PIECE = 24 * 1024
 
 
 def without_relay(environment: Mapping[str, str]) -> dict[str, str]:
@@ -23,11 +26,28 @@ def leave_relay() -> None:
             os.environ.pop(name, None)
 
 
-def paced(argv: Sequence[str], kbit: int) -> list[str]:
-    """`argv`, an agent's command line, its uploads within `kbit` with every other run's; unchanged for 0, or without a native program
+def paced(argv: Sequence[str], kbit: int, *, person: bool) -> list[str]:
+    """`argv`, an agent's command line, its uploads within `kbit` with every other run's, ahead of theirs in the `person`'s own
+    conversation; unchanged for 0, or without a native program
     that does it."""
     from galaius.host.front import answers, native_program  # noqa: PLC0415 - every command starts by `leave_relay`, few start an agent
 
     if not kbit or (program := native_program()) is None or not answers(program, "uploads", "paced"):
         return list(argv)
-    return [program, "uploads", "paced", str(kbit), *argv]
+    return [program, "uploads", "paced", str(kbit), "person" if person else "agents", *argv]
+
+
+def copied(body: bytes) -> Iterator[bytes]:
+    """`body`, a copy kept elsewhere, piece by piece, so a slow line's time limit is each piece's and never the whole's; each within
+    the runs' budget and behind all of theirs, where one is set."""
+    from galaius.config.switches import setting  # noqa: PLC0415 - as above
+    from galaius.host.front import answers, native_program  # noqa: PLC0415
+
+    kbit = setting("agent_upload_kbit")
+    program = native_program() if kbit else None
+    paced = program is not None and answers(program, "uploads", "turn")
+    for at in range(0, len(body), PIECE):
+        piece = body[at:at + PIECE]
+        if paced:
+            subprocess.run([program, "uploads", "turn", str(kbit), "last", str(len(piece))], stdin=subprocess.DEVNULL, check=False)
+        yield piece
