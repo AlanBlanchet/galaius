@@ -2,12 +2,14 @@
 registries gives the same bytes, exit code and registry effects.  The binary is built apart (`cargo build --release` in
 `rust/`, or `GALAIUS_FRONT_BIN`); without it those tests skip, the ones of the Python side run everywhere."""
 
+import hashlib
 import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -196,6 +198,32 @@ def test_ended_runs_are_reported_alike_by_id_and_by_prefix(both):
 
     rc, out, _ = both(scene)
     assert rc == 0 and "DONE: endpoint shipped." in out and "Verdict: PASS." in out
+
+
+@native
+def test_what_a_command_sends_or_starts_is_the_tool_servers_answer(both, monkeypatch, request):
+    """The server listening (`galaius.server.shared`), no Python process is started for it: its refusals here, on the output, the error output
+    and in the exit code each command gives them."""
+    said = (("send", "eng-0001", "Take the « next » one", "--fyi", "--message-id", "m-1"), ("send", "nobody", "x"),
+            ("spawn", "--agent", "no-such-role", "--task", "x"), ("spawn", "x", "--provider=nope", "--fresh"), ("spawn", "x", "--for", "nobody"))
+
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main")
+        computer.at_work("eng-0001", parent_run_id="lead")
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(short := Path(tempfile.mkdtemp(prefix="g-", dir="/tmp"))))   # a socket's path holds 107 bytes
+        request.addfinalizer(lambda: shutil.rmtree(short))
+        (short / "galaius").mkdir(mode=0o700)
+        if program == "python":
+            return [computer.said(computer.start(program, "agents", *arguments, asker="lead")) for arguments in said]
+        absent = script(computer.home / "r" / "bin" / "galaius", "exit 97")   # Python, were it asked; the server's place is its runtime's
+        key = hashlib.sha256(f"{absent.parent.parent}\0{reg.agents_dir()}".encode()).hexdigest()[:16]
+        socket = short / "galaius" / f"mcp-{key}.sock"
+        server = subprocess.Popen([sys.executable, "-m", "galaius.server.shared", str(socket)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        computer.children.append(server)
+        until(socket.exists, server)
+        return [computer.said(computer.start(program, "agents", *arguments, asker="lead", environment={"GALAIUS_FRONT_CLI": str(absent)})) for arguments in said]
+
+    assert [code for code, _, _ in both(scene)] == [1, 1, 2, 2, 2]
 
 
 @native
@@ -449,7 +477,7 @@ def test_what_a_run_has_been_doing_reads_the_same(both):
         computer.ended("rev", "Verdict: PASS.", agent="code-reviewer")
         return computer.said(computer.start(program, "agents", "events", "rev"))
 
-    assert "Verdict: PASS." in both(ended)[1]
+    assert "  done " in both(ended)[1]
 
 
 @native

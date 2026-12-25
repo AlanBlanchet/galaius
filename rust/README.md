@@ -10,6 +10,9 @@ its answer is the one Python would give; every other command line, and every dou
 | `agents wait ID… [--timeout S]` | the front while it waits, then Python (same process) says the result |
 | `agents list [--session-id ID \| --all-sessions] [--since 6h\|all] [--limit N]` | the front, below |
 | `agents events ID [--limit N]` | the front, below |
+| `agents send ID MSG [--fyi] [--message-id M]` | this computer's tool server, below |
+| `agents spawn [TASK \| --task TASK] …` (a role by `--agent` or `--delegate`, on this computer) | this computer's tool server, below |
+| `uploads paced KBIT COMMAND…` (galaius's own) | the agent's command, its uploads within the runs' budget, below |
 | `line wait RUN_ID GATES PYTHON` (galaius's own) | the waiter holding a queued spawn's place, below |
 | `line gate RUN_ID GATES` (diagnostic) | what the line's gates answer now: `starts`, `places` or `memory` |
 | `hub serve TOKEN GATES PYTHON [OOM_SCORE]` (galaius's own) | this computer's dispatcher where asked for, below |
@@ -30,6 +33,22 @@ fault of the program itself hands the command over too.
 Differences that remain: a run's ending read by an older release's reader is shown as that reader said it until a Python
 listing reads it again; `agents events` reads the copy of a run's stream its keeper brings up to date several times a
 second, so for a run at work it may be a second behind; the scope a run's command lives in is not noted on its record.
+
+`agents send` and `agents spawn` are decided in one place, `galaius.agents.turns.commands`, by a Python process that is
+there already: the tool server (`galaius.server.shared`), asked over its socket to run the command as this process and say
+what it prints (`agents::ask`). It does nothing before it is told to go on, so with no server listening, or one that does
+not take the command, Python runs it as before. A message has its id before it is asked, so one whose server went away is
+asked again of Python and recorded once; a start whose server went away is said and left, never started twice.
+
+## The runs' uploads
+
+`uploads paced` stands before an agent's CLI where `agent_upload_kbit` is set (0, no limit, by default): it starts that
+run's relay, an HTTPS proxy on this computer's own address that only the run can sign in to, names it in the CLI's
+environment, and becomes the CLI. The relay passes the encrypted bytes on as they come. All the runs' relays share one
+file (`uploads::budget`), which says when the next bytes may leave; its rate falls to a quarter of the setting while bytes
+wait in the line (their round trip 60 ms over the shortest known to the same place) and climbs back in some ten seconds
+once they no longer do. The relay ends with its run. A run in a fence, or behind a proxy of the person's own, is not
+paced; what an agent starts through ssh is not either.
 
 ## The line
 

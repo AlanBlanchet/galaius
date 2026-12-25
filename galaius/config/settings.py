@@ -432,7 +432,7 @@ class Config(BaseSettings):
     # comes over it. Read as the link starts; a native link that died is left aside for an hour (`galaius.machine.connection.link.behind`).
     native_machine_link: bool = False
     # `galaius` typed or run by an agent is the native program (`rust/front`) of the active runtime: it answers the short commands it can
-    # prove it answers alike (`agents list`, `agents events`) and hands every other command line to the Python one. Read as the launcher is pointed at a runtime
+    # prove it answers alike (`agents list`, `events`) or has this computer's tool server do (`agents send`, `spawn`), and hands every other command line to the Python one. Read as the launcher is pointed at a runtime
     # (`RuntimeStore.follow`): at each update check, and as this setting changes.
     native_commands: bool = False
     # What this computer's agent runs may upload together, in kilobits a second (0: no limit; about three quarters of what the line uploads
