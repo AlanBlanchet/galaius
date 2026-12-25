@@ -15,6 +15,7 @@ pub mod reads;
 pub mod shelf;
 #[cfg(not(target_family = "wasm"))]
 pub mod signin;
+pub mod signing;
 pub mod state;
 pub mod stream;
 pub mod tokens;

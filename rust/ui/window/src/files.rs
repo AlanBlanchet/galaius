@@ -12,7 +12,7 @@ use crate::board::Tone;
 use crate::kit::{Drawn, Pressed as _};
 use crate::reader::{Closed, File, Over, With};
 use crate::shell::{self, Coming, Left, Shell};
-use crate::view::{error_words, Galaius, Screen};
+use crate::view::{error_words, Galaius, Screen, Words as Said};
 use crate::words::{fill, Language, Words as _};
 
 /// The largest a picture is drawn in the stream, and the place kept for one still being read.
@@ -172,7 +172,7 @@ impl Galaius {
         let (size, colour) = (self.theme.size, self.theme.colour);
         div()
             .id(id)
-            .max_w(px(320.0))
+            .max_w(px(420.0))
             .h(px(36.0))
             .px(size.s12)
             .flex()
@@ -242,7 +242,8 @@ impl Galaius {
             return;
         }
         self.show(Screen::Chat, cx);
-        // Nothing stays over the box they go to, nor what an earlier press came to.
+        // Nothing stays over the box they go to, nor what an earlier press came to. An answer he began waits for him there.
+        self.laid = self.read.take().filter(|read| read.read(cx).begun(cx));
         (self.file, self.viewer, self.said, self.choosing) = (None, None, None, false);
         files.into_iter().for_each(|file| self.attach(file, cx));
     }
@@ -327,15 +328,15 @@ impl Galaius {
     pub fn attachments(&self, cx: &mut Context<Self>) -> Option<Div> {
         let (size, colour) = (self.theme.size, self.theme.colour);
         (!self.attached.is_empty()).then(|| {
-            div().flex().flex_wrap().gap(size.s8).children(self.attached.iter().map(|attachment| {
+            // Why one did not leave, whole, under them: beside its name it left the name no room.
+            let left = self.attached.iter().filter_map(|attachment| Some(format!("{}{}", fill(self.language.not_joined(), &attachment.name), attachment.sent.as_ref()?.as_ref().err()?)));
+            let left: Vec<_> = left.map(|why| div().text_size(size.caption).line_height(size.caption_line).text_color(colour.danger).child(why)).collect();
+            let chips = div().flex().flex_wrap().gap(size.s8).children(self.attached.iter().map(|attachment| {
                 let id = attachment.id;
-                let state = match &attachment.sent {
-                    None => Some((colour.text_weak, self.language.sending().to_owned())),
-                    Some(Ok(_)) => None,
-                    Some(Err(why)) => Some((colour.danger, why.clone())),
-                };
-                self.chip(("attached", id), &attachment.name, attachment.size)
-                    .children(state.map(|(tint, words)| div().flex_none().max_w(px(160.0)).truncate().text_size(size.caption).text_color(tint).child(words)))
+                let (going, whole) = (attachment.sent.is_none(), attachment.name.clone());
+                let chip = self.chip(("attached", id), &attachment.name, attachment.size.filter(|_| !going)).tooltip(move |_, cx| cx.new(|_| Said(whole.clone(), px(0.0))).into());
+                chip.when(matches!(attachment.sent, Some(Err(_))), |chip| chip.border_color(colour.danger))
+                    .when(going, |chip| chip.child(div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(self.language.sending())))
                     .child(div().id(("detach", id)).flex_none().px(size.s4).rounded(size.radius_control).hover(move |style| style.bg(colour.hover)).child(self.icon(IconName::Close, 14.0, colour.text_weak)).on_press(cx.listener(
                         move |view, _: &ClickEvent, _, cx| {
                             view.attached.retain(|attachment| attachment.id != id);
@@ -343,7 +344,8 @@ impl Galaius {
                             cx.notify();
                         },
                     )))
-            }))
+            }));
+            div().flex().flex_col().gap(size.s4).child(chips).children(left)
         })
     }
 

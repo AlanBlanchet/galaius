@@ -185,6 +185,8 @@ pub struct Galaius {
     pub(crate) waiting: Entity<Feed<Waiting>>,
     /// The one of them he reads, in the conversation's place.
     pub(crate) read: Option<Entity<Opened>>,
+    /// The one he was answering when files he let go showed the box: opened again, his words are still in it.
+    pub(crate) laid: Option<Entity<Opened>>,
     /// The file he reads over the page.
     pub(crate) file: Option<Entity<crate::reader::Over>>,
     pub(crate) projects: Entity<Feed<Project>>,
@@ -405,6 +407,7 @@ impl Galaius {
             screen: Screen::default(),
             waiting: Self::feed(cx),
             read: None,
+            laid: None,
             file: None,
             projects: Self::feed(cx),
             machines: Self::feed(cx),
@@ -541,6 +544,7 @@ impl Galaius {
             Leads::To(press, title) => self.lead(press.clone(), title.clone(), window, cx),
             Leads::SignedOut => self.sign_in(true, cx),
             Leads::Go(address) => self.go_to(address, window, cx),
+            Leads::Out(page) => self.here.open(page),
             Leads::Changed => self.follow(cx),
         }
     }
@@ -552,6 +556,14 @@ impl Galaius {
                 let Some(reads) = self.reads.clone() else { return };
                 let (here, theme, language) = (self.here, self.theme.clone(), self.language);
                 let within = self.state.selected.is_some();
+                if let Some(laid) = self.laid.take_if(|laid| laid.read(cx).holds(&item.id)) {
+                    laid.update(cx, |laid, cx| {
+                        laid.within = within;
+                        laid.dress(theme, language, cx);
+                    });
+                    self.read = Some(laid);
+                    return cx.notify();
+                }
                 let opened = cx.new(|cx| {
                     let mut opened = Opened::new(*item, here, theme, language, reads, window, cx);
                     opened.within = within;
@@ -579,7 +591,7 @@ impl Galaius {
             }
             Press::Project(project) => self.enter(project, cx),
             Press::Go(address) => self.go_to(&address, window, cx),
-            Press::Allow(_) | Press::Page(_) => {}
+            Press::Allow(_) | Press::Page(_) | Press::SignIn(_) => {}
         }
     }
 

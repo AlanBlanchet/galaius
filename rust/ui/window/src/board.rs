@@ -2,12 +2,13 @@
 //! `impl Card` that says its words and what each card shows.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use chrono::{Local, Utc};
 use galaius_ui_core::client::Error;
 use galaius_ui_core::api::ChannelsAsked;
 use galaius_ui_core::lists::{sort_of, All, Allow, Channel, Connector, Listed, Named, Service, Source, Waiting, SORTS};
-use galaius_ui_core::reach::{self, Saved, Sources, Standing, Stands};
+use galaius_ui_core::reach::{self, Begun, Consent, Saved, Sources, Standing, Stands, Way};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable as _;
@@ -30,6 +31,10 @@ const FILL: usize = 3;
 /// The search field at most.
 const FIELD: f32 = 512.0;
 
+/// Between two looks at a sign-in he answers in his browser, and how many looks it is given.
+const ANSWERS: Duration = Duration::from_secs(3);
+const LOOKS: usize = 300;
+
 /// What a press on a card or one of its keys does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Press {
@@ -37,6 +42,8 @@ pub enum Press {
     Read(Box<Waiting>),
     /// How far agents may go with a connector.
     Allow(Allow),
+    /// The sign-in at its own site, in his browser.
+    SignIn(Way),
     Conversation(String),
     Project(Named),
     /// A page of the platform, in his browser.
@@ -124,8 +131,9 @@ pub struct Offered {
     /// The words it is found by.
     pub finds: Vec<String>,
     pub sort: &'static str,
-    /// The page that makes it his.
+    /// The page that makes it his, and the sign-in that does it at once.
     pub page: String,
+    pub way: Option<Way>,
     /// What it waits for, where he cannot take it.
     pub note: Option<&'static str>,
     /// Its key's words.
@@ -201,7 +209,7 @@ impl Card for Connector {
 
     fn offered(places: &[Sources], services: &[Service], channels: &[Channel], language: Language) -> Vec<Offered> {
         let of = |key: &str| services.iter().find(|service| service.key == key);
-        let made = |key: &str, name: &str, category: Option<&str>, lacks: bool, service: Option<&Service>| {
+        let made = |key: &str, name: &str, category: Option<&str>, lacks: bool, service: Option<&Service>, joins: Option<Way>| {
             let finds = service.map(|service| service.finds.clone()).unwrap_or_default();
             let closed = service.filter(|service| service.closed());
             // Where registering at it stands is told to who may do it.
@@ -216,13 +224,13 @@ impl Card for Connector {
                 None if lacks || closed.is_some() => (Some(language.not_available()), None),
                 None => (None, Some(language.connect())),
             };
-            Offered { name: name.to_owned(), mark: key.to_owned(), sort: sort_of(category, &finds), finds, page: connector_page(key), note, key: take, his: steps.is_some() }
+            Offered { name: name.to_owned(), mark: key.to_owned(), sort: sort_of(category, &finds), finds, page: connector_page(key), way: service.filter(|service| service.opens()).map(|service| Way::Service(service.key.clone())).or(joins), note, key: take, his: steps.is_some() }
         };
         // His computers have their own place.
-        let places = places.iter().flat_map(|places| &places.catalog).filter(|place| place.kind != "machine");
-        let mut all: Vec<Offered> = places.map(|place| made(place.key(), place_name(place, language), place.category.as_deref(), place.setup.is_some(), of(place.key()))).collect();
+        let places = places.iter().flat_map(|places| places.catalog.iter().map(move |place| (place, places.joins(place)))).filter(|(place, _)| place.kind != "machine");
+        let mut all: Vec<Offered> = places.map(|(place, joins)| made(place.key(), place_name(place, language), place.category.as_deref(), place.setup.is_some(), of(place.key()), joins)).collect();
         let held: HashSet<String> = all.iter().map(|offer| offer.mark.clone()).collect();
-        all.extend(services.iter().filter(|service| !held.contains(&service.key)).map(|service| made(&service.key, &service.name, None, false, Some(service))));
+        all.extend(services.iter().filter(|service| !held.contains(&service.key)).map(|service| made(&service.key, &service.name, None, false, Some(service), None)));
         all.sort_by_cached_key(|offer| (offer.key.is_none(), offer.name.to_lowercase()));
         all
     }
@@ -283,6 +291,8 @@ impl Card for Connector {
         // Its own page: where he signs in to it, and gives it to a project or an agent.
         let page = connector_page(&self.id);
         let standing = self.standing.clone().unwrap_or_else(|| Standing { stands: if self.connected { Stands::Connected } else { Stands::Ended }, ..Standing::default() });
+        let service = || self.id.strip_prefix("service:").filter(|_| !self.connected).map(|key| Way::Service(key.to_owned()));
+        let press = standing.way.clone().or_else(service).map_or_else(|| Press::Page(page.clone()), Press::SignIn);
         let (tone, mark, note, key) = match standing.stands {
             Stands::Connected => (Tone::Good, IconName::CircleCheck, language.connected(), standing.mute.then(|| language.allow_sending())),
             Stands::Untested => (Tone::Quiet, IconName::CircleDashed, language.not_tested(), None),
@@ -302,7 +312,7 @@ impl Card for Connector {
             words: [self.account.clone().unwrap_or_default(), says.join(" · ")].into_iter().filter(|words| !words.is_empty()).collect(),
             note: note.into(),
             dials: dials.collect(),
-            keys: key.map(|words| (words.to_owned(), Press::Page(page.clone()), true)).into_iter().collect(),
+            keys: key.map(|words| (words.to_owned(), press.clone(), true)).into_iter().collect(),
             more: if projects.is_empty() { projects } else { fill(language.used_in(), projects) },
             page,
         }
@@ -315,9 +325,18 @@ pub enum Leads {
     To(Press, String),
     /// The page at an address, wherever it is drawn.
     Go(String),
+    /// Another site's page, in his browser.
+    Out(String),
     /// Something was made, changed or taken away: the window's own lists are read again.
     Changed,
     SignedOut,
+}
+
+/// A sign-in he began here: at which row, and how it goes.
+struct Away {
+    row: String,
+    stands: Result<(), String>,
+    asking: Task<()>,
 }
 
 /// The screen of every `T`.
@@ -341,6 +360,8 @@ pub struct Board<T: Card> {
     answering: HashSet<String>,
     /// The row whose last change the server refused, and why: said on it until the next one.
     refused: Option<(String, Error)>,
+    /// The sign-in he last began.
+    away: Option<Away>,
     /// The card whose settings are shown.
     open: Option<String>,
     search: Entity<InputState>,
@@ -372,7 +393,7 @@ impl<T: Card> Board<T> {
             }
         })
         .detach();
-        Self { worn, theme, language, feed, offers, places, kept, mail: false, channels: Vec::new(), sort: None, helping: false, logos, answering: HashSet::new(), open: None, search, refused: None }
+        Self { worn, theme, language, feed, offers, places, kept, mail: false, channels: Vec::new(), sort: None, helping: false, logos, answering: HashSet::new(), open: None, search, refused: None, away: None }
     }
 
     /// Its lists read from now on: his again and again, what he could add once.
@@ -433,7 +454,7 @@ impl<T: Card> Board<T> {
     fn record_key(&self, icon: IconName, words: &'static str, page: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let (size, colour) = (self.theme.size, self.theme.colour);
         let key = div().id("record").flex_none().h(px(34.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).hover(move |style| style.bg(colour.hover));
-        key.font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Go(page.into()), "", cx)))
+        key.font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Go(page.into()), "", "", cx)))
     }
 
     /// How one stands, in a word.
@@ -464,13 +485,15 @@ impl<T: Card> Board<T> {
     /// One he could add: its mark, its name and the key that adds it.
     fn offered(&self, at: usize, offered: &Offered, cx: &mut Context<Self>) -> Div {
         let (size, colour) = (self.theme.size, self.theme.colour);
-        let page = offered.page.clone();
+        let press = offered.way.clone().map_or_else(|| Press::Page(offered.page.clone()), Press::SignIn);
+        let (away, row) = (self.away_words(&offered.mark), offered.mark.clone());
         div()
             .flex_1()
             .flex_basis(px(OFFERED))
             .min_w_0()
-            .h(px(60.0))
+            .min_h(px(60.0))
             .px(size.s12)
+            .py(size.s8)
             .flex()
             .items_center()
             .gap(size.s8)
@@ -479,9 +502,9 @@ impl<T: Card> Board<T> {
             .border_1()
             .border_color(colour.border)
             .child(self.mark_of(&offered.mark, &offered.name, cx))
-            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(offered.name.clone()))
+            .child(div().flex_1().min_w_0().child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(offered.name.clone())).children(away))
             .children(offered.note.map(|note| self.chip(note, colour.text_weak, colour.panel)))
-            .children(offered.key.map(|words| self.button(("offer", at), words, false).flex_none().h(size.s32).px(size.s8).text_color(colour.text).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.clone()), "", cx)))))
+            .children(offered.key.map(|words| self.button(("offer", at), words, false).flex_none().h(size.s32).px(size.s8).text_color(colour.text).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(press.clone(), &row, "", cx)))))
     }
 
     pub fn speak(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
@@ -490,8 +513,85 @@ impl<T: Card> Board<T> {
         cx.notify();
     }
 
-    fn press(&mut self, press: Press, title: &str, cx: &mut Context<Self>) {
+    /// How the sign-in he began at `row` goes, said there.
+    fn away_words(&self, row: &str) -> Option<Div> {
+        let (size, colour) = (self.theme.size, self.theme.colour);
+        let away = self.away.as_ref().filter(|away| away.row == row)?;
+        let (tint, words) = match &away.stands {
+            Ok(()) => (colour.text, self.language.answer_there().to_owned()),
+            Err(why) => (colour.danger, why.clone()),
+        };
+        Some(div().text_size(size.caption).line_height(size.caption_line).text_color(tint).child(words))
+    }
+
+    /// The sign-in `way` of `row` begun: its page opens in his browser, this one stays and is read again once he answered.
+    fn sign_in(&mut self, way: Way, row: String, cx: &mut Context<Self>) {
+        let Some(reads) = self.feed.read(cx).reads().cloned() else { return };
+        let (address, body) = way.begins(reads.workspace());
+        let begun = reads.send::<Begun>(address, body);
+        let asking = cx.spawn(async move |view, cx| {
+            let begun = begun.await;
+            let consent = begun.as_ref().ok().and_then(|begun| begun.consent.clone());
+            let open = view.update(cx, |view, cx| {
+                let language = view.language;
+                let page = match &begun {
+                    Ok(begun) => begun.page().map(str::to_owned),
+                    Err(Error::SignedOut) => {
+                        cx.emit(Leads::SignedOut);
+                        None
+                    }
+                    Err(error) => {
+                        view.away_ends(Some(fill(language.sign_in_not_open(), error_words(error, false, language))), cx);
+                        return false;
+                    }
+                };
+                match page {
+                    Some(page) => cx.emit(Leads::Out(page)),
+                    // Signed in already, on another screen of his.
+                    None => {
+                        view.away_ends(None, cx);
+                        return false;
+                    }
+                }
+                true
+            });
+            if !matches!(open, Ok(true)) {
+                return;
+            }
+            for _ in 0..LOOKS {
+                cx.background_executor().timer(ANSWERS).await;
+                let ended = match (&consent, &way) {
+                    (Some(consent), _) => reads.get::<Consent>(&["data", "consents", consent], "").await.ok().and_then(|consent| consent.ended()),
+                    (None, Way::Service(key)) => reads.ask(All::<Service>::of(reads.workspace())).await.ok().and_then(|services| services.iter().any(|service| service.key == *key && service.state == "connected").then_some(true)),
+                    (None, Way::Provider { .. }) => return,
+                };
+                let Some(gave) = ended else { continue };
+                let _ = view.update(cx, |view, cx| view.away_ends((!gave).then(|| view.language.sign_in_undone().to_owned()), cx));
+                return;
+            }
+            let _ = view.update(cx, |view, cx| view.away_ends(Some(view.language.sign_in_undone().to_owned()), cx));
+        });
+        self.away = Some(Away { row, stands: Ok(()), asking });
+    }
+
+    /// The sign-in he began is over: `why` it gave nothing stays said at its row; else the lists say what it gave.
+    fn away_ends(&mut self, why: Option<String>, cx: &mut Context<Self>) {
+        match (why, &mut self.away) {
+            // Its own task runs this: left to end by itself.
+            (Some(why), Some(away)) => away.stands = Err(why),
+            _ => {
+                self.away.take().into_iter().for_each(|away| away.asking.detach());
+                if let Some(reads) = self.feed.read(cx).reads().cloned() {
+                    self.follow(&reads, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn press(&mut self, press: Press, row: &str, title: &str, cx: &mut Context<Self>) {
         match press {
+            Press::SignIn(way) => self.sign_in(way, row.to_owned(), cx),
             Press::Allow(allow) => {
                 let Some(reads) = self.feed.read(cx).reads().cloned() else { return };
                 // One press at a time: its row's keys are out until the server has it.
@@ -540,7 +640,7 @@ impl<T: Card> Board<T> {
                     .when(!chosen, |key| {
                         key.text_color(colour.text_weak).hover(move |style| style.bg(colour.hover)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                             cx.stop_propagation();
-                            view.press(press.clone(), "", cx);
+                            view.press(press.clone(), "", "", cx);
                         }))
                     })
                     .child(words.clone())
@@ -549,20 +649,21 @@ impl<T: Card> Board<T> {
         });
         let dials: Vec<_> = dials.collect();
         let refused = self.refused.as_ref().filter(|(id, _)| id == row.id()).map(|(_, error)| fill(self.language.not_changed(), error_words(error, false, self.language)));
-        let title = line.title.clone();
+        let (title, away) = (line.title.clone(), self.away_words(row.id()));
+        let its = row.id().to_owned();
         let keys = line.keys.into_iter().enumerate().map(|(key, (words, press, advised))| {
-            let title = title.clone();
+            let (title, row) = (title.clone(), its.clone());
             self.button(("key", at * 16 + key), words, advised).h(px(34.0)).px(size.s8).when(answering, |button| button.opacity(0.4)).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 // Its key alone: the card under it is not pressed too.
                 cx.stop_propagation();
-                view.press(press.clone(), &title, cx);
+                view.press(press.clone(), &row, &title, cx);
             }))
         });
         let keys: Vec<_> = keys.collect();
         let own = line.page.clone();
         let settings = self.button(("own", at), self.language.settings(), false).flex_none().h(px(34.0)).px(size.s8).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
-            view.press(Press::Page(own.clone()), "", cx);
+            view.press(Press::Page(own.clone()), "", "", cx);
         }));
         let tint = line.tone.tint(&colour);
         let ground = match line.tone {
@@ -591,7 +692,7 @@ impl<T: Card> Board<T> {
             // Nothing to set here: its own page.
             .on_press(cx.listener(move |view, _: &ClickEvent, _, cx| {
                 if dialless {
-                    return view.press(Press::Page(page.clone()), "", cx);
+                    return view.press(Press::Page(page.clone()), "", "", cx);
                 }
                 view.open = if view.open.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
                 cx.notify();
@@ -617,6 +718,7 @@ impl<T: Card> Board<T> {
             )
             .when(open, |card| card.child(div().flex().flex_col().gap(size.s8).when(answering, |dials| dials.opacity(0.5)).children(dials).child(div().flex().items_center().gap(size.s8).child(div().flex_1().min_w_0().truncate().text_color(colour.text_weak).child(more)).child(settings))))
             .children(refused.map(|why| div().text_color(colour.danger).child(why)))
+            .children(away)
     }
 }
 
@@ -700,7 +802,7 @@ impl<T: Card> Render for Board<T> {
                 .when(more, |list| list.child(title(others_title)).child(self.sorts(sorts, cx)))
                 .when(more && others.is_empty(), |list| list.child(div().text_color(colour.text_weak).child(language.none_of_sort())))
                 .when(!others.is_empty(), |list| list.child(div().w_full().flex().flex_wrap().gap(size.s8).children(others).children((0..FILL).map(|_| div().flex_1().flex_basis(px(OFFERED))))))
-                .child(div().pt(size.s8).flex().child(self.link("others", language.all_connectors()).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.into()), "", cx))))),
+                .child(div().pt(size.s8).flex().child(self.link("others", language.all_connectors()).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.press(Press::Page(page.into()), "", "", cx))))),
         )
     }
 }
@@ -708,7 +810,7 @@ impl<T: Card> Render for Board<T> {
 #[cfg(test)]
 mod tests {
     // Named one by one: GPUI's own `test` would take the place of Rust's.
-    use super::{Allow, Card, Connector, Listed, Press, Tone};
+    use super::{Allow, Card, Connector, Listed, Press, Service, Sources, Tone, Way};
     use crate::words::Language::{English, French};
 
     fn rows<T: Listed>(answer: serde_json::Value) -> Vec<T> {
@@ -725,5 +827,24 @@ mod tests {
         assert_eq!((name.as_str(), choices.iter().map(|(words, _, chosen)| (words.as_str(), *chosen)).collect::<Vec<_>>()), ("Envoyer", vec![("Vous demande", true), ("Désactivé", false)]));
         assert_eq!(choices[1].1, Press::Allow(Allow { workspace: "w".into(), connector: "service:x".into(), kind: "send".into(), level: "off".into() }));
         assert_eq!((line(English).keys, line(English).page), (vec![], "#connectors/service%3Ax".to_owned()));
+        // Its access ended: his press opens the sign-in itself, never its page.
+        let ended = Connector { connected: false, ..found[0].clone() };
+        assert_eq!(ended.line("w", English).keys, vec![("Reconnect".to_owned(), Press::SignIn(Way::Service("x".into())), true)]);
+    }
+
+    #[test]
+    fn what_he_may_sign_in_to_opens_its_sign_in_and_the_rest_its_page() {
+        let services: Vec<Service> = rows(serde_json::json!([
+            {"key": "notes", "name": "Notes", "state": "sign_in"},
+            {"key": "steps", "name": "Steps", "state": "sign_in", "first_en": "Turn it on there first."},
+            {"key": "closed", "name": "Closed", "state": "registration_required"},
+        ]));
+        let places: Vec<Sources> = rows(serde_json::json!({
+            "catalog": [{"id": "gmail", "kind": "gmail", "name": "Gmail", "provider": "google", "category": "mail", "rights": ["read"]}, {"id": "ssh_server", "kind": "ssh_server", "name": "Server", "connection": {"kind": "ssh_server"}}],
+            "rights": [{"id": "read", "provider": "google", "effect": "read"}],
+        }));
+        let ways: Vec<_> = Connector::offered(&places, &services, &[], English).into_iter().map(|offer| (offer.mark, offer.way)).collect();
+        let gmail = Way::Provider { kind: "gmail".into(), rights: vec!["read".into()], account: None };
+        assert_eq!(ways, [("gmail", Some(gmail)), ("notes", Some(Way::Service("notes".into()))), ("ssh_server", None), ("steps", None), ("closed", None)].map(|(mark, way)| (mark.to_owned(), way)));
     }
 }

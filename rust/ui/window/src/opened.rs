@@ -1,6 +1,8 @@
 //! What waits on him, open in the conversation's place: what it is, its agent's whole message, why, what it comes with, and
 //! his answer. An answer pressed is taken, « Send my answer » alone sends it; his own words answer too.
 
+mod signing;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -71,7 +73,8 @@ fn place(item: &Waiting, read: bool, language: Language) -> Option<(String, Pres
     };
     let words = match item.what.as_str() {
         "mail" => language.open_the_mail().to_owned(),
-        "signature" => language.sign().to_owned(),
+        // Signed here (`signing`): its agent's conversation is only where it came from.
+        "signature" => language.open_talk().to_owned(),
         _ => item.link_label.clone().unwrap_or_else(|| language.open().to_owned()),
     };
     press.map(|press| (words, press))
@@ -96,6 +99,8 @@ pub struct Opened {
     files: Vec<Joined>,
     chosen: usize,
     reader: Option<Entity<Reader>>,
+    /// The document it asks him to sign.
+    signing: Option<signing::Signing>,
     scroll: ScrollHandle,
     /// Where the file begins in what is in sight, and how tall the keys are that stay over it.
     begins: Rc<Cell<f32>>,
@@ -137,12 +142,28 @@ impl Opened {
             files,
             chosen: 0,
             reader: None,
+            signing: None,
             scroll: ScrollHandle::new(),
             begins: Rc::default(),
             over: Rc::default(),
         };
-        opened.read(window, cx);
+        if opened.item.what == "signature" {
+            opened.signing = Some(signing::Signing::default());
+            opened.follow_signing(window, cx);
+        } else {
+            opened.read(window, cx);
+        }
         opened
+    }
+
+    /// Whether it is item `id`.
+    pub(crate) fn holds(&self, id: &str) -> bool {
+        self.item.id == id
+    }
+
+    /// Whether he began an answer that is not sent.
+    pub(crate) fn begun(&self, cx: &App) -> bool {
+        self.taken.is_some() || self.written(cx).is_some()
     }
 
     pub fn dress(&mut self, theme: Theme, language: Language, cx: &mut Context<Self>) {
@@ -196,6 +217,11 @@ impl Opened {
                 .on_press(cx.listener(move |view, _: &ClickEvent, window, cx| view.choose(at, window, cx)))
         });
         div().w_full().py(size.s8).flex().flex_wrap().gap(size.s8).bg(colour.page).children(keys)
+    }
+
+    /// The keys over what he reads: the ones that sign it, else its files' when they are `keyed`.
+    fn bar(&self, keyed: bool, cx: &mut Context<Self>) -> Option<Div> {
+        self.signing_bar(cx).or_else(|| keyed.then(|| self.keys(cx)))
     }
 
     fn written(&self, cx: &App) -> Option<String> {
@@ -303,7 +329,7 @@ impl Render for Opened {
         let linked = item.opens.as_ref().is_some_and(|link| self.files.len() > item.files.len() || self.files.iter().any(|file| file.url == *link));
         let place = place(item, linked, language).map(|(words, press)| {
             let strong = !choices && !writes;
-            self.button("place", words, strong || item.press != "here").on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(press.clone(), cx)))
+            self.button("place", words, (strong || item.press != "here") && self.signing.is_none()).on_press(cx.listener(move |view, _: &ClickEvent, _, cx| view.go(press.clone(), cx)))
         });
         // One file alone stands under a short message by itself.
         let keyed = !self.files.is_empty() && (self.reader.is_none() || self.files.len() > usize::from(item.explanation.is_none()));
@@ -319,9 +345,12 @@ impl Render for Opened {
                 .child(div().flex().items_center().gap(size.s12).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name)).child(save))
                 .child(reader)
         });
-        let over = keyed.then(|| {
+        // Its keys keep their place here; the ones he sees stay on top while he reads.
+        let kept = self.bar(keyed, cx);
+        let over = kept.is_some().then(|| {
             let (keys, over) = (cx.entity(), self.over.clone());
-            pinned(0.0, move |_, cx| keys.update(cx, |view, cx| view.keys(cx)).block_mouse_except_scroll().into_any_element(), move |tall| over.set(tall))
+            let bar = move |_: &mut Window, cx: &mut App| keys.update(cx, |view, cx| view.bar(keyed, cx)).unwrap_or_else(div).block_mouse_except_scroll().into_any_element();
+            pinned(0.0, bar, move |tall| over.set(tall))
         });
         div()
             .size_full()
@@ -359,8 +388,7 @@ impl Render for Opened {
                                 .flex()
                                 .flex_col()
                                 .gap(size.s16)
-                                // The keys keep their place here; the ones he sees stay on top while he reads.
-                                .when(keyed, |rest| rest.child(self.keys(cx).invisible()))
+                                .children(kept.map(Styled::invisible))
                                 .children([&item.why, &item.reach, &item.cause].into_iter().flatten().map(|words| div().text_color(colour.text).child(words.clone())))
                                 .children(item.explanation.as_ref().map(|told| div().text_color(colour.text).child(self.prose("told", told))))
                                 .children(place.map(|key| div().flex().child(key)))
