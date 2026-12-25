@@ -12,6 +12,11 @@
   "wait_default_timeout": 600.0,
   "aside_state": "spawn-aside",
   "aside_grace_seconds": 15.0,
+  "waiting_flag_minutes": 5.0,
+  "waited_named_max": 3,
+  "its_agents": "ses agents",
+  "aside_said": "attend ses agents, place rendue",
+  "resting_said": "dort dans un sleep, place rendue",
   "rest_seconds": 60.0,
   "rest_shells": ["bash", "sh", "dash", "zsh"],
   "rest_program": "sleep",
@@ -38,6 +43,17 @@
     "deciders_max": 4,
     "decider_idle_seconds": 15.0,
     "decider_retry_seconds": 5.0
+  },
+  "system_senders": {
+    "limit-resume": "automatic resume after the usage limit",
+    "login-resume": "automatic resume after signing in again",
+    "cut-resume": "automatic resume after its process was cut",
+    "folder-restored": "folder put back",
+    "silence-watch": "the silent-run watch",
+    "spawn-line": "the spawn line",
+    "message-expiry": "the message queue",
+    "placed-elsewhere": "a run placed on another of your PCs",
+    "hand-over": "a turn gone on on another of your logins"
   },
   "front_wait_variable": "GALAIUS_FRONT_WAIT",
   "settings_read_at_default": ["agent_runs_unqueued_roles", "agent_waiting_gap_seconds"]

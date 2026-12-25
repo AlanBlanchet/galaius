@@ -9,6 +9,7 @@ use super::ledger::{Ledger, Run};
 use super::{caller, short_id, stream, Computer, Doubt, Options, Short, Sure};
 use crate::folder::Stamp;
 use crate::records::{valid_id, RunRecord};
+use crate::rules::RULES;
 
 const LIMIT: usize = 30;
 /// How far behind its stream the copy of a run at work may be: its keeper looks several times a second.
@@ -130,7 +131,7 @@ impl Short for Events {
                 Some(PERSON) => Ok(PERSON.to_owned()),
                 Some(id) => match id.strip_prefix(SESSION) {
                     Some(session) => Ok(format!("session {}", short_id(session))),
-                    // Galaius's own senders have names of their own.
+                    None if RULES.system_senders.contains_key(id) => Ok(RULES.system_senders[id].clone()),
                     None => Ledger::one(&computer.folder, computer.now, id)?.get(id)?.map(|run| run.name.clone()).ok_or(Doubt("a sender not on record")),
                 },
             }

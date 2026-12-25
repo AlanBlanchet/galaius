@@ -3949,17 +3949,7 @@ ELSEWHERE_SENDER = "placed-elsewhere"
 HANDOVER_SENDER = "hand-over"
 #: The conversation's own machinery as message senders (never a person, never a run), as a reader names each: only the
 #: recipient's transcript holds their lines.
-SYSTEM_SENDERS: dict[str, str] = {
-    LIMIT_RESUME_SENDER: "automatic resume after the usage limit",
-    LOGIN_RESUME_SENDER: "automatic resume after signing in again",
-    CUT_RESUME_SENDER: "automatic resume after its process was cut",
-    FOLDER_RESTORED_SENDER: "folder put back",
-    SILENCE_SENDER: "the silent-run watch",
-    SPAWN_LOST_SENDER: "the spawn line",
-    UNDELIVERED_SENDER: "the message queue",
-    ELSEWHERE_SENDER: "a run placed on another of your PCs",
-    HANDOVER_SENDER: "a turn gone on on another of your logins",
-}
+SYSTEM_SENDERS: dict[str, str] = PLACE_RULES.system_senders
 
 
 def limit_resume_at(run: AgentRun, *, now: float | None = None) -> float | None:

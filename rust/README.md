@@ -8,12 +8,28 @@ its answer is the one Python would give; every other command line, and every dou
 |---|---|
 | `--version`, `-v` | the front, as Python says it (`galaius client X`; Python when the output cannot be written) |
 | `agents wait ID… [--timeout S]` | the front while it waits, then Python (same process) says the result |
+| `agents list [--session-id ID \| --all-sessions] [--since 6h\|all] [--limit N]` | the front, below |
+| `agents events ID [--limit N]` | the front, below |
 | `line wait RUN_ID GATES PYTHON` (galaius's own) | the waiter holding a queued spawn's place, below |
 | `line gate RUN_ID GATES` (diagnostic) | what the line's gates answer now: `starts`, `places` or `memory` |
 | `hub serve TOKEN GATES PYTHON [OOM_SCORE]` (galaius's own) | this computer's dispatcher where asked for, below |
 | `mcp relay ENDPOINT [CARRIED]` (galaius's own) | one MCP client's side of the shared server where asked for, below |
 | `hub park STATE GATES PYTHON` (galaius's own) | the Python dispatcher while it only waits, below |
 | everything else | Python |
+
+## The short commands
+
+`agents list` and `agents events` read the registry's files and print what the Python command prints, byte for byte
+(`agents::Short`). `galaius` typed or run by an agent is this program where `native_commands` is on (off by default) and
+the program starts: the launcher is pointed at it as at a runtime, at each update check and as the setting changes. What
+the front cannot prove is a `Doubt`, and the whole command is Python's: a run cut short or still to settle (Python writes
+what it finds), a spawn in line, a run galaius did not start, a date for `--since`, an empty listing, an ending whose
+report the asking run may be owed, a setting it knows at its default only. `GALAIUS_FRONT_WHY=1` says why on stderr. A
+fault of the program itself hands the command over too.
+
+Differences that remain: a run's ending read by an older release's reader is shown as that reader said it until a Python
+listing reads it again; `agents events` reads the copy of a run's stream its keeper brings up to date several times a
+second, so for a run at work it may be a second behind; the scope a run's command lives in is not noted on its record.
 
 ## The line
 

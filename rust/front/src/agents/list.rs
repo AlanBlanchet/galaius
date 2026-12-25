@@ -16,12 +16,6 @@ use crate::wait::{config_folder, configured};
 
 /// `Config.agent_waiting_flag_minutes`, known here at its default only.
 const FLAG_SETTING: &str = "agent_waiting_flag_minutes";
-const FLAG_SECONDS: f64 = 5.0 * 60.0;
-/// `spawn_line.ITS_AGENTS`, `ASIDE`, `RESTING`, `WAITED_NAMED_MAX`.
-const ITS_AGENTS: &str = "ses agents";
-const ASIDE: &str = "attend ses agents, place rendue";
-const RESTING: &str = "dort dans un sleep, place rendue";
-const WAITED_NAMED_MAX: usize = 3;
 const LIMIT: usize = 100;
 /// How much of what a run last said a row shows.
 const SAID_CHARS: usize = 60;
@@ -152,9 +146,9 @@ impl<'a> Waiting<'a> {
     fn said(&self, run: &Run) -> Sure<Option<String>> {
         let Some(away) = self.at_work.aside(&run.run_id) else { return Ok(None) };
         Ok(match away.entry {
-            None => away.free.then(|| RESTING.to_owned()),
-            Some(entry) if self.now - entry.carried_start() >= FLAG_SECONDS => Some(self.flagged(entry)?),
-            Some(_) => away.free.then(|| ASIDE.to_owned()),
+            None => away.free.then(|| RULES.resting_said.clone()),
+            Some(entry) if self.now - entry.carried_start() >= RULES.waiting_flag_minutes * 60.0 => Some(self.flagged(entry)?),
+            Some(_) => away.free.then(|| RULES.aside_said.clone()),
         })
     }
 
@@ -166,9 +160,9 @@ impl<'a> Waiting<'a> {
                 pending.push(short_id(run_id));
             }
         }
-        let named = pending[..pending.len().min(WAITED_NAMED_MAX)].join(", ");
-        let more = if pending.len() > WAITED_NAMED_MAX { format!(" +{}", pending.len() - WAITED_NAMED_MAX) } else { String::new() };
-        let whom = if named.is_empty() { ITS_AGENTS.to_owned() } else { named + &more };
+        let named = pending[..pending.len().min(RULES.waited_named_max)].join(", ");
+        let more = if pending.len() > RULES.waited_named_max { format!(" +{}", pending.len() - RULES.waited_named_max) } else { String::new() };
+        let whom = if named.is_empty() { RULES.its_agents.clone() } else { named + &more };
         Ok(format!("attend {whom} depuis {:.0} min", (self.now - entry.carried_start()) / 60.0))
     }
 }

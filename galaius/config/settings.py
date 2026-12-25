@@ -432,7 +432,7 @@ class Config(BaseSettings):
     # comes over it. Read as the link starts; a native link that died is left aside for an hour (`galaius.machine.connection.link.behind`).
     native_machine_link: bool = False
     # `galaius` typed or run by an agent is the native program (`rust/front`) of the active runtime: it answers the short commands it can
-    # prove it answers alike (`agents list`) and hands every other command line to the Python one. Read as the launcher is pointed at a runtime
+    # prove it answers alike (`agents list`, `agents events`) and hands every other command line to the Python one. Read as the launcher is pointed at a runtime
     # (`RuntimeStore.follow`): at each update check, and as this setting changes.
     native_commands: bool = False
     vlm_max_dim: int = VLM_MAX_DIM_DEFAULT
@@ -470,7 +470,7 @@ class Config(BaseSettings):
                                                    "advocate", "generalizer", "teacher", "threat-modeler")
     # Minutes a run's only activity may be waiting on other runs (`galaius agents wait`) before the run list flags it
     # (« attend 83da9bab depuis 14 min »): waiting on another agent, a run ends its turn and the reply resumes it.
-    agent_waiting_flag_minutes: Annotated[float, Field(gt=0)] = 5.0
+    agent_waiting_flag_minutes: Annotated[float, Field(gt=0)] = PLACE_RULES.waiting_flag_minutes
     # Seconds between two such waits of a run within which the second carries on the first's start (a loop of short waits).
     agent_waiting_gap_seconds: Annotated[float, Field(ge=0)] = PLACE_RULES.waiting_gap_seconds
     # How old a message may be for the sweep that hands a message pending behind a dispatcher a power-off took to a dispatcher again

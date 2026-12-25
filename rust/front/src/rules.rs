@@ -1,5 +1,6 @@
 //! `galaius/data/place_rules.json`, the file the Python CLI reads its rules from, built into this program.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
@@ -55,11 +56,17 @@ pub struct PlaceRules {
     pub wait_default_timeout: f64,
     pub aside_state: String,
     pub aside_grace_seconds: f64,
+    pub waiting_flag_minutes: f64,
+    pub waited_named_max: usize,
+    pub its_agents: String,
+    pub aside_said: String,
+    pub resting_said: String,
     pub rest_seconds: f64,
     pub rest_shells: Vec<String>,
     pub rest_program: String,
     pub line: LineRules,
     pub hub: HubRules,
+    pub system_senders: HashMap<String, String>,
     pub front_wait_variable: String,
     pub settings_read_at_default: Vec<String>,
 }

@@ -102,15 +102,15 @@ from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
 STUCK = "chaque place est tenue par une équipe dont une run attend ici ; si elles s'attendent, arrêtez-en une"
 #: Said of a run set aside (`SpawnLine.aside`) whose place is free, where its activity line would be (`agents list`).
 #: Whom a run waits on when its wait names none (a deploy's), in its run list line.
-ITS_AGENTS = "ses agents"
+ITS_AGENTS = PLACE_RULES.its_agents
 #: The runs a waiting run's line names at most, the rest counted (`Aside.said`): the line keeps its « depuis N min ».
-WAITED_NAMED_MAX = 3
-ASIDE = f"attend {ITS_AGENTS}, place rendue"
+WAITED_NAMED_MAX = PLACE_RULES.waited_named_max
+ASIDE = PLACE_RULES.aside_said
 #: How long after stepping aside a run's agent may still write (the call it waits in, flushed) and stay aside (`Aside.stands_aside`).
 ASIDE_GRACE_SECONDS = PLACE_RULES.aside_grace_seconds
 #: How long a run's agent writes nothing, its tool call only a `sleep`, before its place is given back (`SpawnLine._resting`).
 REST_SECONDS = PLACE_RULES.rest_seconds
-RESTING = "dort dans un sleep, place rendue"
+RESTING = PLACE_RULES.resting_said
 #: How long a spawn that could not start stays readable (`agents list`, `agents events`) before it is forgotten.
 FAILED_KEPT_SECONDS = 24 * 3600.0
 #: How much of a lost spawn's task its parent's message quotes (`SpawnLine.report_lost`).

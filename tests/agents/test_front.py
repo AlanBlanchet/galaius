@@ -427,6 +427,32 @@ def test_a_run_waiting_on_its_agents_is_listed_as_python_lists_it(both):
 
 
 @native
+def test_what_a_run_has_been_doing_reads_the_same(both):
+    """Its tools, words and messages, those of galaius itself and of a session of his own included; an ending is Python's: the run asking
+    may be owed the report. A copy of its stream older than the stream is too."""
+    def scene(computer: Computer, program: str):
+        computer.at_work("lead", agent="main", name="main")
+        computer.at_work("eng-00001", agent="backend-engineer", parent_run_id="lead", name="backend-engineer")
+        said = [{"type": "assistant", "message": {"content": [part]}} for part in (
+            {"type": "text", "text": "Reading  the\nbrief — ça va"}, {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}, {"type": "text", "text": "x" * 300})]
+        reg.raw_events_path("eng-00001").write_text("".join(json.dumps(line) + "\n" for line in said))
+        for index, sender in enumerate(("lead", reg.PERSON_SENDER, reg.SILENCE_SENDER, f"{reg.session_sender('0123456789abcdef')}")):
+            reg.record_message_event_locked(from_run=sender, to_run="eng-00001", text=f"message {index} " + "é" * 90, event_id=f"m{index}")
+        reg.read_events("eng-00001")   # what keeps the copy of a run at work current
+        return [answered_here(computer, program, "agents", "events", *arguments) for arguments in (("eng-00001",), ("eng", "--limit", "2"))]
+
+    whole, few = both(scene)
+    assert whole[0] == few[0] == 0 and "using Bash" in whole[1] and "← main: message 0" in whole[1] and "← the silent-run watch" in whole[1] and "session 01234567" in whole[1], whole
+    assert few[1].count("\n") == 2
+
+    def ended(computer: Computer, program: str):
+        computer.ended("rev", "Verdict: PASS.", agent="code-reviewer")
+        return computer.said(computer.start(program, "agents", "events", "rev"))
+
+    assert "Verdict: PASS." in both(ended)[1]
+
+
+@native
 @pytest.mark.parametrize("arguments", [("--session-id", "nobody"), ("--since", "yesterday"), ("--foreign",), ("--limit", "-1"), ()])
 def test_a_listing_the_front_cannot_prove_is_python_s(both, arguments: tuple[str, ...]):
     both(lambda computer, program: computer.said(computer.start(program, "agents", "list", *arguments)))

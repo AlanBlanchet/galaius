@@ -85,6 +85,13 @@ class PlaceRules(BaseModel):
     aside_state: str
     #: How long after stepping aside a run's agent may still write (the call it waits in, flushed) and stay aside.
     aside_grace_seconds: float
+    #: `Config.agent_waiting_flag_minutes`' default: past it the run list names the runs waited on, at most `waited_named_max` of them.
+    waiting_flag_minutes: float
+    waited_named_max: int
+    #: What the run list says of a run whose place is free: naming no run it waits on, waiting on its agents, only sleeping.
+    its_agents: str
+    aside_said: str
+    resting_said: str
     #: A run whose agent wrote nothing this long while its tool shells (`rest_shells`) only run `rest_program` gives its
     #: place back.
     rest_seconds: float
@@ -92,6 +99,8 @@ class PlaceRules(BaseModel):
     rest_program: str
     line: LineRules
     hub: HubRules
+    #: Who sends a message for galaius itself: its id, and how a reader names it (`registry.SYSTEM_SENDERS`).
+    system_senders: dict[str, str]
     #: The variable the front hands the wait it turns into what it must know in (`handback.FrontWait`).
     front_wait_variable: str
     #: The settings the front knows at their defaults only: a PC setting one has its waits served here.
