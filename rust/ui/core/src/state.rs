@@ -266,8 +266,9 @@ impl State {
         match event {
             Event::SignedIn(bootstrap) => {
                 self.phase = Phase::Ready;
-                if self.workspace.as_deref() != Some(bootstrap.current_workspace_id.as_str()) {
-                    // A snapshot of another workspace (or account) is not his list here.
+                let same = self.account.as_ref().is_some_and(|account| account.account_id == bootstrap.account.account_id);
+                if !same || self.workspace.as_deref() != Some(bootstrap.current_workspace_id.as_str()) {
+                    // What another account was shown, or another workspace's list, is not his here.
                     self.conversations.clear();
                     self.total = None;
                     self.held.clear();
@@ -861,21 +862,24 @@ mod tests {
         let mut state = State::starting(Some(snapshot));
         assert_eq!((state.phase.clone(), state.conversations.len(), texts(&state), state.history.clone()), (Phase::Ready, 2, vec!["hello"], History::From(42)));
         assert_eq!(state.live, Live::Opening);
+        let account = |id: &str| Account { account_id: id.into(), email: "x@example.com".into(), display_name: None, locale: None };
         let bootstrap = |workspace: &str| Bootstrap {
-            account: Account { account_id: "x".into(), email: "x@example.com".into(), display_name: None, locale: None },
+            account: account("x"),
             workspaces: vec![],
             current_workspace_id: workspace.into(),
             csrf_token: String::new(),
             session_expires_at: Utc::now(),
         };
-        state.workspace = Some("w".into());
+        (state.workspace, state.account) = (Some("w".into()), Some(account("x")));
         assert_eq!(state.apply(Event::SignedIn(bootstrap("w"))), Effect::List { follow: Some("a".into()) });
         assert_eq!((state.selected.as_deref(), texts(&state)), (Some("a"), vec!["hello"]));
-        // Another workspace's snapshot is not shown as this one's list.
-        let mut other = State::starting(Some(first.snapshot()));
-        other.workspace = Some("w".into());
-        other.apply(Event::SignedIn(bootstrap("elsewhere")));
-        assert!(other.conversations.is_empty() && other.selected.is_none() && other.lines.is_empty());
+        // Another workspace's snapshot is not shown as this one's list, nor another account's in the same one.
+        for (workspace, id) in [("elsewhere", "x"), ("w", "y")] {
+            let mut other = State::starting(Some(first.snapshot()));
+            (other.workspace, other.account) = (Some("w".into()), Some(account(id)));
+            other.apply(Event::SignedIn(bootstrap(workspace)));
+            assert!(other.conversations.is_empty() && other.selected.is_none() && other.lines.is_empty());
+        }
         assert_eq!(State::starting(None).phase, Phase::Starting);
     }
 

@@ -42,17 +42,24 @@ pub struct Reads<P, C> {
     client: Client<P>,
     clock: C,
     workspace: String,
+    /// The account they are of, as it was known when they began.
+    owner: Option<String>,
     ahead: Rc<Ahead>,
 }
 
 impl<P: Platform, C: Clock> Reads<P, C> {
     pub fn new(client: Client<P>, clock: C, workspace: String) -> Self {
-        Self { client, clock, workspace, ahead: Rc::default() }
+        Self { owner: client.owner(), client, clock, workspace, ahead: Rc::default() }
     }
 
     /// The same reads, answered at once by what is kept of his: what a screen opens on before the server's answer.
     pub fn kept(&self) -> Self {
         Self { client: self.client.kept(), ..self.clone() }
+    }
+
+    /// Whether what `other` read may stand here: the same account's, of the same workspace.
+    pub fn is_as(&self, other: &Self) -> bool {
+        (&self.owner, &self.workspace) == (&other.owner, &other.workspace)
     }
 
     pub fn workspace(&self) -> &str {

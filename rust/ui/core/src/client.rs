@@ -168,6 +168,12 @@ impl Session {
         self.expires_at > Utc::now()
     }
 
+    /// A new sign-in, kept for the next start. Whoever it is of, nothing the one before was shown stays.
+    pub fn begin(&self, store: &impl Store, server: &Server) {
+        Self::end(store, server);
+        let _ = self.save(store, server);
+    }
+
     /// The session gone, and what the window showed with it: the next person signing in sees none of it.
     pub fn end(store: &impl Store, server: &Server) {
         Self::forget(store, server);
@@ -367,6 +373,11 @@ impl<P: Platform> Client<P> {
     /// The same, answered by what is kept of his alone, at once: an answer never kept is an error.
     pub fn kept(&self) -> Self {
         Self { kept_only: true, ..self.clone() }
+    }
+
+    /// Whose account it is, as far as it is known.
+    pub fn owner(&self) -> Option<String> {
+        self.shelf.borrow().as_ref().map(|shelf| shelf.owner().to_owned())
     }
 
     /// Whose it is: his answers are kept from now on.

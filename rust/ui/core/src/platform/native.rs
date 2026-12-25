@@ -118,6 +118,19 @@ impl Drop for Awaited {
     }
 }
 
+/// `folder` there, and open to its user alone: the names in it are his too.
+fn his_alone(folder: &std::path::Path) -> io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(folder)?.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(folder, PermissionsExt::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
 impl Transport for Native {
     fn call<T: Send + 'static>(&self, call: Call, read: impl FnOnce(Reply) -> Result<T, Error> + Send + 'static) -> Pending<Result<T, Error>> {
         let (done, answer) = oneshot::channel();
@@ -140,7 +153,9 @@ impl Store for Native {
     }
 
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
-        write_private(&path(key).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no settings folder"))?, bytes)
+        let path = path(key).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no settings folder"))?;
+        path.parent().map_or(Ok(()), his_alone)?;
+        write_private(&path, bytes)
     }
 
     fn remove(&self, key: &str) {
@@ -240,6 +255,20 @@ mod tests {
         std::fs::write(folder.join("Plan.pdf"), b"his").unwrap();
         assert_eq!(free_path(&folder, "Plan.pdf"), folder.join("Plan (1).pdf"));
         assert_eq!(free_path(&folder, ".."), folder.join("file"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_kept_is_in_a_folder_of_his_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("galaius-alone-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o775)).unwrap();
+        for folder in [folder.clone(), folder.join("a.kept")] {
+            his_alone(&folder).unwrap();
+            assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 

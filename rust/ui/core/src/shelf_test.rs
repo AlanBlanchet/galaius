@@ -1,6 +1,7 @@
 use std::io;
 
 use super::*;
+use crate::platform::Kept as _;
 
 /// What is kept, and how many times something was written.
 #[derive(Clone, Default)]
@@ -65,6 +66,16 @@ fn an_unchanged_answer_that_is_gone_is_asked_whole_the_next_time() {
     assert_eq!(slot.version().as_deref(), Some("v"));
     assert!(slot.taken(answer(UNCHANGED, "", None)).is_err());
     assert_eq!(slot.version(), None);
+}
+
+#[test]
+fn a_new_sign_in_starts_with_nothing_of_the_one_before() {
+    use crate::client::Session;
+    let (store, server) = (Memory::default(), Server::from("https://galaius.example"));
+    Shelf::of(store.clone(), &server, "me").slot("/projects", Language::English).taken(answer(200, "[]", None)).unwrap();
+    store.write(&crate::state::Snapshot::key(&server), b"{}").unwrap();
+    Session::of_page(&server).begin(&store, &server);
+    assert_eq!(store.0.lock().unwrap().0.keys().cloned().collect::<Vec<_>>(), [Session::key(&server)]);
 }
 
 #[test]

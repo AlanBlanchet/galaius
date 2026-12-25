@@ -1035,7 +1035,7 @@ impl<P: Place> Room for Entity<Sheet<P>> {
     fn dress(&self, ground: Ground, shown: bool, cx: &mut App) {
         self.update(cx, |sheet, cx| {
             // Another person holds nothing of the one before.
-            if sheet.ground.reads.as_ref().zip(ground.reads.as_ref()).is_some_and(|(held, now)| held.workspace() != now.workspace()) {
+            if sheet.ground.reads.as_ref().zip(ground.reads.as_ref()).is_some_and(|(held, now)| !held.is_as(now)) {
                 (sheet.data, sheet.errors, sheet.answered) = (P::Data::default(), HashMap::new(), HashMap::new());
                 sheet.readers.clear();
             }

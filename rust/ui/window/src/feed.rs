@@ -72,7 +72,7 @@ impl<T: Listed> Feed<T> {
 
     /// Read now, and `again` and again (else that once). Another person's rows are gone at once.
     pub fn follow(&mut self, reads: HisReads, again: bool, cx: &mut Context<Self>) {
-        if self.reads.as_ref().is_some_and(|held| held.workspace() != reads.workspace()) {
+        if self.reads.as_ref().is_some_and(|held| !held.is_as(&reads)) {
             self.rows = None;
         }
         self.stand(&reads, cx);

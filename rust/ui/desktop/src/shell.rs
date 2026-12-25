@@ -796,7 +796,9 @@ impl App {
                         cookies.iter().map(|(name, domain, value, _)| (name.as_str(), domain.as_deref(), value.as_str())),
                     );
                     if held == Some(token.as_str()) {
-                        self.keep(Some(session(&self.server, &token, &named)));
+                        let his = session(&self.server, &token, &named);
+                        his.begin(&Here::default(), &self.server);
+                        self.keep(Some(his));
                         self.signed_in(window, view);
                     }
                 }
