@@ -223,6 +223,11 @@ pub fn place(link: Option<&str>) -> Option<String> {
     .then(|| place.to_owned())
 }
 
+/// The word that opens the app on `place` (`word_place` reads it back).
+pub fn place_word(place: Option<&str>) -> String {
+    place.map_or_else(|| "galaius://open".to_owned(), |place| format!("galaius://open#{place}"))
+}
+
 /// The place a start's word asks for: `galaius://open#chat?run=…` (the menu entry and a plain `galaius://open` ask for none).
 pub fn word_place(word: &str) -> Option<String> {
     place(Some(word.strip_prefix("galaius://open")?.strip_prefix('#')?))
@@ -409,8 +414,9 @@ mod tests {
 
     #[test]
     fn a_starts_word_may_name_a_place() {
-        assert_eq!(word_place("galaius://open#chat?run=1b2c").as_deref(), Some("chat?run=1b2c"));
-        assert_eq!(word_place("galaius://open"), None);
+        for place in [Some("chat?run=1b2c"), None] {
+            assert_eq!(word_place(&place_word(place)).as_deref(), place);
+        }
         assert_eq!(word_place("galaius://elsewhere#chat"), None);
         assert_eq!(word_place("https://galaius.example"), None);
         assert_eq!(word_place(""), None);

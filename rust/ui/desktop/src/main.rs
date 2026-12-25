@@ -32,11 +32,12 @@ fn main() -> std::process::ExitCode {
         println!("galaius-desktop {}", update::VERSION);
         return std::process::ExitCode::SUCCESS;
     }
-    // A later version kept by the last start's update takes this start over.
-    update::hand_over();
     let server =
         if word.starts_with("http://") || word.starts_with("https://") { Server::from(&word) } else { Server::remembered().unwrap_or_else(Server::built_in) };
     let Ok(held) = instance::hold(&word) else { return std::process::ExitCode::SUCCESS };
+    // A later version kept by the last start's update takes this start over: only a start that is the app, since one that
+    // hands its word on never says it started well, and would have that version refused.
+    update::hand_over(&std::env::args_os().skip(1).collect::<Vec<_>>());
     match shell::run(server, held, rules::word_place(&word), started) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(why) => {
