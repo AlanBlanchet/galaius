@@ -8,10 +8,12 @@ fn column(room: &Room, pane: f32) -> (f32, f32) {
 
 #[test]
 fn closed_the_column_is_centred_and_never_wider_than_reading() {
-    assert_eq!(share(1600.0, false), Room { left: 420.0, right: 420.0, drawer: 0.0, over: false });
+    assert_eq!(share(1600.0, false), Room { left: 440.0, right: 440.0, drawer: 0.0, over: false });
     // Narrower than the column: the edges kept, the column fills the rest.
     let room = share(600.0, false);
     assert_eq!((room.left, room.reading(600.0)), (EDGE, 600.0 - 2.0 * EDGE));
+    // A phone's edges are thinner.
+    assert_eq!((share(390.0, false).left, share(390.0, false).reading(390.0)), (12.0, 366.0));
     // Degenerate panes never give a negative width.
     for pane in [0.0, 10.0, 47.0, -5.0] {
         for drawer in [false, true] {

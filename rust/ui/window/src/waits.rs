@@ -21,7 +21,7 @@ const LINE: f32 = 680.0;
 const KIND: f32 = 144.0;
 
 /// The mark of an item's kind.
-fn sign(item: &Waiting) -> IconName {
+pub(crate) fn sign(item: &Waiting) -> IconName {
     match item.what.as_str() {
         "mail" | "send" => IconName::Mail,
         "signature" => IconName::SquarePen,
@@ -49,7 +49,7 @@ impl Galaius {
         }
         groups.sort_by_key(|(project, _)| project.is_none());
         let empty = groups.is_empty() && news.is_empty();
-        let head = |words: String| div().text_size(size.body).line_height(size.body_line).font_weight(FontWeight::MEDIUM).text_color(colour.text_weak).child(words);
+        let head = |words: String| div().line_height(size.small_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_weak).child(words);
         let mut at = 0;
         let groups: Vec<_> = groups
             .into_iter()
@@ -62,7 +62,7 @@ impl Galaius {
                     None => named,
                 };
                 let chip = div().h(px(24.0)).min_w(px(24.0)).px(size.s8).rounded(size.radius_control).flex().items_center().justify_center().bg(colour.primary).text_color(colour.on_primary).font_weight(FontWeight::SEMIBOLD).child(count.to_string());
-                div().flex().flex_col().child(div().pb(size.s8).flex().items_center().gap(size.s8).child(named).child(chip)).children(items.iter().map(|item| {
+                div().flex().flex_col().child(div().pb(px(4.0)).flex().items_center().gap(size.s8).child(named).child(chip)).children(items.iter().map(|item| {
                     at += 1;
                     self.wait_line(at, item, kind(item, language).to_owned(), cx)
                 }))
@@ -113,7 +113,7 @@ impl Galaius {
             .id(("wait", at))
             .group("wait")
             .w_full()
-            .py(px(6.0))
+            .min_h(size.s32)
             .flex()
             .items_center()
             .gap(size.s4)

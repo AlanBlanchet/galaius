@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use galaius_ui_core::api::{Conversation, ItemKind, Request, Requests, RunState, Worker, Workers};
+use galaius_ui_core::api::{Conversation, Crew, ItemKind, Request, Requests, RunState, Worker, Workers};
 use galaius_ui_core::client::encode;
 use galaius_ui_core::lists::{Listed as _, Named};
 use galaius_ui_core::platform::Platform;
@@ -21,6 +21,8 @@ use crate::words::{fill, Language, Words as _};
 
 /// How often what stands beside a conversation is read again.
 const EVERY: Duration = Duration::from_secs(15);
+/// The role of the agent he talks to.
+const LEAD: &str = "main";
 /// The agents at work shown until he asks for every one.
 const WORKERS: usize = 3;
 
@@ -40,7 +42,7 @@ pub struct Beside {
 
 impl Beside {
     fn waiting(&self) -> usize {
-        self.workers.iter().filter(|worker| worker.state == Some(RunState::Waiting)).count()
+        self.workers.iter().filter(|worker| worker.stands() == Some(RunState::Waiting)).count()
     }
 }
 
@@ -54,7 +56,7 @@ impl Galaius {
     /// `project` opened: on its conversation, else where its first one starts.
     pub(crate) fn enter(&mut self, project: Named, cx: &mut Context<Self>) {
         self.read = None;
-        let main = roster::main(&project.id, &self.state.conversations).map(|row| (row.run_id.clone(), row.title.clone()));
+        let main = roster::main(&project.id, &self.state.conversations).map(|row| (row.open_as().to_owned(), row.title.clone()));
         self.state.project = Some(project.clone());
         if let Some((run, title)) = main {
             let opened = self.state.visit(run, title);
@@ -72,7 +74,7 @@ impl Galaius {
             let _ = view.update(cx, |view, cx| {
                 let waits = view.in_project && view.state.selected.is_none() && view.state.project.as_ref().is_some_and(|held| held.id == project.id);
                 if let Some(row) = roster::main(&project.id, &rows).filter(|_| waits).cloned() {
-                    let run = row.run_id.clone();
+                    let run = row.open_as().to_owned();
                     view.state.visiting = Some(row);
                     view.receive(galaius_ui_core::state::Event::Selected(run), cx);
                 }
@@ -98,23 +100,36 @@ impl Galaius {
                 let reads = view.reads.clone()?;
                 let open = view.state.selected_conversation();
                 let at_work = open.map(|open| open.at_work.clone()).unwrap_or_default();
-                let machine = open.and_then(|open| open.machine_id.clone()).filter(|_| !at_work.is_empty());
+                let machine = open.and_then(|open| open.machine_id.clone().or(open.host_id.clone()));
                 let workspace = reads.workspace().to_owned();
                 let requests = reads.ask(Requests { workspace: workspace.clone(), run: run.clone(), before: None });
-                Some((requests, machine.map(|machine| reads.ask(Workers { workspace, machine, runs: at_work }))))
+                let crew = {
+                    let run = run.clone();
+                    async move {
+                        if at_work.is_empty() {
+                            return Ok(Vec::new());
+                        }
+                        // Its PC says who works; one that does not answer: what the server keeps of them.
+                        if let Some(machine) = machine {
+                            if let Ok(workers) = reads.ask(Workers { workspace: workspace.clone(), machine, runs: at_work }).await {
+                                return Ok(workers);
+                            }
+                        }
+                        reads.ask(Crew { workspace, run }).await
+                    }
+                };
+                Some((requests, crew))
             }) else {
                 return;
             };
             if let Some((requests, workers)) = asked {
                 let requests = requests.await;
-                let workers = match workers {
-                    Some(workers) => workers.await,
-                    None => Ok(Vec::new()),
-                };
+                let workers = workers.await;
                 let told = view.update(cx, |view, cx| {
                     let beside = &mut view.beside;
                     beside.known = true;
-                    if let Ok(page) = requests {
+                    if let Ok(mut page) = requests {
+                        page.items.reverse();
                         // The ones read before these stay above them.
                         let first = page.items.first().map(|request| request.entry.at);
                         let kept = beside.asked.iter().take_while(|request| first.is_some_and(|first| request.entry.at < first)).cloned().collect::<Vec<_>>();
@@ -124,8 +139,16 @@ impl Galaius {
                         beside.asked = kept.into_iter().chain(page.items).collect();
                     }
                     if let Ok(mut workers) = workers {
-                        workers.retain(|worker| worker.state.is_some_and(|state| !state.ended()));
-                        workers.sort_by_key(|worker| worker.state == Some(RunState::Waiting));
+                        workers.retain(|worker| worker.stands().is_some_and(|state| !state.ended()));
+                        // The agent he talks to first, then the others in the order they began.
+                        let open = view.state.selected_conversation().cloned();
+                        let leads = |worker: &Worker| open.as_ref().is_some_and(|open| open.is(&worker.run_id));
+                        let going = open.as_ref().is_some_and(|open| !view.state.state_of(open, Utc::now()).ended());
+                        workers.retain(|worker| !leads(worker));
+                        workers.sort_by(|one, other| one.started_at.unwrap_or(0.0).total_cmp(&other.started_at.unwrap_or(0.0)));
+                        if let Some(open) = open.filter(|_| going) {
+                            workers.insert(0, Worker { run_id: open.open_as().to_owned(), name: String::new(), role: Some(LEAD.into()), task: beside.asked.last().map(|asked| asked.words.clone()), state: Some(RunState::Working), status: None, started_at: None, last_at: Some(open.moved_at().timestamp() as f64), label: None });
+                        }
                         beside.workers = workers;
                     }
                     cx.notify();
@@ -148,7 +171,8 @@ impl Galaius {
                     return;
                 }
                 match asked {
-                    Ok(page) => {
+                    Ok(mut page) => {
+                        page.items.reverse();
                         view.beside.earlier = page.next;
                         view.beside.asked.splice(0..0, page.items);
                     }
@@ -173,7 +197,7 @@ impl Galaius {
     }
 
     /// The project what is open belongs to.
-    fn its_project(&self, open: Option<&Conversation>, cx: &App) -> Option<Named> {
+    pub(crate) fn its_project(&self, open: Option<&Conversation>, cx: &App) -> Option<Named> {
         let named = |id: &String| self.project(id, cx).map(|project| Named { id: project.id, name: project.name });
         match open {
             Some(open) if !open.projects.is_empty() => open.projects.iter().find_map(named),
@@ -198,8 +222,8 @@ impl Galaius {
         let head = self.page_head(open.as_ref(), project.as_ref(), cx);
         let side = self.side;
         let id = project.as_ref().map(|project| project.id.clone());
-        let left = (side > px(0.0)).then(|| div().flex_none().w(side).h_full().pt(size.s16).pl(size.s24).child(self.waits_side(id.as_deref(), open.as_ref(), cx)));
-        let right = (side > px(0.0)).then(|| div().flex_none().w(side).h_full().pt(size.s16).pr(size.s24).child(self.asked_side(cx)));
+        let left = (side > px(0.0)).then(|| div().flex_none().w(side).h_full().pl(size.s24).child(div().w(side - size.s16).h_full().child(self.waits_side(id.as_deref(), open.as_ref(), cx))));
+        let right = (side > px(0.0)).then(|| div().flex_none().relative().left(-size.s16).w(side).h_full().pr(size.s16).child(self.asked_side(cx)));
         let middle = match (&self.read, &open, project) {
             (Some(read), ..) => read.clone().into_any_element(),
             (None, Some(_), _) => self.talk(window, cx),
@@ -237,6 +261,46 @@ impl Galaius {
             .into_any_element()
     }
 
+    /// The other pages of project `id`: each its name for a test, its icon, its word and its address.
+    fn pages(&self, id: &str) -> [(&'static str, IconName, &'static str, String); 4] {
+        let language = self.language;
+        let page = |rest: &str| format!("#chat?project={}&{rest}", encode(id));
+        [
+            ("meeting", IconName::Users, language.meeting(), page("meet=1")),
+            ("files", IconName::Folder, language.files(), page("files=")),
+            ("team", IconName::Bot, language.team(), page("team=1")),
+            ("settings", IconName::Settings, language.settings(), page("settings=1")),
+        ]
+    }
+
+    /// On a phone, over the box he writes in: the way back, what waits on him, and the project's other pages.
+    pub(crate) fn phone_keys(&self, project: Option<&Named>, cx: &mut Context<Self>) -> impl IntoElement {
+        let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
+        let waits = self.waiting.read(cx).waiting() > 0;
+        let tile = |key: Stateful<Div>| key.bg(colour.panel).border_1().border_color(colour.border_weak);
+        let pages = project.map(|project| self.pages(&project.id)).into_iter().flatten().map(|(id, icon, words, page)| self.glyph(id, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page)))));
+        let pages: Vec<_> = pages.collect();
+        div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(size.s8)
+            .child(tile(self.glyph("back", IconName::ArrowLeft, language.back())).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.back(cx))))
+            .child(
+                tile(div().id("for-you").h(px(36.0)).px(size.s8).flex().items_center().gap(size.s4).rounded(size.radius_control).cursor_pointer())
+                    .text_size(size.body)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colour.text_strong)
+                    .child(self.icon(IconName::Inbox, 16.0, colour.text_strong))
+                    .child(language.for_you())
+                    .when(waits, |key| key.child(div().size(px(8.0)).rounded_full().bg(colour.warning_strong)))
+                    .on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.show(crate::view::Screen::Home, cx))),
+            )
+            .child(div().flex_1())
+            .children(pages)
+    }
+
     /// The line atop: the way back, whose conversation it is, its other pages, and what is happening in it.
     fn page_head(&self, open: Option<&Conversation>, project: Option<&Named>, cx: &mut Context<Self>) -> impl IntoElement {
         let (size, colour, language) = (self.theme.size, self.theme.colour, self.language);
@@ -244,9 +308,9 @@ impl Galaius {
         let name = project.map(|project| project.name.clone()).or_else(|| open.map(|open| open.title.clone())).unwrap_or_default();
         // A conversation's own name is its ask's first words: the whole ask on hover.
         let asked = open.and_then(|open| whole_ask(&open.title, &self.state.lines).or_else(|| project.map(|_| open.title.clone())));
-        let tile = project.map(|project| self.tile(self.letters(&project.id, cx), self.project(&project.id, cx).and_then(|project| project.colour).as_deref(), 26.0));
+        let tile = project.map(|project| self.tile(self.letters(&project.id, cx), self.project(&project.id, cx).and_then(|project| project.colour).as_deref(), 24.0));
         let waits = self.waiting.read(cx).rows().iter().filter(|item| item.waits() && item.project.as_ref().map(|named| &named.id) == project.map(|project| &project.id)).filter(|item| project.is_some() || open.is_some_and(|open| item.anchor.as_ref().is_some_and(|anchor| open.is(&anchor.run)))).cloned().collect::<Vec<_>>();
-        let working = open.map_or(0, |open| open.at_work.len());
+        let working = if self.beside.known { self.beside.workers.len() } else { open.map_or(0, |open| open.at_work.len()) };
         let chip = |id: &'static str, tint: Rgba, words: String| {
             div().id(id).flex_none().h(px(24.0)).px(size.s8).flex().items_center().gap(size.s4).rounded_full().bg(colour.panel).border_1().border_color(colour.border_weak).text_size(size.caption).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(div().size(px(8.0)).rounded_full().bg(tint)).child(words)
         };
@@ -260,16 +324,16 @@ impl Galaius {
         };
         let first = waits.first().cloned();
         let waits = waits.len();
+        let words = |many: usize| if self.phone { fill(language.so_many_working(), many) } else { at_work_words(many, self.beside.waiting(), language) };
         div()
             .flex_none()
             .w_full()
-            .h(if self.phone { px(56.0) } else { size.head })
-            .px(size.s12)
+            .h(if self.phone { px(52.0) } else { size.head })
+            .px(px(10.0))
             .flex()
             .items_center()
             .gap(size.s4)
-            .when(self.phone, |head| head.bg(colour.panel).border_b_1().border_color(colour.border_weak))
-            .child(self.glyph("back", IconName::ArrowLeft, language.back()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.back(cx))))
+            .when(!self.phone, |head| head.child(self.glyph("back", IconName::ArrowLeft, language.back()).on_click(cx.listener(|view, _: &ClickEvent, _, cx| view.back(cx)))))
             .child(
                 div()
                     .id("name")
@@ -278,32 +342,36 @@ impl Galaius {
                     .flex()
                     .items_center()
                     .gap(size.s12)
-                    .children(tile)
-                    .child(div().min_w_0().truncate().text_size(size.body).line_height(size.body_line).font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name))
+                    .children(tile.filter(|_| !self.phone))
+                    .child(div().min_w_0().truncate().text_color(colour.text_strong).map(|words| if self.phone { words.text_size(size.heading).line_height(size.heading_line).font_family(self.theme.heading_font.clone()) } else { words.text_size(size.body).line_height(size.body_line).font_weight(FontWeight::SEMIBOLD) }).child(name))
                     .when_some(asked, |title, asked| title.tooltip(move |_, cx| cx.new(|_| Words(asked.clone(), px(0.0))).into())),
             )
             .when_some(project.filter(|_| !self.phone), |head, project| {
-                let page = |rest: &str| format!("#chat?project={}&{rest}", encode(&project.id));
-                let led = [("meeting", IconName::Users, language.meeting(), page("meet=1")), ("files", IconName::Folder, language.files(), page("files=")), ("team", IconName::Bot, language.team(), page("team=1"))];
+                let [led @ .., (settings, icon, words, page)] = self.pages(&project.id);
                 head.children(led.map(|(id, icon, words, page)| {
                     div().id(id).flex_none().h(px(36.0)).px(size.s8).flex().items_center().gap(size.s8).rounded(size.radius_control).cursor_pointer().hover(move |style| style.bg(colour.strong)).font_weight(FontWeight::BOLD).text_color(colour.text_strong).child(self.icon(icon, 20.0, colour.text_strong)).child(words).on_click(cx.listener(
                         move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page)),
                     ))
                 }))
-                .child(self.glyph("settings", IconName::Settings, language.settings()).on_click({
-                    let page = page("settings=1");
-                    cx.listener(move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page)))
-                }))
+                .child(self.glyph(settings, icon, words).on_click(cx.listener(move |view, _: &ClickEvent, _, _| view.here.open(&view.here.server().page(&page)))))
             })
-            .child(div().w(size.s16).flex_none())
+            .child(if self.phone { div().flex_1() } else { div().w(size.s16).flex_none() })
             .children(first.filter(|_| waits > 0).map(|first| {
                 chip("waits", colour.primary, language.counted(waits, language.one_waits(), language.many_wait())).cursor_pointer().hover(move |style| style.bg(colour.hover)).on_click(cx.listener(move |view, _: &ClickEvent, window, cx| {
                     view.lead(crate::board::Press::Read(Box::new(first.clone())), String::new(), window, cx);
                 }))
             }))
-            .when(working > 0, |head| head.child(chip("at-work", colour.primary, at_work_words(working, self.beside.waiting(), language))))
+            .when(working > 0, |head| head.child(chip("at-work", colour.primary, words(working))))
             .children(stands.map(|(tint, words)| chip("stands", tint, words)))
             .when(cut, |head| head.child(chip("live", live_tint, live).when_some(why, |chip, why| chip.tooltip(move |_, cx| cx.new(|_| Words(why.clone(), px(0.0))).into()))))
+    }
+
+    /// The face of an agent of `role`: its role's picture, else its letters.
+    pub(crate) fn role_face(&self, role: &str, name: &str, edge: f32) -> Div {
+        let Some(picture) = self.worn.role(role) else {
+            return self.face(role, roster::letters([(role, name)]).into_values().next().unwrap_or_default(), edge);
+        };
+        self.face(role, "", edge).child(img(picture).flex_none().size(px((edge * 0.62).round())))
     }
 
     /// What he asked here, and who works on it now.
@@ -316,10 +384,11 @@ impl Galaius {
             .iter()
             .enumerate()
             .map(|(at, request)| {
-                let going = request.state.as_deref() == Some("working");
+                // The last one asked is the one on screen.
+                let shown = at + 1 == beside.asked.len();
                 let (icon, tint) = match request.state.as_deref() {
                     Some("answered") => (IconName::Check, colour.text_weak),
-                    Some("working") => (IconName::RefreshCw, colour.primary_text),
+                    Some("working") => (IconName::RefreshCw, colour.text_weak),
                     Some("not_sent") => (IconName::TriangleAlert, colour.warning),
                     _ => (IconName::Minus, colour.text_weak),
                 };
@@ -328,11 +397,12 @@ impl Galaius {
                 div()
                     .id(("asked", at))
                     .h(px(28.0))
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(size.s4)
                     .cursor_pointer()
-                    .text_color(if going { colour.primary_text } else { colour.text })
+                    .text_color(if shown { colour.primary_text } else { colour.text })
                     .hover(|style| style.underline())
                     .tooltip(move |_, cx| cx.new(|_| Words(whole.clone(), px(0.0))).into())
                     .on_click(cx.listener(move |view, _: &ClickEvent, _, cx| view.to_request(moment, cx)))
@@ -348,25 +418,27 @@ impl Galaius {
             .enumerate()
             .map(|(at, worker)| {
                 let run = worker.run_id.clone();
-                let task = worker.task.clone().unwrap_or_default();
-                let letters = roster::letters([(worker.run_id.as_str(), worker.name.as_str())]).into_values().next().unwrap_or_default();
+                let role = worker.role.as_deref().unwrap_or(&worker.name);
+                let name = if role == LEAD { language.lead().to_owned() } else { worker.called() };
+                let task = worker.does().lines().next().unwrap_or_default().to_owned();
                 let moved = worker.last_at.or(worker.started_at).and_then(|at| DateTime::<Utc>::from_timestamp(at as i64, 0)).map(|at| since(at, now, language)).unwrap_or_default();
-                let opened = worker.name.clone();
+                let opened = name.clone();
                 div()
                     .id(("worker", at))
-                    .pb(size.s16)
+                    .h(px(67.0))
+                    .flex_none()
                     .flex()
-                    .gap(size.s8)
+                    .gap(size.s4)
                     .cursor_pointer()
                     .hover(|style| style.underline())
                     .on_click(cx.listener(move |view, _: &ClickEvent, window, cx| view.lead(crate::board::Press::Conversation(run.clone()), opened.clone(), window, cx)))
-                    .child(self.ringed(self.face(worker.role.as_deref().unwrap_or(&worker.name), letters, 24.0), None).size(px(24.0)).m_0())
+                    .child(self.ringed(self.role_face(role, &name, 20.0), 28.0, worker.stands()).ml(px(-2.0)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().flex().gap(size.s8).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(worker.name.clone())).child(div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(moved)))
-                            .child(div().truncate().text_color(colour.text).child(task.lines().next().unwrap_or_default().to_owned())),
+                            .child(div().flex().gap(size.s8).child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(colour.text_strong).child(name)).child(div().flex_none().text_size(size.caption).text_color(colour.text_weak).child(moved)))
+                            .child(div().truncate().text_color(colour.text).child(task)),
                     )
             })
             .collect();

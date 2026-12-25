@@ -21,7 +21,7 @@ pub fn lines<'a>(projects: &'a [Project], conversations: &'a [Conversation], wai
         .iter()
         .map(|project| Line { project, main: main(&project.id, conversations), waiting: waits(Some(&project.id), waiting) })
         .collect();
-    lines.sort_by_key(|line| std::cmp::Reverse(line.main.map(Conversation::moved_at)));
+    lines.sort_by_key(|line| (std::cmp::Reverse(line.main.map(Conversation::moved_at)), line.project.name.to_lowercase()));
     lines
 }
 
