@@ -738,10 +738,14 @@ def _tell(subject: str, news: str, why: str, link: str | None, files: tuple[str,
             posted = posted.model_copy(update={"files": read.files})
             reg.may_ask(run_id, posted)
             read.keep()
+            late = read.send()
             reg.ask_owner(run_id, posted)
     except (reg.QuestionRefused, ValueError, OSError) as refused:
         return f"ERROR: not told: {refused}."
-    return (f"Told the owner: news {posted.short}{f' with {len(posted.files)} file(s)' if posted.files else ''}, a card in his conversation and a notification on his devices. Keep working; a reply "
+    kept = "" if not posted.files else f" with {len(posted.files)} file(s), kept by Galaius (they open with this computer off)" if not late else f" with {len(posted.files)} file(s)"
+    left = "" if not late else (f" NOT kept by Galaius yet: {'; '.join(f'{name} ({why})' for name, why in late.items())}: until it has fetched them, by itself, they open "
+                                "only while this computer is on and connected.")
+    return (f"Told the owner: news {posted.short}{kept}, a card in his conversation and a notification on his devices.{left} Keep working; a reply "
             f"from him arrives later as a message opening « [question {posted.short}] ».")
 
 

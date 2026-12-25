@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager, suppress
@@ -26,6 +27,7 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, BinaryIO, ClassVar, Literal, NamedTuple, Self
 from unicodedata import category
 
+import httpx
 from docx import Document
 from galaius_core import ATTACHED_FILE_MAX, CREATE_FILE_TYPES, FILE_CONTENT_TYPES, FILE_KEY, KEPT_FILE_MAX, FileStory, HandedFile, NewsFile, file_key, key_suffix, project_hidden
 from docx.shared import Mm
@@ -657,6 +659,33 @@ class NewsFiles:
             reg.RunFiles.hand_to_web(self.run_id, [file.key for file in self.files])
         except (OSError, ValueError) as error:
             logger.warning("run %s: its news' files are not recorded as handed to the web: %s", self.run_id[:8], error)
+
+    #: How long a news waits for its files to reach Galaius, under the minute an agent CLI gives a tool; what is left goes on after it is told.
+    SENT_WITHIN: ClassVar[float] = 45.0
+
+    def send(self) -> dict[str, str]:
+        """Each file put in Galaius's own keeping, so it opens with this computer off: the name of each not there within `SENT_WITHIN`,
+        and why. One still on its way goes on being sent."""
+        from galaius.machine.connection.store import MachineFile   # noqa: PLC0415 — circular: the link's modules read this one's registry
+        from galaius.machine.projects.workspace_copy import WorkspaceRefused, WorkspaceTransfers   # noqa: PLC0415
+
+        late = {file.name: "still being sent" for file in self.files}
+
+        def sending() -> None:
+            for file in self.files:
+                try:
+                    link = MachineFile.read(MachineFile.default_config_path())
+                    WorkspaceTransfers(endpoint=link.endpoint, headers=link.authorization).push_file(file.key, reg.RunFiles.path(self.run_id, file.key))
+                except (OSError, ValueError, httpx.HTTPError, WorkspaceRefused) as error:
+                    logger.warning("run %s: its news' file %s is not kept by Galaius yet: %s", self.run_id[:8], file.key, error)
+                    late[file.name] = str(error) if isinstance(error, WorkspaceRefused) else "Galaius was not reached"
+                else:
+                    late.pop(file.name, None)
+
+        if self.files:
+            (sender := threading.Thread(target=sending, name="news-files", daemon=True)).start()
+            sender.join(self.SENT_WITHIN)
+        return dict(late)
 
 
 def open_kept(key: str, path: str, *, replace: bool) -> Written:
