@@ -40,7 +40,7 @@ def test_an_agent_is_paced_where_a_budget_is_set_and_the_program_does_it(monkeyp
 
 
 @pytest.mark.parametrize(("held", "paced"), [
-    ("", True), ("run-1", True), ("other, web-1", True), ("/work", True),
+    ("", True), ("run-1", True), ("other, web-1", True), ("/work", True), ("copies, run-1", True),
     ("run-2", False), ("web", False), ("/work/sit", False), ("other", False),
 ])
 def test_a_budget_for_some_runs_leaves_the_others_and_the_copies_alone(monkeypatch, held, paced):
@@ -51,7 +51,7 @@ def test_a_budget_for_some_runs_leaves_the_others_and_the_copies_alone(monkeypat
     waited = []
     monkeypatch.setattr(uploads.subprocess, "run", lambda argv, **_: waited.append(argv))
     assert (launcher._fenced(["claude"], None, provider_for("claude"), RUN) != ["claude"]) is paced
-    assert b"".join(uploads.copied(b"a copy")) == b"a copy" and bool(waited) is (held == "")
+    assert b"".join(uploads.copied(b"a copy")) == b"a copy" and bool(waited) is (held in ("", "copies, run-1"))
 
 
 COMMUNITY = CommunityAgent(entry=uuid4(), kind="agent", title="Reviewer", author="someone/agents", instructions="Review.", digest="0" * 64, nonce="n0nce")

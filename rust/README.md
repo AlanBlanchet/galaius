@@ -54,7 +54,7 @@ relay ends with its run. A run in a fence, or behind a proxy of the person's own
 paced; what an agent starts through ssh is not either, unless it goes `uploads through`
 (an ssh `ProxyCommand`), which any program that uploads over ssh can name
 (`galaius.host.uploads.ssh_options`). `agent_upload_for` names the conversations, runs and folders to hold: the other
-runs then send as if there were no budget, and so do the copies of conversations.
+runs then send as if there were no budget, and so do the copies of conversations unless it names `copies`.
 
 ## The line
 

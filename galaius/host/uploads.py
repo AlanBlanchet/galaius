@@ -28,6 +28,10 @@ def leave_relay() -> None:
             os.environ.pop(name, None)
 
 
+#: What `Config.agent_upload_for` names the copies of conversations by.
+COPIES = "copies"
+
+
 class Sender(NamedTuple):
     """The run an agent's command line belongs to, as its uploads are held (`paced`)."""
 
@@ -59,11 +63,11 @@ def _program(kbit: int, verb: str) -> str | None:
 
 def copied(body: bytes) -> Iterator[bytes]:
     """`body`, a copy kept elsewhere, piece by piece, so a slow line's time limit is each piece's and never the whole's; each within
-    the budget and behind all the runs', where it holds every run."""
-    from galaius.config.switches import setting  # noqa: PLC0415 - as above
+    the budget and behind all the runs', where it holds every run or names `COPIES`."""
+    from galaius.config.switches import listed, setting  # noqa: PLC0415 - as above
 
-    kbit = setting("agent_upload_kbit")
-    program = None if setting("agent_upload_for").strip() else _program(kbit, "turn")
+    kbit, held = setting("agent_upload_kbit"), listed(setting("agent_upload_for"))
+    program = _program(kbit, "turn") if not held or COPIES in held else None
     for at in range(0, len(body), PIECE):
         piece = body[at:at + PIECE]
         if program is not None:
