@@ -1,12 +1,14 @@
 //! `mcp serve`: this computer's galaius MCP server for one runtime, in front of the Python one (`galaius.server.shared`).  It
-//! answers each client's handshake and lists from the announcement the client's relay hands it, and connects it to the Python
-//! server, started if need be, at the first request that needs it.  Who calls is said by the client's hello and checked by
-//! the Python server, which gets that hello word for word: nothing here decides what a caller may do.
+//! answers each client's handshake and lists from the announcement the client's relay hands it, drives the client's own browser
+//! session (`super::browser`), and connects it to the Python server, started if need be, at the first request that needs it.
+//! Who calls is said by the client's hello.  The Python server checks it, given that hello word for word; a browser is opened
+//! here only for a caller the same checks let have one (`galaius.mcp.own_browser`), and for nobody they cannot tell.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::Permissions;
-use std::io::{BufRead, BufReader};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -14,17 +16,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::browser::own::{Opening, Own, Shown};
 use super::relay::{reading, say, Ahead, Endpoint, Event, Line, Relay, Side, HELLO};
 use crate::resident::{json as read_json, Resident};
 use crate::runtime::left_behind;
 
 /// How long a new connection has to say who calls.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
+/// Asks which pages a run's own sessions show here, instead of a hello (`endpoint.SharedEndpoint.shown_beside`).
+const SHOWN: &str = "galaius/shown";
 /// Between two tries at finding where the active runtime listens.
 const FOLLOW_EVERY: Duration = Duration::from_secs(60);
 /// A connection's thread holds one relay and no deep call.
@@ -40,6 +45,9 @@ pub struct McpServe {
     runtime: PathBuf,
     /// Prints the active runtime's endpoint once its server answers.
     follow: Vec<String>,
+    /// Prints what a caller's own browser is opened with, if it may have one here; empty: none is driven here.
+    #[serde(default)]
+    browser: Vec<String>,
     /// The memory score of a process every run depends on (`Ceiling.keep_shared`); None: the one it was started with.
     score: Option<i32>,
 }
@@ -69,10 +77,11 @@ struct Shared {
     clients: Mutex<HashMap<u64, Sender<Event>>>,
     /// The announcements held, one for all the clients told the same.
     announced: Mutex<HashMap<String, Weak<Ahead>>>,
+    shown: Arc<Shown>,
 }
 
 /// The lock's value whatever became of its last holder: each write here is one insert or one removal.
-fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+pub fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -90,6 +99,19 @@ impl Shared {
     }
 }
 
+/// Whether the other end is this user's: said by the kernel, whoever could open the socket.
+fn same_user(stream: &UnixStream) -> bool {
+    rustix::net::sockopt::socket_peercred(stream).is_ok_and(|peer| peer.uid == rustix::process::getuid())
+}
+
+/// The name of a connection's own browser session, as the Python server mints one (`core._mint_session_name`): short, and no
+/// other connection's.
+fn session_name(number: u64) -> String {
+    let mut hasher = DefaultHasher::new();
+    (std::process::id(), SystemTime::now(), number).hash(&mut hasher);
+    format!("caller-{:08x}", hasher.finish() as u32)
+}
+
 impl McpServe {
     /// One connection: its hello, then its relay until the client leaves.
     fn client(&self, stream: UnixStream, number: u64, shared: &Shared) -> std::io::Result<()> {
@@ -101,6 +123,10 @@ impl McpServe {
         }
         stream.set_read_timeout(None)?;
         let hello = Line::parsed(&raw);
+        if hello.method() == Some(SHOWN) {
+            let run = hello.body().remove("params").and_then(|params| params["run"].as_str().map(str::to_owned)).unwrap_or_default();
+            return writeln!(&stream, "{}", Value::from(shared.shown.of(&run)));
+        }
         let Some(Value::Object(mut caller)) = hello.body().remove("params").filter(|_| hello.method() == Some(HELLO)) else {
             return Err(std::io::Error::other(format!("expected {HELLO}")));
         };
@@ -108,11 +134,21 @@ impl McpServe {
         let own = caller.get("runtime").and_then(Value::as_str).and_then(|runtime| Path::new(runtime).canonicalize().ok());
         let ahead = announced.filter(|_| own.is_some_and(|own| self.runtime.canonicalize().is_ok_and(|ours| ours == own)));
         let ahead = ahead.and_then(|said| shared.announcement(&said));
-        caller.insert("rests".to_owned(), true.into());
         let (events, heard) = channel();
         reading(from, events.clone(), Event::Client);
         held(&shared.clients).insert(number, events.clone());
-        Relay::new(Side::Server, stream, caller.into(), self.python.clone(), ahead, events).serve(&heard);
+        let own = ahead.as_deref().filter(|_| !self.browser.is_empty() && same_user(&stream)).map(|ahead| {
+            let folder = Path::new(&self.socket).parent().unwrap_or(Path::new("/")).into();
+            let opening = Opening { asks: self.browser.clone(), shown: shared.shown.clone(), folder };
+            Own::new(session_name(number), caller.clone().into(), ahead, opening, events.clone())
+        });
+        caller.insert("rests".to_owned(), true.into());
+        if let Some(own) = &own {
+            caller.insert("session".to_owned(), own.name().into());
+        }
+        let mut relay = Relay::new(Side::Server, stream, caller.into(), self.python.clone(), ahead, events);
+        relay.own = own;
+        relay.serve(&heard);
         Ok(())
     }
 

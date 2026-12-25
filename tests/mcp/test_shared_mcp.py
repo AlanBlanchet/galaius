@@ -102,7 +102,8 @@ def endpoint(tmp_path, monkeypatch, relay):
     socket = tmp_path / "s" / "mcp.sock"
     python = {"socket": str(socket), "start": isolated_module("galaius.server.shared", str(socket)), "log": str(tmp_path / "server.log"), "ahead": None}
     if relay == "served":
-        native = SharedEndpoint.native_of(relay_module.Endpoint.parsed(python), str(FRONT), FRONT.parent.parent, isolated_module("galaius.mcp.endpoint"))
+        native = SharedEndpoint.native_of(relay_module.Endpoint.parsed(python), str(FRONT), FRONT.parent.parent, isolated_module("galaius.mcp.endpoint"),
+                                          isolated_module("galaius.mcp.own_browser"))
         yield {**native.dumped(), "start": [str(FRONT), "mcp", "serve", native.start[-1]], "python": python}
     else:
         yield python

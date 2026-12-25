@@ -15,7 +15,11 @@ _BADGE_W = 22
 _BADGE_H = 16
 _TEXT_CAP = 2000
 # In-page reader behind PageState.visible_text; its header says why not innerText (#128).
-_VISIBLE_TEXT_JS = (Path(__file__).parent / "js" / "visible_text.js").read_text()
+VISIBLE_TEXT_JS = (Path(__file__).parent / "js" / "visible_text.js").read_text()
+#: The focused element's tag, id and classes.
+FOCUS_JS = "[document.activeElement?.tagName, document.activeElement?.id, document.activeElement?.className]"
+#: The page's whole text on one line.
+PAGE_TEXT_JS = "() => (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim()"
 
 
 def ref_locator(ref: str) -> str:
@@ -148,7 +152,7 @@ async def _visible_text(page: Page, scoped: Locator | None) -> str:
     # Locator.evaluate hands the JS (element, arg), Page.evaluate (arg); the walker takes both.
     reader = page if scoped is None else scoped
     try:
-        text = await reader.evaluate(_VISIBLE_TEXT_JS, {"cap": _TEXT_CAP})
+        text = await reader.evaluate(VISIBLE_TEXT_JS, {"cap": _TEXT_CAP})
     except Exception:
         text = await (page.inner_text("body") if scoped is None else scoped.inner_text())
     return text[:_TEXT_CAP]
@@ -192,11 +196,7 @@ class PageState(BaseModel):
             visible_text = ""
 
         try:
-            props = await page.evaluate(
-                "[document.activeElement?.tagName,"
-                " document.activeElement?.id,"
-                " document.activeElement?.className]"
-            )
+            props = await page.evaluate(FOCUS_JS)
             tag, el_id, el_class = props
             focused_element = f"{tag}({el_id or el_class or ''})" if tag else None
         except Exception:

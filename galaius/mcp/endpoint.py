@@ -33,16 +33,33 @@ class SharedEndpoint:
         python = cls.python_of(runtime)
         if not switched("native_mcp_relay") or (native := front_beside(runtime.python)) is None or not answers(native, "mcp", "serve"):
             return python
-        return cls.native_of(python, native, runtime.path, [str(runtime.python), "-I", "-m", "galaius.mcp.endpoint"])
+        return cls.native_of(python, native, runtime.path, *([str(runtime.python), "-I", "-m", f"galaius.mcp.{module}"] for module in ("endpoint", "own_browser")))
 
     @staticmethod
-    def native_of(python: Endpoint, native: str, runtime: Path, follow: list[str]) -> Endpoint:
+    def _beside(python: str) -> str:
+        """The native server's socket, beside the Python one's."""
+        return str(Path(python).with_name(f"native-{Path(python).name}"))
+
+    @classmethod
+    def native_of(cls, python: Endpoint, native: str, runtime: Path, follow: list[str], browser: list[str]) -> Endpoint:
         """The program `native` serving in front of `python` (`rust/front`, `mcp serve`), in a socket of its own: a client that does not
-        use it still finds the Python one. `follow` prints where the active runtime's clients connect (`active_elsewhere`)."""
-        beside = Path(python.socket)
-        socket = str(beside.with_name(f"native-{beside.name}"))
-        server = {"socket": socket, "python": python.dumped(), "runtime": str(runtime), "follow": follow, "score": Ceiling.shared_score()}
+        use it still finds the Python one. `follow` prints where the active runtime's clients connect (`active_elsewhere`), `browser`
+        what a caller's own browser is opened with there, if it may have one (`own_browser`)."""
+        socket = cls._beside(python.socket)
+        server = {"socket": socket, "python": python.dumped(), "runtime": str(runtime), "follow": follow, "browser": browser, "score": Ceiling.shared_score()}
         return Endpoint(socket=socket, start=contained([native, "mcp", "serve", json.dumps(server)], shared=True), log=python.log, native=True)
+
+    @classmethod
+    def shown_beside(cls, run: str) -> list[str]:
+        """The addresses run `run`'s own browser sessions show in the native server of this runtime, if one listens."""
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as asked:
+                asked.settimeout(5)
+                asked.connect(cls._beside(cls.python_of(Runtime.own()).socket))
+                asked.sendall(json.dumps({"jsonrpc": "2.0", "method": mcp_relay.SHOWN, "params": {"run": run}}).encode() + b"\n")
+                return [url for url in json.loads(asked.makefile("rb").readline()) if isinstance(url, str)]
+        except (OSError, ValueError, AttributeError):   # none listens; no Unix sockets here
+            return []
 
     @classmethod
     def active_elsewhere(cls, store: RuntimeStore, wait: float) -> Endpoint | None:

@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{json, Map, Value};
 
+use super::browser::own::{Own, Taken, Told, TAKEN};
 use crate::process::leading;
 use crate::resident::{json as read_json, Resident};
 
@@ -140,7 +141,7 @@ impl Line {
     }
 
     /// Its id, typed: 1 and "1" are two requests.
-    fn key(&self) -> Option<String> {
+    pub fn key(&self) -> Option<String> {
         self.head.id.as_ref().map(Value::to_string)
     }
 
@@ -163,7 +164,7 @@ impl Line {
         Self::of(&body)
     }
 
-    fn answered(&self, result: &impl Serialize) -> Self {
+    pub fn answered(&self, result: &impl Serialize) -> Self {
         #[derive(Serialize)]
         struct Answer<'a, T> {
             jsonrpc: &'a str,
@@ -173,11 +174,11 @@ impl Line {
         Self::of(&Answer { jsonrpc: "2.0", id: &self.head.id, result })
     }
 
-    fn refused(&self, code: i32, message: &str) -> Self {
+    pub fn refused(&self, code: i32, message: &str) -> Self {
         Self::of(&json!({"jsonrpc": "2.0", "id": self.head.id, "error": {"code": code, "message": message}}))
     }
 
-    fn notice(method: &str, params: &Value) -> Self {
+    pub fn notice(method: &str, params: &Value) -> Self {
         Self::of(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
     }
 
@@ -205,7 +206,31 @@ pub struct Ahead {
     lists: BTreeMap<String, Box<RawValue>>,
 }
 
+/// A tool as a list tells of it.
+#[derive(Deserialize)]
+pub struct Tool {
+    pub name: String,
+    #[serde(rename = "inputSchema")]
+    schema: Value,
+}
+
+impl Tool {
+    /// Whether a parameter of its own is `default` when left out.
+    pub fn takes_default(&self, default: &str) -> bool {
+        self.schema["properties"].as_object().is_some_and(|taken| taken.values().any(|taken| taken["default"] == default))
+    }
+}
+
 impl Ahead {
+    pub fn tools(&self) -> impl Iterator<Item = Tool> {
+        #[derive(Deserialize)]
+        struct Tools {
+            tools: Vec<Tool>,
+        }
+        let listed = self.lists.get("tools/list").and_then(|list| serde_json::from_str::<Tools>(list.get()).ok());
+        listed.into_iter().flat_map(|listed| listed.tools)
+    }
+
     /// The file written for this relay alone, taken.
     fn taken(path: &str) -> Option<Self> {
         let read = std::fs::read(path).ok().and_then(|raw| serde_json::from_slice(&raw).ok());
@@ -252,6 +277,8 @@ pub enum Event {
     Server(u64, Option<Line>),
     /// Another runtime's server takes this client, at a moment a move loses nothing.
     Move(Endpoint),
+    /// Of the client's own browser session, driven here.
+    Own(Told),
 }
 
 /// Reads lines until their end, each one an event.
@@ -346,6 +373,8 @@ pub struct Relay<W> {
     /// Said to the client once it is served again.
     notice: Option<String>,
     crashes: Vec<Instant>,
+    /// The client's own browser session, where one can be driven here.
+    pub own: Option<Own>,
 }
 
 pub fn say(text: &str) {
@@ -375,6 +404,7 @@ impl<W: Write> Relay<W> {
             listing: None,
             notice: None,
             crashes: Vec::new(),
+            own: None,
         }
     }
 
@@ -408,6 +438,14 @@ impl<W: Write> Relay<W> {
                 Event::Server(_, None) => self.server_ended(),
                 Event::Move(next) => {
                     self.leave(&next);
+                    true
+                }
+                Event::Own(told) => {
+                    let (answer, python) = self.own.as_mut().map(|own| own.told(told)).unwrap_or_default();
+                    if let Some(answer) = answer {
+                        self.tell_client(&answer);
+                    }
+                    python.into_iter().for_each(|line| self.pass(line));
                     true
                 }
             };
@@ -518,16 +556,31 @@ impl<W: Write> Relay<W> {
                 return;
             }
         }
+        let taken = match &mut self.own {
+            Some(own) => own.takes(line),
+            None => Taken::Python(line),
+        };
+        let line = match taken {
+            Taken::Python(line) => line,
+            Taken::Answered(answer) => return self.tell_client(&answer),
+            Taken::Here => return,
+        };
         match self.phase {
-            Phase::Serving => self.deliver(line),
             Phase::Asleep | Phase::Opening if line.method() == Some("ping") => self.tell_client(&line.answered(&json!({}))),
-            Phase::Asleep if line.request() => {
-                self.held.push(line);
-                self.open();
-            }
             // Nothing asked here is still running: there is nothing it could be about.
-            Phase::Asleep => {}
-            _ => self.held.push(line),
+            Phase::Asleep if !line.request() => {}
+            _ => self.pass(line),
+        }
+    }
+
+    /// The server is to have `line`, once one serves.
+    fn pass(&mut self, line: Line) {
+        if matches!(self.phase, Phase::Serving) {
+            return self.deliver(line);
+        }
+        self.held.push(line);
+        if matches!(self.phase, Phase::Asleep) {
+            self.open();
         }
     }
 
@@ -538,6 +591,9 @@ impl<W: Write> Relay<W> {
             }
             self.tell_server(&line);
             self.pending.push(line);
+        } else if line.method() == Some(TAKEN) {
+            self.tell_server(&line);
+            self.pending.push(line); // until the call after it is answered: a server that rests instead has not read it
         } else if !line.answer() || line.key().is_some_and(|key| self.server_requests.remove(&key)) {
             self.tell_server(&line); // an answer for a connection that is gone goes nowhere
         }
@@ -546,6 +602,9 @@ impl<W: Write> Relay<W> {
     fn server_said(&mut self, line: Line) {
         if !line.request() && line.method() == Some(SWITCH) {
             if let Some(Ok(next)) = line.body().remove("params").map(serde_json::from_value::<Endpoint>) {
+                if self.own.as_ref().is_some_and(Own::busy) {
+                    return self.rest(); // its client stays here until its own browser session is over
+                }
                 if self.side == Side::Server && next.socket != self.endpoint.socket {
                     self.phase = Phase::Asleep; // what it did not run is sent again by the client's own relay
                     self.pending.clear();
@@ -560,11 +619,7 @@ impl<W: Write> Relay<W> {
             return;
         }
         if !line.request() && line.method() == Some(REST) {
-            self.phase = Phase::Resting;
-            if let Some(link) = &self.link {
-                let _ = link.shutdown(Shutdown::Both);
-            }
-            return;
+            return self.rest();
         }
         if line.answer() {
             let key = line.key();
@@ -585,11 +640,21 @@ impl<W: Write> Relay<W> {
             if ours {
                 return;
             }
-            self.pending.retain(|asked| asked.key() != key);
+            if let Some(answered) = self.pending.iter().position(|asked| asked.request() && asked.key() == key) {
+                let mut at = 0..;
+                self.pending.retain(|asked| at.next().is_some_and(|at| at != answered && (asked.request() || at > answered)));
+            }
         } else if line.request() {
             self.server_requests.extend(line.key());
         }
         self.tell_client(&line);
+    }
+
+    fn rest(&mut self) {
+        self.phase = Phase::Resting;
+        if let Some(link) = &self.link {
+            let _ = link.shutdown(Shutdown::Both);
+        }
     }
 
     fn handshake_done(&mut self, answer: Line) {
@@ -622,7 +687,8 @@ impl<W: Write> Relay<W> {
 
     /// The client goes on at `next`, told so while nothing of it runs here or behind.
     fn leave(&mut self, next: &Endpoint) {
-        if matches!(self.phase, Phase::Asleep) && self.held.is_empty() && self.pending.is_empty() {
+        let own = self.own.as_ref().is_some_and(Own::busy);
+        if matches!(self.phase, Phase::Asleep) && self.held.is_empty() && self.pending.is_empty() && !own {
             self.phase = Phase::Left;
             self.tell_client(&Line::notice(SWITCH, &json!(next)));
             if let Some(link) = self.link.take() {
@@ -634,6 +700,9 @@ impl<W: Write> Relay<W> {
     /// False: the relay ends.
     fn server_ended(&mut self) -> bool {
         self.link = None;
+        if let Some(own) = &mut self.own {
+            own.back();
+        }
         let waiting = std::mem::take(&mut self.pending);
         match std::mem::replace(&mut self.phase, Phase::Asleep) {
             // It ran nothing of what is still unanswered: that goes to the next one.
@@ -653,7 +722,7 @@ impl<W: Write> Relay<W> {
                 self.endpoint = next;
             }
             _ => {
-                for request in &waiting {
+                for request in waiting.iter().filter(|asked| asked.request()) {
                     self.tell_client(&request.refused(-32603, "galaius's MCP server connection dropped before answering; the call may or may not have run"));
                 }
                 let now = Instant::now();

@@ -31,13 +31,15 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from galaius.account.caller import Caller
 from galaius.agents.limits.ceiling import Ceiling, contained
+from galaius.browser.handover import HandedBrowser
+from galaius.browser.manager import session_name
 from galaius.config.switches import switched
 from galaius.config.user import UserConfig
 from galaius.mcp.endpoint import SharedEndpoint
-from galaius.mcp_relay import HELLO, REST, SWITCH, Endpoint
+from galaius.mcp_relay import HELLO, REST, SWITCH, TAKEN, Endpoint
 from galaius.host.processes import share_malloc_arenas
 from galaius.server import browser_sandbox
-from galaius.server.core import CONNECTION, _auto_session_names, _lifespan, _sessions, mcp
+from galaius.server.core import CONNECTION, _auto_session_name, _auto_session_names, _lifespan, _sessions, mcp
 from galaius.upgrade.store import Runtime, RuntimeStore
 
 _log = logging.getLogger("galaius.shared")
@@ -95,6 +97,8 @@ class Connection:
         self.inbound: anyio.abc.ObjectSendStream | None = None
         #: Its hello says it may be told to rest (`REST`), and when a message last went either way.
         self.rests, self.heard = False, time.monotonic()
+        #: The name of its own browser session, given by the native server, which drives one too (`_mint_session_name` else).
+        self.session: str | None = None
 
     def track(self, body: dict, inbound: bool) -> None:
         """Keep `in_flight` current with one message: a request opens its id on its side, an answer closes it."""
@@ -109,9 +113,10 @@ class Connection:
         return not self.in_flight
 
     def holds(self) -> bool:
-        """What a move would lose: its own browser session, or the sandbox display shared with others."""
+        """What a move would lose: its own browser session, what one closed for want of use opens again with, or the sandbox display
+        shared with others."""
         own = _auto_session_names.get(self)
-        return (own is not None and _sessions.peek(own) is not None) or browser_sandbox._sandbox is not None
+        return (own is not None and _sessions.holds(own)) or browser_sandbox._sandbox is not None
 
     async def hello(self, seconds: float) -> tuple[Caller, Path | None]:
         """Who calls, and the runtime the relay runs from (None from a relay that names none)."""
@@ -122,6 +127,7 @@ class Connection:
         if body.get("method") != HELLO:
             raise ValueError(f"expected {HELLO}, got {body.get('method')!r}")
         self.rests = body["params"].get("rests") is True
+        self.session = session_name(own) if (own := body["params"].get("session")) else None
         runtime = body["params"].get("runtime")
         return Caller.model_validate(body["params"]), (Path(runtime) if isinstance(runtime, str) and runtime else None)
 
@@ -159,8 +165,24 @@ class Connection:
                 except ValidationError as error:
                     await inbound.send(error)
                     continue
-                self.track(message.model_dump(by_alias=True, exclude_none=True), inbound=True)
+                body = message.model_dump(by_alias=True, exclude_none=True)
+                if body.get("method") == TAKEN and self.session is not None:
+                    await self.take(body.get("params") or {})
+                    continue
+                self.track(body, inbound=True)
                 await inbound.send(SessionMessage(message))
+
+    async def take(self, said: dict) -> None:
+        """The client's own browser session, driven by the native server until now, goes on here."""
+        self.heard = time.monotonic()
+        try:
+            handed = HandedBrowser.model_validate(said)
+        except ValidationError as error:
+            _log.warning("a browser session was handed over in a form this server does not read: %s", error)
+            return
+        if (own := _auto_session_name()) == handed.session:
+            await _sessions.close(own)
+            await _sessions.get(own).take(handed)
 
     async def _write(self, outbound) -> None:
         async with outbound:

@@ -66,6 +66,11 @@ SWITCH = "galaius/switch"
 #: The server's word to the native one in front of it (`rust/front`, `mcp serve`) that this connection was asked nothing for a while and
 #: holds nothing: it ends, and the next request opens another. Said only where the hello says `rests`.
 REST = "galaius/rest"
+#: That one's word that the client's own browser session, driven there until now, is this server's from here on
+#: (`galaius.browser.handover.HandedBrowser` in its params): said before the call that needs it.
+TAKEN = "galaius/browser"
+#: Asked of that one instead of a hello, with a `run` in its params: the addresses that run's own browser sessions show there.
+SHOWN = "galaius/shown"
 #: Prefix of the ids the relay gives its own requests (a replayed handshake, a confirmation).
 PRIVATE = "galaius-relay-"
 #: What of a relay's environment the server it starts keeps: who the user is, his desktop and the folders that
