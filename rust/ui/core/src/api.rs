@@ -744,6 +744,11 @@ impl Images {
         Self::at("workspace", id, LOGO_EDGE, self.workspace.get(id)?)
     }
 
+    /// Every one of them, by the id of whose it is: his organisations' first.
+    pub fn every(&self) -> Vec<(String, Bytes)> {
+        self.workspace.keys().map(|id| (id, self.logo(id))).chain(self.account.keys().map(|id| (id, self.photo(id)))).filter_map(|(id, picture)| Some((id.clone(), picture?))).collect()
+    }
+
     /// The photo of person `id`.
     pub fn photo(&self, id: &str) -> Option<Bytes> {
         Self::at("account", id, PHOTO_EDGE, self.account.get(id)?)

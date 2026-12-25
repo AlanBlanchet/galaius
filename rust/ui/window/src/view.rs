@@ -42,7 +42,7 @@ use crate::opened::{Did, Opened};
 use crate::output::Output;
 use crate::project::Beside;
 use crate::room::{self, Room as Share};
-use crate::sheet::view::Room;
+use crate::sheet::view::{Portraits, Room};
 use crate::shown::{self, Row};
 use crate::step;
 use crate::texts::Texts;
@@ -213,9 +213,8 @@ pub struct Galaius {
     pub(crate) finding: bool,
     choosing: bool,
     pub(crate) menu: bool,
-    /// His organisation's logo and his photo, where they have one.
-    pub(crate) logo: Option<Arc<Image>>,
-    pub(crate) photo: Option<Arc<Image>>,
+    /// The pictures his organisations and people have.
+    pub(crate) portraits: Portraits,
     /// As narrow as a phone; where the conversation's pane begins, and how wide what stands on each side of it is.
     pub(crate) phone: bool,
     pane_left: Pixels,
@@ -420,8 +419,7 @@ impl Galaius {
             finding: false,
             choosing: false,
             menu: false,
-            logo: None,
-            photo: None,
+            portraits: Portraits::default(),
             phone: false,
             pane_left: px(0.0),
             side: px(0.0),
@@ -499,12 +497,12 @@ impl Galaius {
         };
         view.rows_changed(true);
         view.recall_microphone();
-        #[cfg(not(target_family = "wasm"))]
         cx.observe(&view.waiting, |view, waiting, cx| {
             let mail = waiting.read(cx).rows().iter().any(|item| matches!(item.what.as_str(), "mail" | "send"));
             view.connectors.update(cx, |board, cx| board.mail_waits(mail, cx));
         })
         .detach();
+        #[cfg(not(target_family = "wasm"))]
         view.attend(window, cx);
         view.sign_in(false, cx);
         Self::hear_files(cx);
@@ -613,26 +611,33 @@ impl Galaius {
         cx.notify();
     }
 
-    /// His organisation's logo and his photo, where they have one.
+    /// The pictures of his organisations and people, where they have one.
     fn read_images(&mut self, reads: HisReads, cx: &mut Context<Self>) {
         let Some(account) = self.state.account.as_ref().map(|account| account.account_id.clone()) else { return };
         cx.spawn(async move |view, cx| {
             let Ok(images) = reads.ask(api::AllImages {}).await else { return };
-            let read = |of: Option<api::Bytes>| {
-                let asked = of.map(|of| reads.ask(of));
-                async move {
-                    let bytes = asked?.await.ok()?;
-                    Some(Arc::new(Image::from_bytes(files::format(&bytes)?, bytes)))
+            // His organisation's and his own first: the menu shows them.
+            let mut every = images.every();
+            every.sort_by_key(|(id, _)| id != reads.workspace() && *id != account);
+            let mut pictures = HashMap::new();
+            for (at, (id, picture)) in every.into_iter().enumerate() {
+                let read = reads.ask(picture).await.ok().and_then(|bytes| Some(Arc::new(Image::from_bytes(files::format(&bytes)?, bytes))));
+                pictures.extend(read.map(|picture| (id, picture)));
+                if at == 1 {
+                    let _ = view.update(cx, |view, cx| view.pictured(pictures.clone(), cx));
                 }
-            };
-            let (logo, photo) = (read(images.logo(reads.workspace())), read(images.photo(&account)));
-            let (logo, photo) = (logo.await, photo.await);
-            let _ = view.update(cx, |view, cx| {
-                (view.logo, view.photo) = (logo, photo);
-                cx.notify();
-            });
+            }
+            let _ = view.update(cx, |view, cx| view.pictured(pictures, cx));
         })
         .detach();
+    }
+
+    fn pictured(&mut self, pictures: HashMap<String, Arc<Image>>, cx: &mut Context<Self>) {
+        if *self.portraits != pictures {
+            self.portraits = Arc::new(pictures);
+            self.dress_rooms(cx);
+            cx.notify();
+        }
     }
 
     /// The colours his agents' faces are told apart by.

@@ -379,8 +379,10 @@ pub enum Face {
     Icon(IconName),
     /// A project's letters on its accent.
     Tile(String, Option<String>),
-    /// Someone's letters, the ground their key gives.
+    /// Someone's photo, else their letters on the ground their key gives.
     Person(String, String),
+    /// The picture an organisation gave itself, else the icon.
+    Own(String, IconName),
     /// An agent's role.
     Role(String, String),
     /// A service's own mark, else its name's letters.

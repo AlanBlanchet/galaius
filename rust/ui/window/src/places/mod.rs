@@ -93,7 +93,7 @@ impl Galaius {
     /// What the window gives its places.
     fn ground(&self) -> Ground {
         let me = self.state.account.as_ref().map(|account| account.account_id.clone()).unwrap_or_default();
-        Ground { here: self.here, theme: self.theme.clone(), worn: self.worn.clone(), language: self.language, reads: self.reads.clone(), me }
+        Ground { here: self.here, theme: self.theme.clone(), worn: self.worn.clone(), language: self.language, reads: self.reads.clone(), me, portraits: self.portraits.clone() }
     }
 
     /// Its theme, its language and what reads his workspace, given to each of its places.

@@ -55,6 +55,7 @@ galaius_ui_core::words! {
         one_agent: "{} agent", "{} agent";
         some_agents: "{} agents", "{} agents";
         here_nobody: "Aucun agent ne l’utilise", "No agent uses it";
+        instructions_of: "Instructions de {}", "{} instructions";
         in_tokens: "{} jetons", "{} tokens";
         used_by: "Utilisé par", "Used by";
         here_edit: "Modifier", "Edit";
@@ -253,7 +254,7 @@ fn prompts(on: &On<Library>, page: &mut Page<Library>) {
     });
     let search = Item::Field(Field { writing: Writing::Search, wide: 640.0, ..Field::new(FIND_PROMPT, "", language.find_prompt()) });
     page.parts.push(Part { title: language.prompts().into(), count: total, keys: sorts.collect(), items: vec![Item::Choice(String::new(), chips), search], shape: Shape::Plain, ..Part::default() });
-    let items: Vec<_> = found.iter().flat_map(|page| &page.items).map(|item| prompt_card(item, language)).collect();
+    let items: Vec<_> = found.iter().flat_map(|page| &page.items).map(|item| prompt_card(item, &data.book, language)).collect();
     let empty = !found.is_empty() && items.is_empty();
     let hint = if !empty { "" } else if asked.sought.is_empty() { language.no_prompt() } else { language.no_match() };
     page.parts.push(Part { items, shape: Shape::Cards(CARD), hint: hint.into(), waits: found.is_empty() && !on.errors.keys().any(|key| key.starts_with("prompts|")), ..Part::default() });
@@ -267,14 +268,24 @@ fn prompts(on: &On<Library>, page: &mut Page<Library>) {
     }
 }
 
-fn prompt_card(item: &Listed, language: Language) -> Item<Library> {
+/// What a prompt is called: an agent's own text by the agent, when only a program named it.
+fn called(key: Option<&PromptKey>, name: &str, book: &Book, language: Language) -> String {
+    let Some(key) = key else { return name.to_owned() };
+    let agent = || book.agents.iter().flatten().find(|agent| !agent.trial() && agent.prompt.as_ref().is_some_and(|own| own.key == *key));
+    match (key.called(name), agent()) {
+        (said, Some(agent)) if said != name.trim() => fill(language.instructions_of(), agent.called(language)),
+        (said, _) => said,
+    }
+}
+
+fn prompt_card(item: &Listed, book: &Book, language: Language) -> Item<Library> {
     let users = item.used_by.len();
     let users = if users > 0 { language.counted(users, language.one_agent(), language.some_agents()) } else { String::new() };
     let act = match &item.community_id {
         Some(id) => Act::go(entry_page(id)),
         None => item.address().map_or(Act::Rest, Act::Go),
     };
-    Item::Line(Line { title: item.name.clone(), words: vec![Word::quiet(fill(language.in_tokens(), tokens(item.tokens, language))), Word::quiet(users)], act, ..Line::default() })
+    Item::Line(Line { title: called(item.key.as_ref(), &item.name, book, language), words: vec![Word::quiet(fill(language.in_tokens(), tokens(item.tokens, language))), Word::quiet(users)], act, ..Line::default() })
 }
 
 fn write(on: &On<Library>) -> Over<Library> {

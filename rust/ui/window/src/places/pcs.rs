@@ -327,7 +327,7 @@ fn state(pc: &Pc, on: &On<Pcs>) -> Word {
         Stands::Stuck => Word::framed(Tone::Bad, language.stuck()),
         Stands::Connecting => Word::framed(Tone::Asks, language.joining()),
         Stands::NeverYet => Word::framed(Tone::Asks, language.never_yet()),
-        Stands::Offline => Word::framed(Tone::Quiet, pc.last_seen_at.map_or_else(|| language.offline().to_owned(), |at| fill(language.offline_since(), lasted((on.now - at).num_seconds().max(60), language)))),
+        Stands::Offline => Word::framed(Tone::Quiet, pc.last_seen_at.map_or_else(|| language.offline().to_owned(), |at| fill(language.offline_since(), off_for((on.now - at).num_seconds(), language)))),
     }
 }
 
@@ -409,9 +409,23 @@ fn away(on: &On<Pcs>, pc: &Pc) -> Option<Part<Pcs>> {
     Some(Part { items: vec![Item::Words(Word::of(Tone::Quiet, words)), Item::Keys(vec![Key::new(language.install_again(), Act::go(again)).icon(IconName::RefreshCw)])], ..Part::default() })
 }
 
+/// How long it has been off, to the nearest.
+fn off_for(seconds: i64, language: Language) -> String {
+    let minutes = ((seconds + 30) / 60).max(1);
+    let hours = (minutes + 30) / 60;
+    lasted(if minutes < 60 { minutes * 60 } else if hours < 48 { hours * 3600 } else { (hours + 12) / 24 * 86_400 }, language)
+}
+
+/// His conversations there, the newest of each project, and the ones no project holds.
+fn his_runs<'a>(on: &'a On<Pcs>, own: &'a Own) -> Vec<(Option<&'a Project>, &'a Conversation)> {
+    let mut told = HashSet::new();
+    let rows = own.runs.iter().flatten().filter(|run| !run.by_agents).map(|run| (run.projects.iter().find_map(|id| on.data.projects.iter().find(|project| project.id == *id)), run));
+    rows.filter(|(project, _)| project.is_none_or(|project| told.insert(&project.id))).collect()
+}
+
 fn runs(on: &On<Pcs>, pc: &Pc, own: &Own, name: &str) -> Part<Pcs> {
     let (language, id) = (on.language, &pc.machine.id);
-    let count = own.runs.as_ref().map(Vec::len);
+    let count = own.runs.as_ref().map(|_| his_runs(on, own).len());
     let keys = [
         (count.unwrap_or_default() > 0).then(|| Key::new(language.open(), open(id, Open::Runs)).icon(IconName::ChevronRight).small()),
         Some(Key::new(language.write_there(), Act::go(format!("{PROJECTS}&pc={}&on={}", encode(id), encode(name))))),
@@ -720,12 +734,11 @@ fn setup(on: &On<Pcs>, id: &str, own: &Own) -> Vec<Item<Pcs>> {
 /// The conversations there: a project's by its name, the others by their title.
 fn conversations(on: &On<Pcs>, own: &Own) -> Vec<Item<Pcs>> {
     let language = on.language;
-    let rows = own.runs.iter().flatten().map(|run| {
-        let project = run.projects.iter().find_map(|id| on.data.projects.iter().find(|project| project.id == *id));
+    let rows = his_runs(on, own).into_iter().map(|(project, run)| {
         let face = project.map_or(Face::Icon(IconName::MessageSquare), |project| Face::Tile(project.name.clone(), project.colour.clone()));
         let mut words = vec![crate::view::state_words(run.state, language).to_owned()];
-        words.extend(project.map(|project| project.name.clone()));
-        Item::Line(Line { face, title: run.title.clone(), words: vec![Word::quiet(words.join(" · "))], aside: vec![Word::quiet(ago(run.updated_at, on.now, language))], act: Act::Conversation(run.run_id.clone(), run.title.clone()), ..Line::default() })
+        words.extend(project.map(|_| run.title.clone()));
+        Item::Line(Line { face, title: project.map_or(&run.title, |project| &project.name).clone(), words: vec![Word::quiet(words.join(" · "))], aside: vec![Word::quiet(ago(run.updated_at, on.now, language))], act: Act::Conversation(run.run_id.clone(), run.title.clone()), ..Line::default() })
     });
     let rows: Vec<_> = rows.collect();
     if rows.is_empty() { vec![Item::Words(Word::quiet(language.no_runs()))] } else { rows }

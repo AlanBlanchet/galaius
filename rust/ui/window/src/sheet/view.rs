@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use chrono::Utc;
 use futures_util::FutureExt as _;
@@ -52,7 +53,11 @@ pub struct Ground {
     pub reads: Option<HisReads>,
     /// Who signed in.
     pub me: String,
+    /// The pictures people and organisations gave themselves, by their ids.
+    pub portraits: Portraits,
 }
+
+pub type Portraits = Arc<HashMap<String, Arc<Image>>>;
 
 enum Written {
     Line(Entity<InputState>),
@@ -449,7 +454,12 @@ impl<P: Place> Sheet<P> {
         Some(match face {
             Face::None => return None,
             Face::Icon(icon) => div().flex_none().w(px(edge)).flex().justify_center().child(self.icon(*icon, edge * 0.75, colour.text)).into_any_element(),
+            Face::Own(id, icon) => match self.ground.portraits.get(id) {
+                Some(picture) => img(picture.clone()).flex_none().size(px(edge)).rounded(px(6.0)).bg(rgb(0xffffff)).border_1().border_color(colour.border).object_fit(ObjectFit::Contain).into_any_element(),
+                None => self.icon(*icon, edge * 0.75, colour.text).into_any_element(),
+            },
             Face::Tile(name, accent) => self.tile(letters(name, name), accent.as_deref(), edge).into_any_element(),
+            Face::Person(key, _) if self.ground.portraits.contains_key(key) => img(self.ground.portraits[key].clone()).flex_none().size(px(edge)).rounded_full().object_fit(ObjectFit::Cover).into_any_element(),
             Face::Person(key, name) => self.face(key, letters(key, name), edge).into_any_element(),
             Face::Role(role, name) => match self.ground.worn.role(role) {
                 Some(picture) => self.face(role, "", edge).child(img(picture).flex_none().size(px((edge * 0.62).round()))).into_any_element(),
@@ -797,7 +807,8 @@ impl<P: Place> Sheet<P> {
         let refusal = self.refusal(page.keys.iter().map(|key| &key.act));
         let keys = self.keys(&page.keys, cx);
         let face = match &page.face {
-            Face::Icon(icon) if !trailed => Some(div().flex_none().size(size.tile).rounded_full().flex().items_center().justify_center().bg(colour.primary_ground).border_1().border_color(colour.border).child(self.icon(*icon, 20.0, colour.primary_text)).into_any_element()),
+            Face::Own(id, _) if self.ground.portraits.contains_key(id) => self.face_of(&page.face, f32::from(size.tile), cx),
+            Face::Icon(icon) | Face::Own(_, icon) if !trailed => Some(div().flex_none().size(size.tile).rounded_full().flex().items_center().justify_center().bg(colour.primary_ground).border_1().border_color(colour.border).child(self.icon(*icon, 20.0, colour.primary_text)).into_any_element()),
             face => self.face_of(face, 32.0, cx),
         };
         let tabs: Vec<_> = page
@@ -944,7 +955,7 @@ impl<P: Place> Render for Sheet<P> {
         self.draws += 1;
         self.enters.clear();
         let page = self.on(narrow, cx, P::page);
-        let edge = size.s16;
+        let edge = if narrow { size.s16 } else { size.s24 * 2.0 };
         let failed = self.failed("unread", cx);
         let head = self.head(&page, narrow, cx);
         // On a phone the list, or the one he chose in it.
@@ -969,7 +980,7 @@ impl<P: Place> Render for Sheet<P> {
                         .w_full()
                         .max_w(size.page + edge * 2.0)
                         .px(edge)
-                        .pt(if narrow { size.s16 } else { size.s24 })
+                        .pt(if narrow { size.s16 } else { size.s32 })
                         .pb(size.s32)
                         .flex()
                         .flex_col()
