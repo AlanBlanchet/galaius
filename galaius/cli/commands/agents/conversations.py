@@ -1,27 +1,24 @@
 """`agents search`, `read`, `send`, `retract`, `compact` and `resume`: find a conversation and say something into a run's."""
 
 import os
-import re
 import sys
 import time
 from pathlib import Path
 from typing import Annotated, TextIO
 from cyclopts import Parameter
-from galaius_core import AgentRefused, AttachedFile, HandedFile, MachineRefusal, RefusedLine, refusal_of, IMAGE_TYPES, Coded
+from galaius_core import AgentRefused, AttachedFile, HandedFile, MachineRefusal, refusal_of, IMAGE_TYPES, Coded
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
 from galaius.agents import registry as reg
 from galaius.agents.conversations import ConversationAnswers
-from galaius.agents.spawn_line import SpawnLine
+from galaius.agents.turns.commands import NotSent, refused_lines, send
 from galaius.cli.commands.agents.app import agents_app
 
 
 def _said_refused(sentence: str, refusal: MachineRefusal | None, *, file: TextIO | None = None) -> None:
     """A refusal said to whoever runs the command: its `ERROR:` line, then, typed, its reason as one `RefusedLine`."""
-    print(f"ERROR: {sentence}" if not sentence.startswith("ERROR: ") else sentence, file=file)
-    if refusal is not None:
-        print(RefusedLine(refusal=refusal).model_dump_json(), file=file)
+    print(refused_lines(sentence, refusal), file=file)
 
 
 @agents_app.command(name="search")
@@ -76,44 +73,20 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
     --message-id ID: the one id the message keeps end to end (the sender's own, e.g. a web outbox row): its transcript
     entry is recorded under it, and the same id sent again records and enqueues nothing.
     """
-    if message_id is not None and not re.fullmatch(r"[A-Za-z0-9._:-]{1,160}", message_id):
-        print("ERROR: --message-id takes 1 to 160 letters, digits, '.', '_', ':' or '-'.")
-        raise SystemExit(1)
+    def beside(live: str) -> dict[str, tuple]:
+        try:
+            media = reg.RunMedia.keep_files(live, image_paths) if image_paths else ()
+        except (OSError, ValueError) as error:
+            raise NotSent(f"--image takes an image file ({', '.join(kind.removeprefix('image/').upper() for _, kind, _ in IMAGE_TYPES)}): {error}") from error
+        try:
+            return {"media": media, "handed": _attached(live, attached) if attached else ()}
+        except (OSError, ValueError, AgentRefused) as error:
+            raise NotSent(f"--attached: {error}") from error
 
-
-    if reg.resolve_run_id(run_id) is None and (waiting := SpawnLine.here().describe(run_id)) is not None:
-        print(f"ERROR: {run_id} has not started ({waiting}); send once it runs.")
-        raise SystemExit(1)
-    if (refused := messaging.send_refusal(run_id, cross_project=cross_project)) is not None:
-        print(f"ERROR: {refused}")
-        raise SystemExit(1)
-    try:   # kept with the run the message reaches (`relations.live`), which opens them
-        media = reg.RunMedia.keep_files(relations.live(target), image_paths) if image_paths and (target := reg.resolve_run_id(run_id)) else ()
-    except (OSError, ValueError) as error:
-        print(f"ERROR: --image takes an image file ({', '.join(kind.removeprefix('image/').upper() for _, kind, _ in IMAGE_TYPES)}): {error}")
-        raise SystemExit(1)
-    try:
-        handed = _attached(relations.live(target), attached) if attached and (target := reg.resolve_run_id(run_id)) else ()
-    except (OSError, ValueError, AgentRefused) as error:
-        print(f"ERROR: --attached: {error}")
-        raise SystemExit(1)
-    try:
-        # A person's send waits a bounded time for the run (`messaging.PERSON_PATIENCE`) and watches its turn start without
-        # its lock: the web runs this command and gives it 60 s, past which it tells him « send timed out » with no reason
-        # (a run's record lock had been wedged for hours).
-        delivery = messaging.deliver_message(run_id, message, message_id=message_id, turn=agent_queue.MessageTurn(fyi=fyi, media=media, handed=handed))
-        refused = messaging.wait_for_start(delivery)
-    except reg.RecordBusy as busy:
-        print(f"ERROR: {busy}; the message was not recorded, send it again.")
-        raise SystemExit(1) from None
-    if refused is not None:
-        print(f"ERROR: the resumed turn did not start: {refused}")
-        raise SystemExit(1)
-    waiting = SpawnLine.here().waits(delivery.run_id) if delivery.state == "queued" else None
-    if delivery.state == "error":
-        _said_refused(delivery.text, delivery.refusal)
-        raise SystemExit(1)
-    print(f"{delivery.text} Its turn: {waiting}" if waiting else delivery.text)
+    printed = send(run_id, message, fyi=fyi, cross_project=cross_project, message_id=message_id, beside=beside)
+    print(printed.out, end="")
+    if printed.code:
+        raise SystemExit(printed.code)
 
 
 def _attached(run_id: str, named: list[str]) -> tuple[HandedFile, ...]:

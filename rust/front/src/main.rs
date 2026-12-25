@@ -9,7 +9,8 @@
 //! - `--version` / `-v`
 //! - `agents wait`: only the WAITING (a wait lives up to 10 minutes).  The moment the wait may be over, Python takes the
 //!   same process over, in this runtime, and says the result (`wait`).
-//! - `agents list`, `agents events`: read from the registry's files (`agents`).
+//! - `agents list`, `agents events`: read from the registry's files (`agents`); `agents send` and `agents spawn`:
+//!   asked of the computer's tool server (`agents::ask`).
 //! - galaius's own command lines, never typed (`resident`): `line wait` / `line gate`, the waiter holding a queued spawn's
 //!   place, which starts the Python full waiter only once its gates let the run start (`waiter`); `hub serve`, this
 //!   computer's dispatcher (`dispatch::hub`); `hub park`, the Python one while it only waits (`dispatch::park`); `mcp relay`, one MCP client's side of this
@@ -95,17 +96,8 @@ fn main() -> ExitCode {
             }
         }
         #[cfg(target_os = "linux")]
-        {
-            // A fault of this program (`panic = "abort"`) is one more doubt: nothing was printed yet, Python answers.
-            let (python, asked) = (runtime.clone(), argv.clone());
-            std::panic::set_hook(Box::new(move |_| {
-                let _ = python.exec_python(&asked, &[]);
-            }));
-            let answered = agents::shorts!(&argv; agents::list::List, agents::events::Events);
-            drop(std::panic::take_hook());
-            if let Some(code) = answered {
-                return code;
-            }
+        if let Some(code) = agents::shorts!(&argv, &runtime; agents::list::List, agents::events::Events, agents::send::Send, agents::spawn::Spawn) {
+            return code;
         }
         #[cfg(target_os = "linux")]
         if let Some(asked) = wait::Command::parse(&argv) {

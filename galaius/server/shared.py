@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from galaius.account.caller import Caller
 from galaius.agents.limits.ceiling import Ceiling, contained
+from galaius.agents.turns.commands import COMMAND
 from galaius.browser.handover import HandedBrowser
 from galaius.browser.manager import session_name
 from galaius.config.switches import switched
@@ -99,6 +100,8 @@ class Connection:
         self.rests, self.heard = False, time.monotonic()
         #: The name of its own browser session, given by the native server, which drives one too (`_mint_session_name` else).
         self.session: str | None = None
+        #: One command a native `galaius` asks instead of tools (`galaius.agents.turns.commands`), said in its hello.
+        self.command: object = None
 
     def track(self, body: dict, inbound: bool) -> None:
         """Keep `in_flight` current with one message: a request opens its id on its side, an answer closes it."""
@@ -128,6 +131,7 @@ class Connection:
             raise ValueError(f"expected {HELLO}, got {body.get('method')!r}")
         self.rests = body["params"].get("rests") is True
         self.session = session_name(own) if (own := body["params"].get("session")) else None
+        self.command = body["params"].get("command")
         runtime = body["params"].get("runtime")
         return Caller.model_validate(body["params"]), (Path(runtime) if isinstance(runtime, str) and runtime else None)
 
@@ -141,6 +145,8 @@ class Connection:
         token = CONNECTION.set(self)
         try:
             with caller.bound():
+                if self.command is not None:
+                    return await self.answer()
                 inbound, self_inbound = anyio.create_memory_object_stream[SessionMessage | Exception](0)
                 outbound, self_outbound = anyio.create_memory_object_stream[SessionMessage](0)
                 self.inbound = inbound
@@ -154,6 +160,25 @@ class Connection:
             if (own := _auto_session_names.pop(self, None)) is not None:
                 await _sessions.close(own)
             self.writer.close()
+
+    async def answer(self) -> None:
+        """The command its hello asks (`COMMAND`): `true`, then, once the client says to go on, what it prints as one line; `null` for one this
+        server does not take. A client that left first (it may have asked Python instead) has nothing done for it."""
+        try:
+            asked = COMMAND.validate_python(self.command)
+        except ValidationError:
+            asked = None
+        self.say(b"null" if asked is None else b"true")
+        if asked is None or not await self.reader.readline():
+            return
+        self.in_flight.add("command")   # until all it started is done here
+        try:
+            await asked.run(lambda printed: self.say(printed.model_dump_json().encode()))
+        finally:
+            self.in_flight.clear()
+
+    def say(self, line: bytes) -> None:
+        self.writer.write(line + b"\n")
 
     async def _read(self, inbound) -> None:
         async with inbound:

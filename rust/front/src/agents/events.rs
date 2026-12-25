@@ -6,7 +6,7 @@ use std::fmt::Write;
 use serde::Deserialize;
 
 use super::ledger::{Ledger, Run};
-use super::{caller, short_id, stream, Computer, Doubt, Options, Short, Sure};
+use super::{caller, short_id, stream, Computer, Doubt, Options, Printed, Short, Sure};
 use crate::folder::Stamp;
 use crate::records::{valid_id, RunRecord};
 use crate::rules::RULES;
@@ -104,7 +104,7 @@ impl Short for Events {
         valid_id(run).then(|| Self { run: (*run).to_owned(), limit: limit.max(1) }).filter(|asked| !asked.run.starts_with('-'))
     }
 
-    fn answer(&self, computer: &Computer) -> Sure<String> {
+    fn answer(&self, computer: &Computer) -> Sure<Printed> {
         let run_id = RunRecord::resolve_all(&computer.folder, std::slice::from_ref(&self.run)).and_then(|mut found| found.pop()).ok_or(Doubt("an id that names no one run"))?;
         let ledger = Ledger::one(&computer.folder, computer.now, &run_id)?;
         let run = ledger.get(&run_id)?.ok_or(Doubt("a run not on record"))?;
@@ -140,7 +140,7 @@ impl Short for Events {
         for event in shown {
             writeln!(out, "  {:11} {}", event.kind, event.summary(&run_id, &mut who)?).map_err(|_| Doubt("no room"))?;
         }
-        Ok(out)
+        Ok(out.into())
     }
 }
 

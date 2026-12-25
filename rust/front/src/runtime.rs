@@ -36,6 +36,12 @@ impl Runtime {
         Ok(Self { cli, root })
     }
 
+    /// The environment folder it is installed in.
+    #[cfg(target_os = "linux")]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Whether the Python CLI would run in this very runtime: nothing names another active one, and no handover to a
     /// newer one is unfinished.  Anything unreadable reads as "no": Python then decides.
     pub fn is_active(&self) -> bool {

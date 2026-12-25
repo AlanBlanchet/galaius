@@ -17,6 +17,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+ring = "0.17"
 rustix = { version = "1", features = ["event", "fs", "net", "process", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 signal-hook = { version = "0.3", default-features = false }

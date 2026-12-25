@@ -54,18 +54,23 @@ pub struct Endpoint {
     behind: Option<Box<Endpoint>>,
 }
 
+/// `folder` is this user's own, mode 0700, not a link: another user's could listen in its place and read every caller's
+/// environment.
+pub fn private(folder: &Path) -> io::Result<()> {
+    let info = std::fs::symlink_metadata(folder)?;
+    if !info.is_dir() || info.uid() != rustix::process::getuid().as_raw() || info.mode() & 0o077 != 0 {
+        let said = format!("{} is not a folder private to this user (yours, mode 0700, not a link): not using it", folder.display());
+        return Err(io::Error::other(said));
+    }
+    Ok(())
+}
+
 impl Endpoint {
-    /// The socket's folder, made when missing: this user's own, mode 0700, not a link (another user's could listen in its
-    /// place and read every caller's environment).
+    /// The socket's folder, made when missing.
     pub fn private_folder(&self) -> io::Result<()> {
         let folder = Path::new(&self.socket).parent().ok_or(io::ErrorKind::InvalidInput)?;
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-        let info = std::fs::symlink_metadata(folder)?;
-        if !info.is_dir() || info.uid() != rustix::process::getuid().as_raw() || info.mode() & 0o077 != 0 {
-            let said = format!("{} is not a folder private to this user (yours, mode 0700, not a link): not using it", folder.display());
-            return Err(io::Error::other(said));
-        }
-        Ok(())
+        private(folder)
     }
 
     /// A connection to the server, started first when nothing listens: one starter at a time, the others wait on its lock
@@ -789,7 +794,7 @@ fn first_answer(answer: &Line) -> Line {
 }
 
 /// This process, as its hello says it (`galaius.account.caller.Caller`) and the runtime it runs from.
-fn own_caller() -> Value {
+pub fn own_caller() -> Value {
     let environment: BTreeMap<String, String> =
         std::env::vars_os().map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned())).collect();
     let runtime = std::env::current_exe().ok().and_then(|own| Some(own.parent()?.parent()?.to_path_buf()));

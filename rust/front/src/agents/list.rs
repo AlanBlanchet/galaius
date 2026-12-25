@@ -6,7 +6,7 @@ use std::fmt::Write;
 use serde_json::Value;
 
 use super::ledger::{Ledger, Run};
-use super::{caller, short_id, Computer, Doubt, Options, Short, Sure};
+use super::{caller, short_id, Computer, Doubt, Options, Printed, Short, Sure};
 use crate::aside::Aside;
 use crate::places::AtWork;
 use crate::process::{self, Liveness};
@@ -60,7 +60,7 @@ impl Short for List {
         Some(Self { session: session.map(str::to_owned), all, within: within(said.value("--since").unwrap_or("24h"))?, limit })
     }
 
-    fn answer(&self, computer: &Computer) -> Sure<String> {
+    fn answer(&self, computer: &Computer) -> Sure<Printed> {
         if configured(&computer.home, &[FLAG_SETTING.to_owned()]) {
             return Err(Doubt("a setting it knows at its default only"));
         }
@@ -101,7 +101,7 @@ impl Short for List {
         if hidden > 0 {
             writeln!(out, "\n… {hidden} older runs not shown: --limit 0 for all, or `galaius conversation recent --since 7d`.").map_err(|_| Doubt("no room"))?;
         }
-        Ok(out)
+        Ok(out.into())
     }
 }
 

@@ -26,7 +26,8 @@ from galaius.agents.providers import (
 )
 from galaius.machine.peer import overflow
 from galaius.agents.run import run_agent
-from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine
+from galaius.agents.spawn_line import Spawn
+from galaius.agents.turns import commands
 from galaius.cli.commands.agents.app import agents_app
 from galaius.cli.commands.agents.providers import modes_by_provider
 
@@ -43,7 +44,7 @@ def _spawn_on_machine(machine: str, project: str | None, folder: str | None, tas
 
 #: How long a terminal launch watches its new agent for the vendor's own quota refusal, so the next ranked model
 #: takes over instead of a run dying at $0.00. The command has returned by then (`Detached`).
-CLI_QUOTA_WINDOW = 20.0
+CLI_QUOTA_WINDOW = commands.QUOTA_WINDOW
 
 
 async def _run_agent_for_cli(provider, task, **kwargs):
@@ -182,104 +183,39 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
         raise SystemExit(2)
 
     try:
-        with reg.session_context(session_id, parent_run_id=parent_run_id, cli_harness=True) as owner:
-            if owner is None:
-                print("Session unknown: pass --session-id for conversation-scoped listings.", file=sys.stderr)
-            if provider is not None:
-                provider_for(provider)  # an unknown name is refused here, never by a waiter later
-            spawn = Spawn.asked(
-                task=task, cwd=cwd or os.getcwd(), provider=provider, agent=agent, name=name, model=model,
-                permission_mode=permission_mode, image_paths=tuple(image_paths or ()),
-                agent_ref=AgentCatalog.reference(agent_id, agent_revision), delegate=delegate,
-                parent_run_id=parent_run_id, asker=asker, session_id=owner,
-                denied_tools=tuple(denied_tools or ()), provider_modes=modes_by_provider(provider_modes),
-                quota_window=quota_window,
-                fence=FenceSpec.model_validate_json(fence.read_text()) if fence is not None else None,
-                for_run=for_run, single=single, continues=continues, helper=helper, cross_project=cross_project,
-                community=started_from, fresh=fresh,
-            )
-            if (refused := spawn.naming_refusal()) is not None:
-                print(f"ERROR: {refused}", file=sys.stderr)
-                raise SystemExit(2)
-            handover = spawn.hand_over()
+        starts = commands.start(
+            commands.Said(out=print, err=lambda line: print(line, file=sys.stderr)),
+            task=task, cwd=cwd or os.getcwd(), provider=provider, agent=agent, name=name, model=model,
+            permission_mode=permission_mode, image_paths=tuple(image_paths or ()),
+            agent_ref=AgentCatalog.reference(agent_id, agent_revision), delegate=delegate,
+            parent_run_id=parent_run_id, asker=asker, session_id=session_id,
+            denied_tools=tuple(denied_tools or ()), provider_modes=modes_by_provider(provider_modes),
+            quota_window=quota_window,
+            fence=FenceSpec.model_validate_json(fence.read_text()) if fence is not None else None,
+            for_run=for_run, single=single, continues=continues, helper=helper, cross_project=cross_project,
+            community=started_from, fresh=fresh,
+        )
+        if starts is None:
+            return
+        caller, detaches = Caller.current(), Detached.possible()
 
-            def forget_others(keep: str) -> None:
-                if forgotten := spawn.forget_peers(keep):
-                    print(f"Forgot {', '.join(reg.short_id(run_id) for run_id in forgotten)}: one {agent or 'agent'} of the role in this conversation (--single).")
-            # The hand-over's sentence on stdout too: a caller capturing only stdout sees why it was (not) continued; the run id
-            # stays the last line.
-            if isinstance(handover, Continued):
-                print(handover.sentence())
-                forget_others(handover.run.run_id)
-                print(handover.run.run_id)
-                return
-            if handover.why:
-                print(handover.why)
-            line = SpawnLine.here()
-            admission = line.enter(spawn)
-            if admission.ahead is not None:   # held here: another PC with a free place may take it (`overflow`)
-                taken, why = overflow.take(line, admission, spawn)
-                if isinstance(taken, overflow.Placed):
-                    print(taken.sentence())
-                    if taken.run_id:   # the run id stays the last stdout line; a start still on its way has none yet
-                        print(taken.run_id)
-                    return
-                if why is not None:
-                    print(why)
-                admission = taken
-            if admission.ahead is not None:
-                # Before the id: the run id stays the last stdout line.
-                print(admission.sentence())  # its peers stay until it starts: the next --single spawn forgets them
-                print(admission.run_id)
-                return
-            predecessor, caller, detaches = spawn.taking_over(), Caller.current(), Detached.possible()
+        def launch(release: Callable[..., None]) -> None:
+            """The launch, this command returning once the run is on record with its agent's process up: what follows
+            (the look for a vendor's quota refusal, the next ranked model after one) is read on the record."""
+            def registered(run_id: str) -> None:
+                release(reg.stderr_path(run_id))
+                if detaches:   # its caller gone on: the run that asked may end and its scope be stopped
+                    leave_for_own_scope()
 
-            def announce(run_id: str) -> None:
-                forget_others(run_id)
-                if (record := reg.get_run(run_id)) is not None and record.community is not None:
-                    print(record.community.started())   # before the id: the run id stays the last stdout line
-                if sentence := spawn.takeover_sentence(predecessor, run_id):
-                    print(sentence)  # before the id: the run id stays the last stdout line
-                print(run_id)
+            if detaches:
+                RuntimeStore.default().register(Runtime.own(), os.getpid())  # its runtime stays until it ends
+            try:
+                with caller.bound():
+                    asyncio.run(starts(_run_agent_for_cli, registered))
+            except (ValueError, RuntimeError) as error:
+                _refuse(error)
 
-            def start(release: Callable[..., None]) -> None:
-                """The launch, this command returning once the run is on record with its agent's process up: what follows
-                (the look for a vendor's quota refusal, the next ranked model after one) is read on the record."""
-                answered = False
-
-                def registered(run_id: str) -> None:
-                    nonlocal answered
-                    announce(run_id)
-                    answered = True
-                    release(reg.stderr_path(run_id))
-                    if detaches:   # its caller gone on: the run that asked may end and its scope be stopped
-                        leave_for_own_scope()
-
-                async def runner(provider, task, **kwargs):
-                    return await _run_agent_for_cli(provider, task, registered=registered, **kwargs)
-
-                line.claim(admission.run_id)
-                if detaches:
-                    RuntimeStore.default().register(Runtime.own(), os.getpid())  # its runtime stays until it ends
-                try:
-                    with caller.bound():
-                        launched = asyncio.run(line.launch(admission, spawn, runner))
-                except Exception as error:
-                    if answered:  # its caller has its id: the record says why it failed, and reports back
-                        reg.fail_turn(admission.run_id, str(error) or type(error).__name__)
-                        return
-                    if isinstance(error, (ValueError, RuntimeError)):
-                        _refuse(error)
-                    raise
-                if answered:
-                    return
-                if isinstance(launched, Admission):   # held at launch: it waits in line, said why
-                    print(launched.sentence())
-                    print(launched.run_id)
-                else:
-                    announce(launched.run_id)
-
-            Detached.run(start)
+        Detached.run(launch)
     except (ValueError, RuntimeError) as e:
         # argv builder validates permission mode, four frames down; a criterion nothing clears, a
         # nonexistent profile, and a provider switched off all refuse the same way. Without this
