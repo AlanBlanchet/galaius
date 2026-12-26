@@ -21,6 +21,7 @@ from galaius.agents.run import load_policy
 from galaius.agents import registry as reg
 from galaius.diagnostics import error_events
 from galaius.host.console_watch import ConsoleWatch
+from galaius.host.line import LINE
 from galaius.host.suspend import SuspendClock
 from galaius.upgrade.release import BuildIdentity
 from galaius.machine.peer.seal import INSTANCE
@@ -254,6 +255,9 @@ class Upkeep(Runs):
         beat then leaves them out and the server keeps what it holds."""
         return None if self._members is None else [dict(server) for server in self._members[1]]
 
+    #: Whether this computer's line was paid by the byte at the last look (`LINE`): its server then asks for no copy that can wait.
+    _line_paid: bool | None = None
+
     #: The looks `_renew_looks` makes while it runs, on this runner's own thread (`_look_thread`): one at a time, never on the link's
     #: threads, which a beat or a try waits for.
     _looking: "asyncio.Future[None] | None" = None
@@ -274,6 +278,7 @@ class Upkeep(Runs):
         unreadable /proc or config, a name the contract refuses, a tool gone), is logged and made again at its next turn; until then the
         beats say its last answer, or leave it out when there is none (the server keeps what it holds: never an empty list over it)."""
         now = time.monotonic()
+        self._line_paid = LINE.metered
         if self._accelerated_at is None or now - self._accelerated_at >= self.accelerators_seconds:
             self._accelerated_at = now
             try:
@@ -292,13 +297,13 @@ class Upkeep(Runs):
         agent settings as its machine file says NOW (a change made here reaches the server with the
         next beat), whether work of its own is going on (`busy`), the build it runs (`build`: none
         from a source checkout), so its server knows which release each PC is on, and the console windows
-        its service hid lately (`console_windows`, `galaius.host.console_watch`) and the MCP servers found here (`mcp_servers`, by name)."""
+        its service hid lately (`console_windows`, `galaius.host.console_watch`), whether its line is paid by the byte (`metered`) and the MCP servers found here (`mcp_servers`, by name)."""
         current = self._current_config(connected)
         build = BuildIdentity.installed()
         return {"build": build.model_dump(mode="json") if build is not None else None,
                 "console_windows": [shown.model_dump(mode="json") for shown in ConsoleWatch.recent()[-5:]], "runtimes": inventory.runtimes(current), **({"accelerators": gpus} if (gpus := self._accelerators()) is not None else {}), "functions": inventory.functions(), "resources": inventory.resources(current.working_directory),
                 "file_roots": current.reported_file_roots(), "agent_settings": current.agent_state(self._settings_detail, self._settings_refused).model_dump(mode="json"),
-                "busy": self.busy(), **({"mcp_servers": members} if (members := self._found_servers()) is not None else {})}
+                "busy": self.busy(), **({"metered": self._line_paid} if self._line_paid is not None else {}), **({"mcp_servers": members} if (members := self._found_servers()) is not None else {})}
 
     async def _deliver_reports(self, config: MachineConfig) -> None:
         """Every `deliver_seconds`, the report its owner accepted on the PC's page goes up (`deliver`)."""

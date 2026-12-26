@@ -11,9 +11,14 @@ On the PC taking it (`RunPackReader`): downloaded, its digest checked, extracted
 `run/<id>.<registry suffix>`, `run/<id>.media.<key>` and the session's own names (`AgentProvider.carries`: never the
 CLI folder's memory or settings, threat-modeler 2026-11-09 Q4), then each file placed, never over one there unless that
 PC held this conversation before (it comes back). A copy without its session has it written from its stream at its
-next turn (`registry.resumable`)."""
+next turn (`registry.resumable`).
 
+A copy the server asks for `since` the one it holds (`PcFeature.COPY_GROWS`) sends each file's new bytes alone (`RunPackFiles.write_since`):
+these files are only added to (2026-12-26: one of 95 MB went whole again, 36 MB packed, for 0.8 MB of new lines)."""
+
+import hashlib
 import io
+import lzma
 import os
 import re
 import shutil
@@ -22,10 +27,10 @@ import tarfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import ClassVar
+from typing import BinaryIO, ClassVar
 from uuid import UUID
 
-from galaius_core import MEDIA_KEY, RUN_PACK_MAX_BYTES, RUN_PACK_MAX_FILES, AgentRefused, RunPack, TooLarge, WorkspaceArchive
+from galaius_core import MEDIA_KEY, RUN_PACK_MAX_BYTES, RUN_PACK_MAX_FILES, AgentRefused, CopySince, GrownFile, PackGrowth, RunPack, TooLarge, WorkspaceArchive
 from pydantic import BaseModel, ConfigDict
 
 from galaius.agents import registry as reg
@@ -139,6 +144,62 @@ class RunPackFiles(BaseModel):
                     if not stat.S_ISREG(facts.st_mode) or facts.st_size < size:
                         raise WorkspaceRefused("failed", f"{name} is no plain file, or shrank while it was packed")
                     member.mtime = int(facts.st_mtime)
+                    packed.addfile(member, stream)
+
+
+    #: How a copy is squeezed: far enough back that the CLI's own session, the same words as the stream beside it, costs little (95 MB:
+    #: 36 MB as gzip, 10 MB so), as much memory as that takes.
+    FAR: ClassVar[int] = 64 * 1024**2
+
+    @classmethod
+    def opened(cls, source: Path | bytes, name: str, size: int) -> tuple[BinaryIO, int]:
+        """`source` open to be read to `size`, and when it was last written; refused when it is no plain file or shorter."""
+        if isinstance(source, bytes):
+            return io.BytesIO(source), int(time.time())
+        stream = os.fdopen(os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)), "rb")
+        facts = os.fstat(stream.fileno())
+        if not stat.S_ISREG(facts.st_mode) or facts.st_size < size:
+            stream.close()
+            raise WorkspaceRefused("failed", f"{name} is no plain file, or shrank while it was packed")
+        return stream, int(facts.st_mtime)
+
+    @classmethod
+    def grown(cls, name: str, source: Path | bytes, size: int, held: int, digest: str) -> GrownFile:
+        """File `name` now, `size` bytes, next to the first `held` ones the server has, whose sha256 is `digest`."""
+        stream, at = cls.opened(source, name, size)
+        whole, read, start = hashlib.sha256(), 0, 0
+        with stream:
+            while read < size:
+                if not (piece := stream.read(min(1024**2, size - read, held - read if read < held else size))):
+                    raise WorkspaceRefused("failed", f"{name} shrank while it was packed")
+                whole.update(piece)
+                read += len(piece)
+                if read == held and whole.hexdigest() == digest:
+                    start = held
+        return GrownFile(name=name, size=size, digest=whole.hexdigest(), start=start, at=at)
+
+    @classmethod
+    def write_since(cls, files: list[tuple[str, Path | bytes, int]], measure: RunPack, since: CopySince, archive: Path) -> None:
+        """What `files`, as `measure` took them, hold beyond what the server has (`since`), as an xz'd tar at `archive`: `PackGrowth` first,
+        then each file's bytes from where the server's copy of it ends, or all of them when its own does not begin with those."""
+        held = {start.name: start for start in since.held}
+        now = [cls.grown(name, source, size, held[name].size, held[name].digest) if name in held else cls.grown(name, source, size, 0, "") for name, source, size in files]
+        differ = tuple(file for file in now if file.name not in held or (file.size, file.digest) != (held[file.name].size, held[file.name].digest))
+        growth = PackGrowth(session=measure.session, folder=measure.folder, files=differ, gone=tuple(held.keys() - {file.name for file in now}), count=len(now), size=sum(file.size for file in now)).model_dump_json().encode()
+        sources, sent = {name: source for name, source, _size in files}, sum(file.size - file.start for file in differ)
+        with lzma.open(archive, "wb", filters=[{"id": lzma.FILTER_LZMA2, "preset": 3 if sent > cls.FAR // 8 else 6, "dict_size": cls.FAR if sent > cls.FAR // 8 else cls.FAR // 8}]) as squeezed, \
+                tarfile.open(fileobj=squeezed, mode="w|", format=tarfile.PAX_FORMAT) as packed:
+            first = tarfile.TarInfo(PackGrowth.NAME)
+            first.size = len(growth)
+            packed.addfile(first, io.BytesIO(growth))
+            for file in differ:
+                if file.start == file.size:
+                    continue
+                member = tarfile.TarInfo(file.name)
+                member.size = file.size - file.start
+                stream, _at = cls.opened(sources[file.name], file.name, file.size)
+                with stream:
+                    stream.seek(file.start)
                     packed.addfile(member, stream)
 
 

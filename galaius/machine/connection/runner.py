@@ -51,6 +51,7 @@ from galaius.machine.places.place_reviews import PlaceReviews
 
 from galaius.machine.connection import inventory, logs, problems, signing, transport
 from galaius.machine.connection.answers import Answers
+from galaius.machine.connection.link.answered import Answered
 from galaius.machine.connection.link.beats import Beats
 from galaius.machine.connection.link.behind import Behind, BehindSocket, LinkGone, NativeLink, TokenRefused
 from galaius.machine.connection.commands import Commands
@@ -131,6 +132,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         self._screen_desk = None
         self._agent_requests = {}
         self._agent_answers = {}
+        self._answered = Answered()
         self._sessions = None
         #: Commands being executed now (0 or 1: one worker runs them in order).
         self._executing = 0
@@ -612,7 +614,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                 self._queries.add(task)
                 task.add_done_callback(self._query_finished)
             elif response.get("type") == "agent_request":
-                task = asyncio.create_task(self._answer_agent_request(socket, config, response["request"]))
+                task = asyncio.create_task(self._answer_agent_request(socket, config, response["request"], response.get("held")))
                 self._queries.add(task)
                 task.add_done_callback(self._query_finished)
             elif response.get("type") == "screen_input" and self._screen_desk is not None:

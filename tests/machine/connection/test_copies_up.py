@@ -3,11 +3,14 @@ client update cut one of 35 MB; its server waited an hour, and its packed file s
 
 import hashlib
 import http.server
+import io
 import json
+import lzma
 import os
 import signal
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 from collections import Counter
@@ -16,8 +19,9 @@ from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
-from galaius_core import WORKSPACE_TRANSFER_PART
+from galaius_core import WORKSPACE_TRANSFER_PART, CopySince, FileStart, PackGrowth, RunPack
 
+from galaius.host.line import LINE
 from galaius.machine.copies_up import CopiesUp, CopyNote
 from galaius.machine.projects.workspace_copy import WorkspaceTransfers
 
@@ -29,8 +33,10 @@ SENDER = """
 import sys
 from pathlib import Path
 from uuid import UUID
+from galaius.host.line import LINE
 from galaius.machine.copies_up import CopiesUp
 from galaius.machine.projects.workspace_copy import WorkspaceTransfers
+LINE._read = None
 server, transfer, said = sys.argv[1:]
 body = Path(said).read_bytes()
 CopiesUp(transfers=WorkspaceTransfers(endpoint=lambda path: server + path, headers={}), machine=UUID(int=7)).send(UUID(transfer), [("run/a.jsonl", body, len(body))])
@@ -185,3 +191,77 @@ def test_a_held_copy_takes_its_turn_and_goes_whole(server, monkeypatch) -> None:
     copies(server).send(uuid4(), [("run/a.jsonl", SAID, len(SAID))])
     assert set(server.puts.values()) == {1} and len(server.ended) == 1
     assert sum(turns) == len(server.whole()) and max(turns) == uploads.PIECE
+
+
+PART = 64 * 1024
+#: Seven small parts once packed.
+SAID_SMALL = os.urandom(6 * PART + 100)
+
+
+def asked(body: bytes, *held: tuple[str, bytes], now: bool = False, name: str = "run/a.jsonl") -> tuple:
+    """What `CopiesUp.send` takes of a conversation of one file `body`, its server holding `held`."""
+    return ([(name, body, len(body))], RunPack(files=1, size=len(body), session=uuid4()),
+            CopySince(held=tuple(FileStart(name=there, size=len(said), digest=hashlib.sha256(said).hexdigest()) for there, said in held), part=PART, now=now))
+
+
+@pytest.fixture
+def line(monkeypatch, server):
+    """This computer's line: paid by the byte once `after` parts went up."""
+    told = SimpleNamespace(after=0)
+    monkeypatch.setattr(LINE, "every", 0.0)
+    monkeypatch.setattr(LINE, "_read", lambda: len(server.parts) >= told.after)
+    return told
+
+
+def test_a_copy_waits_where_it_is_on_a_line_paid_by_the_byte_and_goes_on_from_there(server, line) -> None:
+    transfer, line.after = uuid4(), 3
+    copies(server).send(transfer, *asked(SAID_SMALL))
+    assert server.puts == {0: 1, 1: 1, 2: 1} and not server.ended
+    packed = CopiesUp.packed(transfer).read_bytes()
+    for _ in range(3):
+        copies(server).sweep()
+    assert server.puts == {0: 1, 1: 1, 2: 1} and not server.ended, "nothing goes up while it lasts, not even a try"
+    line.after = 10**9
+    copies(server).sweep()
+    assert set(server.puts.values()) == {1} and server.whole() == packed, "each part went once"
+    assert server.ended[0]["part"] == PART and left() == []
+
+
+def test_a_copy_its_owner_waits_for_goes_on_any_line(server, line) -> None:
+    transfer = uuid4()
+    copies(server).send(transfer, *asked(SAID_SMALL))
+    assert not server.puts
+    copies(server).hurry(transfer)
+    copies(server).sweep()
+    assert len(server.ended) == 1 and left() == []
+    copies(server).send(uuid4(), *asked(SAID_SMALL, now=True))
+    assert len(server.ended) == 2 and left() == []
+
+
+NEW = b"one more line\n" * 40
+
+
+@pytest.mark.parametrize(("held", "now", "start"), (
+    (SAID_SMALL, SAID_SMALL + NEW, len(SAID_SMALL)),
+    (SAID_SMALL, b"x" + SAID_SMALL[1:] + NEW, 0),
+    (SAID_SMALL, SAID_SMALL[:-1], 0),
+    (SAID_SMALL, SAID_SMALL, None),
+    (b"", NEW, 0),
+    (None, NEW, 0),
+    (None, b"", 0),
+    (SAID_SMALL, b"", 0),
+), ids=("grown", "its start changed", "shorter", "the same", "empty there", "new", "new and empty", "emptied"))
+def test_a_copy_sends_what_its_server_lacks_and_says_what_it_is_whole(server, held, now, start) -> None:
+    copies(server).send(uuid4(), *asked(now, *([] if held is None else [("run/a.jsonl", held)]), ("run/gone.png", b"g")))
+    with tarfile.open(fileobj=io.BytesIO(lzma.decompress(server.whole()))) as archive:
+        sent = {member.name: archive.extractfile(member).read() for member in archive}
+    growth = PackGrowth.model_validate_json(sent.pop(PackGrowth.NAME))
+    assert (growth.count, growth.size, growth.gone) == (1, len(now), ("run/gone.png",))
+    if start is None:
+        assert growth.files == () and sent == {}
+        return
+    (file,) = growth.files
+    assert (file.start, file.size, file.digest) == (start, len(now), hashlib.sha256(now).hexdigest())
+    assert (held or b"")[:file.start] + sent.get(file.name, b"") == now
+    if start:
+        assert len(server.whole()) < 1000

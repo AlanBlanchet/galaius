@@ -202,6 +202,10 @@ class ServerAway(WorkspaceRefused):
     """The server was not reached, or could not answer: what it was asked may go through later."""
 
 
+class LineWaits(ServerAway):
+    """What was being sent waits for this computer's usual line: the one it is on now is paid by the byte."""
+
+
 class WorkspaceTransfers(BaseModel):
     """A copy's archive crossing the server: parts PUT by the source PC, GET by the target PC
     (`WorkspaceArchive.part_route`), under this machine's own token; each part retried a few times
@@ -211,6 +215,8 @@ class WorkspaceTransfers(BaseModel):
     endpoint: Callable[[str], str]
     headers: dict[str, str]
     timeout: float = 120
+    #: Whether what goes up waits now, asked before each piece (a phone's line taken half-way through a part stops it there); None: never.
+    waits: Callable[[], bool] | None = None
     #: What the system still holds of a part once it was handed over whole leaves within this, on a slow line too.
     LEAVES: ClassVar[float] = 300
     WAITS: ClassVar[tuple[float, ...]] = (2, 8, 30)
@@ -224,7 +230,7 @@ class WorkspaceTransfers(BaseModel):
         waits, url, headers = iter(self.WAITS), self.endpoint(path), {**self.headers, **(headers or {})}
         while True:
             try:
-                response = httpx.request(method, url, headers=headers, timeout=timeout, **options | ({} if body is None else {"content": copied(body)}))
+                response = httpx.request(method, url, headers=headers, timeout=timeout, **options | ({} if body is None else {"content": self._pieces(body)}))
             except httpx.HTTPError as error:
                 failure = f"the server is unreachable ({type(error).__name__})"
             else:
@@ -237,6 +243,15 @@ class WorkspaceTransfers(BaseModel):
             if wait is None:
                 raise ServerAway("transfer_failed", failure)
             time.sleep(wait)
+
+    def _may_go(self) -> None:
+        if self.waits is not None and self.waits():
+            raise LineWaits("transfer_failed", "this computer's line is paid by the byte: it goes on once the usual one is back")
+
+    def _pieces(self, body: bytes) -> Iterator[bytes]:
+        for piece in copied(body):
+            self._may_go()
+            yield piece
 
     def pull_file(self, key: str, target: Path) -> int:
         """The file the server's relay holds under `key` (`FILE_RELAY_PART_ROUTE`) streamed into the new file `target`, its size; its bytes must
@@ -300,19 +315,21 @@ class WorkspaceTransfers(BaseModel):
         if response.is_error:
             raise WorkspaceRefused("transfer_failed", f"the server refused the file (HTTP {response.status_code})")
 
-    def upload(self, transfer: UUID, archive: Path, files: int, *, sent: int = 0, went: Callable[[int], object] = lambda parts: None) -> WorkspaceArchive:
-        """Every part of `archive` past the first `sent`, which the server has already, then the `WorkspaceUpload` that ends the transfer;
+    def upload(self, transfer: UUID, archive: Path, files: int, *, sent: int = 0, went: Callable[[int], object] = lambda parts: None,
+               part_bytes: int = WORKSPACE_TRANSFER_PART) -> WorkspaceArchive:
+        """Every part of `archive` (`part_bytes` each) past the first `sent`, which the server has already, then the `WorkspaceUpload` that ends the transfer;
         `went(parts)` once it has that many."""
         whole, size, index = hashlib.sha256(), 0, 0
         with archive.open("rb") as stream:
-            while part := stream.read(WORKSPACE_TRANSFER_PART):
+            while part := stream.read(part_bytes):
                 whole.update(part)
                 size += len(part)
                 if index >= sent:
+                    self._may_go()
                     self._call("PUT", WorkspaceArchive.part_route(transfer, index), body=part, headers={"x-galaius-digest": hashlib.sha256(part).hexdigest()})
                     went(index + 1)
                 index += 1
-        whole_archive = WorkspaceArchive(transfer=transfer, size=size, digest=whole.hexdigest(), files=files)
+        whole_archive = WorkspaceArchive(transfer=transfer, size=size, digest=whole.hexdigest(), files=files, part=part_bytes)
         self.ended(transfer, WorkspaceUpload(outcome=whole_archive))
         return whole_archive
 

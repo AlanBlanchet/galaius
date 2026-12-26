@@ -88,6 +88,13 @@ def _addressed_per_test(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _on_its_usual_line(monkeypatch):
+    """No test hangs on the line this computer is on (a phone's shared connection holds copies back)."""
+    from galaius.host.line import LINE
+    monkeypatch.setattr(LINE, "_read", None)
+
+
+@pytest.fixture(autouse=True)
 def _spawns_start_here(monkeypatch):
     """A spawn command a test calls starts its run in the test's own process, never in a fork of it (`Detached`)."""
     from galaius.host.processes import Detached

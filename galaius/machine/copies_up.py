@@ -3,7 +3,11 @@ with a note of what the server has of it, so one cut half-way (a client update, 
 as soon as this computer is back. 2026-12-25: an update cut a copy of 35 MB; the server, told nothing, waited an hour before asking for it
 again, and its packed file stayed here.
 
-A note is locked while its copy is on its way: one sender at a time, and a process gone holds none."""
+A note is locked while its copy is on its way: one sender at a time, and a process gone holds none.
+
+On a line paid by the byte (`LINE`: a phone's shared connection) every copy waits where it stopped, for as long as its server keeps it, and
+goes on within a minute of the usual line's return (2026-12-26: one of 36 MB took three quarters of the person's phone line); only one its
+owner waits for goes at once (`hurry`: he takes that conversation on another computer)."""
 
 import logging
 import os
@@ -13,10 +17,11 @@ from pathlib import Path
 from typing import BinaryIO, ClassVar, Self
 from uuid import UUID
 
-from galaius_core import WorkspaceFailure, WorkspaceUpload
+from galaius_core import WORKSPACE_TRANSFER_PART, CopySince, RunPack, WorkspaceFailure, WorkspaceUpload
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from galaius.host.file_lock import FILE_LOCK
+from galaius.host.line import LINE
 from galaius.host.paths import UserPaths
 from galaius.machine.projects.workspace_copy import ServerAway, WorkspaceRefused, WorkspaceTransfers
 from galaius.machine.run_carry import RunPackFiles
@@ -26,12 +31,13 @@ logger = logging.getLogger(__name__)
 
 class CopyNote(BaseModel):
     """What this computer knows of one copy it sends: the computer it is asked of (two accounts' runners share the folder), the files packed
-    (None: still packing) and how many parts the server has."""
+    (None: still packing), the bytes of each part and how many of them the server has."""
 
     model_config = ConfigDict(frozen=True)
     machine: UUID
     files: int | None = None
     sent: int = 0
+    part: int = WORKSPACE_TRANSFER_PART
     #: Always this long, so one write replaces one before it whole.
     WIDTH: ClassVar[int] = 160
 
@@ -60,8 +66,11 @@ class CopiesUp(BaseModel):
 
     NOTE: ClassVar[str] = ".run.send.json"
     PACKED: ClassVar[str] = ".run.send.tar.gz"
-    #: The server lets a copy go once it heard nothing of it for an hour: past that its packed file serves nothing.
-    LAPSES: ClassVar[float] = 3600.0
+    #: Beside a copy's note once its owner waits for it: it goes on whatever the line.
+    NOW: ClassVar[str] = ".run.send.now"
+    #: The server lets a copy go once it heard nothing of it for three days (`transfers.HOLD_TTL` there; an hour, one released before):
+    #: past that its packed file serves nothing. One it let go sooner says so at the next part.
+    LAPSES: ClassVar[float] = 3 * 24 * 3600.0
 
     @staticmethod
     def folder() -> Path:
@@ -75,15 +84,37 @@ class CopiesUp(BaseModel):
     def packed(cls, transfer: UUID) -> Path:
         return cls.folder() / f"{transfer}{cls.PACKED}"
 
-    def send(self, transfer: UUID, files: list[tuple[str, Path | bytes, int]]) -> None:
-        """A conversation's `files` packed, then sent; the server told how it ended."""
+    @classmethod
+    def now(cls, transfer: UUID) -> Path:
+        return cls.folder() / f"{transfer}{cls.NOW}"
+
+    @classmethod
+    def under_way(cls, transfer: UUID) -> bool:
+        """Whether this computer has that copy, sent in part or waiting."""
+        return cls.note(transfer).exists()
+
+    def hurry(self, transfer: UUID) -> None:
+        """Its owner waits for copy `transfer`: it goes on from here, whatever the line."""
         self.folder().mkdir(parents=True, exist_ok=True)
+        self.now(transfer).touch()
+
+    def _waits(self, transfer: UUID) -> bool:
+        return LINE.metered and not self.now(transfer).exists()
+
+    def send(self, transfer: UUID, files: list[tuple[str, Path | bytes, int]], measure: RunPack | None = None, since: CopySince | None = None) -> None:
+        """A conversation's `files` packed, whole or what the server lacks of them (`since`, `measure`), then sent; the server told how it ended."""
+        self.folder().mkdir(parents=True, exist_ok=True)
+        if since is not None and since.now:
+            self.hurry(transfer)
         with self.note(transfer).open("x+b") as held:
             FILE_LOCK.acquire(held.fileno())
-            note = CopyNote(machine=self.machine).write(held)
+            note = CopyNote(machine=self.machine, **({} if since is None else {"part": since.part})).write(held)
 
             def whole() -> None:
-                RunPackFiles.write(files, self.packed(transfer))
+                if since is None or measure is None:
+                    RunPackFiles.write(files, self.packed(transfer))
+                else:
+                    RunPackFiles.write_since(files, measure, since, self.packed(transfer))
                 self._up(transfer, note.model_copy(update={"files": len(files)}).write(held), held)
 
             over = self._ends(transfer, whole)
@@ -103,6 +134,8 @@ class CopiesUp(BaseModel):
                 if not FILE_LOCK.try_acquire(held.fileno()):
                     continue   # on its way
                 note, lapsed = CopyNote.read(held), self._lapsed(path)
+                if note is not None and note.files is not None and not lapsed and self._waits(transfer):
+                    continue   # the usual line is not back
                 if not lapsed and (note is None or note.machine != self.machine):
                     continue   # being written, or the runner of another account's
                 over = lapsed or self._ends(transfer, lambda note=note, held=held: self._up(transfer, note, held))
@@ -116,7 +149,7 @@ class CopiesUp(BaseModel):
             raise WorkspaceRefused("interrupted", "this computer's client stopped while it packed the copy")
         if note.sent:
             logger.info("conversation copy %s goes on: the server has %d parts", transfer, note.sent)
-        self.transfers.upload(transfer, self.packed(transfer), note.files, sent=note.sent,
+        self.transfers.model_copy(update={"waits": lambda: self._waits(transfer)}).upload(transfer, self.packed(transfer), note.files, sent=note.sent, part_bytes=note.part,
                               went=lambda parts: note.model_copy(update={"sent": parts}).write(held))
 
     def _ends(self, transfer: UUID, act: Callable[[], None]) -> bool:
@@ -158,4 +191,5 @@ class CopiesUp(BaseModel):
     def _drop(cls, transfer: UUID, over: bool) -> None:
         if over:   # its note last: without it, its packed file would wait an hour
             cls.packed(transfer).unlink(missing_ok=True)
+            cls.now(transfer).unlink(missing_ok=True)
             cls.note(transfer).unlink(missing_ok=True)

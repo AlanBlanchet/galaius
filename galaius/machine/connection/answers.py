@@ -14,6 +14,7 @@ from galaius.agents import registry as reg
 from galaius_core import AgentRefused
 
 from galaius.machine.connection.config import MachineConfig
+from galaius.machine.connection.link.answered import Answered
 from galaius.machine.connection.faults import ANSWERED_REFUSALS, own_fault, said_of
 from galaius.machine.connection import logs, signing
 from galaius.machine.connection.runs import Runs
@@ -33,6 +34,8 @@ class Answers(Runs):
     #: The answer of each accepted action the server may ask again (`idempotent_feature`), by its id,
     #: for its `idempotent_seconds`; past a restart a message's queue item or transcript entry tells instead.
     _agent_answers: dict[UUID, asyncio.Future[MachineAgentAnswer]]
+    #: What the server's repeated reads were last answered (`Answered`).
+    _answered: Answered
 
     async def _answer_file_query(self, socket, config: MachineConfig, payload: object) -> None:
         """What a person picking a script sees of this machine: checked like a command (this
@@ -109,10 +112,13 @@ class Answers(Runs):
         state = self._current_config(config).agent_state(self._settings_detail, self._settings_refused)
         await socket.send(json.dumps({"type": "agent_settings_state", "state": state.model_dump(mode="json")}))
 
-    async def _answer_agent_request(self, socket, config: MachineConfig, payload: object) -> None:
+    async def _tell(self, socket, answer: MachineAgentAnswer, held: object) -> None:
+        await socket.send(await asyncio.to_thread(self._answered.message, answer, held))
+
+    async def _answer_agent_request(self, socket, config: MachineConfig, payload: object, held: object = None) -> None:
         """The owner driving agents here from the web (`MachineAgents`): checked like a command (this
         machine, this workspace, signed, not expired; an action's id accepted once), answered from
-        the owner's CURRENT settings on this machine."""
+        the owner's CURRENT settings on this machine. `held`: the answer to the same read the server still has."""
         try:
             request: MachineAgentRequest = MACHINE_AGENT_REQUESTS.validate_python(payload)
         except ValidationError:
@@ -158,7 +164,7 @@ class Answers(Runs):
                 return
             if request.feature == PcFeature.PLACES:
                 answer = await asyncio.to_thread(PlaceDesk(self).answer, request)
-                await socket.send(json.dumps({"type": "agent_answer", "result": answer.model_dump(mode="json")}))
+                await self._tell(socket, answer, held)
                 return
             self._log_ring.secrets = logs.secrets(current, self._spent_tokens)
             agents = self._agents(current)
@@ -194,7 +200,7 @@ class Answers(Runs):
             self.audit("agents.log", {**asked, **({"started_run_id": str(answer.run_id)} if answer.run_id and "run_id" not in asked else {}), "error": answer.error})
         if answered is not None:
             answered.set_result(answer)
-        await socket.send(json.dumps({"type": "agent_answer", "result": answer.model_dump(mode="json")}))
+        await self._tell(socket, answer, None if request.action else held)
 
     def _screen(self, config: MachineConfig) -> ScreenDesk:
         """The screen desk of this enrollment (a re-linked machine gets a new one: its id is in every offer)."""

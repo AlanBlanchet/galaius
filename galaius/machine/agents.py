@@ -734,6 +734,12 @@ class MachineAgents(BaseModel):
         entry, run = self.runs.entry(request.run_id), self._require_run(request.run_id)
         if entry is None or entry.kind != "agent":
             raise AgentRefused("not_here", "only a conversation started here from the web moves to another computer")
+        up = CopiesUp(transfers=self._workspaces().transfers, machine=self._workspaces().machine_id)
+        if request.since is not None and up.under_way(request.transfer):   # asked again for the one it has: never packed twice
+            if request.since.now:
+                up.hurry(request.transfer)
+            threading.Thread(target=up.sweep, name=f"run-send-{request.transfer}", daemon=True).start()
+            return MachineAgentAnswer(request_id=request.id, run_id=request.run_id, detail=AgentExportRequest.GOES_ON)
         if run.status in HELD:
             raise AgentRefused("under_way", "this conversation is at work or waiting for its owner; it moves once its turn ended")
         if (program := PROVIDERS.get(run.provider)) is None or not program.can_resume:
@@ -742,8 +748,7 @@ class MachineAgents(BaseModel):
             raise AgentRefused("not_here", "a member's conversation on a lent computer is never copied off it")
         measure, files = RunPackFiles(run=run, program=program).measure()
         measure = measure.model_copy(update={"folder": self._folder_state(entry)})
-        up = CopiesUp(transfers=self._workspaces().transfers, machine=self._workspaces().machine_id)
-        threading.Thread(target=up.send, args=(request.transfer, files), name=f"run-send-{request.transfer}", daemon=True).start()
+        threading.Thread(target=up.send, args=(request.transfer, files, measure, request.since), name=f"run-send-{request.transfer}", daemon=True).start()
         return MachineAgentAnswer(request_id=request.id, run_id=request.run_id, carried=measure, detail="sending")
 
     def _folder_state(self, entry: WebRun) -> FolderState | None:
