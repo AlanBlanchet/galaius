@@ -1,10 +1,11 @@
 //! The window signs in through the browser (RFC 8252): it listens on a loopback port, opens the server's consent page in
 //! the system browser, receives a one-time code on that port, and trades it with its PKCE verifier (RFC 7636, S256) for a
-//! session of the person who allowed it. Nothing secret crosses the browser but that code, useless without the verifier.
+//! session of the person who allowed it. The code crosses the browser in a form's body, never in an address (`comeback`).
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::time::{Duration, Instant};
+use std::io::Write;
+use std::net::TcpStream;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -13,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::api::WindowSession;
 pub use crate::client::random;
 use crate::client::{Error, Server, Session};
+use crate::comeback::Door;
 use crate::platform::{send_now, Call, Here, Platform};
 use crate::tokens::{Theme, Tokens};
 use crate::words::Language;
@@ -38,10 +40,11 @@ impl Pkce {
     }
 
     /// The page the browser opens; `theme` and `language`: the window's, so its consent card is drawn as the window is; the installed
-    /// desktop app says so (`app=desktop`): the browser that allows it then offers « Open desktop app ».
+    /// desktop app says so (`app=desktop`): the browser that allows it then offers « Open desktop app ». `takes=form`: the port takes the code
+    /// in a form.
     pub fn page(&self, server: &Server, port: u16, theme: Theme, language: Language) -> String {
         let app = if installed_app() { "&app=desktop" } else { "" };
-        format!("{}/v1/auth/window?port={port}&state={}&challenge={}&theme={}&lang={}{app}", server.as_str(), self.state, self.challenge(), theme.name(), language.tag())
+        format!("{}/v1/auth/window?port={port}&state={}&challenge={}&takes=form&theme={}&lang={}{app}", server.as_str(), self.state, self.challenge(), theme.name(), language.tag())
     }
 }
 
@@ -55,30 +58,6 @@ impl Default for Pkce {
 /// window `galaius window` started.
 pub fn installed_app() -> bool {
     std::env::current_exe().ok().is_some_and(|path| path.file_stem().is_some_and(|stem| stem == "galaius-desktop"))
-}
-
-/// What the browser brought to the port: the code, when its `state` is this sign-in's.
-pub fn code_of(request_line: &str, state: &str) -> Option<String> {
-    let target = request_line.strip_prefix("GET ")?.split(' ').next()?;
-    let query = target.strip_prefix("/?")?;
-    let mut code = None;
-    let mut matched = false;
-    for (key, value) in form_urlencoded::parse(query.as_bytes()) {
-        match key.as_ref() {
-            "code" => code = Some(value.into_owned()),
-            "state" => matched = value == state,
-            _ => {}
-        }
-    }
-    code.filter(|_| matched)
-}
-
-crate::words! {
-    /// The tab's last words.
-    trait Words {
-        signed_in: "Galaius est ouvert dans sa fenêtre. Vous pouvez fermer cet onglet.", "Galaius is open in its window. You can close this tab.";
-        not_signed_in: "La fenêtre Galaius n’a pas pu se connecter : elle dit pourquoi et propose de réessayer.", "The Galaius window could not sign in: it says why and offers to try again.";
-    }
 }
 
 /// The tab's last words, in the window's theme and tokens: a dark window is never followed by a white tab, nor a light one
@@ -103,42 +82,14 @@ pub(crate) fn answer(stream: &mut TcpStream, status: &str, body: &str) {
 /// The whole sign-in: `open` shows the page (the system browser), drawn in the window's `theme`; the session is saved for
 /// the next start.
 pub fn sign_in(server: &Server, theme: Theme, open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<Session, Error> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|error| Error::Network(error.to_string()))?;
-    let port = listener.local_addr().map_err(|error| Error::Network(error.to_string()))?.port();
     let (pkce, language) = (Pkce::new(), Here::default().language());
-    open(&pkce.page(server, port, theme, language)).map_err(|error| Error::Network(format!("the browser did not open: {error}")))?;
-    listener.set_nonblocking(true).map_err(|error| Error::Network(error.to_string()))?;
-    let deadline = Instant::now() + PATIENCE;
-    let (mut stream, code) = loop {
-        if Instant::now() > deadline {
-            return Err(Error::Network("the browser never came back".into()));
-        }
-        let mut stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(100));
-                continue;
-            }
-            Err(error) => return Err(Error::Network(error.to_string())),
-        };
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let mut line = String::new();
-        // One request line, bounded: whoever else reaches the port is answered, never held on.
-        let _ = BufReader::new((&stream).take(8192)).read_line(&mut line);
-        match code_of(line.trim_end(), &pkce.state) {
-            Some(code) => break (stream, code),
-            // Anything else (a favicon, a stray visit, another sign-in's state) is answered and waited past.
-            None => answer(&mut stream, "404 Not Found", ""),
-        }
-    };
-    // The tab is answered once the code is traded: it says what the window will say.
-    let granted = exchange(server, &code, &pkce.verifier);
-    match &granted {
-        Ok(_) => answer(&mut stream, "200 OK", &page(language.signed_in(), theme)),
-        Err(_) => answer(&mut stream, "200 OK", &page(language.not_signed_in(), theme)),
-    }
-    let granted = granted?;
+    let door = Door::of_sign_in(&pkce.state).map_err(|error| Error::Network(error.to_string()))?;
+    open(&pkce.page(server, door.at().port, theme, language)).map_err(|error| Error::Network(format!("the browser did not open: {error}")))?;
+    let (tell, came) = mpsc::channel();
+    let _waiting = door.wait(theme, language, move |answer| drop(tell.send(answer)));
+    let answer = came.recv().map_err(|_| Error::Network("the browser never came back".into()))?;
+    let (code, _) = answer.gave.map_err(|_| Error::Network("the browser brought no code".into()))?;
+    let granted = exchange(server, &code, &pkce.verifier)?;
     let session = Session { server: server.clone(), cookie: granted.cookie, token: granted.token, csrf_token: granted.csrf_token, expires_at: granted.session_expires_at };
     session.begin(&Here::default(), server);
     Ok(session)
@@ -171,28 +122,18 @@ mod tests {
     }
 
     #[test]
-    fn only_this_sign_ins_state_gives_the_code() {
-        let line = "GET /?code=abc%2Bd&state=S1 HTTP/1.1";
-        assert_eq!(code_of(line, "S1").as_deref(), Some("abc+d"));
-        assert_eq!(code_of(line, "S2"), None);
-        assert_eq!(code_of("GET /favicon.ico HTTP/1.1", "S1"), None);
-        assert_eq!(code_of("POST /?code=a&state=S1 HTTP/1.1", "S1"), None);
-        assert_eq!(code_of("GET /?state=S1 HTTP/1.1", "S1"), None);
-    }
-
-    #[test]
     fn the_page_carries_port_state_challenge_and_the_windows_theme() {
         let pkce = Pkce::new();
         let page = pkce.page(&Server::from("https://galaius.example"), 41234, Theme::Dark, Language::English);
         assert!(page.starts_with("https://galaius.example/v1/auth/window?port=41234&state="));
-        assert!(page.ends_with(&format!("&challenge={}&theme=dark&lang=en", pkce.challenge())));
+        assert!(page.ends_with(&format!("&challenge={}&takes=form&theme=dark&lang=en", pkce.challenge())));
     }
 
     #[test]
     fn the_last_tab_is_drawn_in_the_windows_theme() {
         let tokens = Tokens::built_in();
         for theme in [Theme::Dark, Theme::Light] {
-            let tab = page(Language::English.signed_in(), theme);
+            let tab = page("Go back", theme);
             assert!(tab.contains(&format!("background:{}", tokens.text(theme, "surface", "page").unwrap())), "{tab}");
             assert!(tab.contains(&format!("data-theme={}", theme.name())) && !tab.contains("prefers-color-scheme"));
         }

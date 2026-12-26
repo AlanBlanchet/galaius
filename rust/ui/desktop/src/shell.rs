@@ -278,7 +278,7 @@ location.reload();
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
 /// (by a link, by the platform's own history calls, by going back).
 /// `key`: this start's word, held inside the script alone (the page it runs in, never a frame): the app takes a
-/// platform page's message only with it (`rules::said`).
+/// platform page's message only with it (`rules::said`). One press waits at a port at a time: another tells the one before it is replaced.
 fn first_script(key: &str) -> String {
     format!(
         r#"(()=>{{
@@ -288,7 +288,7 @@ const post=message=>{{try{{window.ipc.postMessage(JSON.stringify({{...message,ke
 const load=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,"0")).join("");
 let press=null,presses=0;
 addEventListener("galaius:press",event=>{{const said=event.detail;if(!press||!said||said.ask!==press.ask)return;if("at" in said)press.opened(said.at);else{{const {{answered}}=press;press=null;answered(said.answer)}}}});
-const port=answered=>new Promise(opened=>{{const ask=load+"-"+(++presses);press={{ask,answered,opened:at=>opened(at&&Object.freeze({{port:at.port,back:at.back,shut:()=>{{if(press&&press.ask===ask)press=null;post({{kind:"shut",ask}})}}}}))}};post({{kind:"port",ask}})}});
+const port=answered=>new Promise(opened=>{{if(press){{const before=press;press=null;before.answered({{state:"",error:"replaced"}});before.opened(null)}}const ask=load+"-"+(++presses);press={{ask,answered,opened:at=>opened(at&&Object.freeze({{port:at.port,back:at.back,shut:()=>{{if(press&&press.ask===ask)press=null;post({{kind:"shut",ask}})}}}}))}};post({{kind:"port",ask}})}});
 Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify:(title,body,link)=>post({{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}}),port}})}});
 if(location.protocol==="about:")return;
 addEventListener("keydown",event=>{{if(event.key==="F5"||((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="r")){{event.preventDefault();location.reload()}}}},true);

@@ -1,6 +1,6 @@
 //! A service's sign-in comes back to the window that pressed: it listens on a port of this computer for that one press, and the
 //! server's page posts the service's answer there from whichever browser it was given in. What the port hears is worth nothing
-//! by itself: the window finishes the sign-in in its own session.
+//! by itself: the window finishes the sign-in in its own session. The window's own sign-in (`signin`) comes back the same way.
 
 use std::io::{ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
@@ -33,6 +33,16 @@ crate::words! {
 pub struct Door {
     listener: TcpListener,
     at: At,
+    way: Takes,
+}
+
+/// How a port takes its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    /// In a form's body.
+    Form,
+    /// So too, or in the address, its `state` being its word: a server from before the form answers the window's own sign-in there.
+    FormOrAddress,
 }
 
 /// The wait at a port: dropped, the port closes.
@@ -54,12 +64,14 @@ enum Heard {
     Answer(Answer),
 }
 
-/// `said`, whole or in part, by a visitor of the port `at` names: only a form posted to that very address, carrying its word.
-fn heard(said: &[u8], at: &At) -> Heard {
+/// `said`, whole or in part, by a visitor of the port `at` names: only what `way` takes, brought to that very address with its word.
+fn heard(said: &[u8], at: &At, way: Takes) -> Heard {
     let Some(end) = said.windows(4).position(|four| four == b"\r\n\r\n") else { return if said.len() > HEAD { Heard::Stray } else { Heard::Part } };
     let Ok(head) = std::str::from_utf8(&said[..end]) else { return Heard::Stray };
     let mut lines = head.split("\r\n");
-    if end > HEAD || !matches!(lines.next(), Some("POST / HTTP/1.1" | "POST / HTTP/1.0")) {
+    let asked = lines.next().and_then(|line| line.strip_suffix(" HTTP/1.1").or(line.strip_suffix(" HTTP/1.0")));
+    let address = asked.and_then(|asked| asked.strip_prefix("GET /?")).filter(|_| way == Takes::FormOrAddress);
+    if end > HEAD || asked != Some("POST /") && address.is_none() {
         return Heard::Stray;
     }
     let (mut host, mut length, mut form) = (None, None, false);
@@ -74,10 +86,13 @@ fn heard(said: &[u8], at: &At) -> Heard {
             _ => {}
         }
     }
-    let Some(length) = length.flatten().filter(|length| *length <= BODY) else { return Heard::Stray };
-    if !form || host != Some(format!("127.0.0.1:{}", at.port).as_str()) {
+    if host != Some(format!("127.0.0.1:{}", at.port).as_str()) {
         return Heard::Stray;
     }
+    if let Some(address) = address {
+        return told(format!("{address}&back={}", at.back).as_bytes(), at).filter(|answer| answer.state == at.back).map_or(Heard::Stray, Heard::Answer);
+    }
+    let Some(length) = length.flatten().filter(|length| form && *length <= BODY) else { return Heard::Stray };
     match said.get(end + 4..end + 4 + length) {
         Some(body) => told(body, at).map_or(Heard::Stray, Heard::Answer),
         None => Heard::Part,
@@ -118,7 +133,7 @@ struct Visit {
 
 impl Visit {
     /// What it has said, read without waiting; a visitor gone, too slow or too long is a stray one.
-    fn read(&mut self, at: &At) -> Heard {
+    fn read(&mut self, at: &At, way: Takes) -> Heard {
         let mut part = [0; 8192];
         loop {
             match self.stream.read(&mut part) {
@@ -128,7 +143,7 @@ impl Visit {
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => return Heard::Stray,
             }
-            match heard(&self.said, at) {
+            match heard(&self.said, at, way) {
                 Heard::Part => {}
                 done => return done,
             }
@@ -143,11 +158,21 @@ impl Visit {
 }
 
 impl Door {
+    /// For one press on a service.
     pub fn open() -> std::io::Result<Self> {
+        Self::with(random(24), Takes::Form)
+    }
+
+    /// For the window's own sign-in, whose word is its `state`.
+    pub fn of_sign_in(state: &str) -> std::io::Result<Self> {
+        Self::with(state.to_owned(), Takes::FormOrAddress)
+    }
+
+    fn with(back: String, way: Takes) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        Ok(Self { listener, at: At { port, back: random(24) } })
+        Ok(Self { listener, at: At { port, back }, way })
     }
 
     /// What the press names to the server.
@@ -180,7 +205,7 @@ impl Door {
                 }
             }
             for mut visit in std::mem::take(&mut visits) {
-                match visit.read(&self.at) {
+                match visit.read(&self.at, self.way) {
                     Heard::Part => visits.push(visit),
                     Heard::Stray => visit.end("404 Not Found", ""),
                     Heard::Answer(answer) => {
@@ -214,12 +239,12 @@ mod tests {
         let (here, word) = ("127.0.0.1:41234", "B".repeat(32));
         let good = post(here, &format!("back={word}&state=S&code=a%2B%22%3C%2Fscript%3E&iss=https%3A%2F%2Fsign.example"));
         let answer = Answer { state: "S".into(), gave: Ok(("a+\"</script>".into(), Some("https://sign.example".into()))) };
-        assert_eq!(heard(good.as_bytes(), &at()), Heard::Answer(answer));
+        assert_eq!(heard(good.as_bytes(), &at(), Takes::Form), Heard::Answer(answer));
         for (error, fell) in [("denied", Fell::Denied), ("failed", Fell::Failed), ("other", Fell::Failed)] {
-            assert_eq!(heard(post(here, &format!("back={word}&state=S&error={error}")).as_bytes(), &at()), Heard::Answer(Answer { state: "S".into(), gave: Err(fell) }));
+            assert_eq!(heard(post(here, &format!("back={word}&state=S&error={error}")).as_bytes(), &at(), Takes::Form), Heard::Answer(Answer { state: "S".into(), gave: Err(fell) }));
         }
         // Said in pieces: waited for, whichever piece it stops at.
-        assert!((0..good.len()).all(|cut| heard(&good.as_bytes()[..cut], &at()) == Heard::Part));
+        assert!((0..good.len()).all(|cut| heard(&good.as_bytes()[..cut], &at(), Takes::Form) == Heard::Part));
         let strays = [
             post("localhost:41234", &format!("back={word}&state=S&code=a")),
             post("127.0.0.1:80", &format!("back={word}&state=S&code=a")),
@@ -236,7 +261,19 @@ mod tests {
             "x".repeat(HEAD + 1),
         ];
         for stray in strays {
-            assert_eq!(heard(stray.as_bytes(), &at()), Heard::Stray, "{stray}");
+            assert_eq!(heard(stray.as_bytes(), &at(), Takes::Form), Heard::Stray, "{stray}");
+        }
+    }
+
+    #[test]
+    fn the_windows_own_sign_in_is_also_taken_from_an_older_servers_address() {
+        let (here, word) = ("127.0.0.1:41234", "B".repeat(32));
+        let got = |asked: &str, host: &str| heard(format!("{asked} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(), &at(), Takes::FormOrAddress);
+        let code = || Heard::Answer(Answer { state: "B".repeat(32), gave: Ok(("abc+d".into(), None)) });
+        assert_eq!(got(&format!("GET /?code=abc%2Bd&state={word}"), here), code());
+        assert_eq!(heard(post(here, &format!("back={word}&state={word}&code=abc%2Bd")).as_bytes(), &at(), Takes::FormOrAddress), code());
+        for (asked, host) in [(format!("GET /?code=a&state={word}"), "evil.example"), ("GET /?code=a&state=S".into(), here), (format!("GET /?state={word}"), here), ("GET /favicon.ico".into(), here), (format!("POST /?code=a&state={word}"), here)] {
+            assert_eq!(got(&asked, host), Heard::Stray, "{asked}");
         }
     }
 
