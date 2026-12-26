@@ -11,7 +11,6 @@ from galaius_core import OWNER_MAKER, AgentRefused, AttachedFile, file_key
 
 from galaius.agents import registry as reg
 from galaius.host import uploads
-from galaius.machine.projects import workspace_copy
 from galaius.machine.projects.workspace_copy import WorkspaceRefused, WorkspaceTransfers
 from tests.support import register_run
 
@@ -74,12 +73,11 @@ def test_a_file_pulled_by_key_is_checked_against_it_and_kept_for_the_run_as_the_
 
 def test_a_copy_goes_up_in_pieces_and_a_part_that_failed_goes_again_alone(transfers, tmp_path: Path, monkeypatch) -> None:
     """2026-12-25: the time limit was each 8 MB part's, which a line of 80 kB/s never met: a conversation of 35 MB began again for hours."""
-    monkeypatch.setattr(workspace_copy, "WORKSPACE_TRANSFER_PART", 100_000)
     monkeypatch.setattr(WorkspaceTransfers, "WAITS", (0,))
     PUT.clear()
     whole = bytes(range(250)) * 1000
     (archive := tmp_path / "a.tar.gz").write_bytes(whole)
-    sent = transfers.upload(UUID(int=7), archive, 3)
+    sent = transfers.upload(UUID(int=7), archive, 3, part_bytes=100_000)
     *parts, (_, _, ended) = PUT
     assert [path.rsplit("/", 1)[-1] for path, *_ in parts] == ["0", "1", "1", "2"]
     assert b"".join(body for at, (_, _, body) in enumerate(parts) if at != 1) == whole and all(hashlib.sha256(body).hexdigest() == digest for _, digest, body in parts)

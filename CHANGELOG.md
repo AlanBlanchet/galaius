@@ -6,6 +6,11 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A conversation's copy sends only what its files gained since the copy kept on the server, and goes on where it stopped after an update, a restart or a line gone.
+- On a connection paid by the byte (a phone's), background copies wait for the usual one, unless you take that conversation on another computer. Read from the system on Linux, Windows and macOS; nothing to set.
+- A list asked again and again (your agents' runs) goes up as what changed in it, no longer whole each time.
+- Reading a run again no longer writes its whole events file again when nothing in it changed.
+
 - A message the model never answered comes back by itself: when a turn ends on « no response » before the model said or did anything (Claude Code, Codex, Vibe), galaius asks it again with that message, up to four times, further apart each time, and what you wrote meanwhile is answered in the same turn. After the last try the message is said not answered until a later reply covers it. A turn that had begun to say or do something is never run again.
 - A file named like a key (`key.txt`, `my_key.json`), one in a folder named for secrets, and one that opens a private key anywhere in it are never kept nor sent to you; before, only the first 4 MiB were read, and the folder was not looked at.
 - The desktop app has a second set of screens, drawn by Galaius itself instead of a web page: « Rust screens » in its tray icon's menu shows them at once, « Web screens » goes back, and the app opens on the ones chosen last. The web page stays the first choice. Sign-in, notifications and links are the same with either; what the new screens do not have yet opens on the web page. On a computer that cannot draw them, the web page opens and says so. The Linux package grows from 2.5 to about 14 MB.
