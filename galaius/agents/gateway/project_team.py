@@ -18,10 +18,13 @@ class TeamAgent(BaseModel):
     role_key: str | None = None
     #: The person's connectors it was given on that project.
     connectors: tuple[str, ...] = ()
+    #: The agents working under it, in the team or not: it starts them itself.
+    leads: tuple[str, ...] = ()
 
     def said(self) -> str:
-        has = f"; has {', '.join(map(ProjectTeam.one_line, self.connectors))}" if self.connectors else ""
-        return f"{ProjectTeam.one_line(self.name)} ({f'role: {self.role_key}' if self.role_key else 'no role: it cannot be started on a PC'}{has})"
+        role = f"role: {self.role_key}" if self.role_key else "no role: it cannot be started on a PC"
+        lists = (f"; {verb} {', '.join(map(ProjectTeam.one_line, names))}" for verb, names in (("has", self.connectors), ("leads", self.leads)) if names)
+        return f"{ProjectTeam.one_line(self.name)} ({role}{''.join(lists)})"
 
 
 class ProjectTeam(BaseModel):
@@ -31,6 +34,8 @@ class ProjectTeam(BaseModel):
 
     #: How much of a name one card shows: people write them.
     NAME_MAX: ClassVar[int] = 80
+    #: What a team is not: a list of the only agents that may work there.
+    OTHERS: ClassVar[str] = "Any other agent may still be called; each calls its own people."
 
     name: str
     team: str | None = None
@@ -46,7 +51,7 @@ class ProjectTeam(BaseModel):
             return ""
         people = ", ".join(agent.said() for agent in self.agents) or "no agent in it"
         team = f"its team « {self.one_line(self.team)} »" if self.team is not None else "no team, but agents of its own"
-        return f"Project « {self.one_line(self.name)} » has {team}: {people}."
+        return f"Project « {self.one_line(self.name)} » has {team}: {people}. {self.OTHERS}"
 
 
 class ProjectTeams(BaseModel):
