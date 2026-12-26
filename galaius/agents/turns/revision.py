@@ -15,12 +15,13 @@ from galaius_core import AgentRevisionRef
 from pydantic import BaseModel, ConfigDict, Field
 
 from galaius.agents import registry as reg
+from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.policy import Policy
 from galaius.agents.providers import provider_for
 
 #: Why it moves (`lapsed`), or stays: it runs on its role's head or on none (`current`), its CLI takes no new instructions in a
 #: conversation (`program`), it was started on an older revision while a newer one existed (`chosen`), its parent's revision names
-#: its own (`parent`), the head would take a tool from it, change its model rule or its effort, a revision could not be read, a turn
+#: its own (`parent`), the head would take a tool from it, change its model rule or its effort, a revision is not kept here or could not be launched, a turn
 #: of it runs, its prompt is still cached (`warm`).
 MoveReason = Literal["lapsed", "current", "program", "chosen", "parent", "tools", "model", "effort", "unreadable", "working", "warm"]
 
@@ -80,28 +81,27 @@ class RevisionMove(BaseModel):
 
 
 def decide(run: reg.AgentRun, *, now: float | None = None) -> RevisionMove:
-    """What a person's message does to `run`'s revision at `now`. It may read the catalog over the network: never called while a
-    record lock is held. Never raises: what cannot be read keeps the run where it is."""
+    """What a person's message does to `run`'s revision at `now`, from what this computer keeps alone: no server is asked, so a
+    message never waits on it here and no refusal of it costs this computer its access. Never raises: what is not kept, or
+    could not be launched, leaves the run where it is."""
     own = run.agent_ref
     if own is None or not run.agent or run.community is not None:
         return RevisionMove(reason="current", own=own)
     try:
-        policy = Policy.load()
-        if policy.catalog is None:
+        if (catalog := AgentCatalog.on_disk()) is None:
             return RevisionMove(reason="current", own=own)
-        latest = policy.catalog.role(run.agent)
-        head = AgentRevisionRef(id=latest.id, revision=latest.revision)
-        if head == own:
+        listed = catalog.role(run.agent)
+        head = AgentRevisionRef(id=listed.id, revision=listed.revision)
+        kept = catalog.kept_at(own)
+        if head == own or (kept is not None and head.id == own.id and not kept.superseded(run.agent)):
             return RevisionMove(reason="current", own=own, head=head)
-        if policy.catalog.stale:
-            return RevisionMove(reason="unreadable", own=own, detail="the Galaius service does not answer")
-        kept = Policy.from_catalog(policy.catalog.ruled_by(own))
-        if not kept.catalog.superseded(run.agent):
-            return RevisionMove(reason="current", own=own, head=head)
-        reason, detail = _hold(run, kept, policy)
+        if head.id != own.id:
+            return RevisionMove(reason="unreadable", own=own, detail=f"another agent plays {run.agent} now")
+        latest = catalog.kept_at(head)   # raises on instructions no launch could run on
+        reason, detail = _hold(run, None if kept is None else Policy.from_catalog(kept), Policy.from_catalog(latest))
     except (ValueError, OSError) as error:   # a catalog or policy error is a ValueError
         return RevisionMove(reason="unreadable", own=own, detail=str(error))
-    ended, lapses_at = run.finished_at or run.woken_from, None
+    ended, lapses_at = run.last_turn_end or run.finished_at, None
     if reason == "lapsed" and run.working():
         reason = "working"
     elif reason == "lapsed":
@@ -111,26 +111,39 @@ def decide(run: reg.AgentRun, *, now: float | None = None) -> RevisionMove:
     return RevisionMove(reason=reason, own=own, head=head, detail=detail, lapses_at=lapses_at if reason == "warm" else None, after=run.lifecycle_token)
 
 
-def _hold(run: reg.AgentRun, kept: Policy, latest: Policy) -> tuple[MoveReason, str]:
-    """What keeps `run` on its revision (the policy `kept`) whatever its cache, and what that names; `lapsed`: nothing does."""
+def _hold(run: reg.AgentRun, kept: Policy | None, latest: Policy) -> tuple[MoveReason, str]:
+    """What keeps `run` on its revision whatever its cache, and what that names; `lapsed`: nothing does. `kept`: the policy of
+    its revision; None when this computer no longer keeps it: the tools, rule and effort the run's record says its last turns
+    had stand for it (its rule's weights are not recorded). A turn that stays reads that revision and keeps it again."""
     role = run.agent
     if not provider_for(run.provider).resumes_role_prompt:
         return "program", run.provider
     if run.revision_chosen:
         return "chosen", ""
-    parent = reg.get_run(run.parent_run_id) if run.parent_run_id is not None else None
-    if parent is not None and parent.agent_ref is not None and any(
-            capability.kind == "delegate" and capability.agent == run.agent_ref
-            for capability in latest.catalog.ruled_by(parent.agent_ref).launch_agents[0].capabilities):
-        return "parent", parent.run_id[:8]
-    had, has = kept.tools_for(role), latest.tools_for(role)
+    if (held := _parent_names(run, latest.catalog)) is not None:
+        return held
+    had, has = run.served_tools if kept is None else kept.tools_for(role), latest.tools_for(role)
     if has is not None and (had is None or (lost := [tool for tool in had if tool not in has])):
         return "tools", "every tool its list does not name" if had is None else ", ".join(lost)
-    if (before := _model_rule(kept, role)) != (after := _model_rule(latest, role)):
+    after = _model_rule(latest, role)
+    if (before := (run.requested_criterion, *after[1:]) if kept is None else _model_rule(kept, role)) != after:
         return "model", " → ".join(str(rule[0]) for rule in (before, after)) if before[0] != after[0] else "its weights"
-    if (was := kept.effort_for(role, chosen=run.reasoning_set)) != (now := latest.effort_for(role, chosen=run.reasoning_set)):
+    was = run.reasoning if kept is None else kept.effort_for(role, chosen=run.reasoning_set)
+    if was != (now := latest.effort_for(role, chosen=run.reasoning_set)):
         return "effort", f"{was} → {now}"
     return "lapsed", ""
+
+
+def _parent_names(run: reg.AgentRun, catalog: AgentCatalog) -> tuple[MoveReason, str] | None:
+    """The hold of a run whose parent's revision names the run's own as its delegate, or can no longer be read here; None: neither. A
+    parent whose role left the catalog names nothing."""
+    parent = reg.get_run(run.parent_run_id) if run.parent_run_id is not None else None
+    if parent is None or parent.agent_ref is None or all(agent.id != parent.agent_ref.id for agent in catalog.snapshot.agents):
+        return None
+    if (its := catalog.kept_at(parent.agent_ref)) is None:
+        return "unreadable", f"the revision of its parent run {parent.run_id[:8]} is not kept on this computer"
+    names = any(capability.kind == "delegate" and capability.agent == run.agent_ref for capability in its.launch_agents[0].capabilities)
+    return ("parent", parent.run_id[:8]) if names else None
 
 
 def _model_rule(policy: Policy, role: str) -> tuple[object, ...]:

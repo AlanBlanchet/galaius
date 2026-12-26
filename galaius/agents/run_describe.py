@@ -1,7 +1,7 @@
 """One run described from its record: how it ended and why, the model it got and why, its tree, what its queue holds, what it said last.
 
 The read side of `galaius run <id>`, over the same records as `galaius conversation` (`galaius.agents.run_ledger`): no registry import,
-no server asked for the run but its role's current revision, no secret read (a login shows as its 8-character digest, a prompt never). The record is read whole for the
+no server asked for the run, no secret read (a login shows as its 8-character digest, a prompt never). The record is read whole for the
 one run asked, the trimmed cache for its tree.
 """
 

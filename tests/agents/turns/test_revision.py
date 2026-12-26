@@ -3,10 +3,12 @@ starts that turn, and stays on its own, with the reason, in every other case (`g
 
 import asyncio
 import hashlib
+import os
 import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import httpx
 import pytest
 from galaius_core import AgentCatalogSnapshot, AgentRevision, AgentRevisionRef, PromptExecutionRef, PromptKey, PromptRevision
 
@@ -15,8 +17,10 @@ from galaius.agents import registry as reg
 from galaius.agents import run as run_module
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.agents.catalog.entries import AgentCatalog, CatalogSnapshot
+from galaius.agents.spawn_line import Spawn
 from galaius.agents.turns.followup import FollowUps
 from galaius.agents.turns.revision import decide
+from galaius.host.private_files import PRIVATE_FILES
 from tests.agents.turns.test_followup import _Provider as Reader
 from tests.agents.turns.test_followup import _until
 from tests.support.agents import install_provider
@@ -40,15 +44,25 @@ def role(text: str, age: float, *, id=WORKER, role_key="worker", **fields) -> tu
 
 @pytest.fixture
 def catalog(monkeypatch):
-    """`put(*roles)` makes them this computer's catalog; the revisions it held before stay readable by their exact name."""
+    """`put(*roles)` makes them this computer's catalog, the server having confirmed it `confirmed_ago` seconds ago; the revisions it
+    held before stay kept (`keep`). The server refuses whatever is asked of it: `put.asked` lists it."""
     connection = CatalogConnection(endpoint="http://localhost:8767", auth_mode="preview", workspace_id=uuid4())
+    asked, connect = [], CatalogConnection.connect
+    monkeypatch.setattr(CatalogConnection, "load", classmethod(lambda cls, path=None: connection))
+    monkeypatch.setattr(CatalogConnection, "connect", lambda self, **_: connect(self, transport=httpx.MockTransport(
+        lambda request: asked.append(request.url.path) or httpx.Response(404))))
 
-    def put(*roles, stale=False) -> None:
+    def put(*roles, confirmed_ago=0.0, keep=True) -> None:
         wire = AgentCatalogSnapshot.create(tuple(agent for agent, _ in roles), tuple(prompt for _, prompt in roles))
-        held = AgentCatalog(connection=connection, snapshot=CatalogSnapshot.model_validate_json(wire.model_dump_json()), fetched_at=datetime.now(UTC), stale=stale)
-        for agent, _ in roles:
+        held = AgentCatalog(connection=connection, snapshot=CatalogSnapshot.model_validate_json(wire.model_dump_json()), fetched_at=datetime.now(UTC))
+        for agent, _ in roles if keep else ():
             held.at_revision(ref(agent))
+        PRIVATE_FILES.replace_text(AgentCatalog.cache_path(connection), held.model_dump_json())
+        with monkeypatch.context() as then:
+            then.setattr(time, "time", lambda now=time.time(): now - confirmed_ago)
+            connection.confirmed("agent-catalog", tag=held.snapshot.cursor)
         monkeypatch.setattr(AgentCatalog, "active", classmethod(lambda cls: held))
+    put.asked = asked
     return put
 
 
@@ -85,12 +99,12 @@ def provider(monkeypatch):
     return provider
 
 
-def ended(run_id: str, provider: str, agent: AgentRevision, *, ago: float, **fields) -> reg.AgentRun:
+def ended(run_id: str, provider: str, agent: AgentRevision, *, ago: float, pid: int = 999999, **fields) -> reg.AgentRun:
     """A run of `agent`'s role launched on that revision, its last turn ended `ago` seconds ago."""
-    reg.register(run_id=run_id, pid=999999, provider=provider, name="worker", task="t", agent=agent.role_key, agent_ref=ref(agent),
+    reg.register(run_id=run_id, pid=pid, provider=provider, name="worker", task="t", agent=agent.role_key, agent_ref=ref(agent),
                  provider_session_id="vendor", **fields)
     with reg.record_lock(run_id):
-        return reg._merge_record_locked(run_id, {"status": "done", "finished_at": time.time() - ago, "exit_code": 0})
+        return reg._merge_record_locked(run_id, {"status": "done", "finished_at": time.time() - ago, "exit_code": 0} if pid == 999999 else {"status": "running"})
 
 
 @pytest.mark.parametrize("ago, says", [(2 * HOUR, "new rule"), (60.0, "old rule")])
@@ -133,7 +147,9 @@ LAPSED = {"ago": 2 * HOUR}
     pytest.param("model", {"criteria": "price.in >= 9"}, LAPSED, "price.in >= 1 → price.in >= 9", id="another model rule"),
     pytest.param("effort", {"reasoning": "low"}, LAPSED, "high → low", id="another effort"),
     pytest.param("program", {}, {**LAPSED, "provider": "codex"}, "codex", id="a CLI that keeps its first instructions"),
-    pytest.param("unreadable", {"stale": True}, LAPSED, "the Galaius service does not answer", id="the service is down"),
+    pytest.param("working", {}, {**LAPSED, "pid": os.getpid()}, "", id="a turn of it is running"),
+    pytest.param("unreadable", {"confirmed_ago": HOUR}, LAPSED, "this computer has not read its roles in the last 10 minutes", id="the service is down"),
+    pytest.param("unreadable", {"id": uuid4()}, LAPSED, "another agent plays worker now", id="the role was made again as another agent"),
     pytest.param("unreadable", {"role_key": "other"}, LAPSED, "role 'worker' is absent from the active server catalog", id="the role is gone"),
 ])
 def test_what_a_persons_message_does_to_the_revision_and_why(provider, catalog, reason, head, run, detail):
@@ -143,16 +159,16 @@ def test_what_a_persons_message_does_to_the_revision_and_why(provider, catalog, 
     catalog(OLD, leads["old"])
     for name, lead in leads.items():
         ended(f"lead-{name}", provider.name, lead[0], ago=2 * HOUR)
-    fields = dict(run)
+    fields = {"pid": 999999, **run}
     woken = fields.pop("woken", False)
     kept = ended("r1", fields.pop("provider", provider.name), OLD[0], **fields)
     if woken:
         with reg.record_lock("r1"):
             kept = reg.begin_resume_locked("r1")
     changes = dict(head)
-    stale = changes.pop("stale", False)
+    ago = changes.pop("confirmed_ago", 0.0)
     new = NEW[0].model_copy(update=changes)
-    catalog((new, NEW[1]), leads["new"], stale=stale)
+    catalog((new, NEW[1]), leads["new"], confirmed_ago=ago)
 
     move = decide(kept)
 
@@ -177,3 +193,53 @@ async def test_a_task_handed_over_on_another_revision_never_starts_on_a_child_of
 
     followups.close()
     assert agent_queue.items("r1")[0].state == "pending" and reg.get_run("r1").agent_ref == ref(old[0])
+
+
+def test_a_run_taking_over_from_another_moves_as_that_one_would(provider, catalog):
+    """A relaunch names the revision of the run it replaces, which is no choice of anyone's: only a chosen one stays chosen."""
+    catalog(OLD)
+    runs = [ended(name, provider.name, OLD[0], ago=2 * HOUR, revision_chosen=chosen) for name, chosen in (("r1", False), ("r2", True))]
+    assert [Spawn.relaunching(run).revision_chosen for run in runs] == [False, True]
+
+
+@pytest.mark.parametrize("left", ["the parent's role left the catalog", "the parent's revision is not kept", "its own is not kept"])
+def test_deciding_asks_no_server_and_costs_this_computer_neither_its_access_nor_a_kept_revision(provider, catalog, left):
+    lead, now = role("lead", 9 * HOUR, id=LEAD, role_key="lead"), role("lead now", HOUR, id=LEAD, role_key="lead")
+    catalog(OLD, lead, keep="not kept" not in left)
+    ended("lead", provider.name, lead[0], ago=2 * HOUR)
+    run = ended("r1", provider.name, OLD[0], ago=2 * HOUR, parent_run_id=None if left.startswith("its own") else "lead",
+                served_tools=("Read", "Glob"), requested_criterion="price.in >= 1", reasoning="high")
+    catalog(NEW, *(() if "left" in left else (now,)))
+    connection = CatalogConnection.load()
+    before = connection.access_generation(), sorted(AgentCatalog.pins_path().glob("*/*.json"))
+
+    move = decide(run)
+
+    assert move.reason == ("unreadable" if left.startswith("the parent's revision") else "lapsed"), move.detail
+    assert (catalog.asked, (connection.access_generation(), sorted(AgentCatalog.pins_path().glob("*/*.json")))) == ([], before)
+
+
+async def test_a_role_no_launch_could_run_on_leaves_the_message_its_turn_on_the_runs_own(provider, catalog):
+    old = role("old rule", 10 * HOUR)
+    catalog(old)
+    ended("r1", provider.name, old[0], ago=2 * HOUR)
+    catalog(role("---\nfrontmatter that never ends", 5 * HOUR), keep=False)
+    messaging.deliver_message("r1", "go on", sender=reg.PERSON_SENDER)
+
+    await asyncio.to_thread(agent_queue.dispatch, "r1")
+
+    assert (agent_queue.items("r1")[0].state, reg.get_run("r1").agent_ref) == ("replied", ref(old[0])) and "old rule" in provider.prompts[0]
+
+
+def test_a_resume_that_failed_before_any_turn_leaves_a_lapsed_cache_lapsed(provider, catalog):
+    catalog(OLD)
+    ended("r1", provider.name, OLD[0], ago=2 * HOUR)
+    catalog(NEW)
+    with reg.record_lock("r1"):
+        for _ in range(2):
+            reg.begin_resume_locked("r1")
+            reg.fail_turn_locked("r1", "resume refused")
+        assert decide(reg.get_run("r1")).reason == "lapsed"
+        reg.begin_turn_locked("r1", pid=999999)
+        reg.fail_turn_locked("r1", "cut")
+    assert decide(reg.get_run("r1")).reason == "warm"   # a turn began: its vendor was asked

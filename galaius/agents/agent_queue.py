@@ -1906,7 +1906,7 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
             if known is None and (stopped := reg.get_run(run_id)) is not None and not stopped.working():
                 usage_asks.read_for_resume(stopped)   # outside every lock: it may ask the server and a program
                 opens = next((item for item in items_seen(run_id) if item.state == "pending"), None)
-                move = opens.move(stopped) if opens is not None else None   # likewise
+                move = opens.move(stopped) if opens is not None else None   # before the lock too: it reads the kept catalog
             with reg.record_lock(run_id):
                 state = _state(run_id)
                 queued_items = _items(state)

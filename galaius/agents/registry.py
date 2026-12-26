@@ -493,6 +493,9 @@ class AgentRun(OlderTokens, ContextGauge):
     #: When the run had ended, while a message wakes it (`begin_resume_locked`) and no turn has started yet: a stop then puts this
     #: back as its end (`stop`), so a run that never worked again hands nothing back to its askers. Cleared as a turn begins.
     woken_from: float | None = None
+    #: When its last turn ended, kept from the first message that wakes it (`begin_resume_locked`) until a turn begins: a resume
+    #: that fails before any turn dates its own failure in `finished_at`, though nothing was asked of its vendor.
+    last_turn_end: float | None = None
     exit_code: int | None = None
     #: How this PC's runner resumes it by itself, a cut having stopped it (`cut_resume`): `itself` from `resume_at` on,
     #: `sign_in` once its login is signed in again here. Written and cleared by the runner only (`schedule_resumes`,
@@ -2705,7 +2708,7 @@ def save_run(run: AgentRun) -> None:
 #: Record fields that describe how the run's PREVIOUS turn ended, cleared when it starts another
 #: one: a cause and hour kept from an earlier cut were read as this turn's, so a run cut off today
 #: was shown as cut off yesterday, and the one that ended cleanly after it inherited that cause.
-PREVIOUS_ENDING: dict[str, None] = dict.fromkeys(("exit_code", "finished_at", "woken_from", "stopped_by", "held_at", "replaced_by", "interruption", "resumes", "resume_at"))
+PREVIOUS_ENDING: dict[str, None] = dict.fromkeys(("exit_code", "finished_at", "woken_from", "last_turn_end", "stopped_by", "held_at", "replaced_by", "interruption", "resumes", "resume_at"))
 
 
 def begin_turn(
@@ -3523,7 +3526,8 @@ def begin_resume_locked(run_id: str) -> AgentRun | None:
     run = _read_record(run_id)
     if run is None or run.kind != "process" or run.process_running():
         return run
-    return run if run.status == "starting" else _merge_record_locked(run_id, {"status": "starting", "finished_at": None, "woken_from": run.finished_at})
+    return run if run.status == "starting" else _merge_record_locked(run_id, {
+        "status": "starting", "finished_at": None, "woken_from": run.finished_at, "last_turn_end": run.last_turn_end or run.finished_at})
 
 
 def note_hand_resume_locked(run: AgentRun) -> AgentRun | None:

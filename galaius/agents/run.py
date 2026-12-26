@@ -1873,6 +1873,7 @@ async def run_agent(
     cwd: str,
     agent: str | None = None,
     agent_ref: AgentRevisionRef | None = None,
+    revision_chosen: bool | None = None,
     delegate: str | None = None,
     model: str | None = None,
     parent_run_id: str | None = None,
@@ -2048,7 +2049,8 @@ async def run_agent(
             )
     policy, agent, selected_ref = resolve_role(policy, agent, reference=agent_ref, parent=parent, delegate=delegate)
     # Named by whoever asked, never by the parent's own revision: that one may name another later (`turns.revision`).
-    revision_chosen = agent_ref is not None and policy.catalog is not None and policy.catalog.superseded(agent)
+    if revision_chosen is None:
+        revision_chosen = agent_ref is not None and policy.catalog is not None and policy.catalog.superseded(agent)
     if provider is not None and not policy.provider_active(provider.name):
         raise ModelUnavailable(sentence=policy.off_sentence(provider.name))
     named = run_id is not None

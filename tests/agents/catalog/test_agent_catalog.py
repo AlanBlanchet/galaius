@@ -881,6 +881,26 @@ def test_delegation_pin_never_falls_back_to_advanced_head(advanced_catalogs, his
         Policy().for_launch("fixture-worker", parent=lead_ref)
 
 
+@pytest.mark.parametrize("asked, kept, chosen", [("older", None, True), ("head", None, False), ("older", False, False)],
+                         ids=["an older revision named", "the head named", "a relaunch of a run nobody chose one for"])
+async def test_a_start_records_whether_its_older_revision_was_chosen(advanced_catalogs, historical_http, catalog_home, monkeypatch, asked, kept, chosen):
+    _, current, older, _ = advanced_catalogs
+    worker = current.snapshot.role("fixture-worker")
+    monkeypatch.setattr("galaius.agents.run.load_policy", lambda: Policy.from_catalog(current))
+    monkeypatch.setattr(ClaudeCodeProvider, "available", lambda self: True)
+    monkeypatch.setattr(ClaudeCodeProvider, "command", lambda self, task, **_: [sys.executable, "-c", "print('{}')"])
+    monkeypatch.setattr(ClaudeCodeProvider, "starts_ahead", False)
+    monkeypatch.setattr("galaius.agents.run.resolve_model", lambda rule, env, **_: ({}, "fixture-model"))
+    monkeypatch.setattr("galaius.agents.run.rank_candidates", lambda rule, env, *, providers, **_: (
+        reg.LaunchCandidate(provider=providers[0].name, model=rule, rank=0),))
+
+    handle = await run_agent(ClaudeCodeProvider(), "bounded task", cwd=str(catalog_home), mesh=False, revision_chosen=kept,
+                             agent_ref=older if asked == "older" else AgentRevisionRef(id=worker.id, revision=worker.revision))
+    await asyncio.wait_for(handle.wait(), 10)
+
+    assert reg.get_run(handle.run_id).revision_chosen is chosen
+
+
 @pytest.mark.parametrize("damage", ["agent-id", "agent-revision", "criteria", "prompt-key", "prompt-revision", "prompt-digest", "prompt-content"])
 def test_historical_response_must_match_every_exact_reference(advanced_catalogs, monkeypatch, damage):
     old, current, worker_ref, _ = advanced_catalogs

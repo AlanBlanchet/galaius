@@ -254,11 +254,12 @@ class PinnedRevision(CachedRecord):
 class AgentCatalog(CachedRecord):
     """One connection-bound snapshot; refresh before use, never merge with local authoring."""
 
+    #: Seconds after the server last confirmed the kept head catalog that `on_disk` still reads it as the head.
+    CONFIRMED_WITHIN: ClassVar[float] = 600.0
+
     snapshot: CatalogSnapshot
     stale: bool = Field(default=False, exclude=True)
     selection: AgentInstructionSet | None = Field(default=None, exclude=True)
-    #: The records `ruled_by` read, by who read them and under which access.
-    _records: ClassVar[dict[tuple[CatalogConnection, UUID, UUID, UUID], AgentRevision]] = {}
 
     @property
     def launch_agents(self) -> tuple[AgentRevision, ...]:
@@ -459,35 +460,26 @@ class AgentCatalog(CachedRecord):
         return held if held is not None and held.selection is None and held.snapshot.cursor == cursor \
             and held.usable_by(connection, connection.access_generation()) else None
 
-    @staticmethod
-    def _exact(client: httpx.Client, connection: CatalogConnection, reference: AgentRevisionRef) -> AgentRevision:
-        """The record of revision `reference` as the server answers it now."""
-        agent = AgentRevision.model_validate_json(connection.request(
-            client, "GET", f"/v1/workspaces/{connection.workspace_id}/agents/{reference.id}/revisions/{reference.revision}"))
-        if agent.id != reference.id or agent.revision != reference.revision:
-            raise CatalogConnectionError("server returned a different agent revision than requested")
-        return agent
+    @classmethod
+    def on_disk(cls) -> Self | None:
+        """The head catalog as this computer keeps it, no server asked: what a refusal answers cannot invalidate, nor a slow one
+        delay. None: this computer reads no catalog. `CatalogOffline` when the server last confirmed that copy over
+        `CONFIRMED_WITHIN` ago: whether it is still the head is not known."""
+        if (connection := CatalogConnection.load()) is None:
+            return None
+        cursor = connection.confirmed_tag("agent-catalog", within=cls.CONFIRMED_WITHIN)
+        if cursor is None or (held := cls.kept(connection, cursor)) is None:
+            raise CatalogOffline(f"this computer has not read its roles in the last {cls.CONFIRMED_WITHIN / 60:.0f} minutes")
+        return held.model_copy(update={"stale": True})   # what is read beside it (`Policy.from_catalog`) is the kept copy too
 
-    def ruled_by(self, reference: AgentRevisionRef) -> Self:
-        """This catalog with only the RECORD of revision `reference` selected (its tools, rules, effort and capabilities), none of its
-        instructions read: what a policy compares it by, never a launch (`at_revision`). At most one read of the server, where
-        `at_revision` also reads each prompt of a revision this computer no longer keeps."""
-        held = next((agent for agent in self.launch_agents if (agent.id, agent.revision) == (reference.id, reference.revision)), None)
-        kept = (self.connection, self.access_generation, reference.id, reference.revision)   # a revision never changes once answered
-        if held is None and any(agent.id == reference.id for agent in self.snapshot.agents):   # else asked again, as `at_revision` does
-            if (pinned := self._pinned(reference, stale=self.stale)) is not None:
-                return pinned
-            held = self._records.get(kept)
-        if held is None:
-            try:
-                with self.connection.connect() as client:
-                    held = self._records[kept] = self._exact(client, self.connection.authenticate(client), reference)
-            except CatalogAuthenticationError:
-                self.discard_invalidated_cache(self.connection, self.cache_path(self.connection))
-                raise
-            except httpx.TransportError as error:
-                raise CatalogOffline("this agent revision is unavailable during network failure") from error
-        return self.model_copy(update={"selection": AgentInstructionSet.model_construct(agent=held, prompts=())})
+    def kept_at(self, reference: AgentRevisionRef) -> Self | None:
+        """This catalog with revision `reference` selected, every instruction it names checked, when this computer holds it: the head
+        listed here, or the copy kept of a role still listed (`pin_path`). None otherwise: the server is never asked
+        (`at_revision` does), and nothing kept is written or dropped."""
+        held = next((agent for agent in self.snapshot.agents if agent.id == reference.id), None)
+        if held is None or held.revision != reference.revision:
+            return None if held is None else self._pinned(reference, stale=self.stale)
+        return self.model_copy(update={"selection": AgentInstructionSet(agent=held, prompts=self.snapshot.paradigms)})
 
     def at_revision(self, reference: AgentRevisionRef) -> Self:
         with self.connection.access_guard(self.access_generation):
@@ -509,7 +501,11 @@ class AgentCatalog(CachedRecord):
             with self.connection.connect() as client:
                 connection = self.connection.authenticate(client)
                 base = f"/v1/workspaces/{connection.workspace_id}"
-                agent = self._exact(client, connection, reference)
+                agent = AgentRevision.model_validate_json(connection.request(
+                    client, "GET", f"{base}/agents/{reference.id}/revisions/{reference.revision}",
+                ))
+                if agent.id != reference.id or agent.revision != reference.revision:
+                    raise CatalogConnectionError("server returned a different agent revision than requested")
                 prompts = []
                 for ref in dict.fromkeys((agent.prompt, *agent.paradigms, *agent.skill_paradigms)):
                     try:
