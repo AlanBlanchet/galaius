@@ -6,6 +6,7 @@ import platform
 import time
 import sys
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 import httpx
@@ -23,8 +24,10 @@ from galaius.host.console_watch import ConsoleWatch
 from galaius.host.suspend import SuspendClock
 from galaius.upgrade.release import BuildIdentity
 from galaius.machine.peer.seal import INSTANCE
+from galaius.machine.copies_up import CopiesUp
 from galaius.machine.files_up import FilesUp
 from galaius.machine.presence import PresenceWatch
+from galaius.machine.projects.workspace_copy import WorkspaceTransfers
 import logging
 
 from galaius.machine.connection import inventory, problems, transport
@@ -309,21 +312,25 @@ class Upkeep(Runs):
             await asyncio.sleep(self.deliver_seconds)
 
     async def _send_files(self, config: MachineConfig) -> None:
-        """Every `files_seconds`, the news' files the server does not hold yet go up (`FilesUp.sweep`), on a thread of their own that
-        never holds this service's exit: a file on a slow line takes minutes, and the next start sends it again."""
-        sender: threading.Thread | None = None
+        """Every `files_seconds`, what the server does not hold yet goes up: the news' files (`FilesUp.sweep`) and the copies of
+        conversations cut half-way (`CopiesUp.sweep`), each on a thread of its own that never holds this service's exit: one on a slow line
+        takes minutes, and the next start goes on with it."""
+        copies = CopiesUp(transfers=WorkspaceTransfers(endpoint=config.endpoint, headers=config.authorization), machine=config.machine_id)
+        sweeps: dict[str, Callable[[], object]] = {"files-up": lambda: FilesUp.sweep(config), "copies-up": copies.sweep}
+        senders: dict[str, threading.Thread] = {}
         while True:
-            if sender is None or not sender.is_alive():
-                sender = threading.Thread(target=self._sweep_files, args=(config,), name="files-up", daemon=True)
-                sender.start()
+            for name, sweep in sweeps.items():
+                if name not in senders or not senders[name].is_alive():
+                    senders[name] = threading.Thread(target=self._swept, args=(name, sweep), name=name, daemon=True)
+                    senders[name].start()
             await asyncio.sleep(self.files_seconds)
 
     @staticmethod
-    def _sweep_files(config: MachineConfig) -> None:
+    def _swept(name: str, sweep: Callable[[], object]) -> None:
         try:
-            FilesUp.sweep(config)
+            sweep()
         except Exception:  # one failed look never stops the next
-            logger.exception("sending the files of news failed")
+            logger.exception("%s: sending what the server does not hold failed", name)
 
     def slept(self, suspended_from: float) -> bool:
         """Whether this computer was suspended over `woke_after_seconds` since `SuspendClock` read `suspended_from`. Never a wait that

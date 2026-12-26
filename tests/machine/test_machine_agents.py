@@ -88,7 +88,7 @@ def _agents(base: Path, tmp_path: Path, cli: tuple[str, ...] = ("false",), **set
     return MachineAgents(roots=config.agent_roots_by_name(), permission=config.agent_permission, run_agents=config.run_agents, session="web-test",
                          continue_conversations=config.continue_conversations, answer_approvals=config.answer_approvals,
                          runs=WebRuns(path=tmp_path / "web-runs.json"), environment={"PATH": os.environ["PATH"]}, cli=cli,
-                         workspaces=MachineWorkspaces(roots=config.agent_roots_by_name(), origins=config.clone_origins, jobs=WorkspaceJobs(path=tmp_path / "workspaces.json"),
+                         workspaces=MachineWorkspaces(machine_id=config.machine_id, roots=config.agent_roots_by_name(), origins=config.clone_origins, jobs=WorkspaceJobs(path=tmp_path / "workspaces.json"),
                                                       environment={"PATH": os.environ["PATH"]}, working_directory=base,
                                                       transfers=WorkspaceTransfers(endpoint=lambda path: f"http://server{path}", headers={})))
 

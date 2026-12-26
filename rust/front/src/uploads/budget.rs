@@ -70,10 +70,12 @@ impl State {
     fn take(&mut self, turn: Turn, bytes: usize, budget: u64, now: u64) -> Option<Duration> {
         self.settle(budget, now);
         let turn = turn as usize;
-        let before = self.waits[..turn].iter().copied().max().unwrap_or(0);
-        let from = if now.saturating_sub(self.left[turn]) < AT_LEAST { self.next.max(before) } else { self.next };
+        // Held back that long, a piece is waited for as the person's own are: only so does it leave, with runs that never stop asking.
+        let queue = if now.saturating_sub(self.left[turn]) < AT_LEAST { turn } else { 0 };
+        let before = self.waits[..queue].iter().copied().max().unwrap_or(0);
+        let from = self.next.max(before);
         if from > now {
-            self.waits[turn] = self.waits[turn].max(from + LATE);
+            self.waits[queue] = self.waits[queue].max(from + LATE);
             return Some(Duration::from_nanos(from - now));
         }
         self.left[turn] = now;
@@ -198,6 +200,20 @@ mod tests {
         assert!(of(Turn::Person, 0, 34) == 30, "{sent:?}");
         assert!((1..=3).contains(&of(Turn::Agents, 1, 30)) && (1..=2).contains(&of(Turn::Last, 1, 30)), "{sent:?}");
         assert!(of(Turn::Agents, 40, 80) >= 36 && (1..=3).contains(&of(Turn::Last, 40, 80)), "{sent:?}");
+    }
+
+    #[test]
+    fn what_waits_behind_runs_that_never_stop_still_leaves_every_two_seconds() {
+        // Each asks again a little after it was told, the copy later than the runs, as a program started for each piece does.
+        let (mut state, start) = (State::default(), 1_000 * SECOND);
+        let mut asks = [(Turn::Last, 15 * MILLI, start), (Turn::Agents, MILLI, start), (Turn::Agents, 2 * MILLI, start), (Turn::Agents, 3 * MILLI, start)];
+        let mut left = [0; TURNS];
+        while let Some((turn, late, at)) = asks.iter_mut().min_by_key(|(.., at)| *at).filter(|(.., at)| *at < start + 60 * SECOND) {
+            let told = state.take(*turn, 10_000, LIMIT, *at);
+            left[*turn as usize] += u32::from(told.is_none());
+            *at += *late + told.map_or(0, |wait| wait.as_nanos() as u64);
+        }
+        assert!((25..=30).contains(&left[Turn::Last as usize]) && left[Turn::Agents as usize] > 500, "{left:?}");
     }
 
     #[test]

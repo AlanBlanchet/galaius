@@ -198,6 +198,10 @@ def add_file(packed: tarfile.TarFile, name: str, stream, facts: os.stat_result) 
     packed.addfile(member, stream)
 
 
+class ServerAway(WorkspaceRefused):
+    """The server was not reached, or could not answer: what it was asked may go through later."""
+
+
 class WorkspaceTransfers(BaseModel):
     """A copy's archive crossing the server: parts PUT by the source PC, GET by the target PC
     (`WorkspaceArchive.part_route`), under this machine's own token; each part retried a few times
@@ -231,7 +235,7 @@ class WorkspaceTransfers(BaseModel):
                 failure = f"the server answered HTTP {response.status_code}"
             wait = next(waits, None)
             if wait is None:
-                raise WorkspaceRefused("transfer_failed", failure)
+                raise ServerAway("transfer_failed", failure)
             time.sleep(wait)
 
     def pull_file(self, key: str, target: Path) -> int:
@@ -296,18 +300,21 @@ class WorkspaceTransfers(BaseModel):
         if response.is_error:
             raise WorkspaceRefused("transfer_failed", f"the server refused the file (HTTP {response.status_code})")
 
-    def upload(self, transfer: UUID, archive: Path, files: int) -> WorkspaceArchive:
-        """Every part of `archive`, then the `WorkspaceUpload` that ends the transfer."""
+    def upload(self, transfer: UUID, archive: Path, files: int, *, sent: int = 0, went: Callable[[int], object] = lambda parts: None) -> WorkspaceArchive:
+        """Every part of `archive` past the first `sent`, which the server has already, then the `WorkspaceUpload` that ends the transfer;
+        `went(parts)` once it has that many."""
         whole, size, index = hashlib.sha256(), 0, 0
         with archive.open("rb") as stream:
             while part := stream.read(WORKSPACE_TRANSFER_PART):
                 whole.update(part)
                 size += len(part)
-                self._call("PUT", WorkspaceArchive.part_route(transfer, index), body=part, headers={"x-galaius-digest": hashlib.sha256(part).hexdigest()})
+                if index >= sent:
+                    self._call("PUT", WorkspaceArchive.part_route(transfer, index), body=part, headers={"x-galaius-digest": hashlib.sha256(part).hexdigest()})
+                    went(index + 1)
                 index += 1
-        sent = WorkspaceArchive(transfer=transfer, size=size, digest=whole.hexdigest(), files=files)
-        self.ended(transfer, WorkspaceUpload(outcome=sent))
-        return sent
+        whole_archive = WorkspaceArchive(transfer=transfer, size=size, digest=whole.hexdigest(), files=files)
+        self.ended(transfer, WorkspaceUpload(outcome=whole_archive))
+        return whole_archive
 
     def ended(self, transfer: UUID, outcome: WorkspaceUpload) -> None:
         self._call("POST", WorkspaceArchive.route(transfer), json=outcome.model_dump(mode="json"))

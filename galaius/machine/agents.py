@@ -43,7 +43,7 @@ from galaius_core import (
     MODEL_ID_MAX,
     PROJECTS_ROOT, AGENT_TOUCH_SCOPES, AgentCompactRequest, ContextGauge, MACHINE_AGENT_MEDIA, MACHINE_AGENT_READ, MACHINE_AGENT_TAIL, AgentAnswerRequest, AgentMedia, AgentMediaRequest, AgentFile, AttachedFile, HandedFile, media_kind, image_type, AgentContinueRequest, AgentFoldersRequest, AgentInteraction, AgentLogsRequest, AgentOptionsRequest,
     AgentAllowanceRequest, AgentMoveRequest, AgentExportRequest, AgentImportRequest, AgentReleaseRequest, AgentProgramInstallRequest, AgentProgramsRequest, AgentToolInstallRequest, AgentToolsRequest, AgentProviderState, AgentSignInCodeRequest, AgentSignOutRequest, AgentHeldTakeRequest, AgentHeldPutRequest, AgentTryRequest, AgentRetractRequest, RetractOutcome, SubscriptionAllowance, Lent, AgentRunKind, AgentRunsRequest, AgentSettingsRequest, ToolRoleModels, AgentSendRequest, AgentSessionsRequest, AgentStartRequest, AgentStopRequest, AgentTailRequest, AgentTouchScope,
-    WorkspaceFailure, WorkspaceUpload, FailedMessage, MachineAgentAnswer, MachineAgentModel, MachineAgentRequest, MachineAgentRun, PassedOverCandidate, ReadsAt, media_key, media_paths, MachineFileEntry, WorkspaceCreateRequest, WorkspacePack, WorkspacePackRequest, WorkspacePrepareRequest, WorkspaceRefresh, WorkspacesRequest, ProjectFilesBase, ProjectFilePart,
+    FailedMessage, MachineAgentAnswer, MachineAgentModel, MachineAgentRequest, MachineAgentRun, PassedOverCandidate, ReadsAt, media_key, media_paths, MachineFileEntry, WorkspaceCreateRequest, WorkspacePack, WorkspacePackRequest, WorkspacePrepareRequest, WorkspaceRefresh, WorkspacesRequest, ProjectFilesBase, ProjectFilePart,
 )
 from galaius.account.holdings import WEB_SESSION, AccountHoldings
 from galaius.agents import agent_queue
@@ -64,6 +64,7 @@ from galaius.agents.limits.warm import WarmStart
 from galaius import editor_hook
 from galaius.config.user import UserConfig
 from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered, available
+from galaius.machine.copies_up import CopiesUp
 from galaius.machine.editors import EDITOR_SESSIONS_MAX, EditorConversations, claude_projects
 from galaius.machine.peer.audit import PeerAudit
 from galaius.machine.peer.switch import PeerSwitch
@@ -77,7 +78,7 @@ from galaius.machine.projects.git_state import GitFolder
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.machine.projects.project_files import ProjectFolder
 from galaius.diagnostics.redaction import mask, redact, secret_values
-from galaius.machine.projects.workspace_copy import WorkspaceRefused, WorkspaceTransfers
+from galaius.machine.projects.workspace_copy import WorkspaceRefused
 from galaius.host.paths import UserPaths
 from galaius_core import AgentRefused, TooLarge
 from galaius.machine.places.place_reviews import PlaceReviews
@@ -741,8 +742,8 @@ class MachineAgents(BaseModel):
             raise AgentRefused("not_here", "a member's conversation on a lent computer is never copied off it")
         measure, files = RunPackFiles(run=run, program=program).measure()
         measure = measure.model_copy(update={"folder": self._folder_state(entry)})
-        transfers = self._workspaces().transfers
-        threading.Thread(target=self._send_run, args=(transfers, request.transfer, files), name=f"run-send-{request.transfer}", daemon=True).start()
+        up = CopiesUp(transfers=self._workspaces().transfers, machine=self._workspaces().machine_id)
+        threading.Thread(target=up.send, args=(request.transfer, files), name=f"run-send-{request.transfer}", daemon=True).start()
         return MachineAgentAnswer(request_id=request.id, run_id=request.run_id, carried=measure, detail="sending")
 
     def _folder_state(self, entry: WebRun) -> FolderState | None:
@@ -752,24 +753,6 @@ class MachineAgents(BaseModel):
         except (AgentRefused, PermissionError, OSError, ValueError):
             return None
         return GitFolder(folder=folder, environment=self._workspaces().environment).state() if folder.is_dir() else None
-
-    @staticmethod
-    def _send_run(transfers: WorkspaceTransfers, transfer: UUID, files: list[tuple[str, Path | bytes, int]]) -> None:
-        """The upload of a conversation's `files`, packed beside the runner's data; its outcome posted either way."""
-        packed = UserPaths.data() / "transfers" / f"{transfer}.run.send.tar.gz"
-        try:
-            packed.parent.mkdir(parents=True, exist_ok=True)
-            RunPackFiles.write(files, packed)
-            transfers.upload(transfer, packed, len(files))
-        except Exception as error:  # the thread's boundary: whatever stopped it, the server hears it
-            logger.exception("sending conversation for transfer %s failed", transfer)
-            try:
-                transfers.ended(transfer, WorkspaceUpload(outcome=WorkspaceFailure(code=error.refusal.reason if isinstance(error, WorkspaceRefused) else "failed",
-                                                                                   detail=str(error)[:600] or type(error).__name__)))
-            except WorkspaceRefused as unreachable:
-                logger.warning("the server never heard transfer %s failed: %s", transfer, unreachable)
-        finally:
-            packed.unlink(missing_ok=True)
 
     def _import(self, request: AgentImportRequest) -> MachineAgentAnswer:
         """`AgentImportRequest`: the conversation received into its project folder here, on this PC's own login of its CLI

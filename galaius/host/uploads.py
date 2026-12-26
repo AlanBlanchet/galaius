@@ -10,7 +10,8 @@ from typing import NamedTuple
 #: The variables the relay is named in, and the user name of its address (`uploads::PROXY`, `uploads::USER`).
 PROXY = ("HTTPS_PROXY", "https_proxy")
 USER = "galaius-uploads"
-#: What a copy sends at once: a piece every two seconds, the least it is given, still ends 40 MB within the hour it has.
+#: What a copy sends at once: a piece every two to three seconds, the least it is given, is a part of 8 MB each quarter of an hour, well
+#: within the hour its server waits for the next.
 PIECE = 24 * 1024
 
 
