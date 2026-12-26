@@ -80,6 +80,8 @@ enum Told {
     Turned,
     /// A service's answer came to the port that press was given.
     Answered(String, Answer),
+    /// Whether the system showed the notification the page named so.
+    Notified(String, bool),
     /// Whether the server still takes the session kept (None: it did not answer).
     Stands(Option<bool>),
     /// The screens he chose in the tray's menu.
@@ -273,7 +275,7 @@ location.reload();
 })()"#;
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
-/// `notify` for what the platform would otherwise push, and `port`, where a service's sign-in comes back to), and the page's own word once it is drawn (with its theme
+/// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), and `port`, where a service's sign-in comes back to), and the page's own word once it is drawn (with its theme
 /// and the language it drew in, which the platform writes on the page; said again when either changes). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
 /// (by a link, by the platform's own history calls, by going back).
@@ -289,7 +291,10 @@ const load=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toSt
 let press=null,presses=0;
 addEventListener("galaius:press",event=>{{const said=event.detail;if(!press||!said||said.ask!==press.ask)return;if("at" in said)press.opened(said.at);else{{const {{answered}}=press;press=null;answered(said.answer)}}}});
 const port=answered=>new Promise(opened=>{{if(press){{const before=press;press=null;before.answered({{state:"",error:"replaced"}});before.opened(null)}}const ask=load+"-"+(++presses);press={{ask,answered,opened:at=>opened(at&&Object.freeze({{port:at.port,back:at.back,shut:()=>{{if(press&&press.ask===ask)press=null;post({{kind:"shut",ask}})}}}}))}};post({{kind:"port",ask}})}});
-Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify:(title,body,link)=>post({{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}}),port}})}});
+const shown=new Map();
+addEventListener("galaius:shown",event=>{{const said=event.detail,done=said&&shown.get(said.ask);if(done){{shown.delete(said.ask);done(said.shown===true)}}}});
+const notify=(title,body,link,front)=>{{const said={{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}};if(!front)return void post(said);return new Promise(done=>{{const ask=load+"-"+(++presses);shown.set(ask,done);post({{...said,ask}})}})}};
+Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify,port}})}});
 if(location.protocol==="about:")return;
 addEventListener("keydown",event=>{{if(event.key==="F5"||((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="r")){{event.preventDefault();location.reload()}}}},true);
 let place=location.hash;
@@ -713,10 +718,14 @@ impl App {
                     self.show(window);
                 }
             }
-            Told::Page(Said::Notify { title, body, link }) => {
-                if !(window.is_visible() && window.is_focused() || self.opened.as_ref().is_some_and(|opened| opened.front)) {
-                    notify(&title, &body, rules::place(link.as_deref()), self.language, self.proxy.clone());
+            Told::Page(Said::Notify { title, body, link, ask }) => {
+                if ask.is_some() || !(window.is_visible() && window.is_focused() || self.opened.as_ref().is_some_and(|opened| opened.front)) {
+                    notify(&title, &body, rules::place(link.as_deref()), self.language, self.proxy.clone(), ask);
                 }
+            }
+            Told::Notified(ask, shown) => {
+                let said = serde_json::json!({ "ask": ask, "shown": shown });
+                let _ = view.evaluate_script(&format!("window.dispatchEvent(new CustomEvent(\"galaius:shown\",{{detail:{said}}}))"));
             }
             Told::Page(Said::Place { place }) => {
                 // Hidden behind the Rust screens, the page is not where he is.
@@ -784,7 +793,7 @@ impl App {
             }
             Told::Downloaded(path) => {
                 if let Some(name) = path.as_ref().and_then(|path| path.file_name()).and_then(|name| name.to_str()) {
-                    notify(self.language.downloaded(), name, None, self.language, self.proxy.clone());
+                    notify(self.language.downloaded(), name, None, self.language, self.proxy.clone(), None);
                 }
             }
             Told::Files(script) => {
@@ -808,7 +817,7 @@ impl App {
                 } else {
                     (language.update_elsewhere_title(), language.update_elsewhere_words())
                 };
-                notify(title, words, None, language, self.proxy.clone());
+                notify(title, words, None, language, self.proxy.clone(), None);
             }
             Told::Build(build) => {
                 if let Some(path) = data_folder().map(|folder| folder.join(format!("build-{}", self.server.file_name()))).filter(|_| build.len() <= 200) {
@@ -906,26 +915,43 @@ impl App {
     }
 }
 
-/// A notification of the system; pressed, it opens the window on its place.
-fn notify(title: &str, body: &str, place: Option<String>, language: Language, proxy: EventLoopProxy<Told>) {
+/// A notification of the system; pressed, it opens the window on its place. The page that named it (`ask`) is told whether it was
+/// shown. The system is asked beside the window's loop: one slow to answer holds nothing.
+fn notify(title: &str, body: &str, place: Option<String>, language: Language, proxy: EventLoopProxy<Told>, ask: Option<String>) {
     let mut notification = notify_rust::Notification::new();
-    notification.appname("Galaius").summary(title).body(body).icon("galaius");
+    notification.appname("Galaius").summary(title).body(&said_plain(body)).icon("galaius");
     #[cfg(target_os = "linux")]
     notification.action("default", language.open()).hint(notify_rust::Hint::DesktopEntry("galaius".into()));
-    match notification.show() {
-        #[cfg(target_os = "linux")]
-        Ok(shown) => {
-            std::thread::spawn(move || {
-                shown.wait_for_action(|action| {
-                    if action == "default" {
-                        let _ = proxy.send_event(Told::Open(place));
-                    }
-                })
-            });
+    let show = move || {
+        let shown = notification.show();
+        if let Some(ask) = ask {
+            let _ = proxy.send_event(Told::Notified(ask, shown.is_ok()));
         }
-        #[cfg(not(target_os = "linux"))]
-        Ok(_) => drop((place, language, proxy)),
-        Err(error) => eprintln!("galaius-desktop: the system showed no notification ({error})"),
+        match shown {
+            #[cfg(target_os = "linux")]
+            Ok(shown) => shown.wait_for_action(|action| {
+                if action == "default" {
+                    let _ = proxy.send_event(Told::Open(place));
+                }
+            }),
+            #[cfg(not(target_os = "linux"))]
+            Ok(_) => drop((place, language)),
+            Err(error) => eprintln!("galaius-desktop: the system showed no notification ({error})"),
+        }
+    };
+    // A Mac's notification centre is asked from the main thread.
+    #[cfg(target_os = "macos")]
+    show();
+    #[cfg(not(target_os = "macos"))]
+    drop(std::thread::spawn(show));
+}
+
+/// `body` as a Linux notification reads it: its text, never markup (an agent's words may hold a `<` or an `&`).
+fn said_plain(body: &str) -> String {
+    if cfg!(target_os = "linux") {
+        body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    } else {
+        body.to_owned()
     }
 }
 

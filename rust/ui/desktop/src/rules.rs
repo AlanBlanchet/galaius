@@ -65,13 +65,17 @@ pub enum Said {
         #[serde(default)]
         lang: Option<String>,
     },
-    /// Something for him while the window is not in front: its title, its words, and the place it opens (`#…`).
+    /// Something for him: its title, its words, and the place it opens (`#…`). `ask`: the page knows it is not what he is
+    /// reading, so it is shown whether the window is in front or not, and the page is told under that name whether the system
+    /// showed it; none (a page from before it): shown only while the window is not in front.
     Notify {
         title: String,
         #[serde(default)]
         body: String,
         #[serde(default)]
         link: Option<String>,
+        #[serde(default)]
+        ask: Option<String>,
     },
     /// The platform moved to another of its places (`#…`; none: its first one).
     Place {
@@ -110,6 +114,7 @@ pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> 
     let Keyed { key: shown, said } = serde_json::from_str(message).ok()?;
     let platform = origin(from).is_some_and(|found| found == server.to_ascii_lowercase());
     match said {
+        Said::Notify { ref ask, .. } if ask.as_ref().is_some_and(|ask| ask.len() > 64) => None,
         Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed => (platform && !key.is_empty() && shown == key).then_some(said),
         Said::Port { ref ask } | Said::Shut { ref ask } => (platform && !key.is_empty() && shown == key && ask.len() <= 64).then_some(said),
         Said::Reopen | Said::Password | Said::Retry => from.starts_with("about:").then_some(said),
@@ -312,8 +317,12 @@ mod tests {
         );
         assert_eq!(
             said(SERVER, "k1", page, r##"{"key":"k1","kind":"notify","title":"Fini","link":"#chat/abc"}"##),
-            Some(Said::Notify { title: "Fini".into(), body: String::new(), link: Some("#chat/abc".into()) })
+            Some(Said::Notify { title: "Fini".into(), body: String::new(), link: Some("#chat/abc".into()), ask: None })
         );
+        // One the page wants an answer about names it, in a name no longer than ours are.
+        let asked = |ask: &str| said(SERVER, "k1", page, &format!(r#"{{"key":"k1","kind":"notify","title":"Fini","ask":"{ask}"}}"#));
+        assert!(matches!(asked("load-1"), Some(Said::Notify { ask: Some(ask), .. }) if ask == "load-1"));
+        assert_eq!(asked(&"x".repeat(65)), None);
         // The app's acts are its own pages' alone; a page of the platform, or anyone else's, never asks for them.
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"password","key":"k1"}"#), None);
         assert_eq!(said(SERVER, "k1", "about:blank", r#"{"kind":"retry"}"#), Some(Said::Retry));
