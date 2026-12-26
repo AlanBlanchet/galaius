@@ -20,9 +20,9 @@ DECK = b"%PDF" + os.urandom(3 * 1024 * 1024)
 
 @pytest.fixture
 def server():
-    """Takes each PUT slowly (a slow line), refusing the first `refuse` of them; what it holds, by path."""
+    """Takes each PUT slowly (a slow line: `pause` seconds after each piece), refusing the first `refuse` of them; what it holds, by path."""
     held: dict[str, bytes] = {}
-    said = SimpleNamespace(held=held, refuse=0, asked=0)
+    said = SimpleNamespace(held=held, refuse=0, asked=0, pause=0.005)
 
     class Relay(http.server.BaseHTTPRequestHandler):
         def do_PUT(self) -> None:
@@ -32,12 +32,12 @@ def server():
                 while size := int(self.rfile.readline(), 16):
                     body += self.rfile.read(size)
                     self.rfile.readline()
-                    time.sleep(0.005)
+                    time.sleep(said.pause)
                 self.rfile.readline()
             else:
                 while len(body) < left:
                     body += self.rfile.read(min(65536, left - len(body)))
-                    time.sleep(0.005)
+                    time.sleep(said.pause)
             if said.asked > said.refuse:
                 held[self.path.rsplit("/", 1)[-1]] = body
             self.send_response(204 if said.asked > said.refuse else 429)
@@ -90,10 +90,12 @@ def test_one_sender_at_a_time(server) -> None:
 
 
 def test_the_time_limit_is_each_pieces_never_the_whole_files(server) -> None:
-    """The whole file takes longer than the limit; no piece of it does."""
+    """The whole file takes longer than the limit; no piece of it does, even on a computer that stalls (2026-12-26: a Mac runner held one
+    piece past a limit of 0.15 s)."""
+    limit, server.pause = 2, 0.05
     key = kept("run-1", DECK)
     started = time.monotonic()
-    WorkspaceTransfers(endpoint=server.link.endpoint, headers={}, timeout=0.15).push_file(key, reg.RunFiles.path("run-1", key))
-    assert time.monotonic() - started > 0.15 and server.held == {key: DECK}
+    WorkspaceTransfers(endpoint=server.link.endpoint, headers={}, timeout=limit).push_file(key, reg.RunFiles.path("run-1", key))
+    assert time.monotonic() - started > limit and server.held == {key: DECK}
     with pytest.raises(httpx.HTTPError):
         WorkspaceTransfers(endpoint=lambda path: f"http://127.0.0.1:9{path}", headers={}).push_file(key, reg.RunFiles.path("run-1", key))

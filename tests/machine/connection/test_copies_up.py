@@ -79,8 +79,10 @@ def server():
 
 
 @pytest.fixture(autouse=True)
-def no_waits(monkeypatch):
+def alone(tmp_path, monkeypatch):
+    """No wait between two tries, and a folder of its own on Windows too, whose data folder does not follow the home folder."""
     monkeypatch.setattr(WorkspaceTransfers, "WAITS", ())
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
 
 
 def copies(server, machine: UUID = MACHINE) -> CopiesUp:
