@@ -29,10 +29,10 @@ const MILLI: u64 = 1_000_000;
 const BURST: u64 = 100 * MILLI;
 /// How often the rate moves, whoever looks.
 const LOOK: u64 = 250 * MILLI;
-/// Bytes waiting longer than this in the line are too many.
+/// Bytes waiting longer than this in the line, or than its own shortest trip where that is longer, are too many.
 const WAITS_US: u64 = 60_000;
-/// The runs keep this part of the budget whatever the line says: a turn always goes on.
-const FLOOR: u64 = 4;
+/// The runs keep this part of the budget whatever the line says: enough for ten at once to each be heard every few seconds.
+const FLOOR: u64 = 2;
 /// A place's shortest round trip is learnt anew after this long: routes change.
 const KNOWN: u64 = 3_600_000 * MILLI;
 /// No honest file is this far ahead: it is another boot's.
@@ -181,7 +181,7 @@ impl State {
             return;
         }
         self.looked = now;
-        let waits = trip.saturating_sub(known.unwrap_or(trip)) > WAITS_US + 2 * sway;
+        let waits = trip.saturating_sub(known.unwrap_or(trip)) > WAITS_US.max(known.unwrap_or(0)) + 2 * sway;
         self.rate = if waits { self.rate * 17 / 20 } else { self.rate + budget / 40 }.clamp((budget / FLOOR).max(1), budget);
     }
 }
@@ -321,9 +321,9 @@ mod tests {
         // The least a budget of 400 kbit/s falls to, ten runs that never stop and a copy of 24 kB pieces asked for by a program each.
         let mut asks = vec![(Turn::Agents, 8 * 1024, MILLI); 10];
         asks.push((Turn::Last, 24 * 1024, 15 * MILLI));
-        let said = over(12_500, 600, &asks);
+        let said = over(25_000, 600, &asks);
         let (copy, runs) = said.split_last().unwrap();
-        assert!(runs.iter().all(|(_, silent)| *silent < 12 * SECOND), "{said:?}");
+        assert!(runs.iter().all(|(_, silent)| *silent < 6 * SECOND), "{said:?}");
         let (least, most) = (runs.iter().min().unwrap().0, runs.iter().max().unwrap().0);
         assert!(least * 10 > most * 9, "each its share: {said:?}");
         assert!((1..=runs.iter().map(|(sent, _)| sent).sum::<u64>() / 3).contains(&copy.0), "{said:?}");
@@ -361,7 +361,7 @@ mod tests {
             state.rate
         };
         assert_eq!(hear(&mut state, 20_000, 1), LIMIT);
-        assert!(hear(&mut state, 300_000, 3) < LIMIT * 7 / 10);
+        assert!(hear(&mut state, 300_000, 3) < LIMIT * 8 / 10);
         assert_eq!(hear(&mut state, 300_000, 100), LIMIT / FLOOR);
         assert!(hear(&mut state, 30_000, 4) > LIMIT / FLOOR);
         assert_eq!(hear(&mut state, 30_000, 100), LIMIT);
