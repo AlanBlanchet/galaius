@@ -10,6 +10,7 @@ import socket
 import stat
 import subprocess
 import tarfile
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -237,9 +238,8 @@ def test_a_copy_begun_goes_on_when_asked_again_even_as_its_next_turn_works(pcs, 
     monkeypatch.setattr(LINE, "every", 0.0)
     monkeypatch.setattr(LINE, "_read", lambda: True)
     assert a.answer("agent_export", run_id=run_id, transfer=transfer, since=since).carried.files
-    note, until = CopiesUp.note(UUID(transfer)), time.monotonic() + 10
-    while time.monotonic() < until and not (note.exists() and '"files":4' in note.read_text()):   # packed, and waiting
-        time.sleep(0.02)
+    for sender in [thread for thread in threading.enumerate() if thread.name == f"run-send-{transfer}"]:   # packed, it stops at the line
+        sender.join(30)
     packed = CopiesUp.packed(UUID(transfer)).read_bytes()
     reg._update_fields(run_id, {"status": "starting", "finished_at": None})
     again = a.answer("agent_export", run_id=run_id, transfer=transfer, since={**since, "now": True})
