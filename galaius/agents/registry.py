@@ -38,11 +38,11 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal, NamedTuple, Self, Unpack
 from uuid import UUID
 
-from pydantic import ConfigDict, BaseModel, Field, PrivateAttr, TypeAdapter, ValidationInfo, field_validator
+from pydantic import ConfigDict, BaseModel, Field, PrivateAttr, TypeAdapter, ValidationError, ValidationInfo, field_validator
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.usage_dialects import CountedTokens, OlderTokens
-from galaius_core import SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts
+from galaius_core import SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts, UsageWindow
 
 from galaius.agents.transport.events import (
     CONTEXT_FIELDS, PERSON_SENDER, AgentEvent, SESSION_SENDER_PREFIX, is_session_sender, session_sender, MessageFields, RunCut, TurnOutput, UsageLedger, WakeReply, answered_line, its_work, model_spoke,
@@ -3335,14 +3335,17 @@ def _carry_observed_at(path: Path, events: list[AgentEvent]) -> None:
     moment would march every event's time forward and mean nothing. The stream is append-only, so
     an event keeps whatever time position ``i`` already carried and only genuinely new lines take
     the current clock. Carrying them forward is also what keeps the content comparison below
-    stable — otherwise every pass would differ and a settled run would be rewritten forever.
+    stable — otherwise every pass would differ and a settled run would be rewritten forever. So too
+    when a usage reading was observed (`UsageWindow.observed_at`): its line says no time of its own, and
+    each pass stamped the clock of the moment on it (2026-12-26: every read of a run holding one wrote
+    its whole file again, and every copy of that file went up the person's line again).
     """
-    seen: list[float | None] = []
+    seen: list[object] = []
     try:
         payload = _read_private(path)
         for line in ([] if payload is None else stream_lines(payload.decode(errors="replace"))):
             if line.strip():
-                seen.append(json.loads(line).get("at"))
+                seen.append(json.loads(line))
     except OSError:
         seen = []
     except ValueError:
@@ -3350,10 +3353,27 @@ def _carry_observed_at(path: Path, events: list[AgentEvent]) -> None:
     now = time.time()
     clock = BlockClock()
     for i, event in enumerate(events):
+        before = line if i < len(seen) and isinstance(line := seen[i], dict) else {}
         if event.at is None:  # else its own time (a message, a refused resume, written with its moment): never when its line was first seen
-            prior = seen[i] if i < len(seen) else None
+            prior = before.get("at")
             event.at = prior if isinstance(prior, (int, float)) else now
+        if event.windows:
+            event.windows = _first_observed(event.windows, before.get("windows"))
         clock.settle(event)
+
+
+#: An event line's usage readings, read back.
+_WINDOWS: TypeAdapter[tuple[UsageWindow, ...]] = TypeAdapter(tuple[UsageWindow, ...])
+
+
+def _first_observed(windows: tuple[UsageWindow, ...], written: object) -> tuple[UsageWindow, ...]:
+    """`windows` under the times `written`, the same line's readings on record, says they were observed; as they are when it holds others."""
+    try:
+        before = _WINDOWS.validate_python(written)
+    except ValidationError:
+        return windows
+    dated = tuple(window.model_copy(update={"observed_at": old.observed_at}) for window, old in zip(windows, before))
+    return dated if len(windows) == len(before) and dated == before else windows
 
 
 def _mirror_normalised(run_id: str, events: list[AgentEvent]) -> FileStamp | None:

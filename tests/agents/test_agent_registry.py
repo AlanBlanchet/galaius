@@ -1683,6 +1683,24 @@ def test_re_mirroring_an_unchanged_stream_rewrites_nothing(monkeypatch):
     assert reg.events_path("r").stat().st_mtime_ns == before
 
 
+def test_a_run_holding_a_usage_reading_is_written_once_whoever_reads_it_again():
+    """Each read stamped the clock of the moment on the reading's `observed_at`: the whole file was written again at every read of
+    every process, and each copy of it kept elsewhere was sent again."""
+    register_run(run_id="r", name="r", provider="claude", task="t")
+    usage = {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"five_hour": {"utilization": 0.4, "resetsAt": 1798283485}, "seven_day": {"utilization": 0.1}}}}
+    reg.raw_events_path("r").write_text("\n".join([_CLAUDE_LINES[0], json.dumps(usage), _CLAUDE_LINES[1]]) + "\n")
+    reg.read_events("r")
+    written, at = reg.events_path("r").read_bytes(), reg.events_path("r").stat().st_ino
+    assert b"observed_at" in written
+    for read in (lambda: reg.read_events("r"), reg.StreamMirror("r").refresh):   # another process's reads: nothing of the first is in memory
+        read()
+        assert (reg.events_path("r").read_bytes(), reg.events_path("r").stat().st_ino) == (written, at)
+    with reg.raw_events_path("r").open("a") as raw:
+        raw.write("\n".join(_CLAUDE_LINES[2:]) + "\n")
+    reg.read_events("r")
+    assert reg.events_path("r").read_bytes().startswith(written)
+
+
 # ── the message ledger: who said what to whom ────────────────────────────────────────────────
 # A sequence view (lanes per agent, time down, arrows between them) needs the EXCHANGE recorded,
 # not just each side's monologue. So a message is written to BOTH transcripts — the sender's, so
