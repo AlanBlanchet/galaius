@@ -2,8 +2,9 @@
 the app runs, his PCs as the server sees them (online, last seen, what stops one, its work folders), and this PC's own
 state (whether it runs agents, its projects folder and other agent folders, what agents may do there, each program's
 login), and, on a conversation's first turn on this PC after it ran on another, what of its project folder stayed there
-(`left_behind`). On every turn it starts, his words or not, the team of its project (`project_team.ProjectTeams`): he changes it
-between a report and the next job given. Each is read now, within the budget; one not read in time, or refused, says so, never a remembered value."""
+(`left_behind`). On every turn it starts, his words or not, the team of its project (`project_team.ProjectTeams`; any other
+role's card: whom it leads there): he changes it between a report and the next job given. Each is read now,
+within the budget; one not read in time, or refused, says so, never a remembered value."""
 
 from __future__ import annotations
 

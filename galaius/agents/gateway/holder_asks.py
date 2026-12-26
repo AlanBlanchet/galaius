@@ -1,5 +1,6 @@
-"""Whom a run may start to ask for something it has no access to (`GET /v1/machines/runs/{run}/holders`): the roles the server named when
-the run asked for a connector it lacks. The agent that has it does the act under its own rights; the asking one is given nothing."""
+"""Whom a run may start beyond what its role's text lists (`GET /v1/machines/runs/{run}/holders`): the roles the server named when the run
+asked for a connector it lacks, and those the person placed under its agent in its project's team. Each works under its own rights; the
+asking one is given nothing."""
 
 import logging
 from uuid import UUID
@@ -19,7 +20,7 @@ class HolderAsks(BaseModel):
 
     @classmethod
     def told(cls, run_id: str | None, role: str) -> bool:
-        """Whether run `run_id` was told by its server to ask `role`, read now on this PC's token; a server not reached says no."""
+        """Whether run `run_id` may start `role` by its server's word, read now on this PC's token; a server not reached says no."""
         try:
             connection = CatalogConnection.linked() if run_id is not None and UUID(run_id) else None
             if connection is None:

@@ -1,5 +1,6 @@
 """The team of the project a conversation is in, as its server names it (`GET /v1/machines/runs/{run}/team`): what a
-coordinator's card says of whom to give work to first, and the connectors each has there, by name."""
+coordinator's card says of whom to give work to first, and the connectors each has there, by name; and what any other
+agent's card says of the agents he placed under it there."""
 
 from typing import ClassVar, Self
 from uuid import UUID
@@ -18,8 +19,10 @@ class TeamAgent(BaseModel):
     role_key: str | None = None
     #: The person's connectors it was given on that project.
     connectors: tuple[str, ...] = ()
-    #: The agents working under it, in the team or not: it starts them itself.
+    #: The agents working under it: it starts them itself.
     leads: tuple[str, ...] = ()
+    #: The agent it stands under in this project's team, by name; None: straight under the main agent, or a server that says none.
+    under: str | None = None
 
     def said(self) -> str:
         role = f"role: {self.role_key}" if self.role_key else "no role: it cannot be started on a PC"
@@ -35,7 +38,7 @@ class ProjectTeam(BaseModel):
     #: How much of a name one card shows: people write them.
     NAME_MAX: ClassVar[int] = 80
     #: What a team is not: a list of the only agents that may work there.
-    OTHERS: ClassVar[str] = "Any other agent may still be called; each calls its own people."
+    ANY_OTHER: ClassVar[str] = "Any other agent may still be called"
 
     name: str
     team: str | None = None
@@ -51,7 +54,13 @@ class ProjectTeam(BaseModel):
             return ""
         people = ", ".join(agent.said() for agent in self.agents) or "no agent in it"
         team = f"its team « {self.one_line(self.team)} »" if self.team is not None else "no team, but agents of its own"
-        return f"Project « {self.one_line(self.name)} » has {team}: {people}. {self.OTHERS}"
+        return f"Project « {self.one_line(self.name)} » has {team}: {people}. {self.ANY_OTHER}; each calls its own people."
+
+    def said_to(self, role: str) -> str:
+        """Its line for the agent of role `role`: those standing under it in this team; "" when nobody does."""
+        own = {agent.name for agent in self.agents if agent.role_key == role}
+        people = ", ".join(agent.said() for agent in self.agents if agent.under in own)
+        return f"On project « {self.one_line(self.name)} » you lead: {people}. Give them the work first. {self.ANY_OTHER}." if people else ""
 
 
 class ProjectTeams(BaseModel):
@@ -91,5 +100,6 @@ class ProjectTeams(BaseModel):
             return None
         return answer.get("code") if isinstance(answer, dict) else None
 
-    def said(self) -> str:
-        return "\n".join(line for project in self.projects if (line := project.said()))
+    def said(self, role: str | None = None) -> str:
+        """What a card says of them: whole to a coordinator (`role` None), to any other role whom it leads there."""
+        return "\n".join(line for project in self.projects if (line := project.said() if role is None else project.said_to(role)))

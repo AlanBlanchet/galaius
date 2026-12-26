@@ -728,8 +728,9 @@ def report_to(run: reg.AgentRun, name: Callable[[str], str] | None = None) -> st
 @one_read()
 def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None = None) -> str:
     """Where `run` stands as a turn of it starts: whom it works for and on what, its agents and the conversation's still at
-    work, the idle ones of a role it can hand a task to, a coordinator's project team, the language of the app its words are
-    read in (`AppLanguage`), and where its final message goes. `project_id`: the project its start names, on its first turn."""
+    work, the idle ones of a role it can hand a task to, a coordinator's project team, whom any
+    other role leads there, the language of the app its words are read in (`AppLanguage`), and where its final message goes.
+    `project_id`: the project its start names, on its first turn."""
     first, asked = _working_for(run)
     projects: dict[str, str] = {}
 
@@ -763,12 +764,14 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None =
         lines.append("Idle, to reuse: " + ", ".join(placed(other.run_id) for other in sorted(idle.values(), key=lambda other: other.agent or "")) + ".")
     if rows := _left_open(run):
         lines.append(rows)
-    if run.community is None and run.agent in coordinators:
-        if (words := _his_words(run)) and (recalled := _recalled(run, words)):
+    if run.community is None and run.agent:
+        coordinates = run.agent in coordinators
+        words = _his_words(run) if coordinates else ""
+        if words and (recalled := _recalled(run, words)):
             lines.append(recalled)
         # Read once, as the turn starts. The team is asked of the conversation's top run: the one the server knows first.
         if not mid_turn and (facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id, his=bool(words),
-                                                       team=lambda: ProjectTeams.read(top, project_id).said())):
+                                                       team=lambda: ProjectTeams.read(top, project_id).said(None if coordinates else run.agent))):
             lines.append(facts)
     if (language := AppLanguage.default().held()) is not None:
         lines.append(f"App language: {NAMES[language]}.")

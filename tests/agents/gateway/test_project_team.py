@@ -99,8 +99,26 @@ def test_a_turn_a_report_starts_names_it_too_and_one_that_took_over_asks_of_its_
     assert SAID in server.card(after) and server.asked[-1] == f"/v1/machines/runs/{LEAD}/team"
 
 
-def test_no_other_role_and_no_mid_turn_note_asks_for_it(server):
-    register_run(LEAD, agent="tester")
-    assert SAID not in server.card()
-    reg._merge_record_locked(LEAD, {"agent": "main"})
+LED = {**SHOP, "agents": [{"role_key": "lead", "name": "Production manager", "leads": ["Tester", "Greeter"], "under": None}, {**SHOP["agents"][0], "under": "Production manager", "connectors": ["Gmail"]},
+                          {**SHOP["agents"][2], "under": "Production manager"}, {**SHOP["agents"][1], "under": "Tester"}]}
+
+
+@pytest.mark.parametrize(("role", "project", "said"), [
+    ("lead", LED, "On project « Shop » you lead: Tester (role: tester; has Gmail), Greeter (no role: it cannot be started on a PC). Give them the work first. Any other agent may still be called."),
+    ("tester", LED, "On project « Shop » you lead: Writer (role: writer). Give them the work first."),
+    ("writer", LED, None), ("stranger", LED, None),   # nobody under it there; not in the team
+    ("lead", {**LED, "agents": [{key: value for key, value in agent.items() if key != "under"} for agent in LED["agents"]]}, None),   # a server that says no places
+], ids=["leader", "leader-under-a-leader", "nobody-under-it", "not-in-the-team", "older-server"])
+def test_an_agent_is_told_whom_it_leads_on_this_project_and_nothing_else_of_the_team(server, role, project, said):
+    """Owner 2026-12-26 « i said generally we should be able to mix / edit these »: he puts an agent under another, and the work follows."""
+    register_run(LEAD, agent="main")
+    server.answers({f"/v1/machines/runs/{LEAD}/team": (200, {"projects": [project]})})
+    run = reg.AgentRun(run_id=str(uuid.uuid4()), provider="claude", name=role, agent=role, task="go", parent_run_id=LEAD, started_at=60.0)
+    card = server.card(run)
+    assert (said in card) if said else "you lead" not in card
+    assert "has its team" not in card and server.asked == [f"/v1/machines/runs/{LEAD}/team"]
+
+
+def test_no_mid_turn_note_asks_for_it(server):
+    register_run(LEAD, agent="main")
     assert SAID not in server.card(mid_turn=True) and server.asked == []

@@ -221,8 +221,8 @@ class Spawn(BaseModel):
     #: The login a run started again was on (program, subscription; None its PC's own): its walk's own, every other one read
     #: under his shares before it is taken (`run_agent`'s `asked_on`). None: this ask is the start.
     asked_on: tuple[str, UUID | None] | None = None
-    #: Its server named this role to the run asking, which lacks a connector it has (`HolderAsks`): called though its relations do not
-    #: name that run's role, in a run of its own.
+    #: Its server named this role to the run asking: it has a connector that one lacks, or stands under it in the project's team
+    #: (`HolderAsks`): called though its relations do not name that run's role, in a run of its own.
     holder: bool = False
     #: Its fields `start` passes to `run_agent` other than by their own names.
     NOT_RUN_ARGUMENTS: ClassVar[frozenset[str]] = frozenset({"task", "provider", "session_id", "for_run", "single", "continues", "helper",
@@ -311,7 +311,7 @@ class Spawn(BaseModel):
           (`Policy.named_caller`: another lead; a parent pinning that role at an earlier revision starts the earlier
           one, refused);
         - its own role at its own revision or its head, on this PC (`_own_role`: a hand-off, a helper);
-        - the agent its server named when it asked for a connector it lacks (`HolderAsks`), at its role's head, as its own child.
+        - an agent its server names (`HolderAsks`: one with a connector it lacks, one under it in its project's team), at its role's head, as its own child.
         A start its launch could not resolve (namings that disagree, an unknown role, a revision the catalog cannot answer
         for) is refused with the launch's own reason. A community entry starts on this PC only (the peer path carries no
         entry), and another PC takes a role by its name alone and starts its own head of it: the role is named there as
