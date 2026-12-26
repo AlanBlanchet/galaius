@@ -372,13 +372,21 @@ class CatalogConnection(BaseModel):
         except OSError as error:  # a folder this process only reads (a fenced run): its next read asks again
             logger.debug("the server's answer for %s is not shared with other processes (%s)", what, error)
 
-    def _covering(self, what: str, generation: UUID) -> Confirmation | None:
-        """The server's answer for `what` still covering this moment under access `generation`."""
+    def _last_answer(self, what: str) -> Confirmation | None:
         try:
-            held = Confirmation.model_validate_json(self._confirmation_path(what).read_bytes())
+            return Confirmation.model_validate_json(self._confirmation_path(what).read_bytes())
         except (OSError, ValueError):
             return None
-        return held if held.covers(generation, time.time()) else None
+
+    def _covering(self, what: str, generation: UUID) -> Confirmation | None:
+        """The server's answer for `what` still covering this moment under access `generation`."""
+        held = self._last_answer(what)
+        return held if held is not None and held.covers(generation, time.time()) else None
+
+    def confirmed_tag(self, what: str, *, within: float) -> str | None:
+        """Which answer for `what` the server last gave, when that was under `within` seconds ago and under today's access; no server asked."""
+        held = self._last_answer(what)
+        return held.tag if held is not None and held.model_copy(update={"seconds": within}).covers(self.access_generation(), time.time()) else None
 
     def authenticate(self, client: httpx.Client) -> Self:
         if self.auth_mode == "preview":

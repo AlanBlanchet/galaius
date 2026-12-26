@@ -175,6 +175,8 @@ class Spawn(BaseModel):
     profile: str | None = None
     image_paths: tuple[Path, ...] = ()
     agent_ref: AgentRevisionRef | None = None
+    #: What the run it starts again says of that revision (`AgentRun.revision_chosen`); None: this ask is the start, which reads it.
+    revision_chosen: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     delegate: str | None = None
     parent_run_id: str | None = None
     session_id: str | None = None
@@ -232,7 +234,7 @@ class Spawn(BaseModel):
         conversation, prompt revision, permission, denied tools, fence and images; ranked again (its provider and model
         unpinned), taking over its asks (`continues`)."""
         return cls(task=run.task, cwd=run.cwd or ".", agent=run.agent, name=run.name, permission_mode=run.permission_mode,
-                   image_paths=tuple(reg.RunMedia.path(run.run_id, name) for name in run.media), agent_ref=run.agent_ref,
+                   image_paths=tuple(reg.RunMedia.path(run.run_id, name) for name in run.media), agent_ref=run.agent_ref, revision_chosen=run.revision_chosen,
                    parent_run_id=run.parent_run_id, session_id=run.session_id, denied_tools=tuple(run.denied_tools), fence=run.fence,
                    continues=run.run_id, relaunches=reg.Relaunch.of(run), community=run.community, asker=cls._parent_asker(run),
                    origin=run.origin, subscription=run.subscription if run.subscription is not None and run.subscription.lent else None,

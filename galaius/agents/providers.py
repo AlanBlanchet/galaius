@@ -345,6 +345,13 @@ class AgentProvider(ABC):
     #: (`ahead_command`, `task_message`, `startup_files`): its own startup is then paid while
     #: nobody waits (`galaius.agents.limits.warm.WarmStart`).
     starts_ahead: ClassVar[bool] = False
+    #: Whether a resumed turn runs on the role instructions handed with it (`resume_command`'s `agent_prompt`): False, a
+    #: conversation keeps those its first message carried.
+    resumes_role_prompt: ClassVar[bool] = False
+    #: Seconds after a turn its vendor may still hold the conversation's prompt cached: a turn on other instructions within
+    #: them pays for all of it again, after them it does so anyway (`turns.revision`). Not measured for a CLI that names none:
+    #: the longest a vendor documents then (OpenAI, « up to 24 hours », its prompt caching guide read 2026-12-26).
+    prompt_cache_seconds: ClassVar[float] = 86_400.0
     #: The turn that makes this CLI compact its conversation (replace it with its own summary), sent
     #: as a resumed turn's whole prompt; None: it has none, a compaction is refused (`compact_turn`).
     compact_prompt: ClassVar[str | None] = None
@@ -1282,6 +1289,10 @@ class ClaudeCodeProvider(AgentProvider):
     takes_turn_settings = True
     starts_ahead = True
     stdin_images = True
+    resumes_role_prompt = True
+    # Measured 2026-12-26 on one conversation, every write at the 1 h lifetime: after pauses of 4 to 48 min a turn read nearly
+    # all of its context from the cache, after every pause past 60 min it wrote it all again (760,990 tokens once).
+    prompt_cache_seconds = 3_600.0
     # 2.1.288, headless stream-json: a resumed turn or a stdin turn of exactly this text compacts
     # (`compact_boundary`, trigger `manual`).
     compact_prompt = "/compact"

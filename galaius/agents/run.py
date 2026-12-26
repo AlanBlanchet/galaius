@@ -29,6 +29,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable
+from types import EllipsisType
 from typing import BinaryIO, ClassVar, Mapping, Sequence
 from galaius.account.caller import Caller
 from galaius.config.settings import Config
@@ -1293,6 +1294,8 @@ class ResumeLaunch(AheadLaunch):
     model: str | None
     criterion: str | None
     reasoning: str | None
+    #: The revision of the run's role it was built on.
+    agent_ref: AgentRevisionRef | None = None
 
     @classmethod
     def of(cls, provider: AgentProvider, run: reg.AgentRun, session_id: str, *, model: str | None, criterion: str | None, reasoning: str | None,
@@ -1336,7 +1339,12 @@ class ResumeLaunch(AheadLaunch):
         )
         env.update(provider.effort_environment(reasoning))
         return cls(provider=provider, run_id=run.run_id, session_id=session_id, cwd=run.cwd or ".", env=env, arguments=arguments,
-                   model=model, criterion=criterion, reasoning=reasoning, fence=run.fence, sender=run.sender)
+                   model=model, criterion=criterion, reasoning=reasoning, agent_ref=run.agent_ref, fence=run.fence, sender=run.sender)
+
+    @property
+    def served_tools(self) -> tuple[str, ...] | None:
+        """What the run's record keeps of this turn's tools."""
+        return served_tools(self.provider, self.arguments["allowed_tools"])
 
     def command(self, message: str) -> list[str]:
         return self.provider.resume_command(self.session_id, message, **self.arguments)
@@ -1545,7 +1553,7 @@ def launch_continuation(
     launch = ResumeLaunch.of(provider, run, session_id, model=model, criterion=criterion, reasoning=reasoning)
     argv, stdin = carried(provider, message, launch.command, lambda: provider.resume_ahead_command(session_id, **launch.arguments))
     return _spawn_turn(provider, argv, run, env=launch.env, raw_index=raw_index, model=launch.model, criterion=launch.criterion,
-                       reasoning=launch.reasoning, record_locked=record_locked, stdin=stdin)
+                       reasoning=launch.reasoning, served_tools=launch.served_tools, record_locked=record_locked, stdin=stdin)
 
 
 def carried(provider: AgentProvider, message: str, on_line: Callable[[str], list[str]],
@@ -1586,7 +1594,8 @@ def launch_editor_turn(
 
 def _spawn_turn(
     provider: AgentProvider, argv: list[str], run: reg.AgentRun, *, env: Mapping[str, str], raw_index: int,
-    model: str | None, criterion: str | None, reasoning: str | None, record_locked: bool = False, stdin: bytes | None = None,
+    model: str | None, criterion: str | None, reasoning: str | None, served_tools: tuple[str, ...] | None | EllipsisType = ...,
+    record_locked: bool = False, stdin: bytes | None = None,
 ) -> ContinuationHandle:
     """Start one resumed turn of `run` from `argv` and its reaper, before returning; `stdin`: its turn, written to the
     child's stdin then closed (`carried`)."""
@@ -1616,7 +1625,7 @@ def _spawn_turn(
     begin_turn = reg.begin_turn_locked if record_locked else reg.begin_turn
     current = begin_turn(
         run.run_id, pid=process.pid, model=model,
-        requested_criterion=criterion, reasoning=reasoning,
+        requested_criterion=criterion, reasoning=reasoning, served_tools=served_tools,
     )
     if current is None:
         with suppress(Exception):
@@ -1871,6 +1880,7 @@ async def run_agent(
     cwd: str,
     agent: str | None = None,
     agent_ref: AgentRevisionRef | None = None,
+    revision_chosen: bool | None = None,
     delegate: str | None = None,
     model: str | None = None,
     parent_run_id: str | None = None,
@@ -2045,6 +2055,9 @@ async def run_agent(
                 f"the {provider.name!r} provider does not support image attachments"
             )
     policy, agent, selected_ref = resolve_role(policy, agent, reference=agent_ref, parent=parent, delegate=delegate)
+    # Named by whoever asked, never by the parent's own revision: that one may name another later (`turns.revision`).
+    if revision_chosen is None:
+        revision_chosen = agent_ref is not None and policy.catalog is not None and policy.catalog.superseded(agent)
     if provider is not None and not policy.provider_active(provider.name):
         raise ModelUnavailable(sentence=policy.off_sentence(provider.name))
     named = run_id is not None
@@ -2457,7 +2470,7 @@ async def run_agent(
             candidates=candidates, skipped=tuple(skipped), denied_tools=denied_tools,
             served_tools=served_tools(candidate_provider, allowed_tools),
             provider_session_id=vendor_session if candidate_provider.session_is_run else None,
-            agent_ref=selected_ref, definition_path=definition_path, fence=candidate_fence, subscription=candidate_pin,
+            agent_ref=selected_ref, revision_chosen=revision_chosen, definition_path=definition_path, fence=candidate_fence, subscription=candidate_pin,
             lends=pinned if candidate.provider in keys else None, media=shown,
             login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task,
         )
@@ -2548,7 +2561,7 @@ async def run_agent(
         reasoning=effort, reasoning_set=reasoning,
         candidates=candidates, skipped=tuple(skipped), denied_tools=denied_tools, served_tools=served_tools(provider, allowed_tools),
         provider_session_id=provider.session_named(run_id),
-        agent_ref=selected_ref, definition_path=definition_path, fence=fence, subscription=pinned, lends=lends, media=shown,
+        agent_ref=selected_ref, revision_chosen=revision_chosen, definition_path=definition_path, fence=fence, subscription=pinned, lends=lends, media=shown,
         login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task,
     )
     if (passed := _passed_for_a_limit(candidates, skipped, chosen_index)) is not None:

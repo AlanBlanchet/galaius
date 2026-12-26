@@ -35,6 +35,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
+from types import EllipsisType
 from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal, NamedTuple, Self, Unpack
 from uuid import UUID
 
@@ -424,6 +425,9 @@ class AgentRun(OlderTokens, ContextGauge):
     #: Without it a run knows its label but not what it actually IS, so nothing can link to it.
     agent: str | None = None
     agent_ref: AgentRevisionRef | None = None
+    #: Whoever started it named that revision while its role already had a newer one: a person's message never moves it
+    #: (`turns.revision`). A run recorded before this was kept says False.
+    revision_chosen: bool = False
     #: Where that definition's system prompt actually lives, resolved at registration. The name
     #: alone is answerable only by a caller that can import this module and ask the provider —
     #: and the panel reads these records straight off disk, so a name it can't resolve is a link
@@ -475,7 +479,7 @@ class AgentRun(OlderTokens, ContextGauge):
         return tuple(_CANDIDATES.setdefault(candidate, candidate) for candidate in candidates)
 
     denied_tools: tuple[DeniedTool, ...] = ()
-    #: The tools its CLI serves it, when that CLI enforces the list exactly (`AgentProvider.exact_tools`); None: not
+    #: The tools its CLI serves it in its last turn, when that CLI enforces the list exactly (`AgentProvider.exact_tools`); None: not
     #: limited, or limited only by a coarser sandbox. What the line reads to know a run can start no process (`takes_place`).
     #: `tools` below: the ones it used.
     served_tools: tuple[str, ...] | None = None
@@ -490,6 +494,9 @@ class AgentRun(OlderTokens, ContextGauge):
     #: When the run had ended, while a message wakes it (`begin_resume_locked`) and no turn has started yet: a stop then puts this
     #: back as its end (`stop`), so a run that never worked again hands nothing back to its askers. Cleared as a turn begins.
     woken_from: float | None = None
+    #: When its last turn ended, kept from the first message that wakes it (`begin_resume_locked`) until a turn begins: a resume
+    #: that fails before any turn dates its own failure in `finished_at`, though nothing was asked of its vendor.
+    last_turn_end: float | None = None
     exit_code: int | None = None
     #: How this PC's runner resumes it by itself, a cut having stopped it (`cut_resume`): `itself` from `resume_at` on,
     #: `sign_in` once its login is signed in again here. Written and cleared by the runner only (`schedule_resumes`,
@@ -1764,7 +1771,7 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
              requested_criterion: str | None = None, requested_model: str | None = None,
              reasoning: str | None = None, reasoning_set: str | None = None,
              provider_session_id: str | None = None,
-             agent_ref: AgentRevisionRef | None = None,
+             agent_ref: AgentRevisionRef | None = None, revision_chosen: bool = False,
              definition_path: Path | None = None, session_id: str | None = None,
              candidates: tuple[LaunchCandidate, ...] = (),
              skipped: tuple[SkippedCandidate, ...] = (),
@@ -1780,7 +1787,7 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
     run = AgentRun(run_id=run_id, origin=origin, **_process_identity(pid, run_id), provider=provider, name=name, task=task, own_task=own_task, media=media, cwd=cwd,
                    project=project_for(cwd), model=model, parent_run_id=parent_run_id,
                    session_id=resolve_session_id(session_id, parent_run_id=parent_run_id),
-                   agent=agent, agent_ref=agent_ref, definition_path=str(definition) if definition else None,
+                   agent=agent, agent_ref=agent_ref, revision_chosen=revision_chosen, definition_path=str(definition) if definition else None,
                    permission_mode=permission_mode, requested_criterion=requested_criterion, requested_model=requested_model,
                    mesh_enabled=mesh_enabled,
                    reasoning=reasoning, reasoning_set=reasoning_set,
@@ -2490,8 +2497,9 @@ def _is_run_id(value: str) -> bool:
 
 def pin_revision_locked(run_id: str, ref: AgentRevisionRef) -> AgentRun | None:
     """Run `run_id`'s turns on prompt revision `ref` of its role from now on, while the caller holds `record_lock(run_id)`:
-    `ResumeLaunch.of` resolves its prompt and policy from `agent_ref` at each turn (`agent_queue.MessageTurn.begin_locked`)."""
-    return _merge_record_locked(run_id, {"agent_ref": ref.model_dump(mode="json")})
+    `ResumeLaunch.of` resolves its prompt and policy from `agent_ref` at each turn (`agent_queue.QueueItem.begin_locked`).
+    What its launch chose (`revision_chosen`) ends there."""
+    return _merge_record_locked(run_id, {"agent_ref": ref.model_dump(mode="json"), "revision_chosen": False})
 
 
 class QuestionRefused(ValueError):
@@ -2701,24 +2709,25 @@ def save_run(run: AgentRun) -> None:
 #: Record fields that describe how the run's PREVIOUS turn ended, cleared when it starts another
 #: one: a cause and hour kept from an earlier cut were read as this turn's, so a run cut off today
 #: was shown as cut off yesterday, and the one that ended cleanly after it inherited that cause.
-PREVIOUS_ENDING: dict[str, None] = dict.fromkeys(("exit_code", "finished_at", "woken_from", "stopped_by", "held_at", "replaced_by", "interruption", "resumes", "resume_at"))
+PREVIOUS_ENDING: dict[str, None] = dict.fromkeys(("exit_code", "finished_at", "woken_from", "last_turn_end", "stopped_by", "held_at", "replaced_by", "interruption", "resumes", "resume_at"))
 
 
 def begin_turn(
     run_id: str, *, pid: int, model: str | None = None,
-    requested_criterion: str | None = None, reasoning: str | None = None,
+    requested_criterion: str | None = None, reasoning: str | None = None, served_tools: tuple[str, ...] | None | EllipsisType = ...,
 ) -> AgentRun | None:
     """Move one stopped run back to active state for a newly spawned provider turn."""
     with record_lock(run_id):
-        return begin_turn_locked(run_id, pid=pid, model=model, requested_criterion=requested_criterion, reasoning=reasoning)
+        return begin_turn_locked(run_id, pid=pid, model=model, requested_criterion=requested_criterion, reasoning=reasoning, served_tools=served_tools)
 
 
 def begin_turn_locked(
     run_id: str, *, pid: int, model: str | None = None,
-    requested_criterion: str | None = None, reasoning: str | None = None,
+    requested_criterion: str | None = None, reasoning: str | None = None, served_tools: tuple[str, ...] | None | EllipsisType = ...,
 ) -> AgentRun | None:
     """Same transition for a caller already holding ``record_lock(run_id)``. A turn put on another model than the run's last one
-    says so in its events, with the model its start asked for: a switch is never only a field rewritten."""
+    says so in its events, with the model its start asked for: a switch is never only a field rewritten. `served_tools`: this
+    turn's (`AgentRun.served_tools`, None among them); `...`: its caller does not know them, the record keeps its own."""
     before = _read_record(run_id)
     updates = {
         **_process_identity(pid, run_id), "lifecycle_token": secrets.token_hex(16), "turn_from": raw_line_count(run_id),
@@ -2732,6 +2741,8 @@ def begin_turn_locked(
         updates["requested_criterion"] = requested_criterion
     if reasoning is not None:
         updates["reasoning"] = reasoning
+    if served_tools is not ...:
+        updates["served_tools"] = served_tools
     current = _merge_record_locked(run_id, updates)
     if current is not None and before is not None and before.model and model and model != before.model:
         # In its messages file, the one side channel the raw-stream re-parse keeps (`fail_turn_locked`).
@@ -3539,7 +3550,8 @@ def begin_resume_locked(run_id: str) -> AgentRun | None:
     run = _read_record(run_id)
     if run is None or run.kind != "process" or run.process_running():
         return run
-    return run if run.status == "starting" else _merge_record_locked(run_id, {"status": "starting", "finished_at": None, "woken_from": run.finished_at})
+    return run if run.status == "starting" else _merge_record_locked(run_id, {
+        "status": "starting", "finished_at": None, "woken_from": run.finished_at, "last_turn_end": run.last_turn_end or run.finished_at})
 
 
 def note_hand_resume_locked(run: AgentRun) -> AgentRun | None:

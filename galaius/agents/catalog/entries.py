@@ -254,6 +254,9 @@ class PinnedRevision(CachedRecord):
 class AgentCatalog(CachedRecord):
     """One connection-bound snapshot; refresh before use, never merge with local authoring."""
 
+    #: Seconds after the server last confirmed the kept head catalog that `on_disk` still reads it as the head.
+    CONFIRMED_WITHIN: ClassVar[float] = 600.0
+
     snapshot: CatalogSnapshot
     stale: bool = Field(default=False, exclude=True)
     selection: AgentInstructionSet | None = Field(default=None, exclude=True)
@@ -273,6 +276,10 @@ class AgentCatalog(CachedRecord):
         if self.selection is not None and self.selection.agent.id == reference.id and self.selection.agent.revision == reference.revision:
             return self.selection.agent
         return self.snapshot.revision(reference)
+
+    def superseded(self, key: str) -> bool:
+        """Whether the selected exact revision of role `key` is older than the one this catalog lists for it, if it still does."""
+        return any(agent.role_key == key and agent.created_at > self.role(key).created_at for agent in self.snapshot.agents)
 
     def prompt(self, reference: PromptExecutionRef) -> PromptRevision:
         return self.snapshot.prompt(reference) if self.selection is None else self.selection.prompt(reference)
@@ -452,6 +459,27 @@ class AgentCatalog(CachedRecord):
         held = cls.cached(cls.cache_path(connection))
         return held if held is not None and held.selection is None and held.snapshot.cursor == cursor \
             and held.usable_by(connection, connection.access_generation()) else None
+
+    @classmethod
+    def on_disk(cls) -> Self | None:
+        """The head catalog as this computer keeps it, no server asked: what a refusal answers cannot invalidate, nor a slow one
+        delay. None: this computer reads no catalog. `CatalogOffline` when the server last confirmed that copy over
+        `CONFIRMED_WITHIN` ago: whether it is still the head is not known."""
+        if (connection := CatalogConnection.load()) is None:
+            return None
+        cursor = connection.confirmed_tag("agent-catalog", within=cls.CONFIRMED_WITHIN)
+        if cursor is None or (held := cls.kept(connection, cursor)) is None:
+            raise CatalogOffline(f"this computer has not read its roles in the last {cls.CONFIRMED_WITHIN / 60:.0f} minutes")
+        return held.model_copy(update={"stale": True})   # what is read beside it (`Policy.from_catalog`) is the kept copy too
+
+    def kept_at(self, reference: AgentRevisionRef) -> Self | None:
+        """This catalog with revision `reference` selected, every instruction it names checked, when this computer holds it: the head
+        listed here, or the copy kept of a role still listed (`pin_path`). None otherwise: the server is never asked
+        (`at_revision` does), and nothing kept is written or dropped."""
+        held = next((agent for agent in self.snapshot.agents if agent.id == reference.id), None)
+        if held is None or held.revision != reference.revision:
+            return None if held is None else self._pinned(reference, stale=self.stale)
+        return self.model_copy(update={"selection": AgentInstructionSet(agent=held, prompts=self.snapshot.paradigms)})
 
     def at_revision(self, reference: AgentRevisionRef) -> Self:
         with self.connection.access_guard(self.access_generation):
