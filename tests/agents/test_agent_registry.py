@@ -2485,7 +2485,7 @@ def test_a_release_that_reads_streams_differently_reads_no_ended_run_again_in_a_
     before = next(run for run in reg.list_runs() if run.run_id == "r1")
     assert before.finished_at == pytest.approx(ended_at, abs=1)
     monkeypatch.setattr(reg, "_reader_code", lambda: "another release")
-    written = reg._record_path("r1").stat().st_mtime_ns
+    written = reg._record_path("r1").read_bytes()
     reads: list[str] = []
 
     class Counted(reg.StreamReader):
@@ -2496,7 +2496,7 @@ def test_a_release_that_reads_streams_differently_reads_no_ended_run_again_in_a_
     monkeypatch.setattr(reg, "StreamReader", Counted)
     _listed_afresh(monkeypatch)
     after = reg.reconcile(reg.get_run("r1")) if alone else next(run for run in reg.current_runs(lambda run: True) if run.run_id == "r1")
-    assert (bool(reads), reg._record_path("r1").stat().st_mtime_ns != written) == (rereads, rereads)
+    assert (bool(reads), reg._record_path("r1").read_bytes() != written) == (rereads, rereads)
     assert after.model_dump(exclude={"stream_digest"}) == before.model_dump(exclude={"stream_digest"})
 
     with raw.open("a") as stream:   # its stream moved: read whatever its state
