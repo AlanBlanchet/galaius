@@ -18,7 +18,7 @@ use std::io::{Read, Seek, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::fs::{flock, FlockOperation};
 use rustix::time::{clock_gettime, ClockId};
@@ -38,6 +38,8 @@ const KNOWN: u64 = 3_600_000 * MILLI;
 /// No honest file is this far ahead: it is another boot's.
 const AHEAD: u64 = 600_000 * MILLI;
 const PLACES: usize = 64;
+/// How long the shared file is waited for.
+const HELD: Duration = Duration::from_secs(1);
 /// A piece told when to ask again is waited for this long after; those of a later turn hold until then.
 const LATE: u64 = 20 * MILLI;
 /// What waits behind others still sends one piece this often: a connection that sends nothing is given up by its server.
@@ -235,7 +237,14 @@ impl Budget {
             std::fs::DirBuilder::new().recursive(true).mode(0o700).create(self.path.parent().unwrap_or(Path::new("/")))?;
             open()
         })?;
-        flock(&file, FlockOperation::LockExclusive)?;
+        // Whoever holds it does for microseconds; one stopped as it did would silence every run: past `HELD` this one goes without.
+        let until = Instant::now() + HELD;
+        while let Err(busy) = flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            if busy != rustix::io::Errno::WOULDBLOCK && busy != rustix::io::Errno::INTR || Instant::now() > until {
+                return Err(busy.into());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let mut text = String::new();
         // One written halfway by a process that was killed, or by another version: begun again.
         let mut state: State = file.read_to_string(&mut text).ok().and_then(|_| serde_json::from_str(&text).ok()).unwrap_or_default();
@@ -392,10 +401,22 @@ mod tests {
     }
 
     #[test]
+    fn a_process_stopped_as_it_held_the_file_silences_nobody() {
+        let folder = tempfile::tempdir().unwrap();
+        let budget = Budget::new(folder.path(), 800);
+        budget.await_turn(Turn::Agents, 1);
+        let held = File::open(&budget.path).unwrap();
+        flock(&held, FlockOperation::LockExclusive).unwrap();
+        let (started, mut who) = (Instant::now(), sender(Turn::Agents, 1, now()));
+        assert_eq!(budget.take(&mut who, 5_000), 5_000);
+        assert!((HELD..HELD * 5).contains(&started.elapsed()), "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn two_relays_share_it() {
         let folder = tempfile::tempdir().unwrap();
         let budget = Budget::new(&folder.path().join("made"), 800);
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         std::thread::scope(|threads| {
             for _ in 0..2 {
                 threads.spawn(|| (0..5).for_each(|_| budget.await_turn(Turn::Agents, 5_000)));
