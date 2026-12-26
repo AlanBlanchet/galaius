@@ -31,6 +31,7 @@ from galaius.agents.messaging import Delivery, policy_for_continuation, queue_me
 from galaius.agents.providers import provider_for
 from galaius.agents.run import ResumeLaunch, mirror_while_alive, record_turn_stderr
 from galaius.agents.limits.warm import WarmStart, end_waiting
+from galaius.agents.turns.revision import RevisionMove, decide
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ class Ready(BaseModel):
 
     launch: ResumeLaunch
     process: asyncio.subprocess.Process
+    #: What a person's message does to the run's revision, as the launch was built (`turns.revision`).
+    move: RevisionMove | None = None
 
 
 class Claimed(BaseModel):
@@ -225,12 +228,15 @@ class FollowUps(BaseModel):
         return ResumeLaunch.of(provider, run, run.provider_session_id or run.run_id, model=model, criterion=criterion, reasoning=reasoning, environment=environment)
 
     async def _child(self, run: reg.AgentRun, environment: Mapping[str, str]) -> Ready:
-        """The next turn of `run` and its child: the one started ahead when it is still fresh, else one started now."""
-        launch = await asyncio.to_thread(self._launch, run, environment)
+        """The next turn of `run` and its child: the one started ahead when it is still fresh, else one started now. A person's
+        message may move the run to its role's current revision (`turns.revision`): the child is then one started now, on it. That
+        costs no head start: a child started ahead is ended (`FollowUpWarm.hold`) before the prompt cache a move waits for."""
+        move = await asyncio.to_thread(decide, run)
+        launch = await asyncio.to_thread(self._launch, run.model_copy(update={"agent_ref": move.lands(run)}), environment)
         held = self.warm.claim(run.run_id, await asyncio.to_thread(launch.key, run))
         self.warm.forget(run.run_id)  # none is started for a turn about to begin
         log.info("follow-up to %s: %s", run.run_id[:8], "its child started ahead" if held is not None else "no fresh child held, one starts now")
-        return Ready(launch=launch, process=held.process if held is not None else await self._started(launch))
+        return Ready(launch=launch, process=held.process if held is not None else await self._started(launch), move=move)
 
     @staticmethod
     async def _ready(readying: asyncio.Task[Ready] | None) -> Ready | None:
@@ -255,7 +261,7 @@ class FollowUps(BaseModel):
     async def _start(self, delivery: Delivery, child: Ready, environment: Mapping[str, str]) -> bool:
         """Start the turn carrying `delivery` on `child`; False (the child ended) when it is the dispatcher's to deliver."""
         run_id, launch, process = delivery.run_id, child.launch, child.process
-        claimed = await asyncio.to_thread(self._claim, delivery, process.pid, launch)
+        claimed = await asyncio.to_thread(self._claim, delivery, process.pid, launch, child.move)
         if claimed is None:
             end_waiting(process)
             return False
@@ -294,9 +300,10 @@ class FollowUps(BaseModel):
             self.recover([run], environment=environment)
 
     @staticmethod
-    def _claim(delivery: Delivery, pid: int, launch: ResumeLaunch) -> Claimed | None:
+    def _claim(delivery: Delivery, pid: int, launch: ResumeLaunch, move: RevisionMove | None = None) -> Claimed | None:
         """Under the run's lock: claim the delivery's item when the run is between turns and nothing
-        is queued ahead of it, and begin the turn of process `pid`."""
+        is queued ahead of it, and begin the turn of process `pid`. One whose turn runs on another revision than `launch`
+        was built on is its dispatcher's."""
         run_id = delivery.run_id
         with reg.record_lock(run_id):
             run = reg.get_run(run_id)
@@ -305,12 +312,16 @@ class FollowUps(BaseModel):
             item = agent_queue.claim_locked(run_id, delivery.queue_id or "")
             if item is None:
                 return None
+            if item.lands(run, move) != launch.agent_ref:
+                agent_queue.release_locked(run_id, item.id)
+                return None
             native = launch.provider.stdin_images
             text = item.turn.prompt(run, item.message_id, native_images=native)
             current = reg.begin_turn_locked(run_id, pid=pid, model=launch.model, requested_criterion=launch.criterion, reasoning=launch.reasoning) if text is not None else None
             if text is None or current is None or current.lifecycle_token is None:
                 agent_queue.release_locked(run_id, item.id)  # its dispatcher fails it as it fails any such item
                 return None
+            item.begin_locked(run, move)
             first = item.raw_index if item.raw_index is not None else reg.raw_line_count(run_id)
             return Claimed(item=item, first=first, text=text, images=item.turn.shown(run) if native else (), lifecycle_token=current.lifecycle_token)
 

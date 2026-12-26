@@ -424,6 +424,9 @@ class AgentRun(OlderTokens, ContextGauge):
     #: Without it a run knows its label but not what it actually IS, so nothing can link to it.
     agent: str | None = None
     agent_ref: AgentRevisionRef | None = None
+    #: Whoever started it named that revision while its role already had a newer one: a person's message never moves it
+    #: (`turns.revision`). A run recorded before this was kept says False.
+    revision_chosen: bool = False
     #: Where that definition's system prompt actually lives, resolved at registration. The name
     #: alone is answerable only by a caller that can import this module and ask the provider —
     #: and the panel reads these records straight off disk, so a name it can't resolve is a link
@@ -1764,7 +1767,7 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
              requested_criterion: str | None = None, requested_model: str | None = None,
              reasoning: str | None = None, reasoning_set: str | None = None,
              provider_session_id: str | None = None,
-             agent_ref: AgentRevisionRef | None = None,
+             agent_ref: AgentRevisionRef | None = None, revision_chosen: bool = False,
              definition_path: Path | None = None, session_id: str | None = None,
              candidates: tuple[LaunchCandidate, ...] = (),
              skipped: tuple[SkippedCandidate, ...] = (),
@@ -1780,7 +1783,7 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
     run = AgentRun(run_id=run_id, origin=origin, **_process_identity(pid, run_id), provider=provider, name=name, task=task, own_task=own_task, media=media, cwd=cwd,
                    project=project_for(cwd), model=model, parent_run_id=parent_run_id,
                    session_id=resolve_session_id(session_id, parent_run_id=parent_run_id),
-                   agent=agent, agent_ref=agent_ref, definition_path=str(definition) if definition else None,
+                   agent=agent, agent_ref=agent_ref, revision_chosen=revision_chosen, definition_path=str(definition) if definition else None,
                    permission_mode=permission_mode, requested_criterion=requested_criterion, requested_model=requested_model,
                    mesh_enabled=mesh_enabled,
                    reasoning=reasoning, reasoning_set=reasoning_set,
@@ -2490,8 +2493,9 @@ def _is_run_id(value: str) -> bool:
 
 def pin_revision_locked(run_id: str, ref: AgentRevisionRef) -> AgentRun | None:
     """Run `run_id`'s turns on prompt revision `ref` of its role from now on, while the caller holds `record_lock(run_id)`:
-    `ResumeLaunch.of` resolves its prompt and policy from `agent_ref` at each turn (`agent_queue.MessageTurn.begin_locked`)."""
-    return _merge_record_locked(run_id, {"agent_ref": ref.model_dump(mode="json")})
+    `ResumeLaunch.of` resolves its prompt and policy from `agent_ref` at each turn (`agent_queue.QueueItem.begin_locked`).
+    What its launch chose (`revision_chosen`) ends there."""
+    return _merge_record_locked(run_id, {"agent_ref": ref.model_dump(mode="json"), "revision_chosen": False})
 
 
 class QuestionRefused(ValueError):

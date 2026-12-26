@@ -1,7 +1,7 @@
 """One run described from its record: how it ended and why, the model it got and why, its tree, what its queue holds, what it said last.
 
 The read side of `galaius run <id>`, over the same records as `galaius conversation` (`galaius.agents.run_ledger`): no registry import,
-no server asked for the run, no secret read (a login shows as its 8-character digest, a prompt never). The record is read whole for the
+no server asked for the run but its role's current revision, no secret read (a login shows as its 8-character digest, a prompt never). The record is read whole for the
 one run asked, the trimmed cache for its tree.
 """
 
@@ -128,6 +128,8 @@ class RunDescription(BaseModel):
     context_tokens: int | None = None
     context_window: int | None = None
     why_model: Considered
+    #: Its revision and its role's newer one, with what keeps it there (`turns.revision.decide`); None: it is not behind.
+    revision: dict | None = None
     ended: Ended
     ancestors: list[Branch] = []
     #: The runs it works for besides those above it (its record's `asked_by`): the run a spawn `--for` named, a run whose
@@ -235,6 +237,17 @@ def critic_rounds(run_id: str, root: Path) -> list[Rounds]:
             for role in sorted(ledger.cap.roles) if (taken := ledger.spent(role, run_id))]
 
 
+def revision(run_id: str, root: Path) -> dict | None:
+    """`RunDescription.revision` of run `run_id`; None too when `root` is not this computer's registry (as `critic_rounds`)."""
+    from galaius.agents import registry as reg
+    from galaius.agents.turns.revision import decide
+
+    if root.resolve() != reg.agents_dir().resolve() or (run := reg.get_run(run_id)) is None:
+        return None
+    move = decide(run)
+    return {**move.model_dump(mode="json"), "says": move.sentence()} if move.behind else None
+
+
 def describe(ref: str, ledger: RunLedger | None = None, *, report_chars: int | None = 1500, live_build: Callable[[], str | None] | None = None) -> RunDescription:
     """The run `ref` (its full id or a prefix) as its record tells it. `LookupError` when no run, or several, are named. `live_build` gives
     the app's build id, asked only when its report names a commit its folder holds (None: not asked, so no slice is judged)."""
@@ -272,6 +285,7 @@ def describe(ref: str, ledger: RunLedger | None = None, *, report_chars: int | N
         context_tokens=_count(raw.get("context_tokens")), context_window=_count(raw.get("context_window")),
         why_model=considered(raw, row), ended=ended(raw, row), ancestors=[_branch(each, depth) for depth, each in enumerate(reversed(chain))], tree=tree,
         works_for=works_for(raw, {each.run_id for each in chain}, by_id, ledger), critic_rounds=critic_rounds(row.run_id, ledger.root),
+        revision=revision(row.run_id, ledger.root),
         queue=queue_of(row.run_id, ledger.root), report=ending, slices=slices_of(ending.text, cwd, live_build) if live_build else [],
     )
 

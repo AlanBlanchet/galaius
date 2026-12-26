@@ -55,6 +55,7 @@ from galaius.host.processes import SparedMemory, process_started, share_malloc_a
 from galaius.upgrade.store import Runtime, RuntimeStore, active_interpreter
 
 if TYPE_CHECKING:
+    from galaius.agents.turns.revision import RevisionMove
     from galaius.isolation.fence import FenceSpec
     from galaius.agents.run import ContinuationHandle
     from galaius.agents.spawn_line import SpawnLine
@@ -152,9 +153,9 @@ class QueuedTurn(BaseModel, ABC):
         """The files of the images it shows, in order."""
         return ()
 
-    def begin_locked(self, run: reg.AgentRun) -> reg.AgentRun:
-        """`run` as a turn of its own starts on it, while the caller holds `record_lock`."""
-        return run
+    def lands(self, run: reg.AgentRun, move: "RevisionMove | None" = None) -> AgentRevisionRef | None:
+        """The revision of its role `run` takes this turn on; `move`: what a person's message was decided to do (`QueueItem.move`)."""
+        return run.agent_ref
 
     def held_elsewhere(self, run: reg.AgentRun) -> tuple[EditorConversations, AgentRefused] | None:
         """His editor holding open the session `run` continues in place (`machine.agents.continues_in_place`), or whose
@@ -252,9 +253,10 @@ class MessageTurn(QueuedTurn):
     media: tuple[Annotated[str, Field(pattern=MEDIA_KEY)], ...] = Field(default=(), max_length=AGENT_IMAGES_MAX)
     #: The characters its turn takes inline (`prompt`): past them, the agent is handed the whole text as a file.
     limit: int = Field(default=INLINE_CHARS, gt=0, exclude_if=lambda value: value == INLINE_CHARS)
-    #: The revision of its run's role the turn it starts runs on (`begin_locked`): a spawn's task handed to an agent of the
-    #: role started on another one (`spawn_line.Spawn.hand_over`). None: the run's own. Read by a turn already running
-    #: (`inject`), it changes nothing: that turn keeps the prompt it started with.
+    #: The revision of its run's role the turn it starts runs on (`lands`): a spawn's task handed to an agent of the
+    #: role started on another one (`spawn_line.Spawn.hand_over`). None: the run's own, or its role's current one
+    #: (`turns.revision`). Read by a turn already running (`inject`), it changes nothing: that turn keeps the prompt it
+    #: started with.
     agent_ref: AgentRevisionRef | None = Field(default=None, exclude_if=lambda value: value is None)
     #: A one-way note (a report, an ack, a heads-up): read like any message, yet its sender is never owed the turns'
     #: report (`asks`). 2026-10-17: one coordinator listed 9 runs that had only reported to it, and each of its turns
@@ -325,10 +327,8 @@ class MessageTurn(QueuedTurn):
     def event_fields(self) -> MessageFields:
         return {"media": self.media, "files": self.handed, "fyi": self.fyi, "reports": self.reports, "by": self.by, "own": self.own}
 
-    def begin_locked(self, run: reg.AgentRun) -> reg.AgentRun:
-        if self.agent_ref is None or self.agent_ref == run.agent_ref:
-            return run
-        return reg.pin_revision_locked(run.run_id, self.agent_ref) or run
+    def lands(self, run: reg.AgentRun, move: "RevisionMove | None" = None) -> AgentRevisionRef | None:
+        return self.agent_ref or (move.lands(run) if move is not None else run.agent_ref)
 
 
 class CompactionTurn(QueuedTurn):
@@ -459,6 +459,22 @@ class QueueItem(BaseModel):
     #: Since when it has waited that way (epoch s): past `SERVICE_WAIT_SECONDS` the item fails with what the service said.
     waiting_since: float | None = Field(default=None, exclude_if=lambda value: value is None)
     error: str = ""
+
+    def move(self, run: reg.AgentRun) -> "RevisionMove | None":
+        """What its turn does to the revision idle `run` is on (`turns.revision.decide`), read before the run's lock is taken: only a
+        person's message moves one; None for any other."""
+        # Circular layers: the policy it reads imports the registry's callers.
+        from galaius.agents.turns.revision import decide
+        return decide(run) if self.sender == reg.PERSON_SENDER and isinstance(self.turn, MessageTurn) else None
+
+    def lands(self, run: reg.AgentRun, move: "RevisionMove | None") -> AgentRevisionRef | None:
+        """The revision its turn of `run` runs on, `move` being what a person's message there does."""
+        return self.turn.lands(run, move if self.sender == reg.PERSON_SENDER else None)
+
+    def begin_locked(self, run: reg.AgentRun, move: "RevisionMove | None") -> reg.AgentRun:
+        """`run` as its turn starts, on the revision it `lands` on, while the caller holds `record_lock`."""
+        ref = self.lands(run, move)
+        return run if ref is None or ref == run.agent_ref else reg.pin_revision_locked(run.run_id, ref) or run
 
     @property
     def writer(self) -> str:
@@ -1876,6 +1892,7 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
     all that is left is to wait. What for."""
     try:
         held: HeldSession | None = None
+        move: RevisionMove | None = None
         while True:
             known, held = held, None   # what the pass before asked is for this one alone: asked again before any later turn
             ask: tuple[reg.AgentRun, QueueItem] | None = None   # likewise asked after the lock (`_ask_held`), before the item is claimed
@@ -1888,6 +1905,8 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
             rest: Rest | None = None   # what it waits for when no turn starts; None: another look after `pause`
             if known is None and (stopped := reg.get_run(run_id)) is not None and not stopped.working():
                 usage_asks.read_for_resume(stopped)   # outside every lock: it may ask the server and a program
+                opens = next((item for item in items_seen(run_id) if item.state == "pending"), None)
+                move = opens.move(stopped) if opens is not None else None   # likewise
             with reg.record_lock(run_id):
                 state = _state(run_id)
                 queued_items = _items(state)
@@ -1987,7 +2006,7 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                                 handed_to = (left, step.unit.provider, step.unit.login) if step is not None else handed_to
                             else:
                                 try:
-                                    run = item.turn.begin_locked(run)
+                                    run = item.begin_locked(run, move)
                                     lifecycle = item.turn.launch(run, prompt, raw_index=item.raw_index or 0)
                                     if item.waiting is not None:   # it waited for the service: its turn started now
                                         item = _replace_item_locked(run_id, item.id, waiting=None, waiting_since=None) or item

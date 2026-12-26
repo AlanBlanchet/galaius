@@ -44,7 +44,7 @@ def run(run_id: Annotated[str | None, Parameter(help="The run's id or its first 
         slice_check: Annotated[bool, Parameter(name="--slice", negative=("--no-slice",), help="Judge the commits its report names against the build the app serves (one request).")] = True,
         json_out: Annotated[bool, Parameter(name="--json", negative=(), help="One JSON object.")] = False) -> None:
     """How a run ended and why, from its record: status and process, the model it got and why (candidates, what was passed over, a limit that
-    refused it), the reason it was cut or stopped, its parent and children, the runs it works for (a spawn `--for`), the critic rounds taken on its work, the messages its queue holds with their errors, its last report,
+    refused it), the reason it was cut or stopped, its parent and children, the runs it works for (a spawn `--for`), the critic rounds taken on its work, its role's newer revision when it runs on an older one and why, the messages its queue holds with their errors, its last report,
     and whether a commit that report names is live in the app's build. A spawn still in line says so. Exits 2 for an id neither has."""
     ref = run_id or os.environ.get("GALAIUS_RUN_ID")
     if not ref:
@@ -82,6 +82,9 @@ def _print(report: RunDescription, chars: int) -> None:
         print(f"  passed over {skipped.model}: {skipped.reason}{f' until {_when(skipped.until)}' if skipped.until else ''} {skipped.said}".rstrip())
     if why.fell_back_from:
         print(f"  a limit refused its last turn on {why.fell_back_from}{f' (pool {why.fell_back_pool})' if why.fell_back_pool else ''}{f', reopens {_when(why.fell_back_resets_at)}' if why.fell_back_resets_at else ''}: it ran on the model above")
+    if (behind := report.revision) is not None:
+        own, head = ((behind[side] or {}).get("revision", "unknown")[:8] for side in ("own", "head"))
+        print(f"role revision: {own}, its role is at {head}: {behind['says']}")
     end = report.ended
     for label, value in (("cut", f"{end.cut}{f' ({end.cut_source}' + (f' at {_when(end.cut_at)}' if end.cut_at else '') + ')' if end.cut_source else ''}" if end.cut else ""),
                          ("exit code", "" if end.exit_code in (None, 0) else str(end.exit_code)), ("stopped by", end.stopped_by), ("relaunched from", end.relaunched_from),
