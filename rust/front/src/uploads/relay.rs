@@ -11,7 +11,7 @@ use base64::prelude::{Engine, BASE64_STANDARD};
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::process::{getppid, pidfd_open, Pid, PidfdFlags};
 
-use super::budget::{Budget, Turn};
+use super::budget::{Budget, Sender, Turn};
 use super::round_trip;
 
 /// A request to connect is this long at most, and this quick.
@@ -146,22 +146,27 @@ impl Relay {
 
 /// Everything `from` says goes to `server`, at `place`, `first` ahead of it, each piece when the budget lets `turn` send it.
 pub fn up(budget: &Budget, turn: Turn, first: &[u8], from: &mut impl Read, server: &mut TcpStream, place: &str) -> io::Result<()> {
-    let mut piece = vec![0; PIECE];
-    let mut send = |bytes: &[u8]| {
-        budget.take(turn, bytes.len());
-        server.write_all(bytes)?;
-        if let Some(trip) = round_trip(server) {
-            budget.heard(place, trip);
+    let (mut piece, mut sender) = (vec![0; PIECE], Sender::new(turn));
+    let mut send = |sender: &mut Sender, mut bytes: &[u8]| {
+        while !bytes.is_empty() {
+            let (now, later) = bytes.split_at(budget.take(sender, bytes.len()));
+            server.write_all(now)?;
+            if let Some(trip) = round_trip(server) {
+                budget.heard(place, trip);
+            }
+            bytes = later;
         }
         Ok::<(), io::Error>(())
     };
-    if !first.is_empty() {
-        send(first)?;
-    }
+    send(&mut sender, first)?;
     loop {
+        let asked = Instant::now();
         match from.read(&mut piece) {
             Ok(0) => return Ok(()),
-            Ok(read) => send(&piece[..read])?,
+            Ok(read) => {
+                sender.spoke(asked.elapsed());
+                send(&mut sender, &piece[..read])?;
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
         }
