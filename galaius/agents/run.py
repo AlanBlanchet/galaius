@@ -29,6 +29,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable
+from types import EllipsisType
 from typing import BinaryIO, ClassVar, Mapping, Sequence
 from galaius.account.caller import Caller
 from galaius.config.settings import Config
@@ -1340,6 +1341,11 @@ class ResumeLaunch(AheadLaunch):
         return cls(provider=provider, run_id=run.run_id, session_id=session_id, cwd=run.cwd or ".", env=env, arguments=arguments,
                    model=model, criterion=criterion, reasoning=reasoning, agent_ref=run.agent_ref, fence=run.fence, sender=run.sender)
 
+    @property
+    def served_tools(self) -> tuple[str, ...] | None:
+        """What the run's record keeps of this turn's tools."""
+        return served_tools(self.provider, self.arguments["allowed_tools"])
+
     def command(self, message: str) -> list[str]:
         return self.provider.resume_command(self.session_id, message, **self.arguments)
 
@@ -1547,7 +1553,7 @@ def launch_continuation(
     launch = ResumeLaunch.of(provider, run, session_id, model=model, criterion=criterion, reasoning=reasoning)
     argv, stdin = carried(provider, message, launch.command, lambda: provider.resume_ahead_command(session_id, **launch.arguments))
     return _spawn_turn(provider, argv, run, env=launch.env, raw_index=raw_index, model=launch.model, criterion=launch.criterion,
-                       reasoning=launch.reasoning, record_locked=record_locked, stdin=stdin)
+                       reasoning=launch.reasoning, served_tools=launch.served_tools, record_locked=record_locked, stdin=stdin)
 
 
 def carried(provider: AgentProvider, message: str, on_line: Callable[[str], list[str]],
@@ -1588,7 +1594,8 @@ def launch_editor_turn(
 
 def _spawn_turn(
     provider: AgentProvider, argv: list[str], run: reg.AgentRun, *, env: Mapping[str, str], raw_index: int,
-    model: str | None, criterion: str | None, reasoning: str | None, record_locked: bool = False, stdin: bytes | None = None,
+    model: str | None, criterion: str | None, reasoning: str | None, served_tools: tuple[str, ...] | None | EllipsisType = ...,
+    record_locked: bool = False, stdin: bytes | None = None,
 ) -> ContinuationHandle:
     """Start one resumed turn of `run` from `argv` and its reaper, before returning; `stdin`: its turn, written to the
     child's stdin then closed (`carried`)."""
@@ -1618,7 +1625,7 @@ def _spawn_turn(
     begin_turn = reg.begin_turn_locked if record_locked else reg.begin_turn
     current = begin_turn(
         run.run_id, pid=process.pid, model=model,
-        requested_criterion=criterion, reasoning=reasoning,
+        requested_criterion=criterion, reasoning=reasoning, served_tools=served_tools,
     )
     if current is None:
         with suppress(Exception):

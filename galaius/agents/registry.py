@@ -35,6 +35,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
+from types import EllipsisType
 from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, Literal, NamedTuple, Self, Unpack
 from uuid import UUID
 
@@ -478,7 +479,7 @@ class AgentRun(OlderTokens, ContextGauge):
         return tuple(_CANDIDATES.setdefault(candidate, candidate) for candidate in candidates)
 
     denied_tools: tuple[DeniedTool, ...] = ()
-    #: The tools its CLI serves it, when that CLI enforces the list exactly (`AgentProvider.exact_tools`); None: not
+    #: The tools its CLI serves it in its last turn, when that CLI enforces the list exactly (`AgentProvider.exact_tools`); None: not
     #: limited, or limited only by a coarser sandbox. What the line reads to know a run can start no process (`takes_place`).
     #: `tools` below: the ones it used.
     served_tools: tuple[str, ...] | None = None
@@ -2713,19 +2714,20 @@ PREVIOUS_ENDING: dict[str, None] = dict.fromkeys(("exit_code", "finished_at", "w
 
 def begin_turn(
     run_id: str, *, pid: int, model: str | None = None,
-    requested_criterion: str | None = None, reasoning: str | None = None,
+    requested_criterion: str | None = None, reasoning: str | None = None, served_tools: tuple[str, ...] | None | EllipsisType = ...,
 ) -> AgentRun | None:
     """Move one stopped run back to active state for a newly spawned provider turn."""
     with record_lock(run_id):
-        return begin_turn_locked(run_id, pid=pid, model=model, requested_criterion=requested_criterion, reasoning=reasoning)
+        return begin_turn_locked(run_id, pid=pid, model=model, requested_criterion=requested_criterion, reasoning=reasoning, served_tools=served_tools)
 
 
 def begin_turn_locked(
     run_id: str, *, pid: int, model: str | None = None,
-    requested_criterion: str | None = None, reasoning: str | None = None,
+    requested_criterion: str | None = None, reasoning: str | None = None, served_tools: tuple[str, ...] | None | EllipsisType = ...,
 ) -> AgentRun | None:
     """Same transition for a caller already holding ``record_lock(run_id)``. A turn put on another model than the run's last one
-    says so in its events, with the model its start asked for: a switch is never only a field rewritten."""
+    says so in its events, with the model its start asked for: a switch is never only a field rewritten. `served_tools`: this
+    turn's (`AgentRun.served_tools`, None among them); `...`: its caller does not know them, the record keeps its own."""
     before = _read_record(run_id)
     updates = {
         **_process_identity(pid, run_id), "lifecycle_token": secrets.token_hex(16), "turn_from": raw_line_count(run_id),
@@ -2739,6 +2741,8 @@ def begin_turn_locked(
         updates["requested_criterion"] = requested_criterion
     if reasoning is not None:
         updates["reasoning"] = reasoning
+    if served_tools is not ...:
+        updates["served_tools"] = served_tools
     current = _merge_record_locked(run_id, updates)
     if current is not None and before is not None and before.model and model and model != before.model:
         # In its messages file, the one side channel the raw-stream re-parse keeps (`fail_turn_locked`).

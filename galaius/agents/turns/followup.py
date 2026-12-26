@@ -317,7 +317,8 @@ class FollowUps(BaseModel):
                 return None
             native = launch.provider.stdin_images
             text = item.turn.prompt(run, item.message_id, native_images=native)
-            current = reg.begin_turn_locked(run_id, pid=pid, model=launch.model, requested_criterion=launch.criterion, reasoning=launch.reasoning) if text is not None else None
+            current = reg.begin_turn_locked(run_id, pid=pid, model=launch.model, requested_criterion=launch.criterion, reasoning=launch.reasoning,
+                                            served_tools=launch.served_tools) if text is not None else None
             if text is None or current is None or current.lifecycle_token is None:
                 agent_queue.release_locked(run_id, item.id)  # its dispatcher fails it as it fails any such item
                 return None

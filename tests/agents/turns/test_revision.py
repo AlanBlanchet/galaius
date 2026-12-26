@@ -107,6 +107,19 @@ def ended(run_id: str, provider: str, agent: AgentRevision, *, ago: float, pid: 
         return reg._merge_record_locked(run_id, {"status": "done", "finished_at": time.time() - ago, "exit_code": 0} if pid == 999999 else {"status": "running"})
 
 
+async def persons_turn(run_id: str, launcher: str) -> None:
+    """A person's message to `run_id` and the whole turn it starts, by the `dispatcher` or by the `runner`."""
+    if launcher == "dispatcher":
+        messaging.deliver_message(run_id, "go on", sender=reg.PERSON_SENDER)
+        await asyncio.to_thread(agent_queue.dispatch, run_id)
+    else:
+        followups = FollowUps()
+        assert (await followups.send(run_id, "go on", environment={})).state == "queued"
+        await _until(lambda: not agent_queue.items(run_id)[0].state in {"pending", "running"}, "the turn ended")
+        followups.close()
+    assert agent_queue.items(run_id)[0].state == "replied"
+
+
 @pytest.mark.parametrize("ago, says", [(2 * HOUR, "new rule"), (60.0, "old rule")])
 @pytest.mark.parametrize("launcher", ["dispatcher", "runner"])
 async def test_a_persons_message_after_the_cache_lapsed_runs_on_the_roles_current_instructions(provider, catalog, launcher, ago, says):
@@ -115,16 +128,8 @@ async def test_a_persons_message_after_the_cache_lapsed_runs_on_the_roles_curren
     ended("r1", provider.name, old[0], ago=ago)
     catalog(new)
 
-    if launcher == "dispatcher":
-        messaging.deliver_message("r1", "go on", sender=reg.PERSON_SENDER)
-        await asyncio.to_thread(agent_queue.dispatch, "r1")
-    else:
-        followups = FollowUps()
-        assert (await followups.send("r1", "go on", environment={})).state == "queued"
-        await _until(lambda: not agent_queue.items("r1")[0].state in {"pending", "running"}, "the turn ended")
-        followups.close()
+    await persons_turn("r1", launcher)
 
-    assert agent_queue.items("r1")[0].state == "replied"
     assert says in provider.prompts[0]
     assert reg.get_run("r1").agent_ref == ref((new if says == "new rule" else old)[0])
 
@@ -200,6 +205,25 @@ def test_a_run_taking_over_from_another_moves_as_that_one_would(provider, catalo
     catalog(OLD)
     runs = [ended(name, provider.name, OLD[0], ago=2 * HOUR, revision_chosen=chosen) for name, chosen in (("r1", False), ("r2", True))]
     assert [Spawn.relaunching(run).revision_chosen for run in runs] == [False, True]
+
+
+@pytest.mark.parametrize("launcher", ["dispatcher", "runner"])
+async def test_a_moved_run_is_held_by_the_tools_of_its_last_turn_not_of_its_launch(provider, catalog, launcher):
+    """Its revision no longer kept here, its record alone says which tools it has: those of the turn that moved it."""
+    provider.exact_tools = True
+    first, wider = role("first", 10 * HOUR), role("wider", 5 * HOUR, harness_tools=("Read", "Glob", "Write"))
+    catalog(first)
+    ended("r1", provider.name, first[0], ago=2 * HOUR, served_tools=("Read", "Glob"))
+    catalog(wider, keep=False)
+    await persons_turn("r1", launcher)
+    assert reg.get_run("r1").agent_ref == ref(wider[0])
+    for pin in AgentCatalog.pins_path().glob("*/*.json"):
+        pin.unlink()
+    catalog(role("narrower", HOUR), keep=False)
+
+    move = decide(reg.get_run("r1"), now=time.time() + 2 * HOUR)
+
+    assert (move.reason, move.detail) == ("tools", "Write")
 
 
 @pytest.mark.parametrize("left", ["the parent's role left the catalog", "the parent's revision is not kept", "its own is not kept"])
