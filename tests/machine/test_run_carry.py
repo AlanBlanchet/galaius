@@ -1,6 +1,7 @@
 """A conversation is held by the server and continues on any of its owner's PCs as the same conversation
 (`PcFeature.RUN_HOLD`): the PC that ran it sends a copy between turns, keeps its turns, and is never needed again."""
 
+import hashlib
 import io
 import json
 import os
@@ -15,7 +16,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from galaius_core import AgentRefused, FolderState, RepoState
+from galaius_core import AgentExportRequest, AgentRefused, FolderState, RepoState
 from pydantic import ValidationError
 
 from galaius.agents import registry as reg
@@ -223,6 +224,27 @@ def test_a_copy_holds_each_stream_as_it_was_between_turns(pcs, tmp_path: Path) -
     with tarfile.open(tmp_path / "copy.tar.gz", "r:gz") as packed:
         assert packed.extractfile(f"run/{run_id}.raw.jsonl").read() == before
         assert packed.extractfile(f"run/{run_id}.json").read() == record   # the record as measured, whole
+
+
+def test_a_copy_begun_goes_on_when_asked_again_even_as_its_next_turn_works(pcs, monkeypatch) -> None:
+    """On a line paid by the byte it waits; its owner then takes the conversation elsewhere: the same copy goes, never packed again nor refused."""
+    from galaius.host.line import LINE
+    from galaius.machine.copies_up import CopiesUp
+
+    a, _, server = pcs
+    run_id, _ = _conversation(a)
+    transfer, since = str(uuid4()), {"part": 64 * 1024}
+    monkeypatch.setattr(LINE, "every", 0.0)
+    monkeypatch.setattr(LINE, "_read", lambda: True)
+    assert a.answer("agent_export", run_id=run_id, transfer=transfer, since=since).carried.files
+    note, until = CopiesUp.note(UUID(transfer)), time.monotonic() + 10
+    while time.monotonic() < until and not (note.exists() and '"files":4' in note.read_text()):   # packed, and waiting
+        time.sleep(0.02)
+    packed = CopiesUp.packed(UUID(transfer)).read_bytes()
+    reg._update_fields(run_id, {"status": "starting", "finished_at": None})
+    again = a.answer("agent_export", run_id=run_id, transfer=transfer, since={**since, "now": True})
+    assert again.detail == AgentExportRequest.GOES_ON and again.carried is None
+    assert server.outcome(UUID(transfer))["digest"] == hashlib.sha256(packed).hexdigest()
 
 
 def test_a_members_conversation_on_a_lent_pc_is_never_copied_off_it(pcs) -> None:
