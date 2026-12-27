@@ -76,6 +76,15 @@ class FrameGrabber:
                 "session cannot be captured at all yet."
             ) from error
 
+    @classmethod
+    def possible(cls) -> bool:
+        """Whether this computer has a screen it can show at all."""
+        try:
+            cls().close()
+        except (DesktopUnsupportedError, OSError):
+            return False
+        return True
+
     def close(self) -> None:
         self._mss.close()
 

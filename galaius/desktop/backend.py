@@ -29,6 +29,7 @@ from galaius.desktop.input import (
     _parse_chord,
     screen_to_abs,
 )
+from galaius.desktop.screen.held import OwnScreen
 from galaius.desktop.window import unreadable_window_error
 
 
@@ -358,7 +359,7 @@ class DesktopBackend(ABC):
         self.close()
 
 
-class LocalBackend(DesktopBackend):
+class UinputDesktop(DesktopBackend):
     """The real session: :class:`UinputPointer` input + ``maim`` capture."""
 
     def __init__(self, screen_w: int | None = None, screen_h: int | None = None):
@@ -411,6 +412,10 @@ class LocalBackend(DesktopBackend):
 
     def close(self) -> None:
         self._pointer.close()
+
+
+class LocalBackend(OwnScreen, UinputDesktop):
+    """`UinputDesktop`, refused while this computer asks its owner something."""
 
 
 class PortableBackend(DesktopBackend):
