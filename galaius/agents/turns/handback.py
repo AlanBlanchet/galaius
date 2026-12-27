@@ -28,7 +28,7 @@ from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent, gist, named, quote, visible
 from galaius.agents.catalog.relations import live, one_read, owed
 from galaius.agents.limits import quota
-from galaius.agents.spawn_line import Place, SpawnLine
+from galaius.agents.spawn_line import SpawnLine
 from galaius.machine.peer import overflow
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
@@ -228,7 +228,7 @@ def owed_at_end(run: reg.AgentRun) -> tuple[str, ...]:
     (`registry._merge_record_locked`): `run` is the record being written, and nothing here takes another run's lock."""
     if not run.askers or reg.self_resuming(run) \
             or (any(item.state == "pending" for item in agent_queue.items_seen(run.run_id)) and not reg.held(run)) \
-            or run.run_id in overflow.without_record():
+            or unstarted_for(run):
         return ()
     with one_read((run,)):
         return tuple(dict.fromkeys(asker for asking in owed(run) if (asker := live(asking)) != run.run_id
@@ -255,7 +255,7 @@ class Asked(BaseModel):
     runs: Mapping[str, reg.AgentRun]
     #: run id -> the agents it asked that have no record here yet: in this computer's line, or placed on another
     #: (`overflow.without_record`).
-    unstarted: Mapping[str, tuple[Place | overflow.Placed, ...]] = Field(default_factory=dict)
+    unstarted: Mapping[str, tuple[overflow.Unstarted, ...]] = Field(default_factory=dict)
     #: What this look already read of `coming`, by run id.
     _coming: dict[str, bool] = PrivateAttr(default_factory=dict)
 
@@ -268,57 +268,85 @@ class Asked(BaseModel):
         with one_read(records):   # who took over from whom is read from these records, never one file at a time
             return cls.of(records, unstarted)
 
-    def unstarted_of(self, run_id: str) -> tuple[Place | overflow.Placed, ...]:
+    def unstarted_of(self, run_id: str) -> tuple[overflow.Unstarted, ...]:
         """The agents with no record yet that run `run_id` asked, or a run it took over from did."""
         return tuple(entry for asker in (run_id, *sorted(self.took_over.get(run_id, ()))) for entry in self.unstarted.get(asker, ()))
+
+    def answering(self, asker_id: str, *, among: Callable[[reg.AgentRun], bool] = lambda _run: True) -> Iterator[reg.AgentRun]:
+        """The runs that owe run `asker_id` their report, those passing `among` only (`_agents_answering`)."""
+        return _agents_answering(asker_id, self, among=among)
 
     def coming(self, run: reg.AgentRun) -> bool:
         """`run`'s work has not ended for the runs it answers: it is on a turn or has one queued (`_pending`), a cut stopped
         it and it resumes by itself (`registry.self_resuming`), an agent it asked has no record yet (`unstarted_of`), or an
         agent that owes it its report is coming itself, however far below. What it said meanwhile is interim (« dispatched
-        the tester; waiting »); its final report comes once they ended. Each run is read once per look."""
-        return self._reach(run, {})[0]
+        the tester; waiting »); its final report comes once they ended. Each run's own state is read once per look, runs
+        asking each other in a circle included (`_settle`)."""
+        if run.run_id not in self._coming:
+            self._settle(run)
+        return self._coming[run.run_id]
 
-    def _reach(self, run: reg.AgentRun, path: dict[str, int]) -> tuple[bool, int]:
-        """`coming`, below the runs of `path` (each with its depth), and the depth of the highest of them an agent below
-        `run` answers in a circle (`len(path)` and more: none). A run found not coming is kept so only when nothing below
-        it was cut short at a run above it: that run may still turn out coming."""
-        if (known := self._coming.get(run.run_id)) is not None:
-            return known, len(path) + 1
-        if (above := path.get(run.run_id)) is not None:
-            return False, above
-        depth = len(path)
-        if self.unstarted_of(run.run_id) or _pending(run) or reg.self_resuming(run):
-            self._coming[run.run_id] = True
-            return True, depth + 1
-        path[run.run_id] = depth
-        lows = [depth + 1]
+    def _settle(self, top: reg.AgentRun) -> None:
+        """`coming` for `top` and every run below it, kept for the look. Down first, through the agents that still owe a
+        run its report (`answering`; an ask answered long ago leads nowhere), each run's own state read once, never below
+        one that is coming by itself or was settled before. Then up: a run is coming once one that owes it its report is,
+        until none is added. A walk asking each run about those below it read a circle of ten runs a million times."""
+        reached: dict[str, reg.AgentRun] = {}
+        owes: dict[str, list[str]] = {}
+        coming: list[str] = []
+        todo = [top]
+        while todo:
+            run = todo.pop()
+            if run.run_id in reached:
+                continue
+            reached[run.run_id] = run
+            known = self._coming.get(run.run_id)
+            if known or (known is None and (self.unstarted_of(run.run_id) or _pending(run) or reg.self_resuming(run))):
+                coming.append(run.run_id)
+            elif known is None:
+                for agent in self.answering(run.run_id):
+                    owes.setdefault(agent.run_id, []).append(run.run_id)
+                    todo.append(agent)
+        settled = set(coming)
+        while coming:
+            for asker in owes.get(coming.pop(), ()):
+                if asker not in settled:
+                    settled.add(asker)
+                    coming.append(asker)
+        self._coming.update((run_id, run_id in settled) for run_id in reached)
 
-        def comes(agent: reg.AgentRun) -> bool:
-            found, low = self._reach(agent, path)
-            lows.append(low)
-            return found
-        found = any(_agents_answering(run.run_id, self, among=comes))
-        del path[run.run_id]
-        if found or min(lows) >= depth:
-            self._coming[run.run_id] = found
-        return found, min(lows)
-
-    def below(self, run_id: str) -> list[Place | overflow.Placed]:
-        """Every agent with no record yet that run `run_id` waits on: its own, and those of each agent coming for it."""
-        found: list[Place | overflow.Placed] = []
-        seen: set[str] = set()
-        frontier = [run_id]
+    def below(self, run_id: str, agents: Sequence[reg.AgentRun] | None = None) -> list[overflow.Unstarted]:
+        """Every agent with no record yet that run `run_id` waits on: its own, and those of each agent coming for it.
+        `agents`: the runs that owe it their report, read already."""
+        found = list(self.unstarted_of(run_id))
+        seen = {run_id}
+        frontier = [agent for agent in (self.answering(run_id) if agents is None else agents) if self.coming(agent)]
         while frontier:
-            if (current := frontier.pop()) in seen:
+            if (current := frontier.pop().run_id) in seen:
                 continue
             seen.add(current)
             found.extend(self.unstarted_of(current))
-            frontier.extend(agent.run_id for agent in _agents_answering(current, self, among=self.coming))
+            frontier.extend(agent for agent in self.answering(current) if self.coming(agent))
         return found
 
+    def resting(self, run_id: str, at_work: Collection[str]) -> list[reg.AgentRun]:
+        """The agents of run `run_id` that rest on agents of their own still to come (`coming`), read without asking each
+        of its agents (a coordinator's hundreds, at every turn it starts): only one that some run of `at_work` (the runs
+        on a turn, which its caller holds) or an agent with no record yet answers, directly or through others, can be. One
+        whose own next turn is only queued is not among them: a card names no queued message as work."""
+        heirs = {before: heir for heir, taken in self.took_over.items() for before in taken}
+        above: set[str] = set()
+        todo = [*at_work, *(heirs.get(asker, asker) for asker in self.unstarted)]
+        while todo:
+            if (current := todo.pop()) in above:
+                continue
+            above.add(current)
+            if (run := self.runs.get(current)) is not None:
+                todo.extend(heirs.get(asker, asker) for asker in run.askers)
+        return [agent for agent in self.answering(run_id, among=lambda agent: agent.run_id in above and agent.run_id not in at_work) if self.coming(agent)]
+
     @classmethod
-    def of(cls, records: Sequence[reg.AgentRun], unstarted: Mapping[str, tuple[Place | overflow.Placed, ...]] | None = None) -> Self:
+    def of(cls, records: Sequence[reg.AgentRun], unstarted: Mapping[str, tuple[overflow.Unstarted, ...]] | None = None) -> Self:
         by_asker: dict[str, list[str]] = {}
         took_over: dict[str, set[str]] = {}
         for stored in records:
@@ -373,9 +401,12 @@ def _agents_answering(asker_id: str, asked: Asked, *, among: Callable[[reg.Agent
             _OWES_NOTHING[run_id, aliases] = state
 
 
-def not_started(entry: Place | overflow.Placed) -> str:
-    """One agent with no record yet, as a card, a list or a refusal names it."""
-    return f"{reg.short_id(entry.run_id or getattr(entry, 'key', ''))} {entry.label()}, in line"
+def unstarted_for(run: reg.AgentRun, unstarted: Mapping[str, tuple[overflow.Unstarted, ...]] | None = None) -> tuple[overflow.Unstarted, ...]:
+    """The agents with no record yet that `run` asked, or a run whose work it continues did (`relations.lineage`): what a
+    reader holding one record reads (`Asked.unstarted_of`, for one holding them all). `unstarted`: read already
+    (`overflow.without_record`)."""
+    unstarted = overflow.without_record() if unstarted is None else unstarted
+    return tuple(entry for link in relations.lineage(run) for entry in unstarted.get(link.run_id, ())) if unstarted else ()
 
 
 class Reporting(BaseModel):
@@ -387,7 +418,7 @@ class Reporting(BaseModel):
     #: hand-back carried yet (`owed`).
     runs: tuple[reg.AgentRun, ...]
     #: The agents with no record yet it waits on, its own and those below `runs` (`Asked.below`).
-    unstarted: tuple[Place | overflow.Placed, ...]
+    unstarted: tuple[overflow.Unstarted, ...]
 
 
 def reporting(run_id: str) -> Reporting:
@@ -396,7 +427,7 @@ def reporting(run_id: str) -> Reporting:
     with one_read(asked.runs.values()):
         since = relations.handback_since()
         runs = tuple(_agents_answering(run_id, asked, among=lambda run: (run.finished_at or 0.0) >= since or asked.coming(run)))
-        return Reporting(runs=runs, unstarted=tuple(asked.below(run_id)))
+        return Reporting(runs=runs, unstarted=tuple(asked.below(run_id, runs)))
 
 
 def _unstarted(asker: reg.AgentRun) -> agent_queue.QueueItem | None:
@@ -751,7 +782,7 @@ class EndWatch(BaseModel):
     def ended(self) -> list[str]:
         # The records before the live set: a run read ended here has left that set by then, so its end is this look's or an
         # earlier one's, never a later one's (`_settle_owed` drops what this look settled, nothing a later look still owes).
-        unstarted = {getattr(entry, "key", entry.run_id): asker for asker, entries in overflow.without_record().items() for entry in entries}
+        unstarted = {entry.ref: asker for asker, entries in overflow.without_record().items() for entry in entries}
         now, records = time.time(), reg._stored_records()
         live = frozenset(run.run_id for run in reg.running_runs())
         self.released = frozenset(asker for spawn, asker in self.unstarted.items() if spawn not in unstarted and reg.get_run(spawn) is None) - live

@@ -1016,6 +1016,15 @@ class Place(Held):
     def label(self) -> str:
         return (self.spawn.name or self.spawn.agent or "-") if self.spawn is not None else "-"
 
+    @property
+    def ref(self) -> str:
+        """What names it while it has no record (`overflow.Unstarted`): the id its run will have."""
+        return self.run_id
+
+    def awaited(self) -> str:
+        """It, as the run waiting on it reads it in a card, a list or a refusal."""
+        return f"{reg.short_id(self.run_id)} {self.label()}, in line"
+
     def served(self) -> tuple[str, ...]:
         """The runs a priority of whose puts this place ahead: its own, the run that asked it, the run it is for, the run
         it takes over from, and those up their chain (`lineage`)."""
@@ -1280,11 +1289,13 @@ class SpawnLine(BaseModel):
     def waiting() -> dict[str, list[Place]]:
         """Every run still in line, by the run that asked it, from one read of the line without its lock: a spawn has no
         record yet, so no reader of the records sees it (2026-11-08: a child held 21 min, its parent told « no own child
-        pending » 23 s after spawning it). Neither this computer's settings nor the line's order are read: it is asked at
-        every end of a run (`handback._resume`)."""
+        pending » 23 s after spawning it). The line as stored: nothing is pruned here (that reads other runs and removes
+        files, the watcher's look does it), and neither this computer's settings nor the line's order are read; it is asked
+        at every end of a run (`handback._resume`) and under an ending run's lock (`handback.owed_at_end`). A resumed turn's
+        place is no spawn: its run has a record, whose queue says its turn is to come."""
         asked: dict[str, list[Place]] = {}
-        for place in SpawnLine._prune(_seen(LINE_STATE, Place)):
-            if place.parent_run_id is not None and place.state != "failed":
+        for place in _seen(LINE_STATE, Place):
+            if place.spawn is not None and place.parent_run_id is not None and place.state != "failed":
                 asked.setdefault(place.parent_run_id, []).append(place)
         return asked
 

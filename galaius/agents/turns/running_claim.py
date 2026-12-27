@@ -86,7 +86,7 @@ def refusal(run_id: str, text: str, *, now: float | None = None, cwd: str | None
            f"it names {', '.join([*missing_roles, *missing_ids])}, not at work for this conversation")
     lines_out = [f"RUNNING CHECK (galaius runtime): this close says « {lines[-1][:160]} », but {why}.",
                  "Reporting back to you: " + ("; ".join([*(_line(other) for other in reporters),
-                                                         *map(handback.not_started, in_line)]) or "none") + "."]
+                                                         *(place.awaited() for place in in_line)]) or "none") + "."]
     for role in missing_roles:
         elsewhere = sorted((other for other in records if other.agent == role and other.started_at >= now - ELSEWHERE_SECONDS
                             and reg.conversation_of(other.run_id) != conversation), key=lambda other: other.started_at, reverse=True)

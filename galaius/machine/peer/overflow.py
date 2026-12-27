@@ -87,6 +87,15 @@ class Placed(BaseModel):
     def label(self) -> str:
         return f"{self.role}, on {self.machine_name}"
 
+    @property
+    def ref(self) -> str:
+        """What names it while it has no record here (`Unstarted`): its start's key, the same before and after it started there."""
+        return self.key
+
+    def awaited(self) -> str:
+        """It, as the run waiting on it reads it in a card, a list or a refusal."""
+        return f"{reg.short_id(self.run_id or self.key)} {self.label()}, its answer still to come"
+
     def lines(self) -> str:
         return f"galaius agents events {self.run_id} --machine {self.machine_id}"
 
@@ -98,6 +107,10 @@ class Placed(BaseModel):
 
     def alive(self) -> bool:
         return self.holder is not None and not process_exited(self.holder) and process_started(self.holder) == self.holder_started
+
+
+#: An agent a run asked that has no run record on this computer: in its line, or placed on another PC.
+Unstarted = Place | Placed
 
 
 def why_not(spawn: Spawn, role: str | None, roles: tuple[str, ...]) -> str | None:
@@ -276,12 +289,12 @@ def revive() -> list[Placed]:
     return [kept for entry in entries if (kept := _follower(entry) if entry.key in dead else entry) is not None]
 
 
-def without_record() -> dict[str, tuple[Place | Placed, ...]]:
+def without_record() -> dict[str, tuple[Unstarted, ...]]:
     """The agents still to come that have no run record on this computer, by the run that asked each: in this computer's
     line (`SpawnLine.waiting`), or placed on another and not answered yet. A run's records alone never say its work ended:
     every reader of that question reads this beside them (`handback.Asked`). One read of each state, without its lock;
     nothing is followed again here (`revive`, the watcher's)."""
-    asked: dict[str, list[Place | Placed]] = dict(SpawnLine.waiting())
+    asked: dict[str, list[Unstarted]] = dict(SpawnLine.waiting())
     for entry in _seen(reg.shared_state_seen(STATE)):
         asked[entry.parent_run_id] = [*asked.get(entry.parent_run_id, ()), entry]
     return {parent: tuple(entries) for parent, entries in asked.items()}

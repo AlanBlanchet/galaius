@@ -3,8 +3,9 @@ it: its interim words are no report, whoever reads the question (`handback.Asked
 turn on « RUNNING » with its two agents in line; that text was handed as its report, and its final one reached nobody."""
 
 import os
+import random
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -12,7 +13,7 @@ from galaius.agents import registry as reg
 from galaius.agents import spawn_line
 from galaius.agents.catalog import relations
 from galaius.agents.spawn_line import Place, Spawn, SpawnLine
-from galaius.agents.turns import handback, running_claim
+from galaius.agents.turns import handback, reviews, running_claim
 from galaius.cli.commands.agents.runs import agents_list
 from galaius.host.processes import process_started
 from galaius.machine.peer import overflow
@@ -162,6 +163,87 @@ def test_an_agent_that_leaves_the_line_unstarted_ends_the_wait_of_the_run_that_a
     watch.tick()
 
     assert [(call["run_id"], INTERIM in call["message"]) for call in sent] == ([(LEAD, True)] if handed else [])
+
+
+def test_a_resumed_turn_waiting_for_a_place_is_no_agent_without_a_record():
+    """Its run has a record, whose queue says its turn is to come: the line's place for it names no spawn."""
+    resting(DIRECTOR)
+    me = os.getpid()
+    with spawn_line._listed(spawn_line.LINE_STATE, Place) as places:
+        places.append(Place(run_id=DIRECTOR, asked_at=time.time(), state="waiting", holder=me, holder_started=process_started(me), parent_run_id=LEAD))
+
+    assert overflow.without_record() == {} and "Your agents still at work: none." in relations.card(reg.get_run(LEAD))
+
+
+@pytest.mark.parametrize("maker", [in_line, elsewhere, at_work])
+def test_a_coordinators_answer_is_not_reviewed_while_an_agent_below_it_is_still_to_come(maker):
+    resting(DIRECTOR, SUB)
+    maker(SUB)
+
+    def settled() -> bool:
+        return reviews._settled(reg.get_run(LEAD), handback.Asked.now())
+    assert not settled()
+
+    SpawnLine.here().cancel(MAKER), overflow._forget("key-1"), reg._merge_record_locked(MAKER, {"status": "done", "finished_at": time.time(), "pid": None})
+    for run_id in (SUB, DIRECTOR):   # each one's words handed to the run above it, as the watcher does
+        reg.record_message_event(from_run=run_id, to_run={SUB: DIRECTOR, DIRECTOR: LEAD}[run_id], text="report", reports=(run_id,))
+    assert settled()
+
+
+def circle(size: int) -> list[reg.AgentRun]:
+    """`size` agents of one lead, each asked by the next one and the last by the first: every one owes another its report."""
+    _ended(LEAD, 100.0, agent="main")
+    ids = [str(UUID(int=index + 1)) for index in range(size)]   # only a run with a real id is noted as asking (`note_asker_locked`)
+    for run_id in ids:
+        _ended(run_id, 100.0, agent="backend-engineer", parent_run_id=LEAD)
+    for index, run_id in enumerate(ids):
+        asker = ids[(index + 1) % size]
+        with reg.record_lock(run_id):
+            reg.note_asker_locked(run_id, asker)
+        reg.record_message_event(from_run=asker, to_run=run_id, text="and this row?")
+    return [reg.get_run(run_id) for run_id in ids]
+
+
+@pytest.mark.parametrize("below", ["nothing", "an agent in line"])
+def test_runs_asking_each_other_in_a_circle_are_each_read_once_a_look(monkeypatch, below):
+    """A count, never a clock: ten runs in a circle were read 986,410 times by a walk asking each about those below it."""
+    runs = circle(10)
+    if below != "nothing":
+        in_line(runs[3].run_id)
+    reads, pending = [], handback._pending
+    monkeypatch.setattr(handback, "_pending", lambda run: reads.append(run.run_id) or pending(run))
+    asked = handback.Asked.now()
+
+    with relations.one_read(runs):
+        answers = {asked.coming(run) for run in runs}
+
+    assert answers == {below != "nothing"} and len(reads) <= len(runs) and len(set(reads)) == len(reads)
+
+
+def test_what_is_coming_is_what_the_rule_says_on_any_graph_of_askers(monkeypatch):
+    """Against the rule applied until nothing changes, on random graphs with circles and runs asking themselves, asked in
+    a random order: a run is coming when it is by itself, or when one that is coming names it and owes it its report."""
+    dice = random.Random(7)
+    for _ in range(300):
+        ids = [f"r{index}" for index in range(dice.randint(1, 9))]
+        asks = {run_id: frozenset(dice.sample(ids, dice.randint(0, min(3, len(ids))))) for run_id in ids}
+        owes = {run_id: frozenset(asker for asker in asks[run_id] if dice.random() < 0.8) for run_id in ids}
+        own = frozenset(run_id for run_id in ids if dice.random() < 0.2)
+        runs = {run_id: reg.AgentRun.model_construct(run_id=run_id, parent_run_id=None, asked_by=tuple(sorted(asks[run_id])), inherited_asks={},
+                                                     successor=None, back_from=(), status="done", finished_at=1.0) for run_id in ids}
+        reads: list[str] = []
+        monkeypatch.setattr(handback, "_pending", lambda run, own=own: reads.append(run.run_id) or run.run_id in own)
+        monkeypatch.setattr(reg, "self_resuming", lambda run, **_: False)
+        monkeypatch.setattr(handback, "owed", lambda run, owes=owes: tuple(owes[run.run_id]))
+        monkeypatch.setattr(handback, "_owing_state", lambda run, asking: None)
+        expected = set(own)
+        while more := {asker for run_id in expected for asker in owes[run_id]} - expected:
+            expected |= more
+        asked = handback.Asked.of(list(runs.values()))
+
+        found = {run_id for run_id in dice.sample(ids, len(ids)) if asked.coming(runs[run_id])}
+
+        assert found == expected and len(reads) == len(set(reads)), (asks, owes, own)
 
 
 def test_a_look_reads_the_line_once_whatever_the_number_of_agents(sent, monkeypatch):  # noqa: F811

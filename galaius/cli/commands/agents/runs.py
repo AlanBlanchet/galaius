@@ -119,7 +119,8 @@ def agents_list(foreign: bool = False, session_id: str | None = None, all_sessio
         cost = f"~${run.cost_usd:.4f}" if run.cost_usd is not None else "—"
         mark = "*" if run.foreign else " "
         # Ended its turn on agents that have no record yet: not ended for whoever asked it (`handback.Asked.coming`).
-        rests = "waits on: " + "; ".join(map(handback.not_started, unstarted[run.run_id])) if run.run_id in unstarted and run.status not in AT_WORK else None
+        awaited = handback.unstarted_for(run, unstarted) if run.status not in AT_WORK else ()
+        rests = "waits on: " + "; ".join(entry.awaited() for entry in awaited) if awaited else None
         said = run.interruption.describe() if run.interruption else waiting.get(run.run_id) or rests or run.last
         print(f"{mark} {run.status:8} {reg.short_id(run.run_id)}  {run.provider:7} {run.name:16} "
               f"{cost:>10}  {said[:60]}")
