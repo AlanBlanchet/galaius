@@ -1,14 +1,17 @@
 """What a task or a run is about, as far as code can tell: the lines of work and the runs or commits it names. Asked before a task goes to an
 agent already there (`spawn_line.Spawn.hand_over`): a reviewer reads again what it read, and a maker asked fresh for other files starts anew."""
 
+import os
 import re
 from collections.abc import Iterable, Iterator
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 
-#: A path as a brief writes it: absolute, from the home folder, or relative with a folder in it.
-_PATH = re.compile(r"(?<![\w/.~:-])(?:~|\.{1,2})?/?[\w.@+-]+(?:/[\w.@+-]+)+")
+#: What separates a path's folders here, and what may open an absolute one (Windows: a drive, `\\` as well as `/`).
+_SEP, _DRIVE = (r"[\\/]", r"[A-Za-z]:") if os.name == "nt" else ("/", r"(?!)")
+#: A path as a brief writes it: absolute, from the home folder, or relative with a folder in it (`RUNNER~1`: a Windows short name).
+_PATH = re.compile(rf"(?<![\w/\\.~:-])(?:~|\.{{1,2}}|{_DRIVE})?{_SEP}?[\w.@+-][\w.@+~-]*(?:{_SEP}[\w.@+~-]+)+")
 #: A run's short or full id, or a commit: its first 8 characters stand for it.
 _ID = re.compile(r"(?<![\w-])(?=[a-f]*[0-9])([0-9a-f]{8})[0-9a-f]{0,32}(?![\w])")
 #: The notes a task points at, read for what they name: how many of them, and up to what size.
