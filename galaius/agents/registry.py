@@ -43,7 +43,7 @@ from pydantic import ConfigDict, BaseModel, Field, PrivateAttr, TypeAdapter, Val
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.usage_dialects import CountedTokens, OlderTokens
-from galaius_core import SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts, UsageWindow
+from galaius_core import LentPlaces, SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts, UsageWindow
 
 from galaius.agents.transport.events import (
     CONTEXT_FIELDS, PERSON_SENDER, AgentEvent, SESSION_SENDER_PREFIX, is_session_sender, session_sender, MessageFields, RunCut, TurnOutput, UsageLedger, WakeReply, answered_line, its_work, model_spoke,
@@ -1837,16 +1837,19 @@ def reasoning_set(run_id: str, level: ReasoningLevel | None) -> AgentRun | None:
         return _merge_record_locked(run_id, {"reasoning_set": level}) if get_run(run_id) is not None else None
 
 
-def rescope(run_id: str, mode: str) -> AgentRun | None:
+def rescope(run_id: str, mode: str, loan: LentPlaces | None = None) -> AgentRun | None:
     """`run_id`'s next turns run at touch intent `mode` (its PC's level now, `MachineAgents.rescoped`), its fence matched
     (`FenceSpec.touched`): read for `read_only`, its own folder written or its PC's places and project folder at their
-    levels otherwise. The record as it now stands, None when there is none."""
+    levels otherwise. `loan`: what the PC's owner lends its member now (None: not a member's message, its fence keeps the
+    loan it had). The record as it now stands, None when there is none."""
     with record_lock(run_id):
         stored = _read_record(run_id)
         if stored is None:
             return None
         # A read-only conversation fenced before its fence was capped at read is capped at its next turn as well.
         fence = stored.fence.touched(mode == "read_only") if stored.fence is not None else None
+        if fence is not None and loan is not None:
+            fence = fence.model_copy(update={"lent_places": loan})
         if stored.permission_mode == mode and fence == stored.fence:
             return stored
         return _merge_record_locked(run_id, {"permission_mode": mode, "fence": fence.model_dump(mode="json") if fence is not None else None})

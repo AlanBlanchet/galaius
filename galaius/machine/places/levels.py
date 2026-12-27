@@ -11,11 +11,11 @@ import stat
 import sys
 import time
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from galaius_core import CREDENTIAL_STORES, PLACE_LEVELS, PROJECTS_ROOT, CredentialStores, MachinePlace, MachinePlaceEntry, PlaceLevel, WorkspaceName
+from galaius_core import CREDENTIAL_STORES, PLACE_LEVELS, PROJECTS_ROOT, CredentialStores, LentPlaces, MachinePlace, MachinePlaceEntry, PlaceLevel, WorkspaceName
 
 from galaius.account.holdings import AccountHoldings
 from galaius.host.pinned_directory import PinnedDirectory
@@ -131,6 +131,21 @@ class PlaceMap(BaseModel):
     def inherited(self, parts: tuple[str, ...]) -> PlaceLevel:
         """The level `parts` would have with nothing set on it."""
         return self.level(parts[:-1]) if parts else "hidden"
+
+    def lent(self, loan: LentPlaces) -> Self:
+        """This map as a member's run reads it: the levels set on a folder lent him or beneath it, nothing else; a lent folder
+        taking its level from one around it has it set on itself. A loan never opens more than its owner's levels do. The
+        projects folder takes no level: a project is opened by its own run (`FenceSpec.project`). Lent to read, a folder is read at most:
+        one its owner reviews needs no working copy."""
+        most = LEVEL_RANK["read" if loan.level == "read_only" else PLACE_LEVELS[-1]]
+        levels = {path: "read" if LEVEL_RANK[level] > most else level for path, level in self.levels.items()}
+        capped = self.model_copy(update={"levels": levels})
+        if loan.every:
+            return capped
+        roots = [split(root) for root in loan.roots if root != PROJECTS_ROOT]
+        around = {"/".join(root): level for root in roots if (level := capped.level(root)) != "hidden"}
+        beneath = {path: level for path, level in levels.items() if any(split(path)[:len(root)] == root for root in roots)}
+        return self.model_copy(update={"levels": around | beneath})
 
     def below_projects(self, target: Path) -> tuple[str, ...] | None:
         """`target`'s names beneath one project folder of `projects` (the project's own name first), None when it is not

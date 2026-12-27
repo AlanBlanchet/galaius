@@ -51,7 +51,7 @@ from galaius.agents.catalog import community as community_agents
 from galaius.agents.catalog.community import LENT_TOOLS, REQUEST_TOOL, CommunityAgent
 from galaius.agents.limits.ceiling import contained, settled_config
 from galaius.agents.transport.events import model_spoke, stream_lines
-from galaius.isolation.fence import MEDIA_SOCKET, TOOLS_PIPE, TOOLS_SOCKET, FenceSpec, available, fenced, inside_environment
+from galaius.isolation.fence import TOOLS_PIPE, TOOLS_SOCKET, FenceSpec, available, fenced, inside_environment
 from galaius.host.processes import process_group_options, spawnable
 from galaius.agents.policy import TOOL_PREFIX, Policy
 from galaius.agents.catalog.profiles import overlay_for, profiles_from
@@ -1000,7 +1000,7 @@ def mesh_config(*, run_id: str, role: str | None, fence: FenceSpec | None = None
 
     Carries NO credential — the child's own CLI authenticates itself. Inside a `fence` the server gets the fence's
     variables (`inside_environment`: Codex hands its servers no other) and its media relay (`GatewayServed.MEDIA_RELAY`:
-    its vision calls run outside, where the keys are), and with a scratch folder (a
+    its vision calls run outside, where the keys are; a member's on a lent PC reads why it has none), and with a scratch folder (a
     read-only run's) is told it (`GatewayServed.SCRATCH`, `Config.scratch`): it serves that run's tools alone and writes
     nowhere else.
     """
@@ -1008,7 +1008,7 @@ def mesh_config(*, run_id: str, role: str | None, fence: FenceSpec | None = None
         # A community agent's fence (`galaius.agents.lending`): the server outside, as its run, reached through its socket.
         return json.dumps({"mcpServers": {"galaius": {"command": sys.executable, "args": ["-I", "-c", TOOLS_PIPE, TOOLS_SOCKET]}}})
     command, args = _galaius_command()
-    scratch = {} if fence is None else {**inside_environment(), GatewayServed.MEDIA_RELAY: MEDIA_SOCKET,
+    scratch = {} if fence is None else {**inside_environment(), GatewayServed.MEDIA_RELAY: fence.media_relay,
                                         **({GatewayServed.SCRATCH: str(fence.scratch)} if fence.scratch is not None else {})}
     return json.dumps({
         "mcpServers": {

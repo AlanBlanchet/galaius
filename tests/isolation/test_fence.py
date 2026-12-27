@@ -23,7 +23,7 @@ import pytest
 from galaius.agents import providers
 from galaius.agents.providers import CodexProvider
 from galaius.agents.run import _fenced, _galaius_command
-from galaius_core import PROJECTS_ROOT, MachineFence
+from galaius_core import PROJECTS_ROOT, AgentRefused, LentPlaces, MachineFence
 from galaius_core.wire import fitted
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -99,7 +99,7 @@ def test_binds_follow_the_levels_and_nothing_else_of_home(home: Path, tmp_path: 
 def test_a_lent_fence_keeps_no_key_of_the_pc(home: Path, tmp_path: Path) -> None:
     """Threat T3: the fence of a member's run on a lent PC (`lent`) drops every secret-looking variable, its CLI's own
     key included (`Outer.keys`); the PC's own run keeps its CLI's."""
-    own, lent = _spec(home, tmp_path).build(), _spec(home, tmp_path, lent=True).build()
+    own, lent = _spec(home, tmp_path).build(), _spec(home, tmp_path, lent=True, lent_places=LentPlaces(every=True)).build()
     assert "ANTHROPIC_API_KEY" in own.keys and lent.keys == ()
 
 
@@ -251,6 +251,55 @@ def _inside(spec: FenceSpec, script: str) -> dict:
                           env={**os.environ, "DISPLAY": ":0"})
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
+
+
+def _opened(spec: FenceSpec, home: Path) -> dict[str, bool]:
+    """The top of each folder of home a fence shows its run, and whether it writes there (the CLI's own state aside)."""
+    return {bind.target.relative_to(home).as_posix(): bind.writable for bind in spec.build().binds
+            if bind.target.is_dir() and bind.target.is_relative_to(home) and not bind.target.relative_to(home).as_posix().startswith(".")
+            and not bind.target.relative_to(home).as_posix().endswith(("hooks", "info"))}
+
+
+EVERY = {"docs": False, "review": True, "sandbox": True, "work": True}
+
+
+@pytest.mark.parametrize(("start", "loan", "opened"), [
+    pytest.param("work", None, EVERY, id="the owner's own run"),
+    pytest.param("work", LentPlaces(roots=("work",), level="workspace_write"), {"work": True}, id="one folder"),
+    pytest.param("work/app", LentPlaces(roots=("work/app",), level="workspace_write"), {"work/app": True}, id="a folder in an open one"),
+    pytest.param("work", LentPlaces(roots=("work", "docs"), level="read_only"), {"docs": False, "work": False}, id="to read"),
+    pytest.param("work", LentPlaces(roots=("work", "private", "gone"), level="workspace_write"), {"work": True}, id="lent, yet opened to no agent"),
+    pytest.param("work", LentPlaces(every=True, level="workspace_write"), EVERY, id="every one, said so"),
+])
+def test_a_lent_fence_opens_what_its_owner_lent_and_his_own_all_he_opened(home: Path, tmp_path: Path, start: str, loan: LentPlaces | None, opened: dict) -> None:
+    spec = _spec(home, tmp_path, start, lent=loan is not None, lent_places=loan)
+    assert _opened(spec, home) == opened
+    # A turn's permission never widens a loan to read.
+    assert loan is None or loan.level != "read_only" or not any(_opened(spec.touched(False), home).values())
+
+
+@pytest.mark.parametrize(("start", "loan", "project"), [
+    ("work", None, False),                                                   # a server, or a run recorded, that says nothing of the loan
+    ("work", LentPlaces(roots=("docs",)), False),                            # starting beside what is lent
+    ("work/app", LentPlaces(roots=("work",)), True),                         # a project, the projects folder not lent
+])
+def test_a_lent_fence_never_opens_more_when_its_loan_does_not_say(home: Path, tmp_path: Path, start: str, loan: LentPlaces | None, project: bool) -> None:
+    with pytest.raises(AgentRefused):
+        _spec(home, tmp_path, start, lent=True, lent_places=loan, project=home / start if project else None).build()
+
+
+@live
+@pytest.mark.parametrize("lent", [False, True])
+def test_only_the_owners_own_run_reaches_his_media_keys_and_his_other_folders(home: Path, tmp_path: Path, lent: bool) -> None:
+    probe = f"""
+import json, os, time
+until = time.monotonic() + {3 if lent else 30}
+while not os.path.exists({fence.MEDIA_SOCKET!r}) and time.monotonic() < until:
+    time.sleep(0.1)
+print(json.dumps([os.path.exists({fence.MEDIA_SOCKET!r}), sorted(name for name in os.listdir(os.environ["HOME"]) if not name.startswith("."))]))
+"""
+    spec = _spec(home, tmp_path, lent=lent, lent_places=LentPlaces(roots=("work",), level="workspace_write") if lent else None)
+    assert _inside(spec, probe) == ([False, ["work"]] if lent else [True, ["docs", "review", "sandbox", "work"]])
 
 
 PROJECT_PROBE = r"""

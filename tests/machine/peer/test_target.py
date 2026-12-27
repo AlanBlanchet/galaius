@@ -96,7 +96,7 @@ def test_the_owners_local_off_refuses_a_placed_run_before_any_fence_is_built_eve
     monkeypatch.setattr(agents_module, "available", lambda: (True, ""))
     stub = SimpleNamespace(runs=SimpleNamespace(refuse_full=lambda request: None), folder=lambda root, path: Path("/x"), _project_env=lambda request, folder: 0, fence_agents=True,
                            _peer_fenced=lambda request: MachineAgents._peer_fenced(None, request), _fence=lambda *a, **k: built.append("fence") or (None, None))
-    request = SimpleNamespace(model=None, root="r", path="", **placed())
+    request = SimpleNamespace(model=None, root="r", path="", lent=False, lent_places=None, **placed())
     MachineAgents._prepare_start(stub, request, None)
     assert built == ["fence"]
     PeerSwitch.off()

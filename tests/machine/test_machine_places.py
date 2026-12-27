@@ -10,6 +10,7 @@ import hmac
 import json
 import os
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -23,6 +24,7 @@ from galaius.agents.run import ModelUnavailable
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import said_of
 from galaius.machine.connection.runner import MachineRunner
+from galaius.machine.places.levels import NEVER_GRANTABLE
 from galaius.machine.places.place_reviews import PlaceReviews
 from galaius.machine.places.places import PlaceDesk
 
@@ -272,11 +274,15 @@ def test_a_folder_is_the_same_whatever_name_the_system_gives_it(home: Path, monk
     assert not ScriptDesk._overlaps(home / "Dev", home / "notes")
 
 
+#: The folders no place may be on the system this test runs on: each system has its own.
+SYSTEMS_OWN = next(paths for system, paths in NEVER_GRANTABLE.home.items() if sys.platform.startswith(system))
+
+
 @pytest.mark.parametrize(("path", "reason"), [
     ("docs", "in_use"), ("docs/reports", "in_use"), ("review", "in_use"), ("agents/one", "in_use"), ("agents", "in_use"), ("held", "already"), ("nowhere", "gone"), ("notes/todo.txt", "gone"),
-    ("photos/id_rsa", "never"), ("bin", "never"), ("snap/x", "never")])
+    ("photos/id_rsa", "never"), (SYSTEMS_OWN[0], "never"), (f"{SYSTEMS_OWN[-1]}/x", "never")])
 def test_a_folder_that_cannot_hold_scripts_is_refused_and_nothing_is_saved(runner: MachineRunner, home: Path, logged: list[dict], path: str, reason: str) -> None:
-    for folder in ("review", "agents/one", "held", "photos/id_rsa", "bin", "snap/x"):
+    for folder in ("review", "agents/one", "held", "photos/id_rsa", *SYSTEMS_OWN[:1], f"{SYSTEMS_OWN[-1]}/x"):
         (home / folder).mkdir(parents=True, exist_ok=True)
     runner.update(lambda config: config.with_place("review", "write_on_review").model_copy(update={"remote_settings": True, "script_roots": ("held",), "agent_roots": ("agents/one",)}))
     before = runner.load()
