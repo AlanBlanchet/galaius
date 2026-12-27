@@ -334,7 +334,7 @@ def test_a_crafted_text_is_refused_or_read_before_anyone_waits(folder: Path, rev
 
 def test_a_page_fits_the_message_that_carries_it(folder: Path, reviews: PlaceReviews) -> None:
     review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
-    (tree / "wide.txt").write_text(("\u00e9" * 1900 + "\n") * 900)
+    (tree / "wide.txt").write_bytes((("\u00e9" * 1900 + "\n") * 900).encode())  # the same bytes on every system
     pages, after = [], 0
     while after is not None:
         review, lines, after = reviews.read(review_id, folder, after=after)
