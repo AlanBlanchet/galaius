@@ -26,7 +26,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from galaius_core import refusal_of, MACHINE_AGENT_REQUESTS, PcFeature, PcFeatures, PROJECTS_ROOT, AgentDeclined, AgentProviderState, MachineAgentAnswer, WebFull, MachineAgentModel, MachineAgentRequest, MachineAgentSettingsUpdate, MachineWorkspaceJob, SubscriptionLimits, WebLoad, MachineRef, ScreenAssertion, ScreenOffRequest, ScreenOpenRequest, ScreenReadiness, ScreenStatusRequest
+from galaius_core import refusal_of, MACHINE_AGENT_REQUESTS, PcFeature, PcFeatures, PROJECTS_ROOT, AgentDeclined, AgentProviderState, MachineAgentAnswer, WebFull, MachineAgentModel, MachineAgentRequest, MachineAgentSettingsUpdate, MachineWorkspaceJob, SubscriptionLimits, WebLoad, MachineRef, ScreenAssertion, ScreenOffRequest, ScreenOpenRequest, ScreenReadiness, ScreenStatusRequest, LentPlaces
 from galaius.desktop.screen.desk import ScreenDesk
 from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered
 from galaius.machine.programs import AgentPrograms
@@ -510,9 +510,9 @@ def test_a_run_stays_on_its_subscription_and_a_lent_pc_lends_no_login(base: Path
         # A message naming another login runs where the run is (89628510): its pin never moves.
         assert agents._pinned_run(_request("send", run_id=run_id, text="next", subscription_id=str(asked))).subscription_id == pinned
     with pytest.raises(SubscriptionRefused, match="never lent.*fence is off"):
-        start(lent=True)
+        start(**LOAN)
     fenced = agents.model_copy(update={"fence_agents": True})
-    lent = fenced.pinned(_request("start", root="project", role="tester", text="go", lent=True))
+    lent = fenced.pinned(_request("start", root="project", role="tester", text="go", **LOAN))
     closed = Subscription.root() / Subscription.CLOSED
     assert lent == RunSubscription(lent=True) and lent.homes() == {name: closed / name for name in PROVIDERS}
     assert lent.overlay() == {provider.auth_home_env[0]: str(closed / name) for name, provider in PROVIDERS.items()}
@@ -524,7 +524,7 @@ def test_a_run_stays_on_its_subscription_and_a_lent_pc_lends_no_login(base: Path
     for asked in ({"op": "start", "root": "project", "role": "tester"}, {"op": "start", "root": "project", "kind": "session"},
                   {"op": "continue", "session_id": str(uuid4())}):
         with pytest.raises(SubscriptionRefused, match="never lent"):
-            _answer(agents, _request(text="go", lent=True, **asked))
+            _answer(agents, _request(text="go", **LOAN, **asked))
 
 
 def test_a_subscriptions_token_never_shows_in_a_runs_output(base: Path, tmp_path: Path) -> None:
@@ -1932,6 +1932,10 @@ def test_a_worktree_checkout_takes_the_secrets_and_an_empty_vault_clears_them(ba
     assert [line for line in (worktree / ".env").read_text().splitlines() if not line.startswith("#")] == []
     assert ".env" in (main / ".git" / "info" / "exclude").read_text().splitlines()
 
+#: What a member's request on a lent PC carries: the one folder lent him, to write.
+LOAN = {"lent": True, "lent_places": {"roots": ["project"], "level": "workspace_write"}}
+
+
 def _fenced_agents(base: Path, tmp_path: Path, cli: tuple[str, ...], **levels) -> MachineAgents:
     config = _config(base, places=levels, fence_agents=True)
     return _agents(base, tmp_path, cli=cli).model_copy(update={
@@ -1956,9 +1960,56 @@ def test_a_lent_start_carries_a_fence_that_keeps_none_of_the_pcs_keys(base: Path
     monkeypatch.setattr("galaius.machine.agents.available", lambda: (True, ""))
     seen = _launches(monkeypatch)
     agents = _fenced_agents(base, tmp_path, ("false",), project="write")
-    for lent in (True, False):
-        _answer(agents, _request("start", root="project", role="app-engineer", text="tidy", lent=lent))
-        assert (seen[-1]["fence"].lent, seen[-1]["fence"].build().keys == ()) == (lent, lent)
+    for loan in (LOAN, {}):
+        _answer(agents, _request("start", root="project", role="app-engineer", text="tidy", **loan))
+        assert (seen[-1]["fence"].lent, seen[-1]["fence"].build().keys == ()) == (bool(loan), bool(loan))
+
+
+@pytest.mark.parametrize("loan", [{"lent": True}, {"lent": True, "lent_places": {"roots": ["other"]}}, {"lent": True, "lent_places": {"roots": [PROJECTS_ROOT]}}])
+def test_a_lent_start_outside_what_is_lent_or_from_a_server_that_does_not_say_is_refused_before_anything_runs(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loan: dict) -> None:
+    monkeypatch.setattr("galaius.machine.agents.available", lambda: (True, ""))
+    seen = _launches(monkeypatch)
+    agents = _fenced_agents(base, tmp_path, ("false",), project="write", other="read")
+    with pytest.raises(AgentRefused) as refused:
+        _answer(agents, _request("start", root="project", role="app-engineer", text="tidy", **loan))
+    assert refused.value.refusal.reason == "folder_not_lent" and not seen
+
+
+@pytest.mark.parametrize("folders", [{"roots": ["project"]}, {"every": True}])
+@pytest.mark.parametrize(("level", "copied"), [("read_only", False), ("workspace_write", True)])
+def test_a_folder_lent_to_read_makes_no_working_copy_to_review(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folders: dict, level: str, copied: bool) -> None:
+    monkeypatch.setattr("galaius.machine.agents.available", lambda: (True, ""))
+    seen = _launches(monkeypatch)
+    agents = _fenced_agents(base, tmp_path, ("false",), project="write_on_review")
+    _answer(agents, _request("start", root="project", role="app-engineer", text="tidy", lent=True, lent_places={**folders, "level": level}))
+    fence = seen[-1]["fence"]
+    assert bool(fence.staging) is copied and fence.writes_nothing() is not copied and fence.build()
+
+
+def test_a_lent_conversation_follows_its_loan_at_each_message(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The loan is its owner's word now: a folder taken back, or lent to read only, is so from the member's next message; a
+    message that does not say it is refused, the owner's own message leaves it as it is."""
+    monkeypatch.setattr("galaius.machine.agents.available", lambda: (True, ""))
+    seen = _launches(monkeypatch)
+    agents = _fenced_agents(base, tmp_path, ("false",), project="write", other="read").model_copy(update={"permission": "full_access"})
+    _answer(agents, _request("start", root="project", role="app-engineer", text="tidy", permission="full_access", lent=True, lent_places={"every": True, "level": "workspace_write"}))
+    fence, run_id = seen[-1]["fence"], str(uuid4())
+    assert seen[-1]["permission_mode"] == "workspace_write"   # the most a loan gives, whatever the PC's own agents may do
+    assert fence.lent_places.every and not fence.writes_nothing()
+    reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", name="w", cwd=str(base / "project"), started_at=1.0, subscription=RunSubscription(lent=True), fence=fence))
+    agents.runs.add(WebRun(run_id=run_id, root="project", fenced=True))
+
+    def told(**loan) -> FenceSpec:
+        message = _request("send", run_id=run_id, text="next", **loan)
+        return agents.rescoped(agents._pinned_run(message), message.lent_places).fence
+
+    narrowed = told(lent=True, lent_places={"roots": ["project"], "level": "read_only"})
+    assert narrowed.lent_places == LentPlaces(roots=("project",)) and narrowed.writes_nothing() and set(narrowed.places().levels) == {"project"}
+    assert told() == narrowed   # the owner's own message
+    for loan in ({"lent": True}, {"lent": True, "lent_places": {"roots": ["other"]}}):
+        with pytest.raises(AgentRefused):
+            told(**loan)
 
 
 def test_with_the_fence_on_an_agent_folder_never_opens_on_its_own(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

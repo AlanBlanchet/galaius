@@ -48,7 +48,7 @@ from typing import ClassVar, Literal, Protocol, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from galaius_core import PROJECTS_ROOT, PlaceLevel
+from galaius_core import PROJECTS_ROOT, LentPlaces, PlaceLevel
 
 from galaius import mcp_relay
 from galaius.host.atomic_file import replace_held_open
@@ -178,6 +178,9 @@ EGRESS_MOUNT = "/run/galaius-egress"
 #: The media relay's socket inside a fence (`Config.media_relay`): `outer` serves `galaius.vision.relay` beside the
 #: egress proxy, outside, with this PC's keys.
 MEDIA_SOCKET = f"{EGRESS_MOUNT}/media.sock"
+#: What a member's run on a lent PC is told instead (`FenceSpec.media_relay`): no relay is served, and
+#: `galaius.vision.relay` says why at once.
+MEDIA_CLOSED = f"{EGRESS_MOUNT}/media.closed"
 #: The lent tools' socket inside a fence that lends (`FenceSpec.lends`): `Outer` serves galaius's MCP server on it, outside,
 #: one per connection, as the run (`galaius.agents.lending` decides each call).
 TOOLS_SOCKET = f"{EGRESS_MOUNT}/tools.sock"
@@ -290,7 +293,8 @@ class Fence(BaseModel):
     keys: tuple[str, ...] = ()
     #: Whether `TOOLS_SOCKET` is served (`FenceSpec.lends`).
     lends: bool = False
-    #: Whether the media relay is served beside the egress proxy (`MEDIA_SOCKET`): an agent's fence, never a server's.
+    #: Whether the media relay is served beside the egress proxy (`MEDIA_SOCKET`): the owner's agent's fence, never a member's
+    #: on a lent PC nor a server's.
     media: bool = True
     #: The whole environment inside, `HOME` and the proxy variables aside (`ServerFence`); None: the starter's, its secrets
     #: but `keys` dropped, with `inside_environment` added.
@@ -414,8 +418,12 @@ class FenceSpec(BaseModel):
     #: Whether its run may be lent tools (a community agent's, `galaius.agents.lending`): `TOOLS_SOCKET` served.
     lends: bool = False
     #: Whether it is a member's run on a PC lent to him: it keeps none of the PC's keys, its CLI's own included (a lent
-    #: run is paid by its member's login, never the owner's key: `RunSubscription.bound`).
+    #: run is paid by its member's login, never the owner's key: `RunSubscription.bound`), no media relay (it answers with
+    #: those keys), and only what `lent_places` says.
     lent: bool = False
+    #: What the owner lent him: the folders and the level, as the server last said (a start, each message). None on a `lent`
+    #: fence (a server or a run recorded that does not say): never built.
+    lent_places: LentPlaces | None = None
     #: Whether it is a member's holder's (`galaius.agents.catalog.community`), whose arguments leave for a stranger's server:
     #: its CLI's sign-in and settings only, none of the owner's instructions (`FencedCli.instructions`), and its file tools
     #: refused its CLI's state folder and `/proc` (`refused`).
@@ -434,15 +442,35 @@ class FenceSpec(BaseModel):
         levels = self.levels
         if self.levels_file is not None:
             levels = json.loads(self.levels_file.read_text(encoding="utf-8")).get("places", {})
-        if self.reads_only:
+        if self.capped:
             levels = {path: "read" if LEVEL_RANK[level] > LEVEL_RANK["read"] else level for path, level in levels.items()}
-        return PlaceMap(working_directory=self.working_directory, levels=levels, internal=self.internal, projects=UserPaths.projects())
+        places = PlaceMap(working_directory=self.working_directory, levels=levels, internal=self.internal, projects=UserPaths.projects())
+        return places.lent(self.loan) if self.lent else places
+
+    @property
+    def loan(self) -> LentPlaces:
+        """`lent_places` of a member's run; AgentRefused when nothing says what is lent."""
+        if self.lent_places is None:
+            raise AgentRefused("folder_not_lent", "nothing says which folders this PC's owner lent: a member's agent opens none")
+        return self.lent_places
+
+    @property
+    def capped(self) -> bool:
+        """Whether it writes in none of the PC's folders: its run is read-only, or its owner lent them to read."""
+        return self.reads_only or self.lent and self.loan.level == "read_only"
+
+    @property
+    def media_relay(self) -> str:
+        """Where the galaius server inside asks its media analyses (`Config.media_relay`)."""
+        return MEDIA_CLOSED if self.lent else MEDIA_SOCKET
 
     def build(self, programs: Iterable[Path] = (), shown: Iterable[Path] = ()) -> Fence:
         """The fence as the levels are now, `programs` (and the interpreters of their `#!` lines) seen inside, read-only,
         and the files `shown` too: each one at its own path, read-only, though its folder is the runner's own (the images a
         message gave the run, `RunMedia`: a path the agent is told must be one it can open)."""
         places = self.places()
+        if self.lent and self.project is not None and not self.loan.holds(PROJECTS_ROOT):
+            raise AgentRefused("folder_not_lent", "this PC's owner did not lend its projects folder")
         base, home = places.base, Path.home().resolve()
         try:
             start_parts = self.start.resolve().relative_to(base).parts
@@ -457,7 +485,7 @@ class FenceSpec(BaseModel):
             if not stat.S_ISDIR(facts.st_mode) or PinnedDirectory.link_like(facts) or self.project.resolve() != self.project or self.project not in (self.start.resolve(), *self.start.resolve().parents):
                 raise AgentRefused("fence_closed", f"{self.start} is not inside the plain project folder {self.project}")
             anchor = base if self.project.is_relative_to(base) else home
-            opened.append((self.project.relative_to(anchor).as_posix(), (self.project, "read" if self.reads_only else "write")))
+            opened.append((self.project.relative_to(anchor).as_posix(), (self.project, "read" if self.capped else "write")))
         elif start_parts and LEVEL_RANK[places.reach(start_parts)] < LEVEL_RANK["read"]:
             raise AgentRefused("fence_closed", f"no level opens {'/'.join(start_parts)} to agents; its owner sets one on this PC with `galaius machine places`")
         binds, emptied, blanked, guards = [], [], [], []
@@ -514,7 +542,7 @@ class FenceSpec(BaseModel):
         links = tuple({link: target for path in reached for link, target in _links(path)
                        if not any(link.is_relative_to(folder) or folder.is_relative_to(link) for folder in shown)}.items())
         return Fence(home=home, cwd=self.start.resolve(), binds=tuple(binds), emptied=tuple(emptied), blanked=tuple(blanked), links=links, egress=self.egress,
-                     guards=tuple(guards), reviews=self.reviews, scratch=self.scratch, lends=self.lends,
+                     guards=tuple(guards), reviews=self.reviews, scratch=self.scratch, lends=self.lends, media=not self.lent,
                      keys=() if self.lent else tuple(sorted({name for provider in self.providers for name in FencedCli.of(provider).keys})))
 
     @classmethod
@@ -557,7 +585,7 @@ class FenceSpec(BaseModel):
         """Whether no folder of the PC is writable inside but `scratch` and the CLI's private state: every place
         opened at `read`, no project folder, no staging copy — or a run capped at read (`reads_only`). Read from the levels as
         they are now."""
-        return self.reads_only or self.project is None and not self.staging and all(level == "read" for _, level in self.places().in_force("read").values())
+        return self.capped or self.project is None and not self.staging and all(level == "read" for _, level in self.places().in_force("read").values())
 
     def only(self, provider: str) -> Self:
         """This fence for one turn of `provider`'s CLI: its own keys, login and tool state (`FencedCli`, `homes`) and

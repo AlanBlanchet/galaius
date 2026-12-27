@@ -5,7 +5,9 @@ Inside (`Config.media_relay`): `analyze_media` sends a `MediaRequest` and gets a
 way, no key ever crossing. Outside (`galaius.vision.relay.__main__`, started by the fence's `outer` beside its egress
 proxy): this PC's own settings and keys, every request checked there (anything inside can write to the socket).
 
-Residual, stated: whoever is inside the fence spends this PC's media budget through it, on models its catalog has a
+A member's run on a PC lent to him has no relay (`NOT_LENT`): those keys are the owner's.
+
+Residual, stated: whoever else is inside a fence spends this PC's media budget through it, on models its catalog has a
 key for, as an unfenced galaius server's caller does."""
 
 from pathlib import Path
@@ -16,6 +18,7 @@ import time
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
+from galaius.isolation.fence import MEDIA_CLOSED
 from galaius.models.spec import ModelRole
 from galaius.vision.types import MediaItem, VLMResult, compile_response_schema
 
@@ -150,6 +153,9 @@ class MediaReply(BaseModel):
 #: Requests one process inside sends at once per relay (per event loop), the rest waiting their turn: the outside
 #: serves `OPEN` connections at once and answers any more "busy".
 OPEN = 4
+#: What a member's run on a lent PC reads for an analysis: none is served there (`FenceSpec.media_relay`).
+NOT_LENT = ("reading an image, a video or a sound is not possible in this run: it would be paid with this computer's owner's AI keys, "
+            "and those are not lent. Say so in your answer and go on without it; a run on a computer of the person's own can do it")
 _TURNS: dict[tuple[Path, int], asyncio.Semaphore] = {}
 
 
@@ -166,6 +172,8 @@ class MediaRelay(BaseModel):
                       dispatch_state: list[bool] | None, deadline: float) -> VLMResult:
         """`request` analysed outside, its answer awaited at most `deadline` seconds once sent; the result held to
         `response_format` here too (`VLMResult.validated`)."""
+        if str(self.socket) == MEDIA_CLOSED:
+            raise RuntimeError(NOT_LENT)
         turns = _TURNS.setdefault((self.socket, id(asyncio.get_running_loop())), asyncio.Semaphore(OPEN))
         async with turns:
             line = await self._asked(request, deadline)

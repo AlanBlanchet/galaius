@@ -42,7 +42,7 @@ from galaius_core import (
     FolderState,
     MODEL_ID_MAX,
     PROJECTS_ROOT, AGENT_TOUCH_SCOPES, AgentCompactRequest, ContextGauge, MACHINE_AGENT_MEDIA, MACHINE_AGENT_READ, MACHINE_AGENT_TAIL, AgentAnswerRequest, AgentMedia, AgentMediaRequest, AgentFile, AttachedFile, HandedFile, media_kind, image_type, AgentContinueRequest, AgentFoldersRequest, AgentInteraction, AgentLogsRequest, AgentOptionsRequest,
-    AgentAllowanceRequest, AgentMoveRequest, AgentExportRequest, AgentImportRequest, AgentReleaseRequest, AgentProgramInstallRequest, AgentProgramsRequest, AgentToolInstallRequest, AgentToolsRequest, AgentProviderState, AgentSignInCodeRequest, AgentSignOutRequest, AgentHeldTakeRequest, AgentHeldPutRequest, AgentTryRequest, AgentRetractRequest, RetractOutcome, SubscriptionAllowance, Lent, AgentRunKind, AgentRunsRequest, AgentSettingsRequest, ToolRoleModels, AgentSendRequest, AgentSessionsRequest, AgentStartRequest, AgentStopRequest, AgentTailRequest, AgentTouchScope,
+    AgentAllowanceRequest, AgentMoveRequest, AgentExportRequest, AgentImportRequest, AgentReleaseRequest, AgentProgramInstallRequest, AgentProgramsRequest, AgentToolInstallRequest, AgentToolsRequest, AgentProviderState, AgentSignInCodeRequest, AgentSignOutRequest, AgentHeldTakeRequest, AgentHeldPutRequest, AgentTryRequest, AgentRetractRequest, RetractOutcome, SubscriptionAllowance, Lent, LentPlaces, AgentRunKind, AgentRunsRequest, AgentSettingsRequest, ToolRoleModels, AgentSendRequest, AgentSessionsRequest, AgentStartRequest, AgentStopRequest, AgentTailRequest, AgentTouchScope,
     FailedMessage, MachineAgentAnswer, MachineAgentModel, MachineAgentRequest, MachineAgentRun, PassedOverCandidate, ReadsAt, media_key, media_paths, MachineFileEntry, WorkspaceCreateRequest, WorkspacePack, WorkspacePackRequest, WorkspacePrepareRequest, WorkspaceRefresh, WorkspacesRequest, ProjectFilesBase, ProjectFilePart,
 )
 from galaius.account.holdings import WEB_SESSION, AccountHoldings
@@ -563,9 +563,9 @@ class MachineAgents(BaseModel):
         """A clone made here from the web, fast-forwarded before a launch in `folder` (`MachineWorkspaces.refresh`)."""
         return self.workspaces.refresh(folder) if self.workspaces is not None else None
 
-    def scope(self, asked: AgentTouchScope | None) -> AgentTouchScope:
-        """What a run started now may do: `asked`, capped by this PC's permission."""
-        return self.permission if asked is None else min(asked, self.permission, key=AGENT_TOUCH_SCOPES.index)
+    def scope(self, asked: AgentTouchScope | None, loan: LentPlaces | None = None) -> AgentTouchScope:
+        """What a run started now may do: `asked`, capped by this PC's permission and, for a member's, by the level lent him."""
+        return min(asked or self.permission, self.permission, loan.level if loan is not None else self.permission, key=AGENT_TOUCH_SCOPES.index)
 
     def folder_marks(self, folder: Path) -> dict[str, str]:
         """What an agent working in `folder` is told of the web's folders on this PC: a workspace cloned from the
@@ -586,14 +586,16 @@ class MachineAgents(BaseModel):
         keys and routes decide which models can run)."""
         return UserConfig.applied(self.environment_in(folder), portable=False)
 
-    def rescoped(self, run: reg.AgentRun) -> reg.AgentRun:
+    def rescoped(self, run: reg.AgentRun, loan: LentPlaces | None = None) -> reg.AgentRun:
         """`run`, its turn sent from the web, at this PC's level NOW, the narrower one its start asked kept
         (`WebRuns.asked`), narrowed or widened alike (`registry.rescope`): his switch turned from the web frees a
-        conversation already open, not only the next one (2026-12-09)."""
+        conversation already open, not only the next one (2026-12-09). A member's message on a lent PC brings the loan
+        as it is now (`loan`): what its owner took back is closed from that turn on."""
         entry = self.runs.entry(UUID(run.run_id))
         if entry is not None and entry.kind == "session":
             return run   # a session runs in its host, at the permission it was opened with
-        return reg.rescope(run.run_id, self.scope(self.runs.asked(run.run_id))) or run
+        loan = loan or (run.fence.lent_places if run.fence is not None else None)   # its owner's own message: the loan it had
+        return reg.rescope(run.run_id, self.scope(self.runs.asked(run.run_id), loan), loan) or run
 
     def _kind(self, run_id: UUID) -> AgentRunKind:
         return next((item.kind for item in self.runs.read() if item.run_id == run_id), "agent")
@@ -1041,6 +1043,15 @@ class MachineAgents(BaseModel):
         if request.names_subscription:
             raise SubscriptionRefused("default_login_only", "sessions and continued editor conversations run on this PC's own login only; start an agent (a role) to use this subscription")
 
+    @staticmethod
+    def loan(request: Lent, root: str | None) -> LentPlaces:
+        """What the owner lent the member `request` acts for, as the server says it now; AgentRefused when it does not say (one
+        that predates it), or when folder `root` (None: not known) is not lent."""
+        if request.lent_places is None or root is not None and not request.lent_places.holds(root):
+            raise AgentRefused("folder_not_lent", "this folder is not one the PC's owner opened to you" if request.lent_places is not None else
+                               "the server did not say which folders this PC's owner lent: nothing starts there until it does")
+        return request.lent_places
+
     def pinned(self, request: AgentStartRequest) -> RunSubscription | None:
         """What a start is pinned to before its walk: no CLI login at all on a lent PC — only inside the fence there:
         unfenced, its agent could clear its login variables and run as the owner, the same OS user. Otherwise none:
@@ -1049,6 +1060,7 @@ class MachineAgents(BaseModel):
             return None
         if not self.fence_agents:
             raise SubscriptionRefused("lent", f"{LENT_REFUSAL} (this PC runs a member's agent only inside its fence, and the fence is off)")
+        self.loan(request, request.root)
         return RunSubscription(lent=True)
 
     async def _start(self, request: AgentStartRequest) -> MachineAgentAnswer:
@@ -1117,7 +1129,7 @@ class MachineAgents(BaseModel):
                         # once; a quota refusal after it is that run's failure, in the list.
                         handle = await run_agent(
                             provider_for(request.provider) if request.provider is not None else None, brief,
-                            cwd=str(folder), agent=str(request.role), permission_mode=self.scope(request.permission), image_paths=images,
+                            cwd=str(folder), agent=str(request.role), permission_mode=self.scope(request.permission, request.lent_places), image_paths=images,
                             quota_window=4.0, fence=fence, environment=environment, warm=self.warm, subscription=pinned, choices=request,
                             reasoning=request.reasoning, run_id=str(run_id), registered=registered, project_id=request.project,
                         )
@@ -1172,7 +1184,7 @@ class MachineAgents(BaseModel):
         homes = pinned.homes() if pinned is not None else {}
         peer = self._peer_fenced(request)       # always asked: its owner's local OFF refuses a placed run whatever `fence_agents` says
         fenced = self.fence_agents or peer
-        fence, review = self._fence(request.root, folder, homes, lent=pinned is not None and pinned.lent) if fenced else (None, None)
+        fence, review = self._fence(request.root, folder, homes, loan=request.lent_places if request.lent else None) if fenced else (None, None)
         return folder, written, fence, review
 
     def _peer_fenced(self, request: AgentStartRequest) -> bool:
@@ -1207,17 +1219,18 @@ class MachineAgents(BaseModel):
             self.logs.secrets = (*self.logs.secrets, *(value for value in values.values() if len(value) >= 8))
         return len(values)
 
-    def _fence(self, root: str, folder: Path, homes: dict[str, Path], *, lent: bool = False) -> tuple[FenceSpec, UUID | None]:
+    def _fence(self, root: str, folder: Path, homes: dict[str, Path], *, loan: LentPlaces | None = None) -> tuple[FenceSpec, UUID | None]:
         """What the fence of an agent starting in `folder` is built from, and the review holding its
         staging copy when that folder is write-after-review. The folder needs a level its owner set
         (read or later): an agent folder never opens on its own. Built once here so a start that
-        cannot be fenced is refused before anything runs; every turn builds it again."""
+        cannot be fenced is refused before anything runs; every turn builds it again. `loan`: a member's start on a lent PC
+        (`FenceSpec.lent_places`)."""
         ready, reason = _fence_trial()
         if not ready:
             raise AgentRefused("fence_broken", f"the agent fence is on here but cannot be built: {reason}; its owner switches it off there with `galaius machine fence off` to start agents unfenced")
         if self.places is None or self.reviews is None:
             raise AgentRefused("fence_broken", "the agent fence is on but this runner holds no levels")
-        places, base = self.places, self.places.base
+        places, base = self.places if loan is None else self.places.lent(loan), self.places.base
         project, staging, review = None, {}, None
         if root == PROJECTS_ROOT:   # one project folder written, no level (`FenceSpec.project`), in its owner's home
             inside = folder.relative_to(self.roots[root]).parts
@@ -1231,8 +1244,8 @@ class MachineAgents(BaseModel):
             review, staging[place] = self.reviews.stage_copy(place, base.joinpath(*split(place)), origin="agent", run_id=None)
         try:
             spec = FenceSpec.for_clis(program_providers(), egress=self.egress, working_directory=places.working_directory,
-                                      levels_file=self.levels_file, levels=places.levels, internal=places.internal, start=folder, project=project, staging=staging,
-                                      homes=homes, lent=lent, state=self.reviews.root.parent / "fence-state" / str(uuid4()), reviews=self.reviews.root)
+                                      levels_file=self.levels_file, levels=self.places.levels, internal=places.internal, start=folder, project=project, staging=staging,
+                                      homes=homes, lent=loan is not None, lent_places=loan, state=self.reviews.root.parent / "fence-state" / str(uuid4()), reviews=self.reviews.root)
             spec.build()
             return spec, review
         except BaseException:
@@ -1253,7 +1266,7 @@ class MachineAgents(BaseModel):
 
     async def _send(self, request: AgentSendRequest) -> MachineAgentAnswer:
         run = await asyncio.to_thread(self._pinned_run, request)
-        run = await asyncio.to_thread(self.rescoped, run)   # before its turn is queued: the turn it starts reads it
+        run = await asyncio.to_thread(self.rescoped, run, request.lent_places)   # before its turn is queued: the turn it starts reads it
         if request.reasoning is not None and self._kind(request.run_id) != "agent":
             raise AgentRefused("in_editor", "an editor conversation runs at the effort its editor sets; only an agent's is set here")
         media = await asyncio.to_thread(reg.RunMedia.keep, run.run_id, request.images)
@@ -1319,6 +1332,9 @@ class MachineAgents(BaseModel):
         run = self._require_run(request.run_id)
         if request.lent and (run.subscription is None or not run.subscription.lent):
             raise SubscriptionRefused("lent", LENT_REFUSAL)
+        if request.lent:
+            entry = self.runs.entry(request.run_id)
+            self.loan(request, entry.root if entry is not None else None)   # a run started again in its place has no entry: its fence decides
         if run.subscription is not None and request.subscription_id == run.subscription_id and request.limits is not None and request.limits != run.subscription.limits:
             run = reg.merge_subscription(run.run_id, limits=request.limits) or run
         return run
