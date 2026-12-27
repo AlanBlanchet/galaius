@@ -8,6 +8,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 - A computer lent to someone opens to their agents only the folders lent, at the level lent, read again at each message. Reading images, video and
   audio is not part of a loan: it would be paid with the owner's keys. A server that does not say what is lent starts nothing.
+- The rounds a critic may take on one branch count only those that judged it: the branch holding the commit its report names after « JUDGED », else its maker's. A branch cut from the same base as a judged one, merged into it, or built beside a slice that passed starts at none. A judged branch renamed or cut again keeps its count.
+- A review that says « OK to queue », « OK: », « NOT OK » or « HOLD » has given its verdict: it counts as a round, no longer as one that ended with none. Only « PASS » and « ACCEPTED » say the work passed: « OK », « GO » and « GO WITH … » leave it open, whatever a later line says.
+- Screen sharing is turned on by a press on the computer's own screen: « Screen sharing » in Galaius's icon there opens a small window that asks, and `galaius screen on` opens the same one instead of turning it on. An agent's run that asks for it is refused, and while it is up Galaius presses and types nothing on that screen. Its owner can turn it off from the web.
+- A computer's owner adds or removes a folder whose scripts Galaius may run from the web, and reads a script whole before allowing it. A script reached through a link is not shown.
 - Screen sharing: an unreadable list of trusted devices refuses, and the page and `galaius screen status` say so. Every new device waits for `galaius screen trust` on the computer. Devices already trusted stay so.
 - A device you forget with `galaius screen forget` stays forgotten.
 - When a file recording what stays closed on a computer goes missing, Galaius refuses what depends on it and names the file. A computer that never had one works as before.
@@ -15,6 +19,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 - `galaius agents page` checks what you open of a step only you can do (an explanation, a link, files) and keeps its files as a news' are, so a tool that writes such a step holds it to the same rules.
 - `agent_upload_kbit` is the most your agents upload, no longer what they are held to: under it they follow what the connection carries, so one that is slower is never filled, and moving to another connection is learnt at once.
 - An agent you placed others under in a project's team is told whom it leads there and gives them the work first; it may start them even when its own instructions do not name them. Another project keeps its own team.
+- With an upload budget set (`agent_upload_kbit`), a run no longer loses its connection (« Connection dropped (ECONNRESET) ») while other programs keep the line full: the whole head of a request leaves at once, each run keeps what its request needs, up to half of what the computer sends, a lost packet is sent again within 3 seconds, and what a closed connection still had to send takes nobody's turn.
 - With an upload budget set (`agent_upload_kbit`), a run waiting its turn on a slow line keeps its connection: what opens one never waits, the run silent longest goes first, and a copy no longer takes the line from them.
 - A conversation's copy sends only what its files gained since the copy kept on the server, and goes on where it stopped after an update, a restart or a line gone.
 - On a connection paid by the byte (a phone's), background copies wait for the usual one, unless you take that conversation on another computer. Read from the system on Linux, Windows and macOS; nothing to set.

@@ -20,18 +20,30 @@ from pydantic import BaseModel
 
 MIN_RUNS = 5
 Z90 = 1.6449
-#: A critic's verdict in its report. A bare « GO », or « NO. », is one only where a verdict stands (opening a line, after « Verdict: »):
-#: « the owner's GO » in a sentence is none.
-VERDICT = re.compile(r"\b(PASS(?:ES|ED)?|ACCEPTED|RÉUSSITE|FAIL(?:S|ED|ING)?|REJECTED|ÉCHEC|PARTIAL|BLOCKED|NO-GO|GO WITH)\b"
-                     r"|(?:^[^\w\n]*|\b(?i:verdict)\W*)(GO\b|NO(?=\W*[.,:;]))", re.MULTILINE)
-#: « GO WITH … » lets the work in once its fixes are made: like PARTIAL, no first-round pass.
-PASSING = frozenset({"PASS", "PASSES", "PASSED", "ACCEPTED", "RÉUSSITE", "GO"})
+#: Where a critic states a verdict in words a sentence also uses: opening a line, or after « Verdict: », never after « no verdict ».
+_STATED = r"(?:^{before}|(?<!(?i:no ))\b(?i:verdict)\W*)"
+#: The verdict words of a critic's report, the one list every reader takes (the critic-rounds cap, an entry's track record, whoever asks
+#: `verdict_of`). « The owner's GO » in a sentence is none, nor is « OK » alone, or before a list's row.
+VERDICT = re.compile(r"\b(?P<word>PASS(?:ES|ED)?|ACCEPTED|RÉUSSITE|FAIL(?:S|ED|ING)?|REJECTED|ÉCHEC|PARTIAL|BLOCKED|NO-GO)\b"
+                     r"|\b(?P<conditions>GO[^\w\n]+WITH)\b"
+                     r"|" + _STATED.format(before=r"[^\w\n]*") + r"(?:(?P<stated_conditions>(?i:go[^\w\n]+with))\b|(?P<not_ok>(?i:not (?:yet )?ok))\b"
+                     r"|(?P<hold>HOLD\b|(?i:hold)(?=[*_ \t]*(?:[:.,;—–]|$)))|(?P<bare>GO\b|NO(?=\W*[.,:;])))"
+                     r"|" + _STATED.format(before=r"[*_#> \t]*") + r"(?P<ok>OK(?=[*_ \t]*:| to (?:queue|ship|merge)\b))"
+                     r"|(?<!(?i:no ))\b(?i:verdict)\W*(?P<verdict_ok>OK)\b", re.MULTILINE)
+#: How a verdict said in several ways is named.
+_NAMED = {"conditions": "GO WITH", "stated_conditions": "GO WITH", "not_ok": "NOT OK", "hold": "HOLD", "ok": "OK", "verdict_ok": "OK"}
+#: The verdicts that let the work in as it stands, and those that refuse it. Neither: « PARTIAL », « GO », « GO WITH … » and « OK », which also open
+#: a condition or a row (« OK to queue once row 3 is fixed »): the round is taken, nothing is passed by it.
+PASSING = frozenset({"PASS", "PASSES", "PASSED", "ACCEPTED"})
+FAILING = frozenset({"FAIL", "FAILS", "FAILED", "FAILING", "REJECTED", "ÉCHEC", "NO-GO", "NO", "NOT OK", "HOLD"})
 
 
 def verdict_of(report: str | None) -> str | None:
-    """The first verdict word of a critic's `report`; None when it holds none."""
-    found = VERDICT.search(report or "")
-    return None if found is None else found[1] or found[2]
+    """The first verdict word of a critic's `report`; None when it holds none. After an « OK », the first later one that is no pass:
+    « OK: rows 1 and 2 », then « FAIL: row 3 »."""
+    said = (_NAMED.get(found.lastgroup or "", found[found.lastgroup or 0]) for found in VERDICT.finditer(report or ""))
+    first = next(said, None)
+    return first if first != "OK" else next((word for word in said if word != "OK" and word not in PASSING), first)
 
 
 def wilson(passed: int, judged: int, z: float = Z90) -> tuple[float, float]:

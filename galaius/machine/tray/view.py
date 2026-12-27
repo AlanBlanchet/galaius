@@ -64,6 +64,8 @@ class TrayView(BaseModel):
         rows = [TrayItem(label=f"{presence.pc} · {state}" if presence.pc else state)]
         if presence.page:
             rows.append(TrayItem(label=words.actions["open"], action="open"))
+        if alive and presence.screen and shown != "refused":
+            rows.append(TrayItem(label=words.actions["screen"], action="screen"))
         if shown == "off":
             rows.append(TrayItem(label=words.actions["start"], action="start"))
         elif shown == "paused":

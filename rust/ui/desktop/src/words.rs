@@ -31,6 +31,7 @@ galaius_ui_core::words! {
         pc_paused: "En pause", "Paused";
         pc_refused: "À reconnecter", "Sign in again";
         pc_off: "Éteint", "Off";
+        pc_screen: "Partage d’écran", "Screen sharing";
         pc_pause: "Mettre ce PC en pause", "Pause this PC";
         pc_resume: "Reprendre sur ce PC", "Resume this PC";
         pc_start: "Démarrer Galaius sur ce PC", "Start Galaius on this PC";

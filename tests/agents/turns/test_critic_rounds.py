@@ -15,6 +15,7 @@ import pytest
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
+from galaius.agents.catalog.track import FAILING, PASSING, verdict_of
 from galaius.agents.providers import PROVIDERS
 from galaius.agents.turns.critic_rounds import CriticRounds
 from galaius.agents import registry as reg
@@ -172,15 +173,20 @@ def test_a_round_whose_run_ended_with_no_verdict_is_not_counted():
     "PASS: every row holds.", "FAIL: row 2 overflows.", "PARTIAL: 2 of 3 rows checked.", "ACCEPTED", "REJECTED: row 1.",
     "**GO WITH 2 fixes, both small.** Rows 1 and 3 are closed.", "Verdict: **GO WITH R1 to R3**. Judged on fakes.", "VERDICT: GO, nothing left.",
     "**GO**", "NO-GO: an outsider reads the file.", "**NO.** Condition 1 misses some conversations.",
-    "Row 1 of 2: ÉCHEC, a file still gets round it.", "RÉUSSITE, 3 small fixes."])
+    "Row 1 of 2: ÉCHEC, a file still gets round it.", "RÉUSSITE, 3 small fixes.",
+    "OK to queue: all four fixes hold.", "JUDGED: 0123abc.\n\n**OK to queue, with no blocking finding.**", "OK: the findings are closed.",
+    "**NOT OK to queue: one byte hides a whole script.**", "HOLD: a connector opens wider than he is told.", "**HOLD**", "Verdict: OK."])
 def test_a_round_whose_run_ended_with_a_verdict_is_counted(said):
-    """2026-12-24: three security reviews that answered « GO WITH … » were counted as ended with no verdict, a fourth refused."""
+    """2026-12-24: three security reviews that answered « GO WITH … » were counted as ended with no verdict, a fourth refused.
+    2026-12-27: again with « OK to queue » and « NOT OK to queue », the refusal saying « 0 of 3 rounds with a verdict »."""
     _rounds(("p1", said, "done"))
     assert [entry.run_id for entry in CriticRounds.here().spent("visual-critic", IDS["eng"])] == [IDS["p1"]]
 
 
 @pytest.mark.parametrize("said", ["The plan is not written yet: three proposals are queued.", "OK", "NO verdict: the venue never answered.",
-                                  "The owner's GO of Monday covers it; nothing judged yet.", "BLOCKED: waiting for a GO."])
+                                  "The owner's GO of Monday covers it; nothing judged yet.", "BLOCKED: waiting for a GO.",
+                                  "OK, reading the brief first.", "The queue is on HOLD: nothing judged.", "The venue is not OK to use.",
+                                  "Three acts can become buttons.\n1. **Approve: OK with changes.**\n- OK: the marks\n| OK: | row 2 |"])
 def test_a_report_with_no_verdict_word_is_no_round_spent(said):
     _rounds(("p1", said, "done"))
     assert CriticRounds.here().spent("visual-critic", IDS["eng"]) == []
@@ -284,6 +290,7 @@ def test_a_fourth_round_after_three_verdicts_is_refused_however_the_maker_asks(m
     ("the-judged-branch-renamed", True),
     ("a-new-branch-on-the-judged-commits", True),
     ("a-new-branch-on-part-of-the-judged-commits", True),
+    ("a-new-branch-on-part-of-the-judged-commits-the-judged-one-deleted", True),
     ("a-new-branch-once-the-judged-one-is-merged", False),
     ("a-new-branch-once-the-judged-one-is-on-the-remotes-main", False),
 ])
@@ -319,6 +326,11 @@ def test_a_slice_inherits_the_rounds_of_its_own_branch_only(member, inherits, as
         case "a-new-branch-on-part-of-the-judged-commits":
             folder = _worktree(tmp_path, "next", "slice~1")
             _commit(folder, "other")
+        case "a-new-branch-on-part-of-the-judged-commits-the-judged-one-deleted":
+            folder = _worktree(tmp_path, "next", "slice~1")
+            _commit(folder, "other")
+            _git(tmp_path / "repository", "worktree", "remove", "--force", str(judged))
+            _git(tmp_path / "repository", "branch", "-q", "-D", "slice")
         case "a-new-branch-once-the-judged-one-is-merged":
             _git(tmp_path / "repository", "merge", "-q", "--no-ff", "-m", "land it", "slice")
             folder = _worktree(tmp_path, "next", "slice")
@@ -348,3 +360,251 @@ def test_a_branch_nobody_can_name_falls_back_on_the_makers_hand_offs(unknown, tm
     rounds = CriticRounds.here()
     assert len(rounds.spent("visual-critic", IDS["eng"])) == 1 and rounds.spent("visual-critic", IDS["eng2"]) == []
     assert relations.succeed(IDS["eng"], IDS["eng2"]) and len(rounds.spent("visual-critic", IDS["eng2"])) == 1
+
+
+@pytest.mark.parametrize("said, word", [
+    ("OK: rows 1 and 2.\nFAIL: row 3 overflows.", "FAIL"), ("**OK:** rows 1, 2\n**FAIL:** row 3", "FAIL"), ("## OK: what holds\nrow 1\n## FAIL: row 3", "FAIL"),
+    ("**OK**: rows 1, 2.\n**NOT OK**: row 3, blocking.", "NOT OK"), ("> OK to queue?\n\nFAIL: row 3.", "FAIL"), ("OK to queue? No: row 3 fails.", "OK"),
+    ("OK to queue once the two blocking findings are fixed.", "OK"), ("OK to merge only after row 3 is fixed.", "OK"), ("OK to queue: NO, row 3 is blocking.", "OK"),
+    ("Verdict: OK with conditions 1 and 2.", "OK"), ("Verdict: OK once row 3 is fixed.", "OK"), ("Verdict: OK to queue after the fix.", "OK"),
+    ("I can give no verdict. OK to retry when the venue is back.", None), ("No verdict: OK, the venue is down.", None), ("No verdict\n\nOK so the test PC died.", None),
+    ("BLOCKED: no venue.\nOK to queue: not judged.", "BLOCKED"), ("OK: brief read, starting.", "OK"), ("OK to ship was the question; the venue died before I judged.", "OK"),
+    ("OK to queue: all four fixes hold.\nRow 1: PASS", "OK"),
+    ("Not OK to queue: row 3.", "NOT OK"), ("Verdict: not OK.", "NOT OK"), ("**Not OK**: row 3. Row 1 PASS.", "NOT OK"), ("NOT YET OK to queue: row 3.", "NOT OK"),
+    ("**GO WITH 2 fixes.**", "GO WITH"), ("**GO** WITH 2 fixes.", "GO WITH"), ("GO with 2 fixes.\nRow 1: PASS", "GO WITH"), ("Go with conditions 1 and 2: PASS after them.", "GO WITH"),
+    ("HOLD until row 3 is fixed.", "HOLD"), ("**HOLD** until row 3 is fixed.\nRow 1: PASS", "HOLD"), ("Hold: row 3.\nRow 1: PASS", "HOLD"), ("- NOT OK: row 3\n- row 1: PASS", "NOT OK")])
+def test_a_refusal_a_condition_or_a_report_that_judged_nothing_never_reads_as_a_pass(said, word):
+    assert verdict_of(said) == word and word not in PASSING
+
+
+@pytest.mark.parametrize("said", ["PASS: every row holds.", "ACCEPTED", "**PASS**, one low row.\nHOLD: nothing."])
+def test_only_pass_and_accepted_read_as_a_pass(said):
+    assert verdict_of(said) in PASSING and PASSING == {"PASS", "PASSES", "PASSED", "ACCEPTED"} and not PASSING & FAILING
+
+
+def _head(folder) -> str:
+    return subprocess.run(("git", "-C", str(folder), "rev-parse", "HEAD"), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _judging(maker: str, folder, *rounds: tuple[str, str]) -> None:
+    """`maker`, on the branch of `folder`, has each critic run of `rounds` answer once: (name, last words)."""
+    _on_branch(maker, folder)
+    for name, said in rounds:
+        _spawned(name, parent=maker, for_run=None)
+        _ends(name, said)
+
+
+def _count(maker: str, folder) -> int:
+    """How many rounds count for `maker`'s work on the branch of `folder`, the refusal agreeing with it."""
+    _on_branch(maker, folder)
+    spent = len(CriticRounds.here().spent("visual-critic", IDS[maker]))
+    assert (_ask("visual-critic", parent=maker, for_run=maker) is None) == (spent < CriticRounds.here().cap.rounds)
+    return spent
+
+
+@pytest.mark.parametrize("member", ["cut-from-the-same-base", "merged-into-the-judged-one", "the-base-itself"])
+def test_a_round_on_a_sibling_branch_is_no_round_of_this_one(member, tmp_path):
+    """2026-12-27: four branches cut from one base not merged yet; three rounds on two of them refused a critic to the makers of
+    the others, whose work no critic had judged. Sharing the base, or being merged into the judged branch, is not being judged."""
+    base = _worktree(tmp_path, "base")
+    _commit(base, "shared", "shared2")
+    cards, mine = _worktree(tmp_path, "cards", "base"), _worktree(tmp_path, "mine", "base")
+    _commit(mine, "mine1")
+    if member == "merged-into-the-judged-one":
+        _git(cards, "merge", "-q", "--no-ff", "-m", "take mine", "mine")
+    _commit(cards, "cards1")
+    for name in ("lead", "eng", "eng2"):
+        _run(name)
+    _judging("eng", cards, *((name, f"FAIL: row 1.\nJUDGED: {_head(cards)}") for name in ("p1", "p2", "p3")))
+    assert _count("eng2", base if member == "the-base-itself" else mine) == 0
+    assert _count("eng", cards) == 3
+
+
+@pytest.mark.parametrize("member, counted", [
+    ("beside-the-judged-one-and-took-its-passed-commit", 0),
+    ("cut-from-that-one", 0),
+    ("beside-the-judged-one-its-last-verdict-a-fail", 3),
+    ("beside-the-judged-one-its-last-verdict-ok-to-queue", 3),   # only PASS closes a slice
+    ("beside-the-judged-one-its-last-verdict-not-ok-to-queue", 3),
+    ("beside-the-judged-one-its-last-verdict-hold", 3),
+    ("beside-the-judged-one-its-last-verdict-go-with-conditions", 3),
+    ("beside-the-judged-one-its-last-verdict-ok-then-failed", 3),
+    ("beside-the-judged-one-its-last-verdict-ok-once-fixed", 3),
+    ("beside-the-judged-one-its-last-verdict-ok-with-conditions", 3),
+    ("beside-the-judged-one-its-last-verdict-none-ok-to-retry", 2),
+    ("cut-elsewhere-then-reset-to-it", 3),
+    ("cut-elsewhere-then-rebased-on-it", 3),
+    ("copied-from-it", 3),
+    ("cut-from-the-passed-commit", 3),
+    ("cut-elsewhere-then-moved-forward-to-it", 3),
+    ("beside-the-judged-one-since-deleted", 3),
+])
+def test_rounds_on_a_passed_slice_are_not_those_of_the_next_one_built_beside_it(member, counted, tmp_path):
+    """2026-12-27: a maker's second slice, on its own branch, merged the first once its third round passed: refused a critic
+    none had given it. The first slice under another name (cut from its judged commit) keeps the count, passed or not."""
+    first = _worktree(tmp_path, "first")
+    _commit(first, "one")
+    beside = _worktree(tmp_path, "beside", "first")
+    _run("lead")
+    _run("eng", parent="lead")
+    last = {"a-fail": "FAIL: row 3.", "not-ok-to-queue": "**NOT OK to queue: row 3.**", "verdict-ok-to-queue": "OK to queue: all hold.",
+            "hold": "HOLD: row 3.", "go-with-conditions": "**GO WITH conditions 1 and 2.**", "ok-then-failed": "OK: rows 1 and 2.\nFAIL: row 3 overflows.",
+            "ok-once-fixed": "OK to queue once the two blocking findings are fixed.", "ok-with-conditions": "Verdict: OK with conditions 1 and 2.",
+            "none-ok-to-retry": "I can give no verdict. OK to retry when the venue is back."}
+    said_last = next((said for end, said in last.items() if member.endswith(end)), "PASS, nothing blocking.")
+    for name, said in (("p1", "PASS"), ("p2", "FAIL: row 2."), ("p3", said_last)):
+        _commit(first, f"for-{name}") if name != "p1" else None
+        _judging("eng", first, (name, f"{said}\nJUDGED: {_head(first)}"))
+    if member == "cut-from-the-passed-commit":
+        folder = _worktree(tmp_path, "again", "first")
+    elif member == "cut-elsewhere-then-moved-forward-to-it":
+        folder = _worktree(tmp_path, "again")
+        _git(folder, "merge", "-q", "--ff-only", "first")
+    elif member in ("cut-elsewhere-then-reset-to-it", "cut-elsewhere-then-rebased-on-it"):
+        folder = _worktree(tmp_path, "again")
+        _git(folder, *(("reset", "-q", "--hard") if "reset" in member else ("rebase", "-q")), "first")
+    elif member == "copied-from-it":
+        _git(tmp_path / "repository", "branch", "-c", "first", "again")
+        folder = tmp_path / "again"
+        _git(tmp_path / "repository", "worktree", "add", "-q", str(folder), "again")
+    else:
+        _git(beside, "merge", "-q", "--no-ff", "-m", "take the first", "first")
+        folder = beside
+    _commit(folder, "own")
+    if member == "cut-from-that-one":
+        folder = _worktree(tmp_path, "third", "beside")
+        _commit(folder, "own3")
+    if "deleted" in member:
+        _git(tmp_path / "repository", "worktree", "remove", "--force", str(first))
+        _git(tmp_path / "repository", "branch", "-q", "-D", "first")
+    assert _count("eng", folder) == counted
+
+
+@pytest.mark.parametrize("said, on_first, on_other", [
+    ("FAIL: row 1.\nJUDGED: {other}", 0, 1),                  # it judged the other branch, whatever its maker works on
+    ("FAIL: row 1.\n**JUDGED:** `{other_short}` (its copy)", 0, 1),
+    ("FAIL: row 1.\nJUDGED: {first}, beside {other}", 1, 1),
+    ("FAIL: row 1.", 1, 0),                                    # none named: its maker's branch
+    ("FAIL: row 1, seen on {other}.", 1, 0),
+    ("FAIL: row 1.\nJUDGED: {live}", 1, 0),                   # what is merged already is no branch's
+    ("FAIL: row 1.\nJUDGED: 0123456789abcdef", 1, 0),         # a commit no repository here holds
+    ("FAIL: row 1.\nJUDGED: {amended}", 1, 0),                # its own, before an amend
+])
+def test_a_round_counts_for_the_branch_whose_commit_its_report_says_it_judged(said, on_first, on_other, tmp_path):
+    first, other = _worktree(tmp_path, "first"), _worktree(tmp_path, "other")
+    _commit(first, "one")
+    _commit(other, "two")
+    named = {"amended": _head(first)}
+    _git(first, "commit", "-q", "--amend", "-m", "one, said better")
+    named |= {"first": _head(first), "other": _head(other), "other_short": _head(other)[:9], "live": _head(tmp_path / "repository")}
+    _run("lead")
+    _run("eng", parent="lead")
+    _judging("eng", first, ("p1", said.format(**named)))
+    assert (_count("eng", first), _count("eng", other)) == (on_first, on_other)
+
+
+def test_a_critic_kept_for_two_slices_leaves_its_earlier_rounds_where_they_were_taken(tmp_path, monkeypatch):
+    """Its last report names the second slice's commit; its round on the first one was asked before that."""
+    monkeypatch.setattr(messaging, "policy_for_continuation", lambda run, provider, environment: (None, None, run.model, None))
+    monkeypatch.setattr(messaging, "_dispatch", lambda *arguments, **keywords: None, raising=False)
+    first, other = _worktree(tmp_path, "first"), _worktree(tmp_path, "other")
+    _commit(first, "one")
+    _commit(other, "two")
+    _run("lead")
+    _run("eng", parent="lead")
+    _on_branch("eng", first)
+    _spawned("rev1", parent="eng", for_run=None)
+    _on_branch("eng", other)
+    _next_turn("eng")
+    assert messaging.queue_message(IDS["rev1"], "the other one now", sender=IDS["eng"]).state != "error"
+    with reg.record_lock(IDS["rev1"]):
+        agent_queue.claim_next_locked(IDS["rev1"])
+    _ends("rev1", f"FAIL: row 1.\nJUDGED: {_head(other)}")
+    assert (_count("eng", first), _count("eng", other)) == (1, 1)
+
+
+def test_a_round_whose_maker_has_no_known_branch_is_on_the_one_its_report_names(tmp_path):
+    first, other = _worktree(tmp_path, "first"), _worktree(tmp_path, "other")
+    _commit(first, "one")
+    _commit(other, "two")
+    for name in ("lead", "eng", "eng2"):
+        _run(name)
+    _spawned("p1", parent="eng", for_run=None)
+    _ends("p1", f"FAIL: row 1.\nJUDGED: {_head(first)}")
+    assert (_count("eng2", first), _count("eng", other)) == (1, 0)
+
+
+def test_a_commit_judged_on_a_branch_its_maker_only_merged_is_no_round_of_the_others_cut_from_the_same_base(tmp_path):
+    base = _worktree(tmp_path, "base")
+    _commit(base, "shared")
+    cards, mine, third = _worktree(tmp_path, "cards", "base"), _worktree(tmp_path, "mine", "base"), _worktree(tmp_path, "third")
+    _commit(cards, "cards1")
+    _commit(mine, "mine1")
+    _git(third, "merge", "-q", "--no-ff", "-m", "take the cards", "cards")
+    _commit(third, "third1")
+    for name in ("lead", "eng", "eng2"):
+        _run(name)
+    _judging("eng", third, ("p1", f"FAIL: row 1.\nJUDGED: {_head(cards)}"))
+    assert (_count("eng2", mine), _count("eng2", cards)) == (0, 1)
+
+
+@pytest.mark.parametrize("how", ["a-candidate-it-is-merged-into", "a-review-branch-cut-from-it", "a-squashed-review-branch", "the-live-build"])
+def test_a_critic_shown_a_makers_branch_inside_another_one_still_spends_that_makers_rounds(how, tmp_path):
+    """The report names the commit of what the critic was shown: a round of the branch it was asked for all the same, renamed or not."""
+    mine = _worktree(tmp_path, "mine")
+    _commit(mine, "one")
+    candidate = _worktree(tmp_path, "candidate")
+    _run("lead")
+    _run("eng", parent="lead")
+    for name in ("p1", "p2", "p3"):
+        _commit(mine, f"fix-{name}")
+        shown = candidate
+        match how:
+            case "a-candidate-it-is-merged-into":
+                _git(candidate, "merge", "-q", "--no-ff", "-m", "candidate", "mine")
+            case "a-review-branch-cut-from-it":
+                shown = _worktree(tmp_path, f"review-{name}", "mine")
+                _commit(shown, f"seed-{name}")
+            case "a-squashed-review-branch":
+                shown = _worktree(tmp_path, f"review-{name}")
+                _git(shown, "merge", "-q", "--squash", "mine")
+                _git(shown, "commit", "-q", "-m", "squashed")
+            case "the-live-build":
+                shown = tmp_path / "repository"
+        _judging("eng", mine, (name, f"FAIL: row 1.\nJUDGED: {_head(shown)}"))
+    assert _count("eng", mine) == 3
+    _git(mine, "branch", "-m", "renamed")
+    assert _count("eng", mine) == 3
+
+
+def test_a_branch_deleted_and_made_again_under_its_name_keeps_its_rounds(tmp_path):
+    mine, repository = _worktree(tmp_path, "mine"), tmp_path / "repository"
+    _run("lead")
+    _run("eng", parent="lead")
+    for name in ("p1", "p2", "p3"):
+        _commit(mine, f"fix-{name}")
+        _judging("eng", mine, (name, f"FAIL: row 1.\nJUDGED: {_head(mine)}"))
+    _git(repository, "branch", "backup", "mine")
+    _git(repository, "worktree", "remove", "--force", str(mine))
+    _git(repository, "branch", "-q", "-D", "mine")
+    mine = _worktree(tmp_path, "mine")
+    _commit(mine, "fix-p1", "again")
+    assert _count("eng", mine) == 3
+
+
+@pytest.mark.parametrize("panel", [("FAIL: row 3.", "PASS"), ("PASS", "FAIL: row 3.")])
+def test_a_panel_passes_a_slice_only_when_each_of_its_critics_does(panel, tmp_path):
+    first = _worktree(tmp_path, "first")
+    _commit(first, "one")
+    beside = _worktree(tmp_path, "beside", "first")
+    _commit(first, "two")
+    _run("lead")
+    _run("eng", parent="lead")
+    _on_branch("eng", first)
+    for name in ("p1", "p2"):
+        _spawned(name, parent="eng", for_run=None)
+    for name, said in zip(("p1", "p2"), panel):
+        _ends(name, f"{said}\nJUDGED: {_head(first)}")
+    _git(beside, "merge", "-q", "--no-ff", "-m", "take the first", "first")
+    _commit(beside, "own")
+    assert _count("eng", beside) == 1

@@ -16,6 +16,7 @@ from galaius.prompts import projection as prompt_projection
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.cli.commands.prompts import PromptMode
 from galaius.account.tls import server_tls
+from galaius.desktop.screen.session import FrameGrabber
 from galaius.machine.tray.launch import TrayLauncher
 from galaius.agents.run import load_policy
 from galaius.agents import registry as reg
@@ -188,6 +189,7 @@ class Upkeep(Runs):
         # replaces whatever the last process left, never shown as this one's.
         page = await asyncio.to_thread(lambda: self.presence.files.read().page)
         asked = asyncio.create_task(asyncio.to_thread(self._page, config))
+        screen = await asyncio.to_thread(FrameGrabber.possible)
         pc, runs, read_at, written, iconed = platform.node().split(".")[0], 0, float("-inf"), None, time.monotonic()
         try:
             while True:
@@ -204,7 +206,7 @@ class Upkeep(Runs):
                     await asyncio.to_thread(TrayLauncher.ensure)
                 if time.monotonic() - read_at >= self.presence_runs_seconds:
                     runs, read_at = await asyncio.to_thread(self._live_runs, runs), time.monotonic()
-                shown = self.presence.presence(runs=runs, update_waiting=self._quiet is not None and self._quiet.waiting(), pc=pc, page=page, version=__version__)
+                shown = self.presence.presence(runs=runs, update_waiting=self._quiet is not None and self._quiet.waiting(), screen=screen, pc=pc, page=page, version=__version__)
                 if shown != written:
                     try:
                         await asyncio.to_thread(self.presence.files.write, shown)

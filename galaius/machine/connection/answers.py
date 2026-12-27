@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import ValidationError
 from galaius_core import PcFeature, MACHINE_AGENT_REQUESTS, MachineAgentSettingsUpdate, AgentRefusal, MachineAgentAnswer, MachineAgentRequest, MachineDataAnswer, MachineDataRequest, MachineFileQuery, MachineFileQueryResult
 from galaius.machine.places.places import PlaceDesk
+from galaius.machine.places.script_desk import ScriptDesk
 from galaius_core.wire import fitted
 from galaius.agents import registry as reg
 from galaius_core import AgentRefused
@@ -158,12 +159,16 @@ class Answers(Runs):
                     if (task := asyncio.current_task()) is not None:
                         task.add_done_callback(lambda _, key=request.id, answer=answered: self._release(key, answer))
             current = self._current_config(config)
-            if request.feature == PcFeature.SCREEN:
+            if request.feature in {PcFeature.SCREEN, PcFeature.SCREEN_OFF}:
                 answer = await self._screen(current).answer(request, lambda message: socket.send(json.dumps(message)))
                 await socket.send(json.dumps({"type": "agent_answer", "result": answer.model_dump(mode="json")}))
                 return
             if request.feature in {PcFeature.PLACES, PcFeature.PLACE_ACCEPT}:
                 answer = await asyncio.to_thread(PlaceDesk(self).answer, request)
+                await self._tell(socket, answer, held)
+                return
+            if request.feature == PcFeature.SCRIPT_FOLDERS:
+                answer = await asyncio.to_thread(ScriptDesk(self).answer, request)
                 await self._tell(socket, answer, held)
                 return
             self._log_ring.secrets = logs.secrets(current, self._spent_tokens)

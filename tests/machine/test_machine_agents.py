@@ -26,7 +26,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from galaius_core import refusal_of, MACHINE_AGENT_REQUESTS, PcFeature, PcFeatures, PROJECTS_ROOT, AgentDeclined, LentPlaces, AgentProviderState, MachineAgentAnswer, WebFull, MachineAgentModel, MachineAgentRequest, MachineAgentSettingsUpdate, MachineWorkspaceJob, SubscriptionLimits, WebLoad, MachineRef, ScreenAssertion, ScreenOpenRequest, ScreenReadiness, ScreenStatusRequest
+from galaius_core import refusal_of, MACHINE_AGENT_REQUESTS, PcFeature, PcFeatures, PROJECTS_ROOT, AgentDeclined, AgentProviderState, MachineAgentAnswer, WebFull, MachineAgentModel, MachineAgentRequest, MachineAgentSettingsUpdate, MachineWorkspaceJob, SubscriptionLimits, WebLoad, MachineRef, ScreenAssertion, ScreenOffRequest, ScreenOpenRequest, ScreenReadiness, ScreenStatusRequest, LentPlaces
 from galaius.desktop.screen.desk import ScreenDesk
 from galaius.isolation.fence import FenceSpec, FenceTrialUnanswered
 from galaius.machine.programs import AgentPrograms
@@ -2667,6 +2667,8 @@ def test_a_screen_request_rides_the_signed_channel_and_its_passkey_decides(base:
     asyncio.run(runner._answer_agent_request(socket, config, _signed(config, ScreenOpenRequest(id=uuid4(), offer=offer, assertion=stranger, **asked))))
     assert socket.sent[1]["error"] == "the session offer is malformed" and runner._screen_desk.live is None
     assert socket.sent[1]["refusal"] == {"kind": "screen", "reason": "refused"}, "the runner's one handler answers a screen refusal typed"
+    asyncio.run(runner._answer_agent_request(socket, config, _signed(config, ScreenOffRequest(id=uuid4(), **asked))))
+    assert socket.sent[2]["error"] is None and socket.sent[2]["screen"]["origin"] == "http://127.0.0.1:8817"
 
 
 @pytest.mark.parametrize(("installed", "opened", "refused"), [

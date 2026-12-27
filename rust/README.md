@@ -45,9 +45,10 @@ asked again of Python and recorded once; a start whose server went away is said 
 `uploads paced` stands before an agent's CLI where `agent_upload_kbit` is set (0, no limit, by default): it starts that
 run's relay, an HTTPS proxy on this computer's own address that only the run can sign in to, names it in the CLI's
 environment, and becomes the CLI. The relay passes the encrypted bytes on as they come. All the runs' relays share one
-file (`uploads::budget`), which says when the next bytes may leave; its rate falls to a quarter of the setting while bytes
-wait in the line (their round trip 60 ms over the shortest known to the same place) and climbs back in some ten seconds
-once they no longer do. The person's own conversations go first, the runs
+file (`uploads::budget`), which says when the next bytes may leave; its rate follows what the line carries, falling while
+bytes wait in it and climbing back once they no longer do. Each connection that waits keeps 48 kbit/s all the same, up to
+half of what the computer sends. What opens a connection or begins a request never waits, for 20 kB: a server reads the
+head of a request only once the 16 kB record it is in has come whole, and one that waits 15 s for it closes. The person's own conversations go first, the runs
 their agents or a session in an editor start next, what `git` sends over https last, with the copies galaius keeps of a
 conversation (`uploads turn`, asked before each piece); each of those behind still sends a piece every two seconds. The
 relay ends with its run. A run in a fence, or behind a proxy of the person's own, is not

@@ -20,6 +20,7 @@ from pydantic import BaseModel, PrivateAttr, computed_field
 from galaius.desktop.coords import CoordTransform
 from galaius.desktop.cursor import Cursor
 from galaius.desktop.video import _ffmpeg_grab_args, _VideoSession
+from galaius.desktop.screen.held import HeldScreen
 from galaius.desktop.input import MULTI_CLICK_GAP_MS, to_xdotool_key
 from galaius.vision.parsing import Parse
 from galaius.mcp.registry import _alive as process_alive
@@ -267,8 +268,9 @@ class DesktopWindow(BaseModel):
         """Bring this window to the front and focus it (xdotool, best-effort) before capture or
         record. Without this a window the user moved or buried hands back occluded pixels — the
         bug that made a consumer abandon galaius and raise windows by hand. No-op for screen
-        targets (no window) and the nested backend (isolated, nothing can occlude)."""
-        if self._backend is not None:
+        targets (no window) and the nested backend (isolated, nothing can occlude), and while this
+        computer asks its owner something: nothing takes the front from that question."""
+        if self._backend is not None or HeldScreen.asking():
             return
         try:
             subprocess.run(
@@ -508,8 +510,9 @@ class DesktopWindow(BaseModel):
         await asyncio.sleep(_FOCUS_DELAY)
         await self._mousemove(xdo_x, xdo_y)
         await asyncio.sleep(_FOCUS_DELAY)
-        repeat = ("--repeat", str(count), "--delay", str(MULTI_CLICK_GAP_MS)) if count > 1 else ()
-        await self._run("xdotool", "click", *repeat, str(button))
+        for few in HeldScreen.rounds(count):
+            repeat = ("--repeat", str(few), "--delay", str(MULTI_CLICK_GAP_MS)) if few > 1 else ()
+            await self._run("xdotool", "click", *repeat, str(button))
 
     async def type_text(self, text: str):
         if self._backend is not None:
@@ -518,15 +521,8 @@ class DesktopWindow(BaseModel):
             return
         await self._focus()
         await asyncio.sleep(_FOCUS_DELAY)
-        await self._run(
-            "xdotool",
-            "type",
-            "--clearmodifiers",
-            "--delay",
-            str(_TYPE_DELAY_MS),
-            "--",
-            text,
-        )
+        for piece in HeldScreen.pieces(text):
+            await self._run("xdotool", "type", "--clearmodifiers", "--delay", str(_TYPE_DELAY_MS), "--", piece)
 
     async def press_key(self, key: str):
         if self._backend is not None:
@@ -654,12 +650,14 @@ class DesktopWindow(BaseModel):
         # float division (not //) so mid-points aren't quantized to the same pixel, plus a small
         # per-step delay — Flutter needs a continuous, time-spread pointer path to recognise a drag
         # and fling, not a couple of teleports (#12, #13).
-        for i in range(1, steps + 1):
-            ix = round(xfx + (xtx - xfx) * i / steps)
-            iy = round(xfy + (xty - xfy) * i / steps)
-            await self._mousemove(ix, iy)
-            await asyncio.sleep(_DRAG_STEP_DELAY)
-        await self._run("xdotool", "mouseup", "1")
+        try:
+            for i in range(1, steps + 1):
+                ix = round(xfx + (xtx - xfx) * i / steps)
+                iy = round(xfy + (xty - xfy) * i / steps)
+                await self._mousemove(ix, iy)
+                await asyncio.sleep(_DRAG_STEP_DELAY)
+        finally:
+            await self._run("xdotool", "mouseup", "1")
         # Settle move at the drop point (#136): a webview that captured the pointer for the drag
         # only learns the button is up from the NEXT motion/button event, not from mouseup alone
         # — see DesktopBackend._settle_after_drag for the same fix on the backend-driven path.
@@ -692,6 +690,10 @@ class DesktopWindow(BaseModel):
 
     @staticmethod
     async def _run(*args: str):
+        """A command on the person's own display (a sandbox window has a backend): refused while this computer asks its owner
+        something, but for a button let go."""
+        if args[1:2] != ("mouseup",):
+            HeldScreen.refuse()
         proc = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )

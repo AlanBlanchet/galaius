@@ -48,11 +48,11 @@ def apart(ours: bytes, theirs: bytes) -> float:
 @native
 def test_a_panel_reads_the_native_icon_and_menu_and_a_click_does_its_one_thing(bus, tmp_path: Path) -> None:
     files, asked = PresenceFiles(folder=tmp_path), tmp_path / "asked"
-    presence = Presence(link="connected", runs=2, pc="my_pc", page="https://example.com/#data?computer=1")
+    presence = Presence(link="connected", runs=2, pc="my_pc", page="https://example.com/#data?computer=1", screen=True)
     files.write(presence)
     held = files.hold()
     service = [sys.executable, "-c", f"import sys; open({str(asked)!r}, 'a').write(sys.argv[1])"]
-    icon = NativeTray(files=tmp_path, words=WORDS, runtime=tmp_path, settings=tmp_path / "config.env", again=["false"], start=[*service, "start "], stop=[*service, "stop "])
+    icon = NativeTray(files=tmp_path, words=WORDS, runtime=tmp_path, settings=tmp_path / "config.env", again=["false"], start=[*service, "start "], stop=[*service, "stop "], screen=[*service, "screen "])
     program = subprocess.Popen([FRONT, "machine", "tray", icon.model_dump_json()], env={**os.environ, "GALAIUS_RUNTIMES": str(tmp_path / "none")})
     names: list[str] = []
 
@@ -114,6 +114,8 @@ def test_a_panel_reads_the_native_icon_and_menu_and_a_click_does_its_one_thing(b
             assert call(tray.menu_path, linux.MENU, "Event", "isvu", (index, "hovered", ("s", ""), 0)).body == ()
             assert call(tray.menu_path, linux.MENU, "EventGroup", "a(isvu)", ([(index, "clicked", ("i", 0), 0)],)).body == ([],)
 
+        click(WORDS.actions["screen"])
+        comes(lambda: asked.exists() and asked.read_text() == "screen ")
         click(WORDS.actions["pause"])
         comes(lambda: files.paused)
         files.write(presence.model_copy(update={"link": "paused"}))
@@ -123,9 +125,9 @@ def test_a_panel_reads_the_native_icon_and_menu_and_a_click_does_its_one_thing(b
         os.close(held)
         comes(lambda: rows() == expected(alive=False))
         click(WORDS.actions["start"])
-        comes(lambda: asked.exists() and asked.read_text() == "start ")
+        comes(lambda: asked.exists() and asked.read_text() == "screen start ")
         click(WORDS.actions["quit"])
-        assert program.wait(20) == 0 and asked.read_text() == "start stop "
+        assert program.wait(20) == 0 and asked.read_text() == "screen start stop "
     finally:
         program.kill()
 
@@ -134,7 +136,7 @@ def test_a_panel_reads_the_native_icon_and_menu_and_a_click_does_its_one_thing(b
 def test_the_native_icon_is_one_per_session_and_starts_again_when_a_setting_changes(bus, tmp_path: Path) -> None:
     settings, again = tmp_path / "config.env", tmp_path / "again"
     settings.write_text("A=1\n")
-    icon = NativeTray(files=tmp_path, words=WORDS, runtime=tmp_path, settings=settings, again=[sys.executable, "-c", f"open({str(again)!r}, 'w').write('x')"], start=["false"], stop=["false"])
+    icon = NativeTray(files=tmp_path, words=WORDS, runtime=tmp_path, settings=settings, again=[sys.executable, "-c", f"open({str(again)!r}, 'w').write('x')"], start=["false"], stop=["false"], screen=["false"])
     command, environment = [FRONT, "machine", "tray", icon.model_dump_json()], {**os.environ, "GALAIUS_RUNTIMES": str(tmp_path / "none")}
     first = subprocess.Popen(command, env=environment)
     try:
