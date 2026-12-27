@@ -23,6 +23,7 @@ from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import said_of
 from galaius.machine.connection.runner import MachineRunner
 from galaius.machine.places.place_reviews import PlaceReviews
+from galaius.machine.places.places import PlaceDesk
 
 pytestmark = pytest.mark.usefixtures("directory_backend")
 
@@ -117,6 +118,21 @@ def test_a_review_is_read_and_dropped_from_the_web(runner: MachineRunner, home: 
     assert "+buy oat milk" in read["lines"]
     _ask(runner, "place_discard", review_id=str(review_id))
     assert runner.reviews.list() == () and (home / "notes" / "todo.txt").read_text() == "buy milk"
+
+
+def test_a_write_that_fails_halfway_is_in_the_log(runner: MachineRunner, home: Path, logged: list[dict], monkeypatch: pytest.MonkeyPatch) -> None:
+    import galaius.machine.places.place_reviews as module
+
+    def full(*_: object) -> None:
+        raise OSError("no space left on device")
+    monkeypatch.setattr(module, "write_plain", full)
+    runner.update(lambda config: config.with_place("notes", "write_on_review"))
+    review_id = runner.reviews.stage_file("notes", home / "notes", ("todo.txt",), b"buy oat milk", origin="workflow", run_id=uuid4())
+    [review] = runner.reviews.list()
+    with pytest.raises(OSError, match="no space"):
+        PlaceDesk(runner).keep(review_id, review.digest, None)
+    [entry] = [entry for entry in logged if entry.get("op") == "review"]
+    assert (entry["outcome"], entry["method"], entry["digest"]) == ("failed", "web", review.digest)
 
 
 def test_a_review_is_kept_from_the_web_by_the_digest_read_there(runner: MachineRunner, home: Path, logged: list[dict]) -> None:

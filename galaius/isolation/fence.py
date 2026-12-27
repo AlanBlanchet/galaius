@@ -120,7 +120,7 @@ class FencedProgram(Protocol):
 
 #: Names at the top of a Write folder or a git repository that an editor, git or an agent CLI
 #: obeys or runs later: never created or changed there by a fenced agent.
-STEERING = frozenset({".claude", ".mcp.json", ".vscode", ".envrc", ".githooks", ".husky", ".cursor", ".idea", ".devcontainer", ".gitmodules",
+STEERING = frozenset({".claude", ".codex", ".gemini", ".mcp.json", ".vscode", ".envrc", ".githooks", ".husky", ".cursor", ".idea", ".devcontainer", ".gitmodules",
                       "claude.md", "agents.md", "gemini.md", "claude.local.md"})
 #: Instruction files an agent CLI or direnv reads in whichever folder it works in: read-only at
 #: any depth of a writable folder, and one created there is held for review when the turn ends.

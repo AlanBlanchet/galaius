@@ -108,8 +108,9 @@ class PlaceDesk:
         """The same from the web, for what it could show him whole, in a folder the web may open (`PlaceMap.web_refusal`)."""
         try:
             return self._apply(review_id, digest, web=True, initiator=initiator)
-        except PermissionError as refusal:
-            self._log("review", review_id=review_id, outcome="refused", method="web", reason=str(refusal), initiator_account=initiator, digest=digest)
+        # OSError: refused (`PermissionError`), or a write that failed halfway (a full disk).
+        except OSError as refusal:
+            self._log("review", review_id=review_id, outcome="refused" if isinstance(refusal, PermissionError) else "failed", method="web", reason=str(refusal), initiator_account=initiator, digest=digest)
             raise
 
     def _apply(self, review_id: UUID, digest: str, *, web: bool = False, initiator: UUID | None = None) -> MachinePlaceReview:
