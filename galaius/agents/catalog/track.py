@@ -20,18 +20,20 @@ from pydantic import BaseModel
 
 MIN_RUNS = 5
 Z90 = 1.6449
-#: A critic's verdict in its report. A bare « GO », or « NO. », is one only where a verdict stands (opening a line, after « Verdict: »):
-#: « the owner's GO » in a sentence is none.
+#: A critic's verdict in its report. A bare « GO », « NO. », « HOLD: », « NOT OK » or « OK to queue » is one only where a verdict stands
+#: (opening a line, after « Verdict: »): « the owner's GO » in a sentence is none, nor is « OK » alone, or before a list's row.
 VERDICT = re.compile(r"\b(PASS(?:ES|ED)?|ACCEPTED|RÉUSSITE|FAIL(?:S|ED|ING)?|REJECTED|ÉCHEC|PARTIAL|BLOCKED|NO-GO|GO WITH)\b"
-                     r"|(?:^[^\w\n]*|\b(?i:verdict)\W*)(GO\b|NO(?=\W*[.,:;]))", re.MULTILINE)
+                     r"|(?:^[^\w\n]*|\b(?i:verdict)\W*)(GO\b(?! WITH)|NO(?=\W*[.,:;]))"
+                     r"|(?:^[*_#> \t]*|\b(?i:verdict)\W*)(NOT OK\b|HOLD(?=[*_ \t]*(?:[:.,;—–]|$))|OK(?=[*_ \t]*:| to (?:queue|ship|merge)\b))"
+                     r"|\b(?i:verdict)\W*(OK)\b", re.MULTILINE)
 #: « GO WITH … » lets the work in once its fixes are made: like PARTIAL, no first-round pass.
-PASSING = frozenset({"PASS", "PASSES", "PASSED", "ACCEPTED", "RÉUSSITE", "GO"})
+PASSING = frozenset({"PASS", "PASSES", "PASSED", "ACCEPTED", "RÉUSSITE", "GO", "OK"})
 
 
 def verdict_of(report: str | None) -> str | None:
     """The first verdict word of a critic's `report`; None when it holds none."""
     found = VERDICT.search(report or "")
-    return None if found is None else found[1] or found[2]
+    return None if found is None else next(filter(None, found.groups()))
 
 
 def wilson(passed: int, judged: int, z: float = Z90) -> tuple[float, float]:

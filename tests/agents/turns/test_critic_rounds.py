@@ -172,15 +172,20 @@ def test_a_round_whose_run_ended_with_no_verdict_is_not_counted():
     "PASS: every row holds.", "FAIL: row 2 overflows.", "PARTIAL: 2 of 3 rows checked.", "ACCEPTED", "REJECTED: row 1.",
     "**GO WITH 2 fixes, both small.** Rows 1 and 3 are closed.", "Verdict: **GO WITH R1 to R3**. Judged on fakes.", "VERDICT: GO, nothing left.",
     "**GO**", "NO-GO: an outsider reads the file.", "**NO.** Condition 1 misses some conversations.",
-    "Row 1 of 2: ÉCHEC, a file still gets round it.", "RÉUSSITE, 3 small fixes."])
+    "Row 1 of 2: ÉCHEC, a file still gets round it.", "RÉUSSITE, 3 small fixes.",
+    "OK to queue: all four fixes hold.", "JUDGED: 0123abc.\n\n**OK to queue, with no blocking finding.**", "OK: the findings are closed.",
+    "**NOT OK to queue: one byte hides a whole script.**", "HOLD: a connector opens wider than he is told.", "**HOLD**", "Verdict: OK."])
 def test_a_round_whose_run_ended_with_a_verdict_is_counted(said):
-    """2026-12-24: three security reviews that answered « GO WITH … » were counted as ended with no verdict, a fourth refused."""
+    """2026-12-24: three security reviews that answered « GO WITH … » were counted as ended with no verdict, a fourth refused.
+    2026-12-27: again with « OK to queue » and « NOT OK to queue », the refusal saying « 0 of 3 rounds with a verdict »."""
     _rounds(("p1", said, "done"))
     assert [entry.run_id for entry in CriticRounds.here().spent("visual-critic", IDS["eng"])] == [IDS["p1"]]
 
 
 @pytest.mark.parametrize("said", ["The plan is not written yet: three proposals are queued.", "OK", "NO verdict: the venue never answered.",
-                                  "The owner's GO of Monday covers it; nothing judged yet.", "BLOCKED: waiting for a GO."])
+                                  "The owner's GO of Monday covers it; nothing judged yet.", "BLOCKED: waiting for a GO.",
+                                  "OK, reading the brief first.", "The queue is on HOLD: nothing judged.", "The venue is not OK to use.",
+                                  "Three acts can become buttons.\n1. **Approve: OK with changes.**\n- OK: the marks\n| OK: | row 2 |"])
 def test_a_report_with_no_verdict_word_is_no_round_spent(said):
     _rounds(("p1", said, "done"))
     assert CriticRounds.here().spent("visual-critic", IDS["eng"]) == []
@@ -398,6 +403,10 @@ def test_a_round_on_a_sibling_branch_is_no_round_of_this_one(member, tmp_path):
     ("beside-the-judged-one-and-took-its-passed-commit", 0),
     ("cut-from-that-one", 0),
     ("beside-the-judged-one-its-last-verdict-a-fail", 3),
+    ("beside-the-judged-one-its-last-verdict-ok-to-queue", 0),
+    ("beside-the-judged-one-its-last-verdict-not-ok-to-queue", 3),
+    ("beside-the-judged-one-its-last-verdict-hold", 3),
+    ("beside-the-judged-one-its-last-verdict-go-with-conditions", 3),
     ("cut-from-the-passed-commit", 3),
     ("cut-elsewhere-then-moved-forward-to-it", 3),
     ("beside-the-judged-one-since-deleted", 3),
@@ -410,7 +419,10 @@ def test_rounds_on_a_passed_slice_are_not_those_of_the_next_one_built_beside_it(
     beside = _worktree(tmp_path, "beside", "first")
     _run("lead")
     _run("eng", parent="lead")
-    for name, said in (("p1", "PASS"), ("p2", "FAIL: row 2."), ("p3", "FAIL: row 3." if "fail" in member else "PASS, nothing blocking.")):
+    last = {"a-fail": "FAIL: row 3.", "not-ok-to-queue": "**NOT OK to queue: row 3.**", "verdict-ok-to-queue": "OK to queue: all hold.",
+            "hold": "HOLD: row 3.", "go-with-conditions": "**GO WITH conditions 1 and 2.**"}
+    said_last = next((said for end, said in last.items() if member.endswith(end)), "PASS, nothing blocking.")
+    for name, said in (("p1", "PASS"), ("p2", "FAIL: row 2."), ("p3", said_last)):
         _commit(first, f"for-{name}") if name != "p1" else None
         _judging("eng", first, (name, f"{said}\nJUDGED: {_head(first)}"))
     if member == "cut-from-the-passed-commit":
