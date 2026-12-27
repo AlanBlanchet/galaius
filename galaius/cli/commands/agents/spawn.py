@@ -60,14 +60,14 @@ def _refuse(error: Exception) -> NoReturn:
 
 
 def _reach(community: str | None, machine: str | None, agent: str | None, agent_id: UUID | None, agent_revision: UUID | None,
-           delegate: str | None, parent_run_id: str | None) -> tuple[messaging.Asker, bool]:
+           delegate: str | None, parent_run_id: str | None, continues: str | None = None, project: str | None = None) -> tuple[messaging.Asker, bool]:
     """Who asks from this terminal (`messaging.Asker.asking`, read once for the whole start), and whether it may start any
     agent. A start beyond what it may start is refused here, before anything is read, placed or started: the rule
     `agent_spawn` asks (`Spawn.reach`), so a run reaches no role by its shell that its tool refuses it."""
     try:
         asker = messaging.Asker.asking()
         free, refused = Spawn.reach(asker, community, machine, agent=agent, agent_ref=AgentCatalog.reference(agent_id, agent_revision),
-                                    delegate=delegate, parent_run_id=parent_run_id)
+                                    delegate=delegate, parent_run_id=parent_run_id, continues=continues, project=project)
     except (ValueError, RuntimeError) as error:
         _refuse(error)
     if refused is not None:
@@ -119,7 +119,8 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     Asked from an agent run's process (read from the run scope it lives in, never from a variable), it starts what that
     run's `agent_spawn` tool starts and nothing else: the one rule is `Spawn.reach`'s (declared delegates, the checks
     any role may ask for, roles naming its role among their callers by name, its own role, community agents and
-    skills; never a role paused on this PC). Your own terminal starts any.
+    skills; never a role paused on this PC). The agent heading a conversation starts its directors, each of whom starts its own
+    people; the refusal of anyone else names the director. Your own terminal starts any.
     --parent-run-id defaults to the calling agent's recorded run from its environment.
     --session-id records the owning conversation, otherwise inherited from the parent,
     GALAIUS_SESSION_ID, or the CLI harness CODEX_THREAD_ID. Unknown ownership stays unknown.
@@ -156,7 +157,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     """
 
 
-    asker, free = _reach(community, machine, agent, agent_id, agent_revision, delegate, parent_run_id)
+    asker, free = _reach(community, machine, agent, agent_id, agent_revision, delegate, parent_run_id, continues, project)
     try:
         if for_run is not None and machine is not None:
             raise ValueError("--for names an agent run of this computer: a start on another PC (--machine) takes none")
@@ -173,7 +174,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
         if read and community is None:
             raise ValueError("--read hands files to a community agent: pass --community too")
         started_from = CommunityAgent.read(community, task).handing(read or ()) if community is not None else None
-        if started_from is not None and (refused := Spawn.holder_refusal(started_from, free)) is not None:
+        if started_from is not None and (refused := Spawn.entry_refusal(asker, community, started_from, free)) is not None:
             raise ValueError(refused)
     except (ValueError, CatalogConnectionError) as error:
         print(f"ERROR: community entry {community!r} cannot start: {error}", file=sys.stderr)

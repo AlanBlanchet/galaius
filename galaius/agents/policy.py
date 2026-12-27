@@ -117,6 +117,11 @@ class Policy:
     #: every caller for a start (`open_to_all`). On every other role `*` only says how many of its runs answer whoever
     #: may call it: a maker or a lead is started by a declared delegate's holder or a caller its relations name.
     open_departments: tuple[str, ...] = ("quality", "research")
+    #: The department whose roles direct: the agent heading a conversation gives them the work, each starts its own people (`directs`).
+    direction: str = "direction"
+    #: The department whose roles are checks (`is_check`), and the role that orders one nobody leads.
+    checks: str = "quality"
+    checks_director: str = "production-manager"
     #: The roles no agent starts on this PC, whatever names them (`paused_roles` in ~/.galaius/agents.json; none by
     #: default): the person's own terminal still starts them. Removing the key lifts it.
     paused_roles: tuple[str, ...] = ()
@@ -514,6 +519,16 @@ class Policy:
         head, the revision whose relations are read: never an earlier one, which may have named other callers and held
         other tools, whoever pins it (the asking run names its parent)."""
         return role in self.callable_by(caller) and self.at_head(role, pin)
+
+    def directs(self, role: str) -> bool:
+        return self.departments.get(role) == self.direction
+
+    def is_check(self, role: str) -> bool:
+        return self.departments.get(role) == self.checks
+
+    def answers(self, role: str, caller: str) -> bool:
+        """Whether an agent of role `caller` can start `role` here: a role the catalog holds, not paused on this PC, whose relations take that caller."""
+        return role in self.relations and role not in self.paused_roles and self.relation(role, caller) is not None
 
     def provider_active(self, provider: str) -> bool:
         """Whether galaius drives agents through this vendor.
