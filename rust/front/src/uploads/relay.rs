@@ -12,7 +12,7 @@ use rustix::event::{poll, PollFd, PollFlags};
 use rustix::process::{getppid, pidfd_open, Pid, PidfdFlags};
 
 use super::budget::{Budget, Sender, Turn};
-use super::round_trip;
+use super::{round_trip, unanswered};
 
 /// A request to connect is this long at most, and this quick.
 const ASKED: usize = 16 * 1024;
@@ -146,13 +146,16 @@ impl Relay {
 
 /// Everything `from` says goes to `server`, at `place`, `first` ahead of it, each piece when the budget lets `turn` send it.
 pub fn up(budget: &Budget, turn: Turn, first: &[u8], from: &mut impl Read, server: &mut TcpStream, place: &str) -> io::Result<()> {
-    let (mut piece, mut sender) = (vec![0; PIECE], Sender::new(turn));
+    let (mut piece, mut sender, mut written, mut told, mut arrived) = (vec![0; PIECE], Sender::new(turn), 0u64, 0u64, 0u64);
     let mut send = |sender: &mut Sender, mut bytes: &[u8]| {
         while !bytes.is_empty() {
             let (now, later) = bytes.split_at(budget.take(sender, bytes.len()));
             server.write_all(now)?;
-            if let Some(trip) = round_trip(server) {
-                budget.heard(place, trip);
+            written += now.len() as u64;
+            if let (Some(trip), Some(waits)) = (round_trip(server), unanswered(server)) {
+                let there = written.saturating_sub(waits).max(arrived);
+                budget.heard(place, trip, (written - told, there - arrived));
+                (told, arrived) = (written, there);
             }
             bytes = later;
         }
