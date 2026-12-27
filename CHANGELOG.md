@@ -6,7 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
-- Screen sharing: a list of trusted devices that cannot be read lets nobody in and is left as it is; the page and `galaius screen status` say so. A new device, the first one included, waits for `galaius screen trust` on the computer. Devices already trusted stay so.
+- Screen sharing: an unreadable list of trusted devices refuses, and the page and `galaius screen status` say so. Every new device waits for `galaius screen trust` on the computer. Devices already trusted stay so.
 - `galaius agents page` checks what you open of a step only you can do (an explanation, a link, files) and keeps its files as a news' are, so a tool that writes such a step holds it to the same rules.
 - `agent_upload_kbit` is the most your agents upload, no longer what they are held to: under it they follow what the connection carries, so one that is slower is never filled, and moving to another connection is learnt at once.
 - An agent you placed others under in a project's team is told whom it leads there and gives them the work first; it may start them even when its own instructions do not name them. Another project keeps its own team.

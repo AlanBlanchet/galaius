@@ -77,8 +77,7 @@ class ScreenTrustFile:
         self.path = path or UserPaths.config() / "screen-passkeys.json"
 
     def read(self) -> ScreenTrust:
-        """What this computer trusts, nothing before the first; ScreenRefused when the file is there and is
-        damaged, unreadable or not private: that is never read as « nobody yet »."""
+        """What this computer trusts; ScreenRefused when the file is there and does not read."""
         try:
             return ScreenTrust.model_validate_json(PRIVATE_FILES.read_text(self.path))
         except FileNotFoundError:

@@ -156,7 +156,7 @@ def _spoiled(path, how: str) -> None:
 
 @pytest.mark.parametrize("how", ["cut short", "empty", "not a list of devices", "readable by others", "a link"])
 def test_a_list_that_does_not_read_lets_nobody_in_and_is_left_as_it_is(gate, how) -> None:
-    """Damaged is never « nobody yet »: no passkey opens, waits, is trusted or forgotten, and the file keeps its bytes."""
+    """An unreadable list refuses every device and every change, and keeps its bytes."""
     phone, stranger, viewer = SoftPasskey(), SoftPasskey(), Viewer()
     gate.trust.pin(phone.passkey)
     _spoiled(gate.trust.path, how)
