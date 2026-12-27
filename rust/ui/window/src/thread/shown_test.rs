@@ -5,7 +5,7 @@ use galaius_ui_core::api::{ItemKind, TranscriptItem};
 use super::{change, his_nearest, identity, planned, rows, told, within, Folds, Row};
 
 fn line(kind: ItemKind, tool: Option<&str>) -> TranscriptItem {
-    TranscriptItem { at: 0.0, kind, text: String::new(), tool: tool.map(str::to_owned), input: String::new(), message_id: None, media: Vec::new() }
+    TranscriptItem { at: 0.0, kind, text: String::new(), tool: tool.map(str::to_owned), input: String::new(), message_id: None, media: Vec::new(), ..Default::default() }
 }
 
 fn drawn(lines: &[TranscriptItem], folds: &Folds) -> Vec<Row> {
@@ -52,13 +52,13 @@ fn a_turn_without_a_step_has_no_work_and_empty_words_no_row() {
 }
 
 #[test]
-fn a_turn_that_said_nothing_and_an_answer_a_check_sent_back_are_no_row_of_their_own() {
+fn a_turn_that_said_nothing_and_a_check_are_no_row_of_their_own() {
     // Two turns without a word are one work; a notice stands between two works, and only the newest is open.
     assert_eq!(drawn(&turns("msesef"), &Folds::from([(1, false)])), [Row::Line(0), Row::Work { first: 1, end: 4, open: false }, Row::Line(5)]);
     assert_eq!(drawn(&turns("msfnse"), &Folds::new()), [Row::Line(0), Row::Work { first: 1, end: 2, open: false }, Row::Line(2), Row::Line(3), Row::Work { first: 4, end: 5, open: true }, Row::Steps { first: 4, end: 5 }]);
-    // Answered, sent back, answered again: the first answer and the check are in the work.
-    assert_eq!(drawn(&turns("msfcf"), &Folds::from([(1, false)])), [Row::Line(0), Row::Work { first: 1, end: 4, open: false }, Row::Line(4)]);
-    assert_eq!(drawn(&turns("mfcf"), &Folds::new()), [Row::Line(0), Row::Line(3)]);
+    // Answered, sent back, words added: both stand (an answer given again replaces the first before it is drawn, `merge`).
+    assert_eq!(drawn(&turns("msfcf"), &Folds::from([(1, false)])), [Row::Line(0), Row::Work { first: 1, end: 2, open: false }, Row::Line(2), Row::Line(4)]);
+    assert_eq!(drawn(&turns("mfcf"), &Folds::new()), [Row::Line(0), Row::Line(1), Row::Line(3)]);
     // Nothing said after the check: the answer stays.
     assert_eq!(drawn(&turns("mfc"), &Folds::new())[..2], [Row::Line(0), Row::Line(1)]);
 }
