@@ -37,7 +37,8 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from galaius.host.file_lock import exclusive
+from galaius.host.file_lock import lock_beside
+from galaius.host.kept_file import FileGone, KeptFile
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 
@@ -113,13 +114,18 @@ class AccountHoldings:
     def path(self) -> Path:
         return self.folder / "machine-accounts.json"
 
+    @property
+    def _file(self) -> KeptFile:
+        return KeptFile(path=self.path, without="which projects, conversations and logins here are another account's is not known, so none of them opens")
+
     def read(self) -> AccountRecord | None:
-        """The record; None before the first (a computer an older galaius signed in). One that does not read raises: what it
-        closes is never guessed open."""
+        """The record; None before the first (a computer an older galaius signed in). One that does not read, or is gone,
+        raises: what it closes is never guessed open."""
         try:
-            return AccountRecord.model_validate_json(PRIVATE_FILES.read_text(self.path))
-        except FileNotFoundError:
-            return None
+            text = self._file.read_text()
+            return None if text is None else AccountRecord.model_validate_json(text)
+        except FileGone:
+            raise
         except ValueError as error:
             raise ValueError(f"the record of the accounts this computer worked for cannot be read ({self.path})") from error
 
@@ -217,8 +223,9 @@ class AccountHoldings:
 
     def _give_back(self, account: KeptAccount) -> None:
         for name in self.SET_ASIDE:
-            if (kept := self._aside(account) / name).exists() and not (self.folder / name).exists():
-                PRIVATE_FILES.replace(kept, self.folder / name)
+            with lock_beside(self.folder / name):
+                if (kept := self._aside(account) / name).exists() and not (self.folder / name).exists():
+                    PRIVATE_FILES.replace(kept, self.folder / name)
 
     def _stay(self, account: KeptAccount) -> None:
         """Another account could not take this computer over: it goes on for `account` when it is still enrolled for it."""
@@ -315,8 +322,9 @@ class AccountHoldings:
         self._write(record.including(account, current=True, leaving=True))   # before anything moves: cut short, it is left again from here
         aside = PRIVATE_FILES.directory(self._aside(account))
         for name in self.SET_ASIDE:
-            if (self.folder / name).exists():
-                PRIVATE_FILES.replace(self.folder / name, aside / name)
+            with lock_beside(self.folder / name):   # a writer at work on it ends before it moves, never writes it back after
+                if (self.folder / name).exists():
+                    PRIVATE_FILES.replace(self.folder / name, aside / name)
         for name in self.DROPPED:
             if (path := self.folder / name).is_dir():
                 shutil.rmtree(path)
@@ -338,10 +346,10 @@ class AccountHoldings:
         return self.folder / "signed-out" / str(account.id)
 
     def _write(self, record: AccountRecord) -> None:
-        PRIVATE_FILES.write_text(self.path, record.model_dump_json())
+        self._file.write_text(record.model_dump_json())
 
     @contextmanager
     def _writing(self) -> Iterator[None]:
         PRIVATE_FILES.directory(self.folder)
-        with exclusive(os.open(self.path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)):
+        with lock_beside(self.path):
             yield

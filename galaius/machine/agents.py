@@ -1183,7 +1183,7 @@ class MachineAgents(BaseModel):
         if placed is None and not request.require_fence:
             return False
         if PeerSwitch.is_off():
-            raise AgentRefused("agents_off", "its owner switched off the runs other of his PCs place here (`galaius machine peer off`)")
+            raise AgentRefused("agents_off", PeerSwitch.lost() or "its owner switched off the runs other of his PCs place here (`galaius machine peer off`)")
         ready, reason = _fence_trial()
         if not ready and not (placed is not None and placed.unfenced_ok):
             raise AgentRefused("fence_broken", f"this PC cannot isolate the run ({reason}) and its owner has not allowed runs placed here without isolation; "

@@ -204,7 +204,10 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         config = await asyncio.to_thread(self.public_enrollment, config)
         # Exact secrets masked in every kept log line from the first one on (`LogRing`).
         self._log_ring.secrets = logs.secrets(config, self._spent_tokens)
-        self._workspace_jobs.settle_interrupted()
+        try:
+            self._workspace_jobs.settle_interrupted()
+        except (OSError, ValueError) as error:   # the link stays up: what needs the list is refused with this, each time it is asked
+            logger.warning("projects put here from the web: %s", error)
         # Projects an earlier Galaius kept (~/galaius/projects, galaius/projets), moved to ~/.galaius/projects before any request names one.
         moved, left = await asyncio.to_thread(self.move_projects, config, True)
         for line in (*(f"moved {move.source} -> {move.target}" for move in moved.moves), *(f"kept {kept.folder}: {kept.why}" for kept in moved.kept), *left):

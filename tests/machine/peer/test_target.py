@@ -57,6 +57,13 @@ def test_the_local_off_refuses_and_only_the_servers_word_turns_it_back_on(monkey
     assert fenced(monkeypatch, True, start(**placed())) is True
 
 
+def test_a_switch_whose_file_is_gone_still_refuses_and_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    PeerSwitch.off()
+    PeerSwitch.path().unlink()
+    with pytest.raises(AgentRefused, match="peer-off is gone.*on the web"):
+        fenced(monkeypatch, True, start(**placed()))
+
+
 def test_the_hello_names_this_process_the_seal_it_holds_and_its_local_off(tmp_path: Path) -> None:
     from galaius.machine.peer.seal import INSTANCE, PeerSeal
 

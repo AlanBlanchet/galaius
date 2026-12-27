@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from galaius.host.atomic_file import replace_held_open
 from galaius.host.file_lock import exclusive
 from galaius.host.front import front_beside, launches
+from galaius.host.kept_file import KeptFile
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.mcp.registry import _alive
@@ -379,17 +380,21 @@ class RuntimeStore(BaseModel):
         return self.root / "retired-keys.json"
 
     def retired(self) -> set[str]:
-        try:
-            return set(json.loads(PRIVATE_FILES.read_text(self.retired_path)))
-        except FileNotFoundError:
-            return set()
+        """None on a computer that never retired one; ValueError when the file does not read or is gone: what it retired is
+        never trusted again by accident."""
+        text = self._retired_file.read_text()
+        return set() if text is None else set(json.loads(text))
+
+    @property
+    def _retired_file(self) -> KeptFile:
+        return KeptFile(path=self.retired_path, without="which release keys were retired here is not known, so nothing upgrades by itself")
 
     def retire(self, fingerprints: set[str]) -> None:
         """Never trust these release keys again here, whatever runtime runs later: only ever grows."""
         with self.locked():
             known = self.retired()
             if fingerprints - known:
-                PRIVATE_FILES.write_text(self.retired_path, json.dumps(sorted(known | fingerprints)) + "\n")
+                self._retired_file.write_text(json.dumps(sorted(known | fingerprints)) + "\n")
 
     def failed(self, identity: str) -> bool:
         return identity in self.pointer().failed

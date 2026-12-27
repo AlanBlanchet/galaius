@@ -46,6 +46,7 @@ from galaius_core import (
 from pydantic import ValidationError
 
 from galaius.desktop.screen.switch import ScreenSwitch
+from galaius.host.file_lock import lock_beside
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 
@@ -67,7 +68,9 @@ class ScreenEnd(Refused[ScreenEndReason]):
 class ScreenTrustFile:
     """The passkeys this computer trusts, in this user's own private file. Nothing the server sends
     adds a trusted key: a new passkey waits in `pending` for `trust` typed here. A file that is there
-    and does not read is nobody's list: every call refuses (`UNREADABLE`) and leaves it as it is."""
+    and does not read is nobody's list: every call refuses (`UNREADABLE`) and leaves it as it is.
+    Every change reads the list and writes it under one lock (`_changing`): a device forgotten here
+    is not written back by an offer that had read the list before."""
 
     #: What a page, a command and the log say of a list that does not read.
     UNREADABLE: ClassVar[str] = ("The list of devices allowed to watch this computer cannot be read, so nobody is let in and the list is left as it is: "
@@ -86,21 +89,29 @@ class ScreenTrustFile:
             logger.warning("screen passkeys unreadable (%s): nobody is let in", self.path, exc_info=True)
             raise ScreenRefused("refused", self.UNREADABLE) from error
 
+    def _changing(self):
+        PRIVATE_FILES.directory(self.path.parent)
+        return lock_beside(self.path)
+
     def write(self, trust: ScreenTrust) -> ScreenTrust:
         PRIVATE_FILES.write_text(self.path, trust.model_dump_json())
         return trust
 
     def offered(self, passkey: ScreenPasskey) -> ScreenTrust:
         """`passkey` held for its owner's word here (`trust`); the oldest pending drops past the cap."""
-        trust = self.read()
-        if any(key.credential_id == passkey.credential_id for key in (*trust.trusted, *trust.pending)):
-            return trust
-        held = passkey.model_copy(update={"added_at": datetime.now(UTC), "counter": 0})
-        return self.write(trust.model_copy(update={"pending": (*trust.pending, held)[-ScreenTrust.PENDING_MAX:]}))
+        with self._changing():
+            trust = self.read()
+            if any(key.credential_id == passkey.credential_id for key in (*trust.trusted, *trust.pending)):
+                return trust
+            held = passkey.model_copy(update={"added_at": datetime.now(UTC), "counter": 0})
+            return self.write(trust.model_copy(update={"pending": (*trust.pending, held)[-ScreenTrust.PENDING_MAX:]}))
 
     def pin(self, passkey: ScreenPasskey) -> ScreenTrust:
         """`passkey` trusted: its owner's word here (`trust`)."""
-        trust = self.read()
+        with self._changing():
+            return self._pinned(self.read(), passkey)
+
+    def _pinned(self, trust: ScreenTrust, passkey: ScreenPasskey) -> ScreenTrust:
         kept = tuple(key for key in trust.trusted if key.credential_id != passkey.credential_id)
         pending = tuple(key for key in trust.pending if key.credential_id != passkey.credential_id)
         pinned = passkey.model_copy(update={"added_at": passkey.added_at or datetime.now(UTC)})
@@ -109,25 +120,34 @@ class ScreenTrustFile:
     def trust(self, prefix: str) -> ScreenPasskey:
         """The pending passkey whose id starts with `prefix`, now trusted. LookupError unless exactly
         one matches: the owner reads the ids in `galaius screen status`."""
-        matches = [key for key in self.read().pending if key.credential_id.startswith(prefix)]
-        if len(matches) != 1:
-            raise LookupError(f"{len(matches)} waiting passkeys start with {prefix!r}")
-        self.pin(matches[0])
-        return matches[0]
+        with self._changing():
+            trust = self.read()
+            matches = [key for key in trust.pending if key.credential_id.startswith(prefix)]
+            if len(matches) != 1:
+                raise LookupError(f"{len(matches)} waiting passkeys start with {prefix!r}")
+            self._pinned(trust, matches[0])
+            return matches[0]
 
     def forget(self, prefix: str) -> int:
         """Every trusted or pending passkey whose id starts with `prefix` dropped; how many."""
-        trust = self.read()
-        trusted = tuple(key for key in trust.trusted if not key.credential_id.startswith(prefix))
-        pending = tuple(key for key in trust.pending if not key.credential_id.startswith(prefix))
-        self.write(ScreenTrust(trusted=trusted, pending=pending))
-        return len(trust.trusted) + len(trust.pending) - len(trusted) - len(pending)
+        with self._changing():
+            trust = self.read()
+            trusted = tuple(key for key in trust.trusted if not key.credential_id.startswith(prefix))
+            pending = tuple(key for key in trust.pending if not key.credential_id.startswith(prefix))
+            self.write(ScreenTrust(trusted=trusted, pending=pending))
+            return len(trust.trusted) + len(trust.pending) - len(trusted) - len(pending)
 
-    def counted(self, credential_id: str, counter: int) -> None:
-        """The authenticator's counter after a verified assertion (a cloned key shows a lower one)."""
-        trust = self.read()
-        self.write(trust.model_copy(update={"trusted": tuple(
-            key.model_copy(update={"counter": counter}) if key.credential_id == credential_id else key for key in trust.trusted)}))
+    def counted(self, credential_id: str, counter: int) -> bool:
+        """The authenticator's counter after a verified assertion (a cloned key shows a lower one; 0: it keeps none).
+        False: that passkey is not trusted any more, forgotten since its offer was read."""
+        with self._changing():
+            trust = self.read()
+            if not any(key.credential_id == credential_id for key in trust.trusted):
+                return False
+            if counter:
+                self.write(trust.model_copy(update={"trusted": tuple(
+                    key.model_copy(update={"counter": counter}) if key.credential_id == credential_id else key for key in trust.trusted)}))
+            return True
 
 
 class ScreenIdentity:
@@ -277,8 +297,8 @@ class ScreenGate:
         if len(self._nonces) >= self.NONCES_MAX:
             self._nonces.pop(min(self._nonces, key=self._nonces.__getitem__))
         self._nonces[offer.nonce] = offer.expires_at
-        if counter:
-            self.trust.counted(passkey.credential_id, counter)
+        if not self.trust.counted(passkey.credential_id, counter):
+            raise ScreenRefused("passkey_unknown", "this passkey is not one this computer trusts any more")
         return Admitted(offer, challenge, passkey, min(offer.expires_at, now + SCREEN_SESSION_MAX))
 
     def _passkey(self, assertion: ScreenAssertion) -> tuple[ScreenPasskey, bool]:

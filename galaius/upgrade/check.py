@@ -44,8 +44,12 @@ class UpgradeCheck(BaseModel):
     def configured(cls) -> "UpgradeCheck":
         UserConfig.apply(portable=False)
         store = RuntimeStore.default()
-        store.retire(ReleaseKeys.retired_by_package())
-        return cls(store=store, keys=ReleaseKeys.shipped(store.retired()), config=Config())
+        try:
+            store.retire(ReleaseKeys.retired_by_package())
+            keys = ReleaseKeys.shipped(store.retired())
+        except (OSError, ValueError):   # `run` says why, and installs nothing
+            keys = ReleaseKeys(keys=())
+        return cls(store=store, keys=keys, config=Config())
 
     @staticmethod
     def server() -> str | None:
@@ -106,9 +110,13 @@ class UpgradeCheck(BaseModel):
             return self.refused(f"the remembered Galaius server is not a release source: {error}")
         if source is None:
             return "no Galaius server set up (galaius login), so no release to check"
+        try:
+            retired = self.store.retired()
+        except (OSError, ValueError) as error:
+            return self.refused(f"the retired release keys do not read: {error}")
         with self.exclusive(), source.client() as http:
             try:
-                release = source.latest(http, self.keys.without(self.store.retired()))
+                release = source.latest(http, self.keys.without(retired))
             except ReleaseRefused as error:
                 return self.refused(f"{source.base}: {error}")
             except ValidationError as error:

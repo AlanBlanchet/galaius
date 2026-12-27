@@ -24,6 +24,7 @@ from galaius.agents import registry as reg
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.agents.conversations import ConversationAnswers
 from galaius.agents.limits.subscriptions import Subscription
+from galaius.agents.providers import PROJECT_SETTINGS_OFF
 from galaius.agents.spawn_line import Place, Spawn, SpawnLine
 from galaius.agents.turns import handback
 from galaius.agents.turns.followup import FollowUps
@@ -185,7 +186,7 @@ def test_the_next_account_reaches_nothing_of_the_one_before_and_the_same_one_fin
         computer: Computer, monkeypatch: pytest.MonkeyPatch, sleeper: subprocess.Popen, leaving: str, then: str, company: UUID, back: bool) -> None:
     before = computer.sign_in("her")
     if "older" in leaving:   # no record of who was let in
-        AccountHoldings().path.unlink()
+        AccountHoldings()._file.drop()
     computer.names_him = "naming" in leaving
     left = Left(before, sleeper)
     everything = left.reached(before)
@@ -475,25 +476,51 @@ def test_the_computers_id_alone_makes_no_account_the_same(computer: Computer, ch
 def test_a_sign_out_names_its_account_only_for_this_very_computer(computer: Computer, answer: dict, known: bool) -> None:
     run = _web_run(before := computer.sign_in("her"))
     WebRuns.in_folder(UserPaths.config()).add(WebRun(run_id=UUID(run.run_id), root="dev"))
-    AccountHoldings().path.unlink()   # enrolled by an older galaius
+    AccountHoldings()._file.drop()   # enrolled by an older galaius
     computer.signs_out = {"machine": str(before.machine_id)} | answer
     account_login.logout()
     computer.sign_in("her")
     assert bool(WebRuns.in_folder(UserPaths.config()).read()) == known
 
 
-def test_a_record_that_does_not_read_opens_nothing(computer: Computer) -> None:
+@pytest.mark.parametrize("record, why", [("damaged", "record of the accounts .* cannot be read"), ("gone", "machine-accounts.json is gone")])
+def test_a_record_that_does_not_read_or_is_gone_opens_nothing(computer: Computer, record: str, why: str) -> None:
     run = _web_run(computer.sign_in("her"))
-    AccountHoldings().path.write_text("{")
+    AccountHoldings().path.write_text("{") if record == "damaged" else AccountHoldings().path.unlink()
     assert AccountHoldings().others(run.session_id) and not AccountHoldings().others(str(uuid4()))
     computer.holds = False
-    with pytest.raises(account_login.LoginError, match="record of the accounts .* cannot be read"):
+    with pytest.raises(account_login.LoginError, match=why):
         computer.sign_in("him")
+
+
+def test_projects_put_here_whose_list_is_gone_start_nothing_and_the_link_still_comes_up(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without the list, a project from the web would read as one its owner wrote: its own agent settings would load."""
+    config = computer.sign_in("her")
+    folder = UserPaths.projects() / "offers"
+    folder.mkdir(parents=True)
+    runner = MachineRunner()
+    assert _agents(config).folder_marks(folder) == {}, "never had one: as today"
+    runner._workspace_jobs.put(MachineWorkspaceJob(id=uuid4(), root=PROJECTS_ROOT, name="offers", state="ready", source="copy", started_at=datetime.now(UTC)))
+    assert _agents(config).folder_marks(folder)[PROJECT_SETTINGS_OFF] == "1"
+    runner._workspace_jobs.path.unlink()
+    for asked in (lambda: _agents(config).folder_marks(folder), lambda: _agents(config).environment_in(Path.home() / "dev"), lambda: _ask(config, "workspaces")):
+        with pytest.raises(ValueError, match="machine-workspaces.json is gone.*no agent starts from the web"):
+            asked()
+
+    class PastTheList(Exception):
+        """The link's start went on after it settled the jobs."""
+
+    def next_step(*_args) -> None:
+        raise PastTheList
+    monkeypatch.setattr(MachineRunner, "public_enrollment", lambda _self, enrolled: enrolled)
+    monkeypatch.setattr(MachineRunner, "move_projects", next_step)
+    with pytest.raises(PastTheList):
+        asyncio.run(runner.connect(config))
 
 
 def test_every_id_an_older_galaius_had_for_her_stays_hers_and_one_it_gives_him_later_is_his(computer: Computer) -> None:
     before = computer.sign_in("her")
-    AccountHoldings().path.unlink()   # an older galaius keeps no record, and had signed her in once before under another id
+    AccountHoldings()._file.drop()   # an older galaius keeps no record, and had signed her in once before under another id
     older = _web_run(before, session_id=f"{WEB_SESSION}{uuid4()}").session_id
     computer.names_him, session = True, MachineAgents.web_session(str(before.machine_id))
     account_login.logout()
@@ -556,7 +583,7 @@ def test_a_project_her_link_still_makes_is_closed_to_him(computer: Computer, mon
 def test_a_file_handed_over_under_an_id_nobody_recorded_is_given_to_nobody(computer: Computer) -> None:
     """An older galaius switched this computer from her to him: her receipt names an id only her runs still show."""
     his = computer.sign_in("him")
-    AccountHoldings().path.unlink()
+    AccountHoldings()._file.drop()
     hers = uuid4()
     run = _web_run(his, session_id=MachineAgents.web_session(str(hers)))
     name = reg.RunFiles.keep(run.run_id, b"%PDF- hers", ".pdf")

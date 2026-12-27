@@ -8,7 +8,9 @@ way the server could bend one is refused, and both ends derive the same session 
 server relays it can neither read, forge nor replay.
 """
 
+import contextlib
 import hashlib
+import threading
 from uuid import uuid4
 
 import pytest
@@ -215,3 +217,44 @@ def test_the_commands_say_the_list_cannot_be_read_and_name_the_file(gate, monkey
             command("abc")
     assert gate.trust.path.read_text() == "{"
 
+
+
+@pytest.mark.parametrize("asks", ["its own offer", "another device's offer"])
+def test_a_device_being_forgotten_never_comes_back(gate, monkeypatch, asks) -> None:
+    """`forget` runs here while an offer is between its read of the list and its write: whichever is first, the device is out."""
+    phone, laptop, viewer = SoftPasskey(), SoftPasskey(), Viewer()
+    gate.trust.pin(phone.passkey)
+    gate.trust.pin(laptop.passkey)
+    asking = phone if asks == "its own offer" else SoftPasskey()
+    here = ScreenTrustFile(gate.trust.path)   # the command's own process
+    forgetting = threading.Thread(target=here.forget, args=(phone.credential_id,))
+    write = ScreenTrustFile.write
+
+    def slow(self, trust):
+        if self is gate.trust and not forgetting.ident:
+            forgetting.start()
+            forgetting.join(0.5)   # it lands now, or waits for this write
+        return write(self, trust)
+    monkeypatch.setattr(ScreenTrustFile, "write", slow)
+    text = viewer.offer()
+    with contextlib.suppress(ScreenRefused):
+        gate.admit(text, asking.assert_(text, new=True, counter=5), switch_on=True)
+    assert forgetting.ident
+    forgetting.join(10)
+    assert [key.credential_id for key in gate.trust.read().trusted] == [laptop.credential_id]
+
+
+def test_a_device_forgotten_while_its_offer_is_checked_opens_nothing(gate, monkeypatch) -> None:
+    phone, viewer = SoftPasskey(), Viewer()
+    gate.trust.pin(phone.passkey)
+    verify = ScreenGate._verify
+
+    def forgotten_meanwhile(self, *asked):
+        counter = verify(self, *asked)
+        gate.trust.forget(phone.credential_id)
+        return counter
+    monkeypatch.setattr(ScreenGate, "_verify", forgotten_meanwhile)
+    text = viewer.offer()
+    with pytest.raises(ScreenRefused) as refused:
+        gate.admit(text, phone.assert_(text), switch_on=True)
+    assert refused.value.refusal.reason == "passkey_unknown" and not gate.trust.read().trusted

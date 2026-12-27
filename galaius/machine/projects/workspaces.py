@@ -40,7 +40,8 @@ from galaius_core import (
     WorkspacePrepareRequest, WorkspaceRefresh, WorkspaceSpec, WorkspaceUpload,
 )
 from galaius.account.holdings import AccountHoldings
-from galaius.host.file_lock import exclusive
+from galaius.host.file_lock import lock_beside
+from galaius.host.kept_file import KeptFile
 from galaius.host.paths import UserPaths
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.machine.places.levels import DEPENDENCY_FOLDERS
@@ -76,28 +77,30 @@ class WorkspaceJobs(BaseModel):
     keep: int = 50
 
     def read(self) -> tuple[KeptJob, ...]:
-        try:
-            return tuple(KeptJob.model_validate(item) for item in json.loads(PRIVATE_FILES.read_text(self.path)))
-        except FileNotFoundError:
-            return ()
+        text = self._file.read_text()
+        return () if text is None else tuple(KeptJob.model_validate(item) for item in json.loads(text))
+
+    @property
+    def _file(self) -> KeptFile:
+        return KeptFile(path=self.path, without="which project folders were put here from the web is not known, so no agent starts from the web and none of them is listed")
 
     def put(self, job: MachineWorkspaceJob) -> None:
         """Records `job`; every ready workspace is kept (it marks a folder whose own agent settings
         never load: `MachineWorkspaces.prepared`), the rest trimmed to the newest `keep`."""
-        with exclusive(os.open(self.path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)):
+        with lock_beside(self.path):
             jobs = (job, *(item for item in self.read() if item.id != job.id))
             jobs = tuple(item for index, item in enumerate(jobs) if item.state == "ready" or index < self.keep)
-            PRIVATE_FILES.write_text(self.path, json.dumps([item.model_dump(mode="json") for item in jobs], separators=(",", ":")) + "\n")
+            self._file.write_text(json.dumps([item.model_dump(mode="json") for item in jobs], separators=(",", ":")) + "\n")
 
     def rehome(self, root: str, names: frozenset[str], to: str) -> int:
         """Every job that made one of `names` under agent root `root` now under `to` (its folder moved there,
         `galaius.machine.projects.relocate`); how many."""
-        with exclusive(os.open(self.path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)):
+        with lock_beside(self.path):
             jobs = self.read()
             moved = tuple(item.model_copy(update={"root": to}) if item.root == root and item.name in names else item for item in jobs)
             count = sum(1 for before, after in zip(jobs, moved, strict=True) if before is not after)
             if count:
-                PRIVATE_FILES.write_text(self.path, json.dumps([item.model_dump(mode="json") for item in moved], separators=(",", ":")) + "\n")
+                self._file.write_text(json.dumps([item.model_dump(mode="json") for item in moved], separators=(",", ":")) + "\n")
             return count
 
     def settle_interrupted(self) -> None:

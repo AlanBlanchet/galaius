@@ -261,6 +261,19 @@ def test_a_retired_key_signs_nothing_this_computer_installs_even_after_a_rollbac
     assert check.store.retired() == {signer.fingerprint()}
 
 
+@pytest.mark.parametrize("lost", ["gone", "damaged"])
+def test_retired_keys_that_are_gone_or_damaged_upgrade_nothing_and_say_why(tmp_path, signer, published, monkeypatch, lost: str) -> None:
+    check = checker(tmp_path, signer, published, monkeypatch)
+    check.store.retire({"sha256:" + "a" * 64})
+    check.store.retired_path.unlink() if lost == "gone" else check.store.retired_path.write_text("[")
+    published.publish(signer, release("0.44.0", 30))
+    said = check.run()
+    assert "the retired release keys do not read" in said and ("is gone" in said) == (lost == "gone")
+    assert check.store.pointer().active is None and check.store.events()[-1].kind == "refused"
+    monkeypatch.setattr(RuntimeStore, "default", classmethod(lambda cls: check.store))
+    assert not UpgradeCheck.configured().keys.keys, "the upgrade commands still answer, trusting no key"
+
+
 def test_the_package_retires_the_key_that_was_readable_on_the_owner_pc() -> None:
     shipped = ReleaseKeys.shipped()
     assert "sha256:3314e5ae82205e0e7c2fbaf3a687fd1b1dc90989cc637cfee7c95af137eff4dd" in ReleaseKeys.retired_by_package()

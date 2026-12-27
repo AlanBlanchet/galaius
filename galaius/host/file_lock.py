@@ -184,3 +184,9 @@ def writing(path: Path, *, patience: float | None = None) -> Iterator[None]:
     descriptor = os.open(folder / f"{name}.lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with exclusive(descriptor, patience=patience):
         yield
+
+
+def lock_beside(path: Path):
+    """`exclusive` on the lock file of `path` (its name ending in `.lock`, never replaced), in a folder that exists: held over a
+    read and the write that follows from it, so no other writer's change is lost between them."""
+    return exclusive(os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600))
