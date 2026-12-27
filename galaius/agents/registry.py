@@ -3043,6 +3043,11 @@ def _raw_stream(run_id: str) -> BinaryIO | None:
         return None
 
 
+def raw_stream(run_id: str) -> BinaryIO | None:
+    """The run's raw vendor stream open for reading, for a reader of its own lines (`recorded_calls`); None when it is not kept."""
+    return _raw_stream(run_id)
+
+
 def raw_line_count(run_id: str) -> int:
     """How many lines the vendor stream holds right now — where a message lands in it. Its newlines counted chunk by
     chunk, never decoded: the lines `stream_lines` splits it into (a last one without its newline counts)."""

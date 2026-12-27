@@ -125,6 +125,25 @@ def _clip(text: str, limit: int = _CLIP, tail: int = 0) -> str:
     return f"{text[:head]}… (+{len(text) - limit} chars) …{text[len(text) - tail:]}" if tail else f"{text[:limit]}… (+{len(text) - limit} chars)"
 
 
+#: What `_clip` writes where it left characters out.
+_CLIP_MARK = re.compile(r"… \(\+\d+ chars\)")
+
+
+def clipped(text: str) -> bool:
+    """Whether `text` is a short form `_clip` cut."""
+    return bool(_CLIP_MARK.search(text))
+
+
+def said_text(content: object) -> str:
+    """What a tool answered, as text: its words, or its blocks' (each text on its own line, an image named)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(str(block.get("text") or "") if block.get("type") == "text" else "[image]" if block.get("type") == "image" else ""
+                         for block in content if isinstance(block, dict)) if all(isinstance(block, dict) for block in content) else json.dumps(content, ensure_ascii=False)
+    return "" if content is None else json.dumps(content, ensure_ascii=False)
+
+
 def summarise_input(value) -> str:
     """The tool's arguments as one readable line. A dict is rendered key=value with its most
     telling field first — the command, the path, the pattern — because that is what identifies
@@ -1116,6 +1135,12 @@ class AgentProvider(ABC):
         """The item `item_id` of a session in its own `files` (`session_files`, the newest last); None for a CLI whose lines leave nothing out."""
         return None
 
+    def whole_texts(self, line: str, kept: Callable[[str], dict | None] | None = None) -> tuple[tuple[str, bool, str], ...]:
+        """What one stdout line says IN FULL of the calls it names, each as (the call's id, False for what it was given or True for
+        what it answered, the text): the stream's events keep a short form of both (`_clip`, `summarise_input`). None by default: a
+        CLI whose lines are not read for it shows the short forms."""
+        return ()
+
     def resume_command(
         self, session_id: str, message: str, *, model: str | None = None,
         permission_mode: str | None = None, reasoning: str | None = None,
@@ -1827,6 +1852,21 @@ class ClaudeCodeProvider(AgentProvider):
     def project_folder(home: Path, cwd: Path) -> Path:
         """Where Claude Code keeps a folder's sessions and memory inside its login folder `home`."""
         return home / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+
+    def whole_texts(self, line: str, kept: Callable[[str], dict | None] | None = None) -> tuple[tuple[str, bool, str], ...]:
+        """A `tool_use` block's arguments as JSON, a `tool_result` block's content."""
+        raw = json.loads(line)
+        message = raw.get("message") if isinstance(raw, dict) and raw.get("type") in ("assistant", "user") else None
+        blocks = message.get("content") if isinstance(message, dict) else None
+        found: list[tuple[str, bool, str]] = []
+        for block in blocks if isinstance(blocks, list) else ():
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use" and block.get("id"):
+                found.append((str(block["id"]), False, json.dumps(block.get("input"), ensure_ascii=False)))
+            elif block.get("type") == "tool_result" and block.get("tool_use_id"):
+                found.append((str(block["tool_use_id"]), True, said_text(block.get("content"))))
+        return tuple(found)
 
     def session_files(self, home: Path, cwd: Path, session: str) -> tuple[Path, ...]:
         """Its transcript, and the folder of that session's sub-agents and tool results beside it when there is one."""
@@ -3071,6 +3111,27 @@ class CodexProvider(AgentProvider):
 
     def kept_item(self, files: Sequence[Path], item_id: str) -> dict | None:
         return kept_item(files, item_id)
+
+    def whole_texts(self, line: str, kept: Callable[[str], dict | None] | None = None) -> tuple[tuple[str, bool, str], ...]:
+        """A command and its output, a file change, a call to an MCP server, what it did on the web (`codex_items`), from the item's
+        line: its start says what it was given, its end says that again and what it answered."""
+        raw = json.loads(line)
+        item = raw.get("item") if isinstance(raw, dict) and raw.get("type") in ("item.started", "item.completed") else None
+        if not isinstance(item, dict) or not (item_id := str(item.get("id") or "")):
+            return ()
+        done, kind = raw["type"] == "item.completed", item.get("type")
+        if kind == "command_execution":
+            given, answer = str(item.get("command") or ""), str(item.get("aggregated_output") or "")
+        elif kind == "file_change":
+            given, answer = json.dumps(item.get("changes") or [], ensure_ascii=False), str(item.get("status") or "")
+        elif kind == "mcp_tool_call":
+            step = ItemStep.server_call(item)
+            given, answer = json.dumps(step.given, ensure_ascii=False), step.answer
+        elif kind == "web_search" and done and (step := ItemStep.web((kept(item_id) if kept is not None else None) or {**item, "results": item.get("results")})) is not None:
+            given, answer = json.dumps(step.given, ensure_ascii=False), step.answer
+        else:
+            return ()
+        return ((item_id, False, given), (item_id, True, answer)) if done else ((item_id, False, given),)
 
     def _parse_line(self, line: str, ledger: UsageLedger | None = None) -> AgentEvent | None:
         line = line.strip()

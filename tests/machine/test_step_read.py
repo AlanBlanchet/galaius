@@ -1,0 +1,184 @@
+"""A call of a run read whole from its PC: for every line of a run's stream that says a call or its answer, a read at that
+line's instant gives the call it says, with what it was given and what it answered as its program wrote them."""
+
+import json
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from galaius_core import MACHINE_STEP_PART
+
+from galaius.agents import recorded_calls
+from galaius.agents import registry as reg
+from galaius.machine.web_runs import WebRun
+from tests.machine.test_machine_agents import _agents, _answer, _request, base  # noqa: F401  (`base`: the fixture)
+
+LONG = "".join(chr(0x61 + n % 26) if n % 89 else "é\n" for n in range(2 * MACHINE_STEP_PART + 4321))
+COMMAND = "printf %s " + "y" * 9000
+
+
+def claude(*blocks: dict, role: str = "assistant") -> dict:
+    return {"type": role, "message": {"id": f"m{uuid4().hex[:6]}", "content": list(blocks)}, "session_id": "s"}
+
+
+def use(call: str, tool: str, **given: object) -> dict:
+    return claude({"type": "tool_use", "id": call, "name": tool, "input": given})
+
+
+def result(call: str, content: object, failed: bool = False) -> dict:
+    return claude({"type": "tool_result", "tool_use_id": call, "content": content, "is_error": failed}, role="user")
+
+
+def item(stage: str, call: str, kind: str, **said: object) -> dict:
+    return {"type": f"item.{stage}", "item": {"id": call, "type": kind, **said}}
+
+
+INIT = {"type": "system", "subtype": "init", "cwd": "/w", "tools": [], "session_id": "s"}
+#: Each program's own stream, then every call it holds: (id, which call of that id, what it was given, what it answered or None).
+RECORDS = {
+    "claude": ([
+        INIT,
+        use("t-long", "Bash", command=COMMAND, description="print"), result("t-long", LONG),
+        use("t-a", "Read", file_path="/w/a.py"), use("t-b", "Read", file_path="/w/b.py"),   # two calls made together
+        result("t-a", [{"type": "text", "text": "one"}, {"type": "image", "source": {}}, {"type": "text", "text": "two"}]), result("t-b", "", failed=True),
+        use("t-open", "Bash", command="sleep 9"),   # never answered: its run ended there
+    ], [
+        ("t-long", 0, json.dumps({"command": COMMAND, "description": "print"}), LONG),
+        ("t-a", 0, json.dumps({"file_path": "/w/a.py"}), "one\n[image]\ntwo"), ("t-b", 0, json.dumps({"file_path": "/w/b.py"}), ""),
+        ("t-open", 0, json.dumps({"command": "sleep 9"}), None),
+    ]),
+    "codex": ([
+        {"type": "thread.started", "thread_id": "s"}, {"type": "turn.started"},
+        item("started", "item_0", "command_execution", command=COMMAND, status="in_progress"),
+        item("completed", "item_0", "command_execution", command=COMMAND, aggregated_output=LONG, exit_code=0, status="completed"),
+        item("started", "item_1", "command_execution", command="sleep 9", status="in_progress"),   # cut with its turn
+        {"type": "turn.started"},
+        item("started", "item_0", "command_execution", command="ls", status="in_progress"),   # its ids start again
+        item("completed", "item_0", "command_execution", command="ls", aggregated_output="a\nb", exit_code=0, status="completed"),
+        item("started", "item_1", "mcp_tool_call", server="mail", tool="find", arguments={"query": "tea"}, status="in_progress"),
+        item("completed", "item_1", "mcp_tool_call", server="mail", tool="find", arguments={"query": "tea"}, status="completed",
+             result={"content": [{"type": "text", "text": "two letters"}]}),
+        item("completed", "item_2", "file_change", changes=[{"path": "/w/a.py", "kind": "update"}], status="completed"),
+        item("completed", "exec-1", "web_search", query="a kettle", action={"type": "search"}),
+    ], [
+        ("item_0", 0, COMMAND, LONG), ("item_1", 0, "sleep 9", None), ("item_0", 1, "ls", "a\nb"),
+        ("item_1", 1, json.dumps({"query": "tea"}), "two letters"), ("item_2", 0, json.dumps([{"path": "/w/a.py", "kind": "update"}]), "completed"),
+        ("exec-1", 0, json.dumps({"query": "a kettle"}), ""),
+    ]),
+}
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The stream's clock: two lines read together share their instant, as a busy run's do."""
+    ticks = iter(1000.0 + n + n / 8 for n in range(10_000))
+    monkeypatch.setattr(reg.time, "time", lambda: next(ticks))
+
+
+def recorded(agents, program: str, tmp_path: Path, raw: bool = True) -> str:
+    """A run of `program` the web may read, its stream written by galaius's own reader from `RECORDS`; `raw` false: its program's own stream gone since."""
+    run_id = str(uuid4())
+    reg.save_run(reg.AgentRun(run_id=run_id, provider=program, name="r", cwd=str(tmp_path), started_at=1.0, exit_code=0))
+    agents.runs.add(WebRun(run_id=run_id, root="project"))
+    lines = RECORDS[program][0]
+    for first in range(0, len(lines), 2):   # read as it is written, two lines at a time
+        with reg.raw_events_path(run_id).open("a") as stream:
+            stream.write("".join(json.dumps(line) + "\n" for line in lines[first:first + 2]))
+        reg.read_events(run_id)
+    if not raw:
+        reg.raw_events_path(run_id).unlink()
+    recorded_calls._kept.clear()
+    return run_id
+
+
+def said(agents, run_id: str, at: float, call: str) -> tuple[str, str | None, tuple[bool, bool | None]]:
+    """Call `call` as a read at `at` gives it, each long text joined from its parts."""
+    first, = _answer(agents, _request("step", run_id=run_id, at=at, call=call)).calls
+    assert first in _answer(agents, _request("step", run_id=run_id, at=at)).calls
+    texts = []
+    for output, part in ((False, first.input), (True, first.output)):
+        if part is None:
+            texts.append(None)
+            continue
+        text = part.text
+        while len(text) < part.size:
+            more = _answer(agents, _request("step", run_id=run_id, at=at, call=call, output=output, offset=len(text))).calls[0]
+            text += (more.output if output else more.input).text
+            assert (more.input if output else more.output or more.input).text == "" or not output and more.output is not None
+        texts.append(text)
+    return texts[0], texts[1], (first.input.whole, None if first.output is None else first.output.whole)
+
+
+def lines_of(run_id: str) -> list[dict]:
+    return [json.loads(line) for line in reg.events_path(run_id).read_text().splitlines()]
+
+
+@pytest.mark.parametrize("program", RECORDS)
+def test_every_line_of_a_call_reads_that_call_whole_at_its_instant(base, tmp_path, clock, program):  # noqa: F811
+    agents = _agents(base, tmp_path)
+    run_id = recorded(agents, program, tmp_path)
+    seen: dict[str, int] = {}
+    asked = 0
+    for line in lines_of(run_id):
+        if line["kind"] not in ("tool", "tool_result"):
+            if line["kind"] == "started":
+                opened: set[str] = set()
+            continue
+        call = line["tool_id"]
+        if call not in opened:   # its first line in this turn, its answer's when its program never said it began
+            opened.add(call)
+            seen[call] = seen.get(call, -1) + 1
+        given, answer = next((given, answer) for name, nth, given, answer in RECORDS[program][1] if (name, nth) == (call, seen[call]))
+        got = said(agents, run_id, line["at"], call)
+        assert got == (given, answer, (True, None if answer is None else True)), (call, seen[call], line["kind"])
+        named = next(found for found in _answer(agents, _request("step", run_id=run_id, at=line["at"])).calls if found.call == call)
+        assert json.dumps(line, separators=(",", ":"), ensure_ascii=False) in [json.dumps(json.loads(one), separators=(",", ":"), ensure_ascii=False) for one in named.lines] or line["kind"] == "tool"
+        assert json.loads(named.lines[0])["tool_id"] == call and len(named.lines) in ((1,) if answer is None else (1, 2))
+        asked += 1
+    assert asked >= 2 * len(RECORDS[program][1]) - 2 and sum(seen.values()) + len(seen) == len(RECORDS[program][1])
+
+
+@pytest.mark.parametrize("program", RECORDS)
+def test_a_record_whose_program_stream_is_gone_reads_the_short_form_and_says_so(base, tmp_path, clock, program):  # noqa: F811
+    agents = _agents(base, tmp_path)
+    run_id = recorded(agents, program, tmp_path, raw=False)
+    long_call = "t-long" if program == "claude" else "item_0"
+    first = next(line for line in lines_of(run_id) if line["kind"] == "tool")
+    given, answer, whole = said(agents, run_id, first["at"], long_call)
+    assert whole == (False, False) and given == first["tool_input"] and len(answer) < 3000 and "chars)" in answer
+    short = next(line for line in lines_of(run_id) if line["kind"] == "tool" and "sleep 9" in line["tool_input"])
+    assert said(agents, run_id, short["at"], short["tool_id"])[2] == (True, None)
+
+
+def test_a_message_the_run_sent_reads_whole_and_an_instant_with_no_call_reads_nothing(base, tmp_path, clock):  # noqa: F811
+    agents = _agents(base, tmp_path)
+    run_id = recorded(agents, "claude", tmp_path)
+    other = str(uuid4())
+    reg.save_run(reg.AgentRun(run_id=other, provider="claude", name="o", cwd=str(tmp_path), started_at=1.0, exit_code=0))
+    words = "Please check b.py. " * 400
+    reg.record_message(from_run=run_id, to_run=other, text=words)
+    reg.read_events(run_id)
+    sent = next(line for line in lines_of(run_id) if line["kind"] == "message")
+    found = _answer(agents, _request("step", run_id=run_id, at=sent["at"])).calls
+    assert [(json.loads(call.lines[0])["kind"], call.input.text, call.output) for call in found if call.call == sent["event_id"]] == [("message", words.strip(), None)] \
+        or [call.input.text.strip() for call in found if call.call == sent["event_id"]] == [words.strip()]
+    text = next(line for line in lines_of(run_id) if line["kind"] == "started")
+    assert all(json.loads(call.lines[0])["kind"] != "started" for call in _answer(agents, _request("step", run_id=run_id, at=text["at"])).calls)
+    assert _answer(agents, _request("step", run_id=run_id, at=5.0)).calls == ()
+    assert _answer(agents, _request("step", run_id=run_id, at=lines_of(run_id)[1]["at"], call="no-such-call", offset=3)).calls == ()
+
+
+def test_a_run_the_web_may_not_read_is_refused_and_a_secret_of_this_pc_never_leaves(base, tmp_path, clock):  # noqa: F811
+    agents = _agents(base, tmp_path, run_agents=False)   # agents off: what the web started stays readable
+    agents = agents.model_copy(update={"environment": {**agents.environment, "FIXTURE_API_KEY": "fixture-secret-value-0001"}})
+    run_id = str(uuid4())
+    reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", name="r", cwd=str(tmp_path), started_at=1.0, exit_code=0))
+    reg.raw_events_path(run_id).write_text("".join(json.dumps(line) + "\n" for line in (
+        INIT, use("t-env", "Bash", command="echo fixture-secret-value-0001"), result("t-env", "x" * 3000 + " fixture-secret-value-0001 end"))))
+    reg.read_events(run_id)
+    call = next(line for line in lines_of(run_id) if line["kind"] == "tool")
+    with pytest.raises(PermissionError, match="not started from the web"):
+        _answer(agents, _request("step", run_id=run_id, at=call["at"]))
+    agents.runs.add(WebRun(run_id=run_id, root="project"))
+    given, answer, _whole = said(agents, run_id, call["at"], "t-env")
+    assert "fixture-secret-value" not in given + answer and answer.endswith("••• end") and len(answer) > 3000

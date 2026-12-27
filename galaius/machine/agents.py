@@ -41,7 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from galaius_core import (
     FolderState,
     MODEL_ID_MAX,
-    PROJECTS_ROOT, AGENT_TOUCH_SCOPES, AgentCompactRequest, ContextGauge, MACHINE_AGENT_MEDIA, MACHINE_AGENT_READ, MACHINE_AGENT_TAIL, AgentAnswerRequest, AgentMedia, AgentMediaRequest, AgentFile, AttachedFile, HandedFile, media_kind, image_type, AgentContinueRequest, AgentFoldersRequest, AgentInteraction, AgentLogsRequest, AgentOptionsRequest,
+    PROJECTS_ROOT, AGENT_TOUCH_SCOPES, AgentCompactRequest, ContextGauge, MACHINE_AGENT_MEDIA, MACHINE_AGENT_READ, MACHINE_STEP_CALLS, MACHINE_AGENT_TAIL, AgentAnswerRequest, AgentCall, AgentStepRequest, AgentStepText, AgentMedia, AgentMediaRequest, AgentFile, AttachedFile, HandedFile, media_kind, image_type, AgentContinueRequest, AgentFoldersRequest, AgentInteraction, AgentLogsRequest, AgentOptionsRequest,
     AgentAllowanceRequest, AgentMoveRequest, AgentExportRequest, AgentImportRequest, AgentReleaseRequest, AgentProgramInstallRequest, AgentProgramsRequest, AgentToolInstallRequest, AgentToolsRequest, AgentProviderState, AgentSignInCodeRequest, AgentSignOutRequest, AgentHeldTakeRequest, AgentHeldPutRequest, AgentTryRequest, AgentRetractRequest, RetractOutcome, SubscriptionAllowance, Lent, LentPlaces, AgentRunKind, AgentRunsRequest, AgentSettingsRequest, ToolRoleModels, AgentSendRequest, AgentSessionsRequest, AgentStartRequest, AgentStopRequest, AgentTailRequest, AgentTouchScope,
     FailedMessage, MachineAgentAnswer, MachineAgentModel, MachineAgentRequest, MachineAgentRun, PassedOverCandidate, ReadsAt, media_key, media_paths, MachineFileEntry, WorkspaceCreateRequest, WorkspacePack, WorkspacePackRequest, WorkspacePrepareRequest, WorkspaceRefresh, WorkspacesRequest, ProjectFilesBase, ProjectFilePart,
 )
@@ -50,6 +50,7 @@ from galaius.agents import agent_queue
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.agents import registry as reg
+from galaius.agents.recorded_calls import Said, calls_at
 from galaius.agents.assembly import _TransportRegistry
 from galaius.agents.host import ConversationHost, ConversationRefused
 from galaius.agents.turns.session_stops import SessionStops
@@ -435,7 +436,7 @@ class MachineAgents(BaseModel):
         thread (files, the launcher's CLI)."""
         # With agents off (or no folder) what the web started here can still be read and stopped.
         # Programs are not agents: installed and signed in whatever the agent settings say.
-        if not isinstance(request, AgentRunsRequest | AgentTailRequest | AgentMediaRequest | AgentStopRequest | AgentRetractRequest | AgentLogsRequest | WorkspacesRequest
+        if not isinstance(request, AgentRunsRequest | AgentTailRequest | AgentStepRequest | AgentMediaRequest | AgentStopRequest | AgentRetractRequest | AgentLogsRequest | WorkspacesRequest
                           | AgentProgramsRequest | AgentProgramInstallRequest | AgentSignOutRequest | AgentSignInCodeRequest | AgentHeldTakeRequest | AgentHeldPutRequest
                           | AgentToolsRequest | AgentToolInstallRequest | AgentTryRequest):
             if not self.run_agents:
@@ -454,6 +455,8 @@ class MachineAgents(BaseModel):
                 return await asyncio.to_thread(self._runs, request, *await self.runs.snapshot())
             case AgentTailRequest():
                 return await asyncio.to_thread(self._tail, request)
+            case AgentStepRequest():
+                return await asyncio.to_thread(self._step, request)
             case AgentMediaRequest():
                 return await asyncio.to_thread(self._media, request)
             case ProjectFilesBase():
@@ -848,8 +851,29 @@ class MachineAgents(BaseModel):
                 waiting.pop(closed, None)
         return tuple(AgentInteraction.model_validate({**value, "digest": interaction_digest(value)}) for value in list(waiting.values())[-16:])
 
-    def _tail(self, request: AgentTailRequest) -> MachineAgentAnswer:
+    def _step(self, request: AgentStepRequest) -> MachineAgentAnswer:
+        """The calls a run's stream holds at the instant asked, each whole (`recorded_calls`), under `_tail`'s rule: only a run the
+        web may read (`_require_run`), only what that run's own record holds, its lines masked as `_tail` masks them and its texts of
+        every secret this runner knows. `request.call`: the calls of that id only. A part (`offset`, `output`): the text asked from
+        there, the other one left out; more calls at that instant than an answer carries: `truncated`."""
         run = self._require_run(request.run_id)
+        self._readable(run)
+        tokens, secrets = Subscription.tokens(), self.secrets
+
+        def part(said: Said | None, asked: bool) -> AgentStepText | None:
+            if said is None:
+                return None
+            text = mask(said.text, secrets)
+            return AgentStepText.of(text, request.offset if asked else len(text) if request.offset or request.output else 0, said.whole)
+
+        calls = [call for call in calls_at(run, request.at, request.call) if len(call.call) <= 200]
+        return MachineAgentAnswer(request_id=request.id, truncated=len(calls) > MACHINE_STEP_CALLS, calls=tuple(
+            AgentCall(call=call.call, lines=tuple(mask(line, tokens) for line in call.lines), input=part(call.given, not request.output),
+                      output=part(call.answer, request.output))
+            for call in calls[:MACHINE_STEP_CALLS]))
+
+    def _readable(self, run: reg.AgentRun) -> None:
+        """The readable copy of `run`'s stream brought up to date, when nothing else keeps it so."""
         if not reg.mirror_is_current(run.run_id) and not (run.status == "running" and reg.sole_holder("run-mirror").elsewhere()):
             # The readable copy of a run's stream is rebuilt here once it is behind, unless the process mirroring every
             # running run keeps it (`run._mirror_running_runs`, within a second): read whole on each look, a 14 MB stream
@@ -857,6 +881,10 @@ class MachineAgents(BaseModel):
             # editor open) nothing else rebuilds it while the owner watches. An ended run's too once its messages moved: a
             # resume refused before its turn started is read at once, never only when the next turn runs.
             reg.read_events(run.run_id)
+
+    def _tail(self, request: AgentTailRequest) -> MachineAgentAnswer:
+        run = self._require_run(request.run_id)
+        self._readable(run)
         path = reg.events_path(str(request.run_id))
         try:
             size = path.stat().st_size

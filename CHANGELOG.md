@@ -6,6 +6,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A call of a run is read whole from the computer that ran it (`AgentStepRequest`): what it was given and what it answered, as its
+  program wrote them, found by the instant and the id of its line, a long text in parts. Same rule as a run's lines: only a run the web
+  may read there, its lines and texts masked of every secret this runner knows. When the program's own record is gone, the short form
+  the run's stream kept is answered and said to be all there is.
 - What Codex does on the web is in its runs' record: each search with what it asked and the links it found, each page it opened, each word it looked for in one, as another program's are; so is each call to an MCP
   server. When Codex no longer holds the links of a search, the step says what was asked and no count.
 - A computer lent to someone opens to their agents only the folders lent, at the level lent, read again at each message. Reading images, video and
