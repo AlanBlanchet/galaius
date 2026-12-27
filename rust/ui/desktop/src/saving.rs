@@ -58,8 +58,8 @@ struct One {
 impl One {
     /// The name the page is told while no file of it stands: without a number, which would tell it what is in his folder.
     fn given(&self) -> String {
-        // Cleaned again: a name that was only a number has nothing left.
-        saved::plain_name(&saved::unmarked(&saved::plain_name(&self.suggested)))
+        // Before it is shortened: a long one would lose more with its number than without.
+        saved::plain_name(&saved::unmarked(&self.suggested))
     }
 
     /// What came of it goes. In his folder a system's web view takes its own unfinished file away (a Mac's leaves it, and

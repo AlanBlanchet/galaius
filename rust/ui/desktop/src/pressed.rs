@@ -16,8 +16,8 @@ const STANDS: Duration = Duration::from_secs(2);
 
 /// A click let go this soon after a window of the app's closed was that window's.
 const DEAF: Duration = Duration::from_millis(500);
-/// A key that says nothing for this long was let go: a held one is said again sooner, on every system.
-const LET_GO: Duration = Duration::from_millis(1200);
+/// A key that says nothing for this long was let go: a held one is said again sooner, but where he set a longer wait.
+const LET_GO: Duration = Duration::from_millis(2500);
 
 /// The keys that press what has the focus.
 #[derive(Debug, Clone, Copy)]
