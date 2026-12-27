@@ -6,15 +6,20 @@ before a model call. The outside's model call is a stand-in."""
 import asyncio
 import base64
 import contextlib
+import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
 from pydantic import BaseModel
 
 import galaius.vision.relay.__main__ as outside
+from galaius.agents.run import mesh_config
 from galaius.config.settings import Config
+from galaius.isolation.fence import FenceSpec
+from galaius.mcp.announcement import GatewayServed
 from galaius.vision.core import UNSET, _native_response_format, analyze_media
 from galaius.vision.relay import MediaRelay, MediaRequest
 from galaius.vision.types import MediaItem, VLMResult
@@ -188,3 +193,13 @@ _SCHEMA = _Verdict.model_json_schema()
 def test_the_schema_reaches_the_model_as_a_response_format(given, sent) -> None:
     """The relay carries a schema as JSON: handed to litellm bare, Gemini answered it with nothing parseable."""
     assert _native_response_format(given) == sent
+
+
+def test_a_lent_runs_media_reading_is_refused_at_once_saying_why() -> None:
+    """No relay is served for it: it never waits for one, and its agent reads whose keys would have paid."""
+    fence = FenceSpec(working_directory=Path("/"), start=Path("/"), state=Path("/"), lent=True)
+    served = json.loads(mesh_config(run_id="run", role=None, fence=fence))["mcpServers"]["galaius"]["env"][GatewayServed.MEDIA_RELAY]
+    began = time.monotonic()
+    with pytest.raises(RuntimeError, match="owner's AI keys.*not lent"):
+        asyncio.run(_inside(Path(served)))
+    assert time.monotonic() - began < 2

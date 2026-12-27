@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A computer lent to someone opens to their agents only the folders lent, at the level lent, read again at each message. Reading images, video and
+  audio is not part of a loan: it would be paid with the owner's keys. A server that does not say what is lent starts nothing.
 - Screen sharing: an unreadable list of trusted devices refuses, and the page and `galaius screen status` say so. Every new device waits for `galaius screen trust` on the computer. Devices already trusted stay so.
 - A device you forget with `galaius screen forget` stays forgotten.
 - When a file recording what stays closed on a computer goes missing, Galaius refuses what depends on it and names the file. A computer that never had one works as before.
