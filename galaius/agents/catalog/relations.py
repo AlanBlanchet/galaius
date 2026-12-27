@@ -753,7 +753,15 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None =
     top = reg.conversation_of(run.parent_run_id or run.run_id)
     conversation = [other for other in reg.stored_tree(top) if other.run_id != run.run_id]
     mine = [other for other in conversation if _working(other) and (live(other.parent_run_id or '') == run.run_id or run.run_id in {live(asker) for asker in other.asked_by})]
-    lines.append("Your agents still at work: " + (", ".join(placed(other.run_id) for other in mine) or "none") + ".")
+    from galaius.agents.turns import handback   # noqa: PLC0415 — circular: the hand-back reads this module
+    from galaius.machine.peer import overflow   # noqa: PLC0415 — circular: the line reads this module
+    # Not on a turn, and not ended for this run either (`Asked.coming`): it rests on agents of its own, its next turn is
+    # queued, or it has no record yet. 2026-12-27: a coordinator read « none » while its director's two agents were in line.
+    asked = handback.Asked.of([run, *conversation], overflow.without_record())
+    resting = [other for other in handback._agents_answering(run.run_id, asked, among=lambda other: not _working(other) and asked.coming(other))]
+    lines.append("Your agents still at work: " + (", ".join([
+        *(placed(other.run_id) for other in mine), *(f"{placed(other.run_id)}, between turns: its report is still to come" for other in resting),
+        *map(handback.not_started, asked.unstarted_of(run.run_id))]) or "none") + ".")
     others = [other for other in conversation if _working(other) and other not in mine and other.run_id not in run.askers][:CARD_RUNS_MAX]
     if others:
         lines.append("At work in this conversation: " + "; ".join(f"{placed(other.run_id)} — « {_first_line(other.task)} »" for other in others) + ".")

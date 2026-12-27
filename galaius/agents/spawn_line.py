@@ -1276,10 +1276,17 @@ class SpawnLine(BaseModel):
     def _memory_hold(self) -> Hold | None:
         return self.memory.hold() if self.memory is not None else None
 
-    def waiting_for(self, parent_run_id: str) -> list[Place]:
-        """The spawns run `parent_run_id` asked that are still in line: no record yet, so `handback.reporting` never sees
-        them (2026-11-08: a child held 21 min, its parent told « no own child pending » 23 s after spawning it)."""
-        return [place for place in self._places_seen() if place.parent_run_id == parent_run_id and place.state != "failed"]
+    @staticmethod
+    def waiting() -> dict[str, list[Place]]:
+        """Every run still in line, by the run that asked it, from one read of the line without its lock: a spawn has no
+        record yet, so no reader of the records sees it (2026-11-08: a child held 21 min, its parent told « no own child
+        pending » 23 s after spawning it). Neither this computer's settings nor the line's order are read: it is asked at
+        every end of a run (`handback._resume`)."""
+        asked: dict[str, list[Place]] = {}
+        for place in SpawnLine._prune(_seen(LINE_STATE, Place)):
+            if place.parent_run_id is not None and place.state != "failed":
+                asked.setdefault(place.parent_run_id, []).append(place)
+        return asked
 
     @contextmanager
     def _places(self) -> Iterator[list[Place]]:

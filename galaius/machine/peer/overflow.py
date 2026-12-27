@@ -28,7 +28,7 @@ from pydantic import BaseModel, ValidationError
 
 from galaius.agents import messaging
 from galaius.agents import registry as reg
-from galaius.agents.spawn_line import Admission, Spawn, SpawnLine
+from galaius.agents.spawn_line import Admission, Place, Spawn, SpawnLine
 from galaius.config.settings import Config
 from galaius.host.paths import UserPaths
 from galaius.host.processes import process_exited, process_started
@@ -274,6 +274,17 @@ def revive() -> list[Placed]:
         entries = [entry.model_copy(update={"holder": me, "holder_started": process_started(me)}) if entry.key in dead else entry for entry in entries]
         replace(json.dumps([entry.model_dump(mode="json") for entry in entries]).encode())
     return [kept for entry in entries if (kept := _follower(entry) if entry.key in dead else entry) is not None]
+
+
+def without_record() -> dict[str, tuple[Place | Placed, ...]]:
+    """The agents still to come that have no run record on this computer, by the run that asked each: in this computer's
+    line (`SpawnLine.waiting`), or placed on another and not answered yet. A run's records alone never say its work ended:
+    every reader of that question reads this beside them (`handback.Asked`). One read of each state, without its lock;
+    nothing is followed again here (`revive`, the watcher's)."""
+    asked: dict[str, list[Place | Placed]] = dict(SpawnLine.waiting())
+    for entry in _seen(reg.shared_state_seen(STATE)):
+        asked[entry.parent_run_id] = [*asked.get(entry.parent_run_id, ()), entry]
+    return {parent: tuple(entries) for parent, entries in asked.items()}
 
 
 def placed_for(parent_run_id: str) -> list[Placed]:

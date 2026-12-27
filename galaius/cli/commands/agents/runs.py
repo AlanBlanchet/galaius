@@ -8,6 +8,7 @@ from pathlib import Path
 from uuid import UUID
 from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
 from galaius.machine.peer.words import pick
+from galaius.machine.peer import overflow
 from galaius_core import ASKED_BY_MAX
 from galaius.agents import messaging
 from galaius.agents.run_ledger import AT_WORK, RunLedger, RunQuery, UnknownConversation, own_conversation, parse_since
@@ -106,6 +107,7 @@ def agents_list(foreign: bool = False, session_id: str | None = None, all_sessio
     print("All sessions (including unknown owners)" if all_sessions else f"Session: {identity}")
     line = SpawnLine.here()
     places, waiting = line.session(None if all_sessions else identity), line.waiting_said()
+    unstarted = overflow.without_record()
     for place, said in places:
         state = "failed" if place.state == "failed" else "queued"
         print(f"  {state:8} {reg.short_id(place.run_id)}  {'-':7} {place.label():16} {'—':>10}  {said}")
@@ -116,7 +118,9 @@ def agents_list(foreign: bool = False, session_id: str | None = None, all_sessio
     for run in runs:
         cost = f"~${run.cost_usd:.4f}" if run.cost_usd is not None else "—"
         mark = "*" if run.foreign else " "
-        said = run.interruption.describe() if run.interruption else waiting.get(run.run_id, run.last)
+        # Ended its turn on agents that have no record yet: not ended for whoever asked it (`handback.Asked.coming`).
+        rests = "waits on: " + "; ".join(map(handback.not_started, unstarted[run.run_id])) if run.run_id in unstarted and run.status not in AT_WORK else None
+        said = run.interruption.describe() if run.interruption else waiting.get(run.run_id) or rests or run.last
         print(f"{mark} {run.status:8} {reg.short_id(run.run_id)}  {run.provider:7} {run.name:16} "
               f"{cost:>10}  {said[:60]}")
     if older:
