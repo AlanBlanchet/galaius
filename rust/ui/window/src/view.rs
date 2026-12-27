@@ -17,7 +17,7 @@ use galaius_ui_core::platform::{Clock, Here, Kept, Pending, Platform};
 use galaius_ui_core::reads::Reads;
 use galaius_ui_core::roster;
 use galaius_ui_core::runs::Run;
-use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State, LINE_BASE};
+use galaius_ui_core::state::{Effect, Event, History, Lane, Live, Phase, Snapshot, State};
 use galaius_ui_core::stream::Update;
 use galaius_ui_core::tokens::Theme as Mode;
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -895,9 +895,8 @@ impl Galaius {
         // Following the end, there is nothing to keep: the end is where he reads.
         let follows = self.lines.is_following_tail() || self.glide.is_some();
         let reading = (matches!(event, Event::Older { .. }) && !follows).then(|| self.reading_at()).flatten();
-        // The same conversation read whole again (its agent taken up again): the line he reads, known by its moment.
+        // The same conversation read whole again (its agent taken up again): the line he reads.
         let read = matches!(event, Event::Stream(Update::Opened { .. })).then(|| if follows { None } else { self.reading_at() }).flatten();
-        let read = read.and_then(|(key, offset)| Some((self.state.lines.get((key + prepended).checked_sub(LINE_BASE)?)?.at, offset)));
         self.state.hold_order = holds_order(self.pointing, self.walked_at, Instant::now());
         let stood = self.state.open_state(Utc::now());
         let effect = self.state.apply(event);
@@ -979,8 +978,8 @@ impl Galaius {
             self.arrived_from = after;
             self.rows_changed(true);
             self.glide = None;
-            match read.and_then(|(at, offset)| Some((self.state.lines.iter().rposition(|line| line.at == at)?, offset))) {
-                Some((line, offset)) => self.keep_reading(self.state.line_key(line), offset),
+            match read.filter(|(key, _)| self.state.line_of(*key).is_some()) {
+                Some((key, offset)) => self.keep_reading(key, offset),
                 None if follows || selected => self.lines.set_follow_mode(FollowMode::Tail),
                 None => {}
             }
@@ -1189,7 +1188,7 @@ impl Galaius {
     /// The view back on the row holding the line `key` names, as far into it as before: an older page put above, or
     /// joining the steps row he reads, moves nothing under his pointer (visual-critic e2b7f56c: +48 px, his click missed).
     fn keep_reading(&mut self, key: usize, offset: Pixels) {
-        let Some(line) = (key + self.state.prepended).checked_sub(LINE_BASE) else { return };
+        let Some(line) = self.state.line_of(key) else { return };
         // The row itself, not the head of the work around it.
         if let Some(item_ix) = self.rows_shown.iter().rposition(|row| row.lines().contains(&line)) {
             self.lines.scroll_to(ListOffset { item_ix, offset_in_item: offset });
@@ -2597,7 +2596,7 @@ mod tests {
 
     #[test]
     fn a_step_reads_its_words_first_and_opens_on_its_whole_input() {
-        let item = TranscriptItem { at: 0.0, kind: ItemKind::Step, text: "journalctl -u galaius".into(), tool: Some("Bash".into()), input: "{\"command\":\"journalctl -u galaius\"}".into(), message_id: None, media: Vec::new() };
+        let item = TranscriptItem { at: 0.0, kind: ItemKind::Step, text: "journalctl -u galaius".into(), tool: Some("Bash".into()), input: "{\"command\":\"journalctl -u galaius\"}".into(), message_id: None, media: Vec::new(), ..Default::default() };
         assert_eq!(step_words(&item), "journalctl -u galaius");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "\n  ls -la\nmore".into(), ..item.clone() }), "ls -la");
         assert_eq!(step_words(&TranscriptItem { text: String::new(), input: "file_path='/srv/app/main.rs' limit='40'".into(), ..item.clone() }), "/srv/app/main.rs");
@@ -2615,7 +2614,7 @@ mod tests {
 
     #[test]
     fn the_title_hover_gives_the_whole_ask_only_when_the_name_says_less() {
-        let sent = |text: &str| TranscriptItem { at: 0.0, kind: ItemKind::Sent, text: text.into(), tool: None, input: String::new(), message_id: None, media: Vec::new() };
+        let sent = |text: &str| TranscriptItem { at: 0.0, kind: ItemKind::Sent, text: text.into(), tool: None, input: String::new(), message_id: None, media: Vec::new(), ..Default::default() };
         let said = TranscriptItem { kind: ItemKind::Said, ..sent("Je regarde.") };
         let ask = "Le déploiement de ce matin a échoué deux fois de suite. Regarde les journaux.";
         assert_eq!(whole_ask("Le déploiement de ce matin a échoué deux fois de", &[said.clone(), sent(ask), sent("ok")]).as_deref(), Some(ask));

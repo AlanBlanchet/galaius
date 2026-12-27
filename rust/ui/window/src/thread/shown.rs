@@ -47,18 +47,11 @@ pub type Identity = (u8, usize, usize);
 /// The works he opened or folded himself, by their first line's key.
 pub type Folds = HashMap<usize, bool>;
 
-/// Whether line `at` belongs to a work: its steps and the agent's words about them, its checks, the end of a turn it said
-/// nothing in, and an answer a check sent back (the one after it takes its place).
+/// Whether line `at` belongs to a work: its steps and the agent's words about them, its checks, and the end of a turn
+/// it said nothing in. An answer a check sent back is no line any more once it is given again (`merge`).
 fn works(lines: &[TranscriptItem], at: usize) -> bool {
     let line = &lines[at];
-    matches!(line.kind, ItemKind::Step | ItemKind::Said | ItemKind::Stated | ItemKind::Check) || line.silent() || sent_back(lines, at)
-}
-
-/// Whether line `at` is an answer an end-of-turn check sent back, said again after it.
-fn sent_back(lines: &[TranscriptItem], at: usize) -> bool {
-    let answers = |line: &TranscriptItem| matches!(line.kind, ItemKind::Said | ItemKind::Final) && !line.silent();
-    let mut after = lines[at + 1..].iter().skip_while(|line| line.silent());
-    answers(&lines[at]) && after.next().is_some_and(|line| line.kind == ItemKind::Check) && after.take_while(|line| line.kind != ItemKind::Sent).any(answers)
+    matches!(line.kind, ItemKind::Step | ItemKind::Said | ItemKind::Stated | ItemKind::Check) || line.silent()
 }
 
 /// Whether a line of a work has anything to show: words of nothing are no row.
@@ -82,7 +75,7 @@ pub fn rows(lines: &[TranscriptItem], folds: &Folds, going: bool, key: impl Fn(u
         let Some(last) = last else {
             // No step: its words are the answer itself.
             let end = at + stretch.max(1);
-            rows.extend((at..end).filter(|at| stretch == 0 || lines[*at].kind != ItemKind::Check && !sent_back(lines, *at) && says(&lines[*at])).map(Row::Line));
+            rows.extend((at..end).filter(|at| stretch == 0 || lines[*at].kind != ItemKind::Check && says(&lines[*at])).map(Row::Line));
             at = end;
             continue;
         };

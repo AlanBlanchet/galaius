@@ -2,6 +2,7 @@
 //! it and sends it events, never edits it.
 
 use std::collections::VecDeque;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -139,7 +140,7 @@ pub struct State {
     pub history: History,
     /// The channel the open conversation is read on, once its first window answered.
     pub channel: Option<Channel>,
-    /// Lines put above the first ones it opened on: a line's place counted from those stays its own (`line_key`).
+    /// Lines put above the first ones it opened on.
     pub prepended: usize,
     /// The conversations opened lately (newest first), the open one excepted.
     pub held: VecDeque<Held>,
@@ -240,8 +241,11 @@ const LINE_SLACK: chrono::Duration = chrono::Duration::seconds(2);
 /// How long a line may be ahead of the list, which is read every few seconds.
 const STREAM_AHEAD: chrono::Duration = chrono::Duration::seconds(90);
 
-/// Where the lines' own keys start counting: room under it for every older page (30 bits: a browser counts in 32).
-pub const LINE_BASE: usize = 1 << 30;
+fn key_of(line: &TranscriptItem) -> usize {
+    let mut name = DefaultHasher::new();
+    (if line.replaces.is_empty() { &line.id } else { &line.replaces }).hash(&mut name);
+    name.finish() as usize
+}
 
 impl State {
     /// A start with a kept session: what the window showed last time, at once (its reads refresh it), else its frame alone.
@@ -603,10 +607,15 @@ impl State {
         self.selected_conversation().map(|row| self.state_of(row, now))
     }
 
-    /// A line's own key for the view (its place counted from the lines the conversation opened on): an older page put
-    /// above never hands a line another one's drawing state.
+    /// A line's own key for the view, made of its name: whatever is read above it or takes another's place, a line never
+    /// gets another one's drawing state. An answer given again has the key of the one it replaces.
     pub fn line_key(&self, index: usize) -> usize {
-        index + LINE_BASE - self.prepended
+        self.lines.get(index).map_or(usize::MAX, key_of)
+    }
+
+    /// Where the line under `key` stands now.
+    pub fn line_of(&self, key: usize) -> Option<usize> {
+        self.lines.iter().rposition(|line| key_of(line) == key)
     }
 
     fn older_byte(&self) -> Option<i64> {
@@ -707,7 +716,7 @@ mod tests {
     }
 
     fn line(text: &str) -> TranscriptItem {
-        TranscriptItem { at: 0.0, kind: ItemKind::Said, text: text.into(), tool: None, input: String::new(), message_id: None, media: Vec::new() }
+        TranscriptItem { id: text.into(), kind: ItemKind::Said, text: text.into(), ..Default::default() }
     }
 
     fn texts(state: &State) -> Vec<&str> {
@@ -883,7 +892,7 @@ mod tests {
         state.apply(Event::Listed(Ok(vec![row("a", RunState::Done, 3), row("b", RunState::Done, 2)])));
         state.apply(Event::Selected("a".into()));
         let ended = state.conversations[0].updated_at;
-        let line = |kind, after: i64| TranscriptItem { at: (ended.timestamp() + after) as f64, kind, text: "x".into(), tool: None, input: String::new(), message_id: None, media: Vec::new() };
+        let line = |kind, after: i64| TranscriptItem { at: (ended.timestamp() + after) as f64, kind, text: "x".into(), tool: None, input: String::new(), message_id: None, media: Vec::new(), ..Default::default() };
         let mut said = |kind, after, now: i64| {
             state.lines = vec![line(kind, after)];
             state.open_state(ended + chrono::Duration::seconds(now)).unwrap()
@@ -950,7 +959,7 @@ mod tests {
         assert_eq!(state.want_older(), Effect::None); // one read at a time
         state.apply(Event::Older { run: "a".into(), page: Ok(TranscriptPage { items: vec![line("25"), line("50")], before: Some(100) }) });
         assert_eq!((texts(&state), state.history.clone()), (vec!["25", "50", "51", "52"], History::From(100)));
-        assert_eq!(state.line_key(2), key); // « 51 » keeps its key
+        assert_eq!((state.line_key(2), state.line_of(key)), (key, Some(2))); // « 51 » keeps its key
         state.want_older();
         state.apply(Event::Older { run: "a".into(), page: Err(Error::Network("reset".into())) });
         assert!(matches!(state.history, History::Failed(100, _)));
