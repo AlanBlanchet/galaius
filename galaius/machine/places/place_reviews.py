@@ -115,6 +115,15 @@ class Manifest(BaseModel):
         return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _lines(data: bytes) -> list[str]:
+    """The lines of a text file. Only a line feed ends one: any other character that some program ends a line at (a lone carriage
+    return, U+2028) stays in the line, so whoever reads it sees it is there."""
+    text = data.decode()
+    if text.count("\r") == text.count("\n") == text.count("\r\n"):
+        text = text.replace("\r\n", "\n")
+    return text.removesuffix("\n").split("\n") if text else []
+
+
 class PlaceReviews(BaseModel):
     """The staging store of one runner (owner-only folder beside its data)."""
 
@@ -303,7 +312,7 @@ class PlaceReviews(BaseModel):
         for key, change, _, _ in manifest.entries:
             after, before = manifest.contents.get(key, b""), _plain(folder, key) if change != "added" else b""
             try:
-                changed = tuple(difflib.unified_diff(before.decode().splitlines(), after.decode().splitlines(), f"a/{key}", f"b/{key}", lineterm=""))
+                changed = tuple(difflib.unified_diff(_lines(before), _lines(after), f"a/{key}", f"b/{key}", lineterm=""))
                 # Same lines, other bytes: said, or a changed file would show nothing.
                 lines += changed or ((f"Line endings of {key} changed",) if change == "changed" and before != after else ())
                 binary = False

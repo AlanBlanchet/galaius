@@ -226,6 +226,14 @@ def test_binary_deleted_and_rewrapped_files_are_each_named(folder: Path, reviews
     assert "Line endings of ends.txt changed" in lines and "Binary file logo.png added" in lines
 
 
+def test_a_line_ends_only_at_a_line_feed(folder: Path, reviews: PlaceReviews) -> None:
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    (tree / "sly.sh").write_bytes("# nothing\rrm x\u2028y\n".encode())
+    (tree / "windows.txt").write_bytes(b"one\r\ntwo\r\n")
+    lines = reviews.read(review_id, folder)[1]
+    assert "+# nothing\rrm x\u2028y" in lines and {"+one", "+two"} <= set(lines)
+
+
 def test_an_accept_cut_halfway_is_finished_by_the_next(folder: Path, reviews: PlaceReviews, monkeypatch: pytest.MonkeyPatch) -> None:
     import galaius.machine.places.place_reviews as module
     review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)

@@ -143,6 +143,11 @@ def machine_reviews() -> None:
         print(f"{str(review.id)[:8]}  {review.place}  {review.origin}  {review.state}  {len(review.files)} file(s)  digest {review.digest}" + (f"  ({review.reason})" if review.reason else ""))
 
 
+def _plain(line: str) -> str:
+    """`line` as a terminal shows it whole: a character that moves the cursor, hides or turns text around is written as its code."""
+    return "".join(letter if letter == "\t" or letter.isprintable() else f"<U+{ord(letter):04X}>" for letter in line)
+
+
 @machine_app.command(name="review")
 def machine_review(review: str, *, accept: str | None = None, discard: bool = False) -> None:
     """Owner-only, on this machine: show one review's diff and digest (`review`: its id or first
@@ -162,8 +167,8 @@ def machine_review(review: str, *, accept: str | None = None, discard: bool = Fa
     manifest = runner.reviews.manifest(found.id)
     _, lines, _ = runner.reviews.read(found.id, config.place_map().review_folder(found.place), limit=None)
     print("Files (what an editor, git or an agent runs later comes first):")
-    print("\n".join(f"  {change:8} {key}" for key, change, _, _ in manifest.entries))
-    print("\n".join(lines))
+    print("\n".join(f"  {change:8} {_plain(key)}" for key, change, _, _ in manifest.entries))
+    print("\n".join(map(_plain, lines)))
     print(f"\n{found.place}: {len(manifest.entries)} file(s), {found.state}{' (' + found.reason + ')' if found.reason else ''}\ndigest {found.digest}")
     if accept is None and sys.stdin.isatty() and found.state == "ready":
         accept = found.digest if input("Apply exactly this diff? [y/N] ").strip().lower() in {"y", "yes"} else None
