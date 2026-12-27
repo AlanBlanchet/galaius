@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -227,6 +228,50 @@ def test_a_script_folder_is_added_and_removed_from_the_web(runner: MachineRunner
     assert _folder(runner, "notes", add=False)["script_folders"] == [] and runner.load().script_roots == ()   # removing never needs the switch
 
 
+@pytest.mark.parametrize("typed", ["scripts/", "./scripts", "scripts/./a", "scripts/a/..", "ABSOLUTE", "link", "way/a"])
+def test_a_folder_typed_at_the_pc_in_any_form_is_listed_kept_and_removed_from_the_web(runner: MachineRunner, home: Path, logged: list[dict], typed: str) -> None:
+    (home / "scripts/a").mkdir(parents=True)
+    (home / "link").symlink_to(home / "scripts")
+    (home / "way").symlink_to(home / "scripts")
+    typed = str(home / "scripts") if typed == "ABSOLUTE" else typed
+    runner.update(lambda config: config.model_copy(update={"remote_settings": True, "script_roots": (typed, "/srv/elsewhere")}))
+    (listed,) = _ask(runner, "script_folders")["script_folders"]   # one no web page can name is not offered
+    assert listed["path"] in {"scripts", "scripts/a", "link"} and listed["usable"] == (typed != "link")
+    assert _folder(runner, "notes")["script_folders"] == [listed, {"path": "notes", "usable": True}]
+    if typed != "link":
+        assert _folder(runner, listed["path"])["refusal"]["reason"] == "already"
+    assert _folder(runner, listed["path"], add=False)["script_folders"] == [{"path": "notes", "usable": True}]
+    assert runner.load().script_roots == ("/srv/elsewhere", "notes")
+
+
+def test_nothing_is_saved_when_the_page_cannot_be_told(runner: MachineRunner, home: Path, logged: list[dict], monkeypatch: pytest.MonkeyPatch) -> None:
+    from galaius.machine.places.script_desk import ScriptDesk
+
+    runner.update(lambda config: config.model_copy(update={"remote_settings": True}))
+    monkeypatch.setattr(ScriptDesk, "view", staticmethod(lambda config: (_ for _ in ()).throw(PermissionError("unreadable"))))
+    assert _folder(runner, "notes")["error"] and runner.load().script_roots == ()
+    assert [entry["outcome"] for entry in logged if entry["log"] == "places.log"] == ["refused"]
+
+
+def test_removing_a_script_folder_opens_nothing_to_agents_while_the_web_may_change_nothing(runner: MachineRunner, home: Path, logged: list[dict]) -> None:
+    (home / "work/s").mkdir(parents=True)
+    held = {"remote_settings": False, "script_roots": ("work/s",), "agent_roots": ("work",)}
+    runner.update(lambda config: config.model_copy(update=held))
+    assert _folder(runner, "work/s", add=False)["refusal"]["reason"] == "web_off" and runner.load().script_roots == ("work/s",)
+    runner.update(lambda config: config.model_copy(update={"remote_settings": True}))
+    assert _folder(runner, "work/s", add=False)["script_folders"] == [] and runner.load().script_roots == ()
+
+
+def test_a_folder_is_the_same_whatever_name_the_system_gives_it(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from galaius.machine.places.script_desk import ScriptDesk
+
+    (home / "dev/a").mkdir(parents=True)
+    real = os.path.samefile
+    monkeypatch.setattr(os.path, "samefile", lambda a, b: real(str(a).replace("Dev", "dev"), str(b).replace("Dev", "dev")))   # as macOS answers
+    assert ScriptDesk._overlaps(home / "Dev/a", home / "dev") and ScriptDesk._overlaps(home / "Dev", home / "dev/a") and ScriptDesk._overlaps(home / "Dev", home / "dev")
+    assert not ScriptDesk._overlaps(home / "Dev", home / "notes")
+
+
 @pytest.mark.parametrize(("path", "reason"), [
     ("docs", "in_use"), ("docs/reports", "in_use"), ("review", "in_use"), ("agents/one", "in_use"), ("agents", "in_use"), ("held", "already"), ("nowhere", "gone"), ("notes/todo.txt", "gone"),
     ("photos/id_rsa", "never"), ("bin", "never"), ("snap/x", "never")])
@@ -268,6 +313,9 @@ def test_a_script_is_read_whole_at_the_digest_picked_or_not_at_all(runner: Machi
                                           ("long.py", b"#" * (SCRIPT_TEXT_MAX + 1), None, "too_long"), (".env", b"KEY=1", None, "never"), ("id_rsa", b"key", None, "never")):
         answer = asked(name, content, digest)
         assert answer["refusal"]["reason"] == reason and answer.get("script") is None, name
+    (scripts / "ok.txt").symlink_to(scripts / "id_rsa")   # in the folder itself: its harmless name hides a credential's
+    hidden = _ask(runner, "script_text", path="scripts/ok.txt", digest=hashlib.sha256(b"key").hexdigest())
+    assert hidden["refusal"]["reason"] == "closed" and hidden.get("script") is None
     (scripts / "link.py").symlink_to(home / "notes" / "todo.txt")
     outside = _ask(runner, "script_text", path="notes/todo.txt", digest=hashlib.sha256(b"buy milk").hexdigest())
     linked = _ask(runner, "script_text", path="scripts/link.py", digest=hashlib.sha256(b"buy milk").hexdigest())

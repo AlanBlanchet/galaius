@@ -240,7 +240,7 @@ class PlaceReviews(BaseModel):
     TEXT: ClassVar[int] = 4 << 20
     TEXT_LINES: ClassVar[int] = 50_000
     #: Steps one review's files are compared by, all together (`Compared.cost`).
-    WORK: ClassVar[int] = 40_000_000
+    WORK: ClassVar[int] = 8_000_000
 
     @classmethod
     def default(cls) -> "PlaceReviews":

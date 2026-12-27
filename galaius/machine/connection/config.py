@@ -86,6 +86,15 @@ class MachineConfig(MachineAgentSettings):
         places = places or self.place_map()
         return self._apart(self._usable_roots(self.script_roots, places.internal), self.writable_folders(places))
 
+    def script_root_name(self, root: str) -> str | None:
+        """`root` (as the owner typed it: `./a/`, an absolute path) as the web names and changes it: relative to the working
+        directory, the links on the way followed; a folder that is itself a link keeps its name, refused as before. None outside it,
+        where no script folder is ever usable."""
+        base = self.working_directory.resolve()
+        declared = base / root
+        folder = declared.resolve() if declared.name == ".." else declared.parent.resolve() / declared.name
+        return folder.relative_to(base).as_posix() if base in folder.parents else None
+
     def usable_agent_roots(self, places: PlaceMap | None = None) -> tuple[tuple[Path, ...], tuple[str, ...]]:
         """(the agent roots safe to use, resolved; the names refused): a file root's rules, never
         overlapping a sandbox or a usable script root (inside it, around it, or the same folder)."""

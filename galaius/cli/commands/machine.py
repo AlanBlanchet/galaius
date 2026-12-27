@@ -226,7 +226,7 @@ def machine_script_roots(*roots: str) -> None:
     runner = MachineRunner()
     config = runner.load()
     if roots:
-        config = runner.update(lambda current: current.model_copy(update={"script_roots": tuple(root for root in roots if root)}))
+        config = runner.update(lambda current: current.model_copy(update={"script_roots": tuple(dict.fromkeys(current.script_root_name(root) or root for root in roots if root))}))
     usable, refused = config.usable_script_roots()
     base = config.working_directory.resolve()
     print(json.dumps({"working_directory": str(config.working_directory), "script_roots": [root.relative_to(base).as_posix() for root in usable], "refused": list(refused)}))
