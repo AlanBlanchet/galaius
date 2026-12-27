@@ -2,6 +2,8 @@
 folder land in a staging copy; the owner accepts one exact diff by its digest, and the PC applies
 exactly that diff — or nothing, when the folder or the copy changed since, or the digest differs."""
 
+import json
+import os
 import random
 import time
 from pathlib import Path
@@ -358,3 +360,40 @@ def test_a_copy_swapped_for_a_link_is_never_read(folder: Path, reviews: PlaceRev
     monkeypatch.setattr(module, "_bytes", swapped)
     review, lines, _ = reviews.read(review_id, folder)
     assert review.state == "blocked" and not any("outside the folder" in line for line in lines)
+
+
+@pytest.mark.parametrize("name", [b"caf\xe9.txt", b"/".join([b"d" * 200] * 6) + b"/a.txt"])
+def test_a_name_no_answer_can_carry_blocks_its_review_alone(folder: Path, reviews: PlaceReviews, name: bytes) -> None:
+    _, other = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    (other / "a.txt").write_text("edited")
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    target = Path(os.fsdecode(os.fsencode(tree) + b"/" + name))
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("new")
+    except OSError:
+        pytest.skip("this disk takes no such name")
+    assert {str(review.id) == str(review_id): review.state for review in reviews.list()} == {True: "blocked", False: "ready"}
+    review, lines, _ = reviews.read(review_id, folder)
+    json.dumps([review.model_dump(mode="json"), lines], ensure_ascii=False).encode()
+    with pytest.raises(ReviewRefused):
+        reviews.accept(review_id, review.digest, folder, web=True)
+    reviews.discard(review_id)
+    assert [review.state for review in reviews.list()] == ["ready"]
+
+
+def test_a_repeated_line_never_makes_a_read_long(folder: Path, reviews: PlaceReviews) -> None:
+    (folder / "same.txt").write_text("x\n" * 10_000)
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    (tree / "same.txt").write_text("".join(f"x\nu{number}\n" for number in range(98)) + "end\n")
+    began = time.monotonic()
+    assert reviews.read(review_id, folder)[0].whole and time.monotonic() - began < 3
+
+
+def test_a_large_deleted_picture_leaves_the_rest_readable(folder: Path, reviews: PlaceReviews) -> None:
+    (folder / "film.bin").write_bytes(bytes(PlaceReviews.TEXT + 1))
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    (tree / "film.bin").unlink()
+    (tree / "a.txt").write_text("edited")
+    review, lines, _ = reviews.read(review_id, folder)
+    assert review.whole and "+edited" in lines

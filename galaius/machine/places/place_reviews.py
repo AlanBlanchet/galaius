@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import stat
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -24,6 +25,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict
 
 from galaius_core import MachinePlaceReview, MachineReviewFile, ReviewRefusal, ReviewRefused
+from galaius_core.wire import fitted
 from galaius_core.workflows.contracts import IMAGE_TYPES, image_type
 
 from galaius.account.holdings import AccountHoldings
@@ -34,6 +36,7 @@ from galaius.machine.places.levels import NEVER_GRANTABLE
 from galaius.host.paths import UserPaths
 
 Origin = Literal["agent", "workflow"]
+NAME = 1024
 
 
 def write_plain(folder: PinnedDirectory, name: str, content: bytes) -> None:
@@ -93,6 +96,11 @@ def _bytes(folder: Path, relative: str) -> bytes | None:
         return None
     with os.fdopen(descriptor, "rb") as stream:
         return stream.read() if stat.S_ISREG(os.fstat(stream.fileno()).st_mode) else None
+
+
+def _named(key: str) -> str:
+    """A file's name as an answer carries it: its bytes that are not UTF-8 shown, cut at the longest one there."""
+    return key.encode(errors="surrogateescape").decode(errors="backslashreplace")[:NAME]
 
 
 class Manifest(BaseModel):
@@ -156,7 +164,7 @@ class FileText(BaseModel):
 
 
 class Compared(difflib.SequenceMatcher):
-    """What changed between two texts, for at most `work` pairs of lines compared: past it, all that stands between the lines
+    """What changed between two texts, for at most `work` steps of comparing: past it, all that stands between the lines
     both start with and those both end with is one change. Every changed line is there either way."""
 
     def __init__(self, before: Sequence[str], after: Sequence[str], work: int) -> None:
@@ -164,7 +172,7 @@ class Compared(difflib.SequenceMatcher):
         top = next((at for at in range(shortest) if before[at] != after[at]), shortest)
         tail = next((at for at in range(shortest - top) if before[-1 - at] != after[-1 - at]), shortest - top)
         old, new = before[top:len(before) - tail], after[top:len(after) - tail]
-        self.work = len(old) * len(new)
+        self.work = self.cost(old, new)
         if self.work <= work:
             middle = [(tag, *(place + top for place in places)) for tag, *places in difflib.SequenceMatcher(None, old, new).get_opcodes()]
         else:
@@ -172,6 +180,15 @@ class Compared(difflib.SequenceMatcher):
         same = [("equal", 0, top, 0, top)] if top else []
         rest = [("equal", len(before) - tail, len(before), len(after) - tail, len(after))] if tail else []
         self.found = [*same, *middle, *rest]
+
+    @staticmethod
+    def cost(old: Sequence[str], new: Sequence[str]) -> int:
+        """The most steps comparing them takes: each line in common may cost one more pass over `old` and over every pair of equal
+        lines (those difflib calls popular are paired with nothing)."""
+        before, after = Counter(old), Counter(new)
+        popular = len(new) // 100 + 1 if len(new) >= 200 else len(new)
+        pairs = sum(before[line] * count for line, count in after.items() if count <= popular)
+        return min(len(old), len(new)) * (len(old) + pairs)
 
     def get_opcodes(self) -> list[tuple[str, int, int, int, int]]:
         return self.found
@@ -222,8 +239,8 @@ class PlaceReviews(BaseModel):
     #: The most text the web shows of one review (bytes, lines; before and after together). Past it nothing is compared for the web.
     TEXT: ClassVar[int] = 4 << 20
     TEXT_LINES: ClassVar[int] = 50_000
-    #: Pairs of lines one review's files are compared by, all together (`Compared`).
-    WORK: ClassVar[int] = 2_000_000
+    #: Steps one review's files are compared by, all together (`Compared.cost`).
+    WORK: ClassVar[int] = 40_000_000
 
     @classmethod
     def default(cls) -> "PlaceReviews":
@@ -346,6 +363,8 @@ class PlaceReviews(BaseModel):
             for name in (*names, *(name for name in directories if (Path(current) / name).is_symlink())):
                 key, facts = (relative / name).as_posix(), (Path(current) / name).lstat()
                 seen.add(key)
+                if _named(key) != key and base.get(key) is None:   # else no review of this PC could be listed
+                    blocked = blocked or f"{key} has a name that cannot be shown"
                 if inside_git:
                     dropped += stat.S_ISREG(facts.st_mode) and base.get(key) != _digest(Path(current) / name)
                     continue
@@ -380,10 +399,10 @@ class PlaceReviews(BaseModel):
         # Its agent's process, not what its record says: nothing is accepted while it can still write.
         state = "blocked" if manifest.blocked else "working" if run is not None and run.process_running() else "ready"
         note = f"{manifest.dropped} change{'s' if manifest.dropped != 1 else ''} inside .git {'are' if manifest.dropped != 1 else 'is'} never applied" if manifest.dropped else ""
-        files = tuple(MachineReviewFile(path=key, change=change, size=(self.root / meta["id"] / "tree" / key).stat().st_size if new else None)
+        files = tuple(MachineReviewFile(path=_named(key), change=change, size=(self.root / meta["id"] / "tree" / key).lstat().st_size if new else None)
                       for key, change, new, _ in manifest.entries[:self.LISTED])
         return MachinePlaceReview(id=UUID(meta["id"]), place=meta["place"], origin=meta["origin"], run_id=run_id, created_at=datetime.fromisoformat(meta["created_at"]),
-                                  state=state, reason="; ".join(filter(None, (manifest.blocked, note))), files=files, truncated=len(manifest.entries) > self.LISTED,
+                                  state=state, reason=fitted(MachinePlaceReview, "reason", _named("; ".join(filter(None, (manifest.blocked, note))))), files=files, truncated=len(manifest.entries) > self.LISTED,
                                   digest=manifest.digest(UUID(meta["id"]), meta["place"]))
 
     def list(self) -> tuple[MachinePlaceReview, ...]:
@@ -399,15 +418,16 @@ class PlaceReviews(BaseModel):
         """The unified diff of `manifest` (read with `keep`: the lines come from the bytes its digest covers) against the
         folder as it is, and each file with its size and whether it is text. `web`: no lines past what the web shows."""
         pairs = [(key, change, (_bytes(folder, key) or b"") if change != "added" else b"", manifest.contents.get(key, b"")) for key, change, _, _ in manifest.entries]
-        fits = sum(len(before) + len(after) for _, _, before, after in pairs if b"\0" not in after) <= self.TEXT \
-            and sum(before.count(b"\n") + after.count(b"\n") for _, _, before, after in pairs if b"\0" not in after) <= self.TEXT_LINES
+        binary = {key: b"\0" in (before if change == "deleted" else after) for key, change, before, after in pairs}
+        sent = [text for key, _, before, after in pairs if not binary[key] for text in (before, after)]
+        fits = sum(map(len, sent)) <= self.TEXT and sum(text.count(b"\n") for text in sent) <= self.TEXT_LINES
         whole, work = fits and len(pairs) <= self.LISTED, self.WORK
         lines, files = [], []
         for key, change, before, after in pairs:
-            binary = b"\0" in (before if change == "deleted" else after)
-            files.append(MachineReviewFile(path=key, change=change, size=len(before if change == "deleted" else after), binary=binary))
-            if binary:
-                lines.append(f"Binary file {key} {change}")
+            name = _named(key)
+            files.append(MachineReviewFile(path=name, change=change, size=len(before if change == "deleted" else after), binary=binary[key]))
+            if binary[key]:
+                lines.append(f"Binary file {name} {change}")
                 whole = whole and (change == "deleted" or _opened_only(key, after))
                 continue
             if web and not fits:
@@ -415,16 +435,16 @@ class PlaceReviews(BaseModel):
             old, new = FileText.of(before), FileText.of(after)
             assert new is not None
             if old is None:
-                lines.append(f"{key} was not text")
+                lines.append(f"{name} was not text")
                 old = FileText(lines=())
             compared = Compared(old.lines, new.lines, work)
             work -= compared.work
-            lines += map(FileText.shown, _unified(key, old.lines, new.lines, compared))
+            lines += map(FileText.shown, _unified(name, old.lines, new.lines, compared))
             # Said beside the lines too: they are the same bytes only with the same endings.
             if change == "changed" and old.lines and new.lines and (old.windows, old.closed) != (new.windows, new.closed):
-                lines.append(f"Line endings of {key} changed")
+                lines.append(f"Line endings of {name} changed")
             elif new.windows and not old.windows:
-                lines.append(f"Lines of {key} end the Windows way")
+                lines.append(f"Lines of {name} end the Windows way")
         return Shown(lines=tuple(lines), files=tuple(files), whole=whole and all(len(line) <= self.LINE for line in lines))
 
     def read(self, review_id: UUID, folder: Path, limit: int | None = DIFF_LINES, after: int = 0) -> tuple[MachinePlaceReview, tuple[str, ...], int | None]:
