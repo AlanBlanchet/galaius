@@ -1,7 +1,7 @@
 """The tray icon process (`python -m galaius.machine.tray`): one per signed-in desktop session (`tray.lock`), started by
 the machine service each time it starts (`TrayLauncher.ensure`), so an existing install gets it from
 its next automatic update. It reads what the connection writes (`galaius.machine.presence`) and acts
-only on this computer: open its page, pause or resume the connection, start or stop the service.
+only on this computer: open its page, ask on this screen whether to share it, pause or resume the connection, start or stop the service.
 
 Its own process, apart from the connection: on Windows the connection's job bars its programs from
 other programs' windows (`WindowsMachineService.ui_limits`), the taskbar's included; anywhere, an icon
@@ -112,6 +112,8 @@ class TrayApp(BaseModel):
                     presence = self.files.read()
                     # A refused computer's page is gone: the app's home, where it is added again.
                     self.backend.open(presence.page.split("#")[0] if presence.link == "refused" else presence.page)
+                case "screen":
+                    TrayLauncher.screen()
                 case "pause" | "resume":
                     self.files.pause(action == "pause")
                 case "start":

@@ -49,6 +49,7 @@ from galaius.desktop.screen.trust import (
     ScreenRefused,
     ScreenTrustFile,
 )
+from galaius.machine.tray.launch import TrayLauncher
 
 logger = logging.getLogger("galaius")
 
@@ -223,7 +224,7 @@ class ScreenDesk:
             unsupported = unsupported or str(refused)
         live = self.live
         return ScreenReadiness(allowance=self.switch.read(), monitors=monitors, viewing=live is not None, unsupported=unsupported,
-                               stats=live.session_view.stats if live is not None else None, passkeys=trust.trusted, pending=len(trust.pending), off_from_web=True,
+                               stats=live.session_view.stats if live is not None else None, passkeys=trust.trusted, pending=len(trust.pending), off_from_web=True, icon=TrayLauncher.seen(),
                                identity=self.identity.public, origin=self.gate.origin, rp_id=self.gate.rp_id)
 
     async def _open(self, request: ScreenOpenRequest, send: Send) -> ScreenOpened:

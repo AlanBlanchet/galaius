@@ -1,19 +1,21 @@
 """`galaius screen`: whether this computer's screen may be watched from the web, and by which of its
 owner's passkeys — decided HERE, never by the server.
 
-`on` opens it for a while, `off` closes it at once and ends a live view, `trust` lets a passkey
+`on` asks on this screen whether to open it for a while (a press there does it), `switch` is what the tray icon asks, `off` closes it at once and ends a live view, `trust` lets a passkey
 waiting since the web offered it watch, `forget` drops one, `status` says all of it.
 """
 
+from collections.abc import Callable
 from typing import Annotated
 
 from cyclopts import App, Parameter
-from galaius_core import ScreenTrust
+from galaius_core import ScreenAllowance, ScreenTrust
 
 from galaius.desktop.backend import DesktopUnsupportedError
 from galaius.desktop.screen.session import FrameGrabber
 from galaius.desktop.screen.badge import STOPPED
 from galaius.desktop.screen.marker import ScreenMarker
+from galaius.desktop.screen.question import AskedByAgent, ScreenQuestion
 from galaius.desktop.screen.switch import ScreenSwitch
 from galaius.desktop.screen.trust import ScreenIdentity, ScreenRefused, ScreenTrustFile
 
@@ -25,6 +27,17 @@ def _said(switch: ScreenSwitch) -> str:
     if not allowance.live():
         return f"off — {allowance.why}" if allowance.why else "off"
     return "on, until switched off" if allowance.until is None else f"on until {allowance.until:%Y-%m-%d %H:%M} UTC"
+
+
+def _asked(ask: Callable[[ScreenQuestion], ScreenAllowance]) -> bool:
+    """The question brought up here, and whether this screen is shared once it was answered."""
+    question = ScreenQuestion()
+    try:
+        allowance = ask(question)
+    except (AskedByAgent, RuntimeError) as refused:
+        raise SystemExit(str(refused)) from None
+    print(f"screen sharing: {_said(question.switch)}")
+    return allowance.live()
 
 
 @screen_app.command(name="status")
@@ -59,13 +72,18 @@ def screen_status() -> None:
 
 @screen_app.command(name="on")
 def screen_on(hours: Annotated[int | None, Parameter(name="--hours")] = None) -> None:
-    """Let it be watched from the web for `hours` (8 by default; 0: until `galaius screen off`)."""
-    switch = ScreenSwitch()
-    switch.turn_on(hours)
-    print(f"screen sharing: {_said(switch)}")
+    """Ask on this screen whether to let it be watched from the web for `hours` (8 by default; 0: until switched off)."""
+    if not _asked(lambda question: question.turn_on(hours)):
+        return
     print("A badge on this screen says when someone is watching; its Stop, or Ctrl+Alt+Shift+S, ends the view at once.")
     print(f"This computer's key: {ScreenIdentity().fingerprint}")
     print("The first time a browser connects it shows a key: it must read the same, else close that page.")
+
+
+@screen_app.command(name="switch")
+def screen_switch() -> None:
+    """Ask on this screen whether to share it, or, while it is shared, whether to stop: the tray icon's row."""
+    _asked(ScreenQuestion.change)
 
 
 @screen_app.command(name="off")

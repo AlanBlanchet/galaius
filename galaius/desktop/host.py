@@ -1,7 +1,7 @@
 """The desktop the user sits at, as one :class:`DesktopBackend` per OS — what ``target="screen"``
 drives, what ``list_desktop_windows`` lists and what ``wait_for window=`` polls.
 
-* Linux X11 → :class:`~galaius.desktop.x11.X11Display` on ``$DISPLAY``.
+* Linux X11 → :class:`X11Desktop` on ``$DISPLAY``.
 * Windows → :class:`WindowsDesktop`: pynput (``SendInput``) + mss (GDI) + ``EnumWindows``.
 * macOS → :class:`MacDesktop`: pynput (Quartz ``CGEvent``) + mss (CoreGraphics) +
   ``CGWindowListCopyWindowInfo``.
@@ -14,10 +14,11 @@ import sys
 
 from galaius.desktop.backend import DesktopBackend, DesktopUnsupportedError, PortableBackend
 from galaius.desktop.geometry import HostWindow
+from galaius.desktop.screen.held import OwnScreen
 from galaius.desktop.x11 import X11Display
 
 
-class WindowsDesktop(PortableBackend):
+class WindowsDesktop(OwnScreen, PortableBackend):
     """The Windows desktop. Coordinates are physical pixels: mss makes the process per-monitor DPI
     aware, so ``GetWindowRect``, the grab and ``SendInput`` agree."""
 
@@ -85,7 +86,7 @@ class WindowsDesktop(PortableBackend):
         return self._describe(self._win32[2].GetForegroundWindow())
 
 
-class MacDesktop(PortableBackend):
+class MacDesktop(OwnScreen, PortableBackend):
     """The macOS desktop, in points (the unit Quartz input uses). Window titles need Screen
     Recording permission; without it macOS returns only the owning app's name."""
 
@@ -153,6 +154,10 @@ class MacDesktop(PortableBackend):
         return self.topmost_from_quartz(self._rows())
 
 
+class X11Desktop(OwnScreen, X11Display):
+    """The X display the person sits at."""
+
+
 _WAYLAND = (
     "This is a Wayland session: the desktop itself (keys to the shell, screen capture, window "
     "list) is not drivable yet — xdotool and maim only reach XWayland windows. Launch the app in "
@@ -177,4 +182,4 @@ def host_desktop() -> DesktopBackend:
             "No X display: DISPLAY is not set in galaius's environment, so there is no desktop to "
             "drive. Use the sandbox (launch_app) or the browser target."
         )
-    return X11Display(display)
+    return X11Desktop(display)

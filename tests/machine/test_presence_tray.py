@@ -37,6 +37,10 @@ PAGE = "https://galaius.example.org/plateform/#data?computer=abc"
     (Presence(link="reconnecting", runs=3, pc="pc", page=PAGE), True, "reconnecting", "pc · Reconnexion…", ["open", "pause", "quit"]),
     (Presence(link="paused", pc="pc", page=PAGE), True, "paused", "pc · En pause", ["open", "resume", "quit"]),
     (Presence(link="connected", runs=4, pc="pc", page=PAGE, update_waiting=True), False, "off", "pc · Éteint", ["open", "start", "quit"]),
+    (Presence(link="connected", pc="pc", page=PAGE, screen=True), True, "connected", "pc · Connecté", ["open", "screen", "pause", "quit"]),
+    (Presence(link="paused", pc="pc", page=PAGE, screen=True), True, "paused", "pc · En pause", ["open", "screen", "resume", "quit"]),
+    (Presence(link="connected", pc="pc", page=PAGE, screen=True), False, "off", "pc · Éteint", ["open", "start", "quit"]),
+    (Presence(link="refused", pc="pc", page=PAGE, screen=True), True, "refused", "pc · À reconnecter", ["open", "quit"]),
     (Presence(link="refused", pc="pc", page=PAGE), False, "refused", "pc · À reconnecter", ["open", "quit"]),
     (Presence(), True, "reconnecting", "Reconnexion…", ["pause", "quit"]),  # nothing written yet: no page to open, no name
     (Presence(), False, "off", "Éteint", ["start", "quit"]),
@@ -267,6 +271,7 @@ def test_this_systems_tray_shows_the_icon_then_leaves_when_asked() -> None:
 @pytest.mark.parametrize(("action", "paused_before", "paused_after", "service", "leaving", "opened"), [
     ("open", False, False, [], False, [PAGE]),
     ("open-refused", False, False, [], False, [PAGE.split("#")[0]]),  # a removed computer's page is gone: the app's home
+    ("screen", False, False, ["screen"], False, []),    # the question comes up here: the row itself switches nothing
     ("pause", False, True, [], False, []),
     ("resume", True, False, [], False, []),
     ("start", True, False, ["start"], False, []),       # starting never keeps a pause the service would obey at once
@@ -278,6 +283,7 @@ def test_each_menu_row_does_its_one_thing(tmp_path: Path, monkeypatch: pytest.Mo
     files.write(Presence(link="refused" if action.endswith("-refused") else "connected", page=PAGE))
     files.pause(paused_before)
     monkeypatch.setattr(TrayLauncher, "service", staticmethod(lambda verb: asked.append(verb)))
+    monkeypatch.setattr(TrayLauncher, "screen", staticmethod(lambda: asked.append("screen")))
     backend = type("Backend", (PlatformTray,), {"open": lambda self, url: shown.append(url)})()
     app = TrayApp(files=files, words=FR, backend=backend)
     app._do(action.removesuffix("-refused"))
@@ -336,3 +342,22 @@ def test_each_start_gets_a_unit_of_its_own(monkeypatch: pytest.MonkeyPatch) -> N
     TrayLauncher.start()
     units = [next(part for part in command if part.startswith("--unit=")) for command in started]
     assert len(set(units)) == 2 and all(unit.startswith("--unit=galaius-tray-") for unit in units)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Windows and macOS always show it")
+def test_a_linux_desktop_shows_the_icon_only_where_something_lists_such_icons(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from jeepney.bus_messages import message_bus
+    from jeepney.io.blocking import open_dbus_connection
+
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", f"unix:path={tmp_path / 'none'}")
+    assert not TrayLauncher.seen(), "no session bus answers"
+    daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], stdout=subprocess.PIPE, text=True)
+    try:
+        monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", daemon.stdout.readline().strip())
+        assert not TrayLauncher.seen(), "a desktop that lists no icons"
+        with open_dbus_connection(bus="SESSION") as panel:
+            panel.send_and_get_reply(message_bus.RequestName("org.kde.StatusNotifierWatcher"))
+            assert TrayLauncher.seen()
+    finally:
+        daemon.terminate()
+        daemon.wait(10)

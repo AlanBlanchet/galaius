@@ -65,13 +65,14 @@ struct Presence {
     link: Shown,
     runs: u64,
     update_waiting: bool,
+    screen: bool,
     pc: String,
     page: String,
 }
 
 impl Default for Presence {
     fn default() -> Self {
-        Self { link: Shown::Reconnecting, runs: 0, update_waiting: false, pc: String::new(), page: String::new() }
+        Self { link: Shown::Reconnecting, runs: 0, update_waiting: false, screen: false, pc: String::new(), page: String::new() }
     }
 }
 
@@ -90,6 +91,7 @@ impl Presence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Act {
     Open,
+    Screen,
     Pause,
     Resume,
     Start,
@@ -118,6 +120,7 @@ struct States {
 #[derive(Debug, Deserialize)]
 struct Actions {
     open: String,
+    screen: String,
     pause: String,
     resume: String,
     start: String,
@@ -147,6 +150,9 @@ impl Words {
         let mut rows = vec![(if presence.pc.is_empty() { state.clone() } else { format!("{} · {state}", presence.pc) }, None)];
         if !presence.page.is_empty() {
             rows.push((self.actions.open.clone(), Some(Act::Open)));
+        }
+        if alive && presence.screen && shown != Shown::Refused {
+            rows.push((self.actions.screen.clone(), Some(Act::Screen)));
         }
         match shown {
             Shown::Off => rows.push((self.actions.start.clone(), Some(Act::Start))),
@@ -220,6 +226,8 @@ pub struct MachineTray {
     /// What starts and stops the service that holds the link.
     start: Vec<String>,
     stop: Vec<String>,
+    /// What asks, on this screen, whether to share it.
+    screen: Vec<String>,
 }
 
 impl Resident for MachineTray {
@@ -270,6 +278,7 @@ impl MachineTray {
                 let page = if presence.link == Shown::Refused { presence.page.split('#').next().unwrap_or_default() } else { &presence.page };
                 open(page)?;
             }
+            Act::Screen => service(&self.screen)?,
             Act::Pause | Act::Resume => self.files.pause(act == Act::Pause)?,
             Act::Start => {
                 self.files.pause(false)?;

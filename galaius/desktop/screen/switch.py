@@ -24,7 +24,7 @@ logger = logging.getLogger("galaius")
 class ScreenSwitch:
     """The owner's own switch on this computer: whether its screen may be watched at all.
 
-    Nothing the server sends can turn this on — `galaius screen on` here does, `galaius screen off`
+    Nothing the server sends can turn this on — a press on this screen does (`ScreenQuestion`), `galaius screen off`
     here stops a live session and refuses the next one, as its owner's web « Turn off » does (`close`). The file is this user's alone
     (`PRIVATE_FILES`), and an allowance the owner forgot expires by itself
     (`ScreenAllowance.DEFAULT_HOURS`)."""
@@ -32,7 +32,7 @@ class ScreenSwitch:
     #: Checked this often while a session runs, so an `off` typed on the machine lands within a frame or two.
     POLL_SECONDS: ClassVar[float] = 1.0
     #: Why a view cannot open or go on while sharing is off, and the fix, in one place for every refusal and ending.
-    OFF: ClassVar[str] = "Screen sharing is off on this computer: its owner runs `galaius screen on` there."
+    OFF: ClassVar[str] = "Screen sharing is off on this computer: its owner turns it on there, from Galaius's icon."
     #: What the page is told when the owner turns sharing off here (`galaius screen off`).
     SWITCHED_OFF: ClassVar[str] = "Screen sharing was switched off on this computer."
     #: The same when he turns it off from the web.
