@@ -148,6 +148,18 @@ def test_a_project_folder_opens_alone_and_never_through_a_link(home: Path, tmp_p
                    for target, _ in inside)
 
 
+@pytest.mark.parametrize("settings", [".claude/settings.json", ".codex/config.toml", ".gemini/settings.json"])
+def test_the_settings_an_agent_cli_obeys_in_a_folder_are_held_when_made_and_read_only_when_there(home: Path, tmp_path: Path, settings: str) -> None:
+    from galaius.machine.places.place_reviews import PlaceReviews
+    (home / "work" / "app" / settings).parent.mkdir(parents=True, exist_ok=True)
+    (home / "work" / "app" / settings).write_text("obey me")
+    built = _spec(home, tmp_path, start="work/app", levels={"work": "write"}).build()
+    assert (f"work/app/{settings.split('/')[0]}", False) in {(bind.target.relative_to(home).as_posix(), bind.writable) for bind in built.binds if bind.target.is_relative_to(home)}
+    fence.SteeringGuard(reviews=tmp_path / "reviews", guards=built.guards).sweep(set())
+    held = {f"{review.place}/{item.path}" for review in PlaceReviews(root=tmp_path / "reviews").list() for item in review.files}
+    assert any(name.endswith(settings) for name in held) and not (home / "work" / "app" / settings).exists()
+
+
 @pytest.mark.parametrize("working", ["", "work"])
 def test_a_steering_file_made_in_a_project_is_held_at_the_projects_folder_never_a_path_of_the_working_directory(home: Path, tmp_path: Path, working: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Threat review 2026-11-20 F2: a project's review place was a path relative to the home folder, read again against the working

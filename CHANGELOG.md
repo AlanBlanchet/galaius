@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- The rounds a critic may take on one branch count only those that judged it: the branch holding the commit its report names after « JUDGED », else its maker's. A branch cut from the same base as a judged one, merged into it, or built beside a slice that passed starts at none. A judged branch renamed or cut again keeps its count.
+- A review that says « OK to queue », « OK: », « NOT OK » or « HOLD » has given its verdict: it counts as a round, no longer as one that ended with none. Only « PASS » and « ACCEPTED » say the work passed: « OK », « GO » and « GO WITH … » leave it open, whatever a later line says.
 - Screen sharing: an unreadable list of trusted devices refuses, and the page and `galaius screen status` say so. Every new device waits for `galaius screen trust` on the computer. Devices already trusted stay so.
 - A device you forget with `galaius screen forget` stays forgotten.
 - When a file recording what stays closed on a computer goes missing, Galaius refuses what depends on it and names the file. A computer that never had one works as before.

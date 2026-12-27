@@ -162,7 +162,7 @@ class Answers(Runs):
                 answer = await self._screen(current).answer(request, lambda message: socket.send(json.dumps(message)))
                 await socket.send(json.dumps({"type": "agent_answer", "result": answer.model_dump(mode="json")}))
                 return
-            if request.feature == PcFeature.PLACES:
+            if request.feature in {PcFeature.PLACES, PcFeature.PLACE_ACCEPT}:
                 answer = await asyncio.to_thread(PlaceDesk(self).answer, request)
                 await self._tell(socket, answer, held)
                 return

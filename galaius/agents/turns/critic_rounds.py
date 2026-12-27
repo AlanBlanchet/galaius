@@ -16,9 +16,11 @@ refused).
 
 A slice is the branch its maker works on (`artifact_of`): a fresh maker on it, handed off to or not, inherits the rounds
 spent on it, and the same maker's next branch starts at none (2026-12-24: a maker whose first slice took three rounds was
-refused a critic on work none had judged). A branch carrying judged commits its repository's main line does not hold yet is
-the judged slice under another name (`_carrying`): a rename never resets the count. Where the maker's branch or the round's is
-unknown, the slice is the maker and the runs it handed off to (`relations.live`).
+refused a critic on work none had judged). A round is on the branch it judged: the one holding the commit its report names after
+JUDGED, else its maker's (2026-12-27: four branches cut from one unmerged base shared their rounds, three makers were refused a
+critic on work none had judged). A branch holding the judged commit, or one written on the judged branch, while the main line
+does not, is that slice under another name (`_placed`): a rename or a new cut never resets the count. Where the maker's branch or
+the round's is unknown, the slice is the maker and the runs it handed off to (`relations.live`).
 
 A round counts once its run reached a verdict (`track.verdict_of`: PASS, FAIL, PARTIAL, GO WITH …) or while it is still on it; one whose run ended with
 no verdict (killed, timed out, BLOCKED) judged nothing and is counted apart (`CriticCap.unjudged`, its own ceiling: a
@@ -29,20 +31,24 @@ and the work shipped unjudged.
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
-from galaius.agents.catalog.track import verdict_of
+from galaius.agents.catalog.track import PASSING, verdict_of
 from galaius.agents import registry as reg
 from galaius.agents.providers import PROVIDERS
 from galaius.agents.run_folder import quiet_git
 from galaius.config.settings import Config
 from galaius.config.settings import CriticCap
+
+if TYPE_CHECKING:
+    from galaius.agents.turns.handback import Report
 
 
 #: How much of a maker's saved conversation is read for the branch it works on (`artifact_of`): its end.
@@ -50,6 +56,9 @@ TRANSCRIPT_TAIL = 2 << 20
 #: The usual names of a repository's main line, here and on its remotes (`git for-each-ref` patterns): what a merged slice is on, beside
 #: the branch its main checkout sits on (a line of any name: 2026-12-24, one repository's « main » had stood still for four months).
 TRUNKS = ("refs/heads/main", "refs/heads/master", "refs/remotes/*/main", "refs/remotes/*/master", "refs/remotes/*/HEAD")
+#: What a critic's report says it judged (« JUDGED: <commit> on the copy … »), and the commits that line names.
+JUDGED = re.compile(r"\bJUDGED\b(.*)")
+COMMIT = re.compile(r"(?<![0-9a-zA-Z])[0-9a-f]{7,40}(?![0-9a-zA-Z])")
 
 
 class Round(BaseModel):
@@ -94,15 +103,14 @@ class CriticRounds(BaseModel):
 
     def _asks(self, role: str, maker: str) -> dict[str, list[Round]]:
         """Every ask of critic `role` on the slice `maker` works on, oldest first, its runs' entries by round (`Round.ask`):
-        those on its branch (`artifact_of`) or on commits it carries (`_carrying`); where its branch or the entry's is
-        unknown, those for any run whose hand-off chain ends where `maker`'s does."""
+        those that judged its branch (`artifact_of`, `_placed`); where its branch or the entry's is unknown, those for any run
+        whose hand-off chain ends where `maker`'s does."""
         live, ends, artifact = relations.live(maker), {}, artifact_of(maker)
         entries = [entry for entry in self._ledger() if entry.role == role]
-        carried = frozenset() if artifact is None else _carrying(artifact, entries)
+        placed = {} if artifact is None else _placed(artifact, entries)
         asks: dict[str, list[Round]] = {}
         for entry in entries:
-            if (entry.artifact == artifact or entry in carried if artifact is not None and entry.artifact is not None
-                    else ends.setdefault(entry.maker, relations.live(entry.maker)) == live):
+            if placed[entry] if entry in placed else ends.setdefault(entry.maker, relations.live(entry.maker)) == live:
                 asks.setdefault(entry.ask(), []).append(entry)
         return asks
 
@@ -197,16 +205,17 @@ def judged_by(entry: Round) -> bool:
     """Whether the run that took round `entry` is still on it or answered it with a verdict (`verdict_of`, BLOCKED
     none); a run that ended with no verdict — killed, timed out, BLOCKED — judged nothing. One with no record here counts:
     a lost record never frees a round."""
+    report = _answer(entry)
+    return report is None or report.pending or verdict_of(report.text) not in (None, "BLOCKED")
+
+
+def _answer(entry: Round) -> Report | None:
+    """What the run that took ask `entry` answered its asker, its latest answer; None with no record of it here."""
     # Read here: `handback` reads `messaging`, which reads this module.
     from galaius.agents.turns.handback import Report
 
     run = reg.get_run(entry.run_id)
-    if run is None:
-        return True
-    report = Report.of(run) if entry.asker is None else Report.answering(run, entry.asker)
-    if report.pending:
-        return True
-    return verdict_of(report.text) not in (None, "BLOCKED")
+    return None if run is None else Report.of(run) if entry.asker is None else Report.answering(run, entry.asker)
 
 
 def _open(asks: dict[str, list[Round]], asker: str, turn: str) -> str | None:
@@ -220,10 +229,7 @@ def _open(asks: dict[str, list[Round]], asker: str, turn: str) -> str | None:
 
 def _at_work(entry: Round) -> bool:
     """Whether the run that took ask `entry` is still on it: no answer to it yet."""
-    from galaius.agents.turns.handback import Report
-
-    run = reg.get_run(entry.run_id)
-    return run is not None and (Report.of(run) if entry.asker is None else Report.answering(run, entry.asker)).pending
+    return (report := _answer(entry)) is not None and report.pending
 
 
 def artifact_of(maker: str) -> str | None:
@@ -281,31 +287,144 @@ def _tip(artifact: str) -> str | None:
     return quiet_git(Path(git), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") or None
 
 
-def _carrying(artifact: str, entries: list[Round]) -> frozenset[Round]:
-    """Those of `entries` that judged, on another branch of `artifact`'s repository, a commit still off its main line (its main
-    checkout's HEAD, `TRUNKS`) that `artifact`'s branch holds: that branch renamed, or one cut from it before it was merged. None when git
-    answers nothing."""
-    git = artifact.partition("#")[0]
-    others = [entry for entry in entries if entry.artifact not in (None, artifact) and entry.artifact.partition("#")[0] == git]
-    repository = Path(git)
-    if not others or not (trunks := [*quiet_git(repository, "rev-parse", "--verify", "--quiet", "HEAD").split(),
-                                     *quiet_git(repository, "for-each-ref", "--format=%(refname)", *TRUNKS).split()]):
-        return frozenset()
+def _placed(artifact: str, entries: list[Round]) -> dict[Round, bool]:
+    """Whether each of `entries` judged the slice on branch `artifact`; one git cannot place, and whose own branch is unknown, is left
+    out. It did when the commit it judged (`_named`, else its branch's then) is off the main line (the main checkout's HEAD, `TRUNKS`)
+    and `artifact` holds it, or holds a commit written on the branch judged (`_Branch.wrote`): that branch renamed, or cut again. What
+    both only share, the base they were cut from or a branch merged into one, was judged on neither. Two exceptions. A round
+    of its own branch whose report names only commits of others is theirs. A slice that passed is closed (`_closed`)."""
+    repository = Path(artifact.partition("#")[0])
+    placed = {entry: entry.artifact == artifact for entry in entries if entry.artifact is not None}
+    trunks = [*quiet_git(repository, "rev-parse", "--verify", "--quiet", "HEAD").split(),
+              *quiet_git(repository, "for-each-ref", "--format=%(refname)", *TRUNKS).split()]
+    if not trunks or (tip := _tip(artifact)) is None:
+        return placed
+    # Only rounds taken since the first of its commits can have judged one, and a critic's report is the answer to its newest round.
+    since = min(map(int, quiet_git(repository, "log", "--format=%ct", tip, "--not", *trunks).split()), default=time.time())
+    answers = {entry: answer for entry in {entry.run_id: entry for entry in entries}.values()
+               if (entry.artifact == artifact or entry.at >= since) and (answer := _answer(entry)) is not None}
+    named = _named(repository, {entry: answer.text for entry, answer in answers.items()})
+    here = [entry for entry in entries if entry.artifact is not None and entry.artifact.partition("#")[0] == str(repository)]
+    branches = {place: _Branch.read(place) for place in {artifact, *(entry.artifact for entry in here if entry.artifact)}}
     # One written by a runtime that kept no commit: its branch as it is now.
-    judged = {place: commit for place in {(entry.artifact, entry.commit) for entry in others} if (commit := place[1] or _tip(place[0]))}
-    if (tip := _tip(artifact)) is None or not judged:
-        return frozenset()
-    # A judged commit git no longer holds is skipped, not an error.
-    lines = quiet_git(repository, "rev-list", "--ignore-missing", "--parents", tip, *set(judged.values()), "--not", *trunks).splitlines()
+    judged = {entry: [commit] for entry in here if (commit := entry.commit or branches[entry.artifact].tip)}
+    # A commit git no longer holds is skipped, not an error.
+    known = {commit for commits in (*judged.values(), *named.values()) for commit in commits} | {entry.commit for entry in here if entry.commit}
+    known |= {commit for branch in branches.values() for commit in branch.tips}
+    lines = quiet_git(repository, "rev-list", "--ignore-missing", "--parents", *known, "--not", *trunks).splitlines()
     unmerged = {commit: parents for commit, *parents in map(str.split, lines)}
-    held = _reached(tip, unmerged)
-    shared = {place for place, commit in judged.items() if held & _reached(commit, unmerged)}
-    return frozenset(entry for entry in others if (entry.artifact, entry.commit) in shared)
+    # What is live is no branch's: a report naming only that says nothing of the branch.
+    named = {entry: ahead for entry, commits in named.items() if (ahead := [commit for commit in commits if commit in unmerged])}
+    # Asked for its maker's branch as it was then, alone or inside another one (a candidate, a review branch, squashed or not): a round of both.
+    inside = {entry for entry in here if entry.commit and entry in named
+              and (entry.commit in _reached(named[entry], unmerged) or _same_files(repository, entry.commit, named[entry]))}
+    judged |= named | {entry: [entry.commit, *named[entry]] for entry in inside if entry.commit}
+    mine = _reached([branches[artifact].tip], unmerged)
+    past = _reached(branches[artifact].tips, unmerged)
+
+    def elsewhere(entry: Round) -> bool:
+        """Whether its report names commits of other branches, none of this one nor of one it was judged inside."""
+        commits = named.get(entry, []) if entry not in inside else []
+        return past.isdisjoint(commits) and any(quiet_git(repository, "for-each-ref", "--count=1", f"--contains={commit}", "refs/heads")
+                                                for commit in commits)
+
+    on: dict[str | None, list[tuple[Round, str]]] = {}   # by the branch it judged (None: not its maker's), what each judged
+    for entry in entries:
+        if entry.artifact == artifact:
+            placed[entry] = not elsewhere(entry)
+            continue
+        for commit in judged.get(entry, []):
+            home = entry.artifact if entry in here and branches[entry.artifact].made(commit, unmerged) else None
+            if commit in unmerged:
+                on.setdefault(home, []).append((entry, commit))
+        if entry.artifact is None and elsewhere(entry):
+            placed[entry] = False
+    for home, rounds in on.items():
+        passed, closed = (0.0, set()) if home is None else _closed(branches[artifact], branches[home], rounds, mine, unmerged, answers)
+        for entry, commit in rounds:
+            wrote = {commit} if home is None else branches[home].wrote(commit, unmerged)
+            if entry.at > passed and not mine.isdisjoint(wrote - closed):
+                placed[entry] = True
+    return placed
 
 
-def _reached(tip: str, parents: dict[str, list[str]]) -> set[str]:
-    """The commits of `parents` (each with its parents) reached from `tip`, itself included."""
-    reached, ahead = set(), [tip]
+def _named(repository: Path, reports: dict[Round, str]) -> dict[Round, list[str]]:
+    """The commits of `repository` each of `reports` says it JUDGED, in full; those naming none left out."""
+    said = {entry: COMMIT.findall(" ".join(JUDGED.findall(report))) for entry, report in reports.items()}
+    asked = {commit for commits in said.values() for commit in commits}
+    full = quiet_git(repository, "rev-list", "--no-walk", "--ignore-missing", *asked).split() if asked else []
+    found = {entry: [commit for commit in full if commit.startswith(tuple(commits))] for entry, commits in said.items() if commits}
+    return {entry: commits for entry, commits in found.items() if commits}
+
+
+def _same_files(repository: Path, commit: str, others: list[str]) -> bool:
+    """Whether one of `others` holds exactly the files `commit` does (its work squashed)."""
+    trees = quiet_git(repository, "rev-parse", *(f"{each}^{{tree}}" for each in (commit, *others))).split()
+    return trees[:1] != [] and trees[0] in trees[1:]
+
+
+def _closed(mine: _Branch, judged: _Branch, rounds: list[tuple[Round, str]], held: set[str], unmerged: dict[str, list[str]],
+            answers: dict[Round, Report]) -> tuple[float, set[str]]:
+    """When the slice on branch `judged` passed for branch `mine`, which holds `held`, and what had passed then: every critic of the
+    newest of its `rounds` whose commit `mine` holds said PASS, and `mine` is work of its own beside it: `judged` still there, that commit
+    merged into `mine`, never made on it (that slice under another name). (0, nothing) when it did not: its rounds are all `mine`'s too."""
+    entry, commit = max(((entry, commit) for entry, commit in rounds if commit in held), key=lambda each: each[0].at, default=(None, ""))
+    if entry is None or judged.tip is None or mine.cut is None or mine.made(commit, unmerged):
+        return 0.0, set()
+    panel = [answers.get(each) for each, _ in rounds if each.ask() == entry.ask()]
+    if any(answer is None or answer.pending or verdict_of(answer.text) not in PASSING for answer in panel):
+        return 0.0, set()
+    return entry.at, _reached([commit], unmerged)
+
+
+class _Branch(BaseModel):
+    """What git keeps of one branch (`artifact_of`): its commit, None once deleted; each one it was at (its reflog), newest first."""
+
+    model_config = ConfigDict(frozen=True)
+
+    tip: str | None
+    moves: list[tuple[str, str]]   # (commit, what moved it there)
+
+    @classmethod
+    def read(cls, artifact: str) -> Self:
+        git, _, branch = artifact.partition("#")
+        tip = _tip(artifact)
+        lines = "" if tip is None else quiet_git(Path(git), "reflog", "show", "--format=%H %gs", f"refs/heads/{branch}", "--")
+        return cls(tip=tip, moves=[(commit, said) for commit, _, said in (line.partition(" ") for line in lines.splitlines())])
+
+    @property
+    def tips(self) -> list[str]:
+        return [commit for commit in dict.fromkeys((self.tip, *(commit for commit, _ in self.moves))) if commit]
+
+    @property
+    def cut(self) -> str | None:
+        """The commit it was cut from; None: its beginning is not kept."""
+        return self.moves[-1][0] if self.moves and self.moves[-1][1].startswith("branch: Created from") else None
+
+    def made(self, commit: str, unmerged: dict[str, list[str]]) -> bool:
+        """Whether `commit` was made on this branch, or may have been (the branch is gone): it was there, or is on its own line, never
+        brought by a merge alone."""
+        return self.tip is None or commit in self.tips or commit in _line(self.tip, unmerged)
+
+    def wrote(self, tip: str, unmerged: dict[str, list[str]]) -> set[str]:
+        """The commits of `unmerged` up to `tip` written on this branch, or that it was moved forward to: neither those it was cut from
+        nor those a merge brought; every one where its beginning is not kept, or nothing was written on it yet."""
+        own = set() if self.cut is None else {*_line(tip, unmerged)} - _reached([self.cut], unmerged)
+        return own or _reached([tip], unmerged)
+
+
+def _line(tip: str, parents: dict[str, list[str]]) -> list[str]:
+    """The commits of `parents` from `tip` back, by the first parent of each: those of its branch, not those its merges brought."""
+    line, commit = [], tip
+    while commit in parents:
+        line.append(commit)
+        commit = next(iter(parents[commit]), "")
+    return line
+
+
+def _reached(tips: list[str], parents: dict[str, list[str]]) -> set[str]:
+    """The commits of `parents` (each with its parents) reached from `tips`, themselves included."""
+    reached, ahead = set(), [*tips]
     while ahead:
         if (commit := ahead.pop()) in parents and commit not in reached:
             reached.add(commit)

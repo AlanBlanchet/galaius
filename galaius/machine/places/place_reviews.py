@@ -1,6 +1,6 @@
 """Write after review: writes into a `write_on_review` folder land in a staging copy held by the
-runner, never in the folder; the owner reads the diff and accepts it ON THE PC by its digest; the
-PC then applies exactly that diff.
+runner, never in the folder; the owner reads the diff and accepts it by its digest, on the PC or on
+the web (`places.PlaceDesk.keep`: only what the web can show whole); the PC then applies exactly that diff.
 
 One review = `<root>/<id>/`: `meta.json` (place, origin, run), `base.json` (sha256 of each file as
 it was when staged: the diff is the writer's changes, never someone else's edit made meanwhile) and
@@ -15,19 +15,21 @@ import json
 import os
 import shutil
 import stat
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import ClassVar, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
 
-from galaius_core import MachinePlaceReview, MachineReviewFile
+from galaius_core import MachinePlaceReview, MachineReviewFile, ReviewRefusal, ReviewRefused
+from galaius_core.workflows.contracts import IMAGE_TYPES, image_type
 
 from galaius.account.holdings import AccountHoldings
 from galaius.agents import registry as reg
 from galaius.host.pinned_directory import PinnedDirectory
-from galaius.isolation.fence import STEERING
+from galaius.isolation.fence import INSTRUCTIONS, STEERING
 from galaius.machine.places.levels import NEVER_GRANTABLE
 from galaius.host.paths import UserPaths
 
@@ -81,6 +83,18 @@ def _live(folder: Path, relative: str) -> str | None:
         return sha.hexdigest()
 
 
+def _bytes(folder: Path, relative: str) -> bytes | None:
+    """The bytes of `relative` in `folder`, reached without a link; None when it is absent, a link or no plain file."""
+    parts = relative.split("/")
+    try:
+        with PinnedDirectory.open(folder, *parts[:-1]) as pinned:
+            descriptor = pinned.file(parts[-1], os.O_RDONLY | PinnedDirectory.NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(descriptor, "rb") as stream:
+        return stream.read() if stat.S_ISREG(os.fstat(stream.fileno()).st_mode) else None
+
+
 class Manifest(BaseModel):
     """What a review would apply: (path, change, new sha256, base sha256) per file, sorted."""
 
@@ -92,9 +106,102 @@ class Manifest(BaseModel):
     #: The new bytes of each added / changed file, read once with their digest (`manifest(keep=True)`).
     contents: dict[str, bytes] = {}
 
+    @property
+    def runs_by_itself(self) -> tuple[str, ...]:
+        """The files an editor, git or an agent runs or obeys later, outside any fence."""
+        return tuple(key for key, *_ in self.entries if any(part.casefold() in STEERING | INSTRUCTIONS for part in key.split("/")))
+
     def digest(self, review_id: UUID, place: str) -> str:
         canonical = json.dumps({"id": str(review_id), "place": place, "entries": [list(entry) for entry in self.entries]}, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+#: What a file that is not text may be and still be kept by who reads only its name and size: by its suffix AND its first
+#: bytes, a kind that is opened, never run (a script with one NUL byte in it runs all the same).
+OPENED_ONLY: tuple[tuple[tuple[str, ...], bytes], ...] = (((".pdf",), b"%PDF-"), ((".docx", ".xlsx", ".pptx"), b"PK\x03\x04"))
+
+
+def _opened_only(name: str, data: bytes) -> bool:
+    suffix = PurePosixPath(name).suffix.lower()
+    kind = image_type(data)
+    return any(kind == found and suffix in suffixes for suffixes, found, _ in IMAGE_TYPES) or any(suffix in suffixes and data.startswith(start) for suffixes, start in OPENED_ONLY)
+
+
+class FileText(BaseModel):
+    """A file as the lines someone reads: only a line feed ends one, so any other character some program ends a line at (a lone
+    carriage return, U+2028) stays in it, and so does a byte that is not UTF-8 (`shown`). Two files of the same lines, the same
+    `windows` and the same `closed` are the same bytes."""
+
+    model_config = ConfigDict(frozen=True)
+    lines: tuple[str, ...]
+    #: Every line ends with a carriage return and a line feed: said once, not at each line.
+    windows: bool = False
+    #: The last line ends with a line feed.
+    closed: bool = False
+
+    @classmethod
+    def of(cls, data: bytes) -> "FileText | None":
+        """None: not text. A NUL byte alone says so (UTF-16 holds some: what a shell would run of it is not what it reads as)."""
+        if b"\0" in data:
+            return None
+        text = data.decode(errors="surrogateescape")
+        windows = text.count("\r") == text.count("\n") == text.count("\r\n") > 0
+        if windows:
+            text = text.replace("\r\n", "\n")
+        return cls(lines=tuple(text.removesuffix("\n").split("\n")) if text else (), windows=windows, closed=text.endswith("\n"))
+
+    @staticmethod
+    def shown(line: str) -> str:
+        return line.encode(errors="surrogateescape").decode(errors="backslashreplace")
+
+
+class Compared(difflib.SequenceMatcher):
+    """What changed between two texts, for at most `work` pairs of lines compared: past it, all that stands between the lines
+    both start with and those both end with is one change. Every changed line is there either way."""
+
+    def __init__(self, before: Sequence[str], after: Sequence[str], work: int) -> None:
+        shortest = min(len(before), len(after))
+        top = next((at for at in range(shortest) if before[at] != after[at]), shortest)
+        tail = next((at for at in range(shortest - top) if before[-1 - at] != after[-1 - at]), shortest - top)
+        old, new = before[top:len(before) - tail], after[top:len(after) - tail]
+        self.work = len(old) * len(new)
+        if self.work <= work:
+            middle = [(tag, *(place + top for place in places)) for tag, *places in difflib.SequenceMatcher(None, old, new).get_opcodes()]
+        else:
+            self.work, middle = 0, [("replace", top, top + len(old), top, top + len(new))]
+        same = [("equal", 0, top, 0, top)] if top else []
+        rest = [("equal", len(before) - tail, len(before), len(after) - tail, len(after))] if tail else []
+        self.found = [*same, *middle, *rest]
+
+    def get_opcodes(self) -> list[tuple[str, int, int, int, int]]:
+        return self.found
+
+
+def _unified(key: str, before: Sequence[str], after: Sequence[str], compared: Compared) -> Iterator[str]:
+    """The unified diff of `key`, as `difflib.unified_diff` writes it."""
+    def span(start: int, stop: int) -> str:
+        length = stop - start
+        return f"{start + 1}" if length == 1 else f"{start + (length > 0)},{length}"
+    for position, group in enumerate(compared.get_grouped_opcodes(3)):
+        if not position:
+            yield from (f"--- a/{key}", f"+++ b/{key}")
+        yield f"@@ -{span(group[0][1], group[-1][2])} +{span(group[0][3], group[-1][4])} @@"
+        for tag, old, old_end, new, new_end in group:
+            if tag == "equal":
+                yield from (" " + line for line in before[old:old_end])
+                continue
+            yield from ("-" + line for line in before[old:old_end])
+            yield from ("+" + line for line in after[new:new_end])
+
+
+class Shown(BaseModel):
+    """A review as whoever reads it gets it."""
+
+    model_config = ConfigDict(frozen=True)
+    lines: tuple[str, ...]
+    files: tuple[MachineReviewFile, ...]
+    #: The web can show every file and every line of it, through its pages.
+    whole: bool
 
 
 class PlaceReviews(BaseModel):
@@ -108,6 +215,15 @@ class PlaceReviews(BaseModel):
     #: Files one review lists; diff lines one read carries.
     LISTED: ClassVar[int] = 500
     DIFF_LINES: ClassVar[int] = 4000
+    #: The longest line the web shows: a longer one is cut there, so the web never accepts its review.
+    LINE: ClassVar[int] = 2000
+    #: Characters one read carries (12 bytes each at most on the wire: the server's link takes a 16 MiB message).
+    PAGE: ClassVar[int] = 1_000_000
+    #: The most text the web shows of one review (bytes, lines; before and after together). Past it nothing is compared for the web.
+    TEXT: ClassVar[int] = 4 << 20
+    TEXT_LINES: ClassVar[int] = 50_000
+    #: Pairs of lines one review's files are compared by, all together (`Compared`).
+    WORK: ClassVar[int] = 2_000_000
 
     @classmethod
     def default(cls) -> "PlaceReviews":
@@ -206,7 +322,7 @@ class PlaceReviews(BaseModel):
                 raise FileNotFoundError(review_id)
             return json.loads((self.root / str(review_id) / "meta.json").read_text())
         except (OSError, ValueError):
-            raise PermissionError("no such review on this PC (already accepted or discarded)") from None
+            raise ReviewRefused("gone", "no such review on this PC (already accepted or discarded)") from None
 
     def place(self, review_id: UUID) -> str:
         """The folder (its place path) a review writes into."""
@@ -242,7 +358,10 @@ class PlaceReviews(BaseModel):
                     continue
                 if NEVER_GRANTABLE.refusal(tuple(part for part in key.split("/") if not part.startswith(".")), None) is not None:
                     blocked = blocked or f"{key}: credential stores are never written"
-                data = (Path(current) / name).read_bytes()
+                # Opened link-free: what it is now may no longer be what `facts` says.
+                if (data := _bytes(tree, key)) is None:
+                    blocked = blocked or f"{key} is not a plain file"
+                    continue
                 new, old = hashlib.sha256(data).hexdigest(), base.get(key)
                 if old is None or new != old:
                     entries.append((key, "added" if old is None else "changed", new, old))
@@ -276,38 +395,79 @@ class PlaceReviews(BaseModel):
                 reviews.append(self._review(meta, manifest))
         return tuple(reviews)
 
-    def read(self, review_id: UUID, folder: Path, limit: int | None = DIFF_LINES) -> tuple[MachinePlaceReview, tuple[str, ...]]:
-        """The review and its unified diff against what was staged (binary files named only), cut
-        after `limit` lines (None: whole, as the PC shows it before an accept)."""
-        meta, manifest = self._meta(review_id), self.manifest(review_id)
-        tree, lines = self.root / str(review_id) / "tree", []
-        for key, change, _, _ in manifest.entries:
-            after = (tree / key).read_bytes() if change != "deleted" else b""
-            before = (folder / key).read_bytes() if change != "added" and (folder / key).is_file() else b""
-            try:
-                lines += difflib.unified_diff(before.decode().splitlines(), after.decode().splitlines(), f"a/{key}", f"b/{key}", lineterm="")
-            except UnicodeDecodeError:
+    def _diff(self, manifest: Manifest, folder: Path, web: bool) -> Shown:
+        """The unified diff of `manifest` (read with `keep`: the lines come from the bytes its digest covers) against the
+        folder as it is, and each file with its size and whether it is text. `web`: no lines past what the web shows."""
+        pairs = [(key, change, (_bytes(folder, key) or b"") if change != "added" else b"", manifest.contents.get(key, b"")) for key, change, _, _ in manifest.entries]
+        fits = sum(len(before) + len(after) for _, _, before, after in pairs if b"\0" not in after) <= self.TEXT \
+            and sum(before.count(b"\n") + after.count(b"\n") for _, _, before, after in pairs if b"\0" not in after) <= self.TEXT_LINES
+        whole, work = fits and len(pairs) <= self.LISTED, self.WORK
+        lines, files = [], []
+        for key, change, before, after in pairs:
+            binary = b"\0" in (before if change == "deleted" else after)
+            files.append(MachineReviewFile(path=key, change=change, size=len(before if change == "deleted" else after), binary=binary))
+            if binary:
                 lines.append(f"Binary file {key} {change}")
-            if limit is not None and len(lines) >= limit:
-                lines = [*lines[:limit], "… diff cut here: read it whole on the PC (galaius machine review)"]
-                break
-        return self._review(meta, manifest), tuple(line[:2000] for line in lines)
+                whole = whole and (change == "deleted" or _opened_only(key, after))
+                continue
+            if web and not fits:
+                continue
+            old, new = FileText.of(before), FileText.of(after)
+            assert new is not None
+            if old is None:
+                lines.append(f"{key} was not text")
+                old = FileText(lines=())
+            compared = Compared(old.lines, new.lines, work)
+            work -= compared.work
+            lines += map(FileText.shown, _unified(key, old.lines, new.lines, compared))
+            # Said beside the lines too: they are the same bytes only with the same endings.
+            if change == "changed" and old.lines and new.lines and (old.windows, old.closed) != (new.windows, new.closed):
+                lines.append(f"Line endings of {key} changed")
+            elif new.windows and not old.windows:
+                lines.append(f"Lines of {key} end the Windows way")
+        return Shown(lines=tuple(lines), files=tuple(files), whole=whole and all(len(line) <= self.LINE for line in lines))
 
-    def accept(self, review_id: UUID, digest: str, folder: Path) -> MachinePlaceReview:
-        """Apply exactly the diff whose digest the owner read, or nothing (see module docstring)."""
+    def read(self, review_id: UUID, folder: Path, limit: int | None = DIFF_LINES, after: int = 0) -> tuple[MachinePlaceReview, tuple[str, ...], int | None]:
+        """The review, a page of its unified diff (`limit` lines from line `after`; None: all of it, as the PC shows it before
+        an accept; a file that is not text is named only) and the next page's `after` (None: the diff ends here)."""
+        meta, manifest = self._meta(review_id), self.manifest(review_id, keep=True)
+        shown = self._diff(manifest, folder, web=limit is not None)
+        review = self._review(meta, manifest).model_copy(update={"files": shown.files[:self.LISTED], "whole": shown.whole, "runs_by_itself": bool(manifest.runs_by_itself)})
+        if limit is None:
+            return review, shown.lines[after:], None
+        page, room = [], self.PAGE
+        for line in shown.lines[after:after + limit]:
+            if page and len(line) > room:
+                break
+            page.append(line[:self.LINE])
+            room -= len(page[-1])
+        end = after + len(page)
+        return review, tuple(page), end if end < len(shown.lines) else None
+
+    def accept(self, review_id: UUID, digest: str, folder: Path, *, web: bool = False) -> MachinePlaceReview:
+        """Apply exactly the diff whose digest the owner read, or nothing (`ReviewRefused`; see module docstring). `web`: he
+        read it on the web, which never accepts what it cannot show whole, nor a file that runs later by itself."""
         # Bytes read once: what is written below is what this digest covers, whatever the copy
         # holds by then (its agent may still reach it).
         meta, manifest = self._meta(review_id), self.manifest(review_id, keep=True)
         review = self._review(meta, manifest)
         if review.state != "ready":
-            raise PermissionError(f"this review cannot be applied now ({review.state}{': ' + review.reason if review.reason else ''})")
+            raise ReviewRefused(review.state, f"this review cannot be applied now ({review.state}{': ' + review.reason if review.reason else ''})")
         if digest != review.digest:
-            raise PermissionError("the digest differs from this review's: read it again (galaius machine reviews) before accepting")
-        stale = [key for key, change, new, old in manifest.entries if _live(folder, key) not in ({old} if change != "added" else {None, new})]
+            raise ReviewRefused("digest", "the digest differs from this review's: read it again (galaius machine reviews) before accepting")
+        if web and (runs := manifest.runs_by_itself):
+            raise ReviewRefused("runs_by_itself", f"{', '.join(runs[:5])}: an editor, git or an agent runs it later; accept this review on the PC")
+        if web and not self._diff(manifest, folder, web=True).whole:
+            raise ReviewRefused("not_whole", "the web cannot show all of this review (too long, or a file that is neither text nor one that is only opened); accept it on the PC")
+        # A file already as the review leaves it is done: an accept cut halfway is finished by the next one.
+        stale = [key for key, change, new, old in manifest.entries if _live(folder, key) not in ({None, new} if change == "added" else {old, new})]
         if stale:
-            raise PermissionError(f"{', '.join(stale[:5])} changed since the review was made: nothing applied; discard it and ask again")
+            raise ReviewRefused(ReviewRefusal(reason="folder_changed", file=stale[0]),
+                                f"{', '.join(stale[:5])} changed since the review was made: nothing applied; discard it and ask again")
         for key, change, _, _ in manifest.entries:
             parts = key.split("/")
+            if change == "deleted" and _live(folder, key) is None:
+                continue
             with PinnedDirectory.open(folder, *parts[:-1], create=change != "deleted") as pinned:
                 if change == "deleted":
                     pinned.unlink(parts[-1])
