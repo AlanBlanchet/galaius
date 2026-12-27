@@ -367,12 +367,12 @@ def test_a_name_no_answer_can_carry_blocks_its_review_alone(folder: Path, review
     _, other = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
     (other / "a.txt").write_text("edited")
     review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
-    target = Path(os.fsdecode(os.fsencode(tree) + b"/" + name))
     try:
+        target = Path(os.fsdecode(os.fsencode(tree) + b"/" + name))
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("new")
-    except OSError:
-        pytest.skip("this disk takes no such name")
+    except (OSError, UnicodeDecodeError):
+        pytest.skip("this system takes no such name")
     assert {str(review.id) == str(review_id): review.state for review in reviews.list()} == {True: "blocked", False: "ready"}
     review, lines, _ = reviews.read(review_id, folder)
     json.dumps([review.model_dump(mode="json"), lines], ensure_ascii=False).encode()

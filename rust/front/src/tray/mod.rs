@@ -558,23 +558,23 @@ mod tests {
 
     fn words() -> Words {
         let said = r#"{"shown":{"connected":"On","working":"","reconnecting":"Back soon","paused":"Paused","refused":"Sign in","off":"Off"},
-            "working":["{n} agent","{n} agents"],"actions":{"open":"Open","pause":"Pause","resume":"Resume","start":"Start","quit":"Quit"},"update":"Update"}"#;
+            "working":["{n} agent","{n} agents"],"actions":{"open":"Open","screen":"Screen sharing","pause":"Pause","resume":"Resume","start":"Start","quit":"Quit"},"update":"Update"}"#;
         serde_json::from_str(said).unwrap()
     }
 
     #[test]
     fn each_state_shows_its_word_and_only_the_rows_it_can_do() {
-        use Act::{Open, Pause, Quit, Resume, Start};
-        for (link, runs, alive, update, shown, first, acts) in [
-            ("connected", 0, true, false, Shown::Connected, "pc · On", &[None, Some(Open), Some(Pause), Some(Quit)][..]),
-            ("connected", 1, true, true, Shown::Working, "pc · 1 agent", &[None, Some(Open), Some(Pause), None, Some(Quit)]),
-            ("connected", 3, true, false, Shown::Working, "pc · 3 agents", &[None, Some(Open), Some(Pause), Some(Quit)]),
-            ("connected", 3, false, true, Shown::Off, "pc · Off", &[None, Some(Open), Some(Start), Some(Quit)]),
-            ("reconnecting", 3, true, false, Shown::Reconnecting, "pc · Back soon", &[None, Some(Open), Some(Pause), Some(Quit)]),
-            ("paused", 0, true, false, Shown::Paused, "pc · Paused", &[None, Some(Open), Some(Resume), Some(Quit)]),
-            ("refused", 0, false, false, Shown::Refused, "pc · Sign in", &[None, Some(Open), Some(Quit)]),
+        use Act::{Open, Pause, Quit, Resume, Screen, Start};
+        for (link, runs, alive, update, screen, shown, first, acts) in [
+            ("connected", 0, true, false, false, Shown::Connected, "pc · On", &[None, Some(Open), Some(Pause), Some(Quit)][..]),
+            ("connected", 1, true, true, true, Shown::Working, "pc · 1 agent", &[None, Some(Open), Some(Screen), Some(Pause), None, Some(Quit)]),
+            ("connected", 3, true, false, false, Shown::Working, "pc · 3 agents", &[None, Some(Open), Some(Pause), Some(Quit)]),
+            ("connected", 3, false, true, true, Shown::Off, "pc · Off", &[None, Some(Open), Some(Start), Some(Quit)]),
+            ("reconnecting", 3, true, false, false, Shown::Reconnecting, "pc · Back soon", &[None, Some(Open), Some(Pause), Some(Quit)]),
+            ("paused", 0, true, false, true, Shown::Paused, "pc · Paused", &[None, Some(Open), Some(Screen), Some(Resume), Some(Quit)]),
+            ("refused", 0, false, false, true, Shown::Refused, "pc · Sign in", &[None, Some(Open), Some(Quit)]),
         ] {
-            let said = format!(r#"{{"link":"{link}","runs":{runs},"update_waiting":{update},"pc":"pc","page":"https://x/#data","version":"1"}}"#);
+            let said = format!(r#"{{"link":"{link}","runs":{runs},"update_waiting":{update},"screen":{screen},"pc":"pc","page":"https://x/#data","version":"1"}}"#);
             let view = words().view(&serde_json::from_str(&said).unwrap(), alive, 7);
             assert_eq!((view.shown, view.rows[0].0.as_str()), (shown, first));
             assert_eq!(view.rows.iter().map(|(_, act)| *act).collect::<Vec<_>>(), acts, "{link} {alive}");
