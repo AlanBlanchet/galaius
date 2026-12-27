@@ -138,11 +138,16 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     cannot leave that watch running (macOS, Windows), the id comes after it.
     --fence names a file holding what the run's OS fence is built from (`galaius.isolation.fence.FenceSpec`
     JSON); every turn builds it again from the machine's levels. The machine runner writes it.
-    The role's relation to the caller's (its `relations`) decides where the task goes: `1-N` (the default) starts a new
-    run every time; `N-1` gives it to the role's run on this PC / of this project as its next turn (its context intact,
-    queued behind its turn while it works) and print its id, and refuses a second beside a live one; `N-N` gives it to
-    an idle run of the role in the conversation; past its `max_live` runs at once, or from a role it does not name, the
-    spawn is refused. --fresh starts a new one instead of handing it over, never a second `N-1` run beside a live one. --single keeps ONE agent of the role in the conversation (a job queue's worker): one at work is queued
+    The role's relation to the caller's (its `relations`) decides where the task goes: `1-N` (the default) gives it to an
+    idle run of the role in the conversation, whose context is not too full, as its next turn, and starts another beside
+    one at work; a check does so only for work it has read. `N-1` gives it to the role's run on this PC / of this project
+    (its context intact, queued behind its turn while it works), and refuses a second beside a live one; `N-N` gives it to
+    a run of the role in the conversation, at work or not. The id of the run that took it is printed; past the role's
+    `max_live` runs at once, or from a role it does not name, the spawn is refused. --fresh asks for a new one: at your own
+    terminal it starts; from an agent, when the one there is at work, too full, unfit, worked on other files than the task
+    names, or is a check that has not read them, the reason kept on the new run's record; never a second `N-1` run
+    beside a live one.
+    --single keeps ONE agent of the role in the conversation (a job queue's worker): one at work is queued
     the task behind its turn instead of another started beside it, and every other one of the role not at work is
     forgotten (`agents clear`) once the task is handed over or its run started (one queued for a place keeps them).
     --for names the run of this computer (full or short id) the task is asked for (an operator passing on its ask: the
