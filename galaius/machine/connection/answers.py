@@ -158,7 +158,7 @@ class Answers(Runs):
                     if (task := asyncio.current_task()) is not None:
                         task.add_done_callback(lambda _, key=request.id, answer=answered: self._release(key, answer))
             current = self._current_config(config)
-            if request.feature == PcFeature.SCREEN:
+            if request.feature in {PcFeature.SCREEN, PcFeature.SCREEN_OFF}:
                 answer = await self._screen(current).answer(request, lambda message: socket.send(json.dumps(message)))
                 await socket.send(json.dumps({"type": "agent_answer", "result": answer.model_dump(mode="json")}))
                 return

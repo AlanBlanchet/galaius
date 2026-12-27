@@ -25,6 +25,7 @@ from galaius_core import (
     ScreenEnded,
     ScreenFrame,
     ScreenOpened,
+    ScreenOffRequest,
     ScreenOpenRequest,
     ScreenReadiness,
     ScreenSealed,
@@ -189,12 +190,21 @@ class ScreenDesk:
         self.make_session = session
         self.live: LiveScreen | None = None
 
-    async def answer(self, request: ScreenStatusRequest | ScreenOpenRequest, send: Send) -> MachineAgentAnswer:
+    async def answer(self, request: ScreenStatusRequest | ScreenOffRequest | ScreenOpenRequest, send: Send) -> MachineAgentAnswer:
         """The PC's answer to one relayed request. A refusal (`ScreenRefused`, its typed reason) is raised to the runner's
         one handler of every machine request (`MachineRunner`, `ANSWERED_REFUSALS`), which answers it."""
         if isinstance(request, ScreenOpenRequest):
             return MachineAgentAnswer(request_id=request.id, screen_opened=await self._open(request, send))
+        if isinstance(request, ScreenOffRequest):
+            await self._off()
         return MachineAgentAnswer(request_id=request.id, screen=await asyncio.to_thread(self.readiness))
+
+    async def _off(self) -> None:
+        """Sharing off as its owner asked from the web; a live view ends now, never at its next look at the switch."""
+        off = await asyncio.to_thread(self.switch.close)
+        logger.warning("screen sharing turned off from the web")
+        if off.reason is not None:
+            await self.close_all(ScreenEnd(off.reason, off.why))
 
     def readiness(self) -> ScreenReadiness:
         unsupported, monitors, trust = "", (), ScreenTrust()
@@ -213,7 +223,7 @@ class ScreenDesk:
             unsupported = unsupported or str(refused)
         live = self.live
         return ScreenReadiness(allowance=self.switch.read(), monitors=monitors, viewing=live is not None, unsupported=unsupported,
-                               stats=live.session_view.stats if live is not None else None, passkeys=trust.trusted, pending=len(trust.pending),
+                               stats=live.session_view.stats if live is not None else None, passkeys=trust.trusted, pending=len(trust.pending), off_from_web=True,
                                identity=self.identity.public, origin=self.gate.origin, rp_id=self.gate.rp_id)
 
     async def _open(self, request: ScreenOpenRequest, send: Send) -> ScreenOpened:

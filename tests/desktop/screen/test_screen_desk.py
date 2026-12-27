@@ -18,6 +18,7 @@ from galaius_core import (
     MachineRef,
     ScreenAllowance,
     ScreenOffer,
+    ScreenOffRequest,
     ScreenOpenRequest,
     ScreenRefusal,
     ScreenSealed,
@@ -149,6 +150,23 @@ async def test_a_view_session_takes_no_act_and_a_newer_open_replaces_it(desk) ->
     with pytest.raises(ScreenRefused) as refused:
         await desk.answer(_request(ScreenOpenRequest, offer=text, assertion=stranger.assert_(text, new=True), viewer="Alan"), relay.send)
     assert refused.value.refusal == ScreenRefusal(reason="passkey_new") and "galaius screen trust" in str(refused.value)
+
+
+async def test_off_from_the_web_ends_the_view_now_and_only_ever_closes(desk) -> None:
+    relay, phone = Relay(), SoftPasskey()
+    _, opened = await _open(desk, relay, phone, new=True)
+    said = await desk.answer(_request(ScreenOffRequest), relay.send)
+    assert desk.live is None and said.screen.off_from_web and not said.screen.viewing
+    assert not said.screen.allowance.live() and said.screen.allowance.reason == "off_from_web"
+    _, ended = await relay.next("screen_ended")
+    assert ended["session"] == str(opened.session) and ended["reason"] == "off_from_web"
+    text = Viewer().offer(mode="view", minutes=10)
+    with pytest.raises(ScreenRefused):
+        await desk.answer(_request(ScreenOpenRequest, offer=text, assertion=phone.assert_(text), viewer="Alan"), relay.send)
+    # An off said at this computer keeps its own reason; the same request again closes again and turns nothing on.
+    desk.switch.turn_off("Stop was pressed", "stopped_here")
+    for _ in range(2):
+        assert (await desk.answer(_request(ScreenOffRequest), relay.send)).screen.allowance == ScreenAllowance(reason="stopped_here", why="Stop was pressed")
 
 
 async def test_a_session_ends_when_its_signed_minutes_are_over(desk, monkeypatch) -> None:
