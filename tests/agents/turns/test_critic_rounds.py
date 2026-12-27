@@ -284,6 +284,7 @@ def test_a_fourth_round_after_three_verdicts_is_refused_however_the_maker_asks(m
     ("the-judged-branch-renamed", True),
     ("a-new-branch-on-the-judged-commits", True),
     ("a-new-branch-on-part-of-the-judged-commits", True),
+    ("a-new-branch-on-part-of-the-judged-commits-the-judged-one-deleted", True),
     ("a-new-branch-once-the-judged-one-is-merged", False),
     ("a-new-branch-once-the-judged-one-is-on-the-remotes-main", False),
 ])
@@ -319,6 +320,11 @@ def test_a_slice_inherits_the_rounds_of_its_own_branch_only(member, inherits, as
         case "a-new-branch-on-part-of-the-judged-commits":
             folder = _worktree(tmp_path, "next", "slice~1")
             _commit(folder, "other")
+        case "a-new-branch-on-part-of-the-judged-commits-the-judged-one-deleted":
+            folder = _worktree(tmp_path, "next", "slice~1")
+            _commit(folder, "other")
+            _git(tmp_path / "repository", "worktree", "remove", "--force", str(judged))
+            _git(tmp_path / "repository", "branch", "-q", "-D", "slice")
         case "a-new-branch-once-the-judged-one-is-merged":
             _git(tmp_path / "repository", "merge", "-q", "--no-ff", "-m", "land it", "slice")
             folder = _worktree(tmp_path, "next", "slice")
@@ -348,3 +354,146 @@ def test_a_branch_nobody_can_name_falls_back_on_the_makers_hand_offs(unknown, tm
     rounds = CriticRounds.here()
     assert len(rounds.spent("visual-critic", IDS["eng"])) == 1 and rounds.spent("visual-critic", IDS["eng2"]) == []
     assert relations.succeed(IDS["eng"], IDS["eng2"]) and len(rounds.spent("visual-critic", IDS["eng2"])) == 1
+
+
+def _head(folder) -> str:
+    return subprocess.run(("git", "-C", str(folder), "rev-parse", "HEAD"), check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _judging(maker: str, folder, *rounds: tuple[str, str]) -> None:
+    """`maker`, on the branch of `folder`, has each critic run of `rounds` answer once: (name, last words)."""
+    _on_branch(maker, folder)
+    for name, said in rounds:
+        _spawned(name, parent=maker, for_run=None)
+        _ends(name, said)
+
+
+def _count(maker: str, folder) -> int:
+    """How many rounds count for `maker`'s work on the branch of `folder`, the refusal agreeing with it."""
+    _on_branch(maker, folder)
+    spent = len(CriticRounds.here().spent("visual-critic", IDS[maker]))
+    assert (_ask("visual-critic", parent=maker, for_run=maker) is None) == (spent < CriticRounds.here().cap.rounds)
+    return spent
+
+
+@pytest.mark.parametrize("member", ["cut-from-the-same-base", "merged-into-the-judged-one", "the-base-itself"])
+def test_a_round_on_a_sibling_branch_is_no_round_of_this_one(member, tmp_path):
+    """2026-12-27: four branches cut from one base not merged yet; three rounds on two of them refused a critic to the makers of
+    the others, whose work no critic had judged. Sharing the base, or being merged into the judged branch, is not being judged."""
+    base = _worktree(tmp_path, "base")
+    _commit(base, "shared", "shared2")
+    cards, mine = _worktree(tmp_path, "cards", "base"), _worktree(tmp_path, "mine", "base")
+    _commit(mine, "mine1")
+    if member == "merged-into-the-judged-one":
+        _git(cards, "merge", "-q", "--no-ff", "-m", "take mine", "mine")
+    _commit(cards, "cards1")
+    for name in ("lead", "eng", "eng2"):
+        _run(name)
+    _judging("eng", cards, *((name, f"FAIL: row 1.\nJUDGED: {_head(cards)}") for name in ("p1", "p2", "p3")))
+    assert _count("eng2", base if member == "the-base-itself" else mine) == 0
+    assert _count("eng", cards) == 3
+
+
+@pytest.mark.parametrize("member, counted", [
+    ("beside-the-judged-one-and-took-its-passed-commit", 0),
+    ("cut-from-that-one", 0),
+    ("beside-the-judged-one-its-last-verdict-a-fail", 3),
+    ("cut-from-the-passed-commit", 3),
+    ("cut-elsewhere-then-moved-forward-to-it", 3),
+    ("beside-the-judged-one-since-deleted", 3),
+])
+def test_rounds_on_a_passed_slice_are_not_those_of_the_next_one_built_beside_it(member, counted, tmp_path):
+    """2026-12-27: a maker's second slice, on its own branch, merged the first once its third round passed: refused a critic
+    none had given it. The first slice under another name (cut from its judged commit) keeps the count, passed or not."""
+    first = _worktree(tmp_path, "first")
+    _commit(first, "one")
+    beside = _worktree(tmp_path, "beside", "first")
+    _run("lead")
+    _run("eng", parent="lead")
+    for name, said in (("p1", "PASS"), ("p2", "FAIL: row 2."), ("p3", "FAIL: row 3." if "fail" in member else "PASS, nothing blocking.")):
+        _commit(first, f"for-{name}") if name != "p1" else None
+        _judging("eng", first, (name, f"{said}\nJUDGED: {_head(first)}"))
+    if member == "cut-from-the-passed-commit":
+        folder = _worktree(tmp_path, "again", "first")
+    elif member == "cut-elsewhere-then-moved-forward-to-it":
+        folder = _worktree(tmp_path, "again")
+        _git(folder, "merge", "-q", "--ff-only", "first")
+    else:
+        _git(beside, "merge", "-q", "--no-ff", "-m", "take the first", "first")
+        folder = beside
+    _commit(folder, "own")
+    if member == "cut-from-that-one":
+        folder = _worktree(tmp_path, "third", "beside")
+        _commit(folder, "own3")
+    if "deleted" in member:
+        _git(tmp_path / "repository", "worktree", "remove", "--force", str(first))
+        _git(tmp_path / "repository", "branch", "-q", "-D", "first")
+    assert _count("eng", folder) == counted
+
+
+@pytest.mark.parametrize("said, on_first, on_other", [
+    ("FAIL: row 1.\nJUDGED: {other}", 0, 1),                  # it judged the other branch, whatever its maker works on
+    ("FAIL: row 1.\n**JUDGED:** `{other_short}` (its copy)", 0, 1),
+    ("FAIL: row 1.\nJUDGED: {first}, beside {other}", 1, 1),
+    ("FAIL: row 1.", 1, 0),                                    # none named: its maker's branch
+    ("FAIL: row 1, seen on {other}.", 1, 0),
+    ("FAIL: row 1.\nJUDGED: {live}", 1, 0),                   # what is merged already is no branch's
+    ("FAIL: row 1.\nJUDGED: 0123456789abcdef", 1, 0),         # a commit no repository here holds
+    ("FAIL: row 1.\nJUDGED: {amended}", 1, 0),                # its own, before an amend
+])
+def test_a_round_counts_for_the_branch_whose_commit_its_report_says_it_judged(said, on_first, on_other, tmp_path):
+    first, other = _worktree(tmp_path, "first"), _worktree(tmp_path, "other")
+    _commit(first, "one")
+    _commit(other, "two")
+    named = {"amended": _head(first)}
+    _git(first, "commit", "-q", "--amend", "-m", "one, said better")
+    named |= {"first": _head(first), "other": _head(other), "other_short": _head(other)[:9], "live": _head(tmp_path / "repository")}
+    _run("lead")
+    _run("eng", parent="lead")
+    _judging("eng", first, ("p1", said.format(**named)))
+    assert (_count("eng", first), _count("eng", other)) == (on_first, on_other)
+
+
+def test_a_critic_kept_for_two_slices_leaves_its_earlier_rounds_where_they_were_taken(tmp_path, monkeypatch):
+    """Its last report names the second slice's commit; its round on the first one was asked before that."""
+    monkeypatch.setattr(messaging, "policy_for_continuation", lambda run, provider, environment: (None, None, run.model, None))
+    monkeypatch.setattr(messaging, "_dispatch", lambda *arguments, **keywords: None, raising=False)
+    first, other = _worktree(tmp_path, "first"), _worktree(tmp_path, "other")
+    _commit(first, "one")
+    _commit(other, "two")
+    _run("lead")
+    _run("eng", parent="lead")
+    _on_branch("eng", first)
+    _spawned("rev1", parent="eng", for_run=None)
+    _on_branch("eng", other)
+    _next_turn("eng")
+    assert messaging.queue_message(IDS["rev1"], "the other one now", sender=IDS["eng"]).state != "error"
+    with reg.record_lock(IDS["rev1"]):
+        agent_queue.claim_next_locked(IDS["rev1"])
+    _ends("rev1", f"FAIL: row 1.\nJUDGED: {_head(other)}")
+    assert (_count("eng", first), _count("eng", other)) == (1, 1)
+
+
+def test_a_round_whose_maker_has_no_known_branch_is_on_the_one_its_report_names(tmp_path):
+    first, other = _worktree(tmp_path, "first"), _worktree(tmp_path, "other")
+    _commit(first, "one")
+    _commit(other, "two")
+    for name in ("lead", "eng", "eng2"):
+        _run(name)
+    _spawned("p1", parent="eng", for_run=None)
+    _ends("p1", f"FAIL: row 1.\nJUDGED: {_head(first)}")
+    assert (_count("eng2", first), _count("eng", other)) == (1, 0)
+
+
+def test_a_commit_judged_on_a_branch_its_maker_only_merged_is_no_round_of_the_others_cut_from_the_same_base(tmp_path):
+    base = _worktree(tmp_path, "base")
+    _commit(base, "shared")
+    cards, mine, third = _worktree(tmp_path, "cards", "base"), _worktree(tmp_path, "mine", "base"), _worktree(tmp_path, "third")
+    _commit(cards, "cards1")
+    _commit(mine, "mine1")
+    _git(third, "merge", "-q", "--no-ff", "-m", "take the cards", "cards")
+    _commit(third, "third1")
+    for name in ("lead", "eng", "eng2"):
+        _run(name)
+    _judging("eng", third, ("p1", f"FAIL: row 1.\nJUDGED: {_head(cards)}"))
+    assert (_count("eng2", mine), _count("eng2", cards)) == (0, 1)
