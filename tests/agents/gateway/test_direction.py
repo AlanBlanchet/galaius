@@ -3,6 +3,7 @@ galaius calls the backend engineers etc... on its own, whereas we should have th
 the ones who decide »; « some agents are being called whereas they're not in the team »."""
 
 import asyncio
+import random
 import uuid
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ import pytest
 
 from galaius.account.caller import Caller
 from galaius.agents import messaging, registry as reg, spawn_line
+from galaius.agents.catalog import relations
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.connection import RoleAbsent
 from galaius.agents.gateway.project_team import ProjectTeams
@@ -18,6 +20,7 @@ from galaius.agents.policy import Policy
 from galaius.agents.spawn_line import Spawn
 from galaius.agents.turns import commands
 from galaius.cli.commands.agents import spawn as terminal
+from galaius.machine.peer.client import PeerClient, PeerUnavailable
 from galaius.server.tools import agents as tool
 from galaius_core import AgentRelation, AgentRevisionRef
 
@@ -110,7 +113,8 @@ def asks(monkeypatch):
         free, refused = Spawn.reach(asker or Asker(kind="run", run_id=ASKING, role="main"), None, named.pop("machine", None), agent=role, **named)
         assert not (free and refused)
         return refused
-    ask.read, ask.runs = read, runs
+    monkeypatch.setattr(relations, "outgrown", lambda run: run.run_id in ask.full)
+    ask.read, ask.runs, ask.full = read, runs, set()
     return ask
 
 
@@ -151,9 +155,35 @@ def test_a_director_is_started_without_asking_the_server_anything(asks):
     assert asks("production-manager", RuntimeError("asked")) is None and asks.read == []
 
 
-def test_the_project_a_start_names_is_the_one_whose_team_decides(asks):
+SHOP, OFFICE, ELSEWHERE = (str(uuid.UUID(int=n)) for n in range(11, 14))
+
+
+@pytest.mark.parametrize(("project", "said"), [("Shop", None), ("office", NOT_IN_TEAM), (SHOP, None), (OFFICE, NOT_IN_TEAM), ("Garden", None), (ELSEWHERE, None), (None, None)],
+                         ids=["by name", "by name, case aside", "by id", "by id, not in its team", "another project", "another project by id", "none named"])
+def test_the_project_a_start_names_is_the_one_whose_team_decides(asks, monkeypatch, project, said):
+    """One the conversation is not in: the company's chart alone, never another project's team."""
+    named = SimpleNamespace(projects=[SimpleNamespace(id=uuid.UUID(key), name=name) for key, name in ((SHOP, "Shop"), (OFFICE, "Office"), (ELSEWHERE, "Garden"))])
+    monkeypatch.setattr(PeerClient, "projects", lambda self: named)
     both = [_team("Shop", greeter=None), _team("Office", tester=None)]
-    assert asks("greeter", both, machine="auto", project="Shop") is None and NOT_IN_TEAM in asks("greeter", both, machine="auto", project="office")
+    refused = asks("greeter", both, machine="auto", project=project)
+    assert (refused is None) if said is None else said in refused
+    assert MANAGER in asks("backend-engineer", both, machine="auto", project=project)
+
+
+def test_a_project_whose_id_cannot_be_read_leaves_the_chart_to_decide(asks, monkeypatch):
+    def away(self):
+        raise PeerUnavailable("not running")
+    monkeypatch.setattr(PeerClient, "projects", away)
+    office = [_team("Office", tester=None)]
+    assert asks("greeter", office, machine="auto", project=OFFICE) is None and MANAGER in asks("backend-engineer", office, machine="auto", project=OFFICE)
+
+
+@pytest.mark.parametrize("machine", ["auto", "desk"])
+def test_a_start_on_another_pc_naming_nobody_keeps_its_default(asks, machine):
+    asks("greeter")
+    for asker in (Asker(kind="run", run_id=ASKING, role="main"), Asker(kind="session", role="main")):
+        assert Spawn.reach(asker, None, machine, project="Shop") == (True, None)
+    assert Spawn.reach(asker, None, None)[1] is not None, "here, a start names its agent"
 
 
 @pytest.mark.parametrize(("asker", "said"), [
@@ -176,7 +206,12 @@ def test_a_director_starts_its_own_people_and_the_checks(asks):
 @pytest.mark.parametrize(("continues", "role", "passes"), [(OWN_RUN, "backend-engineer", True), (OTHER_RUN, "backend-engineer", False), (OWN_RUN, "deployer", False), ("gone", "backend-engineer", False)],
                          ids=["its own agent's", "a director's agent's", "another role", "no such run"])
 def test_a_hand_off_of_an_agent_it_started_itself_goes_on(asks, continues, role, passes):
+    asks.full |= {OWN_RUN, OTHER_RUN}
     assert (asks(role, [LED], continues=continues) is None) is passes
+
+
+def test_an_agent_it_started_with_room_left_is_handed_to_nobody_and_new_work_goes_to_the_director(asks):
+    assert MANAGER in asks("backend-engineer", [LED], continues=OWN_RUN)
 
 
 @pytest.mark.parametrize(("role", "policy", "said"), [
@@ -188,6 +223,63 @@ def test_a_hand_off_of_an_agent_it_started_itself_goes_on(asks, continues, role,
 def test_a_refusal_never_names_a_director_that_cannot_be_started(asks, role, policy, said):
     refused = asks(role, [], policy=_policy(**policy))
     assert (refused is None) if said is None else said in refused
+
+
+ONLY_MAIN = (AgentRelation(caller="main"),)
+#: The chart has the proofreader under the librarian: he drew them the other way round on this project.
+ROUND = _team(proofreader=None, librarian="proofreader")
+
+
+@pytest.mark.parametrize(("role", "projects", "callers", "said"), [
+    ("librarian", [ROUND], {}, None), ("proofreader", [ROUND], {}, None),
+    ("tester", [], {"tester": ONLY_MAIN}, None), ("backend-engineer", [], {"backend-engineer": ONLY_MAIN}, None),
+    ("tester", [_team(production_manager=None, tester="production_manager")], {"tester": ONLY_MAIN}, MANAGER),   # its server names it to its leader there
+    ("greeter", [_team(tester=None, greeter="tester")], {}, "agent=tester"),       # leading someone there, under nobody: the main agent starts it
+], ids=["one circle, one end", "one circle, the other", "a check only main calls", "a maker only main calls", "the same, put under a director", "under a check"])
+def test_a_refusal_never_names_a_director_that_cannot_start_it(asks, role, projects, callers, said):
+    policy = _policy()
+    refused = asks(role, projects, policy=_policy(relations={**policy.relations, **callers}))
+    assert (refused is None) if said is None else said in refused
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_whoever_a_refusal_names_can_be_started_and_have_the_work_done(asks, seed):
+    """Whatever is drawn, paused or closed to some: no role is left that nobody can start."""
+    draw = random.Random(seed)
+    roles = [role for role in CHART if role != "main"]
+
+    def team(name: str) -> dict:
+        held = draw.sample(roles, draw.randint(0, 9))
+        return _team(name, draw.choice(["Launch", None]), **{role.replace("-", "_"): draw.choice([None, *(each.replace("-", "_") for each in held)]) for role in held})
+    projects = [team(f"P{n}") for n in range(draw.randint(0, 2))]
+    policy = _policy()
+    closed = {role: (AgentRelation(caller=draw.choice(["main", *roles])),) for role in draw.sample(roles, 4)}
+    policy = _policy(relations={**policy.relations, **closed}, paused_roles=tuple(draw.sample(roles, 2)))
+    refusals = {role: asks(role, projects, policy=policy) for role in roles}
+
+    def under(leader: str, role: str) -> bool:
+        called = {agent["name"] for project in projects for agent in project["agents"] if agent["role_key"] == leader}
+        return any(agent["role_key"] == role and agent["under"] in called for project in projects for agent in project["agents"])
+
+    def done(leader: str, role: str, seen: frozenset[str] = frozenset()) -> bool:
+        below = [each for each in roles if each not in seen and each not in policy.paused_roles and (policy.starts(leader, each) or under(leader, each))]
+        return role in below or any(done(each, role, seen | {leader, each}) for each in below)
+    for role, refused in refusals.items():
+        if role in policy.paused_roles:
+            assert "is paused" in refused
+        elif refused is not None and NOT_IN_TEAM not in refused:
+            named = refused.partition("--agent ")[2].partition(")")[0]
+            assert refusals[named] is None and policy.answers(named, "main") and done(named, role), (role, named)
+
+
+def test_a_role_paused_here_is_started_by_no_agent_whatever_names_it(asks):
+    policy = _policy(paused_roles=("ux-critic",))
+    entry = CommunityAgent.model_construct(kind="agent", member=None, role=None)
+    main, manager = Asker(kind="run", run_id=ASKING, role="main"), Asker(kind="run", run_id=MANAGER_RUN, role="production-manager")
+    for asker in (main, manager):
+        assert "is paused" in asks("ux-critic", [], policy=policy, asker=asker)
+        assert "is paused" in Spawn.entry_refusal(asker, "role:ux-critic", entry, True)
+    assert Spawn.entry_refusal(Asker(kind="person"), "role:ux-critic", entry, True) is None
 
 
 def test_a_leader_who_answers_only_others_is_not_the_one_named(asks):

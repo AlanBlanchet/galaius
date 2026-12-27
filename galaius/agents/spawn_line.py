@@ -321,9 +321,10 @@ class Spawn(BaseModel):
         `*` among the callers of a maker or a lead grants no start: there it says how many of its runs answer whoever may
         call it (`relation_refusal`); such a role is started by a declared delegate's holder or a caller named by name.
         A role paused on this PC (`Policy.paused_roles`) is started by no agent at all, whatever names it and whatever its
-        asker may start: only by the person himself (`_paused`).
+        asker may start: only by the person himself (`Policy.paused`).
         The agent heading a conversation (`_heads`) starts the directors of its project (`project`, the one this start names), each
-        of whom starts its own people (`Direction`), whatever its own tools are; and it hands on (`continues`) an agent it started itself."""
+        of whom starts its own people (`Direction`), whatever its own tools are; and it hands on (`continues`) an agent it started itself whose
+        context is full. A start on another PC naming nobody takes that PC's default, a run of its own role (`peer.words.DEFAULT_ROLE`)."""
         if community is not None and machine is not None:
             return False, "a community entry starts on this PC only: name no machine with it"
         if asker.person:
@@ -344,9 +345,10 @@ class Spawn(BaseModel):
                 resolved = launch_pin(policy, agent, reference=agent_ref, parent=parent, delegate=delegate)
             except (ModelUnavailable, ValueError) as error:   # the launch would refuse it the same
                 said = f"this start cannot be resolved ({error}); "
-            if (paused := Spawn._paused(policy, resolved[0] if resolved is not None else agent)) is not None:
+            if (paused := policy.paused(resolved[0] if resolved is not None else agent)) is not None:
                 return False, paused
-            if Spawn._heads(asker) and policy.catalog is not None:
+            unnamed = machine is not None and agent is None and agent_ref is None and delegate is None
+            if Spawn._heads(asker) and policy.catalog is not None and not unnamed:
                 if resolved is None:   # never let through unjudged: read again a moment later, its launch might resolve it
                     return False, said.removesuffix("; ")
                 if not Spawn._its_own(asker, continues, resolved[0]) \
@@ -390,15 +392,6 @@ class Spawn(BaseModel):
         return False, f"{said}your role ({run.agent}) starts {f'{calling} and ' if calling else ''}{only}; {elsewhere}"
 
     @staticmethod
-    def _paused(policy: Policy, role: str | None) -> str | None:
-        """Why `role`, the one a start resolves to (the one it names when its launch cannot resolve it), is started by no
-        agent on this PC (`Policy.paused_roles`); None when it is not paused."""
-        if role is None or role not in policy.paused_roles:
-            return None
-        return (f"{role} is paused on this PC (`{PAUSED_ROLES}` in {policy_path()}): no agent starts it, only the person himself; "
-                "go on without it and say in your report what you would have asked of it")
-
-    @staticmethod
     def _heads(asker: messaging.Asker) -> bool:
         """Whether the agent heading a conversation asks: a run of its role, or the session the person opened in his editor. Not galaius's
         own service, nor the person, naming that run by a variable (`Asker.outside`: a review the runtime asks for on its behalf)."""
@@ -410,10 +403,11 @@ class Spawn(BaseModel):
 
     @staticmethod
     def _its_own(asker: messaging.Asker, continues: str | None, role: str) -> bool:
-        """Whether the run a start hands on (`continues`) is one of `role` that `asker` started itself."""
+        """Whether the run a start hands on (`continues`) is one of `role` that `asker` started itself, its context full
+        (`relations.outgrown`): one with room takes no successor, its next task is new work for whoever directs it."""
         named_run = reg.resolve_run_id(continues) if continues is not None else None
         held = reg.get_run(named_run) if named_run is not None else None
-        if held is None or not held.plays(role):
+        if held is None or not held.plays(role) or not relations.outgrown(held):
             return False
         if held.parent_run_id is not None:
             return asker.run_id is not None and relations.live(held.parent_run_id) == asker.run_id
@@ -425,12 +419,16 @@ class Spawn(BaseModel):
         """Why the community entry read (`entry`, asked as `community`) is not its asker's to start. The agent heading a conversation
         starts no agent of the community, nor a role of ours it may not start by its name (a server's holder, `BUILTIN`); a skill it may.
         An MCP member's id starts the run holding that server, a role of the company, which only a run starting any agent (`reach`'s
-        `free`) starts. None: it may."""
+        `free`) starts. A role of ours paused here is started by no agent, whatever id names it. None: it may."""
+        if asker.person:
+            return None
+        ours = entry.role or (community.removeprefix(BUILTIN).partition("+")[0] if community.startswith(BUILTIN) else None)
+        if ours is not None and (paused := load_policy().paused(ours)) is not None:
+            return f"starts a role of ours: {paused}"
         if Spawn._heads(asker):
             direction = Spawn._direction(load_policy(), asker)
-            ours = entry.role or (community.removeprefix(BUILTIN).partition("+")[0] if community.startswith(BUILTIN) else None)
             if (refused := direction.refusal(ours) if ours else direction.agent_refusal() if entry.kind == "agent" else None) is not None:
-                return refused if ours is None else f"starts {refused}"
+                return refused if ours is None else f"starts a role of ours: {refused}"
         if entry.member is None or free:
             return None
         return ("is an MCP server's holder: your role starts community agents and skills only; "

@@ -530,6 +530,25 @@ class Policy:
         """Whether an agent of role `caller` can start `role` here: a role the catalog holds, not paused on this PC, whose relations take that caller."""
         return role in self.relations and role not in self.paused_roles and self.relation(role, caller) is not None
 
+    def starts(self, caller: str, role: str) -> bool:
+        """Whether an agent of role `caller` started now may start `role`, by the company alone: what a start by its name is judged by
+        (`spawn_line.Spawn.reach`, then its relation), both at their heads. Its project's team may add some (`HolderAsks`)."""
+        if not self.answers(role, caller):
+            return False
+        try:
+            own = self.own_delegates(caller)
+        except CatalogConnectionError:
+            own = {}
+        return (self.among_delegates(own, role, None, by_name=True) or self.open_to_all(role, None) or self.named_caller(caller, role, None)
+                or self.spawns_freely(caller))
+
+    def paused(self, role: str | None) -> str | None:
+        """Why no agent on this PC starts `role` (`paused_roles`), only the person himself; None when it is not paused."""
+        if role is None or role not in self.paused_roles:
+            return None
+        return (f"{role} is paused on this PC (`{PAUSED_ROLES}` in {policy_path()}): no agent starts it, only the person himself; "
+                "go on without it and say in your report what you would have asked of it")
+
     def provider_active(self, provider: str) -> bool:
         """Whether galaius drives agents through this vendor.
 

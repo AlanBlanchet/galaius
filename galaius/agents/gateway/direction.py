@@ -13,7 +13,10 @@ from pydantic import BaseModel, ConfigDict
 
 from galaius.agents.gateway.project_team import ProjectTeam, ProjectTeams
 from galaius.agents.policy import Policy
+from galaius.lazy import deferred
 
+#: Read only by a start naming a project by its id.
+peers = deferred("galaius.machine.peer.client")
 logger = logging.getLogger(__name__)
 
 
@@ -59,8 +62,8 @@ class Drawing(BaseModel):
         """Whether someone stands under an agent of `role`."""
         return bool({member.key for member in self.members if member.role == role} & {member.under for member in self.members})
 
-    def over(self, role: str) -> Iterator[Member]:
-        """Those an agent of `role` stands under, the one nearest the head of the conversation first."""
+    def over(self, role: str) -> Iterator[tuple[Member, ...]]:
+        """For each agent of `role`, those it stands under, the one nearest the head of the conversation first."""
         by_key = {member.key: member for member in self.members}
         for member in self.members:
             if member.role != role:
@@ -68,7 +71,7 @@ class Drawing(BaseModel):
             above: dict[str, Member] = {}
             while (leader := by_key.get(member.under or "")) is not None and leader.key not in above and leader.role != role:
                 above[leader.key] = member = leader
-            yield from reversed(above.values())
+            yield tuple(reversed(above.values()))
 
 
 @dataclass(frozen=True)
@@ -89,50 +92,105 @@ class Direction:
 
     @cached_property
     def teams(self) -> tuple[ProjectTeam, ...]:
-        """The conversation's projects, the one named alone when it is among them; none when they cannot be read: the company's chart
-        decides then, never « anyone »."""
+        """The conversation's projects, of which the one the start names alone; none when it names another project, whose team no
+        conversation of it says here, or when they cannot be read: the company's chart decides then, never « anyone »."""
         if self.run_id is None:
             return ()
         try:
-            named = UUID(self.project) if self.project else None
-        except ValueError:
-            named = None
-        try:
-            teams = ProjectTeams.read(self.run_id, named).projects
+            teams = ProjectTeams.read(self.run_id).projects
         except ValueError as error:
             logger.info("the team of conversation %s could not be read, the company's chart decides: %s", self.run_id[:8], error)
             return ()
-        return tuple(team for team in teams if self.project and team.name.casefold() == self.project.casefold()) or teams
+        if not self.project:
+            return teams
+        named = self._project_name(self.project)
+        return tuple(team for team in teams if named is not None and team.name.casefold() == named.casefold())
+
+    @staticmethod
+    def _project_name(project: str) -> str | None:
+        """The name of the project a start names by name or id (`peer.words.project_of`); None: an id that cannot be read, or nobody's here."""
+        try:
+            UUID(project)
+        except ValueError:
+            return project
+        try:
+            return next((each.name for each in peers.PeerClient().projects().projects if str(each.id) == project.casefold()), None)
+        except (peers.PeerError, peers.PeerUnavailable) as error:
+            logger.info("the name of project %s could not be read, the company's chart decides: %s", project[:8], error)
+            return None
+
+    @cached_property
+    def drawn(self) -> tuple[tuple[ProjectTeam, Drawing], ...]:
+        return tuple((project, Drawing.team(project, self.head)) for project in self.teams or (ProjectTeam(name=""),))
 
     def refusal(self, role: str) -> str | None:
         """Why `head` may not start `role` itself: a director is over it, who starts it, or it is not in the project's team. None: `role`
-        is of the direction, is the asker's own (a hand-off, a helper), or nobody who can be started directs it. Leading people is not
-        directing: an engineer with an agent under it is still its director's to start. In several projects, what one allows starts."""
-        if self.policy.catalog is None or role == self.head or self.policy.directs(role):
+        is of the direction, is the asker's own (a hand-off, a helper), or no director `head` can start is able to have it started: work is
+        never left with nobody. Leading people is not directing: an engineer with an agent under it is still its director's to start.
+        In several projects, what one allows starts. A role paused here stays refused, whoever is over it."""
+        if self.policy.catalog is None:
             return None
-        refusals = [self._refused(role, team) for team in self.teams or (ProjectTeam(name=""),)]
+        if (paused := self.policy.paused(role)) is not None:
+            return paused
+        if role == self.head or self.policy.directs(role) or role in self._startable:
+            return None
+        refusals = [self._refused(role, project, team) for project, team in self.drawn]
         return None if None in refusals else refusals[0]
 
-    def _refused(self, role: str, project: ProjectTeam) -> str | None:
-        team = Drawing.team(project, self.head)
-        leads = team.leads(role) or self.chart.leads(role)
+    def _refused(self, role: str, project: ProjectTeam, team: Drawing) -> str | None:
         where = f" on project « {project.one_line(project.name)} »" if project.name else ""
-        if (director := self._director(role, team, ordered=not leads)) is not None:
+        if (director := next((member for member in self._directors(role, team) if member.role in self._startable), None)) is not None:
             return (f"{role} is not yours to start{where}: work goes to its director, who starts its own people. Give this task to {self._said(director)} "
-                    f"instead (in a terminal: --agent {director.role}), and say there what you expected of {role}")
-        if leads or project.team is None or team.holds(role):
+                    f"instead (in a terminal: --agent {director.role}), and say there what you expected of {role}. If that director, already at work, "
+                    f"refuses it, its turn began before {role} was its own: start {director.role} again once that turn ends")
+        if not self._outside(role, project, team):
             return None
-        return f"{role} is {self.NOT_IN_TEAM}{where}, and no director leads it: go on without it, or ask the person to add it to the team"
+        return f"{role} is {self.NOT_IN_TEAM}{where}, and no director can start it for you: go on without it, or ask the person to add it to the team"
 
-    def _director(self, role: str, team: Drawing, *, ordered: bool) -> Member | None:
-        """The one who starts `role`: whoever is over it nearest the head, in the project's team, else in the chart; else, for a check
-        (`ordered`: not one leading people itself), the role that orders checks. Only one the head can start: a refusal naming another would stop the work."""
-        above = (member for drawing in (team, self.chart) for member in drawing.over(role))
-        orders = (member for member in self.chart.members if ordered and self.policy.is_check(role) and member.role == self.policy.checks_director)
-        return next((member for member in (*above, *orders) if self._startable(member)), None)
+    def _outside(self, role: str, project: ProjectTeam, team: Drawing) -> bool:
+        """Whether `role` is nobody's in a project that has a team: neither in it nor leading anyone."""
+        return project.team is not None and not team.holds(role) and not self._leads(role, team)
 
-    def _startable(self, member: Member) -> bool:
-        return member.role is not None and self.policy.answers(member.role, self.head)
+    def _leads(self, role: str, team: Drawing) -> bool:
+        return team.leads(role) or self.chart.leads(role)
+
+    def _directors(self, role: str, team: Drawing) -> tuple[Member, ...]:
+        """Those able to have `role` started, whom `head` may call: whoever is over it, the one nearest `head` first, in the project's team,
+        else in the chart; else, for a check that leads nobody, the role that orders checks. One is able when it starts `role` itself, or
+        a leader between them who is."""
+        found: list[Member] = []
+        for path in (*team.over(role), *self.chart.over(role)):
+            able = [role]
+            for member in reversed(path):
+                if member.role is not None and any(self._starts(member.role, below, team) for below in able):
+                    able.append(member.role)
+            found += [member for member in path if member.role in able]
+        if self.policy.is_check(role) and not self._leads(role, team):
+            found += [member for member in self.chart.members if member.role == self.policy.checks_director and self._starts(member.role, role, team)]
+        return tuple(member for member in found if member.role is not None and self.policy.answers(member.role, self.head))
+
+    def _starts(self, leader: str, role: str, team: Drawing) -> bool:
+        """Whether a run of `leader` may start `role`: by the company (`Policy.starts`), or as the one right under it in this project's
+        team, whom its server names to it (`HolderAsks`)."""
+        led = {member.key for member in team.members if member.role == leader}
+        return self.policy.starts(leader, role) or (role not in self.policy.paused_roles and any(member.role == role and member.under in led for member in team.members))
+
+    @cached_property
+    def _startable(self) -> frozenset[str]:
+        """The roles `head` starts itself, so the only ones a refusal names. Settled outward from the directors: a role is its director's
+        once one of its own is known to be `head`'s, and `head`'s once none of them is. Whoever is left stands in a circle (the team drawing
+        one over the other, the chart the reverse) that no outside answer settles: `head`'s, else each would be refused naming the other."""
+        roles = {member.role for drawing in (self.chart, *(team for _, team in self.drawn)) for member in drawing.members if member.role is not None}
+        mine = {role for role in roles if self.policy.directs(role)}
+        theirs: set[str] = set()
+        ways = {role: [({member.role for member in self._directors(role, team)}, self._outside(role, project, team)) for project, team in self.drawn]
+                for role in roles - mine}
+        while True:
+            freed = {role for role, each in ways.items() if any(directors <= theirs and not outside for directors, outside in each)}
+            held = {role for role, each in ways.items() if all(directors & mine or (outside and directors <= theirs) for directors, outside in each)}
+            if freed <= mine and held <= theirs:
+                return frozenset(roles - theirs)
+            mine, theirs = mine | freed, theirs | held
 
     @staticmethod
     def _said(member: Member) -> str:
@@ -140,6 +198,7 @@ class Direction:
 
     def agent_refusal(self) -> str | None:
         """Why `head` may not start an agent of the community itself: a director starts it, under its own control. None: no director can be."""
-        directors = ", ".join(self._said(member) for member in self.chart.members if member.role and self.policy.directs(member.role) and self._startable(member))
+        directors = ", ".join(self._said(member) for member in self.chart.members
+                              if member.role and self.policy.directs(member.role) and self.policy.answers(member.role, self.head))
         return (f"is an agent of the community, and work goes to the directors: give the task to the one it concerns ({directors}), naming this entry; "
                 "a community skill is still yours to start") if directors else None

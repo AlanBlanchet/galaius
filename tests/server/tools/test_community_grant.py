@@ -138,7 +138,7 @@ def test_a_spawn_beyond_the_grant_is_refused_before_anything_is_read_or_placed(a
 @pytest.mark.parametrize("entry", ["tool", "spawn"])
 def test_a_role_holding_the_grant_alone_starts_no_mcp_member_holder(asking, ask, entry, monkeypatch: pytest.MonkeyPatch) -> None:
     asking(CRITIC)
-    holder = SimpleNamespace(member="lib:abc", handing=lambda files: holder)
+    holder = SimpleNamespace(member="lib:abc", role="mcp-hosted-abc", handing=lambda files: holder)
     monkeypatch.setattr(CommunityAgent, "read", classmethod(lambda cls, entry, task: holder))
     answer = ask(entry, community="lib:abc")
     assert answer.startswith("ERROR:") and "MCP server's holder" in answer
