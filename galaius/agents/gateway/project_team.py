@@ -37,8 +37,8 @@ class ProjectTeam(BaseModel):
 
     #: How much of a name one card shows: people write them.
     NAME_MAX: ClassVar[int] = 80
-    #: What a team is not: a list of the only agents that may work there.
-    ANY_OTHER: ClassVar[str] = "Any other agent may still be called"
+    #: Whom the agent heading the conversation starts there (`direction.Direction`, which refuses the others).
+    TO_DIRECTORS: ClassVar[str] = "Give the work to its directors, drawn here or not: each starts its own people, and starting one of those yourself is refused, naming its director"
 
     name: str
     team: str | None = None
@@ -54,13 +54,13 @@ class ProjectTeam(BaseModel):
             return ""
         people = ", ".join(agent.said() for agent in self.agents) or "no agent in it"
         team = f"its team « {self.one_line(self.team)} »" if self.team is not None else "no team, but agents of its own"
-        return f"Project « {self.one_line(self.name)} » has {team}: {people}. {self.ANY_OTHER}; each calls its own people."
+        return f"Project « {self.one_line(self.name)} » has {team}: {people}. {self.TO_DIRECTORS}."
 
     def said_to(self, role: str) -> str:
         """Its line for the agent of role `role`: those standing under it in this team; "" when nobody does."""
         own = {agent.name for agent in self.agents if agent.role_key == role}
         people = ", ".join(agent.said() for agent in self.agents if agent.under in own)
-        return f"On project « {self.one_line(self.name)} » you lead: {people}. Give them the work first. {self.ANY_OTHER}." if people else ""
+        return f"On project « {self.one_line(self.name)} » you lead: {people}. Give them the work first." if people else ""
 
 
 class ProjectTeams(BaseModel):

@@ -35,6 +35,20 @@ lzma-rs = "0.3"
 webkit2gtk = { version = "2.0", features = ["v2_38"] }
 gtk = "0.18"
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# The system's own windows to choose a file's place or a folder (on Linux: GTK's, which the web view brings).
+rfd = { version = "0.15", default-features = false }
+futures-executor = "0.3"
+
+# The system's word that he pressed (`src/pressed.rs`), with the libraries the window already builds.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSResponder", "NSWindow", "block2"] }
+block2 = "0.6"
+
 [build-dependencies]
 # Windows: the icon resource (the SDK's resource compiler).
 embed-resource = "3"

@@ -2125,6 +2125,20 @@ impl Galaius {
     }
 }
 
+impl Galaius {
+    /// What became of the file he last saved.
+    #[cfg(not(target_family = "wasm"))]
+    fn kept(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        crate::kept::line(self, self.language, window, cx)
+    }
+
+    /// The browser says it.
+    #[cfg(target_family = "wasm")]
+    fn kept(&self, _: &Window, _: &App) -> Option<AnyElement> {
+        None
+    }
+}
+
 impl Drawn for Galaius {
     fn theme(&self) -> &Theme {
         &self.theme
@@ -2264,6 +2278,7 @@ impl Render for Galaius {
             .children(self.viewer(window, cx))
             .children(self.held_files(cx))
             .children(self.tour(window, cx))
+            .children(self.kept(window, cx))
             .when(self.bench.is_some(), |window| {
                 // Painted last: the frame's work is done.
                 let view = cx.entity();

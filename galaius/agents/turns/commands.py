@@ -117,6 +117,7 @@ def start(said: Said, *, session_id: str | None, parent_run_id: str | None, **as
         if handover.why:
             said.out(handover.why)
         line = SpawnLine.here()
+        spawn = spawn.model_copy(update={"beside": handover.why})
         admission = line.enter(spawn)
         if admission.ahead is not None:   # held here: another PC with a free place may take it (`overflow`)
             taken, why = overflow.take(line, admission, spawn)
@@ -216,7 +217,8 @@ class Start(BaseModel):
 
     def _begin(self, said: Said) -> Starts | None:
         asker = messaging.Asker.asking()
-        _, refused = Spawn.reach(asker, None, None, agent=self.agent, delegate=self.delegate, parent_run_id=self.parent_run_id)
+        _, refused = Spawn.reach(asker, None, None, agent=self.agent, delegate=self.delegate, parent_run_id=self.parent_run_id,
+                                 continues=self.continues)
         if refused is not None:
             raise ValueError(refused)
         asked = self.model_dump(exclude={"command", "for_run", "continues", "cwd"})

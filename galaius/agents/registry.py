@@ -390,6 +390,8 @@ class AgentRun(OlderTokens, ContextGauge):
     #: `typed` one, the `own_words` of a `carried` one), or all of one he asked at his own terminal (`messaging.Asker`); "" for
     #: any other start: a workflow step, a script's, a test's, an agent's, a successor's.
     own_task: str = ""
+    #: Why it was started beside the agents of its role its conversation already had (`spawn_line.StartNew`); "" when there was none.
+    beside: str = ""
     provider: str
     name: str
     task: str = ""
@@ -1779,12 +1781,12 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
              subscription: RunSubscription | None = None, lends: RunSubscription | None = None, media: tuple[str, ...] = (),
              login: str = "", asked_by: tuple[str, ...] = (),
              inherited_asks: Mapping[str, float] | None = None, community: CommunityAgent | None = None,
-             origin: RunOrigin | None = None, own_task: str = "") -> AgentRun:
+             origin: RunOrigin | None = None, own_task: str = "", beside: str = "") -> AgentRun:
     provider_impl = PROVIDERS.get(provider)
     definition = definition_path
     if definition is None and agent_ref is None:
         definition = provider_impl.definition_path(agent) if (provider_impl and agent) else None
-    run = AgentRun(run_id=run_id, origin=origin, **_process_identity(pid, run_id), provider=provider, name=name, task=task, own_task=own_task, media=media, cwd=cwd,
+    run = AgentRun(run_id=run_id, origin=origin, **_process_identity(pid, run_id), provider=provider, name=name, task=task, own_task=own_task, beside=beside, media=media, cwd=cwd,
                    project=project_for(cwd), model=model, parent_run_id=parent_run_id,
                    session_id=resolve_session_id(session_id, parent_run_id=parent_run_id),
                    agent=agent, agent_ref=agent_ref, revision_chosen=revision_chosen, definition_path=str(definition) if definition else None,
@@ -4541,7 +4543,7 @@ class KeptRun(AgentRun):
 
     __slots__ = ("left", "stands")
     ON_DISK: ClassVar[frozenset[str]] = frozenset({
-        "task", "own_task", "stream_digest", "served_tools", "agent_ref", "candidates", "skipped", "definition_path", "prompt", "usage", "tools",
+        "task", "own_task", "beside", "stream_digest", "served_tools", "agent_ref", "candidates", "skipped", "definition_path", "prompt", "usage", "tools",
         "capabilities", "denied_tools", "fence", "settled_questions"})
     #: Said alike by many runs: one string for all.
     REPEATED: ClassVar[frozenset[str]] = frozenset({"provider", "name", "cwd", "project", "model", "requested_model", "requested_criterion", "agent",

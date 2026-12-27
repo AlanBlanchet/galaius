@@ -143,10 +143,12 @@ async def agent_spawn(
     project: str | None = None,
 ) -> str:
     """Start an agent to work alongside you and return its run id immediately. The role's relation to yours (its
-    `relations`: who may call it, how many of its runs answer) decides: `1-N` (most roles) starts a new run for every
-    task; `N-1` (a role keeping one run, the deployer) hands the task to its run on this PC / of this project, queued
-    behind its turn while it works, and refuses a second beside a live one; `N-N` hands it to an idle run of the role in
-    this conversation; `max_live` caps how many you run at once. A role whose relations do not name yours is refused.
+    `relations`: who may call it, how many of its runs answer) decides: `1-N` (most roles) hands the task
+    to an idle run of the role in this conversation, whose context is not too full, as its next turn, and starts another
+    beside one at work; a check does so only for work it has read (a first look is another run's); `N-1` (a role keeping
+    one run, the deployer) hands the task to its run on this PC / of this project, queued
+    behind its turn while it works, and refuses a second beside a live one; `N-N` hands it to a run of the role in
+    this conversation, at work or not. The answer names the run that took it, or why a new one started. `max_live` caps how many you run at once. A role whose relations do not name yours is refused.
 
     Runs as its own process on this machine, using the vendor CLI's own login — you never handle
     a credential. Given galaius as an MCP server, so it can call these same tools: it can spawn
@@ -198,10 +200,10 @@ async def agent_spawn(
         commissions one. Named-role delegation also honours parent pins.
     denied_tools: exact built-in or qualified MCP tool names to remove for this run and its
         continuations. Only narrows the role tool set; never changes permissions or user config.
-    fresh: start a new run instead of handing the task to one of the role (`N-N`); a role keeping one run (`N-1`) still
-        refuses a second beside a live one. Without it that run takes the task as its next turn, its context intact, and
-        its run id comes back; a new one starts only when it is unfit (context near full, another permission, folder or
-        provider) and, for `N-1`, not at work, the reason said.
+    fresh: ask for a new run. Granted when the records show why: the one there is at work, too full, unfit (another
+        permission, folder or provider), worked on other files than this task names (a worktree, a run, a commit), or is
+        a check that has not read them. Otherwise that run takes the task, its context intact, and the answer says why;
+        the reason of a new one is kept on its record. A role keeping one run (`N-1`) refuses a second beside a live one.
     continues: the run (full or short id) the new one takes over from — a hand-off from a run whose context filled:
         what that run owed, and what is handed back or sent to it from then on, reaches the new one; it is never resumed
         again. A run of the same role under the same parent that outgrew its context is taken over without it, and so is
@@ -215,6 +217,8 @@ async def agent_spawn(
         (`lib:…`, recorded by a community_search of kind "mcp") starts its holder instead: a run of the role holding that
         server (picked once if none does), no shell, no web, that server's tools its only galaius tools; refused at once,
         never waited on, while the member awaits its approval. Excludes agent, agent_ref, delegate, continues and helper.
+        The agent heading a conversation gives work to its directors, each of whom starts its own people: it starts no other role
+        of the company, nor a community agent, and the refusal names the director to start instead (`Direction`).
         A role whose own tool list does not name agent_spawn starts only what the one rule of this tool and of the terminal
         lets it (`Spawn.reach`, judged on the role and revision the start resolves to): the delegates its own revision
         declares, the checks any role may ask for (a review, a test, a search), the roles naming its role among their
@@ -229,7 +233,8 @@ async def agent_spawn(
         asker = await asyncio.to_thread(messaging.Asker.asking)   # read once: `reach` judges it, the spawn keeps it for its relation
     except ValueError as e:
         return f"ERROR: {e}"
-    free, refused = await asyncio.to_thread(Spawn.reach, asker, community, machine, agent=agent, agent_ref=agent_ref, delegate=delegate)
+    free, refused = await asyncio.to_thread(Spawn.reach, asker, community, machine, agent=agent, agent_ref=agent_ref, delegate=delegate,
+                                            continues=continues, project=project)
     if refused is not None:
         return f"ERROR: {refused}"
     if machine is not None:
@@ -244,7 +249,7 @@ async def agent_spawn(
         started_from = (await asyncio.to_thread(CommunityAgent.read, community, task)).handing(read or ()) if community is not None else None
     except (ValueError, OSError, RuntimeError) as e:
         return f"ERROR: community entry {community!r} cannot start: {e}"
-    if started_from is not None and (refused := Spawn.holder_refusal(started_from, free)) is not None:
+    if started_from is not None and (refused := await asyncio.to_thread(Spawn.entry_refusal, asker, community, started_from, free)) is not None:
         return f"ERROR: community entry {community!r} {refused}"
     # No provider named: the launcher ranks the role's criterion across every installed,
     # switched-on CLI and starts the first candidate this machine can run. The checks below
@@ -295,6 +300,7 @@ async def agent_spawn(
             if isinstance(handover, Continued):
                 return handover.sentence()
             line = SpawnLine.here()
+            spawn = spawn.model_copy(update={"beside": handover.why})
             admission = line.enter(spawn)
             said = ""
             if admission.ahead is not None:   # held here: another PC with a free place may take it (`overflow`)

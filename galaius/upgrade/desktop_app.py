@@ -47,6 +47,8 @@ class DesktopApp(NativeProgram):
     #: The first app able to hand over to a later version kept in the person's folder.
     HANDS_OVER: ClassVar[str] = "0.2.0"
     PACKAGE_ENTRY: ClassVar[str] = "usr/share/applications/galaius.desktop"
+    #: What the entry opens: the app's own addresses, which a browser tab hands back to it.
+    SCHEME: ClassVar[str] = "x-scheme-handler/galaius="
 
     @property
     def versions(self) -> Path:
@@ -83,6 +85,7 @@ class DesktopApp(NativeProgram):
         tried: no app here, nothing later offered, or a version already refused on this computer."""
         if not self.enabled or sys.platform != "linux" or self.server is None or (held := self.held()) is None:
             return None
+        self.index_launcher()
         receipt = self.store.active().receipt()
         if receipt is None or receipt.build is None or receipt.source == "local":
             return None
@@ -189,3 +192,15 @@ class DesktopApp(NativeProgram):
         staged = self.launcher.with_name(f".{self.launcher.name}-{os.getpid()}")
         staged.write_text("\n".join(lines) + "\n", encoding="utf-8")
         os.replace(staged, self.launcher)
+        self.index_launcher()
+
+    def index_launcher(self) -> None:
+        """The desktop's index of the person's menu entries holds this one. His entry hides the package's of the same name, and the
+        desktop reads what an entry opens in the index beside it alone: without this, `galaius://open` had no app (« No Apps Available »)."""
+        index = self.launcher.parent / "mimeinfo.cache"
+        if not self.launcher.is_file() or index.is_file() and self.SCHEME in index.read_text(encoding="utf-8", errors="replace"):
+            return
+        try:
+            subprocess.run(("update-desktop-database", str(self.launcher.parent)), capture_output=True, check=False, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):   # a desktop without the tool reads the entries itself
+            return

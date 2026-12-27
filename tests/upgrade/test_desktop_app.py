@@ -6,6 +6,7 @@ launcher of his own points the first app's menu entry at it. Anything else is sa
 import hashlib
 import importlib.util
 import json
+import shutil
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -206,3 +207,21 @@ def test_a_version_the_app_refused_is_not_fetched_again(pc) -> None:
     folder.mkdir(parents=True)
     (folder / "refused").touch()
     assert app.ensure() is None and state["asked"] == ["desktop/index.json"]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or shutil.which("update-desktop-database") is None, reason="the desktop's own index tool")
+def test_the_app_s_addresses_open_it_once_its_entry_hides_the_package_s_also_on_a_computer_set_up_before(tmp_path: Path) -> None:
+    """2026-12-27: « No apps installed that can open "galaius://open" »: his entry was written, the index beside it was not."""
+    app = DesktopApp(store=RuntimeStore(root=tmp_path / "runtimes"), repository="", data=tmp_path)
+    app.launcher.parent.mkdir(parents=True)
+    other = app.launcher.with_name("other.desktop")
+    other.write_text("[Desktop Entry]\nType=Application\nName=Other\nExec=true %u\nMimeType=x-scheme-handler/other;\n")
+    index = app.launcher.parent / "mimeinfo.cache"
+    index.write_text("[MIME Cache]\nx-scheme-handler/other=other.desktop;\n")
+    app.index_launcher()                                       # no entry of ours: nothing is touched
+    assert "galaius" not in index.read_text()
+    app.point_launcher("[Desktop Entry]\nType=Application\nName=Galaius\nExec=galaius-desktop %u\nMimeType=x-scheme-handler/galaius;\n", Path("/bin/true"))
+    assert {"x-scheme-handler/galaius=galaius.desktop;", "x-scheme-handler/other=other.desktop;"} <= set(index.read_text().splitlines())
+    index.write_text("[MIME Cache]\nx-scheme-handler/other=other.desktop;\n")
+    app.index_launcher()                                       # set up by an earlier release: the next check mends it
+    assert "x-scheme-handler/galaius=galaius.desktop;" in index.read_text()
