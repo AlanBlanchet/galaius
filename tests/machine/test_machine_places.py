@@ -209,3 +209,66 @@ def test_a_fault_of_this_pcs_own_making_never_travels_to_the_web() -> None:
     typed = said_of(ModelUnavailable(NoCandidate(), "claude: NotImplementedError in its probe"))
     assert (typed.refusal, typed.said) == (NoCandidate(), OwnFault(doing="answering_web", fault="code").said)
     assert said_of(OSError()).refusal == OwnFault(doing="answering_web", fault="code")
+
+
+def _folder(runner: MachineRunner, path: str, add: bool = True) -> dict:
+    return _ask(runner, "script_folder", path=path, add=add)
+
+
+def test_a_script_folder_is_added_and_removed_from_the_web(runner: MachineRunner, home: Path, logged: list[dict]) -> None:
+    runner.update(lambda config: config.model_copy(update={"remote_settings": True}))
+    added = _folder(runner, "notes")
+    assert added["error"] is None and added["script_folders"] == [{"path": "notes", "usable": True}] and runner.load().script_roots == ("notes",)
+    assert runner.load().permission_ceiling == "read_only"   # what may run is not the web's to change
+    assert [(entry["op"], entry["outcome"], entry["digest"]) for entry in logged if entry["log"] == "places.log"] == [("script_folder", "applied", added["digest"])]
+    (home / "notes").rename(home / "moved")
+    assert _ask(runner, "script_folders")["script_folders"] == [{"path": "notes", "usable": False}]
+    runner.update(lambda config: config.model_copy(update={"remote_settings": False}))
+    assert _folder(runner, "notes", add=False)["script_folders"] == [] and runner.load().script_roots == ()   # removing never needs the switch
+
+
+@pytest.mark.parametrize(("path", "reason"), [
+    ("docs", "in_use"), ("docs/reports", "in_use"), ("review", "in_use"), ("agents/one", "in_use"), ("agents", "in_use"), ("held", "already"), ("nowhere", "gone"), ("notes/todo.txt", "gone"),
+    ("photos/id_rsa", "never"), ("bin", "never"), ("snap/x", "never")])
+def test_a_folder_that_cannot_hold_scripts_is_refused_and_nothing_is_saved(runner: MachineRunner, home: Path, logged: list[dict], path: str, reason: str) -> None:
+    for folder in ("review", "agents/one", "held", "photos/id_rsa", "bin", "snap/x"):
+        (home / folder).mkdir(parents=True, exist_ok=True)
+    runner.update(lambda config: config.with_place("review", "write_on_review").model_copy(update={"remote_settings": True, "script_roots": ("held",), "agent_roots": ("agents/one",)}))
+    before = runner.load()
+    refused = _folder(runner, path)
+    assert refused["refusal"]["reason"] == reason and runner.load() == before
+    assert (reason != "in_use") == (refused["refusal"].get("folder") is None)
+    assert [(entry["op"], entry["outcome"]) for entry in logged if entry["log"] == "places.log"] == [("script_folder", "refused")]
+
+
+def test_a_folder_outside_the_home_folder_a_link_or_one_too_many_is_refused(runner: MachineRunner, home: Path, logged: list[dict]) -> None:
+    (home.parent / "elsewhere").mkdir()
+    (home / "link").symlink_to(home.parent / "elsewhere")
+    runner.update(lambda config: config.model_copy(update={"remote_settings": True}))
+    assert _folder(runner, "link")["refusal"]["reason"] in {"outside_home", "never"}
+    runner.update(lambda config: config.model_copy(update={"script_roots": tuple(f"s{number}" for number in range(32))}))
+    assert _folder(runner, "notes")["refusal"]["reason"] == "full"
+    runner.update(lambda config: config.model_copy(update={"remote_settings": False, "script_roots": ()}))
+    assert _folder(runner, "notes")["refusal"]["reason"] == "web_off" and runner.load().script_roots == ()
+
+
+def test_a_script_is_read_whole_at_the_digest_picked_or_not_at_all(runner: MachineRunner, home: Path, logged: list[dict]) -> None:
+    from galaius_core import SCRIPT_TEXT_MAX
+    scripts = home / "scripts"
+    scripts.mkdir()
+    runner.update(lambda config: config.model_copy(update={"script_roots": ("scripts",)}))
+
+    def asked(name: str, content: bytes | None, digest: str | None = None) -> dict:
+        if content is not None:
+            (scripts / name).write_bytes(content)
+        return _ask(runner, "script_text", path=f"scripts/{name}", digest=digest or hashlib.sha256(content or b"").hexdigest())
+    read = asked("job.py", "print('é')\r\n".encode())
+    assert read["script"] == {"path": "scripts/job.py", "digest": hashlib.sha256("print('é')\r\n".encode()).hexdigest(), "size": 13, "text": "print('é')\r\n"}
+    for name, content, digest, reason in (("job.py", b"print(2)", "0" * 64, "changed"), ("gone.py", None, None, "gone"), ("odd.sh", b"echo \xff", None, "not_text"), ("nul.sh", b"echo\0", None, "not_text"),
+                                          ("long.py", b"#" * (SCRIPT_TEXT_MAX + 1), None, "too_long"), (".env", b"KEY=1", None, "never"), ("id_rsa", b"key", None, "never")):
+        answer = asked(name, content, digest)
+        assert answer["refusal"]["reason"] == reason and answer.get("script") is None, name
+    (scripts / "link.py").symlink_to(home / "notes" / "todo.txt")
+    outside = _ask(runner, "script_text", path="notes/todo.txt", digest=hashlib.sha256(b"buy milk").hexdigest())
+    linked = _ask(runner, "script_text", path="scripts/link.py", digest=hashlib.sha256(b"buy milk").hexdigest())
+    assert {outside["refusal"]["reason"], linked["refusal"]["reason"]} <= {"closed", "gone"} and "buy milk" not in json.dumps([outside, linked])
