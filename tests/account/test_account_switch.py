@@ -509,7 +509,7 @@ def test_projects_put_here_whose_list_is_gone_start_nothing(computer: Computer) 
             asked()
 
 
-@pytest.mark.parametrize("state", ["gone", "damaged"])
+@pytest.mark.parametrize("state", ["gone", "{", "null"])
 @pytest.mark.parametrize("name", ["machine-accounts.json", "machine-workspaces.json"])
 def test_the_link_comes_up_at_each_start_whichever_record_does_not_read(computer: Computer, monkeypatch: pytest.MonkeyPatch, name: str, state: str) -> None:
     """Else the PC is only offline to its owner, and nothing tells him why. An earlier Galaius's projects wait where they are:
@@ -520,7 +520,7 @@ def test_the_link_comes_up_at_each_start_whichever_record_does_not_read(computer
     earlier.mkdir(parents=True)
     config = MachineRunner().update(lambda current: current.model_copy(update={"agent_roots": (*current.agent_roots, "galaius/projects")}))
     record = UserPaths.config() / name
-    record.unlink() if state == "gone" else record.write_text("{")
+    record.unlink() if state == "gone" else record.write_text(state)
     reached = []
 
     async def linked(_self, enrolled: MachineConfig) -> None:

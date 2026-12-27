@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import ClassVar
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from galaius_core import (
     FOLDER_REPOS_MAX, PROJECTS_ROOT, WORKSPACE_COPY_MAX_BYTES, WORKSPACE_COPY_MAX_FILES, GitRemote, MachineWorkspaceJob, WorkspaceArchive, WorkspaceCreateRequest, WorkspaceFailure, WorkspacePack, WorkspacePackRequest,
@@ -75,10 +75,16 @@ class WorkspaceJobs(BaseModel):
     model_config = ConfigDict(frozen=True)
     path: Path
     keep: int = 50
+    _LIST: ClassVar[TypeAdapter[list[KeptJob]]] = TypeAdapter(list[KeptJob])
 
     def read(self) -> tuple[KeptJob, ...]:
-        text = self._file.read_text()
-        return () if text is None else tuple(KeptJob.model_validate(item) for item in json.loads(text))
+        """The list; ValueError for one that is gone, or holds anything but a list of jobs: never read as none."""
+        if (text := self._file.read_text()) is None:
+            return ()
+        try:
+            return tuple(self._LIST.validate_json(text))
+        except ValueError as error:
+            raise ValueError(f"the list of projects put here from the web cannot be read ({self.path})") from error
 
     @property
     def _file(self) -> KeptFile:

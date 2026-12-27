@@ -119,6 +119,17 @@ def test_the_servers_word_turns_runs_from_other_pcs_on_again_after_the_switch_fi
     assert not PeerSwitch.is_off() and not PeerSwitch.lost()
 
 
+@pytest.mark.parametrize("held", ["null", "5", "{}", '"offers"', "[1]", "[null]", "{"])
+def test_projects_put_here_are_a_list_or_do_not_read(held: str) -> None:
+    KEPT["projects put here"].write()
+    (jobs := _jobs()).path.write_text(held)
+    with pytest.raises(ValueError, match="projects put here from the web cannot be read"):
+        jobs.read()
+    with pytest.raises(ValueError, match="cannot be read"):
+        KEPT["projects put here"].write()
+    assert jobs.path.read_text() == held
+
+
 def test_a_switch_whose_file_became_a_link_to_nothing_stays_off() -> None:
     PeerSwitch.off()
     PeerSwitch.path().unlink()

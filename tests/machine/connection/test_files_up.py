@@ -6,16 +6,20 @@ import os
 import threading
 import time
 from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 
+from galaius.account.holdings import AccountHoldings
 from galaius.agents import registry as reg
 from galaius.host.file_lock import FILE_LOCK
 from galaius.machine.files_up import FilesUp
 from galaius.machine.projects.workspace_copy import WorkspaceTransfers
 
 DECK = b"%PDF" + os.urandom(3 * 1024 * 1024)
+#: What this computer is linked as while the tests note their files.
+LINKED = uuid4()
 
 
 @pytest.fixture
@@ -47,13 +51,15 @@ def server():
 
     serving = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
     threading.Thread(target=serving.serve_forever, daemon=True).start()
-    said.link = SimpleNamespace(endpoint=lambda path: f"http://127.0.0.1:{serving.server_port}{path}", authorization={})
+    said.link = SimpleNamespace(endpoint=lambda path: f"http://127.0.0.1:{serving.server_port}{path}", authorization={}, machine_id=LINKED)
     yield said
     serving.shutdown()
 
 
-def kept(run_id: str, content: bytes) -> str:
+def kept(run_id: str, content: bytes, linked_as: UUID | None = LINKED) -> str:
     key = reg.RunFiles.keep(run_id, content, ".pdf")
+    if linked_as is not None:
+        reg.RunFiles.hand_over(run_id, key, linked_as)   # as a news does (`NewsFiles.keep`)
     FilesUp.note(run_id, key)
     return key
 
@@ -73,7 +79,7 @@ def test_what_did_not_go_through_goes_at_a_later_look(server) -> None:
 
 def test_no_server_keeps_the_note_and_a_file_gone_drops_it(server) -> None:
     key = kept("run-1", DECK)
-    nobody = SimpleNamespace(endpoint=lambda path: f"http://127.0.0.1:9{path}", authorization={})
+    nobody = SimpleNamespace(endpoint=lambda path: f"http://127.0.0.1:9{path}", authorization={}, machine_id=LINKED)
     assert FilesUp.sweep(nobody) == 0 and owed() == 1
     assert FilesUp.send("run-1", key, nobody) == "Galaius was not reached"
     reg.RunFiles.path("run-1", key).unlink()
@@ -99,3 +105,29 @@ def test_the_time_limit_is_each_pieces_never_the_whole_files(server) -> None:
     assert time.monotonic() - started > limit and server.held == {key: DECK}
     with pytest.raises(httpx.HTTPError):
         WorkspaceTransfers(endpoint=lambda path: f"http://127.0.0.1:9{path}", headers={}).push_file(key, reg.RunFiles.path("run-1", key))
+
+
+def test_a_file_owed_by_one_account_goes_up_under_no_other_and_waits_for_its_own(server) -> None:
+    """Signed out, its files wait; the next account's go past them; signed in again under a new id, they go."""
+    hers, his, hers_again, company = uuid4(), uuid4(), uuid4(), uuid4()
+    AccountHoldings().join("https://pc.example", company, hers, "her")
+    deck = kept("run-1", b"%PDF hers", hers)
+    AccountHoldings().leave()
+    AccountHoldings().join("https://pc.example", company, his, "him")
+    bill = kept("run-2", b"%PDF his", his)
+    server.link.machine_id = his
+    assert FilesUp.sweep(server.link) == 1 and server.held == {bill: b"%PDF his"} and owed() == 1, "hers, noted first, holds nothing of his back"
+    assert FilesUp.send("run-1", deck, server.link) == FilesUp.ANOTHERS and owed() == 1 and server.asked == 1
+    AccountHoldings().leave()
+    AccountHoldings().join("https://pc.example", company, hers_again, "her")
+    server.link.machine_id = hers_again
+    assert FilesUp.sweep(server.link) == 1 and server.held[deck] == b"%PDF hers" and owed() == 0
+
+
+@pytest.mark.parametrize("why", ["nobody named", "accounts record gone"])
+def test_a_file_nobody_is_known_to_owe_is_not_sent(server, why: str) -> None:
+    AccountHoldings().join("https://pc.example", uuid4(), LINKED, "her")
+    kept("run-1", DECK, None if why == "nobody named" else LINKED)
+    if why == "accounts record gone":
+        AccountHoldings().path.unlink()
+    assert FilesUp.sweep(server.link) == 0 and server.asked == 0 and owed() == 1
