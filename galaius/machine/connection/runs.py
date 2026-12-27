@@ -105,7 +105,7 @@ class Runs(Events, MachineFile):
             return result
         finally:
             # The desktop found while this step ran (`Upkeep._sees_screen`) stays.
-            desktop = {name: os.environ[name] for name in person_desktop.SESSION if name in os.environ}
+            desktop = {name: value for name in person_desktop.SESSION if (value := os.environ.get(name))}
             os.environ.clear()
             os.environ.update({**desktop, **original_environment})
 
