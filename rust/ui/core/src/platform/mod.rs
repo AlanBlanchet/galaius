@@ -136,7 +136,7 @@ pub trait Platform: Transport + Store + Default {
     /// `url` in the person's browser.
     fn open(&self, url: &str);
 
-    /// `bytes` as a file of his named `name`, where his downloads go, shown to him. Its failure, in words for a log.
+    /// `bytes` as a file of his named `name`, where his downloads go. Its failure, in words for a log.
     fn hand(&self, name: &str, bytes: Vec<u8>) -> Result<(), Error>;
 
     /// The language spoken until its person's is known.

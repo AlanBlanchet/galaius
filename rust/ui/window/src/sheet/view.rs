@@ -336,9 +336,9 @@ impl<P: Place> Sheet<P> {
                             }
                         }
                         after.put.into_iter().for_each(|put| put(&mut sheet.data));
-                        if let Some(Err(error)) = after.hand.map(|(name, bytes)| sheet.ground.here.hand(&name, bytes)) {
-                            sheet.refused = Some((deed.key.clone(), error_words(&error, false, sheet.ground.language)));
-                            return cx.notify();
+                        if let Some((name, bytes)) = after.hand {
+                            let here = sheet.ground.here;
+                            cx.spawn(async move |_, cx| drop(crate::kept::keep(here, name, bytes, cx).await)).detach();
                         }
                         // What is shown is what is in force now, here and in the window's own lists.
                         sheet.again(cx);

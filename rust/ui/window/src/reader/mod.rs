@@ -8,13 +8,14 @@ use chrono::{DateTime, Utc};
 use galaius_ui_core::api::Bytes;
 use galaius_ui_core::client::Error;
 use galaius_ui_core::file::{ending, rows, Body as Office, Drawing, Shown};
-use galaius_ui_core::platform::{Here, Platform};
+use galaius_ui_core::platform::Here;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::files::{format, size_words};
+use crate::kept;
 use crate::kit::{Drawn, Pressed as _};
 use crate::shell::{Here as Shell, Playing, Shell as _};
 use crate::theme::Theme;
@@ -250,18 +251,24 @@ impl Reader {
         }
     }
 
-    /// The file handed to him, whole.
-    fn save(&mut self, cx: &mut Context<Self>) {
+    /// The file handed to him, whole; `plays`: then opened in his player, as the key he pressed says.
+    fn save(&mut self, plays: bool, cx: &mut Context<Self>) {
         if matches!(self.saving, Saving::Going) {
             return;
         }
         self.saving = Saving::Going;
         let (asked, here, name) = (self.with.reads.ask(self.file.bytes.clone()), self.with.here, self.file.name.clone());
         cx.spawn(async move |reader, cx| {
-            let handed = asked.await.and_then(|bytes| here.hand(&name, bytes));
+            let handed = match asked.await {
+                Ok(bytes) => kept::keep(here, name, bytes, cx).await,
+                Err(error) => Err(error),
+            };
+            if let (true, Ok(Some(held))) = (plays, &handed) {
+                held.open();
+            }
             let _ = reader.update(cx, |reader, cx| {
                 reader.saving = match handed {
-                    Ok(()) => Saving::Rest,
+                    Ok(_) => Saving::Rest,
                     Err(error) => Saving::Refused(why(&error, reader.with.language).0),
                 };
                 cx.notify();
@@ -276,7 +283,7 @@ impl Reader {
         let (size, colour, language) = (self.with.theme.size, self.with.theme.colour, self.with.language);
         let going = matches!(self.saving, Saving::Going);
         let icon = if going { self.turning(16.0, colour.text_strong) } else { self.icon(IconName::Download, 16.0, colour.text_strong).into_any_element() };
-        let key = self.button("save", "", false).h(px(36.0)).px(size.s12).flex_none().when(going, |key| key.opacity(0.6)).child(div().mr(size.s8).child(icon)).child(language.download()).on_press(cx.listener(|reader, _: &ClickEvent, _, cx| reader.save(cx)));
+        let key = self.button("save", "", false).h(px(36.0)).px(size.s12).flex_none().when(going, |key| key.opacity(0.6)).child(div().mr(size.s8).child(icon)).child(language.download()).on_press(cx.listener(|reader, _: &ClickEvent, _, cx| reader.save(false, cx)));
         div()
             .flex_none()
             .flex()
@@ -315,7 +322,7 @@ impl Render for Reader {
             Body::Pages(pages) => pages.clone().into_any_element(),
             Body::Plays(Some(playing)) => playing.draw(&self.scroll),
             Body::Plays(None) => {
-                let key = self.button("play", "", true).h(px(36.0)).px(size.s12).child(self.icon(IconName::Play, 16.0, colour.on_primary).mr(size.s8)).child(language.play()).when(matches!(self.saving, Saving::Going), |key| key.opacity(0.6)).on_press(cx.listener(|reader, _: &ClickEvent, _, cx| reader.save(cx)));
+                let key = self.button("play", "", true).h(px(36.0)).px(size.s12).child(self.icon(IconName::Play, 16.0, colour.on_primary).mr(size.s8)).child(language.play()).when(matches!(self.saving, Saving::Going), |key| key.opacity(0.6)).on_press(cx.listener(|reader, _: &ClickEvent, _, cx| reader.save(true, cx)));
                 div().flex().flex_wrap().items_center().gap(size.s12).child(key).child(self.quiet(language.played_by())).into_any_element()
             }
             Body::Document(html, more) => {
