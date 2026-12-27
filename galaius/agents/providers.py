@@ -31,7 +31,7 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, Protocol, get_args
 from urllib.parse import urlsplit
@@ -43,6 +43,7 @@ from galaius_core import AGENT_PROGRAMS, KEY_HARNESS, AgentMedia, AgentProgram, 
 
 from galaius import installed_version
 from galaius.agents.catalog.entries import AgentCatalog
+from galaius.agents.transport.codex_items import ItemStep, kept_item
 from galaius.agents.transport.events import HARNESS_INPUT, MODEL_ITEM, AgentEvent, CompactionTrigger, RunCut, UsageLedger, instant, stream_lines
 from galaius.usage_dialects import UsageDialect
 from galaius.agents.limits import held, login_accounts
@@ -124,7 +125,7 @@ def _clip(text: str, limit: int = _CLIP, tail: int = 0) -> str:
     return f"{text[:head]}… (+{len(text) - limit} chars) …{text[len(text) - tail:]}" if tail else f"{text[:limit]}… (+{len(text) - limit} chars)"
 
 
-def _summarise_input(value) -> str:
+def summarise_input(value) -> str:
     """The tool's arguments as one readable line. A dict is rendered key=value with its most
     telling field first — the command, the path, the pattern — because that is what identifies
     the call at a glance."""
@@ -1104,6 +1105,16 @@ class AgentProvider(ABC):
         ``ledger`` is the stream's usage state: pass ONE ledger for every line of a stream so
         token and cost figures sum to the vendor's truth. Without one the line is its own stream.
         """
+
+    def events(self, line: str, ledger: UsageLedger | None = None, kept: Callable[[str], dict | None] | None = None) -> tuple[AgentEvent, ...]:
+        """Everything one stdout line says, what a run's record is made of: `parse`'s event, more than one for a CLI whose line says several.
+        `kept`: an item by its id as the CLI's own session files hold it (`kept_item`), for a line that leaves some of it out."""
+        event = self.parse(line, ledger)
+        return () if event is None else (event,)
+
+    def kept_item(self, files: Sequence[Path], item_id: str) -> dict | None:
+        """The item `item_id` of a session in its own `files` (`session_files`, the newest last); None for a CLI whose lines leave nothing out."""
+        return None
 
     def resume_command(
         self, session_id: str, message: str, *, model: str | None = None,
@@ -2143,7 +2154,7 @@ class ClaudeCodeProvider(AgentProvider):
                     thinking.append(block.get("thinking", ""))
                 elif btype == "tool_use":
                     tool = block.get("name")
-                    tool_input = _summarise_input(block.get("input"))
+                    tool_input = summarise_input(block.get("input"))
                     tool_id = str(block.get("id") or "")
             # Claude repeats one message's usage on the line of EVERY content block, and its
             # output_tokens there is the stream-start value. Only the prompt side is a live
@@ -2535,7 +2546,7 @@ class CodexProvider(AgentProvider):
                 given = payload.get("arguments", payload.get("input"))
                 with suppress(ValueError, TypeError):
                     given = json.loads(given)
-                return AgentEvent(kind="tool", tool=str(payload.get("name") or "tool"), tool_input=_summarise_input(given), at=at)
+                return AgentEvent(kind="tool", tool=str(payload.get("name") or "tool"), tool_input=summarise_input(given), at=at)
         return None
 
     def transcript_place(self, raw: dict) -> tuple[str, str]:
@@ -3045,6 +3056,22 @@ class CodexProvider(AgentProvider):
         said = ", ".join(f"{window.window} {window.used_percent:g}%" for window in usage)
         return event.model_copy(update={"windows": usage, **({"kind": "rate_limit", "text": f"usage: {said}"} if event.kind == "other" else {})})
 
+    def events(self, line: str, ledger: UsageLedger | None = None, kept: Callable[[str], dict | None] | None = None) -> tuple[AgentEvent, ...]:
+        """A web item once done is its call and its answer, both: its start names nothing. What its own session file holds of it (`kept`) says
+        the act and the links this line leaves out (`codex_items`)."""
+        if '"web_search"' in line and '"item.completed"' in line:
+            with suppress(ValueError, AttributeError):
+                item = json.loads(line).get("item")
+                if isinstance(item, dict) and item.get("type") == "web_search" and (item_id := str(item.get("id") or "")):
+                    held = kept(item_id) if kept is not None else None
+                    if (step := ItemStep.web(held or {**item, "results": item.get("results")})) is not None:
+                        call = AgentEvent(kind="tool", raw_type="item.completed", tool=step.tool, tool_id=item_id, tool_input=summarise_input(step.given), status="running")
+                        return call, call.model_copy(update={"kind": "tool_result", "text": step.answer, "status": "failed" if step.failed else "completed"})
+        return super().events(line, ledger)
+
+    def kept_item(self, files: Sequence[Path], item_id: str) -> dict | None:
+        return kept_item(files, item_id)
+
     def _parse_line(self, line: str, ledger: UsageLedger | None = None) -> AgentEvent | None:
         line = line.strip()
         if not line:
@@ -3099,7 +3126,15 @@ class CodexProvider(AgentProvider):
                     tool_input=_clip(detail), text=_clip(detail) if completed else "",
                     status=("failed" if item.get("status") == "failed" else "completed") if completed else "running",
                 )
-            if item_type != "error":   # reasoning, a call to an MCP server, a web search: no event of its own kind, still the model's (`TurnOutput`)
+            if item_type == "mcp_tool_call" and kind != "item.updated":
+                step = ItemStep.server_call(item)
+                return AgentEvent(
+                    kind="tool_result" if completed else "tool", session_id=session_id, turn_id=turn_id, raw_type=kind,
+                    tool=step.tool, tool_id=str(item.get("id") or ""), tool_input=summarise_input(step.given),
+                    text=_clip(step.answer, tail=_CLIP_TAIL) if completed else "",
+                    status=("failed" if step.failed else "completed") if completed else "running",
+                )
+            if item_type != "error":   # reasoning, what it does on the web (`events` says it, once done): no event of its own kind, still the model's (`TurnOutput`)
                 return AgentEvent(kind="other", session_id=session_id, turn_id=turn_id, raw_type=MODEL_ITEM, text=_clip(line, 200))
         if kind == "turn.completed":
             # `usage` is the THREAD's cumulative total — a resumed `exec` reports every earlier
