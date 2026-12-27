@@ -307,19 +307,26 @@ def _placed(artifact: str, entries: list[Round]) -> dict[Round, bool]:
     here = [entry for entry in entries if entry.artifact is not None and entry.artifact.partition("#")[0] == str(repository)]
     branches = {place: _Branch.read(place) for place in {artifact, *(entry.artifact for entry in here if entry.artifact)}}
     # One written by a runtime that kept no commit: its branch as it is now.
-    judged = {entry: [commit] for entry in here if (commit := entry.commit or branches[entry.artifact].tip)} | named
+    judged = {entry: [commit] for entry in here if (commit := entry.commit or branches[entry.artifact].tip)}
     # A commit git no longer holds is skipped, not an error.
-    known = {commit for commits in judged.values() for commit in commits} | {commit for branch in branches.values() for commit in branch.tips}
+    known = {commit for commits in (*judged.values(), *named.values()) for commit in commits} | {entry.commit for entry in here if entry.commit}
+    known |= {commit for branch in branches.values() for commit in branch.tips}
     lines = quiet_git(repository, "rev-list", "--ignore-missing", "--parents", *known, "--not", *trunks).splitlines()
     unmerged = {commit: parents for commit, *parents in map(str.split, lines)}
+    # What is live is no branch's: a report naming only that says nothing of the branch.
+    named = {entry: ahead for entry, commits in named.items() if (ahead := [commit for commit in commits if commit in unmerged])}
+    # Asked for its maker's branch as it was then, alone or inside another one (a candidate, a review branch, squashed or not): a round of both.
+    inside = {entry for entry in here if entry.commit and entry in named
+              and (entry.commit in _reached(named[entry], unmerged) or _same_files(repository, entry.commit, named[entry]))}
+    judged |= named | {entry: [entry.commit, *named[entry]] for entry in inside if entry.commit}
     mine = _reached([branches[artifact].tip], unmerged)
     past = _reached(branches[artifact].tips, unmerged)
 
     def elsewhere(entry: Round) -> bool:
-        """Whether its report names commits of other branches, none of this one."""
-        commits = named.get(entry, [])
+        """Whether its report names commits of other branches, none of this one nor of one it was judged inside."""
+        commits = named.get(entry, []) if entry not in inside else []
         return past.isdisjoint(commits) and any(quiet_git(repository, "for-each-ref", "--count=1", f"--contains={commit}", "refs/heads")
-                                                for commit in commits if commit in unmerged)
+                                                for commit in commits)
 
     on: dict[str | None, list[tuple[Round, str]]] = {}   # by the branch it judged (None: not its maker's), what each judged
     for entry in entries:
@@ -350,17 +357,22 @@ def _named(repository: Path, reports: dict[Round, str]) -> dict[Round, list[str]
     return {entry: commits for entry, commits in found.items() if commits}
 
 
+def _same_files(repository: Path, commit: str, others: list[str]) -> bool:
+    """Whether one of `others` holds exactly the files `commit` does (its work squashed)."""
+    trees = quiet_git(repository, "rev-parse", *(f"{each}^{{tree}}" for each in (commit, *others))).split()
+    return trees[:1] != [] and trees[0] in trees[1:]
+
+
 def _closed(mine: _Branch, judged: _Branch, rounds: list[tuple[Round, str]], held: set[str], unmerged: dict[str, list[str]],
             answers: dict[Round, Report]) -> tuple[float, set[str]]:
-    """When the slice on branch `judged` passed for branch `mine`, which holds `held`, and what had passed then: the newest of its
-    `rounds` whose commit `mine` holds is a PASS, and `mine` is work of its own beside it: `judged` still there, `mine` not cut from it at
-    that commit or past it (that slice under another name). (0, nothing) when it did not: its rounds are all `mine`'s too."""
+    """When the slice on branch `judged` passed for branch `mine`, which holds `held`, and what had passed then: every critic of the
+    newest of its `rounds` whose commit `mine` holds said PASS, and `mine` is work of its own beside it: `judged` still there, that commit
+    merged into `mine`, never made on it (that slice under another name). (0, nothing) when it did not: its rounds are all `mine`'s too."""
     entry, commit = max(((entry, commit) for entry, commit in rounds if commit in held), key=lambda each: each[0].at, default=(None, ""))
-    answer = None if entry is None else answers.get(entry)
-    if answer is None or answer.pending or verdict_of(answer.text) not in PASSING or judged.tip is None or mine.cuts is None:
+    if entry is None or judged.tip is None or mine.cut is None or mine.made(commit, unmerged):
         return 0.0, set()
-    its = _reached(judged.tips, unmerged)
-    if any(cut in its and commit in _reached([cut], unmerged) for cut in mine.cuts):
+    panel = [answers.get(each) for each, _ in rounds if each.ask() == entry.ask()]
+    if any(answer is None or answer.pending or verdict_of(answer.text) not in PASSING for answer in panel):
         return 0.0, set()
     return entry.at, _reached([commit], unmerged)
 
@@ -385,11 +397,9 @@ class _Branch(BaseModel):
         return [commit for commit in dict.fromkeys((self.tip, *(commit for commit, _ in self.moves))) if commit]
 
     @property
-    def cuts(self) -> list[str] | None:
-        """The commits it took as they were: the one it was cut from, those it was moved forward to. None: its beginning is not kept."""
-        if not self.moves or not self.moves[-1][1].startswith("branch: Created from"):
-            return None
-        return [self.moves[-1][0], *(commit for commit, said in self.moves[:-1] if said.endswith("Fast-forward"))]
+    def cut(self) -> str | None:
+        """The commit it was cut from; None: its beginning is not kept."""
+        return self.moves[-1][0] if self.moves and self.moves[-1][1].startswith("branch: Created from") else None
 
     def made(self, commit: str, unmerged: dict[str, list[str]]) -> bool:
         """Whether `commit` was made on this branch, or may have been (the branch is gone): it was there, or is on its own line, never
@@ -397,11 +407,10 @@ class _Branch(BaseModel):
         return self.tip is None or commit in self.tips or commit in _line(self.tip, unmerged)
 
     def wrote(self, tip: str, unmerged: dict[str, list[str]]) -> set[str]:
-        """`tip` and the commits of `unmerged` before it written on this branch: neither those it was cut from nor those a merge brought;
-        every one before it where its beginning is not kept."""
-        if self.cuts is None:
-            return _reached([tip], unmerged)
-        return {tip, *_line(tip, unmerged)} - (_reached(self.cuts, unmerged) - {tip})
+        """The commits of `unmerged` up to `tip` written on this branch, or that it was moved forward to: neither those it was cut from
+        nor those a merge brought; every one where its beginning is not kept, or nothing was written on it yet."""
+        own = set() if self.cut is None else {*_line(tip, unmerged)} - _reached([self.cut], unmerged)
+        return own or _reached([tip], unmerged)
 
 
 def _line(tip: str, parents: dict[str, list[str]]) -> list[str]:
