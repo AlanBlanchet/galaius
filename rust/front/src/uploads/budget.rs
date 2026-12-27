@@ -1,8 +1,9 @@
 //! When the runs' relays may send, together: one file they each read and write under its lock.
 //!
-//! What is sent is spread at `rate`, which follows the line: it falls while bytes wait in it (their round trip grows over the
-//! shortest known to the same place) and climbs back to the budget once they no longer do.  So the runs give way to whatever
-//! else the computer uploads, which no fixed share would.
+//! What is sent is spread at `rate`, which follows the line: once it delivers less than it is given, or even its quickest round trip of
+//! the last second is far over the shortest known to the same place, the rate falls under what was delivered, so what waits drains; it
+//! climbs, to the budget at most, while trips are near the shortest, and stays between the two: a phone's vary by themselves.  So the runs give way to whatever else the computer uploads, which no fixed share would,
+//! and a line slower than the budget is never filled.  Another line (its way out changed) is learnt anew.
 //!
 //! Who goes first is a `Turn`: a piece waits while one of an earlier turn does, and among those of one turn while a connection
 //! silent for longer does.  Nothing is reserved ahead, so what the person sends waits for one piece at most, however many the
@@ -14,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -27,14 +29,23 @@ use serde::{Deserialize, Serialize};
 const MILLI: u64 = 1_000_000;
 /// What may leave at once after a silence, in time at the current rate.
 const BURST: u64 = 100 * MILLI;
-/// How often the rate moves, whoever looks.
-const LOOK: u64 = 250 * MILLI;
-/// Bytes waiting longer than this in the line, or than its own shortest trip where that is longer, are too many.
+/// How long the line is looked at before the rate moves: what it delivered meanwhile, its quickest round trip.
+const LOOK: u64 = 1_000 * MILLI;
+/// Trips this much over the shortest, or that shortest again where it is longer, may be bytes waiting in the line: no more than now.
+/// `FAR` times that, or a second where that is less, they are.
 const WAITS_US: u64 = 60_000;
-/// The runs keep this part of the budget whatever the line says: enough for ten at once to each be heard every few seconds.
-const FLOOR: u64 = 2;
+/// Bytes a second the runs keep whatever the line says: a few words each, not to be given up.
+const LEAST: u64 = 8_000;
+const FAR: u64 = 4;
+const FAR_US: u64 = 1_000_000;
+/// What the line carried when it was last full is come back to at once and passed slowly, for as long as that says something of it.
+const REMEMBERED: u64 = 60_000 * MILLI;
+/// How many looks the line's deliveries are weighed over, against what it was given: what is under way at each look is neither.
+const WEIGHED: u64 = 4;
+/// Bytes a second a line not known yet is begun at: what a phone's carries, doubled every three seconds until it is first full.
+const BEGUN: u64 = 20_000;
 /// A place's shortest round trip is learnt anew after this long: routes change.
-const KNOWN: u64 = 3_600_000 * MILLI;
+const KNOWN: u64 = 600_000 * MILLI;
 /// No honest file is this far ahead: it is another boot's.
 const AHEAD: u64 = 600_000 * MILLI;
 const PLACES: usize = 64;
@@ -111,6 +122,17 @@ struct State {
     looked: u64,
     /// Bytes a second.
     rate: u64,
+    /// The line it is the rate of (`line`).
+    line: u64,
+    /// The bytes the line was given and those it delivered, each look before the last one counting less, the time they took, and the
+    /// least a round trip was over its place's shortest since `looked`, with that shortest.
+    given: u64,
+    delivered: u64,
+    took: u64,
+    /// What the line carried when it was last found full, and when.
+    top: u64,
+    full: u64,
+    over: Option<(u64, u64)>,
     /// Who waits, and when a piece of each turn last left.
     waiting: Vec<Waiter>,
     left: [u64; TURNS],
@@ -153,7 +175,7 @@ impl State {
     }
 
     /// Where who last sent at `sent` stands: its turn, the first when nothing of its turn left for `AT_LEAST` or it is silent for
-    /// `LONGEST`; then the longest silent.
+    /// `LONGEST`; then the longest silent.  Never more to the one begun first: the others fell silent for longer than their server waits.
     fn place(&self, turn: usize, sent: u64, now: u64) -> (usize, u64) {
         let last = turn == Turn::Last as usize;
         let after = if last { AT_LEAST.max(self.last * SHARE * 1_000 * MILLI / self.rate.max(1)) } else { AT_LEAST };
@@ -163,14 +185,20 @@ impl State {
 
     fn settle(&mut self, budget: u64, now: u64) {
         if self.next > now + AHEAD || self.looked > now {
-            *self = Self::default();
+            *self = Self { line: self.line, ..Self::default() };
         }
-        self.rate = if self.rate == 0 { budget } else { self.rate.clamp((budget / FLOOR).max(1), budget) };
+        self.rate = if self.rate == 0 { BEGUN } else { self.rate }.clamp(LEAST.min(budget), budget);
     }
 
-    /// Bytes to `place` came back after `trip` microseconds, give or take `sway`: a line whose trips vary by themselves (a phone's)
-    /// is not a full one.
-    fn heard(&mut self, place: &str, (trip, sway): (u64, u64), budget: u64, now: u64) {
+    /// The computer is on `line`: another than the last one is learnt anew.
+    fn on(&mut self, line: u64) {
+        if self.line != line {
+            *self = Self { line, waiting: std::mem::take(&mut self.waiting), left: self.left, last: self.last, ..Self::default() };
+        }
+    }
+
+    /// Bytes to `place` came back after `trip` microseconds: `given` more left, `delivered` more arrived.
+    fn heard(&mut self, place: &str, trip: u64, (given, delivered): (u64, u64), budget: u64, now: u64) {
         self.settle(budget, now);
         let known = self.shortest.get(place).filter(|(_, read)| now.saturating_sub(*read) < KNOWN).map(|(shortest, _)| *shortest);
         if known.is_none_or(|shortest| trip < shortest) {
@@ -179,13 +207,48 @@ impl State {
             }
             self.shortest.insert(place.to_owned(), (trip, now));
         }
-        if now.saturating_sub(self.looked) < LOOK {
+        let shortest = known.map_or(trip, |known| known.min(trip));
+        self.given += given;
+        self.delivered += delivered;
+        self.over = Some(self.over.map_or((trip - shortest, shortest), |over| over.min((trip - shortest, shortest))));
+        let looked = now.saturating_sub(self.looked);
+        if looked < LOOK {
             return;
         }
-        self.looked = now;
-        let waits = trip.saturating_sub(known.unwrap_or(trip)) > WAITS_US.max(known.unwrap_or(0)) + 2 * sway;
-        self.rate = if waits { self.rate * 17 / 20 } else { self.rate + budget / 40 }.clamp((budget / FLOOR).max(1), budget);
+        if looked > WEIGHED * LOOK {   // a silence says nothing of the line
+            (self.given, self.delivered, self.took) = (0, 0, 0);
+        } else {
+            self.took += looked;
+            let carries = self.delivered * 1_000 * MILLI / self.took.max(1);
+            let (over, shortest) = self.over.unwrap_or_default();
+            let near = WAITS_US.max(shortest);
+            if over > (FAR * near).min(FAR_US.max(near)) || over > near && self.took > 2 * LOOK && self.delivered * 4 < self.given * 3 {
+                // Looked at for too short a time, it delivered little only because nothing was under way before.
+                let carries = if self.took < 3 * LOOK { carries.max(self.rate * 8 / 10) } else { carries };
+                let same = now.saturating_sub(self.full) <= WEIGHED * LOOK;
+                self.top = if same { self.top.min(carries.max(self.top * 9 / 10)) } else { carries };   // as it drains, a little less each time
+                self.full = now;
+                self.rate = self.rate.min(self.top * 7 / 10);   // under what it carries: what waits drains
+            } else if over <= near {
+                let known = self.top > 0 && now.saturating_sub(self.full) < REMEMBERED;
+                self.rate += (self.rate / if self.top == 0 { 4 } else if !known { 12 } else if self.rate < self.top * 9 / 10 { 6 } else { 60 }).max(1);
+            }
+            self.rate = self.rate.clamp(LEAST.min(budget), budget);
+            let less = |whole: u64| whole * (WEIGHED - 1) / WEIGHED;
+            (self.given, self.delivered, self.took) = (less(self.given), less(self.delivered), less(self.took));
+        }
+        (self.looked, self.over) = (now, None);
     }
+}
+
+/// What tells the line this computer is on from another: the way out its kernel uses first, its interface and its next hop.
+fn line() -> u64 {
+    let routes = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
+    let out = routes.lines().map(|line| line.split_whitespace().collect::<Vec<_>>()).filter(|line| line.get(1) == Some(&"00000000"));
+    let first = out.min_by_key(|line| line.get(6).and_then(|metric| metric.parse::<u64>().ok()));
+    let mut told = std::hash::DefaultHasher::new();
+    first.map(|line| (line[0].to_owned(), line[2].to_owned())).hash(&mut told);
+    told.finish()
 }
 
 fn now() -> u64 {
@@ -227,8 +290,12 @@ impl Budget {
         }
     }
 
-    pub fn heard(&self, place: &str, trip: (u64, u64)) {
-        let _ = self.with(|state| state.heard(place, trip, self.limit, now()));
+    pub fn heard(&self, place: &str, trip: u64, moved: (u64, u64)) {
+        let line = line();
+        let _ = self.with(|state| {
+            state.on(line);
+            state.heard(place, trip, moved, self.limit, now());
+        });
     }
 
     fn with<T>(&self, act: impl FnOnce(&mut State) -> T) -> std::io::Result<T> {
@@ -263,6 +330,11 @@ mod tests {
     const SECOND: u64 = 1_000 * MILLI;
     const LIMIT: u64 = 100_000;
 
+    /// A line known to carry `rate`.
+    fn known(rate: u64) -> State {
+        State { rate, ..State::default() }
+    }
+
     fn sender(turn: Turn, id: u64, sent: u64) -> Sender {
         Sender { turn, id, sent, opens: 0 }
     }
@@ -270,7 +342,7 @@ mod tests {
     /// Pieces of 10 kB, a tenth of a second each: when each of `asked`, a connection each, leaves, in tenths since the start, each asking
     /// again as told.
     fn sent(asked: &[(Turn, usize)], within: u64) -> Vec<(Turn, u64)> {
-        let (mut state, start, mut sent) = (State::default(), 1_000 * SECOND, Vec::new());
+        let (mut state, start, mut sent) = (known(LIMIT), 1_000 * SECOND, Vec::new());
         state.left = [start; TURNS];
         let mut waiting: Vec<(u64, Sender, usize)> = asked.iter().enumerate().rev().map(|(id, (turn, pieces))| (start, sender(*turn, id as u64, start), *pieces * 10_000)).collect();
         // Whoever asks again first goes first; at the same moment, the last named: the worst order for the first.
@@ -292,7 +364,7 @@ mod tests {
     fn what_is_asked_together_leaves_at_the_rate() {
         assert_eq!(sent(&[(Turn::Agents, 1); 4], SECOND).iter().map(|(_, at)| *at).collect::<Vec<_>>(), [0, 0, 1, 2]);
         // A silence is not saved up beyond a burst.
-        let (mut state, start) = (State::default(), 1_000 * SECOND);
+        let (mut state, start) = (known(LIMIT), 1_000 * SECOND);
         let mut take = |at: u64| state.take(&mut sender(Turn::Agents, 1, at), 10_000, LIMIT, at).map_err(|wait| wait.as_millis());
         assert_eq!([take(start), take(start + 60 * SECOND), take(start + 60 * SECOND), take(start + 60 * SECOND)], [Ok(10_000), Ok(10_000), Ok(10_000), Err(100)]);
     }
@@ -310,7 +382,7 @@ mod tests {
 
     /// `asks`: who asks, for how much, how late after it was told.  At `rate`, for `seconds`: the bytes each sent and its longest silence.
     fn over(rate: u64, seconds: u64, asks: &[(Turn, usize, u64)]) -> Vec<(u64, u64)> {
-        let (mut state, start) = (State::default(), 1_000 * SECOND);
+        let (mut state, start) = (known(rate), 1_000 * SECOND);
         let mut asks: Vec<_> = asks.iter().enumerate().map(|(id, (turn, bytes, late))| (start, sender(*turn, id as u64, start), *bytes, *late)).collect();
         let mut said = vec![(0, 0); asks.len()];
         while let Some((at, who, bytes, late)) = asks.iter_mut().min_by_key(|(at, ..)| *at).filter(|(at, ..)| *at < start + seconds * SECOND) {
@@ -359,35 +431,67 @@ mod tests {
         assert_eq!(state.take(&mut new, 100, 12_500, now), Ok(100));
     }
 
-    #[test]
-    fn it_gives_way_while_the_line_is_full_and_comes_back() {
-        let (mut state, mut now) = (State::default(), 1_000 * SECOND);
-        let mut hear = |state: &mut State, trip: u64, times: usize| {
-            for _ in 0..times {
-                now += LOOK;
-                state.heard("vendor", (trip, 0), LIMIT, now);
+    /// A line of `carries` bytes a second whose trips take `trip` microseconds and vary by `sway`, sent what the state lets go for
+    /// `seconds`: the bytes that waited in it at the most over the last half, and the rate then.
+    fn lined(state: &mut State, from: &mut u64, budget: u64, carries: u64, (trip, sway): (u64, u64), seconds: u64) -> (u64, u64) {
+        let (mut waits, mut most) = (0u64, 0u64);
+        state.settle(budget, *from);
+        for at in 0..seconds * 10 {
+            *from += SECOND / 10;
+            let given = state.rate / 10;
+            let there = waits + given;
+            let left = there.min(carries / 10);
+            waits = there - left;
+            state.heard("vendor", trip + at % 7 * sway / 6 + waits * 1_000_000 / carries, (given, left), budget, *from);
+            if at > seconds * 5 {
+                most = most.max(waits);
             }
-            state.rate
-        };
-        assert_eq!(hear(&mut state, 20_000, 1), LIMIT);
-        assert!(hear(&mut state, 300_000, 3) < LIMIT * 8 / 10);
-        assert_eq!(hear(&mut state, 300_000, 100), LIMIT / FLOOR);
-        assert!(hear(&mut state, 30_000, 4) > LIMIT / FLOOR);
-        assert_eq!(hear(&mut state, 30_000, 100), LIMIT);
-        // Looked at by many at once, it moves once.
-        let looked = state.looked;
-        for _ in 0..10 {
-            state.heard("vendor", (300_000, 0), LIMIT, looked + LOOK);
         }
-        assert_eq!(state.rate, LIMIT * 17 / 20);
-        // A phone's line: its trips vary by themselves, it is full only once they grow beyond that.
-        let mut phone = State::default();
-        for at in 0..100 {
-            phone.heard("vendor", (200_000 + at % 5 * 90_000, 170_000), LIMIT, 2_000 * SECOND + at * LOOK);
+        (most, state.rate)
+    }
+
+    #[test]
+    fn it_follows_what_the_line_carries_whatever_the_budget() {
+        for (carries, trip) in [(75_000, (200_000, 400_000)), (30_000, (250_000, 300_000)), (12_000, (300_000, 0)), (100_000, (20_000, 10_000))] {
+            let (mut state, mut at) = (State::default(), 1_000 * SECOND);
+            let (waits, rate) = lined(&mut state, &mut at, 250_000, carries, trip, 240);
+            assert!(rate * 10 > carries * 6 && rate * 10 < carries * 14, "{carries}: {rate}");
+            assert!(waits < carries * 2, "{carries}: {waits} bytes wait, a handshake behind them comes too late");
         }
-        assert_eq!(phone.rate, LIMIT);
-        phone.heard("vendor", (900_000, 170_000), LIMIT, 3_000 * SECOND);
-        assert!(phone.rate < LIMIT);
+        // Under the budget, that is all it sends; the line slower meanwhile, it follows.
+        let (mut state, mut at) = (State::default(), 1_000 * SECOND);
+        assert_eq!(lined(&mut state, &mut at, 50_000, 1_000_000, (20_000, 10_000), 60), (0, 50_000));
+        let (waits, rate) = lined(&mut state, &mut at, 50_000, 25_000, (20_000, 10_000), 60);
+        assert!(rate < 32_000 && waits < 50_000, "{rate} {waits}");
+    }
+
+    #[test]
+    fn a_line_whose_delay_wanders_by_itself_is_not_a_full_one() {
+        let (mut state, mut at, mut least) = (State::default(), 1_000 * SECOND, u64::MAX);
+        for step in 0..200 {
+            let trip = 200_000 + [0, 500_000, 250_000, 400_000, 100_000][step % 5];
+            for _ in 0..15 {
+                at += SECOND / 10;
+                let given = state.rate.max(1) / 10;
+                state.heard("vendor", trip, (given, given), 50_000, at);
+            }
+            if step > 100 {
+                least = least.min(state.rate);
+            }
+        }
+        assert!(least > 35_000, "{least}");
+    }
+
+    #[test]
+    fn another_line_is_learnt_anew() {
+        let (mut state, mut at) = (State::default(), 1_000 * SECOND);
+        state.on(1);
+        lined(&mut state, &mut at, 100_000, 1_000_000, (16_000, 0), 60);
+        state.on(1);
+        assert_eq!(state.rate, 100_000);
+        state.on(2);
+        let (_, rate) = lined(&mut state, &mut at, 100_000, 60_000, (300_000, 200_000), 120);
+        assert!(rate > 36_000, "a phone's trips are not the last line's, full: {rate}");
     }
 
     #[test]

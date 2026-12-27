@@ -187,8 +187,17 @@ impl Resident for Relayed {
     }
 }
 
-/// The round trip of `link`'s last bytes as the kernel measures it, and how much it varies, in microseconds.
-fn round_trip(link: &TcpStream) -> Option<(u64, u64)> {
+/// The bytes written to `link` that its other end has not said it received.
+fn unanswered(link: &TcpStream) -> Option<u64> {
+    use std::os::fd::AsRawFd;
+    let mut waits: libc::c_int = 0;
+    // SAFETY: SIOCOUTQ (`TIOCOUTQ`) writes one int, into a live one, of a live descriptor.  Neither std nor rustix reads it of a socket.
+    let asked = unsafe { libc::ioctl(link.as_raw_fd(), libc::TIOCOUTQ, std::ptr::from_mut(&mut waits)) };
+    (asked == 0).then(|| u64::try_from(waits).ok())?
+}
+
+/// The round trip of `link`'s last bytes as the kernel measures it, in microseconds.
+fn round_trip(link: &TcpStream) -> Option<u64> {
     use std::os::fd::AsRawFd;
     let mut read = libc::socklen_t::try_from(std::mem::size_of::<libc::tcp_info>()).ok()?;
     // SAFETY: `tcp_info` is plain numbers, for which all zeros is a value; the kernel writes at most `read` bytes, the size of
@@ -198,5 +207,5 @@ fn round_trip(link: &TcpStream) -> Option<(u64, u64)> {
         let asked = libc::getsockopt(link.as_raw_fd(), libc::IPPROTO_TCP, libc::TCP_INFO, std::ptr::from_mut(&mut info).cast(), &mut read);
         (asked == 0).then_some(info)?
     };
-    (info.tcpi_rtt > 0).then_some((u64::from(info.tcpi_rtt), u64::from(info.tcpi_rttvar)))
+    (info.tcpi_rtt > 0).then_some(u64::from(info.tcpi_rtt))
 }

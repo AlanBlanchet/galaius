@@ -435,8 +435,8 @@ class Config(BaseSettings):
     # prove it answers alike (`agents list`, `events`) or has this computer's tool server do (`agents send`, `spawn`), and hands every other command line to the Python one. Read as the launcher is pointed at a runtime
     # (`RuntimeStore.follow`): at each update check, and as this setting changes.
     native_commands: bool = False
-    # What this computer's agent runs may upload together, in kilobits a second (0: no limit; about three quarters of what the line uploads
-    # leaves the rest to the person), less while the line is full. It holds a run and every command it starts, from its next turn on; not a
+    # The most this computer's agent runs upload together, in kilobits a second (0: not held at all). Under it they follow what the line
+    # carries, learnt as they send and again on another line, and give way as it fills: a high number leaves it to the line. It holds a run and every command it starts, from its next turn on; not a
     # fenced run, nor one behind a proxy of the person's own. Linux, with the native program (`galaius.host.uploads`).
     agent_upload_kbit: int = Field(default=0, ge=0)
     # Which runs it holds: conversations (each with every run started in it), run ids and folders, comma-separated, and `copies` for

@@ -11,7 +11,7 @@ from typing import NamedTuple
 PROXY = ("HTTPS_PROXY", "https_proxy")
 USER = "galaius-uploads"
 #: What a copy sends at once. Behind the runs it has a fifth of what they send at the least (`uploads::budget::SHARE`): a part of 8 MB within
-#: the hour its server waits for the next, on the slowest line a budget of 400 kbit/s falls to.
+#: the hour its server waits for the next on a line of 100 kbit/s.
 PIECE = 24 * 1024
 
 
