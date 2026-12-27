@@ -170,6 +170,38 @@ def test_a_message_the_run_sent_reads_whole_and_an_instant_with_no_call_reads_no
     assert _answer(agents, _request("step", run_id=run_id, at=lines_of(run_id)[1]["at"], call="no-such-call", offset=3)).calls == ()
 
 
+def test_an_instant_is_searched_whole_never_by_its_first_digits(base, tmp_path, clock, monkeypatch):  # noqa: F811
+    """Every instant of a stream opens with the same digits: a read at instant 1 parses none of its lines."""
+    agents = _agents(base, tmp_path)
+    run_id = recorded(agents, "claude", tmp_path)
+    parsed: list[bytes] = []
+    holding = recorded_calls._Lines.holding
+
+    def counted(self, needle, *where, **how):
+        for found in holding(self, needle, *where, **how):
+            parsed.append(needle)
+            yield found
+    monkeypatch.setattr(recorded_calls._Lines, "holding", counted)
+    for instant in (1.0, 10.0, 100.0):
+        assert _answer(agents, _request("step", run_id=run_id, at=instant)).calls == () and parsed == [], instant
+    first = next(line for line in lines_of(run_id) if line["kind"] == "tool")
+    assert _answer(agents, _request("step", run_id=run_id, at=first["at"])).calls and parsed
+
+
+def test_an_answer_carries_no_more_than_its_size_and_says_it_holds_more(base, tmp_path, clock, monkeypatch):  # noqa: F811
+    agents = _agents(base, tmp_path)
+    run_id = recorded(agents, "claude", tmp_path)
+    together = next(line for line in lines_of(run_id) if line["kind"] == "tool" and line["tool_id"] == "t-b")   # read with t-a's answer
+    both = _answer(agents, _request("step", run_id=run_id, at=together["at"]))
+    assert [call.call for call in both.calls] == ["t-a", "t-b"] and not both.truncated
+    monkeypatch.setattr(recorded_calls, "ANSWER_CHARS", 1)
+    recorded_calls._kept.clear()
+    cut = _answer(agents, _request("step", run_id=run_id, at=together["at"]))
+    assert [call.call for call in cut.calls] == ["t-a"] and cut.truncated, "its first call always, and that it holds others"
+    named = _answer(agents, _request("step", run_id=run_id, at=together["at"], call="t-b"))
+    assert [call.call for call in named.calls] == ["t-b"] and not named.truncated, "a call left out is read by its id"
+
+
 def test_a_run_the_web_may_not_read_is_refused_and_a_secret_of_this_pc_never_leaves(base, tmp_path, clock):  # noqa: F811
     agents = _agents(base, tmp_path, run_agents=False)   # agents off: what the web started stays readable
     agents = agents.model_copy(update={"environment": {**agents.environment, "FIXTURE_API_KEY": "fixture-secret-value-0001"}})

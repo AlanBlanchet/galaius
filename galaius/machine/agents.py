@@ -50,7 +50,7 @@ from galaius.agents import agent_queue
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.agents import registry as reg
-from galaius.agents.recorded_calls import Said, calls_at
+from galaius.agents.recorded_calls import Said, calls_at, fitting
 from galaius.agents.assembly import _TransportRegistry
 from galaius.agents.host import ConversationHost, ConversationRefused
 from galaius.agents.turns.session_stops import SessionStops
@@ -855,7 +855,8 @@ class MachineAgents(BaseModel):
         """The calls a run's stream holds at the instant asked, each whole (`recorded_calls`), under `_tail`'s rule: only a run the
         web may read (`_require_run`), only what that run's own record holds, its lines masked as `_tail` masks them and its texts of
         every secret this runner knows. `request.call`: the calls of that id only. A part (`offset`, `output`): the text asked from
-        there, the other one left out; more calls at that instant than an answer carries: `truncated`."""
+        there, the other one left out; more calls at that instant than an answer carries (`MACHINE_STEP_CALLS` of them,
+        `recorded_calls.ANSWER_CHARS` characters in all): `truncated`, and a call left out is read by its id."""
         run = self._require_run(request.run_id)
         self._readable(run)
         tokens, secrets = Subscription.tokens(), self.secrets
@@ -867,10 +868,11 @@ class MachineAgents(BaseModel):
             return AgentStepText.of(text, request.offset if asked else len(text) if request.offset or request.output else 0, said.whole)
 
         calls = [call for call in calls_at(run, request.at, request.call) if len(call.call) <= 200]
-        return MachineAgentAnswer(request_id=request.id, truncated=len(calls) > MACHINE_STEP_CALLS, calls=tuple(
-            AgentCall(call=call.call, lines=tuple(mask(line, tokens) for line in call.lines), input=part(call.given, not request.output),
-                      output=part(call.answer, request.output))
-            for call in calls[:MACHINE_STEP_CALLS]))
+        made = [AgentCall(call=call.call, lines=tuple(mask(line, tokens) for line in call.lines), input=part(call.given, not request.output),
+                          output=part(call.answer, request.output))
+                for call in calls[:MACHINE_STEP_CALLS]]
+        carried = made[:fitting(len(one.input.text) + len(one.output.text if one.output else "") + sum(map(len, one.lines)) for one in made)]
+        return MachineAgentAnswer(request_id=request.id, truncated=len(carried) < len(calls), calls=tuple(carried))
 
     def _readable(self, run: reg.AgentRun) -> None:
         """The readable copy of `run`'s stream brought up to date, when nothing else keeps it so."""

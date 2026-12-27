@@ -11,6 +11,7 @@ import json
 import mmap
 import threading
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import BinaryIO
 
@@ -21,6 +22,10 @@ from galaius.agents.providers import PROVIDERS, clipped
 CALLS_MAX = 16
 #: Answered calls kept between the parts of one read, the oldest dropped first, and the characters they may hold together.
 _KEPT, _KEPT_CHARS = 8, 8_000_000
+#: Characters one answer carries at most, its calls' texts and their lines together: a call past it is left out, and read when
+#: asked by its id. Each text comes as one part of 256 KiB at most and an answer holds up to 32 of them; written as JSON a
+#: character takes up to 6 bytes, and a message to the platform stays under 16 MB.
+ANSWER_CHARS = 2 * 1024 * 1024
 _CHUNK = 16 * 1024 * 1024
 
 
@@ -105,6 +110,18 @@ class _Lines:
         return count
 
 
+def fitting(weights: Iterable[int]) -> int:
+    """How many calls of an answer, in their order, it carries, `weights` the characters each takes: its first always, then each
+    one while they all stay within `ANSWER_CHARS`."""
+    total = count = 0
+    for weight in weights:
+        total += weight
+        if count and total > ANSWER_CHARS:
+            break
+        count += 1
+    return count
+
+
 def _key(name: str, value: str) -> bytes:
     """`"name":"value"` as a stream line writes it."""
     return f'"{name}":{json.dumps(value, ensure_ascii=False)}'.encode()
@@ -117,6 +134,16 @@ def _instant(value: dict) -> float | None:
         return None
 
 
+def _written(instant: float) -> tuple[bytes, ...]:
+    """What a line recorded at `instant` holds, each way a stream writes it: its whole part up to its dot, never its first digits
+    alone (every instant of a stream opens with the same ones: a read at instant 1 parsed each of its lines); a whole number
+    also as one written with no dot."""
+    said = repr(instant)
+    whole, dot, _rest = said.partition(".")
+    ends = (said,) if not dot else (f"{whole}.", *((f"{whole},", f"{whole}}}") if instant.is_integer() else ()))
+    return tuple(f'"at":{space}{end}'.encode() for end in ends for space in ("", " "))
+
+
 class _Stream:
     """A run's stream read for the calls of one instant."""
 
@@ -125,8 +152,7 @@ class _Stream:
 
     def at(self, instant: float, call: str = "") -> list[tuple[int, dict]]:
         """Every line of a call, of a call's answer or of a message it sent, recorded at `instant`; `call`: of that id only."""
-        whole = repr(instant).partition(".")[0].encode()
-        needles = (_key("tool_id", call), _key("event_id", call)) if call else (b'"at":' + whole, b'"at": ' + whole)
+        needles = (_key("tool_id", call), _key("event_id", call)) if call else _written(instant)
         found: dict[int, dict] = {}
         for needle in needles:
             for start, value in self.lines.holding(needle):
