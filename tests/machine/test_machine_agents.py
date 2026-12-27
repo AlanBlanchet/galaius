@@ -1976,6 +1976,17 @@ def test_a_lent_start_outside_what_is_lent_or_from_a_server_that_does_not_say_is
     assert refused.value.refusal.reason == "folder_not_lent" and not seen
 
 
+@pytest.mark.parametrize("folders", [{"roots": ["project"]}, {"every": True}])
+@pytest.mark.parametrize(("level", "copied"), [("read_only", False), ("workspace_write", True)])
+def test_a_folder_lent_to_read_makes_no_working_copy_to_review(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folders: dict, level: str, copied: bool) -> None:
+    monkeypatch.setattr("galaius.machine.agents.available", lambda: (True, ""))
+    seen = _launches(monkeypatch)
+    agents = _fenced_agents(base, tmp_path, ("false",), project="write_on_review")
+    _answer(agents, _request("start", root="project", role="app-engineer", text="tidy", lent=True, lent_places={**folders, "level": level}))
+    fence = seen[-1]["fence"]
+    assert bool(fence.staging) is copied and fence.writes_nothing() is not copied and fence.build()
+
+
 def test_a_lent_conversation_follows_its_loan_at_each_message(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The loan is its owner's word now: a folder taken back, or lent to read only, is so from the member's next message; a
     message that does not say it is refused, the owner's own message leaves it as it is."""
