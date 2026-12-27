@@ -510,8 +510,9 @@ class DesktopWindow(BaseModel):
         await asyncio.sleep(_FOCUS_DELAY)
         await self._mousemove(xdo_x, xdo_y)
         await asyncio.sleep(_FOCUS_DELAY)
-        repeat = ("--repeat", str(count), "--delay", str(MULTI_CLICK_GAP_MS)) if count > 1 else ()
-        await self._run("xdotool", "click", *repeat, str(button))
+        for few in HeldScreen.rounds(count):
+            repeat = ("--repeat", str(few), "--delay", str(MULTI_CLICK_GAP_MS)) if few > 1 else ()
+            await self._run("xdotool", "click", *repeat, str(button))
 
     async def type_text(self, text: str):
         if self._backend is not None:
@@ -520,15 +521,8 @@ class DesktopWindow(BaseModel):
             return
         await self._focus()
         await asyncio.sleep(_FOCUS_DELAY)
-        await self._run(
-            "xdotool",
-            "type",
-            "--clearmodifiers",
-            "--delay",
-            str(_TYPE_DELAY_MS),
-            "--",
-            text,
-        )
+        for piece in HeldScreen.pieces(text):
+            await self._run("xdotool", "type", "--clearmodifiers", "--delay", str(_TYPE_DELAY_MS), "--", piece)
 
     async def press_key(self, key: str):
         if self._backend is not None:

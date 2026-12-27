@@ -83,10 +83,11 @@ class ScreenQuestion:
         self.words = words or QuestionWords.by_language[TrayWords.language()]
 
     @staticmethod
-    def refuse_agents() -> None:
-        """AskedByAgent inside an agent's run, or a conversation of an agent's program: only its person asks for this."""
+    def refuse_agents(typed: bool = False) -> None:
+        """AskedByAgent inside an agent's run, or a conversation of an agent's program: only its person asks for this. `typed`: in a
+        terminal, so a process nobody answers for (`Caller.unowned`: `systemd-run` started it) is refused too; the tray icon is one."""
         caller = Caller.current()
-        if caller.environment.get("GALAIUS_RUN_ID") or caller.in_agent_conversation():
+        if caller.environment.get("GALAIUS_RUN_ID") or caller.in_agent_conversation() or (typed and caller.unowned()):
             raise AskedByAgent("Screen sharing is switched on by the person at this computer, never by an agent.")
 
     def turn_on(self, hours: int | None = None) -> ScreenAllowance:

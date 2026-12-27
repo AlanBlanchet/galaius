@@ -138,6 +138,74 @@ def test_a_press_here_turns_it_on_and_nothing_of_galaius_can_press_it(display) -
 
 
 @drawn
+@pytest.mark.parametrize("act", ["type", "click", "type in a window", "click in a window"])
+def test_what_galaius_was_doing_when_it_comes_up_stops_there(display, person, act: str) -> None:
+    """A long text or many clicks begun before the question: filler until its button wakes, then the press."""
+    import asyncio
+
+    desktop, text, refused = host.host_desktop(), "a" * 250 + "\t " * 20, []
+    # Where the button will be, the pointer already there.
+    xdotool("mousemove", "760", "380")
+    window = DesktopWindow.model_construct(wid=1, name="its window")
+
+    async def nothing(*_words) -> None: ...
+
+    person.setattr(DesktopWindow, "_focus", nothing)
+    person.setattr(DesktopWindow, "_activate", nothing)
+    person.setattr(DesktopWindow, "_mousemove", nothing)
+    person.setattr(DesktopWindow, "_input_xy", lambda self, x, y: (x, y))
+    begun = {"type": lambda: desktop.type_text(text), "click": lambda: desktop.click(760, 380, count=400),
+             "type in a window": lambda: asyncio.run(window.type_text(text)), "click in a window": lambda: asyncio.run(window.click(760, 380, count=400))}[act]
+
+    def going() -> None:
+        try:
+            begun()
+        except ScreenAsking:
+            refused.append(True)
+
+    busy = threading.Thread(target=going, daemon=True)
+    busy.start()
+    time.sleep(0.3)
+    assert busy.is_alive(), "it must still be at it when the question comes up"
+    thread, answers = asking(lambda: ScreenQuestion(words=EN).turn_on())
+    up()
+    busy.join(5)
+    assert refused == [True]
+    time.sleep(ScreenQuestion.WAIT_MS / 1000 + 0.5)
+    assert not ScreenSwitch().live()
+    xdotool("search", "--name", "^Galaius$", "windowfocus")
+    xdotool("key", "Escape")
+    thread.join(10)
+    assert answers and not answers[0].live()
+
+
+def test_a_look_never_reads_as_a_question_nor_costs_one(person) -> None:
+    HeldScreen.path().parent.mkdir(parents=True, exist_ok=True)
+    os.close(HeldScreen.hold())
+    over, false = threading.Event(), []
+
+    def looking() -> None:
+        while not over.is_set():
+            false.append(HeldScreen.asking())
+
+    lookers = [threading.Thread(target=looking, daemon=True) for _ in range(4)]
+    for looker in lookers:
+        looker.start()
+    time.sleep(0.5)
+    alone = any(false)
+    held = [HeldScreen.hold() for _ in range(20) if not time.sleep(0.01)]
+    over.set()
+    assert not alone and held[0] is not None
+
+
+def test_a_service_nobody_answers_for_cannot_ask_from_a_terminal(person) -> None:
+    person.setattr(Caller, "unowned", lambda self: True)
+    person.setattr(asked.subprocess, "run", lambda *_words, **_options: pytest.fail("a window was started"))
+    with pytest.raises(SystemExit, match="never by an agent"):
+        commands.screen_on()
+
+
+@drawn
 @pytest.mark.parametrize("answer", ["Escape", "Return", "space", "nobody"])
 def test_every_other_end_is_a_no(display, person, answer: str) -> None:
     person.setattr(ScreenQuestion, "WAIT_MS", 100)

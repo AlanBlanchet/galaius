@@ -6,7 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
-- Screen sharing is turned on by a press on the computer's own screen: « Screen sharing » in Galaius's icon there opens a small window that asks, and `galaius screen on` opens the same one instead of turning it on. An agent cannot open it, and nothing Galaius does on that screen can press it. Its owner can turn it off from the web.
+- Screen sharing is turned on by a press on the computer's own screen: « Screen sharing » in Galaius's icon there opens a small window that asks, and `galaius screen on` opens the same one instead of turning it on. An agent's commands cannot open it, and while it is up Galaius presses and types nothing on that screen. Its owner can turn it off from the web.
 - Screen sharing: an unreadable list of trusted devices refuses, and the page and `galaius screen status` say so. Every new device waits for `galaius screen trust` on the computer. Devices already trusted stay so.
 - A device you forget with `galaius screen forget` stays forgotten.
 - When a file recording what stays closed on a computer goes missing, Galaius refuses what depends on it and names the file. A computer that never had one works as before.

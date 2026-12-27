@@ -37,6 +37,10 @@ class FileLock(BaseModel):
         """Take the lock only if nobody holds it; whether it was taken."""
         raise NotImplementedError
 
+    def try_share(self, descriptor: int) -> bool:
+        """Take it beside others that only share it, unless somebody holds it alone: a look, which no other look disturbs."""
+        raise NotImplementedError
+
     def release(self, descriptor: int) -> None:
         raise NotImplementedError
 
@@ -54,6 +58,13 @@ class PosixFileLock(FileLock):
             return False
         return True
 
+    def try_share(self, descriptor: int) -> bool:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+
     def release(self, descriptor: int) -> None:
         fcntl.flock(descriptor, fcntl.LOCK_UN)
 
@@ -67,8 +78,15 @@ class WindowsFileLock(FileLock):
         win32file.LockFileEx(msvcrt.get_osfhandle(descriptor), LOCKFILE_EXCLUSIVE_LOCK, 0, 1, pywintypes.OVERLAPPED())
 
     def try_acquire(self, descriptor: int) -> bool:
+        return self._try(descriptor, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)
+
+    def try_share(self, descriptor: int) -> bool:
+        return self._try(descriptor, LOCKFILE_FAIL_IMMEDIATELY)
+
+    @staticmethod
+    def _try(descriptor: int, flags: int) -> bool:
         try:
-            win32file.LockFileEx(msvcrt.get_osfhandle(descriptor), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, pywintypes.OVERLAPPED())
+            win32file.LockFileEx(msvcrt.get_osfhandle(descriptor), flags, 0, 1, pywintypes.OVERLAPPED())
         except pywintypes.error as error:
             if error.winerror != ERROR_LOCK_VIOLATION:
                 raise

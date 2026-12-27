@@ -73,7 +73,11 @@ def screen_status() -> None:
 @screen_app.command(name="on")
 def screen_on(hours: Annotated[int | None, Parameter(name="--hours")] = None) -> None:
     """Ask on this screen whether to let it be watched from the web for `hours` (8 by default; 0: until switched off)."""
-    if not _asked(lambda question: question.turn_on(hours)):
+    def ask(question: ScreenQuestion) -> ScreenAllowance:
+        question.refuse_agents(typed=True)
+        return question.turn_on(hours)
+
+    if not _asked(ask):
         return
     print("A badge on this screen says when someone is watching; its Stop, or Ctrl+Alt+Shift+S, ends the view at once.")
     print(f"This computer's key: {ScreenIdentity().fingerprint}")

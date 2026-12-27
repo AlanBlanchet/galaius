@@ -5,6 +5,7 @@ does on the real screen looks at it first (`HeldScreen.refuse`): an agent's clic
 display of its own (a sandbox) is not this screen, and goes on."""
 
 import os
+import time
 from pathlib import Path
 from typing import ClassVar
 
@@ -18,6 +19,11 @@ class ScreenAsking(PermissionError):
 
 
 class HeldScreen:
+    #: A question that finds the lock taken tries again for this long: a look lets go at once, another question does not.
+    PATIENCE_SECONDS: ClassVar[float] = 1.0
+    #: An act that goes on (a long text, many clicks) looks again after this many: well inside the time the question's button sleeps.
+    TYPED: ClassVar[int] = 16
+    CLICKED: ClassVar[int] = 3
     SAID: ClassVar[str] = "This computer is asking its owner a question on its screen: nothing is pressed or typed there until it is answered."
 
     @staticmethod
@@ -30,10 +36,13 @@ class HeldScreen:
         path = cls.path()
         PRIVATE_FILES.directory(path.parent)
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
-        if FILE_LOCK.try_acquire(descriptor):
-            return descriptor
-        os.close(descriptor)
-        return None
+        over = time.monotonic() + cls.PATIENCE_SECONDS
+        while not FILE_LOCK.try_acquire(descriptor):
+            if time.monotonic() >= over:
+                os.close(descriptor)
+                return None
+            time.sleep(0.01)
+        return descriptor
 
     @classmethod
     def asking(cls) -> bool:
@@ -45,7 +54,7 @@ class HeldScreen:
         except OSError:
             return True
         try:
-            if not FILE_LOCK.try_acquire(descriptor):
+            if not FILE_LOCK.try_share(descriptor):
                 return True
             FILE_LOCK.release(descriptor)
             return False
@@ -56,6 +65,16 @@ class HeldScreen:
     def refuse(cls) -> None:
         if cls.asking():
             raise ScreenAsking(cls.SAID)
+
+    @classmethod
+    def pieces(cls, text: str) -> list[str]:
+        """`text` as it is typed on the real screen: a look before each."""
+        return [text[at:at + cls.TYPED] for at in range(0, len(text), cls.TYPED)]
+
+    @classmethod
+    def rounds(cls, count: int) -> list[int]:
+        """`count` clicks as they are pressed there: a look before each; a double or triple click stays one."""
+        return [min(cls.CLICKED, count - at) for at in range(0, count, cls.CLICKED)]
 
 
 class OwnScreen:
@@ -86,16 +105,18 @@ class OwnScreen:
         super().mouse_up(button)
 
     def click(self, x: float, y: float, button: str = "left", count: int = 1) -> None:
-        self._free()
-        super().click(x, y, button, count)
+        for few in HeldScreen.rounds(count):
+            self._free()
+            super().click(x, y, button, few)
 
     def scroll(self, clicks: int, horizontal: bool = False) -> None:
         self._free()
         super().scroll(clicks, horizontal)
 
     def type_text(self, text: str) -> None:
-        self._free()
-        super().type_text(text)
+        for piece in HeldScreen.pieces(text):
+            self._free()
+            super().type_text(piece)
 
     def key(self, name: str) -> None:
         self._free()
