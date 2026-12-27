@@ -37,6 +37,8 @@ class Presence(BaseModel):
     runs: int = Field(default=0, ge=0)
     #: A newer release is installed and waits for those runs to end before it takes over.
     update_waiting: bool = False
+    #: This computer has a screen to share: its icon offers the switch.
+    screen: bool = False
     #: This computer's name, its page on the web app, and the release the connection runs.
     pc: str = ""
     page: str = ""
@@ -138,10 +140,10 @@ class PresenceWatch(BaseModel):
     def connected(self) -> None:
         self.link, self.heard = "connected", time.monotonic()
 
-    def presence(self, *, runs: int, update_waiting: bool, pc: str, page: str, version: str, now: float | None = None) -> Presence:
+    def presence(self, *, runs: int, update_waiting: bool, screen: bool = False, pc: str, page: str, version: str, now: float | None = None) -> Presence:
         link = self.link
         if self.files.paused:
             link = "paused"
         elif link == "connected" and (self.heard is None or (time.monotonic() if now is None else now) - self.heard > self.heard_within):
             link = "reconnecting"
-        return Presence(link=link, runs=runs, update_waiting=update_waiting, pc=pc, page=page, version=version)
+        return Presence(link=link, runs=runs, update_waiting=update_waiting, screen=screen, pc=pc, page=page, version=version)

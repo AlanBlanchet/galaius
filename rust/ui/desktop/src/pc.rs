@@ -34,6 +34,7 @@ struct Presence {
     link: Link,
     runs: u32,
     update_waiting: bool,
+    screen: bool,
     pc: String,
     page: String,
 }
@@ -61,6 +62,8 @@ pub enum State {
 pub enum Line {
     /// Its name and state; opens its page.
     State,
+    /// Asks, on this screen, whether to share it.
+    Screen,
     Pause,
     Resume,
     Start,
@@ -70,12 +73,13 @@ pub enum Line {
 }
 
 impl Line {
-    const EVERY: [Self; 6] = [Self::State, Self::Pause, Self::Resume, Self::Start, Self::Updating, Self::Stop];
+    const EVERY: [Self; 7] = [Self::State, Self::Screen, Self::Pause, Self::Resume, Self::Start, Self::Updating, Self::Stop];
 
     /// Its name in the menu's events.
     pub fn id(self) -> &'static str {
         match self {
             Self::State => "pc-state",
+            Self::Screen => "pc-screen",
             Self::Pause => "pc-pause",
             Self::Resume => "pc-resume",
             Self::Start => "pc-start",
@@ -148,6 +152,9 @@ impl Pc {
         };
         let name = if self.presence.pc.is_empty() { language.this_pc() } else { &self.presence.pc };
         let mut lines = vec![(Line::State, format!("{name} · {said}"))];
+        if self.alive && self.presence.screen && state != State::Refused {
+            lines.push((Line::Screen, language.pc_screen().to_owned()));
+        }
         match state {
             State::Off => lines.push((Line::Start, language.pc_start().to_owned())),
             State::Paused => lines.push((Line::Resume, language.pc_resume().to_owned())),
@@ -216,6 +223,7 @@ pub fn press(line: Line) {
     std::thread::spawn(move || {
         let done = match line {
             Line::State | Line::Updating => Ok(()),
+            Line::Screen => program(&["screen", "switch"]),
             Line::Pause => pause(true),
             Line::Resume => pause(false),
             // Neither leaves a pause behind, which the service would obey at its next start.
@@ -235,7 +243,11 @@ fn pause(paused: bool) -> Result<(), String> {
 }
 
 fn service(act: &str) -> Result<(), String> {
-    let done = update::pc_program(&["machine", "service", act]).ok_or("no Galaius program on this computer")?;
+    program(&["machine", "service", act])
+}
+
+fn program(words: &[&str]) -> Result<(), String> {
+    let done = update::pc_program(words).ok_or("no Galaius program on this computer")?;
     if done.status.success() {
         Ok(())
     } else {
@@ -253,7 +265,7 @@ mod tests {
 
     #[test]
     fn each_state_has_its_word_and_only_the_lines_it_can_do() {
-        use Line::{Pause, Resume, Start, State as Said, Stop, Updating};
+        use Line::{Pause, Resume, Screen, Start, State as Said, Stop, Updating};
         for (written, alive, state, first, lines) in [
             (r#"{"link":"connected","pc":"pc"}"#, true, State::Connected, "pc · Connected", vec![Said, Pause, Stop]),
             (r#"{"link":"connected","runs":1,"pc":"pc"}"#, true, State::Working, "pc · 1 agent working", vec![Said, Pause, Stop]),
@@ -264,6 +276,8 @@ mod tests {
                 "pc · 12 agents working",
                 vec![Said, Pause, Updating, Stop],
             ),
+            (r#"{"link":"connected","pc":"pc","screen":true}"#, true, State::Connected, "pc · Connected", vec![Said, Screen, Pause, Stop]),
+            (r#"{"link":"connected","pc":"pc","screen":true}"#, false, State::Off, "pc · Off", vec![Said, Start]),
             (r#"{"link":"reconnecting","runs":3,"pc":"pc"}"#, true, State::Reconnecting, "pc · Reconnecting…", vec![Said, Pause, Stop]),
             (r#"{"link":"paused","pc":"pc"}"#, true, State::Paused, "pc · Paused", vec![Said, Resume, Stop]),
             (r#"{"link":"connected","runs":4,"pc":"pc","update_waiting":true}"#, false, State::Off, "pc · Off", vec![Said, Start]),

@@ -30,6 +30,8 @@ class NativeTray(BaseModel):
     again: list[str]
     start: list[str]
     stop: list[str]
+    #: What asks, on this screen, whether to share it.
+    screen: list[str]
 
     @staticmethod
     def settings_read() -> FileStamp | None:
@@ -52,6 +54,6 @@ class NativeTray(BaseModel):
         if not switched("native_machine_link") or (program := native_program()) is None or not answers(program, "machine", "tray"):
             return
         active = RuntimeStore.default().active()
-        icon = cls(files=PresenceFiles.default().folder, words=TrayWords.current(), runtime=active.path, settings=UserConfig.PATH,
+        icon = cls(files=PresenceFiles.default().folder, words=TrayWords.current(), runtime=active.path, settings=UserConfig.PATH, screen=active.command(("screen", "switch")),
                    again=TrayLauncher.command(), **{action: active.command(("machine", "service", action)) for action in ("start", "stop")})
         os.execv(program, [program, "machine", "tray", icon.model_dump_json()])

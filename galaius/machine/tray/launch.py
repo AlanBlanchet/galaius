@@ -104,6 +104,31 @@ class TrayLauncher:
             raise RuntimeError((done.stderr or done.stdout).strip() or f"galaius machine service {action} failed")
 
     @staticmethod
+    def screen() -> None:
+        """The window here that switches screen sharing on or off (`galaius screen switch`), until it is answered."""
+        command = RuntimeStore.default().active().command(("screen", "switch"))
+        done = subprocess.run(command, capture_output=True, text=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if done.returncode != 0:
+            raise RuntimeError((done.stderr or done.stdout).strip() or "galaius screen switch failed")
+
+    @classmethod
+    def seen(cls) -> bool:
+        """Whether this computer shows Galaius's icon: always on Windows and macOS; on Linux only where the desktop lists such
+        icons (GNOME without its extension does not, a computer with no desktop has none)."""
+        if sys.platform != "linux":
+            return True
+        if not cls.session():
+            return False
+        from jeepney.bus_messages import message_bus  # noqa: PLC0415 - Linux only
+        from jeepney.io.blocking import open_dbus_connection  # noqa: PLC0415
+
+        try:
+            with open_dbus_connection(bus="SESSION") as bus:
+                return bool(bus.send_and_get_reply(message_bus.NameHasOwner("org.kde.StatusNotifierWatcher"), timeout=3).body[0])
+        except (OSError, KeyError, TimeoutError, IndexError, ValueError):
+            return False
+
+    @staticmethod
     def session() -> bool:
         """Whether this computer has a desktop session to show an icon in: Linux needs its session bus."""
         if sys.platform != "linux":
