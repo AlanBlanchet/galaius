@@ -56,6 +56,12 @@ KEPT = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _installed_runtimes_of_its_own(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`UserPaths.data()` on Windows follows LOCALAPPDATA, not HOME: every test there shared one folder, and one's mark refused the next."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
+
+
 @pytest.mark.parametrize("name", KEPT)
 def test_a_file_that_was_here_and_is_gone_refuses_and_names_itself(name: str) -> None:
     kept = KEPT[name]
