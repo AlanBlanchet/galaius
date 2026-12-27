@@ -4,8 +4,10 @@ every state × its menu, the server's silence turning « connecté » into « re
 « éteint » from its lock alone, a deploy or a sleep never leaving a PC away longer than the retry it needs."""
 
 import asyncio
+import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -234,11 +236,46 @@ def test_the_panel_host_reads_the_icon_and_menu_and_a_click_reaches_its_action()
     assert call("/elsewhere", linux.PROPERTIES, "GetAll", "s", (linux.ITEM,))[0] == MessageType.error
 
 
-def test_this_systems_tray_shows_the_icon_then_leaves_when_asked() -> None:
+@pytest.fixture
+def panel(monkeypatch: pytest.MonkeyPatch):
+    """On Linux, a session bus of its own and the panel on it: the icons it was told of, never the person's own panel."""
+    if sys.platform != "linux":
+        yield []
+        return
+    if shutil.which("dbus-daemon") is None:
+        pytest.skip("no dbus-daemon here")
+    from jeepney import new_method_return
+    from jeepney.bus_messages import message_bus
+    from jeepney.io.blocking import open_dbus_connection
+
+    daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"], stdout=subprocess.PIPE, text=True)
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", daemon.stdout.readline().strip())
+    told, over = [], threading.Event()
+    with open_dbus_connection(bus="SESSION") as bus:
+        bus.send_and_get_reply(message_bus.RequestName(linux.WATCHER))
+
+        def listen() -> None:
+            while not over.is_set():
+                try:
+                    message = bus.receive(timeout=0.1)
+                except TimeoutError:
+                    continue
+                if message.header.message_type == MessageType.method_call:
+                    told.append(message.body[0])
+                    bus.send(new_method_return(message))
+
+        listening = threading.Thread(target=listen, daemon=True)
+        listening.start()
+        yield told
+        over.set()
+        listening.join(5)
+    daemon.terminate()
+    daemon.wait(10)
+
+
+def test_this_systems_tray_shows_the_icon_then_leaves_when_asked(panel: list[str]) -> None:
     """The real tray of the system it runs on (Windows notification area, macOS menu bar, a Linux StatusNotifierItem
     host): the icon is up within a few ticks, and the backend returns once its driver leaves."""
-    if sys.platform == "linux" and subprocess.run(["busctl", "--user", "status", "org.kde.StatusNotifierWatcher"], capture_output=True).returncode != 0:
-        pytest.skip("no StatusNotifierItem host in this session")
     backend = PlatformTray()
     seen: list[bool] = []
 
@@ -259,9 +296,7 @@ def test_this_systems_tray_shows_the_icon_then_leaves_when_asked() -> None:
             return tray.added
         if sys.platform == "darwin":
             return tray.item.button().image() is not None
-        listed = subprocess.run(["busctl", "--user", "get-property", "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
-                                 "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems"], capture_output=True, text=True).stdout
-        return tray.name in listed
+        return tray.name in panel
 
     started = time.monotonic()
     backend.run(Driver())
