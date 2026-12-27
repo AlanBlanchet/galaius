@@ -209,7 +209,11 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         except (OSError, ValueError) as error:   # the link stays up: what needs the list is refused with this, each time it is asked
             logger.warning("projects put here from the web: %s", error)
         # Projects an earlier Galaius kept (~/galaius/projects, galaius/projets), moved to ~/.galaius/projects before any request names one.
-        moved, left = await asyncio.to_thread(self.move_projects, config, True)
+        try:
+            moved, left = await asyncio.to_thread(self.move_projects, config, True)
+        except (OSError, ValueError) as error:   # as above; tried again at the next start
+            logger.warning("projects folder: nothing moved: %s", error)
+            moved, left = relocate.MovePlan(), []
         for line in (*(f"moved {move.source} -> {move.target}" for move in moved.moves), *(f"kept {kept.folder}: {kept.why}" for kept in moved.kept), *left):
             logger.info("projects folder: %s", line)
         # Before anything reads which cut runs come back by themselves (`EndWatch`, `_resume_paused`): from when they do.
@@ -229,7 +233,12 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
             logger.warning("the web cannot stop an editor session on this computer: its Claude Code settings are %s", hooked)
         # The hook that hands an open editor session what he writes to it on Galaius, there before he writes: a session opened
         # from now on is woken at rest (`EditorConversations.ready`).
-        for editor in self.editors(config):
+        try:
+            editors = self.editors(config)
+        except (OSError, ValueError) as error:   # as above
+            logger.warning("editor conversations: not looked at: %s", error)
+            editors = ()
+        for editor in editors:
             try:
                 await asyncio.to_thread(editor.ready)
             except Exception as error:   # never a reason not to connect; tried again as a message is kept
@@ -685,6 +694,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         done = relocate.plan(config.working_directory, config.agent_roots, busy=MachineWorkspaces.busy())
         if not apply or not (done.moves or done.drops):
             return done, []
+        self._workspace_jobs.read()   # one that does not read moves nothing: a folder moved without its record is no longer known as one from the web
 
         def rehome(root: str, names: frozenset[str]) -> None:
             self.web_runs.rehome(root, names, PROJECTS_ROOT), self._workspace_jobs.rehome(root, names, PROJECTS_ROOT)

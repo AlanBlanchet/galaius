@@ -7,8 +7,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 ## Unreleased
 
 - Screen sharing: an unreadable list of trusted devices refuses, and the page and `galaius screen status` say so. Every new device waits for `galaius screen trust` on the computer. Devices already trusted stay so.
-- A device you forget with `galaius screen forget` stays forgotten, also when it asks at that very moment.
-- Four files that say what stays closed on a computer (its accounts, the projects put there from the web, the retired release keys, the switch for runs from your other PCs) refuse when they are gone, and name themselves. A computer that never had one works as before.
+- A device you forget with `galaius screen forget` stays forgotten.
+- When a file recording what stays closed on a computer goes missing, Galaius refuses what depends on it and names the file. A computer that never had one works as before.
 - `galaius agents page` checks what you open of a step only you can do (an explanation, a link, files) and keeps its files as a news' are, so a tool that writes such a step holds it to the same rules.
 - `agent_upload_kbit` is the most your agents upload, no longer what they are held to: under it they follow what the connection carries, so one that is slower is never filled, and moving to another connection is learnt at once.
 - An agent you placed others under in a project's team is told whom it leads there and gives them the work first; it may start them even when its own instructions do not name them. Another project keeps its own team.

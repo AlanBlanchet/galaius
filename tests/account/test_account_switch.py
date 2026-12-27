@@ -28,6 +28,7 @@ from galaius.agents.providers import PROJECT_SETTINGS_OFF
 from galaius.agents.spawn_line import Place, Spawn, SpawnLine
 from galaius.agents.turns import handback
 from galaius.agents.turns.followup import FollowUps
+from galaius.agents.turns.session_stops import SessionStops
 from galaius.diagnostics.error_reports import MachineErrorReports
 from galaius.desktop.screen.switch import ScreenSwitch
 from galaius.desktop.screen.trust import ScreenTrustFile
@@ -493,7 +494,7 @@ def test_a_record_that_does_not_read_or_is_gone_opens_nothing(computer: Computer
         computer.sign_in("him")
 
 
-def test_projects_put_here_whose_list_is_gone_start_nothing_and_the_link_still_comes_up(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_projects_put_here_whose_list_is_gone_start_nothing(computer: Computer) -> None:
     """Without the list, a project from the web would read as one its owner wrote: its own agent settings would load."""
     config = computer.sign_in("her")
     folder = UserPaths.projects() / "offers"
@@ -507,15 +508,29 @@ def test_projects_put_here_whose_list_is_gone_start_nothing_and_the_link_still_c
         with pytest.raises(ValueError, match="machine-workspaces.json is gone.*no agent starts from the web"):
             asked()
 
-    class PastTheList(Exception):
-        """The link's start went on after it settled the jobs."""
 
-    def next_step(*_args) -> None:
-        raise PastTheList
+@pytest.mark.parametrize("state", ["gone", "damaged"])
+@pytest.mark.parametrize("name", ["machine-accounts.json", "machine-workspaces.json"])
+def test_the_link_comes_up_at_each_start_whichever_record_does_not_read(computer: Computer, monkeypatch: pytest.MonkeyPatch, name: str, state: str) -> None:
+    """Else the PC is only offline to its owner, and nothing tells him why. An earlier Galaius's projects wait where they are:
+    moved while their record does not read, they would come back unmarked once it does."""
+    config = computer.sign_in("her")
+    MachineRunner()._workspace_jobs.put(MachineWorkspaceJob(id=uuid4(), root=PROJECTS_ROOT, name="offers", state="ready", source="copy", started_at=datetime.now(UTC)))
+    earlier = Path.home() / "galaius" / "projects" / "older"
+    earlier.mkdir(parents=True)
+    config = MachineRunner().update(lambda current: current.model_copy(update={"agent_roots": (*current.agent_roots, "galaius/projects")}))
+    record = UserPaths.config() / name
+    record.unlink() if state == "gone" else record.write_text("{")
+    reached = []
+
+    async def linked(_self, enrolled: MachineConfig) -> None:
+        reached.append(enrolled.machine_id)
     monkeypatch.setattr(MachineRunner, "public_enrollment", lambda _self, enrolled: enrolled)
-    monkeypatch.setattr(MachineRunner, "move_projects", next_step)
-    with pytest.raises(PastTheList):
-        asyncio.run(runner.connect(config))
+    monkeypatch.setattr(MachineRunner, "_connect", linked)
+    monkeypatch.setattr(SessionStops, "install", lambda _self: "written")
+    for _ in range(2):
+        asyncio.run(MachineRunner().connect(config))
+    assert reached == [config.machine_id] * 2 and earlier.is_dir()
 
 
 def test_every_id_an_older_galaius_had_for_her_stays_hers_and_one_it_gives_him_later_is_his(computer: Computer) -> None:

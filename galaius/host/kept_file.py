@@ -22,8 +22,8 @@ class KeptFile(BaseModel):
     path: Path
     #: What follows from not having it, as whoever is refused reads it.
     without: str
-    #: What brings it back; "": putting the file back, or starting again without it.
-    again: str = ""
+    #: What to do about it, and what starting again without the file (deleting `{mark}` too) would open: an agent reads this as well.
+    again: str
 
     @property
     def mark(self) -> Path:
@@ -31,12 +31,11 @@ class KeptFile(BaseModel):
 
     def gone(self) -> FileGone | None:
         """Why its absence is not « none yet »; None while it is there, or never was."""
-        if self._there(self.path) or not self._there(self.mark):
+        if self.there(self.path) or not self.there(self.mark):
             return None
-        if self._there(self.path):   # first written between the two looks
+        if self.there(self.path):   # first written between the two looks
             return None
-        return FileGone(f"{self.path} is gone, though this computer had it: {self.without}. "
-                        + (self.again or f"Put the file back; to start again without it, delete {self.mark} too."))
+        return FileGone(f"{self.path} is gone, though this computer had it: {self.without}. {self.again.replace('{mark}', str(self.mark))}")
 
     def read_text(self) -> str | None:
         """Its text (`PRIVATE_FILES.read_text`); None on a computer that never had it, `FileGone` on one that had."""
@@ -45,7 +44,7 @@ class KeptFile(BaseModel):
         except FileNotFoundError:
             if (gone := self.gone()) is not None:
                 raise gone from None
-            if not self._there(self.path):
+            if not self.there(self.path):
                 return None
             text = PRIVATE_FILES.read_text(self.path)
         self.keep()
@@ -58,7 +57,7 @@ class KeptFile(BaseModel):
     def keep(self) -> None:
         """The mark laid, the file being there. One that cannot be (a folder this process only reads) is laid by the next to read it."""
         try:
-            if not self._there(self.mark):
+            if not self.there(self.mark):
                 os.close(os.open(self.mark, os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600))
         except OSError:
             pass
@@ -69,7 +68,7 @@ class KeptFile(BaseModel):
         self.mark.unlink(missing_ok=True)
 
     @staticmethod
-    def _there(path: Path) -> bool:
+    def there(path: Path) -> bool:
         """Whether something has that name; what cannot be looked at raises, never « no »."""
         try:
             path.lstat()

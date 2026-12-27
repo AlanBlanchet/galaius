@@ -2,6 +2,7 @@
 class that owns it. A computer that never had one works as on its first day."""
 
 import json
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 from galaius_core import PROJECTS_ROOT, MachineWorkspaceJob
 
 from galaius.account.holdings import AccountHoldings
+from galaius.host.kept_file import KeptFile
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.machine.peer.switch import PeerSwitch
@@ -115,6 +117,39 @@ def test_the_servers_word_turns_runs_from_other_pcs_on_again_after_the_switch_fi
     assert PeerSwitch.is_off()
     PeerSwitch.on(said_by_server=True)
     assert not PeerSwitch.is_off() and not PeerSwitch.lost()
+
+
+def test_a_switch_whose_file_became_a_link_to_nothing_stays_off() -> None:
+    PeerSwitch.off()
+    PeerSwitch.path().unlink()
+    PeerSwitch.path().symlink_to(PeerSwitch.path().with_name("nothing"))
+    assert PeerSwitch.is_off()
+
+
+def test_the_servers_on_landing_while_the_switch_is_read_is_not_undone(monkeypatch: pytest.MonkeyPatch) -> None:
+    PeerSwitch.off()
+    PeerSwitch._file().mark.unlink()   # as an earlier galaius left it: this read lays the mark
+    keep, turned_on = KeptFile.keep, threading.Thread(target=PeerSwitch.on, args=(True,))
+
+    def on_lands(self) -> None:
+        if not turned_on.ident:
+            turned_on.start()
+            turned_on.join(0.5)   # it lands now, or waits for this read
+        keep(self)
+    monkeypatch.setattr(KeptFile, "keep", on_lands)
+    PeerSwitch.is_off()
+    assert turned_on.ident
+    turned_on.join(10)
+    assert not PeerSwitch.is_off()
+
+
+def test_starting_again_without_a_file_says_what_that_opens() -> None:
+    """Whoever reads the refusal, an agent included, reads the consequence beside the way."""
+    for name, consequence in (("accounts", "only if no other account was ever used here"), ("projects put here", "load their own agent settings"), ("retired release keys", "could be trusted again")):
+        KEPT[name].write()
+        KEPT[name].path().unlink()
+        with pytest.raises(ValueError, match=consequence):
+            KEPT[name].read()
 
 
 def test_a_read_during_the_first_write_never_says_gone(monkeypatch: pytest.MonkeyPatch) -> None:

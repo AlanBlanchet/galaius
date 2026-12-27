@@ -387,7 +387,8 @@ class RuntimeStore(BaseModel):
 
     @property
     def _retired_file(self) -> KeptFile:
-        return KeptFile(path=self.retired_path, without="which release keys were retired here is not known, so nothing upgrades by itself")
+        return KeptFile(path=self.retired_path, without="which release keys were retired here is not known, so nothing upgrades by itself",
+                        again="Put the file back. Without it, keys retired here could be trusted again: only if that is what you want, delete {mark} too.")
 
     def retire(self, fingerprints: set[str]) -> None:
         """Never trust these release keys again here, whatever runtime runs later: only ever grows."""

@@ -4,8 +4,12 @@ A file beside the machine file: present = off. The local command `galaius machin
 his web session turns peer runs on) removes it. No local command turns it on, so a run placed here cannot switch itself back on: the file gone
 without that message leaves it off (`KeptFile`)."""
 
+from contextlib import suppress
+
+from galaius.host.file_lock import lock_beside
 from galaius.host.kept_file import KeptFile
 from galaius.host.paths import UserPaths
+from galaius.host.private_files import PRIVATE_FILES
 
 
 class PeerSwitch:
@@ -19,10 +23,17 @@ class PeerSwitch:
 
     @classmethod
     def is_off(cls) -> bool:
-        if cls.path().exists():
-            cls._file().keep()
-            return True
-        return bool(cls.lost())
+        file = cls._file()
+        if file.there(file.path) and not file.there(file.mark):   # an earlier galaius turned it off
+            with suppress(OSError), cls._changing():   # never marked again after the server's « on » removed it
+                if file.there(file.path):
+                    file.keep()
+        return file.there(file.path) or bool(cls.lost())
+
+    @classmethod
+    def _changing(cls):
+        PRIVATE_FILES.directory(cls.path().parent)
+        return lock_beside(cls.path())
 
     @classmethod
     def lost(cls) -> str:
@@ -31,12 +42,14 @@ class PeerSwitch:
 
     @classmethod
     def off(cls) -> None:
-        cls.path().parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        cls.path().touch(mode=0o600)
-        cls._file().keep()
+        with cls._changing():
+            if not (file := cls._file()).there(file.path):
+                cls.path().touch(mode=0o600)
+            file.keep()
 
     @classmethod
     def on(cls, said_by_server: bool) -> None:
         """Only the server's message passes True."""
         if said_by_server:
-            cls._file().drop()
+            with cls._changing():
+                cls._file().drop()

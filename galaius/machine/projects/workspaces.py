@@ -82,7 +82,8 @@ class WorkspaceJobs(BaseModel):
 
     @property
     def _file(self) -> KeptFile:
-        return KeptFile(path=self.path, without="which project folders were put here from the web is not known, so no agent starts from the web and none of them is listed")
+        return KeptFile(path=self.path, without="which project folders were put here from the web is not known, so no agent starts from the web and none of them is listed",
+                        again="Put the file back. Without it, projects from the web would load their own agent settings: only if none here came from the web, delete {mark} too.")
 
     def put(self, job: MachineWorkspaceJob) -> None:
         """Records `job`; every ready workspace is kept (it marks a folder whose own agent settings

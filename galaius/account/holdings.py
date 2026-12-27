@@ -116,7 +116,8 @@ class AccountHoldings:
 
     @property
     def _file(self) -> KeptFile:
-        return KeptFile(path=self.path, without="which projects, conversations and logins here are another account's is not known, so none of them opens")
+        return KeptFile(path=self.path, without="which projects, conversations and logins here are another account's is not known, so none of them opens",
+                        again="Put the file back. Without it, everything kept here counts as the signed-in account's: only if no other account was ever used here, delete {mark} too.")
 
     def read(self) -> AccountRecord | None:
         """The record; None before the first (a computer an older galaius signed in). One that does not read, or is gone,
