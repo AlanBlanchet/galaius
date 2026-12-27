@@ -7,6 +7,7 @@ mod bench;
 mod away;
 mod board;
 mod feed;
+mod kept;
 mod files;
 mod launch;
 mod look;

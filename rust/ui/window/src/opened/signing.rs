@@ -192,14 +192,18 @@ impl Opened {
         }
         let (asked, here, reads) = (self.reads.ask(bytes), self.here, self.reads.clone());
         cx.spawn_in(window, async move |view, cx| {
-            let handed = asked.await.and_then(|bytes| here.hand(&record.document.name, bytes));
+            let handed = match asked.await {
+                Ok(bytes) => crate::kept::keep(here, record.document.name.clone(), bytes, cx).await,
+                Err(error) => Err(error),
+            };
+            let his = matches!(handed, Ok(Some(_)));
             // Only once he holds the file is it said to be at the service.
-            if handed.is_ok() && record.unsent() {
+            if his && record.unsent() {
                 let (address, body) = record.deed(reads.workspace(), Deed::Send);
                 let _ = reads.send::<Went>(address, body).await;
             }
             let _ = view.update_in(cx, |view, window, cx| {
-                if let Some(page) = record.open_url.as_ref().filter(|page| handed.is_ok() && web(page)) {
+                if let Some(page) = record.open_url.as_ref().filter(|page| his && web(page)) {
                     cx.emit(Leads::Out(page.clone()));
                 }
                 let language = view.language;

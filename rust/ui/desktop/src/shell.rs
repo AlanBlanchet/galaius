@@ -5,7 +5,9 @@
 //! then enters with the session that sign-in gave it. A session typed into the server's own card (a password account)
 //! is kept the same way once the server's door has said it is his (`learn_held`).
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use galaius_ui_core::client::{Error, Server, Session};
@@ -13,6 +15,9 @@ use galaius_ui_core::comeback::{Door, Waiting};
 use galaius_ui_core::host::{Asked, Said as WindowSaid};
 use galaius_ui_core::platform::{Here, Kept as _, Platform as _};
 use galaius_ui_core::reach::{Answer, Fell};
+use galaius_ui_core::saved::{self, Choice};
+#[cfg(target_os = "linux")]
+use galaius_ui_core::saved::Why;
 use galaius_ui_core::signin;
 use galaius_ui_core::tokens::{Theme, Tokens};
 use tao::dpi::LogicalSize;
@@ -30,7 +35,9 @@ use wry::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, 
 use crate::dropped;
 use crate::pc::{self, Line, Pc, State};
 use crate::remembered::{data_folder, Remembered, Screens};
-use crate::rules::{self, Goes, Said};
+use crate::rules::{self, Act, Goes, Said};
+use crate::pressed::{front, Pressed};
+use crate::saving::{Begun, Line as Saved, Saving, State as Went, Then};
 use crate::screens::{Heard, Opened};
 use crate::stood::Stood;
 use crate::words::{Language, Words as _};
@@ -49,6 +56,10 @@ const SESSION_LOOK: Duration = Duration::from_secs(60);
 /// How long the web page's window has to be drawn before the Rust screens' one closes behind it.
 const TAKEN_OVER: Duration = Duration::from_millis(250);
 
+/// How often the page is told how much of a file came.
+#[cfg(target_os = "linux")]
+const COMES: Duration = Duration::from_millis(200);
+
 /// What the window's loop is told, from the web view, the tray, the sign-in and the server's first answer.
 #[derive(Debug)]
 enum Told {
@@ -64,7 +75,20 @@ enum Told {
     Unreached,
     /// The web view ended on the entry address itself: this server has no door for the app.
     NoDoor,
-    Downloaded(Option<PathBuf>),
+    /// A file he saves began, or ended: the page draws its line.
+    Saving,
+    /// More of one came: that line alone.
+    Comes,
+    /// He is asked where that file goes.
+    Where(u64),
+    /// The place he gave it (None: he closed the choice).
+    Placed(u64, Option<PathBuf>),
+    /// He was asked whether he wants that: None, he does not.
+    Sure(Option<Wanted>),
+    /// The folder his files go to, as he chose it.
+    Folder(Option<PathBuf>),
+    /// The page drew no line of the file that ended.
+    Undrawn(Saved),
     /// What the page is told of files held over the window or let go on it (`dropped`): a script.
     Files(String),
     /// The page asked for the app's own installer: the computer's Galaius program is asked to set it up instead.
@@ -105,6 +129,14 @@ enum Showing {
     /// The app's card, waiting for the browser.
     SigningIn,
     NoAnswer,
+}
+
+/// What he pressed for on the page's lines and settings of saved files.
+#[derive(Debug, Clone, Copy)]
+enum Wanted {
+    File(u64, Act),
+    Folder,
+    Ask(bool),
 }
 
 struct App {
@@ -158,6 +190,12 @@ struct App {
     port: Option<(String, Waiting)>,
     /// When the program started, until its first platform page is drawn (said once on stderr).
     started: Option<std::time::Instant>,
+    /// The files he saves, as the web view's own handlers fill them.
+    saving: Rc<RefCell<Saving>>,
+    /// His presses, as the system says them.
+    pressed: Pressed,
+    /// The files he is still to be asked about.
+    to_ask: std::collections::VecDeque<u64>,
     proxy: EventLoopProxy<Told>,
 }
 
@@ -275,7 +313,7 @@ location.reload();
 })()"#;
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
-/// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), and `port`, where a service's sign-in comes back to), and the page's own word once it is drawn (with its theme
+/// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), `port`, where a service's sign-in comes back to, and `saving`, the files he saves: `draw` takes their lines, the rest carries his press on one, which the app takes for his only on the system's word: `Pressed`), and the page's own word once it is drawn (with its theme
 /// and the language it drew in, which the platform writes on the page; said again when either changes). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
 /// (by a link, by the platform's own history calls, by going back).
@@ -286,7 +324,8 @@ fn first_script(key: &str) -> String {
         r#"(()=>{{
 if(window.top!==window)return;
 const key={key};
-const post=message=>{{try{{window.ipc.postMessage(JSON.stringify({{...message,key}}))}}catch{{}}}};
+const {{stringify}}=JSON,door=window.webkit?.messageHandlers?.ipc??window.chrome?.webview??window.ipc,send=door.postMessage.bind(door);
+const post=message=>{{try{{send(stringify({{__proto__:null,...message,key}}))}}catch{{}}}};
 const load=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,"0")).join("");
 let press=null,presses=0;
 addEventListener("galaius:press",event=>{{const said=event.detail;if(!press||!said||said.ask!==press.ask)return;if("at" in said)press.opened(said.at);else{{const {{answered}}=press;press=null;answered(said.answer)}}}});
@@ -294,7 +333,10 @@ const port=answered=>new Promise(opened=>{{if(press){{const before=press;press=n
 const shown=new Map();
 addEventListener("galaius:shown",event=>{{const said=event.detail,done=said&&shown.get(said.ask);if(done){{shown.delete(said.ask);done(said.shown===true)}}}});
 const notify=(title,body,link,front)=>{{const said={{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}};if(!front)return void post(said);return new Promise(done=>{{const ask=load+"-"+(++presses);shown.set(ask,done);post({{...said,ask}})}})}};
-Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify,port}})}});
+let draws=null;
+addEventListener("galaius:saving",event=>{{if(draws&&event.detail){{event.preventDefault();draws(event.detail)}}}});
+const saving=Object.freeze({{draw:drawn=>{{draws=drawn;post({{kind:"saving"}})}},press:(id,act)=>post({{kind:"file",id,act}}),folder:()=>post({{kind:"folder"}}),ask:on=>post({{kind:"ask",on:on===true}})}});
+Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify,port,saving}})}});
 if(location.protocol==="about:")return;
 addEventListener("keydown",event=>{{if(event.key==="F5"||((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="r")){{event.preventDefault();location.reload()}}}},true);
 let place=location.hash;
@@ -791,11 +833,45 @@ impl App {
                     let _ = view.load_html(&pages::no_answer(self.theme, self.language));
                 }
             }
-            Told::Downloaded(path) => {
-                if let Some(name) = path.as_ref().and_then(|path| path.file_name()).and_then(|name| name.to_str()) {
-                    notify(self.language.downloaded(), name, None, self.language, self.proxy.clone(), None);
-                }
+            Told::Saving => self.say_saving(window, view),
+            Told::Comes => drop(view.evaluate_script(&saving_script(&self.saving.borrow().word()))),
+            Told::Undrawn(line) => {
+                let (title, body) = saved_words(&line, self.language);
+                notify(title, &body, None, self.language, self.proxy.clone(), None);
             }
+            Told::Page(Said::Saving) => {
+                self.saving.borrow_mut().turned();
+                self.say_saving(window, view);
+            }
+            Told::Page(Said::File { id, act }) => {
+                self.wanted(Wanted::File(id, act), window, view);
+            }
+            Told::Sure(wanted) => {
+                self.pressed.closes();
+                match wanted {
+                    Some(wanted) => self.does(wanted, window, view),
+                    None => self.saving.borrow_mut().hush(),
+                }
+                self.asks_next(window, view);
+            }
+            Told::Where(id) => self.then(Then::Where(id), window, view),
+            Told::Placed(id, to) => {
+                self.pressed.closes();
+                let then = self.saving.borrow_mut().placed(id, to);
+                self.then(then, window, view);
+                self.asks_next(window, view);
+            }
+            Told::Page(Said::Folder) => self.wanted(Wanted::Folder, window, view),
+            Told::Folder(chosen) => {
+                self.pressed.closes();
+                match chosen {
+                    Some(chosen) => self.saving.borrow_mut().choice.goes(chosen),
+                    None => self.saving.borrow_mut().hush(),
+                }
+                self.keep_choice(window, view);
+                self.asks_next(window, view);
+            }
+            Told::Page(Said::Ask { on }) => self.wanted(Wanted::Ask(on), window, view),
             Told::Files(script) => {
                 if self.showing == Showing::Platform {
                     let _ = view.evaluate_script(&script);
@@ -867,6 +943,121 @@ impl App {
             }
         }
         ControlFlow::Wait
+    }
+
+    /// The page is told of the files he saves. One that ended is his system's to say when the page drew no line of it (an
+    /// earlier page, none at all) or stands behind another window.
+    fn say_saving(&self, window: &Window, view: &WebView) {
+        let ended = self.saving.borrow_mut().ended();
+        let script = saving_script(&self.saving.borrow().word());
+        let (proxy, seen) = (self.proxy.clone(), window.is_visible() && !window.is_minimized());
+        let ended = std::sync::Mutex::new(ended);
+        let _ = view.evaluate_script_with_callback(&script, move |drawn| {
+            let ended = std::mem::take(&mut *ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            if !(seen && drawn == "true") {
+                ended.into_iter().for_each(|line| drop(proxy.send_event(Told::Undrawn(line))));
+            }
+        });
+    }
+
+    fn keep_choice(&self, window: &Window, view: &WebView) {
+        if let Err(error) = self.saving.borrow().choice.keep() {
+            eprintln!("galaius-desktop: where his files go was not kept ({error})");
+        }
+        self.say_saving(window, view);
+    }
+
+    /// What the page says he pressed for is done on the system's word for that press. Without it (a page's script, a
+    /// screen reader, a system that says no press), he is asked, one window at a time, and not again once he closed one.
+    fn wanted(&mut self, wanted: Wanted, window: &Window, view: &WebView) {
+        if self.platform_page(view).is_none() {
+            return;
+        }
+        let words = self.language;
+        let question = match wanted {
+            Wanted::File(id, act) => {
+                let Some(name) = self.saving.borrow().touches(id, act) else { return self.does(wanted, window, view) };
+                let asks = match act {
+                    Act::Open if saved::opens(name.as_ref()) => words.sure_open(),
+                    Act::Open | Act::Show => words.sure_show(),
+                    Act::Elsewhere => words.sure_elsewhere(),
+                    Act::Again | Act::Close => words.sure_drop(),
+                };
+                asks.replace("{name}", &name)
+            }
+            Wanted::Folder => words.sure_folder().to_owned(),
+            Wanted::Ask(true) => words.sure_ask().to_owned(),
+            Wanted::Ask(false) => words.sure_no_ask().to_owned(),
+        };
+        // Whatever he presses while a window asks him something is that window's.
+        if self.pressed.asking() {
+            return;
+        }
+        if self.pressed.spend() {
+            return self.does(wanted, window, view);
+        }
+        if !front(window) || self.saving.borrow_mut().quiet(self.pressed.last()) {
+            return;
+        }
+        self.pressed.opens();
+        let proxy = self.proxy.clone();
+        crate::asked::sure(window, words, &question, move |yes| drop(proxy.send_event(Told::Sure(yes.then_some(wanted)))));
+    }
+
+    fn does(&mut self, wanted: Wanted, window: &Window, view: &WebView) {
+        match wanted {
+            Wanted::File(id, act) => {
+                let then = self.saving.borrow_mut().press(id, act);
+                self.then(then, window, view);
+            }
+            Wanted::Folder => {
+                if !self.pressed.asking() {
+                    self.pressed.opens();
+                    let (from, proxy) = (self.saving.borrow().choice.start(), self.proxy.clone());
+                    crate::asked::folder(window, self.language, from, move |chosen| drop(proxy.send_event(Told::Folder(chosen))));
+                }
+            }
+            Wanted::Ask(on) => {
+                self.saving.borrow_mut().choice.ask = on;
+                self.keep_choice(window, view);
+            }
+        }
+    }
+
+    /// The next file that waits for a place, once no window asks him anything.
+    fn asks_next(&mut self, window: &Window, view: &WebView) {
+        if let Some(next) = self.to_ask.pop_front_if(|_| !self.pressed.asking()) {
+            self.then(Then::Where(next), window, view);
+        }
+    }
+
+    /// What a press on a file's line leads to.
+    fn then(&mut self, then: Then, window: &Window, view: &WebView) {
+        match then {
+            Then::Nothing => {}
+            Then::Where(id) if self.pressed.asking() => {
+                if !self.to_ask.contains(&id) {
+                    self.to_ask.push_back(id);
+                }
+                return;
+            }
+            Then::Where(id) => {
+                let from = self.saving.borrow().from(id);
+                if let Some((folder, name)) = from {
+                    self.pressed.opens();
+                    let proxy = self.proxy.clone();
+                    crate::asked::place(window, self.language, folder, &name, move |to| drop(proxy.send_event(Told::Placed(id, to))));
+                }
+                return;
+            }
+            Then::Fetch { url, name } => {
+                if self.platform_page(view).is_some() && rules::goes(&self.origin, &url) == Goes::Stay {
+                    let (url, name) = (serde_json::Value::from(url), serde_json::Value::from(name));
+                    let _ = view.evaluate_script(&format!("(()=>{{const a=document.createElement(\"a\");a.href={url};a.download={name};a.click()}})()"));
+                }
+            }
+        }
+        self.say_saving(window, view);
     }
 
     /// A port of this computer for the page's press `ask`, which is told it (none could be opened: told so, and the page goes on
@@ -955,13 +1146,18 @@ fn said_plain(body: &str) -> String {
     }
 }
 
-/// A file the platform hands over goes to the person's downloads folder, under a plain name (`rules::download_name`),
-/// never over one already there. Without that folder it is not kept: nothing is ever written elsewhere in his home.
-fn download_path(suggested: &std::path::Path) -> Option<PathBuf> {
-    let folder = dirs::download_dir().filter(|folder| folder.is_dir())?;
-    let name = rules::download_name(&suggested.to_string_lossy());
-    let (stem, extension) = name.rsplit_once('.').map_or((name.as_str(), String::new()), |(stem, extension)| (stem, format!(".{extension}")));
-    (0..1000).map(|n| folder.join(if n == 0 { name.clone() } else { format!("{stem} ({n}){extension}") })).find(|path| !path.exists())
+/// Tells the page of the files he saves: data alone. It answers whether it draws them.
+fn saving_script(word: &serde_json::Value) -> String {
+    format!("!window.dispatchEvent(new CustomEvent(\"galaius:saving\",{{cancelable:true,detail:{word}}}))")
+}
+
+/// The line of a file as the system says it, where no page does.
+fn saved_words(line: &Saved, language: Language) -> (&'static str, String) {
+    match line.state {
+        Went::Failed => (language.not_saved(), line.name.clone()),
+        _ if line.downloads => (language.in_downloads(), line.name.clone()),
+        _ => (language.in_his_folder(), line.name.clone()),
+    }
 }
 
 /// The tray icon, the marks of its menu's choice, and this computer's part of it.
@@ -1129,6 +1325,8 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     // The page drawn is the platform's (the server's own address): only then are its asks his own.
     let at_server = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let key = signin::random(24);
+    let saving = Rc::new(RefCell::new(Saving::new(Choice::recalled(), data_folder().unwrap_or_else(std::env::temp_dir).join("coming"))));
+    let pressed = Pressed::default();
     let builder = WebViewBuilder::new_with_web_context(&mut context)
         .with_background_color(((ground >> 16) as u8, (ground >> 8) as u8, ground as u8, 255))
         .with_initialization_script(first_script(&key))
@@ -1188,26 +1386,33 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             }
         })
         .with_download_started_handler({
-            let (origin, proxy) = (origin.clone(), proxy.clone());
+            let (origin, proxy, saving, pressed) = (origin.clone(), proxy.clone(), saving.clone(), pressed.clone());
             move |url, path| {
                 // The app's own installer is never taken by the web view, whose page cannot prove it.
                 if rules::installer(&origin, &url) {
                     let _ = proxy.send_event(Told::Update);
                     return false;
                 }
-                match download_path(path) {
-                    Some(free) => {
-                        *path = free;
-                        true
+                let suggested = saved::unnumbered(path);
+                let begun = saving.borrow_mut().begins(&url, &suggested, pressed.last());
+                let _ = proxy.send_event(Told::Saving);
+                match begun {
+                    Begun::At(to) => *path = to,
+                    Begun::Asks(to, id) => {
+                        *path = to;
+                        let _ = proxy.send_event(Told::Where(id));
                     }
-                    None => false,
+                    Begun::Not => return false,
                 }
+                true
             }
         })
         .with_download_completed_handler({
-            let proxy = proxy.clone();
-            move |_, path, done| {
-                let _ = proxy.send_event(Told::Downloaded(path.filter(|_| done)));
+            let (proxy, saving) = (proxy.clone(), saving.clone());
+            move |url, _, done| {
+                if saving.borrow_mut().ends(&url, done, None) {
+                    let _ = proxy.send_event(Told::Saving);
+                }
             }
         });
     #[cfg(target_os = "linux")]
@@ -1299,6 +1504,47 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             }
             true
         });
+        // How much of a file came, and why one stopped: wry says neither.
+        if let Some(context) = view.webview().context() {
+            use webkit2gtk::{DownloadExt, URIResponseExt, WebContextExt};
+            let (saving, proxy) = (saving.clone(), proxy.clone());
+            context.connect_download_started(move |_, download| {
+                let url = |download: &webkit2gtk::Download| download.request().and_then(|asked| asked.uri()).map(|url| url.to_string()).unwrap_or_default();
+                let said = std::cell::Cell::new(std::time::Instant::now());
+                download.connect_received_data({
+                    let (saving, proxy) = (saving.clone(), proxy.clone());
+                    move |download, _| {
+                        if said.get().elapsed() < COMES {
+                            return;
+                        }
+                        said.set(std::time::Instant::now());
+                        let of = download.response().map_or(0, |answer| answer.content_length());
+                        saving.borrow_mut().comes(&url(download), download.received_data_length(), of);
+                        let _ = proxy.send_event(Told::Comes);
+                    }
+                });
+                download.connect_failed({
+                    let (saving, proxy) = (saving.clone(), proxy.clone());
+                    move |download, error| {
+                        // Turned away by the app itself: said once, by wry.
+                        if error.matches(webkit2gtk::DownloadError::CancelledByUser) {
+                            return;
+                        }
+                        let refused = download.response().is_some_and(|answer| answer.status_code() >= 400);
+                        let why = if refused {
+                            Some(Why::Refused)
+                        } else if error.matches(webkit2gtk::DownloadError::Destination) {
+                            None
+                        } else {
+                            Some(Why::Cut)
+                        };
+                        if saving.borrow_mut().ends(&url(download), false, why) {
+                            let _ = proxy.send_event(Told::Saving);
+                        }
+                    }
+                });
+            });
+        }
         // What wry leaves off: the microphone and camera (voice, meetings), calls, streamed media.
         if let Some(settings) = view.webview().settings() {
             settings.set_enable_media_stream(true);
@@ -1312,6 +1558,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     #[cfg(not(target_os = "linux"))]
     let view = builder.with_navigation_handler(move |url| goes(&url, true)).build(&window).map_err(|error| format!("no web view ({error})"))?;
 
+    pressed.watch(&view, &window);
     mark("the web view stands");
     // The window and its web view stand: this program starts well, whatever the server answers.
     update::started_well();
@@ -1345,6 +1592,9 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         offered: None,
         port: None,
         started: Some(started),
+        saving,
+        pressed,
+        to_ask: std::collections::VecDeque::new(),
         proxy: proxy.clone(),
     };
     app.front(place, &window, &view);
@@ -1365,7 +1615,15 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         *flow = ControlFlow::Wait;
         match event {
             // The tray is made once the loop runs (the desktop's toolkit is up by then).
-            Event::NewEvents(StartCause::Init) => tray = Tray::new(pixels.clone(), language, screens, proxy.clone()),
+            Event::NewEvents(StartCause::Init) => {
+                tray = Tray::new(pixels.clone(), language, screens, proxy.clone());
+                #[cfg(windows)]
+                Pressed::listens(&window, _target);
+            }
+            #[cfg(windows)]
+            Event::WindowEvent { event: WindowEvent::Focused(true), .. } => Pressed::listens(&window, _target),
+            #[cfg(windows)]
+            Event::DeviceEvent { event, .. } => app.pressed.hears(&event, &window, _target),
             // Closed with a tray, the app stays: its notifications still come, the tray opens it again.
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 app.keep_held(&view);
