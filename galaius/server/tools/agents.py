@@ -11,7 +11,6 @@ import asyncio
 import logging
 import time
 from typing import Literal
-from urllib.parse import urlsplit
 from uuid import UUID
 from pathlib import Path
 
@@ -23,7 +22,7 @@ from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
 from galaius.machine.peer.words import pick, place
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
-from galaius_core import CRITICALITIES, NEWS, NEWS_FILES_MAX, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
+from galaius_core import CRITICALITIES, NEWS, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
 from pydantic import ValidationError
 
 from galaius.agents import lending, messaging, registry as reg
@@ -38,8 +37,8 @@ from galaius.agents.conversations import ConversationAnswers, ConversationScope
 from galaius.agents.providers import PROVIDERS, available_providers, provider_caveat_note, provider_for
 from galaius.agents.run import load_policy, run_agent
 from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine, StartNew
-from galaius.machine.connection.store import MachineFile
 from galaius.media.files import NewsFiles
+from galaius.media.page import page_problems, said_wrong, telling_run
 from galaius.server.core import instrumented, mcp, offloaded, shown_sites
 
 logger = logging.getLogger(__name__)
@@ -689,48 +688,20 @@ async def tell_owner(subject: str, news: str, why: str, reason: NewsReason, link
     return await asyncio.to_thread(_tell, subject, news, why, link, tuple(files or ()), explanation)
 
 
-def _telling_run() -> str | None:
-    """The run a news item is posted on: the asking run, else (his editor session's coordinator, which has no record of its own)
-    that session's newest root run, so it reaches his bell, phone and chats like any run's news, its card in that conversation;
-    his reply reaches that run quoting the news (`OwnerQuestion.answer_text`). None when neither exists. Owner 2026-12-09:
-    « Most messages I have not seen from the agents … It never gets up to me »: every editor coordinator was refused here."""
-    if (run_id := messaging.asking_run()) is not None or Caller.serves_none():
-        return run_id
-    session = reg.resolve_session_id(cli_harness=True)  # his editor's own thread id (`Caller.THREAD`), sent by its relay
-    roots = [run for run in reg.list_runs(session_id=session) if run.parent_run_id is None] if session is not None else []
-    return roots[-1].run_id if roots else None
-
-
-#: Where the app stands on its server: a link that ends there opens it on whatever it shows first.
-APP_PATHS = frozenset({"", "/plateform"})
-
-
-def _bare(link: str) -> bool:
-    """Whether `link` is the app's own address and names nothing in it (the server this computer is linked to)."""
-    try:
-        app, asked = urlsplit(MachineFile.read(MachineFile.default_config_path()).server_url), urlsplit(link.strip())
-    except (OSError, ValueError):
-        return False
-    return asked.hostname == app.hostname and asked.path.rstrip("/") in APP_PATHS and not asked.query and not asked.fragment
-
-
 def _tell(subject: str, news: str, why: str, link: str | None, files: tuple[str, ...] = (), explanation: str | None = None) -> str:
     """`tell_owner`'s posting: a news item (`OwnerQuestion`, kind `news`) on the asking run's record, beside its questions, its files kept
     by that run (`NewsFiles`) once nothing refuses it."""
     if (no_one := messaging.no_one()) is not None:
         return f"ERROR: {no_one}"
-    if (run_id := _telling_run()) is None:
+    if (run_id := telling_run()) is None:
         return ("ERROR: not told: this conversation has no agent run to carry it yet (its news rides on its newest launched agent): "
                 "launch one first, or say it in your answer.")
     try:
         posted = OwnerQuestion(subject=subject, question=news, criticality=NEWS, reason=why, link=link, explanation=explanation)
         problems = posted.unclear()
     except ValidationError as error:
-        problems = tuple(f"{'.'.join(map(str, problem['loc'])) or 'news'}: {problem['msg']}" for problem in error.errors())
-    if link is not None and _bare(link):
-        problems += ("link: the app's own address shows him nothing of this news: give the page it is about, or no link",)
-    if len(files) > NEWS_FILES_MAX:
-        problems += (f"files: {len(files)}, {NEWS_FILES_MAX} at most in one news",)
+        problems = said_wrong(error, "news")
+    problems += page_problems(link, files, "news")
     if problems:
         return f"ERROR: not told: {'; '.join(problems)}."
     try:

@@ -1,4 +1,4 @@
-"""`agents list`, `events`, `wait`, `stop`, `clear`, `console`, `work-for` and `require-role`: the runs on this PC and who they work for."""
+"""`agents list`, `events`, `wait`, `stop`, `clear`, `console`, `work-for`, `page` and `require-role`: the runs on this PC and who they work for."""
 
 import os
 import sys
@@ -243,6 +243,31 @@ def agents_work_for(run_id: str) -> None:
         print(f"ERROR: {caller[:8]} does not list {asker[:8]}: it is itself, a run that works for it, or it lists {ASKED_BY_MAX} runs already.")
         raise SystemExit(1)
     print(f"{caller[:8]} works for {asker[:8]}.")
+
+
+@agents_app.command(name="page")
+def agents_page(*, explain: str | None = None, link: str | None = None, file: list[str] | None = None) -> None:
+    """Check what the person opens of a step only they can do, and keep its files as a news' are (`tell_owner`): one JSON
+    object, {explanation, link, files: [{key, name, size}], run (that keeps them), late (name -> why Galaius does not hold it yet)}.
+    Nothing is told to anyone: whoever writes the step writes this beside it. Exit 1, nothing kept: why, in one line.
+
+    Parameters
+    ----------
+    explain
+        What the step is about and how to do it, for someone who saw nothing of the work; line breaks kept.
+    link
+        The https page where it is done.
+    file
+        A file it needs, from the working folder; repeated for each.
+    """
+    from galaius.media.page import StepPage   # noqa: PLC0415 — the document libraries its module reads files with, for this command alone
+
+    try:
+        page = StepPage.keep(explain, link, tuple(file or ()))
+    except (ValueError, OSError) as refused:
+        print(f"ERROR: {refused}", file=sys.stderr)
+        raise SystemExit(1) from None
+    print(page.model_dump_json())
 
 
 @agents_app.command(name="require-role")

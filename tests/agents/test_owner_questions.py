@@ -20,6 +20,7 @@ from galaius.agents import agent_queue, messaging
 from galaius.agents import registry as reg
 from galaius.agents.catalog import relations
 from galaius.agents.catalog.connection import CatalogConnectionError
+from galaius.cli.commands.agents.runs import agents_page
 from galaius.machine.connection.store import MachineFile
 from galaius.machine.projects.workspace_copy import WorkspaceRefused, WorkspaceTransfers
 from galaius.media.files import NewsFiles
@@ -206,6 +207,9 @@ async def test_news_telling_a_time_is_refused_with_its_words(monkeypatch, news, 
 #: Owner 2026-12-24: « see the message / details / pdfs of the graphical charts ». A news with files, told from the agent's own folder.
 MACHINE = "7f0f6c54-54f4-4a0c-8a3e-0f7f4b6f2f10"
 CHARTS = "Graphic charts of the site", "Ten charts are ready to read.", "You pick the one to build.", "only_he_can"
+
+
+STEP = {"explain": "The file is signed.\n\nDrop it on the page.", "link": "https://play.example/console"}
 
 
 #: What reached Galaius, by key.
@@ -526,3 +530,45 @@ async def test_the_card_is_in_the_language_he_writes(monkeypatch):
     with reg.record_lock("main-1"):
         reg.record_message_event_locked(from_run=reg.PERSON_SENDER, to_run="main-1", text="Can you clean the servers for me, please?", event_id="m1")
     assert "he writes to you in English" in await _ask()
+
+
+# ---- a step he does holds its page as a news does (`galaius agents page`) --------------------------------------------
+
+
+def _paged(capsys, **given) -> tuple[dict | None, str]:
+    """(what the command printed, None when it refused; what it said of a refusal)."""
+    try:
+        agents_page(**given)
+    except SystemExit as stopped:
+        assert stopped.code == 1
+        printed = capsys.readouterr()
+        assert printed.out == ""
+        return None, printed.err
+    return json.loads(capsys.readouterr().out), ""
+
+
+def test_a_step_page_keeps_its_files_as_a_news_does_and_tells_nobody(folder, capsys):
+    (folder / "app.aab").write_bytes(b"signed")
+    page, _ = _paged(capsys, **STEP, file=["app.aab", str(folder / "app.aab")])
+    (kept,) = page["files"]
+    assert (page["explanation"], page["link"], page["run"], page["late"]) == (*STEP.values(), "main-1", {})
+    assert (kept["name"], kept["size"]) == ("app.aab", 6) and reg.RunFiles.path("main-1", kept["key"]).read_bytes() == b"signed"
+    assert reg.RunFiles.handed_over("main-1", kept["key"], MACHINE) and SENT == [(kept["key"], b"signed")]
+    assert reg.get_run("main-1").asking == ()
+
+
+@pytest.mark.parametrize(("given", "why"), [
+    ({"link": "https://app.example/plateform/"}, "nothing of this step"), ({"link": "http://play.example"}, "link: "), ({"explain": "x" * 4001}, "explanation: "),
+    ({"file": ["missing.pdf"]}, "missing.pdf"), ({"file": [".env"]}, "hidden file"), ({"file": [f"{number}.pdf" for number in range(21)]}, "20 at most in one step")])
+def test_a_step_page_that_does_not_open_is_refused_and_nothing_is_kept(folder, capsys, given, why):
+    (folder / ".env").write_text("x")
+    page, said = _paged(capsys, **given)
+    assert page is None and said.startswith("ERROR: ") and why in said and not _kept() and not SENT
+
+
+def test_only_a_file_needs_a_run_to_keep_it(folder, capsys, monkeypatch):
+    (folder / "app.aab").write_bytes(b"signed")
+    _asking(monkeypatch, None)
+    monkeypatch.setattr(reg, "resolve_session_id", lambda *_args, **_named: None)
+    assert _paged(capsys, **STEP)[0] == {"explanation": STEP["explain"], "link": STEP["link"], "files": [], "run": None, "late": {}}
+    assert "no agent run to keep them" in _paged(capsys, file=["app.aab"])[1]

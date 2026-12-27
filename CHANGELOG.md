@@ -6,6 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- `galaius agents page` checks what you open of a step only you can do (an explanation, a link, files) and keeps its files as a news' are, so a tool that writes such a step holds it to the same rules.
 - An agent you placed others under in a project's team is told whom it leads there and gives them the work first; it may start them even when its own instructions do not name them. Another project keeps its own team.
 - With an upload budget set (`agent_upload_kbit`), a run waiting its turn on a slow line keeps its connection: what opens one never waits, the run silent longest goes first, and a copy no longer takes the line from them.
 - A conversation's copy sends only what its files gained since the copy kept on the server, and goes on where it stopped after an update, a restart or a line gone.
