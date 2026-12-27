@@ -136,13 +136,53 @@ fn split(name: &str) -> (&str, &str) {
 /// file is then no longer known for the one he has. `path`: as the web view would save it.
 pub fn unnumbered(path: &Path) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let before = name.rfind(" (").and_then(|from| {
-        let to = from + name[from..].find(')')?;
-        let number = &name[from + 2..to];
-        let numbered = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) && (to + 1 == name.len() || name[to + 1..].starts_with('.'));
-        numbered.then(|| format!("{}{}", &name[..from], &name[to + 1..]))
-    });
-    before.filter(|before| path.with_file_name(before).exists()).unwrap_or(name)
+    numberless(&name).filter(|before| path.with_file_name(before).exists()).unwrap_or(name)
+}
+
+/// `name` without the number of a second copy; None: it has none.
+pub fn numberless(name: &str) -> Option<String> {
+    let from = name.rfind(" (")?;
+    let to = from + name[from..].find(')')?;
+    let number = &name[from + 2..to];
+    let numbered = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) && (to + 1 == name.len() || name[to + 1..].starts_with('.'));
+    numbered.then(|| format!("{}{}", &name[..from], &name[to + 1..]))
+}
+
+/// A place he chose, and what stood there as he chose it: that alone may be replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    to: PathBuf,
+    stood: Option<(u64, Option<std::time::SystemTime>, u64)>,
+}
+
+impl Place {
+    pub fn chosen(to: PathBuf) -> Self {
+        Self { stood: stands(&to), to }
+    }
+
+    /// Where the file goes: there, or under a numbered name beside it when something else stands there since.
+    pub fn now(&self) -> PathBuf {
+        if stands(&self.to) == self.stood {
+            return self.to.clone();
+        }
+        let name = self.to.file_name().unwrap_or_default().to_string_lossy();
+        free(self.to.parent().unwrap_or(Path::new("")), &name, |_| false)
+    }
+}
+
+/// What stands at `path`: its length, when it was written, and which file it is where the system says so.
+fn stands(path: &Path) -> Option<(u64, Option<std::time::SystemTime>, u64)> {
+    let there = fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    let which = std::os::unix::fs::MetadataExt::ino(&there);
+    #[cfg(not(unix))]
+    let which = 0;
+    Some((there.len(), there.modified().ok(), which))
+}
+
+/// Whether both are one file's place on some system: most of them read `Plan.pdf` and `plan.pdf` as one name.
+pub fn alike(one: &Path, other: &Path) -> bool {
+    one == other || one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
 }
 
 /// `name` in `folder`, numbered when a file of that name is there, or is on its way there (`taken`): his is never written

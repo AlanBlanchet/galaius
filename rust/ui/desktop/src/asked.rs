@@ -67,3 +67,48 @@ pub fn place(window: &Window, language: Language, from: Option<PathBuf>, name: &
 pub fn folder(window: &Window, language: Language, from: Option<PathBuf>, answered: impl Fn(Option<PathBuf>) + Send + 'static) {
     ask(window, language, from, None, answered);
 }
+
+/// Asks him `question`, « no » being what a key pressed by chance answers.
+#[cfg(target_os = "linux")]
+pub fn sure(window: &Window, language: Language, question: &str, answered: impl Fn(bool) + Send + 'static) {
+    use gtk::prelude::{DialogExt, GtkWindowExt, WidgetExt, WidgetExtManual};
+    use tao::platform::unix::WindowExtUnix;
+    let asked = gtk::MessageDialog::new(Some(window.gtk_window()), gtk::DialogFlags::MODAL, gtk::MessageType::Question, gtk::ButtonsType::None, question);
+    asked.set_title("Galaius");
+    asked.add_button(language.no(), gtk::ResponseType::No);
+    asked.add_button(language.yes(), gtk::ResponseType::Yes);
+    asked.set_default_response(gtk::ResponseType::No);
+    asked.connect_response(move |asked, response| {
+        // SAFETY: nothing of it is used after.
+        unsafe { asked.destroy() };
+        answered(response == gtk::ResponseType::Yes);
+    });
+    asked.show_all();
+}
+
+#[cfg(windows)]
+pub fn sure(window: &Window, _: Language, question: &str, answered: impl Fn(bool) + Send + 'static) {
+    use tao::platform::windows::WindowExtWindows;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO};
+    let wide = |words: &str| words.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (owner, question, title) = (window.hwnd() as isize, wide(question), wide("Galaius"));
+    std::thread::spawn(move || {
+        // SAFETY: both words end with a zero and outlive the call; a window gone since is refused by the system.
+        let said = unsafe { MessageBoxW(owner as _, question.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) };
+        answered(said == IDYES);
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub fn sure(window: &Window, language: Language, question: &str, answered: impl Fn(bool) + Send + 'static) {
+    use rfd::{AsyncMessageDialog, MessageButtons, MessageDialogResult};
+    // Return answers the first.
+    let asked = AsyncMessageDialog::new()
+        .set_parent(window)
+        .set_title("Galaius")
+        .set_description(question)
+        .set_buttons(MessageButtons::OkCancelCustom(language.no().to_owned(), language.yes().to_owned()))
+        .show();
+    let yes = MessageDialogResult::Custom(language.yes().to_owned());
+    std::thread::spawn(move || answered(futures_executor::block_on(asked) == yes));
+}
