@@ -62,6 +62,8 @@ pub struct Line {
     pub why: Option<Why>,
     /// « Open » opens it; otherwise it is seen in its folder alone.
     pub opens: bool,
+    /// It can be given another place: whole already, held for one, or asked for again.
+    pub moves: bool,
     /// The share of it that came, when it is known.
     pub part: Option<f64>,
     /// It can be asked of the server again.
@@ -342,6 +344,8 @@ impl Saving {
     fn line(&self, one: &One) -> Line {
         // No place of its own yet: the name it was given, and the folder his files go to.
         let placed = !one.held && one.state != State::Failed;
+        // What a page made (`blob:`) is gone with the press that made it.
+        let again = !one.held && (one.url.starts_with("http://") || one.url.starts_with("https://"));
         Line {
             id: one.id,
             name: if placed { one.path.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { saved::plain_name(&one.suggested) },
@@ -350,8 +354,12 @@ impl Saving {
             why: one.why.filter(|_| one.state != State::Coming),
             opens: saved::opens(&one.path),
             part: one.part.map(|(got, of)| got as f64 / of as f64),
-            // What a page made (`blob:`) is gone with the press that made it.
-            again: !one.held && (one.url.starts_with("http://") || one.url.starts_with("https://")),
+            again,
+            moves: match one.state {
+                State::Coming => false,
+                State::Failed => one.held || again,
+                State::Saved | State::Again => true,
+            },
         }
     }
 
