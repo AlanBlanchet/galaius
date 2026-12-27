@@ -89,6 +89,8 @@ pub enum Said {
     Port { ask: String },
     /// That press started nothing: its port closes.
     Shut { ask: String },
+    /// This computer's own connection is started again, its pause ended (`pc::press`): a message of his waits for it.
+    Startpc,
     /// The app's own page: open the sign-in page again.
     Reopen,
     /// The app's own page: the server's sign-in card instead (a password account).
@@ -115,7 +117,9 @@ pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> 
     let platform = origin(from).is_some_and(|found| found == server.to_ascii_lowercase());
     match said {
         Said::Notify { ref ask, .. } if ask.as_ref().is_some_and(|ask| ask.len() > 64) => None,
-        Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed => (platform && !key.is_empty() && shown == key).then_some(said),
+        Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed | Said::Startpc => {
+            (platform && !key.is_empty() && shown == key).then_some(said)
+        }
         Said::Port { ref ask } | Said::Shut { ref ask } => (platform && !key.is_empty() && shown == key && ask.len() <= 64).then_some(said),
         Said::Reopen | Said::Password | Said::Retry => from.starts_with("about:").then_some(said),
     }
@@ -339,6 +343,10 @@ mod tests {
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"page","gate":true}"#), None);
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"page","gate":true,"key":""}"#), None);
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"notify","title":"Fini","key":"k2"}"#), None);
+        assert_eq!(said(SERVER, "k1", page, r#"{"kind":"startpc","key":"k1"}"#), Some(Said::Startpc));
+        for (from, key) in [(page, "k2"), ("about:blank", "k1"), ("https://elsewhere.example/", "k1")] {
+            assert_eq!(said(SERVER, "k1", from, &format!(r#"{{"kind":"startpc","key":"{key}"}}"#)), None);
+        }
         assert_eq!(said(SERVER, "k1", page, r##"{"kind":"place","place":"#data"}"##), None);
         assert_eq!(said(SERVER, "k1", page, r##"{"kind":"place","place":"#data","key":"k1"}"##), Some(Said::Place { place: "#data".into() }));
         assert_eq!(said(SERVER, "", page, r#"{"kind":"page","key":""}"#), None);

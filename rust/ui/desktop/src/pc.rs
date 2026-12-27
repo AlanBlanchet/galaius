@@ -163,6 +163,24 @@ impl Pc {
         lines
     }
 
+    /// What the platform's page is told of it (`galaiusDesktop.pc`): which of his computers this one is, and its connection's state; null while
+    /// it named no page of its own. The page then never tells him that the computer he is on is off (owner 2026-12-27).
+    pub fn said(&self) -> serde_json::Value {
+        let id = self.presence.page.split_once("computer=").map(|(_, rest)| rest.split('&').next().unwrap_or_default());
+        let Some(id) = id.filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit() || byte == b'-')) else {
+            return serde_json::Value::Null;
+        };
+        let state = match self.state() {
+            State::Connected => "connected",
+            State::Working => "working",
+            State::Reconnecting => "reconnecting",
+            State::Paused => "paused",
+            State::Refused => "refused",
+            State::Off => "off",
+        };
+        serde_json::json!({ "id": id, "state": state })
+    }
+
     /// Its page in the app; none for a refused computer, whose page is gone.
     pub fn place(&self) -> Option<String> {
         let (_, place) = self.presence.page.split_once('#').filter(|_| self.presence.link != Link::Refused)?;
@@ -284,6 +302,23 @@ mod tests {
         assert_eq!(pc(&format!(r#"{{"link":"connected",{page}}}"#), true).place().as_deref(), Some("data?computer=abc"));
         assert_eq!(pc(&format!(r#"{{"link":"refused",{page}}}"#), true).place(), None);
         assert_eq!(pc("{}", true).place(), None);
+    }
+
+    #[test]
+    fn the_page_is_told_which_computer_it_is_on_and_how_its_connection_stands() {
+        let page = r#""page":"https://galaius.example.org/plateform/#data?computer=69c2c8c3-1013""#;
+        for (link, alive, state) in [
+            ("connected", true, "connected"),
+            ("reconnecting", true, "reconnecting"),
+            ("connected", false, "off"),
+            ("paused", true, "paused"),
+            ("refused", false, "refused"),
+        ] {
+            assert_eq!(pc(&format!(r#"{{"link":"{link}",{page}}}"#), alive).said(), serde_json::json!({ "id": "69c2c8c3-1013", "state": state }));
+        }
+        for page in ["", "https://galaius.example.org/", "https://galaius.example.org/#data?computer=", "https://x/#data?computer=</script>"] {
+            assert!(pc(&serde_json::json!({ "link": "connected", "page": page }).to_string(), true).said().is_null(), "{page}");
+        }
     }
 
     #[test]
