@@ -8,9 +8,9 @@ use std::time::{Duration, Instant, SystemTime};
 use futures_channel::oneshot;
 use futures_util::FutureExt;
 
-use super::{Call, Pending, Platform, Reply, Store, Transport};
+use super::{saved, Call, Pending, Platform, Reply, Store, Transport};
 use crate::client::{config_dir, write_private, Error, Server, Session, CALL_LIMIT};
-use crate::{host, saved, signin};
+use crate::{host, signin};
 use crate::tokens::Theme;
 use crate::words::Language;
 

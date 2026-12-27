@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use galaius_ui_core::saved::{self, Choice, Place, Why};
+use galaius_ui_core::platform::saved::{self, Choice, Place, Why};
 use serde::Serialize;
 
 use crate::rules::Act;

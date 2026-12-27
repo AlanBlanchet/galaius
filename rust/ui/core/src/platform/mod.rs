@@ -15,6 +15,8 @@ use crate::words::Language;
 
 #[cfg(not(target_family = "wasm"))]
 mod native;
+#[cfg(not(target_family = "wasm"))]
+pub mod saved;
 #[cfg(target_family = "wasm")]
 mod web;
 

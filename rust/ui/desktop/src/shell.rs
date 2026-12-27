@@ -15,9 +15,9 @@ use galaius_ui_core::comeback::{Door, Waiting};
 use galaius_ui_core::host::{Asked, Said as WindowSaid};
 use galaius_ui_core::platform::{Here, Kept as _, Platform as _};
 use galaius_ui_core::reach::{Answer, Fell};
-use galaius_ui_core::saved::{self, Choice};
+use galaius_ui_core::platform::saved::{self, Choice};
 #[cfg(target_os = "linux")]
-use galaius_ui_core::saved::Why;
+use galaius_ui_core::platform::saved::Why;
 use galaius_ui_core::signin;
 use galaius_ui_core::tokens::{Theme, Tokens};
 use tao::dpi::LogicalSize;

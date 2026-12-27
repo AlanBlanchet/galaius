@@ -2245,9 +2245,9 @@ async def run_agent(
             else:
                 candidate_pin, candidate_env, passed = RunSubscription.first_under_cap(options, environment, candidate.provider, candidate.model)
                 # With every offered one held or signed out, this PC's own login was looked at too (`_own_login_takes`): held, it is waited on beside them.
-                beside = (None,) if candidate_pin is None and not _keyed(candidate_provider) \
+                own_held = (None,) if candidate_pin is None and not _keyed(candidate_provider) \
                     and all(quota.login_pause(candidate.provider, subscription=option.subscription_id) is not None for option in options) else ()
-                if holds := (*_held(candidate.provider, (*passed.held, *beside)), *(barred if candidate_pin is None else ())):
+                if holds := (*_held(candidate.provider, (*passed.held, *own_held)), *(barred if candidate_pin is None else ())):
                     waits[index] = holds  # waited on should this candidate not start on another of his logins
                 if candidate_pin is None:
                     caps.extend(passed.caps)

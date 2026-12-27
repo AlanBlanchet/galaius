@@ -1,7 +1,7 @@
 //! A file he saves from this window: where it went, over the page, with what he can do next (open it, see it in its folder,
 //! put it elsewhere), or why it did not and where else it can go. One place for all of them, whichever screen gave the file; it
 //! moves nothing and stays until he closes it or saves another. The folder and « ask me each time » are the app's own choice
-//! (`galaius_ui_core::saved`). A browser tab saves by itself and says so itself.
+//! (`galaius_ui_core::platform::saved`). A browser tab saves by itself and says so itself.
 
 use galaius_ui_core::client::Error;
 use gpui_kit::*;
@@ -34,7 +34,7 @@ mod native {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use galaius_ui_core::saved::{self, Choice, Why};
+    use galaius_ui_core::platform::saved::{self, Choice, Why};
     use gpui_kit::assets::IconName;
     use gpui_kit::prelude::*;
 
