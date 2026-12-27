@@ -36,6 +36,7 @@ use crate::dropped;
 use crate::pc::{self, Line, Pc, State};
 use crate::remembered::{data_folder, Remembered, Screens};
 use crate::rules::{self, Goes, Said};
+use crate::pressed::Pressed;
 use crate::saving::{Begun, Line as Saved, Saving, State as Went, Then};
 use crate::screens::{Heard, Opened};
 use crate::stood::Stood;
@@ -181,6 +182,8 @@ struct App {
     started: Option<std::time::Instant>,
     /// The files he saves, as the web view's own handlers fill them.
     saving: Rc<RefCell<Saving>>,
+    /// His presses, as the system says them.
+    pressed: Pressed,
     /// A window of the system's asks him for a place: one at a time.
     asking: bool,
     /// The files he is still to be asked about.
@@ -302,7 +305,7 @@ location.reload();
 })()"#;
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
-/// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), `port`, where a service's sign-in comes back to, and `saving`, the files he saves: `draw` takes their lines, the rest carries his press on one, and only while he presses), and the page's own word once it is drawn (with its theme
+/// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), `port`, where a service's sign-in comes back to, and `saving`, the files he saves: `draw` takes their lines, the rest carries his press on one, which the app takes for his only on the system's word: `Pressed`), and the page's own word once it is drawn (with its theme
 /// and the language it drew in, which the platform writes on the page; said again when either changes). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
 /// (by a link, by the platform's own history calls, by going back).
@@ -313,7 +316,8 @@ fn first_script(key: &str) -> String {
         r#"(()=>{{
 if(window.top!==window)return;
 const key={key};
-const post=message=>{{try{{window.ipc.postMessage(JSON.stringify({{...message,key}}))}}catch{{}}}};
+const {{ipc}}=window,{{stringify}}=JSON;
+const post=message=>{{try{{ipc.postMessage(stringify({{__proto__:null,...message,key}}))}}catch{{}}}};
 const load=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,"0")).join("");
 let press=null,presses=0;
 addEventListener("galaius:press",event=>{{const said=event.detail;if(!press||!said||said.ask!==press.ask)return;if("at" in said)press.opened(said.at);else{{const {{answered}}=press;press=null;answered(said.answer)}}}});
@@ -323,8 +327,7 @@ addEventListener("galaius:shown",event=>{{const said=event.detail,done=said&&sho
 const notify=(title,body,link,front)=>{{const said={{kind:"notify",title:String(title??""),body:String(body??""),link:link?String(link):null}};if(!front)return void post(said);return new Promise(done=>{{const ask=load+"-"+(++presses);shown.set(ask,done);post({{...said,ask}})}})}};
 let draws=null;
 addEventListener("galaius:saving",event=>{{if(draws&&event.detail){{event.preventDefault();draws(event.detail)}}}});
-const active=navigator.userActivation,pressed=()=>!active||active.isActive;
-const saving=Object.freeze({{draw:drawn=>{{draws=drawn;post({{kind:"saving"}})}},press:(id,act)=>{{if(pressed())post({{kind:"file",id,act}})}},folder:()=>{{if(pressed())post({{kind:"folder"}})}},ask:on=>{{if(pressed())post({{kind:"ask",on:on===true}})}}}});
+const saving=Object.freeze({{draw:drawn=>{{draws=drawn;post({{kind:"saving"}})}},press:(id,act)=>post({{kind:"file",id,act}}),folder:()=>post({{kind:"folder"}}),ask:on=>post({{kind:"ask",on:on===true}})}});
 Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify,port,saving}})}});
 if(location.protocol==="about:")return;
 addEventListener("keydown",event=>{{if(event.key==="F5"||((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="r")){{event.preventDefault();location.reload()}}}},true);
@@ -833,7 +836,7 @@ impl App {
                 self.say_saving(window, view);
             }
             Told::Page(Said::File { id, act }) => {
-                if self.platform_page(view).is_some() {
+                if self.platform_page(view).is_some() && self.pressed.spend(window) {
                     let then = self.saving.borrow_mut().press(id, act);
                     self.then(then, window, view);
                 }
@@ -848,7 +851,7 @@ impl App {
                 }
             }
             Told::Page(Said::Folder) => {
-                if self.platform_page(view).is_some() && !std::mem::replace(&mut self.asking, true) {
+                if self.platform_page(view).is_some() && self.pressed.spend(window) && !std::mem::replace(&mut self.asking, true) {
                     let (from, proxy) = (self.saving.borrow().choice.start(), self.proxy.clone());
                     crate::asked::folder(window, self.language, from, move |chosen| drop(proxy.send_event(Told::Folder(chosen))));
                 }
@@ -864,8 +867,10 @@ impl App {
                 }
             }
             Told::Page(Said::Ask { on }) => {
-                self.saving.borrow_mut().choice.ask = on;
-                self.keep_choice(window, view);
+                if self.platform_page(view).is_some() && self.pressed.spend(window) {
+                    self.saving.borrow_mut().choice.ask = on;
+                    self.keep_choice(window, view);
+                }
             }
             Told::Files(script) => {
                 if self.showing == Showing::Platform {
@@ -1488,6 +1493,8 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     #[cfg(not(target_os = "linux"))]
     let view = builder.with_navigation_handler(move |url| goes(&url, true)).build(&window).map_err(|error| format!("no web view ({error})"))?;
 
+    let pressed = Pressed::default();
+    pressed.watch(&view);
     mark("the web view stands");
     // The window and its web view stand: this program starts well, whatever the server answers.
     update::started_well();
@@ -1522,6 +1529,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         port: None,
         started: Some(started),
         saving,
+        pressed,
         asking: false,
         to_ask: std::collections::VecDeque::new(),
         proxy: proxy.clone(),

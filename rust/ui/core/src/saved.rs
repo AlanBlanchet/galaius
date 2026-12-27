@@ -107,15 +107,19 @@ fn takes(folder: &Path) -> io::Result<()> {
 /// marks that make a name read backwards (`exe.pdf` for `fdp.exe`); `galaius` when nothing is left.
 pub fn plain_name(suggested: &str) -> String {
     let last = suggested.rsplit(['/', '\\']).next().unwrap_or("");
-    let plain: String = last
-        .chars()
-        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
-        .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c })
-        .collect();
+    // Unseen marks are written over, not taken out: `x.l<mark>nk` would come out with an ending nobody checked.
+    let unseen = |c| matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+    let plain: String = last.chars().map(|c| if c.is_control() || unseen(c) || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
     let plain = plain.trim().trim_start_matches('.').trim().trim_end_matches(['.', ' ']);
     if plain.is_empty() {
         return "galaius".to_owned();
     }
+    // A device of Windows, whatever ending follows.
+    let first = plain.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let numbered = first.strip_prefix("COM").or_else(|| first.strip_prefix("LPT")).is_some_and(|at| at.chars().count() == 1 && at.chars().all(|c| c.is_ascii_digit() || "¹²³".contains(c)));
+    let device = numbered || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&first.as_str());
+    let plain = if device { format!("_{plain}") } else { plain.to_owned() };
+    let plain = plain.as_str();
     // A name longer than a disk takes loses its middle, never its ending.
     let (stem, end) = split(plain);
     let mut stem = stem.to_owned();
@@ -141,16 +145,17 @@ pub fn unnumbered(path: &Path) -> String {
     before.filter(|before| path.with_file_name(before).exists()).unwrap_or(name)
 }
 
-/// `name` in `folder`, numbered when a file of that name is there: his is never written over.
-pub fn free(folder: &Path, name: &str) -> PathBuf {
+/// `name` in `folder`, numbered when a file of that name is there, or is on its way there (`taken`): his is never written
+/// over.
+pub fn free(folder: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
     let name = plain_name(name);
     let (stem, end) = split(&name);
-    (0..).map(|at| folder.join(if at == 0 { name.clone() } else { format!("{stem} ({at}){end}") })).find(|path| fs::symlink_metadata(path).is_err()).expect("a free number")
+    (0..).map(|at| folder.join(if at == 0 { name.clone() } else { format!("{stem} ({at}){end}") })).find(|path| fs::symlink_metadata(path).is_err() && !taken(path)).expect("a free number")
 }
 
 /// `bytes` as a file of his named `name`, in `folder`.
 pub fn write(folder: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, Why> {
-    let path = free(folder, name);
+    let path = free(folder, name, |_| false);
     fs::write(&path, bytes).map(|()| path.clone()).map_err(|error| {
         let _ = fs::remove_file(&path);
         Why::of(&error)
@@ -199,7 +204,7 @@ pub fn same(one: &Path, other: &Path) -> bool {
 /// What a press on « Open » opens: documents, pictures, sound, film, text, archives. Anything else may be a program or a
 /// script, or be read by one: it is shown in its folder, and starting it is his own act there.
 const OPENED: &[&str] = &[
-    "pdf", "txt", "md", "csv", "tsv", "json", "yaml", "yml", "xml", "log", "rtf", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "eml", "ics", "vcf",
+    "pdf", "txt", "md", "csv", "tsv", "json", "yaml", "yml", "log", "rtf", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "eml", "ics", "vcf",
     "png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "bmp", "tif", "tiff", "mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "flac", "mp4", "m4v", "mov",
     "webm", "mkv", "avi", "zip", "tar", "gz", "tgz", "7z",
 ];
@@ -221,7 +226,22 @@ pub fn open(path: &Path) -> io::Result<()> {
     if !opens(path) {
         return show(path);
     }
-    reap(start(Command::new(if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(path))?);
+    #[cfg(windows)]
+    {
+        // The very path: `explorer` reads its line its own way, and a comma in a name parts it in two.
+        use std::os::windows::ffi::OsStrExt;
+        use std::ptr::{null, null_mut};
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `path` ends with a zero and outlives the call; every other word may be null.
+        let done = unsafe { ShellExecuteW(null_mut(), null(), path.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+        // Over 32 is its « done ».
+        if done as isize <= 32 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(windows))]
+    reap(start(Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(path))?);
     Ok(())
 }
 
@@ -301,7 +321,11 @@ mod tests {
             ("", "galaius"),
             ("..", "galaius"),
             ("notes.txt:hidden.exe", "notes.txt_hidden.exe"),
-            ("invoice\u{202e}fdp.exe", "invoicefdp.exe"),
+            ("invoice\u{202e}fdp.exe", "invoice_fdp.exe"),
+            ("x.l\u{2060}nk", "x.l_nk"),
+            ("con.txt", "_con.txt"),
+            ("COM1", "_COM1"),
+            ("comb.txt", "comb.txt"),
             ("a\nb.txt", "a_b.txt"),
             ("setup.exe. ", "setup.exe"),
         ] {
@@ -314,7 +338,7 @@ mod tests {
     #[test]
     fn a_file_never_leaves_the_folder_nor_is_written_over_his() {
         let folder = place("free");
-        assert_eq!(free(&folder, "../../etc/passwd"), folder.join("passwd"));
+        assert_eq!(free(&folder, "../../etc/passwd", |_| false), folder.join("passwd"));
         fs::write(folder.join("Plan.pdf"), b"his").unwrap();
         assert_eq!(write(&folder, "Plan.pdf", b"new"), Ok(folder.join("Plan (1).pdf")));
         assert_eq!(fs::read(folder.join("Plan.pdf")).unwrap(), b"his");
@@ -322,7 +346,7 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(folder.join("away/x"), folder.join("link.txt")).unwrap();
-            assert_eq!(free(&folder, "link.txt"), folder.join("link (1).txt"));
+            assert_eq!(free(&folder, "link.txt", |_| false), folder.join("link (1).txt"));
         }
         fs::remove_dir_all(folder).unwrap();
     }
@@ -369,7 +393,7 @@ mod tests {
 
     #[test]
     fn a_program_is_never_opened() {
-        for name in ["a.exe", "a.sh", "a.desktop", "a.AppImage", "a.deb", "a.msi", "a.bat", "a.jar", "a.aab", "a.apk", "a.docm", "a.py", "a.lnk", "a.html", "a.svg", "a", "a.pdf.exe"] {
+        for name in ["a.exe", "a.sh", "a.desktop", "a.AppImage", "a.deb", "a.msi", "a.bat", "a.jar", "a.aab", "a.apk", "a.docm", "a.py", "a.lnk", "a.html", "a.svg", "a.xml", "a", "a.pdf.exe"] {
             assert!(!opens(Path::new(name)), "{name}");
         }
         assert!(opens(Path::new("Plan.PDF")) && opens(Path::new("photo.jpeg")));

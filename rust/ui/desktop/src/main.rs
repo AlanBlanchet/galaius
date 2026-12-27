@@ -12,6 +12,7 @@ mod dropped;
 mod instance;
 mod pages;
 mod pc;
+mod pressed;
 mod remembered;
 mod rules;
 mod saving;

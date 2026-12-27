@@ -15,6 +15,8 @@ use crate::rules::Act;
 const AGAIN: Duration = Duration::from_secs(60);
 /// A refused start is told as a failed end within this time, on the systems that tell it at all.
 const TURNED_AWAY: Duration = Duration::from_secs(5);
+/// The file he gave a place, asked for again, starts within this time: later, the place is no longer said for it.
+const PLACED: Duration = Duration::from_secs(10);
 /// How many lines he is shown.
 const LINES: usize = 4;
 
@@ -49,6 +51,16 @@ struct One {
     shut: bool,
     /// Its end was said.
     told: bool,
+}
+
+impl One {
+    /// What came of it goes. In his folder a system's web view takes its own unfinished file away (a Mac's leaves it, and
+    /// starts none where a file is): one standing there is his.
+    fn drops(&self) {
+        if self.held || cfg!(target_os = "macos") {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// What the page is told of one file.
@@ -100,7 +112,7 @@ pub struct Saving {
     /// The addresses just turned away.
     away: HashMap<String, Instant>,
     /// Where the next file of that address goes: he chose it before it was asked for again.
-    next: Option<(String, PathBuf)>,
+    next: Option<(String, PathBuf, Instant)>,
 }
 
 impl Saving {
@@ -116,7 +128,7 @@ impl Saving {
 
     fn holds(&self, id: u64, name: &str) -> Result<PathBuf, Why> {
         let folder = self.hold.join(id.to_string());
-        std::fs::create_dir_all(&folder).map(|()| saved::free(&folder, name)).map_err(|error| Why::of(&error))
+        std::fs::create_dir_all(&folder).map(|()| saved::free(&folder, name, |_| false)).map_err(|error| Why::of(&error))
     }
 
     /// The web view is about to fetch `url`, a file named `suggested`.
@@ -127,13 +139,19 @@ impl Saving {
         }
         self.last += 1;
         let (id, name) = (self.last, saved::plain_name(suggested));
-        let chosen = self.next.take_if(|(next, _)| next == url).map(|(_, to)| to);
+        let chosen = self.next.take_if(|(next, _, at)| next == url || at.elapsed() >= PLACED).filter(|(next, _, at)| next == url && at.elapsed() < PLACED).map(|(_, to, _)| to);
         let asked = chosen.is_none() && self.choice.ask;
-        let place = if asked { Err(None) } else { chosen.as_ref().map_or_else(|| self.choice.folder().map(|folder| saved::free(&folder, &name)), |to| Ok(to.clone())).map_err(Some) };
+        let place = if asked { Err(None) } else { chosen.as_ref().map_or_else(|| self.choice.folder().map(|folder| saved::free(&folder, &name, |path| self.all.iter().any(|one| one.state == State::Coming && one.path == path))), |to| Ok(to.clone())).map_err(Some) };
         // With no place to go to, it is kept whole in the app's own folder until he gives it one.
         let (path, why, held) = match place {
             // Over a file he said to replace: that one goes only once this one is whole.
-            Ok(to) if chosen.is_some() => (self.holds(id, &name).unwrap_or(to), None, true),
+            Ok(_) if chosen.is_some() => match self.holds(id, &name) {
+                Ok(path) => (path, None, true),
+                Err(why) => {
+                    self.fails(id, url, suggested, &name, why);
+                    return Begun::Not;
+                }
+            },
             Ok(path) => (path, None, false),
             Err(why) => match self.holds(id, &name) {
                 Ok(path) => (path, why, true),
@@ -209,14 +227,14 @@ impl Saving {
         }
         let Some(at) = self.all.iter().position(|one| one.state == State::Coming && one.url == url) else { return false };
         if self.all[at].shut {
-            let _ = std::fs::remove_file(self.all.remove(at).path);
+            self.all.remove(at).drops();
             return false;
         }
         let there = self.all[at].path.is_file();
         if !done || !there {
             let lost = self.choice.folder().err();
             let one = &mut self.all[at];
-            let _ = std::fs::remove_file(&one.path);
+            one.drops();
             (one.state, one.ended, one.asked, one.held) = (State::Failed, Some(Instant::now()), false, false);
             one.why = Some(why.or(lost).unwrap_or(Why::Cut));
             return true;
@@ -285,7 +303,7 @@ impl Saving {
             (Some(to), State::Failed) if !one.held => {
                 let (url, name) = (one.url.clone(), one.suggested.clone());
                 self.all.retain(|one| one.id != id);
-                self.next = Some((url.clone(), to));
+                self.next = Some((url.clone(), to, Instant::now()));
                 return Then::Fetch { url, name };
             }
             (Some(to), _) => self.put(id, &to),
@@ -343,7 +361,8 @@ impl Saving {
 
     fn line(&self, one: &One) -> Line {
         // No place of its own yet: the name it was given, and the folder his files go to.
-        let placed = !one.held && one.state != State::Failed;
+        // One still coming is said by that name too: a number would tell the page what stands in his folder.
+        let placed = !one.held && matches!(one.state, State::Saved | State::Again);
         // What a page made (`blob:`) is gone with the press that made it.
         let again = !one.held && (one.url.starts_with("http://") || one.url.starts_with("https://"));
         Line {
@@ -485,7 +504,7 @@ mod tests {
     fn a_fetch_cut_short_says_why_leaves_nothing_and_can_be_asked_again_elsewhere() {
         let mut bench = Bench::new("cut");
         let Begun::At(path) = bench.saving.begins(FILE, "plan.pdf") else { panic!() };
-        std::fs::write(&path, b"on").unwrap();
+        assert!(!path.exists());
         assert!(bench.saving.ends(FILE, false, Some(Why::Refused)));
         let line = bench.line();
         assert_eq!((line.state, line.why, line.again, bench.his()), (State::Failed, Some(Why::Refused), true, vec![]));
@@ -498,6 +517,33 @@ mod tests {
         std::fs::write(path, b"whole").unwrap();
         bench.saving.ends(FILE, true, None);
         assert_eq!((std::fs::read(&to).unwrap().as_slice(), bench.line().name.as_str()), (b"whole".as_slice(), "mine.pdf"));
+    }
+
+    #[test]
+    fn a_failed_file_takes_no_other_with_it() {
+        let mut bench = Bench::new("two");
+        let other = "https://galaius.example/v1/files/other";
+        let (Begun::At(one), Begun::At(two)) = (bench.saving.begins(FILE, "plan.pdf"), bench.saving.begins(other, "plan.pdf")) else { panic!() };
+        assert_ne!(one, two);
+        assert_eq!(bench.line().name, "plan.pdf", "one still coming tells nothing of his folder");
+        std::fs::write(&one, b"one").unwrap();
+        bench.saving.ends(FILE, true, None);
+        // He put a file of his own there meanwhile (a Mac's web view would have started its own there first).
+        if cfg!(not(target_os = "macos")) {
+            std::fs::write(&two, b"his").unwrap();
+            bench.saving.ends(other, false, None);
+            assert_eq!((std::fs::read(one).unwrap(), std::fs::read(two).unwrap()), (b"one".to_vec(), b"his".to_vec()));
+        }
+    }
+
+    #[test]
+    fn a_place_he_gave_is_for_the_file_asked_for_at_once() {
+        let mut bench = Bench::new("late");
+        let his = bench.root.join("his/mine.pdf");
+        std::fs::write(&his, b"older").unwrap();
+        bench.saving.next = Some((FILE.into(), his.clone(), Instant::now().checked_sub(PLACED).unwrap()));
+        bench.fetch(FILE, "plan.pdf", b"late");
+        assert_eq!((std::fs::read(his).unwrap(), bench.line().name.as_str()), (b"older".to_vec(), "plan.pdf"));
     }
 
     #[test]
