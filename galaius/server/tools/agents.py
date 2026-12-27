@@ -215,6 +215,8 @@ async def agent_spawn(
         (`lib:…`, recorded by a community_search of kind "mcp") starts its holder instead: a run of the role holding that
         server (picked once if none does), no shell, no web, that server's tools its only galaius tools; refused at once,
         never waited on, while the member awaits its approval. Excludes agent, agent_ref, delegate, continues and helper.
+        The agent heading a conversation gives work to its directors, each of whom starts its own people: it starts no other role
+        of the company, nor a community agent, and the refusal names the director to start instead (`Direction`).
         A role whose own tool list does not name agent_spawn starts only what the one rule of this tool and of the terminal
         lets it (`Spawn.reach`, judged on the role and revision the start resolves to): the delegates its own revision
         declares, the checks any role may ask for (a review, a test, a search), the roles naming its role among their
@@ -229,7 +231,8 @@ async def agent_spawn(
         asker = await asyncio.to_thread(messaging.Asker.asking)   # read once: `reach` judges it, the spawn keeps it for its relation
     except ValueError as e:
         return f"ERROR: {e}"
-    free, refused = await asyncio.to_thread(Spawn.reach, asker, community, machine, agent=agent, agent_ref=agent_ref, delegate=delegate)
+    free, refused = await asyncio.to_thread(Spawn.reach, asker, community, machine, agent=agent, agent_ref=agent_ref, delegate=delegate,
+                                            continues=continues, project=project)
     if refused is not None:
         return f"ERROR: {refused}"
     if machine is not None:
@@ -244,7 +247,7 @@ async def agent_spawn(
         started_from = (await asyncio.to_thread(CommunityAgent.read, community, task)).handing(read or ()) if community is not None else None
     except (ValueError, OSError, RuntimeError) as e:
         return f"ERROR: community entry {community!r} cannot start: {e}"
-    if started_from is not None and (refused := Spawn.holder_refusal(started_from, free)) is not None:
+    if started_from is not None and (refused := await asyncio.to_thread(Spawn.entry_refusal, asker, community, started_from, free)) is not None:
         return f"ERROR: community entry {community!r} {refused}"
     # No provider named: the launcher ranks the role's criterion across every installed,
     # switched-on CLI and starts the first candidate this machine can run. The checks below

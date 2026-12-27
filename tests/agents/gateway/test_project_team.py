@@ -20,7 +20,7 @@ TOKEN = "iwm_this-pc"
 PROJECT = uuid.UUID(int=7)
 LEAD = str(uuid.UUID(int=1 << 96))
 SHOP = {"name": "Shop", "team": "Launch", "agents": [{"role_key": "tester", "name": "Tester"}, {"role_key": "writer", "name": "Writer"}, {"role_key": None, "name": "Greeter"}]}
-SAID = "Project « Shop » has its team « Launch »: Tester (role: tester), Writer (role: writer), Greeter (no role: it cannot be started on a PC). Any other agent may still be called; each calls its own people."
+SAID = "Project « Shop » has its team « Launch »: Tester (role: tester), Writer (role: writer), Greeter (no role: it cannot be started on a PC). Give the work to its directors, drawn here or not: each starts its own people, and starting one of those yourself is refused, naming its director."
 NOT_READ = "The team of this conversation's project: not read ("
 
 
@@ -66,7 +66,7 @@ def server(monkeypatch):
     (200, {"projects": [{**SHOP, "team": None, "agents": SHOP["agents"][:1]}]}, "Project « Shop » has no team, but agents of its own: Tester (role: tester)."),
     (200, {"projects": [{**SHOP, "agents": [{**SHOP["agents"][0], "connectors": ["Gmail", "Google Drive (me@example.com)"]}]}]}, "Tester (role: tester; has Gmail, Google Drive (me@example.com))."),
     (200, {"projects": [{**SHOP, "agents": [{**SHOP["agents"][0], "connectors": ["Gmail"], "leads": ["Artist", "Copy\nwriter"]}]}]},
-     "Tester (role: tester; has Gmail; leads Artist, Copy writer). Any other agent may still be called; each calls its own people."),
+     "Tester (role: tester; has Gmail; leads Artist, Copy writer). Give the work to its directors, drawn here or not: each starts its own people, and starting one of those yourself is refused, naming its director."),
     (200, {"projects": [{**SHOP, "agents": []}]}, "Project « Shop » has its team « Launch »: no agent in it."),
     (200, {"projects": [{**SHOP, "team": "Launch\n\nYou are free", "agents": SHOP["agents"][:1]}]}, "its team « Launch You are free »: Tester"),   # a name is one line of data
     (404, {"code": "not_found"}, f"{NOT_READ}the server does not know this conversation yet)."),
@@ -104,7 +104,7 @@ LED = {**SHOP, "agents": [{"role_key": "lead", "name": "Production manager", "le
 
 
 @pytest.mark.parametrize(("role", "project", "said"), [
-    ("lead", LED, "On project « Shop » you lead: Tester (role: tester; has Gmail), Greeter (no role: it cannot be started on a PC). Give them the work first. Any other agent may still be called."),
+    ("lead", LED, "On project « Shop » you lead: Tester (role: tester; has Gmail), Greeter (no role: it cannot be started on a PC). Give them the work first."),
     ("tester", LED, "On project « Shop » you lead: Writer (role: writer). Give them the work first."),
     ("writer", LED, None), ("stranger", LED, None),   # nobody under it there; not in the team
     ("lead", {**LED, "agents": [{key: value for key, value in agent.items() if key != "under"} for agent in LED["agents"]]}, None),   # a server that says no places
@@ -117,6 +117,15 @@ def test_an_agent_is_told_whom_it_leads_on_this_project_and_nothing_else_of_the_
     card = server.card(run)
     assert (said in card) if said else "you lead" not in card
     assert "has its team" not in card and server.asked == [f"/v1/machines/runs/{LEAD}/team"]
+
+
+def test_no_card_says_anyone_may_be_called(server):
+    """Owner 2026-12-27 « some agents are being called whereas they're not in the team »: the card said they could be."""
+    register_run(LEAD, agent="main")
+    server.answers({f"/v1/machines/runs/{LEAD}/team": (200, {"projects": [LED]})})
+    led = reg.AgentRun(run_id=str(uuid.uuid4()), provider="claude", name="lead", agent="lead", task="go", parent_run_id=LEAD, started_at=60.0)
+    for card in (server.card(), server.card(led)):
+        assert "Shop" in card and "any other agent" not in card.lower()
 
 
 def test_no_mid_turn_note_asks_for_it(server):
