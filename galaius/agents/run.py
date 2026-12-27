@@ -1906,6 +1906,7 @@ async def run_agent(
     origin: reg.RunOrigin | None = None,
     asked_on: tuple[str, UUID | None] | None = None,
     own_task: str = "",
+    beside: str = "",
     project_id: UUID | None = None,
 ) -> RunHandle:
     """Spawn an agent run and register it, returning as soon as it is alive. `reasoning`: the effort a person set on this
@@ -2472,7 +2473,7 @@ async def run_agent(
             provider_session_id=vendor_session if candidate_provider.session_is_run else None,
             agent_ref=selected_ref, revision_chosen=revision_chosen, definition_path=definition_path, fence=candidate_fence, subscription=candidate_pin,
             lends=pinned if candidate.provider in keys else None, media=shown,
-            login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task,
+            login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task, beside=beside,
         )
         RunPasses.ahead(run_id)
         if registered is not None and named:
@@ -2562,7 +2563,7 @@ async def run_agent(
         candidates=candidates, skipped=tuple(skipped), denied_tools=denied_tools, served_tools=served_tools(provider, allowed_tools),
         provider_session_id=provider.session_named(run_id),
         agent_ref=selected_ref, revision_chosen=revision_chosen, definition_path=definition_path, fence=fence, subscription=pinned, lends=lends, media=shown,
-        login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task,
+        login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task, beside=beside,
     )
     if (passed := _passed_for_a_limit(candidates, skipped, chosen_index)) is not None:
         with reg.record_lock(run_id):

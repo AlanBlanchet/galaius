@@ -143,10 +143,12 @@ async def agent_spawn(
     project: str | None = None,
 ) -> str:
     """Start an agent to work alongside you and return its run id immediately. The role's relation to yours (its
-    `relations`: who may call it, how many of its runs answer) decides: `1-N` (most roles) starts a new run for every
-    task; `N-1` (a role keeping one run, the deployer) hands the task to its run on this PC / of this project, queued
-    behind its turn while it works, and refuses a second beside a live one; `N-N` hands it to an idle run of the role in
-    this conversation; `max_live` caps how many you run at once. A role whose relations do not name yours is refused.
+    `relations`: who may call it, how many of its runs answer) decides: `1-N` (most roles) hands the task
+    to an idle run of the role in this conversation, whose context is not too full, as its next turn, and starts another
+    beside one at work; a check does so only for work it has read (a first look is another run's); `N-1` (a role keeping
+    one run, the deployer) hands the task to its run on this PC / of this project, queued
+    behind its turn while it works, and refuses a second beside a live one; `N-N` hands it to a run of the role in
+    this conversation, at work or not. The answer names the run that took it, or why a new one started. `max_live` caps how many you run at once. A role whose relations do not name yours is refused.
 
     Runs as its own process on this machine, using the vendor CLI's own login — you never handle
     a credential. Given galaius as an MCP server, so it can call these same tools: it can spawn
@@ -198,10 +200,10 @@ async def agent_spawn(
         commissions one. Named-role delegation also honours parent pins.
     denied_tools: exact built-in or qualified MCP tool names to remove for this run and its
         continuations. Only narrows the role tool set; never changes permissions or user config.
-    fresh: start a new run instead of handing the task to one of the role (`N-N`); a role keeping one run (`N-1`) still
-        refuses a second beside a live one. Without it that run takes the task as its next turn, its context intact, and
-        its run id comes back; a new one starts only when it is unfit (context near full, another permission, folder or
-        provider) and, for `N-1`, not at work, the reason said.
+    fresh: ask for a new run. Granted when the records show why: the one there is at work, too full, unfit (another
+        permission, folder or provider), worked on other files than this task names (a worktree, a run, a commit), or is
+        a check that has not read them. Otherwise that run takes the task, its context intact, and the answer says why;
+        the reason of a new one is kept on its record. A role keeping one run (`N-1`) refuses a second beside a live one.
     continues: the run (full or short id) the new one takes over from — a hand-off from a run whose context filled:
         what that run owed, and what is handed back or sent to it from then on, reaches the new one; it is never resumed
         again. A run of the same role under the same parent that outgrew its context is taken over without it, and so is
@@ -298,6 +300,7 @@ async def agent_spawn(
             if isinstance(handover, Continued):
                 return handover.sentence()
             line = SpawnLine.here()
+            spawn = spawn.model_copy(update={"beside": handover.why})
             admission = line.enter(spawn)
             said = ""
             if admission.ahead is not None:   # held here: another PC with a free place may take it (`overflow`)

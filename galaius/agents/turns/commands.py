@@ -117,6 +117,7 @@ def start(said: Said, *, session_id: str | None, parent_run_id: str | None, **as
         if handover.why:
             said.out(handover.why)
         line = SpawnLine.here()
+        spawn = spawn.model_copy(update={"beside": handover.why})
         admission = line.enter(spawn)
         if admission.ahead is not None:   # held here: another PC with a free place may take it (`overflow`)
             taken, why = overflow.take(line, admission, spawn)
