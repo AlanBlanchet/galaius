@@ -313,6 +313,8 @@ location.reload();
 })()"#;
 
 /// What every page of the web view starts with: the app's name for the platform (`window.galaiusDesktop`: its version,
+/// `pc`, which of his computers this is and how its connection stands (`Pc::said`; undefined until the app said it, the event `galaius:pc` at each
+/// change), `startPc`, which starts that connection again,
 /// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), `port`, where a service's sign-in comes back to, and `saving`, the files he saves: `draw` takes their lines, the rest carries his press on one, which the app takes for his only on the system's word: `Pressed`), and the page's own word once it is drawn (with its theme
 /// and the language it drew in, which the platform writes on the page; said again when either changes). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
@@ -336,7 +338,10 @@ const notify=(title,body,link,front)=>{{const said={{kind:"notify",title:String(
 let draws=null;
 addEventListener("galaius:saving",event=>{{if(draws&&event.detail){{event.preventDefault();draws(event.detail)}}}});
 const saving=Object.freeze({{draw:drawn=>{{draws=drawn;post({{kind:"saving"}})}},press:(id,act)=>post({{kind:"file",id,act}}),folder:()=>post({{kind:"folder"}}),ask:on=>post({{kind:"ask",on:on===true}})}});
-Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify,port,saving}})}});
+let here;
+addEventListener("galaius:pc",event=>{{const said=event.detail;here=said?Object.freeze({{id:String(said.id),state:String(said.state)}}):null}},true);
+const startPc=()=>post({{kind:"startpc"}});
+Object.defineProperty(window,"galaiusDesktop",{{value:Object.freeze({{version:{version},notify,port,saving,startPc,get pc(){{return here}}}})}});
 if(location.protocol==="about:")return;
 addEventListener("keydown",event=>{{if(event.key==="F5"||((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="r")){{event.preventDefault();location.reload()}}}},true);
 let place=location.hash;
@@ -704,6 +709,12 @@ impl App {
         window.set_focus();
     }
 
+    /// The page told which of his computers it is on and how its connection stands: data alone.
+    fn say_pc(&self, view: &WebView) {
+        let said = self.pc.as_ref().map_or(serde_json::Value::Null, Pc::said);
+        let _ = view.evaluate_script(&format!("window.dispatchEvent(new CustomEvent(\"galaius:pc\",{{detail:{said}}}))"));
+    }
+
     fn told(&mut self, told: Told, window: &Window, view: &WebView, tray: bool) -> ControlFlow {
         match told {
             // Opened again with a later version kept: that one opens, on the same place.
@@ -714,7 +725,11 @@ impl App {
             }
             Told::Open(place) => self.front(place, window, view),
             Told::Choose(screens) => self.choose(screens, window, view),
-            Told::Pc(now) => self.pc = now,
+            Told::Pc(now) => {
+                self.pc = now;
+                self.say_pc(view);
+            }
+            Told::Page(Said::Startpc) => pc::press(Line::Start),
             Told::Pressed(Line::State) => self.front(self.pc.as_ref().and_then(Pc::place), window, view),
             Told::Pressed(line) => pc::press(line),
             Told::Window(round, heard) => {
@@ -723,6 +738,7 @@ impl App {
                 }
             }
             Told::Page(Said::Page { gate: false, theme, lang }) => {
+                self.say_pc(view);
                 self.keep_language(lang.as_deref());
                 if let Some(started) = &self.started {
                     eprintln!("galaius-desktop: the platform is drawn {} ms after the program started", started.elapsed().as_millis());
@@ -1692,7 +1708,10 @@ mod tests {
         let code = "x\"}}));alert(1)//</script>\u{2028}";
         let script = press_script("load-1", answered(Answer { state: "S".into(), gave: Ok((code.into(), None)) }));
         let data = script.strip_prefix("window.dispatchEvent(new CustomEvent(\"galaius:press\",{detail:").and_then(|rest| rest.strip_suffix("}))")).unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(data).unwrap(), serde_json::json!({ "ask": "load-1", "answer": { "state": "S", "code": code, "iss": null } }));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(data).unwrap(),
+            serde_json::json!({ "ask": "load-1", "answer": { "state": "S", "code": code, "iss": null } })
+        );
         let refused = answered(Answer { state: "S".into(), gave: Err(Fell::Denied) });
         assert_eq!(refused, serde_json::json!({ "answer": { "state": "S", "error": "denied" } }));
     }
