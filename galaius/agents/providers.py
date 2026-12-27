@@ -135,12 +135,14 @@ def clipped(text: str) -> bool:
 
 
 def said_text(content: object) -> str:
-    """What a tool answered, as text: its words, or its blocks' (each text on its own line, an image named)."""
+    """What a tool answered, as text: its words, or its blocks' (each text on its own line, an image named, a block that
+    holds neither left out: a tool search answers references alone, which read as nothing, never as blank lines)."""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "\n".join(str(block.get("text") or "") if block.get("type") == "text" else "[image]" if block.get("type") == "image" else ""
-                         for block in content if isinstance(block, dict)) if all(isinstance(block, dict) for block in content) else json.dumps(content, ensure_ascii=False)
+        parts = (block if isinstance(block, str) else None if not isinstance(block, dict) else str(block.get("text") or "") if block.get("type") == "text"
+                 else "[image]" if block.get("type") == "image" else None for block in content)
+        return "\n".join(part for part in parts if part is not None)
     return "" if content is None else json.dumps(content, ensure_ascii=False)
 
 

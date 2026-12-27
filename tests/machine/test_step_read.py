@@ -41,11 +41,13 @@ RECORDS = {
         use("t-long", "Bash", command=COMMAND, description="print"), result("t-long", LONG),
         use("t-a", "Read", file_path="/w/a.py"), use("t-b", "Read", file_path="/w/b.py"),   # two calls made together
         result("t-a", [{"type": "text", "text": "one"}, {"type": "image", "source": {}}, {"type": "text", "text": "two"}]), result("t-b", "", failed=True),
+        use("t-find", "ToolSearch", query="select:Read"),   # answered with blocks that hold no text: nothing, never a blank line a block
+        result("t-find", [{"type": "tool_reference", "tool_name": "Read"}, {"type": "tool_reference", "tool_name": "Edit"}]),
         use("t-open", "Bash", command="sleep 9"),   # never answered: its run ended there
     ], [
         ("t-long", 0, json.dumps({"command": COMMAND, "description": "print"}), LONG),
         ("t-a", 0, json.dumps({"file_path": "/w/a.py"}), "one\n[image]\ntwo"), ("t-b", 0, json.dumps({"file_path": "/w/b.py"}), ""),
-        ("t-open", 0, json.dumps({"command": "sleep 9"}), None),
+        ("t-find", 0, json.dumps({"query": "select:Read"}), ""), ("t-open", 0, json.dumps({"command": "sleep 9"}), None),
     ]),
     "codex": ([
         {"type": "thread.started", "thread_id": "s"}, {"type": "turn.started"},
