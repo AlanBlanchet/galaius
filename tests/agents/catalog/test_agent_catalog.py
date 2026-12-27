@@ -816,9 +816,10 @@ def advanced_catalogs(catalog_home):
     update = snapshot(2)
     newer = next(value for value in update.agents if value.role_key == "fixture-worker").model_copy(update={
         "id": worker.id, "parent_revision": worker.revision, "reports_to": lead.id,
+        "created_at": worker.created_at + timedelta(seconds=1),   # a coarse clock gives both the same instant
     })
     newer_lead = lead.model_copy(update={
-        "revision": uuid4(), "parent_revision": lead.revision, "prompt": newer.prompt,
+        "revision": uuid4(), "parent_revision": lead.revision, "prompt": newer.prompt, "created_at": lead.created_at + timedelta(seconds=1),
         "capabilities": (lead.capabilities[0].model_copy(update={
             "agent": AgentRevisionRef(id=newer.id, revision=newer.revision),
         }),),
