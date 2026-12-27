@@ -268,8 +268,9 @@ class DesktopWindow(BaseModel):
         """Bring this window to the front and focus it (xdotool, best-effort) before capture or
         record. Without this a window the user moved or buried hands back occluded pixels — the
         bug that made a consumer abandon galaius and raise windows by hand. No-op for screen
-        targets (no window) and the nested backend (isolated, nothing can occlude)."""
-        if self._backend is not None:
+        targets (no window) and the nested backend (isolated, nothing can occlude), and while this
+        computer asks its owner something: nothing takes the front from that question."""
+        if self._backend is not None or HeldScreen.asking():
             return
         try:
             subprocess.run(
