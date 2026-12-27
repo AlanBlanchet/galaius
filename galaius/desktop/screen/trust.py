@@ -4,10 +4,10 @@ the end-to-end keys of one session (`ScreenKeys`).
 
 The server relays every byte and decides none of them (`galaius_core.machine.screen`): a request the server
 signs with this machine's key only says the server sent it. A session opens when the WebAuthn
-assertion over the offer verifies against a passkey THIS computer trusts — the first one offered
-while its owner's own switch is on (`ScreenSwitch`), any later one only once `galaius screen trust`
-is run here. A stolen web session, an API key, the agent account or the server itself cannot press
-his passkey, so none of them can open a view, let alone type.
+assertion over the offer verifies against a passkey THIS computer trusts: each one, the first
+included, only once `galaius screen trust` is run here; a list that cannot be read lets nobody in.
+A stolen web session, an API key, the agent account or the server itself cannot press his passkey,
+so none of them can open a view, let alone type.
 """
 
 import hashlib
@@ -66,21 +66,26 @@ class ScreenEnd(Refused[ScreenEndReason]):
 
 class ScreenTrustFile:
     """The passkeys this computer trusts, in this user's own private file. Nothing the server sends
-    adds a trusted key once there is one: a new passkey waits in `pending` for `trust` typed here."""
+    adds a trusted key: a new passkey waits in `pending` for `trust` typed here. A file that is there
+    and does not read is nobody's list: every call refuses (`UNREADABLE`) and leaves it as it is."""
+
+    #: What a page, a command and the log say of a list that does not read.
+    UNREADABLE: ClassVar[str] = ("The list of devices allowed to watch this computer cannot be read, so nobody is let in and the list is left as it is: "
+                                 "`galaius screen status` there names the file.")
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or UserPaths.config() / "screen-passkeys.json"
 
     def read(self) -> ScreenTrust:
-        """What this computer trusts; nothing when the file is absent, unreadable or not private —
-        never a key by accident."""
+        """What this computer trusts, nothing before the first; ScreenRefused when the file is there and is
+        damaged, unreadable or not private: that is never read as « nobody yet »."""
         try:
             return ScreenTrust.model_validate_json(PRIVATE_FILES.read_text(self.path))
         except FileNotFoundError:
             return ScreenTrust()
-        except (OSError, ValueError, ValidationError):
-            logger.warning("screen passkeys unreadable; none trusted", exc_info=True)
-            return ScreenTrust()
+        except (OSError, ValueError) as error:
+            logger.warning("screen passkeys unreadable (%s): nobody is let in", self.path, exc_info=True)
+            raise ScreenRefused("refused", self.UNREADABLE) from error
 
     def write(self, trust: ScreenTrust) -> ScreenTrust:
         PRIVATE_FILES.write_text(self.path, trust.model_dump_json())
@@ -95,7 +100,7 @@ class ScreenTrustFile:
         return self.write(trust.model_copy(update={"pending": (*trust.pending, held)[-ScreenTrust.PENDING_MAX:]}))
 
     def pin(self, passkey: ScreenPasskey) -> ScreenTrust:
-        """`passkey` trusted (the first one, or the owner's `trust` here)."""
+        """`passkey` trusted: its owner's word here (`trust`)."""
         trust = self.read()
         kept = tuple(key for key in trust.trusted if key.credential_id != passkey.credential_id)
         pending = tuple(key for key in trust.pending if key.credential_id != passkey.credential_id)
@@ -217,11 +222,10 @@ class ScreenKeys:
 class Admitted:
     """An offer this computer verified: what was asked, until when, and its session's keys."""
 
-    def __init__(self, offer: ScreenOffer, challenge: bytes, passkey: ScreenPasskey, paired: bool, ends_at: datetime) -> None:
+    def __init__(self, offer: ScreenOffer, challenge: bytes, passkey: ScreenPasskey, ends_at: datetime) -> None:
         self.offer = offer
         self.challenge = challenge
         self.passkey = passkey
-        self.paired = paired
         self.ends_at = ends_at
         self.session = uuid4()
         self.keys = ScreenKeys(self.session, unb64url(offer.viewer_key), challenge)
@@ -266,34 +270,30 @@ class ScreenGate:
         if offer.nonce in self._nonces:
             raise ScreenRefused("offer_used", "this offer was already used")
         challenge = ScreenOffer.challenge(offer_text)
-        passkey, paired = self._passkey(assertion)
+        passkey, trusted = self._passkey(assertion)
         counter = self._verify(assertion, passkey, challenge)
+        if not trusted:
+            self.trust.offered(passkey)
+            raise ScreenRefused("passkey_new", "This passkey is new to this computer: run `galaius screen trust` on it to let it watch.")
         if len(self._nonces) >= self.NONCES_MAX:
             self._nonces.pop(min(self._nonces, key=self._nonces.__getitem__))
         self._nonces[offer.nonce] = offer.expires_at
-        if paired:
-            self.trust.pin(passkey.model_copy(update={"counter": counter}))
-            logger.warning("screen: first passkey pinned on this computer (%s…)", passkey.credential_id[:8])
-        elif counter:
+        if counter:
             self.trust.counted(passkey.credential_id, counter)
-        return Admitted(offer, challenge, passkey, paired, min(offer.expires_at, now + SCREEN_SESSION_MAX))
+        return Admitted(offer, challenge, passkey, min(offer.expires_at, now + SCREEN_SESSION_MAX))
 
     def _passkey(self, assertion: ScreenAssertion) -> tuple[ScreenPasskey, bool]:
-        """The trusted passkey the assertion names; the offered one when this computer trusts none
-        yet (its switch is on: the owner opened it here); else held for `trust` here and refused."""
-        trust = self.trust.read()
-        found = next((key for key in trust.trusted if key.credential_id == assertion.credential_id), None)
+        """The passkey the assertion names, and whether this computer trusts it; one it does not is the
+        offered one, which `admit` holds for `trust` here once its signature verified."""
+        found = next((key for key in self.trust.read().trusted if key.credential_id == assertion.credential_id), None)
         if found is not None:
-            return found, False
+            return found, True
         offered = assertion.passkey
         if offered is None or offered.credential_id != assertion.credential_id:
             raise ScreenRefused("passkey_unknown", "this passkey is not one this computer trusts")
         if offered.algorithm not in SCREEN_PASSKEY_ALGORITHMS:
             raise ScreenRefused("refused", "this passkey's algorithm is not one a screen session accepts")
-        if trust.trusted:
-            self.trust.offered(offered)
-            raise ScreenRefused("passkey_new", "This passkey is new to this computer: run `galaius screen trust` on it to let it watch.")
-        return offered, True
+        return offered, False
 
     def _verify(self, assertion: ScreenAssertion, passkey: ScreenPasskey, challenge: bytes) -> int:
         """The WebAuthn assertion checked here (W3C WebAuthn §7.2); the authenticator's counter."""

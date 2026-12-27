@@ -29,6 +29,7 @@ from galaius_core import (
     ScreenReadiness,
     ScreenSealed,
     ScreenStatusRequest,
+    ScreenTrust,
     ScreenViewerMessage,
     Timing,
     b64url,
@@ -196,8 +197,7 @@ class ScreenDesk:
         return MachineAgentAnswer(request_id=request.id, screen=await asyncio.to_thread(self.readiness))
 
     def readiness(self) -> ScreenReadiness:
-        trust = self.gate.trust.read()
-        unsupported, monitors = "", ()
+        unsupported, monitors, trust = "", (), ScreenTrust()
         try:
             grabber = self.make_grabber()
         except DesktopUnsupportedError as error:
@@ -207,6 +207,10 @@ class ScreenDesk:
                 monitors = tuple(grabber.monitors())
             finally:
                 grabber.close()
+        try:
+            trust = self.gate.trust.read()
+        except ScreenRefused as refused:   # nobody could open a view: said before he is asked for a passkey
+            unsupported = unsupported or str(refused)
         live = self.live
         return ScreenReadiness(allowance=self.switch.read(), monitors=monitors, viewing=live is not None, unsupported=unsupported,
                                stats=live.session_view.stats if live is not None else None, passkeys=trust.trusted, pending=len(trust.pending),
@@ -222,7 +226,7 @@ class ScreenDesk:
         logger.warning("screen %s opened for %s… (%s, until %s)", admitted.session, admitted.passkey.credential_id[:8], offer.mode, f"{admitted.ends_at:%H:%M}Z")
         return ScreenOpened(session=admitted.session, pc_key=b64url(admitted.keys.pc_key), identity=self.identity.public,
                             proof=self.identity.prove(admitted.challenge, admitted.keys.pc_key, admitted.session), mode=offer.mode,
-                            ends_at=admitted.ends_at, paired=admitted.paired)
+                            ends_at=admitted.ends_at)
 
     async def _ended(self, live: LiveScreen) -> None:
         if self.live is live:

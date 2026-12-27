@@ -79,6 +79,8 @@ def _request(kind, **fields):
 
 
 async def _open(desk, relay, phone, mode="view", new=False, minutes=10):
+    if new:
+        desk.gate.trust.pin(phone.passkey)  # its owner said yes on this computer (`galaius screen trust`)
     viewer = Viewer()
     text = viewer.offer(mode=mode, minutes=minutes)
     answer = await desk.answer(_request(ScreenOpenRequest, offer=text, assertion=phone.assert_(text, new=new), viewer="Alan"), relay.send)
@@ -100,7 +102,7 @@ async def test_a_passkey_opens_a_sealed_stream_the_relay_cannot_read_and_control
     assert status.screen.allowance.live() and not status.screen.passkeys and status.screen.rp_id == "galaius.ai"
 
     viewer, opened = await _open(desk, relay, phone, mode="control", new=True)
-    assert opened.paired and opened.mode == "control" and opened.identity == status.screen.identity
+    assert opened.mode == "control" and opened.identity == status.screen.identity
     index, sealed = await relay.next("screen_frame")
     assert b"\xff\xd8" not in json.dumps(sealed).encode(), "the relay holds only ciphertext"
     header, jpeg = _frame(viewer, sealed)
@@ -187,3 +189,15 @@ async def test_acts_from_successive_messages_land_in_the_order_they_were_sent(de
         await asyncio.sleep(0.01)
     assert [step[0] for step in desk.backend.done] == ["click", "type"]
     await desk.close_all(ScreenEnd("ended", "the test ended"))
+
+
+async def test_a_device_list_that_does_not_read_is_said_before_a_passkey_is_asked_and_opens_nothing(desk) -> None:
+    relay, phone, viewer = Relay(), SoftPasskey(), Viewer()
+    desk.gate.trust.pin(phone.passkey)
+    desk.gate.trust.path.write_text("{")
+    status = (await desk.answer(_request(ScreenStatusRequest), relay.send)).screen
+    assert "cannot be read, so nobody is let in" in status.unsupported and not status.passkeys and str(desk.gate.trust.path) not in status.unsupported
+    text = viewer.offer()
+    with pytest.raises(ScreenRefused, match="cannot be read"):
+        await desk.answer(_request(ScreenOpenRequest, offer=text, assertion=phone.assert_(text, new=True), viewer="Alan"), relay.send)
+    assert desk.live is None and not relay.sent and desk.gate.trust.path.read_text() == "{"

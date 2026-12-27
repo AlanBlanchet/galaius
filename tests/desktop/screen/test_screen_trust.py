@@ -24,6 +24,7 @@ from galaius_core import (
     unb64url,
 )
 
+from galaius.desktop.screen.switch import ScreenSwitch
 from galaius.desktop.screen.trust import (
     ScreenEnd,
     ScreenGate,
@@ -40,11 +41,12 @@ def gate(tmp_path) -> ScreenGate:
     return ScreenGate(MACHINE, f"{ORIGIN}/plateform", ScreenTrustFile(tmp_path / "screen-passkeys.json"))
 
 
-def test_a_first_passkey_pairs_and_both_ends_hold_the_same_keys_that_refuse_a_replay(gate, tmp_path) -> None:
+def test_a_trusted_passkey_opens_and_both_ends_hold_the_same_keys_that_refuse_a_replay(gate, tmp_path) -> None:
     phone, viewer = SoftPasskey(), Viewer()
+    gate.trust.pin(phone.passkey)
     text = viewer.offer()
-    admitted = gate.admit(text, phone.assert_(text, new=True), switch_on=True)
-    assert admitted.paired and gate.trust.read().trusted[0].credential_id == phone.credential_id
+    admitted = gate.admit(text, phone.assert_(text), switch_on=True)
+    assert admitted.passkey.credential_id == phone.credential_id
 
     from_pc, to_pc = viewer.keys(b64url(admitted.keys.pc_key), ScreenOffer.challenge(text))
     frame = admitted.keys.seal(b"\x01picture")
@@ -114,8 +116,7 @@ def _bent(case: str, phone: SoftPasskey, viewer: Viewer) -> tuple[str, ScreenAss
                                   "offer changed after signing", "not verified on the device", "another site's passkey", "unknown passkey"])
 def test_an_offer_the_owner_did_not_sign_for_this_computer_now_is_refused(gate, case) -> None:
     phone = SoftPasskey()
-    first = Viewer().offer()
-    gate.admit(first, phone.assert_(first, new=True), switch_on=True)  # paired
+    gate.trust.pin(phone.passkey)
     text, assertion, switch_on = _bent(case, phone, Viewer())
     with pytest.raises(ScreenRefused):
         gate.admit(text, assertion, switch_on=switch_on)
@@ -124,9 +125,9 @@ def test_an_offer_the_owner_did_not_sign_for_this_computer_now_is_refused(gate, 
 
 def test_one_press_opens_one_session_and_a_new_passkey_waits_for_the_owner_here(gate) -> None:
     phone, laptop, viewer = SoftPasskey(), SoftPasskey(), Viewer()
-    nonce = new_nonce()
-    text = viewer.offer(nonce=nonce)
-    gate.admit(text, phone.assert_(text, new=True), switch_on=True)
+    gate.trust.pin(phone.passkey)
+    text = viewer.offer(nonce=new_nonce())
+    gate.admit(text, phone.assert_(text), switch_on=True)
     with pytest.raises(ScreenRefused, match="already used"):
         gate.admit(text, phone.assert_(text), switch_on=True)
 
@@ -136,4 +137,81 @@ def test_one_press_opens_one_session_and_a_new_passkey_waits_for_the_owner_here(
     assert [key.credential_id for key in gate.trust.read().pending] == [laptop.credential_id]
     gate.trust.trust(laptop.credential_id[:6])
     text = viewer.offer()
-    assert not gate.admit(text, laptop.assert_(text), switch_on=True).paired
+    assert gate.admit(text, laptop.assert_(text), switch_on=True).passkey.credential_id == laptop.credential_id
+
+
+def _spoiled(path, how: str) -> None:
+    """One way a list that held a device stops reading as one."""
+    if how == "cut short":
+        path.write_text(path.read_text()[:20])
+    elif how == "empty":
+        path.write_text("")
+    elif how == "not a list of devices":
+        path.write_text('{"trusted": "all"}')
+    elif how == "readable by others":
+        path.chmod(0o644)
+    elif how == "a link":
+        path.symlink_to(path.rename(path.with_name("elsewhere.json")))
+
+
+@pytest.mark.parametrize("how", ["cut short", "empty", "not a list of devices", "readable by others", "a link"])
+def test_a_list_that_does_not_read_lets_nobody_in_and_is_left_as_it_is(gate, how) -> None:
+    """Damaged is never « nobody yet »: no passkey opens, waits, is trusted or forgotten, and the file keeps its bytes."""
+    phone, stranger, viewer = SoftPasskey(), SoftPasskey(), Viewer()
+    gate.trust.pin(phone.passkey)
+    _spoiled(gate.trust.path, how)
+    left = gate.trust.path.lstat(), gate.trust.path.read_bytes()
+    for key in (stranger, phone):
+        text = viewer.offer()
+        with pytest.raises(ScreenRefused, match="cannot be read"):
+            gate.admit(text, key.assert_(text, new=True), switch_on=True)
+    for change in (lambda: gate.trust.pin(stranger.passkey), lambda: gate.trust.offered(stranger.passkey),
+                   lambda: gate.trust.trust(phone.credential_id), lambda: gate.trust.forget(phone.credential_id), lambda: gate.trust.counted(phone.credential_id, 7)):
+        with pytest.raises(ScreenRefused, match="cannot be read"):
+            change()
+    after = gate.trust.path.lstat()
+    assert (after.st_ino, after.st_mtime_ns, after.st_mode) == (left[0].st_ino, left[0].st_mtime_ns, left[0].st_mode) and gate.trust.path.read_bytes() == left[1]
+
+
+@pytest.mark.parametrize("before", ["never one", "list gone", "all forgotten"])
+def test_with_no_device_trusted_the_next_one_waits_for_the_owner_here(gate, before) -> None:
+    phone, stranger, viewer = SoftPasskey(), SoftPasskey(), Viewer()
+    if before != "never one":
+        gate.trust.pin(phone.passkey)
+        gate.trust.path.unlink() if before == "list gone" else gate.trust.forget(phone.credential_id)
+    text = viewer.offer()
+    with pytest.raises(ScreenRefused, match="galaius screen trust"):
+        gate.admit(text, stranger.assert_(text, new=True), switch_on=True)
+    listed = gate.trust.read()
+    assert not listed.trusted and [key.credential_id for key in listed.pending] == [stranger.credential_id]
+    gate.trust.trust(stranger.credential_id[:12])
+    text = viewer.offer()
+    gate.admit(text, stranger.assert_(text), switch_on=True)
+
+
+def test_a_passkey_whose_signature_does_not_verify_never_waits(gate) -> None:
+    phone, forger, viewer = SoftPasskey(), SoftPasskey(), Viewer()
+    text = viewer.offer()
+    forged = forger.assert_(text).model_copy(update={"credential_id": phone.credential_id, "passkey": phone.passkey})
+    with pytest.raises(ScreenRefused, match="does not verify"):
+        gate.admit(text, forged, switch_on=True)
+    assert not gate.trust.path.exists()
+
+
+def test_the_commands_say_the_list_cannot_be_read_and_name_the_file(gate, monkeypatch, capsys) -> None:
+    from galaius.cli.commands import screen
+
+    gate.trust.pin(SoftPasskey().passkey)
+    gate.trust.path.write_text("{")
+    folder = gate.trust.path.parent
+    monkeypatch.setattr(screen, "ScreenTrustFile", lambda: gate.trust)
+    monkeypatch.setattr(screen, "ScreenSwitch", lambda: ScreenSwitch(folder / "screen.json"))
+    monkeypatch.setattr(screen, "ScreenIdentity", lambda: ScreenIdentity(folder / "id.pem"))
+    screen.screen_status()
+    said = capsys.readouterr().out
+    assert "cannot be read, so nobody is let in" in said and str(gate.trust.path) in said and "none yet" not in said
+    for command in (screen.screen_trust, screen.screen_forget):
+        with pytest.raises(SystemExit, match="cannot be read"):
+            command("abc")
+    assert gate.trust.path.read_text() == "{"
+

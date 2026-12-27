@@ -8,13 +8,14 @@ waiting since the web offered it watch, `forget` drops one, `status` says all of
 from typing import Annotated
 
 from cyclopts import App, Parameter
+from galaius_core import ScreenTrust
 
 from galaius.desktop.backend import DesktopUnsupportedError
 from galaius.desktop.screen.session import FrameGrabber
 from galaius.desktop.screen.badge import STOPPED
 from galaius.desktop.screen.marker import ScreenMarker
 from galaius.desktop.screen.switch import ScreenSwitch
-from galaius.desktop.screen.trust import ScreenIdentity, ScreenTrustFile
+from galaius.desktop.screen.trust import ScreenIdentity, ScreenRefused, ScreenTrustFile
 
 screen_app = App(name="screen", help="Let this computer's screen be watched from the web, or stop it.")
 
@@ -29,11 +30,17 @@ def _said(switch: ScreenSwitch) -> str:
 @screen_app.command(name="status")
 def screen_status() -> None:
     """Whether this computer's screen may be watched, by which passkeys, and what it would show."""
-    switch, trust = ScreenSwitch(), ScreenTrustFile().read()
+    switch, listed, trust = ScreenSwitch(), ScreenTrustFile(), ScreenTrust()
     print(f"screen sharing: {_said(switch)}")
     print(f"setting: {switch.path}")
     print(f"this computer's key: {ScreenIdentity().fingerprint}  (a browser shows the same the first time it connects)")
-    print(f"passkeys trusted: {len(trust.trusted) or 'none yet (the first one offered while sharing is on pairs)'}")
+    try:
+        trust = listed.read()
+    except ScreenRefused:
+        print(f"passkeys trusted: the list cannot be read, so nobody is let in: {listed.path}")
+        print("  put back a copy of that file, readable by you alone; or move it away and add your devices again")
+    else:
+        print(f"passkeys trusted: {len(trust.trusted) or 'none yet (a new device waits here for `galaius screen trust`)'}")
     for key in trust.trusted:
         print(f"  {key.credential_id[:12]}  {key.label or 'passkey'}  since {key.added_at:%Y-%m-%d}" if key.added_at else f"  {key.credential_id[:12]}")
     for key in trust.pending:
@@ -75,13 +82,18 @@ def screen_trust(passkey: str) -> None:
         key = ScreenTrustFile().trust(passkey)
     except LookupError as error:
         raise SystemExit(f"{error}: `galaius screen status` lists the waiting ones") from None
+    except ScreenRefused as refused:
+        raise SystemExit(str(refused)) from None
     print(f"trusted: {key.credential_id[:12]} {key.label}")
 
 
 @screen_app.command(name="forget")
 def screen_forget(passkey: str) -> None:
     """Stop trusting every passkey whose id starts with PASSKEY (trusted or waiting)."""
-    print(f"forgotten: {ScreenTrustFile().forget(passkey)}")
+    try:
+        print(f"forgotten: {ScreenTrustFile().forget(passkey)}")
+    except ScreenRefused as refused:
+        raise SystemExit(str(refused)) from None
 
 
 @screen_app.command(name="badge")

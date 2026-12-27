@@ -10,9 +10,9 @@ Set aside, given back (`SET_ASIDE`): the runs started from the web (listed, read
 where each asker stands in it, the passkeys that may watch the screen, the functions its workflows may call here.
 Closed where they are (`CLOSED`): the coding-agent logins signed in from its pages, the projects put here from the web and the
 jobs that made them, the writes waiting for its review. They are folders a program may hold open, so none is moved.
-Dropped (`DROPPED`), each made or asked again when next needed: the screen's switch (on with no passkey kept, the next
-account's first one would be trusted), the link's seal, the keys of placed runs, the tools and catalog its company served, the
-app's language, the error reports waiting for its yes.
+Dropped (`DROPPED`), each made or asked again when next needed: the screen's switch (turned on for the account
+before), the link's seal, the keys of placed runs, the tools and catalog its company served, the app's language, the error
+reports waiting for its yes.
 Stopped: its web runs at work, whose tools would act for the next account, and the spawns they left waiting in line. Whatever
 one of its web runs still waits for (a message, its agents' reports, a resume after a cut) starts no turn while another account
 is here (`others`, asked where every turn, waiting spawn and new run starts); the conversation search finds none of them.
