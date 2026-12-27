@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- After a restart of the computer, Galaius finds its screen again: started at sign-in before the desktop, it never looked twice, so its icon did not
+  offer « Screen sharing » and that screen could not be watched until Galaius was started again.
 - Desktop app on Linux: a browser tab hands back to the app again. After an update, the desktop said « No Apps Available » for `galaius://open`;
   the updater now also refreshes the desktop's index of apps, and mends a computer already updated.
 - A task for a role that already has an idle agent in the conversation goes to that agent, everything it did still in context, instead of a new copy of it. A second one starts when the first is at work, its context is too full, or it is a reviewer that has not read the work: a first look stays another reviewer's, a second look is the same one's. An agent asking for a new one (`fresh`) gets it only for such a reason, or because the one there worked on other files than the task names; the answer says which, and the new run's record keeps it. A new one you ask for in your own terminal always starts.

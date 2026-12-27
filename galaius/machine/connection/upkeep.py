@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import platform
 import time
 import sys
@@ -22,6 +23,7 @@ from galaius.agents.run import load_policy
 from galaius.agents import registry as reg
 from galaius.diagnostics import error_events
 from galaius.host.console_watch import ConsoleWatch
+from galaius.host import person_desktop
 from galaius.host.line import LINE
 from galaius.host.suspend import SuspendClock
 from galaius.upgrade.release import BuildIdentity
@@ -178,6 +180,12 @@ class Upkeep(Runs):
         if not answer.cancelled() and answer.exception() is None:
             self.presence.hear()
 
+    @staticmethod
+    def _sees_screen() -> bool:
+        """Whether this computer has a screen to share now, its owner's desktop joined first."""
+        person_desktop.join(os.environ)
+        return FrameGrabber.possible()
+
     async def _present(self, config: MachineConfig) -> None:
         """What the tray icon shows (`galaius.machine.presence`), written whenever it changed by the runner holding the
         presence lock; another (an older release still leaving) holds it until it exits, and this one waits for it."""
@@ -189,7 +197,7 @@ class Upkeep(Runs):
         # replaces whatever the last process left, never shown as this one's.
         page = await asyncio.to_thread(lambda: self.presence.files.read().page)
         asked = asyncio.create_task(asyncio.to_thread(self._page, config))
-        screen = await asyncio.to_thread(FrameGrabber.possible)
+        screen, looked, wait = False, float("-inf"), 1.0
         pc, runs, read_at, written, iconed = platform.node().split(".")[0], 0, float("-inf"), None, time.monotonic()
         try:
             while True:
@@ -204,6 +212,9 @@ class Upkeep(Runs):
                     # taskbar, so its icon is started by the service only (`WindowsMachineService.run`).
                     iconed = time.monotonic()
                     await asyncio.to_thread(TrayLauncher.ensure)
+                if not screen and time.monotonic() - looked >= wait:
+                    # Started at sign-in, it is there before the desktop is: looked for again until found, less and less often.
+                    screen, looked, wait = await asyncio.to_thread(self._sees_screen), time.monotonic(), min(wait * 2, self.tray_seconds)
                 if time.monotonic() - read_at >= self.presence_runs_seconds:
                     runs, read_at = await asyncio.to_thread(self._live_runs, runs), time.monotonic()
                 shown = self.presence.presence(runs=runs, update_waiting=self._quiet is not None and self._quiet.waiting(), screen=screen, pc=pc, page=page, version=__version__)
