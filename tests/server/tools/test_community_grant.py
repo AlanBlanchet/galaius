@@ -151,7 +151,7 @@ def _agent(role: str, delegates: tuple[str, ...] = (), revision: str = "head", t
     capabilities = [SimpleNamespace(kind="delegate", name=f"ask_{each.replace('-', '_')}", agent=_ref(each)) for each in delegates]
     relations = tuple(AgentRelation(caller=each) for each in ("*", *callers))
     return SimpleNamespace(id=role, revision=revision, role_key=role, harness_tools=tools, capabilities=capabilities, relations=relations,
-                           department=department)
+                           department=department, name=role, reports_to=None)   # its chart is flat: `test_direction` holds the directors' rule
 
 
 def _company() -> SimpleNamespace:

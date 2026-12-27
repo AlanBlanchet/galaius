@@ -106,30 +106,29 @@ class Direction:
 
     def refusal(self, role: str) -> str | None:
         """Why `head` may not start `role` itself: a director is over it, who starts it, or it is not in the project's team. None: `role`
-        directs (it leads people, or is of the direction), is the asker's own (a hand-off, a helper), or nobody who can be
-        started directs it. In several projects, what one allows starts."""
-        if self.policy.catalog is None or role == self.head or self.policy.directs(role) or self.chart.leads(role):
+        is of the direction, is the asker's own (a hand-off, a helper), or nobody who can be started directs it. Leading people is not
+        directing: an engineer with an agent under it is still its director's to start. In several projects, what one allows starts."""
+        if self.policy.catalog is None or role == self.head or self.policy.directs(role):
             return None
         refusals = [self._refused(role, team) for team in self.teams or (ProjectTeam(name=""),)]
         return None if None in refusals else refusals[0]
 
     def _refused(self, role: str, project: ProjectTeam) -> str | None:
         team = Drawing.team(project, self.head)
-        if team.leads(role):
-            return None
+        leads = team.leads(role) or self.chart.leads(role)
         where = f" on project « {project.one_line(project.name)} »" if project.name else ""
-        if (director := self._director(role, team)) is not None:
+        if (director := self._director(role, team, ordered=not leads)) is not None:
             return (f"{role} is not yours to start{where}: work goes to its director, who starts its own people. Give this task to {self._said(director)} "
                     f"instead (in a terminal: --agent {director.role}), and say there what you expected of {role}")
-        if project.team is None or team.holds(role):
+        if leads or project.team is None or team.holds(role):
             return None
         return f"{role} is {self.NOT_IN_TEAM}{where}, and no director leads it: go on without it, or ask the person to add it to the team"
 
-    def _director(self, role: str, team: Drawing) -> Member | None:
-        """The one who starts `role`: whoever is over it nearest the head, in the project's team, else in the chart; else, for a check, the
-        role that orders checks. Only one the head can start: a refusal naming another would stop the work."""
+    def _director(self, role: str, team: Drawing, *, ordered: bool) -> Member | None:
+        """The one who starts `role`: whoever is over it nearest the head, in the project's team, else in the chart; else, for a check
+        (`ordered`: not one leading people itself), the role that orders checks. Only one the head can start: a refusal naming another would stop the work."""
         above = (member for drawing in (team, self.chart) for member in drawing.over(role))
-        orders = (member for member in self.chart.members if self.policy.is_check(role) and member.role == self.policy.checks_director)
+        orders = (member for member in self.chart.members if ordered and self.policy.is_check(role) and member.role == self.policy.checks_director)
         return next((member for member in (*above, *orders) if self._startable(member)), None)
 
     def _startable(self, member: Member) -> bool:

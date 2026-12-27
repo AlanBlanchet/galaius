@@ -78,6 +78,11 @@ FLAT_MAKERS = _team(backend_engineer=None, finance_director=None, tester=None)
 LED = _team(production_manager=None, backend_engineer="production_manager", tester="production_manager")
 #: He put the tester over the backend engineer, and the marketing director over the tester.
 HIS_WAY = _team(marketing_director=None, tester="marketing_director", backend_engineer="tester")
+#: An engineer with someone under it, below its director, then drawn straight under the main agent: leading one agent makes no director.
+LEADS_ONE = _team(production_manager=None, backend_engineer="production_manager", deployer="backend_engineer")
+LEADS_ONE_ALONE = _team(backend_engineer=None, deployer="backend_engineer")
+#: Leaders straight under the main agent there, with nobody over them in the chart either.
+OWN_LEADERS = _team(greeter=None, writer="greeter", tester=None, ux_critic="tester")
 
 
 @pytest.fixture
@@ -121,9 +126,11 @@ MANAGER, NOT_IN_TEAM = "agent=production-manager", "not in this project's team"
     ("backend-engineer", [LED], MANAGER),
     ("backend-engineer", [HIS_WAY], "agent=marketing-director"),
     ("desk-hand", [], MANAGER),                          # the leader nearest the main agent, not the one just over it
-    ("desk-lead", [], None),
+    ("desk-lead", [], MANAGER), ("backend-engineer", [LEADS_ONE], MANAGER), ("backend-engineer", [LEADS_ONE_ALONE], MANAGER),
+    ("greeter", [OWN_LEADERS], None), ("tester", [OWN_LEADERS], None),
+    ("librarian", [_team(production_manager=None, librarian="production_manager", proofreader="librarian")], MANAGER),
     *((check, [team], MANAGER) for check in ("tester", "ux-critic", "threat-modeler") for team in (NO_TEAM, FLAT, LED)),
-    ("tester", [HIS_WAY], None),                         # it leads people there
+    ("tester", [HIS_WAY], "agent=marketing-director"),   # it leads people there, under a director
     ("web-researcher", [FLAT], "agent=marketing-director"),
     ("accountant", [FLAT], "agent=finance-director"),
     ("proofreader", [], "agent=librarian"),
