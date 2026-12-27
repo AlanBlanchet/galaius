@@ -194,8 +194,6 @@ struct App {
     saving: Rc<RefCell<Saving>>,
     /// His presses, as the system says them.
     pressed: Pressed,
-    /// A window of the system's asks him for a place: one at a time.
-    asking: bool,
     /// The files he is still to be asked about.
     to_ask: std::collections::VecDeque<u64>,
     proxy: EventLoopProxy<Told>,
@@ -849,7 +847,7 @@ impl App {
                 self.wanted(Wanted::File(id, act), window, view);
             }
             Told::Sure(wanted) => {
-                self.asking = false;
+                self.pressed.closes();
                 match wanted {
                     Some(wanted) => self.does(wanted, window, view),
                     None => self.saving.borrow_mut().hush(),
@@ -858,14 +856,14 @@ impl App {
             }
             Told::Where(id) => self.then(Then::Where(id), window, view),
             Told::Placed(id, to) => {
-                self.asking = false;
+                self.pressed.closes();
                 let then = self.saving.borrow_mut().placed(id, to);
                 self.then(then, window, view);
                 self.asks_next(window, view);
             }
             Told::Page(Said::Folder) => self.wanted(Wanted::Folder, window, view),
             Told::Folder(chosen) => {
-                self.asking = false;
+                self.pressed.closes();
                 match chosen {
                     Some(chosen) => self.saving.borrow_mut().choice.goes(chosen),
                     None => self.saving.borrow_mut().hush(),
@@ -991,13 +989,17 @@ impl App {
             Wanted::Ask(true) => words.sure_ask().to_owned(),
             Wanted::Ask(false) => words.sure_no_ask().to_owned(),
         };
+        // Whatever he presses while a window asks him something is that window's.
+        if self.pressed.asking() {
+            return;
+        }
         if self.pressed.spend() {
             return self.does(wanted, window, view);
         }
-        if self.asking || !front(window) || self.saving.borrow_mut().quiet(self.pressed.last()) {
+        if !front(window) || self.saving.borrow_mut().quiet(self.pressed.last()) {
             return;
         }
-        self.asking = true;
+        self.pressed.opens();
         let proxy = self.proxy.clone();
         crate::asked::sure(window, words, &question, move |yes| drop(proxy.send_event(Told::Sure(yes.then_some(wanted)))));
     }
@@ -1009,7 +1011,8 @@ impl App {
                 self.then(then, window, view);
             }
             Wanted::Folder => {
-                if !std::mem::replace(&mut self.asking, true) {
+                if !self.pressed.asking() {
+                    self.pressed.opens();
                     let (from, proxy) = (self.saving.borrow().choice.start(), self.proxy.clone());
                     crate::asked::folder(window, self.language, from, move |chosen| drop(proxy.send_event(Told::Folder(chosen))));
                 }
@@ -1023,7 +1026,7 @@ impl App {
 
     /// The next file that waits for a place, once no window asks him anything.
     fn asks_next(&mut self, window: &Window, view: &WebView) {
-        if let Some(next) = self.to_ask.pop_front_if(|_| !self.asking) {
+        if let Some(next) = self.to_ask.pop_front_if(|_| !self.pressed.asking()) {
             self.then(Then::Where(next), window, view);
         }
     }
@@ -1032,7 +1035,7 @@ impl App {
     fn then(&mut self, then: Then, window: &Window, view: &WebView) {
         match then {
             Then::Nothing => {}
-            Then::Where(id) if self.asking => {
+            Then::Where(id) if self.pressed.asking() => {
                 if !self.to_ask.contains(&id) {
                     self.to_ask.push_back(id);
                 }
@@ -1041,7 +1044,7 @@ impl App {
             Then::Where(id) => {
                 let from = self.saving.borrow().from(id);
                 if let Some((folder, name)) = from {
-                    self.asking = true;
+                    self.pressed.opens();
                     let proxy = self.proxy.clone();
                     crate::asked::place(window, self.language, folder, &name, move |to| drop(proxy.send_event(Told::Placed(id, to))));
                 }
@@ -1555,7 +1558,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     #[cfg(not(target_os = "linux"))]
     let view = builder.with_navigation_handler(move |url| goes(&url, true)).build(&window).map_err(|error| format!("no web view ({error})"))?;
 
-    pressed.watch(&view);
+    pressed.watch(&view, &window);
     mark("the web view stands");
     // The window and its web view stand: this program starts well, whatever the server answers.
     update::started_well();
@@ -1591,7 +1594,6 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         started: Some(started),
         saving,
         pressed,
-        asking: false,
         to_ask: std::collections::VecDeque::new(),
         proxy: proxy.clone(),
     };

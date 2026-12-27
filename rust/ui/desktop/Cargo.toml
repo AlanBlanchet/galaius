@@ -45,7 +45,8 @@ futures-executor = "0.3"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", features = ["NSEvent", "block2"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSResponder", "NSWindow", "block2"] }
 block2 = "0.6"
 
 [build-dependencies]

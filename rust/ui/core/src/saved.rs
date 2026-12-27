@@ -140,12 +140,25 @@ pub fn unnumbered(path: &Path) -> String {
 }
 
 /// `name` without the number of a second copy; None: it has none.
-pub fn numberless(name: &str) -> Option<String> {
+fn numberless(name: &str) -> Option<String> {
     let from = name.rfind(" (")?;
     let to = from + name[from..].find(')')?;
     let number = &name[from + 2..to];
     let numbered = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) && (to + 1 == name.len() || name[to + 1..].starts_with('.'));
     numbered.then(|| format!("{}{}", &name[..from], &name[to + 1..]))
+}
+
+/// `name` without any number a copy was given, wherever it stands in it: what a page may be told of a name before a file has it.
+pub fn unmarked(name: &str) -> String {
+    let (mut plain, mut rest) = (String::new(), name);
+    while let Some(from) = rest.find(" (") {
+        let after = &rest[from + 2..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let number = digits > 0 && after[digits..].starts_with(')');
+        plain.push_str(&rest[..if number { from } else { from + 2 }]);
+        rest = if number { &after[digits + 1..] } else { after };
+    }
+    plain + rest
 }
 
 /// A place he chose, and what stood there as he chose it: that alone may be replaced.
@@ -429,6 +442,20 @@ mod tests {
         let (one, two, three) = (write("1", &big), write("2", &big), write("3", &other));
         assert!(same(&one, &two) && !same(&one, &three) && !same(&one, &folder.join("gone")));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_name_told_early_holds_no_number() {
+        for (name, told) in [
+            ("facture (1) (1).pdf", "facture.pdf"),
+            ("facture (1).pdf", "facture.pdf"),
+            ("a (1).b (2).pdf", "a.b.pdf"),
+            ("plan (final).pdf", "plan (final).pdf"),
+            ("plan ((3).pdf", "plan ((3).pdf"),
+            ("été (2", "été (2"),
+        ] {
+            assert_eq!(unmarked(name), told, "{name:?}");
+        }
     }
 
     #[test]

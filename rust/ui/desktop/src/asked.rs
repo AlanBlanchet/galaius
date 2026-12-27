@@ -89,13 +89,14 @@ pub fn sure(window: &Window, language: Language, question: &str, answered: impl 
 #[cfg(windows)]
 pub fn sure(window: &Window, _: Language, question: &str, answered: impl Fn(bool) + Send + 'static) {
     use tao::platform::windows::WindowExtWindows;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL};
     let wide = |words: &str| words.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (owner, question, title) = (window.hwnd() as isize, wide(question), wide("Galaius"));
     std::thread::spawn(move || {
+        // OK and Cancel, which no letter answers: Yes and No would take a « y » he was typing.
         // SAFETY: both words end with a zero and outlive the call; a window gone since is refused by the system.
-        let said = unsafe { MessageBoxW(owner as _, question.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) };
-        answered(said == IDYES);
+        let said = unsafe { MessageBoxW(owner as _, question.as_ptr(), title.as_ptr(), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) };
+        answered(said == IDOK);
     });
 }
 
