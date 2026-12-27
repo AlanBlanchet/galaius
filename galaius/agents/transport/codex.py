@@ -27,6 +27,7 @@ from galaius_core import CompactionTrigger, ContextGauge, TokenCounts
 
 from galaius.usage_dialects import UsageDialect
 
+from galaius.agents.transport.codex_items import ItemStep
 from galaius.agents.transport.codex_schema import (
     REJECTED_REQUEST_POLICIES,
     encode_supported_response,
@@ -40,7 +41,7 @@ from galaius.agents.transport.events import (
     InteractionKind,
 )
 from galaius.agents.limits.ceiling import contained
-from galaius.agents.providers import CodexProvider
+from galaius.agents.providers import CodexProvider, summarise_input
 from galaius.agents.registry import AgentRun, participant_environment
 from galaius.host.processes import process_group_options, spawnable, stop_process_tree
 from galaius.agents.transport.base import (
@@ -733,8 +734,27 @@ class _CodexTransport(_ConversationTransport):
                 context_tokens=self._context_tokens.get(thread_id),
                 status="running",
             )),)
-        if item_type in ("commandExecution", "mcpToolCall"):
-            tool_input = item.get("command") if item_type == "commandExecution" else item.get("tool")
+        # What it does on the web says nothing until done: its start is a quiet line, its end the call and its answer.
+        web = ItemStep.web(item) if item_type == "webSearch" and stage == "completed" else None
+        if (step := ItemStep.server_call(item) if item_type == "mcpToolCall" else web) is not None:
+            call = AgentEvent(
+                kind="tool",
+                event_id=f"{turn_id}:{item_id}:{'started' if web is None else 'called'}",
+                provider_cursor=item_id,
+                turn_id=turn_id,
+                agent_run_id=run.run_id,
+                tool=step.tool,
+                tool_input=self._tool_text(summarise_input(step.given)),
+                tool_id=item_id,
+                status="running",
+            )
+            answer = call.model_copy(update={
+                "kind": "tool_result", "event_id": f"{turn_id}:{item_id}:completed", "status": "failed" if step.failed else "completed",
+                "text": step.answer[:32_768] if web is not None else self._tool_text(step.answer)})
+            said = (call,) if stage == "started" else (answer,) if web is None else (call, answer)
+            return tuple(self._update(run.run_id, event) for event in said)
+        if item_type == "commandExecution":
+            tool_input = item.get("command")
             output = item.get("aggregatedOutput") if stage == "completed" else ""
             return (self._update(run.run_id, AgentEvent(
                 kind="tool" if stage == "started" else "tool_result",

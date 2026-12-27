@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- What Codex does on the web is in its runs' record: each search with what it asked and the links it found, each page it opened, each word it looked for in one, as another program's are; so is each call to an MCP
+  server. When Codex no longer holds the links of a search, the step says what was asked and no count.
 - A computer lent to someone opens to their agents only the folders lent, at the level lent, read again at each message. Reading images, video and
   audio is not part of a loan: it would be paid with the owner's keys. A server that does not say what is lent starts nothing.
 - The rounds a critic may take on one branch count only those that judged it: the branch holding the commit its report names after « JUDGED », else its maker's. A branch cut from the same base as a judged one, merged into it, or built beside a slice that passed starts at none. A judged branch renamed or cut again keeps its count.

@@ -606,7 +606,7 @@ PRODUCED: frozenset[str] = frozenset({"thinking", "partial", "text", "tool", "to
 
 
 #: The `raw_type` of a line its program shows as nothing in particular (`other`) that is its model's work all the same (Codex: its
-#: reasoning, a call to an MCP server, a web search).
+#: reasoning, a search begun).
 MODEL_ITEM = "model item"
 
 

@@ -30,7 +30,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
@@ -45,6 +45,7 @@ from galaius.agents.limits import quota
 from galaius.usage_dialects import CountedTokens, OlderTokens
 from galaius_core import LentPlaces, SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts, UsageWindow
 
+from galaius.agents.transport.codex_items import WEB_TOOLS
 from galaius.agents.transport.events import (
     CONTEXT_FIELDS, PERSON_SENDER, AgentEvent, SESSION_SENDER_PREFIX, is_session_sender, session_sender, MessageFields, RunCut, TurnOutput, UsageLedger, WakeReply, answered_line, its_work, model_spoke,
     received, stream_lines,
@@ -3132,11 +3133,11 @@ def mirror_is_current(run_id: str) -> bool:
 def _reader_code() -> str:
     """Fingerprint of the code turning a run's streams into events and a digest: a release that
     reads streams differently reads a run again where it is asked alone, or listed while it may still come back (`_over`)."""
-    from galaius.agents.transport import events
+    from galaius.agents.transport import codex_items, events
     from galaius.agents import providers
 
     code = hashlib.sha256()
-    for module in (events, providers):
+    for module in (events, codex_items, providers):
         code.update(Path(module.__file__).read_bytes())
     for reader in (StreamReader, _lines_of, read_events, _interleave, _carry_observed_at, _mirror_normalised, StreamDigest.of):
         code.update(inspect.getsource(reader).encode())
@@ -3221,6 +3222,34 @@ def _handed(run_id: str) -> dict[str, int | None]:
         return {}
 
 
+class KeptSession:
+    """What the CLI of `run` keeps of its session in its own files, for a line of its stream that leaves some of it out (`AgentProvider.kept_item`):
+    looked for in its fence's state, else in every login folder of this PC (`Subscription.session_homes`: a run moves between them), and only
+    once a line asks. `session`: the CLI's, said by the stream's first line before the record holds it."""
+
+    def __init__(self, run: AgentRun | None) -> None:
+        self.run, self.session = run, run.provider_session_id if run is not None else None
+        self._files: tuple[Path, ...] = ()
+
+    def _found(self) -> tuple[Path, ...]:
+        run, program = self.run, PROVIDERS[self.run.provider]
+        homes = (run.fence.state / program.name,) if run.fence is not None else Subscription.session_homes(program, Caller.environ())
+        files = {path: path.stat().st_mtime for home in homes for path in program.session_files(home, Path(run.cwd or "."), self.session) if path.is_file()}
+        return tuple(sorted(files, key=files.__getitem__))
+
+    def item(self, item_id: str) -> dict | None:
+        if self.run is None or not self.session:
+            return None
+        program = PROVIDERS[self.run.provider]
+        if self._files and (held := program.kept_item(self._files, item_id)) is not None:
+            return held
+        try:
+            self._files = self._found()
+        except OSError:
+            return None
+        return program.kept_item(self._files, item_id)
+
+
 class StreamReader:
     """A run's events as `read_events` returns them — its raw vendor stream through its provider's parser, a corrupt or
     half-written line skipped, the messages recorded on its side placed at the raw line each was sent at (`_interleave`)
@@ -3233,6 +3262,7 @@ class StreamReader:
         self.run_id, self.first = run_id, first
         self.stored = _read_record(run_id)
         self.provider = PROVIDERS.get(self.stored.provider) if self.stored else None
+        self.kept = KeptSession(self.stored)
         self.ledger = UsageLedger()
         self.session_id: str | None = None
         self.turn_id: str | None = None
@@ -3258,16 +3288,15 @@ class StreamReader:
         for index, line in enumerate(lines, start=self.first):
             total = index + 1
             try:
-                event = self.provider.parse(line, self.ledger)
+                said = self.provider.events(line, self.ledger, self.kept.item)
             except (KeyError, TypeError, ValueError):
                 continue
-            if event is None:
-                continue
-            self.session_id = self.session_id or event.session_id
-            self.turn_id = event.turn_id or self.turn_id
-            while pending and pending[0][1].raw_index is not None and pending[0][1].raw_index <= index:
-                yield pending.popleft()[1]
-            yield event.model_copy(update={"raw_index": index})
+            for event in said:
+                self.session_id = self.kept.session = self.session_id or event.session_id
+                self.turn_id = event.turn_id or self.turn_id
+                while pending and pending[0][1].raw_index is not None and pending[0][1].raw_index <= index:
+                    yield pending.popleft()[1]
+                yield event.model_copy(update={"raw_index": index})
         yield from (event for _, event in sorted(pending, key=lambda pair: (total if pair[1].raw_index is None else pair[1].raw_index, pair[0])))
 
     def past(self) -> list[AgentEvent]:
@@ -3349,7 +3378,9 @@ def _carry_observed_at(path: Path, events: list[AgentEvent]) -> None:
     moment would march every event's time forward and mean nothing. The stream is append-only, so
     an event keeps whatever time position ``i`` already carried and only genuinely new lines take
     the current clock. Carrying them forward is also what keeps the content comparison below
-    stable — otherwise every pass would differ and a settled run would be rewritten forever. So too
+    stable — otherwise every pass would differ and a settled run would be rewritten forever. An event read
+    from a raw line takes the stamp that line had (`raw_index`), whatever position it holds: a release that reads two events in a line
+    where the one before read one moved no other line's time (a page names a line by it). So too
     when a usage reading was observed (`UsageWindow.observed_at`): its line says no time of its own, and
     each pass stamped the clock of the moment on it (2026-12-26: every read of a run holding one wrote
     its whole file again, and every copy of that file went up the person's line again).
@@ -3366,8 +3397,23 @@ def _carry_observed_at(path: Path, events: list[AgentEvent]) -> None:
         pass  # a line still being appended (`StreamMirror`): the stamps before it hold
     now = time.time()
     clock = BlockClock()
+    # A message sits at a raw line too (its anchor), under a time of its own: never the time of what that line says.
+    own = {(event.raw_index, event.at) for event in events if event.at is not None}
+    by_line: dict[int, list[dict]] = {}
+    for line in seen:
+        if isinstance(line, dict) and isinstance(at_line := line.get("raw_index"), int) and (at_line, line.get("at")) not in own:
+            by_line.setdefault(at_line, []).append(line)
+    nth: Counter[int] = Counter()
     for i, event in enumerate(events):
         before = line if i < len(seen) and isinstance(line := seen[i], dict) else {}
+        if event.at is None and event.raw_index is not None and by_line:
+            same = by_line.get(event.raw_index, [{}])
+            before = same[min(nth[event.raw_index], len(same) - 1)]
+            nth[event.raw_index] += 1
+            if event.tool in WEB_TOOLS and not event.text and event.tool_input in str(before.get("tool_input")) \
+                    and (before.get("kind"), before.get("tool_id")) == (event.kind, event.tool_id):
+                # What it said of the web when its CLI's own file was there, since removed (`KeptSession`).
+                event.tool_input, event.text, event.status = before["tool_input"], before.get("text") or "", before.get("status")
         if event.at is None:  # else its own time (a message, a refused resume, written with its moment): never when its line was first seen
             prior = before.get("at")
             event.at = prior if isinstance(prior, (int, float)) else now
@@ -3453,14 +3499,15 @@ class StreamMirror:
             stream.seek(self.offset)
             return stream.read()
 
-    def _parse(self, text: str, first: int, provider, ledger: UsageLedger) -> list[AgentEvent]:
+    def _parse(self, text: str, first: int, provider, ledger: UsageLedger, kept: "KeptSession") -> list[AgentEvent]:
         out = []
         for index, line in enumerate(stream_lines(text), start=first):
             try:
-                event = provider.parse(line, ledger)
+                said = provider.events(line, ledger, kept.item)
             except (KeyError, TypeError, ValueError):
                 continue
-            if event is not None:
+            for event in said:
+                kept.session = kept.session or event.session_id
                 out.append(event.model_copy(update={"raw_index": index}))
         return out
 
@@ -3476,14 +3523,15 @@ class StreamMirror:
         # to it splits exactly as decoding the whole file does.
         cut = data.rfind(b"\n") + 1
         complete, tail = data[:cut].decode(errors="replace"), data[cut:].decode(errors="replace")
-        fresh = self._parse(complete, self.lines, provider, self.ledger)
+        kept_session = KeptSession(stored)
+        fresh = self._parse(complete, self.lines, provider, self.ledger, kept_session)
         for event in fresh:
             self.gauge = self.gauge.model_copy(update=event.gauge_onto(self.gauge))
         self.parsed += fresh
         self.offset += cut
         self.lines += len(stream_lines(complete))
         # A last line still being written counts as `read_events` counts it, parsed on a copy of the ledger.
-        parsed = self.parsed + self._parse(tail, self.lines, provider, self.ledger.model_copy(deep=True)) if tail else self.parsed
+        parsed = self.parsed + self._parse(tail, self.lines, provider, self.ledger.model_copy(deep=True), kept_session) if tail else self.parsed
         if stored is not None:
             session_id = next((event.session_id for event in parsed if event.session_id), None)
             turn_id = next((event.turn_id for event in reversed(parsed) if event.turn_id), None)

@@ -69,7 +69,7 @@ _MASK_PAST_CUT = 256
 _HARNESS_BLOCK = re.compile(r"<(system-reminder|hook-context)>[\s\S]*?(?:</\1>|\Z)")
 #: Lines that read as a trusted instruction where they first appeared; quoted back, they are only quoted.
 _TRUSTED_LOOKING = re.compile(r"(?m)^(?=\s*(?:\[Galaius: |Launch policy:|<system-reminder>|\[\w+ agent provenance\]))")
-#: The leading `key=value` of a summarised tool input (`_summarise_input` puts the telling one first).
+#: The leading `key=value` of a summarised tool input (`summarise_input` puts the telling one first).
 _LEAD = re.compile(r"""^\w+=(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|\S+)""")
 #: A tool call that searches or reads conversations: the MCP tools under any server prefix, or a
 #: command running `galaius agents search|read`.
