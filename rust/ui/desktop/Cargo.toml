@@ -35,6 +35,11 @@ lzma-rs = "0.3"
 webkit2gtk = { version = "2.0", features = ["v2_38"] }
 gtk = "0.18"
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# The system's own windows to choose a file's place or a folder (on Linux: GTK's, which the web view brings).
+rfd = { version = "0.15", default-features = false }
+futures-executor = "0.3"
+
 [build-dependencies]
 # Windows: the icon resource (the SDK's resource compiler).
 embed-resource = "3"
