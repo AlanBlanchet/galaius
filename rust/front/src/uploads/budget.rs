@@ -3,7 +3,8 @@
 //! What is sent is spread at `rate`, which follows the line: once it delivers less than it is given, or even its quickest round trip of
 //! the last second is far over the shortest known to the same place, the rate falls under what was delivered, so what waits drains; it
 //! climbs, to the budget at most, while trips are near the shortest, and stays between the two: a phone's vary by themselves.  So the runs give way to whatever else the computer uploads, which no fixed share would,
-//! and a line slower than the budget is never filled.  Another line (its way out changed) is learnt anew.
+//! and a line slower than the budget is never filled.  But each keeps what its request needs (`NEEDS`), up to half of all the computer
+//! sends: on a line others keep full, giving way without end is losing every request.  Another line (its way out changed) is learnt anew.
 //!
 //! Who goes first is a `Turn`: a piece waits while one of an earlier turn does, and among those of one turn while a connection
 //! silent for longer does.  Nothing is reserved ahead, so what the person sends waits for one piece at most, however many the
@@ -26,6 +27,8 @@ use rustix::fs::{flock, FlockOperation};
 use rustix::time::{clock_gettime, ClockId};
 use serde::{Deserialize, Serialize};
 
+use super::relay::PIECE;
+
 const MILLI: u64 = 1_000_000;
 /// What may leave at once after a silence, in time at the current rate.
 const BURST: u64 = 100 * MILLI;
@@ -36,6 +39,9 @@ const LOOK: u64 = 1_000 * MILLI;
 const WAITS_US: u64 = 60_000;
 /// Bytes a second the runs keep whatever the line says: a few words each, not to be given up.
 const LEAST: u64 = 8_000;
+/// Bytes a second each connection that waits keeps, up to half of what the computer sends, however full the line: a request of 900 kB
+/// is there in three minutes, its CLI's shortest wait for an answer.
+const NEEDS: u64 = 6_000;
 const FAR: u64 = 4;
 const FAR_US: u64 = 1_000_000;
 /// What the line carried when it was last full is come back to at once and passed slowly, for as long as that says something of it.
@@ -61,9 +67,12 @@ const SHARE: u64 = 5;
 /// A connection silent this long goes with the first, by a `CRUMB`: enough to be heard, too little to take the others' line.
 const LONGEST: u64 = 5_000 * MILLI;
 const CRUMB: usize = 1_400;
+/// Silent this long, that crumb leaves whatever was let go before it: many that open together book the line for longer.
+const TOO_LONG: u64 = 2 * LONGEST;
 /// What a connection sends as it opens, or once its program was silent this long (a request begins), leaves at once: a handshake,
-/// the first lines of a request.
-const OPENS: usize = 8 * 1024;
+/// and the whole first record of a request, 16 kB, for its server reads no line of it before its last byte (2026-12-27: with 8 kB
+/// of it let go, the rest came too late to the vendor, which closed).
+const OPENS: usize = 20 * 1024;
 const BEGINS: Duration = Duration::from_secs(1);
 /// Those who wait at once; beyond, one is only not known to the others.
 const WAITING: usize = 512;
@@ -129,6 +138,9 @@ struct State {
     given: u64,
     delivered: u64,
     took: u64,
+    /// The bytes the whole computer sent on that line in that time, weighed as they are, and its count of them at `looked`.
+    whole: u64,
+    sent: u64,
     /// What the line carried when it was last found full, and when.
     top: u64,
     full: u64,
@@ -155,8 +167,11 @@ impl State {
         } else {
             let mine = self.place(turn, sender.sent, now);
             let ahead = self.waiting.iter().any(|waiter| self.place(waiter.turn, waiter.sent, now) < mine);
-            if self.next > now || ahead {
-                let from = self.next.max(now + if ahead { LATE / 2 } else { 0 });
+            let too_long = if sender.turn == Turn::Last { u64::MAX } else { sender.sent + TOO_LONG };
+            if now >= too_long && self.next > now {
+                granted = bytes.min(CRUMB);
+            } else if self.next > now || ahead {
+                let from = self.next.max(now + if ahead { LATE / 2 } else { 0 }).min(too_long.max(now + LATE / 2));
                 if self.waiting.len() < WAITING {
                     self.waiting.push(Waiter { id: sender.id, turn, sent: sender.sent, until: from + LATE });
                 }
@@ -197,8 +212,9 @@ impl State {
         }
     }
 
-    /// Bytes to `place` came back after `trip` microseconds: `given` more left, `delivered` more arrived.
-    fn heard(&mut self, place: &str, trip: u64, (given, delivered): (u64, u64), budget: u64, now: u64) {
+    /// Bytes to `place` came back after `trip` microseconds: `given` more left, `delivered` more arrived.  The computer has sent `sent`
+    /// on the line since it was up, 0 where that is not known.
+    fn heard(&mut self, place: &str, trip: u64, (given, delivered): (u64, u64), sent: u64, budget: u64, now: u64) {
         self.settle(budget, now);
         let known = self.shortest.get(place).filter(|(_, read)| now.saturating_sub(*read) < KNOWN).map(|(shortest, _)| *shortest);
         if known.is_none_or(|shortest| trip < shortest) {
@@ -216,13 +232,16 @@ impl State {
             return;
         }
         if looked > WEIGHED * LOOK {   // a silence says nothing of the line
-            (self.given, self.delivered, self.took) = (0, 0, 0);
+            (self.given, self.delivered, self.whole, self.took) = (0, 0, 0, 0);
         } else {
             self.took += looked;
+            self.whole += if self.sent == 0 { 0 } else { sent.saturating_sub(self.sent) };
             let carries = self.delivered * 1_000 * MILLI / self.took.max(1);
             let (over, shortest) = self.over.unwrap_or_default();
-            let near = WAITS_US.max(shortest);
-            if over > (FAR * near).min(FAR_US.max(near)) || over > near && self.took > 2 * LOOK && self.delivered * 4 < self.given * 3 {
+            // A piece of theirs is itself that long on a line of this rate: on a slow one, more than all a quick line may hold.
+            let (own, waits) = (PIECE as u64 * 1_000_000 / self.rate, WAITS_US.max(shortest));
+            let (near, far) = (waits + own, (FAR * waits).min(FAR_US.max(waits)) + own);
+            if over > far || over > near && self.took > 2 * LOOK && self.delivered * 4 < self.given * 3 {
                 // Looked at for too short a time, it delivered little only because nothing was under way before.
                 let carries = if self.took < 3 * LOOK { carries.max(self.rate * 8 / 10) } else { carries };
                 let same = now.saturating_sub(self.full) <= WEIGHED * LOOK;
@@ -233,22 +252,30 @@ impl State {
                 let known = self.top > 0 && now.saturating_sub(self.full) < REMEMBERED;
                 self.rate += (self.rate / if self.top == 0 { 4 } else if !known { 12 } else if self.rate < self.top * 9 / 10 { 6 } else { 60 }).max(1);
             }
-            self.rate = self.rate.clamp(LEAST.min(budget), budget);
+            let runs = 1 + self.waiting.iter().filter(|waiter| waiter.until >= now && waiter.turn != Turn::Last as usize).count() as u64;
+            let kept = (runs * NEEDS).min(self.whole * 1_000 * MILLI / self.took.max(1) / 2).max(LEAST);
+            self.rate = self.rate.clamp(kept.min(budget), budget);
             let less = |whole: u64| whole * (WEIGHED - 1) / WEIGHED;
-            (self.given, self.delivered, self.took) = (less(self.given), less(self.delivered), less(self.took));
+            (self.given, self.delivered, self.whole, self.took) = (less(self.given), less(self.delivered), less(self.whole), less(self.took));
         }
-        (self.looked, self.over) = (now, None);
+        (self.looked, self.sent, self.over) = (now, sent, None);
     }
 }
 
-/// What tells the line this computer is on from another: the way out its kernel uses first, its interface and its next hop.
-fn line() -> u64 {
+/// What tells the line this computer is on from another, the way out its kernel uses first, its interface and its next hop; and the
+/// bytes sent on that interface, 0 where none is read.
+fn line() -> (u64, u64) {
     let routes = std::fs::read_to_string("/proc/net/route").unwrap_or_default();
     let out = routes.lines().map(|line| line.split_whitespace().collect::<Vec<_>>()).filter(|line| line.get(1) == Some(&"00000000"));
     let first = out.min_by_key(|line| line.get(6).and_then(|metric| metric.parse::<u64>().ok()));
     let mut told = std::hash::DefaultHasher::new();
-    first.map(|line| (line[0].to_owned(), line[2].to_owned())).hash(&mut told);
-    told.finish()
+    first.as_ref().map(|line| (line[0].to_owned(), line[2].to_owned())).hash(&mut told);
+    let sent = first.and_then(|line| {
+        let counts = std::fs::read_to_string("/proc/net/dev").ok()?;
+        let of = counts.lines().find_map(|counted| counted.trim_start().strip_prefix(line[0])?.strip_prefix(':'))?;
+        of.split_whitespace().nth(8)?.parse().ok()
+    });
+    (told.finish(), sent.unwrap_or(0))
 }
 
 fn now() -> u64 {
@@ -268,9 +295,12 @@ impl Budget {
         Self { path: folder.join("uploads.json"), limit: (kbit * 1_000 / 8).max(1) }
     }
 
-    /// Waits until some of `sender`'s `bytes` may leave; how many.  A budget nobody can read holds nobody back.
-    pub fn take(&self, sender: &mut Sender, bytes: usize) -> usize {
+    /// Waits until some of `sender`'s `bytes` may leave; how many, none once nobody `wants` them.  A budget nobody can read holds nobody back.
+    pub fn take(&self, sender: &mut Sender, bytes: usize, wants: impl Fn() -> bool) -> usize {
         loop {
+            if !wants() {
+                return 0;
+            }
             match self.with(|state| state.take(sender, bytes, self.limit, now())) {
                 Ok(Err(wait)) => std::thread::sleep(wait),
                 Ok(Ok(granted)) => return granted,
@@ -291,10 +321,10 @@ impl Budget {
     }
 
     pub fn heard(&self, place: &str, trip: u64, moved: (u64, u64)) {
-        let line = line();
+        let (line, sent) = line();
         let _ = self.with(|state| {
             state.on(line);
-            state.heard(place, trip, moved, self.limit, now());
+            state.heard(place, trip, moved, sent, self.limit, now());
         });
     }
 
@@ -422,13 +452,61 @@ mod tests {
         state.settle(12_500, now);
         state.next = now + 60 * SECOND;
         let mut new = Sender { opens: OPENS, ..sender(Turn::Agents, 7, now) };
-        assert_eq!([1_800, 80, 10_000].map(|bytes| state.take(&mut new, bytes, 12_500, now)), [Ok(1_800), Ok(80), Ok(OPENS - 1_880)]);
+        assert_eq!([1_800, 80, 30_000].map(|bytes| state.take(&mut new, bytes, 12_500, now)), [Ok(1_800), Ok(80), Ok(OPENS - 1_880)]);
         assert!(state.take(&mut new, 100, 12_500, now).is_err());
         new.spoke(Duration::from_millis(900));
         assert!(state.take(&mut new, 100, 12_500, now).is_err(), "a request going on is not one that begins");
         new.spoke(BEGINS);
         new.sent = now;
         assert_eq!(state.take(&mut new, 100, 12_500, now), Ok(100));
+    }
+
+    #[test]
+    fn the_head_of_a_request_never_waits_for_the_runs_beside_it() {
+        // What the CLI sends before its server can read the head: a handshake, then a whole record, the head at its start (read of
+        // 2.1.358: 1,488 + 6 + 74 + 16,406 bytes).  2026-12-27: closed after 15 s with 17,963 of them there.
+        let (mut state, now) = (State::default(), 1_000 * SECOND);
+        state.settle(100_000, now);
+        state.next = now + 60 * SECOND;
+        for (silence, head) in [(Duration::ZERO, 17_974), (BEGINS, 16_406)] {
+            let mut run = Sender { opens: OPENS, ..sender(Turn::Agents, 7, now) };
+            run.spoke(silence);
+            let mut left: usize = head;
+            while left > 0 {
+                left -= state.take(&mut run, left.min(8 * 1024), 100_000, now).unwrap_or_else(|wait| panic!("{left} bytes wait {wait:?}"));
+            }
+        }
+    }
+
+    #[test]
+    fn runs_that_open_together_silence_none_under_way() {
+        let (mut state, start) = (known(LEAST), 1_000 * SECOND);
+        let mut run = sender(Turn::Agents, 1, start);
+        for id in 0..20 {
+            state.take(&mut Sender { opens: OPENS, ..sender(Turn::Agents, 10 + id, start) }, OPENS, LIMIT, start).unwrap();
+        }
+        let mut at = start;
+        while let Err(wait) = state.take(&mut run, 8 * 1024, LIMIT, at) {
+            at += wait.as_nanos() as u64;
+        }
+        assert!(at - start < 12 * SECOND, "silent for {} s", (at - start) / SECOND);
+    }
+
+    #[test]
+    fn others_that_fill_the_line_leave_each_run_what_its_request_needs() {
+        // Trips of a second and a half whatever the runs send: another program's bytes wait in a line that carries `whole`.
+        for (runs, whole, kept) in [(8, 100_000, 8 * NEEDS), (3, 100_000, 3 * NEEDS), (8, 30_000, 15_000), (8, 4_000, LEAST)] {
+            let (mut state, mut at) = (known(LIMIT), 1_000 * SECOND);
+            state.heard("vendor", 16_000, (0, 0), 1, LIMIT, at);
+            for tenths in 1..1_200 {
+                at += SECOND / 10;
+                state.waiting = (1..runs).map(|id| Waiter { id, turn: Turn::Agents as usize, sent: at, until: at + SECOND }).collect();
+                let given = state.rate / 10;
+                // Some of what they send arrives late, as on any line that loses.
+                state.heard("vendor", 1_500_000, (given, given * (tenths % 3) / 2), 1 + whole / 10 * tenths, LIMIT, at);
+            }
+            assert!((kept * 9 / 10..=kept * 11 / 10).contains(&state.rate), "{runs} runs on {whole}: {} bytes a second", state.rate);
+        }
     }
 
     /// A line of `carries` bytes a second whose trips take `trip` microseconds and vary by `sway`, sent what the state lets go for
@@ -442,7 +520,7 @@ mod tests {
             let there = waits + given;
             let left = there.min(carries / 10);
             waits = there - left;
-            state.heard("vendor", trip + at % 7 * sway / 6 + waits * 1_000_000 / carries, (given, left), budget, *from);
+            state.heard("vendor", trip + at % 7 * sway / 6 + waits * 1_000_000 / carries, (given, left), *from / SECOND * carries, budget, *from);
             if at > seconds * 5 {
                 most = most.max(waits);
             }
@@ -466,6 +544,22 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_line_is_not_full_of_one_piece() {
+        // 150 kbit/s, 16 ms away when idle: each piece of 8 kB is 0.44 s on it, and the last one is always under way.
+        let (mut state, mut at, carries) = (known(LEAST), 1_000 * SECOND, 18_750);
+        state.heard("vendor", 16_000, (0, 0), 0, LIMIT, at);
+        let mut waits = 0;
+        for _ in 0..600 {
+            at += SECOND / 10;
+            let there = waits + state.rate / 10;
+            let left = there.min(carries / 10);
+            waits = there - left;
+            state.heard("vendor", 16_000 + (waits + 8_192) * 1_000_000 / carries, (state.rate / 10, left), 0, LIMIT, at);
+        }
+        assert!(state.rate > carries * 6 / 10 && waits < carries * 2, "{} bytes a second, {waits} wait", state.rate);
+    }
+
+    #[test]
     fn a_line_whose_delay_wanders_by_itself_is_not_a_full_one() {
         let (mut state, mut at, mut least) = (State::default(), 1_000 * SECOND, u64::MAX);
         for step in 0..200 {
@@ -473,7 +567,7 @@ mod tests {
             for _ in 0..15 {
                 at += SECOND / 10;
                 let given = state.rate.max(1) / 10;
-                state.heard("vendor", trip, (given, given), 50_000, at);
+                state.heard("vendor", trip, (given, given), 0, 50_000, at);
             }
             if step > 100 {
                 least = least.min(state.rate);
@@ -512,7 +606,7 @@ mod tests {
         let held = File::open(&budget.path).unwrap();
         flock(&held, FlockOperation::LockExclusive).unwrap();
         let (started, mut who) = (Instant::now(), sender(Turn::Agents, 1, now()));
-        assert_eq!(budget.take(&mut who, 5_000), 5_000);
+        assert_eq!(budget.take(&mut who, 5_000, || true), 5_000);
         assert!((HELD..HELD * 5).contains(&started.elapsed()), "{:?}", started.elapsed());
     }
 

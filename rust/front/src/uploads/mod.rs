@@ -146,9 +146,10 @@ impl Resident for Through {
             return ExitCode::FAILURE;
         };
         let _ = server.set_nodelay(true);
+        resends_steadily(&server);
         let Ok(mut back) = server.try_clone() else { return ExitCode::FAILURE };
         std::thread::spawn(move || {
-            let _ = up(&budget(self.kbit), self.turn, &[], &mut std::io::stdin().lock(), &mut server, &self.place);
+            let _ = up(&budget(self.kbit), self.turn, &[], &mut std::io::stdin().lock(), &mut server, &self.place, || true);
             let _ = server.shutdown(Shutdown::Write);
         });
         // Not `io::stdout`: it holds a line back until its end.
@@ -194,6 +195,23 @@ fn unanswered(link: &TcpStream) -> Option<u64> {
     // SAFETY: SIOCOUTQ (`TIOCOUTQ`) writes one int, into a live one, of a live descriptor.  Neither std nor rustix reads it of a socket.
     let asked = unsafe { libc::ioctl(link.as_raw_fd(), libc::TIOCOUTQ, std::ptr::from_mut(&mut waits)) };
     (asked == 0).then(|| u64::try_from(waits).ok())?
+}
+
+/// The longest a lost packet waits to be sent again, in milliseconds, and how the kernel names it (6.15 and later; `libc` has no name yet).
+const RESENT_WITHIN_MS: libc::c_int = 3_000;
+const TCP_RTO_MAX_MS: libc::c_int = 44;
+
+/// What `link` loses is sent again at a steady pace, not each time after twice as long: paced, it has too few packets under way for
+/// their answers to tell a loss, and on a line that loses a quarter four in a row leave its server 15 s without a word.  An older
+/// kernel does so only of a link with less than four packets under way.
+fn resends_steadily(link: &TcpStream) {
+    use std::os::fd::AsRawFd;
+    for (named, value) in [(libc::TCP_THIN_LINEAR_TIMEOUTS, 1), (TCP_RTO_MAX_MS, RESENT_WITHIN_MS)] {
+        let size = std::mem::size_of_val(&value) as libc::socklen_t;
+        // SAFETY: the kernel reads one int, a live one, for a live descriptor.  Neither std nor rustix sets these two.  Refused, the link is as
+        // any other.
+        unsafe { libc::setsockopt(link.as_raw_fd(), libc::IPPROTO_TCP, named, std::ptr::from_ref(&value).cast(), size) };
+    }
 }
 
 /// The round trip of `link`'s last bytes as the kernel measures it, in microseconds.
