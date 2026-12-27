@@ -13,6 +13,7 @@ from galaius.agents import providers as agent_providers
 from galaius.agents.transport.events import AgentEvent
 from galaius.agents.run import run_agent
 from galaius.agents import registry as reg
+from galaius.host import person_desktop
 from galaius.isolation.fence import FenceSpec, available
 import logging
 
@@ -103,8 +104,10 @@ class Runs(Events, MachineFile):
                 raise RuntimeError("agent completed without a text result")
             return result
         finally:
+            # The desktop found while this step ran (`Upkeep._sees_screen`) stays.
+            desktop = {name: os.environ[name] for name in person_desktop.SESSION if name in os.environ}
             os.environ.clear()
-            os.environ.update(original_environment)
+            os.environ.update({**desktop, **original_environment})
 
     def _agent_fence(self, config: MachineConfig) -> FenceSpec | None:
         """What a workflow's agent step is fenced by (its levels, starting in the working directory,

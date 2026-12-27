@@ -182,9 +182,12 @@ class Upkeep(Runs):
 
     @staticmethod
     def _sees_screen() -> bool:
-        """Whether this computer has a screen to share now, its owner's desktop joined first."""
-        person_desktop.join(os.environ)
-        return FrameGrabber.possible()
+        """Whether this computer has a screen to share now, its owner's desktop joined first and left again when it shows none."""
+        filled = person_desktop.join(os.environ)
+        if not (seen := FrameGrabber.possible()):
+            for name in filled:
+                os.environ.pop(name, None)
+        return seen
 
     async def _present(self, config: MachineConfig) -> None:
         """What the tray icon shows (`galaius.machine.presence`), written whenever it changed by the runner holding the
