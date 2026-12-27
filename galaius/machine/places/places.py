@@ -5,8 +5,9 @@ level applies at once, either way; whatever the server signs, a widening never o
 itself, anything outside it, a hidden name or a credential store (`PlaceMap.web_refusal`): those
 open only here (`galaius machine places`). Browsing from the web lists folder names inside the home
 folder, within a page budget; file names and the rest only while the owner switched it on here
-(`galaius machine browse on`). A review of staged writes can be read or dropped from the web; only
-the PC accepts one.
+(`galaius machine browse on`). A review of staged writes can be read, dropped or accepted from the
+web (`PlaceDesk.keep`); one the web cannot show whole, one holding files that run later by themselves
+and one in a folder the web may not open are accepted only here.
 
 Every change, refusal, browse page and review outcome lands in the PC's own append-only
 `places.log` with its digest; the server's audit keeps the digest only."""
@@ -18,8 +19,8 @@ from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from galaius_core import (
-    MachineAgentAnswer, MachineAgentRequest, MachineFence, MachinePlaceReview, MachinePlacesView, PlaceBrowseRequest, PlaceCancelRequest,
-    PlaceDiscardRequest, PlaceLevel, PlaceLevelRequest, PlaceReviewRequest, PlaceReviewsRequest, PlacesRequest, StopActor,
+    MachineAgentAnswer, MachineAgentRequest, MachineFence, MachinePlaceReview, MachinePlacesView, PlaceAcceptRequest, PlaceBrowseRequest, PlaceCancelRequest,
+    PlaceDiscardRequest, PlaceLevel, PlaceLevelRequest, PlaceReviewRequest, PlaceReviewsRequest, PlacesRequest, ReviewRefused, StopActor,
 )
 
 from galaius_core.wire import fitted
@@ -101,12 +102,34 @@ class PlaceDesk:
 
     def accept(self, review_id: UUID, digest: str) -> MachinePlaceReview:
         """The owner, on this PC, applies one review whose digest he read (its folder must still be write-after-review)."""
-        config = self.runner.load()
-        place, places = self.runner.reviews.place(review_id), config.place_map()
-        if not places.project_place(place) and places.reach(split(place)) != "write_on_review":   # a project takes no level
-            raise PermissionError(f"{place} is no longer write-after-review here: discard this review")
-        review = self.runner.reviews.accept(review_id, digest, places.review_folder(place))
-        self._log("review", review_id=review_id, place=place, outcome="accepted", method="pc-confirm", files=len(review.files), digest=review.digest)
+        return self._apply(review_id, digest)
+
+    def keep(self, review_id: UUID, digest: str, initiator: UUID | None) -> MachinePlaceReview:
+        """The same from the web, for what it could show him whole, in a folder the web may open (`PlaceMap.web_refusal`)."""
+        try:
+            return self._apply(review_id, digest, web=True, initiator=initiator)
+        except PermissionError as refusal:
+            self._log("review", review_id=review_id, outcome="refused", method="web", reason=str(refusal), initiator_account=initiator, digest=digest)
+            raise
+
+    def _apply(self, review_id: UUID, digest: str, *, web: bool = False, initiator: UUID | None = None) -> MachinePlaceReview:
+        """One accept at a time, under the machine-file lock: a level narrowed meanwhile wins."""
+        applied: list[MachinePlaceReview] = []
+
+        def apply(config: "MachineConfig") -> "MachineConfig":
+            place, places = self.runner.reviews.place(review_id), config.place_map()
+            if not places.project_place(place):   # a project takes no level
+                if places.reach(split(place)) != "write_on_review":
+                    raise ReviewRefused("folder_closed", f"{place} is no longer write-after-review here: discard this review")
+                if web and (said := places.web_refusal(split(place))) is not None:
+                    raise ReviewRefused("pc_only", said)
+            applied.append(self.runner.reviews.accept(review_id, digest, places.review_folder(place), web=web))
+            return config
+
+        self.runner.update(apply)
+        review = applied[0]
+        self._log("review", review_id=review_id, place=review.place, outcome="accepted", method="web" if web else "pc-confirm", files=len(review.files), digest=review.digest,
+                  **({"initiator_account": initiator} if web else {}))
         return review
 
     def answer(self, request: MachineAgentRequest) -> MachineAgentAnswer:
@@ -130,8 +153,11 @@ class PlaceDesk:
                 return MachineAgentAnswer(request_id=request.id, reviews=reviews.list()[-100:])
             case PlaceReviewRequest():
                 place = reviews.place(request.review_id)
-                review, lines = reviews.read(request.review_id, config.place_map().review_folder(place))
-                return MachineAgentAnswer(request_id=request.id, reviews=(review,), lines=lines)
+                review, lines, following = reviews.read(request.review_id, config.place_map().review_folder(place), after=request.after)
+                return MachineAgentAnswer(request_id=request.id, reviews=(review,), lines=lines, cursor=following, truncated=following is not None)
+            case PlaceAcceptRequest():
+                review = self.keep(request.review_id, request.digest, initiator)
+                return MachineAgentAnswer(request_id=request.id, detail="accepted", digest=review.digest)
             case PlaceDiscardRequest():
                 review = reviews.discard(request.review_id)
                 self._log("review", review_id=request.review_id, place=review.place, outcome="discarded", method="web", initiator_account=initiator, digest=review.digest)

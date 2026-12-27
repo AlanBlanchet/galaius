@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from galaius_core import ReviewRefused
 
 from galaius.machine.places.place_reviews import PlaceReviews
 
@@ -153,5 +154,93 @@ def test_a_review_lists_what_runs_later_first_and_says_what_it_drops(folder: Pat
     (tree / ".git" / "HEAD").write_text("ref: refs/heads/other\n")
     [review] = reviews.list()
     assert review.files[0].path == ".githooks/pre-commit" and "1 change inside .git" in review.reason
-    _, lines = reviews.read(review_id, folder, limit=None)
+    _, lines, _ = reviews.read(review_id, folder, limit=None)
     assert "+evil" in lines
+
+
+def test_a_long_review_is_read_whole_page_by_page(folder: Path, reviews: PlaceReviews) -> None:
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    (tree / "long.txt").write_text("".join(f"line {number}\n" for number in range(25)))
+    pages, after = [], 0
+    while after is not None:
+        review, lines, after = reviews.read(review_id, folder, limit=10, after=after)
+        assert review.whole and len(lines) <= 10
+        pages += lines
+    assert pages == list(reviews.read(review_id, folder, limit=None)[1]) and "+line 24" in pages
+    assert reviews.accept(review_id, review.digest, folder, web=True).digest == review.digest and (folder / "long.txt").exists()
+
+
+@pytest.mark.parametrize(("name", "content", "reason"), [("wide.txt", b"x" * 3000, "not_whole"), (".claude/settings.json", b"{}", "runs_by_itself"), ("sub/CLAUDE.md", b"do", "runs_by_itself"),
+                                                         (".gitmodules", b"[submodule]", "runs_by_itself")])
+def test_the_web_never_accepts_what_it_cannot_show_or_what_runs_later(folder: Path, reviews: PlaceReviews, name: str, content: bytes, reason: str) -> None:
+    review_id = reviews.stage_file("notes", folder, tuple(name.split("/")), content, origin="workflow", run_id=uuid4())
+    review, _, _ = reviews.read(review_id, folder)
+    assert (review.whole, review.runs_by_itself) == (reason != "not_whole", reason == "runs_by_itself")
+    with pytest.raises(ReviewRefused) as refused:
+        reviews.accept(review_id, review.digest, folder, web=True)
+    assert refused.value.refusal.reason == reason and not (folder / name).exists()
+    reviews.accept(review_id, review.digest, folder)   # the PC still does
+    assert (folder / name).read_bytes() == content
+
+
+def test_too_many_files_are_never_accepted_from_the_web(folder: Path, reviews: PlaceReviews, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(PlaceReviews, "LISTED", 2)
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    _agent_edits(tree)
+    review, _, _ = reviews.read(review_id, folder)
+    assert review.whole is False and review.truncated and len(review.files) == 2
+    with pytest.raises(ReviewRefused, match="too long"):
+        reviews.accept(review_id, review.digest, folder, web=True)
+
+
+def test_what_is_shown_is_what_the_digest_covers(folder: Path, reviews: PlaceReviews, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lines come from the bytes the digest was computed from, never from a second read of the copy."""
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    (tree / "a.txt").write_text("read text")
+    real = PlaceReviews._diff
+
+    def swapped(self, manifest, where):
+        (tree / "a.txt").write_text("swapped")
+        return real(self, manifest, where)
+    monkeypatch.setattr(PlaceReviews, "_diff", swapped)
+    assert "+read text" in reviews.read(review_id, folder)[1]
+
+
+def test_a_link_in_the_folder_never_shows_the_file_it_leads_to(folder: Path, reviews: PlaceReviews, tmp_path: Path) -> None:
+    (tmp_path / "secret").write_text("outside the folder")
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    _agent_edits(tree)
+    (folder / "a.txt").unlink()
+    (folder / "a.txt").symlink_to(tmp_path / "secret")
+    assert not any("outside the folder" in line for line in reviews.read(review_id, folder)[1])
+
+
+def test_binary_deleted_and_rewrapped_files_are_each_named(folder: Path, reviews: PlaceReviews) -> None:
+    (folder / "ends.txt").write_bytes(b"one\ntwo\n")
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    (tree / "old.txt").unlink()
+    (tree / "logo.png").write_bytes(b"\x89PNG\xff\xfe")
+    (tree / "ends.txt").write_bytes(b"one\r\ntwo\r\n")
+    review, lines, _ = reviews.read(review_id, folder)
+    assert {(item.path, item.change, item.size, item.binary) for item in review.files} == {("old.txt", "deleted", 3, False), ("logo.png", "added", 6, True), ("ends.txt", "changed", 10, False)}
+    assert "Line endings of ends.txt changed" in lines and "Binary file logo.png added" in lines
+
+
+def test_an_accept_cut_halfway_is_finished_by_the_next(folder: Path, reviews: PlaceReviews, monkeypatch: pytest.MonkeyPatch) -> None:
+    import galaius.machine.places.place_reviews as module
+    review_id, tree = reviews.stage_copy("notes", folder, origin="agent", run_id=None)
+    _agent_edits(tree)
+    [seen] = reviews.list()
+    real, wrote = module.write_plain, []
+
+    def full(pinned, name, content):
+        if wrote:
+            raise OSError("no space left")
+        wrote.append(name)
+        real(pinned, name, content)
+    monkeypatch.setattr(module, "write_plain", full)
+    with pytest.raises(OSError, match="no space"):
+        reviews.accept(review_id, seen.digest, folder)
+    monkeypatch.setattr(module, "write_plain", real)
+    reviews.accept(review_id, seen.digest, folder)
+    assert (folder / "a.txt").read_text() == "alpha, edited" and (folder / "drafts" / "c.txt").read_text() == "gamma" and not (folder / "old.txt").exists()

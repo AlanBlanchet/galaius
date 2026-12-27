@@ -109,16 +109,38 @@ def test_browsing_lists_folder_names_and_file_names_only_with_the_pcs_opt_in(run
     assert {entry["name"] for entry in _ask(runner, "place_browse", path="notes")["browse"]} == {"todo.txt"}
 
 
-def test_a_review_is_read_and_dropped_from_the_web_never_accepted(runner: MachineRunner, home: Path, logged: list[dict]) -> None:
+def test_a_review_is_read_and_dropped_from_the_web(runner: MachineRunner, home: Path, logged: list[dict]) -> None:
     review_id = runner.reviews.stage_file("notes", home / "notes", ("todo.txt",), b"buy oat milk", origin="workflow", run_id=uuid4())
     [listed] = _ask(runner, "place_reviews")["reviews"]
     assert listed["state"] == "ready" and listed["files"] == [{"path": "todo.txt", "change": "changed", "size": 12}]
     read = _ask(runner, "place_review", review_id=str(review_id))
     assert "+buy oat milk" in read["lines"]
-    with pytest.raises(ValidationError):
-        MACHINE_AGENT_REQUESTS.validate_python({"op": "place_accept"})
     _ask(runner, "place_discard", review_id=str(review_id))
     assert runner.reviews.list() == () and (home / "notes" / "todo.txt").read_text() == "buy milk"
+
+
+def test_a_review_is_kept_from_the_web_by_the_digest_read_there(runner: MachineRunner, home: Path, logged: list[dict]) -> None:
+    runner.update(lambda config: config.with_place("notes", "write_on_review"))
+    review_id = runner.reviews.stage_file("notes", home / "notes", ("todo.txt",), b"buy oat milk", origin="workflow", run_id=uuid4())
+    [read] = _ask(runner, "place_review", review_id=str(review_id))["reviews"]
+    refused = _ask(runner, "place_accept", review_id=str(review_id), digest="0" * 64)
+    assert refused["refusal"] == {"kind": "review", "reason": "digest"} and (home / "notes" / "todo.txt").read_text() == "buy milk"
+    kept = _ask(runner, "place_accept", review_id=str(review_id), digest=read["digest"])
+    assert kept["digest"] == read["digest"] and (home / "notes" / "todo.txt").read_text() == "buy oat milk"
+    assert _ask(runner, "place_accept", review_id=str(review_id), digest=read["digest"])["refusal"]["reason"] == "gone"
+    assert [(entry["method"], entry["outcome"]) for entry in logged if entry.get("op") == "review"] == [("web", "refused"), ("web", "accepted"), ("web", "refused")]
+
+
+@pytest.mark.parametrize(("level", "outside", "reason"), [("write", False, "folder_closed"), ("hidden", False, "folder_closed"), ("write_on_review", True, "pc_only")])
+def test_the_web_keeps_nothing_in_a_folder_it_may_not_open(runner: MachineRunner, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str, outside: bool, reason: str) -> None:
+    review_id = runner.reviews.stage_file("notes", home / "notes", ("todo.txt",), b"buy oat milk", origin="workflow", run_id=uuid4())
+    [review] = runner.reviews.list()
+    runner.update(lambda config: config.with_place("notes", level))
+    if outside:
+        monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "elsewhere"))
+    assert _ask(runner, "place_accept", review_id=str(review_id), digest=review.digest)["refusal"]["reason"] == reason
+    assert (home / "notes" / "todo.txt").read_text() == "buy milk" and len(runner.reviews.list()) == 1
 
 
 def test_a_machine_file_from_before_levels_keeps_its_folders_as_sandboxes(runner: MachineRunner) -> None:

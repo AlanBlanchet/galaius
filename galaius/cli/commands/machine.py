@@ -160,7 +160,7 @@ def machine_review(review: str, *, accept: str | None = None, discard: bool = Fa
         print(json.dumps({"discarded": str(found.id)}))
         return
     manifest = runner.reviews.manifest(found.id)
-    _, lines = runner.reviews.read(found.id, config.place_map().review_folder(found.place), limit=None)
+    _, lines, _ = runner.reviews.read(found.id, config.place_map().review_folder(found.place), limit=None)
     print("Files (what an editor, git or an agent runs later comes first):")
     print("\n".join(f"  {change:8} {key}" for key, change, _, _ in manifest.entries))
     print("\n".join(lines))
