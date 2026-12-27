@@ -5,13 +5,11 @@ motion); the capture-error types stay here beside :meth:`DesktopWindow.capture`.
 
 import asyncio
 import io
-import json
-import os
 import logging
 import re
 import subprocess
 import tempfile
-from pathlib import Path
+import time
 from typing import Self
 
 from PIL import Image, ImageChops
@@ -19,6 +17,7 @@ from pydantic import BaseModel, PrivateAttr, computed_field
 
 from galaius.desktop.coords import CoordTransform
 from galaius.desktop.cursor import Cursor
+from galaius.desktop.pixels import Unreadable, WindowPixels, WindowVideo
 from galaius.desktop.video import _ffmpeg_grab_args, _VideoSession
 from galaius.desktop.screen.held import HeldScreen
 from galaius.desktop.input import MULTI_CLICK_GAP_MS, to_xdotool_key
@@ -28,7 +27,7 @@ from galaius.browser.state import Element, InteractiveElement
 
 _log = logging.getLogger("galaius")
 # Live record sessions for real-display (`:0`) window targets, keyed by wid (see #61/#62).
-_LOCAL_VIDEO_SESSIONS: dict[int, _VideoSession] = {}
+_LOCAL_VIDEO_SESSIONS: dict[int, _VideoSession | WindowVideo] = {}
 _MIN_AREA = 500
 _FOCUS_DELAY = 0.05
 _TYPE_DELAY_MS = 12
@@ -264,25 +263,6 @@ class DesktopWindow(BaseModel):
             f"  {w.name} ({w.w}x{w.h}, wid:{w.wid})" for w in sorted(windows, key=lambda w: w.name)
         )
 
-    def _raise_window(self) -> None:
-        """Bring this window to the front and focus it (xdotool, best-effort) before capture or
-        record. Without this a window the user moved or buried hands back occluded pixels — the
-        bug that made a consumer abandon galaius and raise windows by hand. No-op for screen
-        targets (no window) and the nested backend (isolated, nothing can occlude), and while this
-        computer asks its owner something: nothing takes the front from that question."""
-        if self._backend is not None or HeldScreen.asking():
-            return
-        try:
-            subprocess.run(
-                ["xdotool", "windowactivate", "--sync", str(self.wid)],
-                check=False,
-                timeout=5,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        except (FileNotFoundError, subprocess.SubprocessError):
-            pass  # raising is best-effort; capture still attempts
-
     def capture(self) -> bytes:
         if self.is_screen:
             if self._backend is None:
@@ -290,64 +270,29 @@ class DesktopWindow(BaseModel):
             return self._backend.capture_region(self.x, self.y, self.w, self.h)
         if self._backend is not None:
             return self._backend.capture_window(self.name)
-        self._raise_window()  # a moved/buried window must come to the front first
+        # Its own pixels, covered or not: looking never raises a window of the person's display, nor moves their focus or pointer.
         try:
-            img = subprocess.check_output(["maim", "-i", str(self.wid)], timeout=10)
-        except subprocess.CalledProcessError:
-            # A window that is genuinely GONE does not grab black — the grab FAILS. Killing a
-            # real window and capturing it is what showed this: every actual dead-window case
-            # lands here rather than on the uniform-colour path below, and what reached the
-            # agent was a raw traceback naming a numeric window id and nothing else.
-            raise unreadable_window_error(self.name, self.wid) from None
-        if _is_blank_png(img):
-            # window-id capture of a hardware-accelerated surface can come back blank; retry by
-            # geometry (reads the framebuffer region) — recovers non-GPU cases.
-            geom = self._geometry_now()
-            if geom:
-                try:
-                    img = subprocess.check_output(["maim", "-g", geom], timeout=10)
-                except subprocess.SubprocessError:
-                    pass
-        if _is_blank_png(img):
-            # Still uniform → an X screen-grab genuinely can't read this surface. Don't hand back a
-            # black image the model will misread as a broken UI; say what it is and how to capture it.
+            with WindowPixels(self.wid) as pixels:
+                picture = pixels.frame()
+        except Unreadable as unread:
+            raise self._unread(unread) from None
+        out = io.BytesIO()
+        picture.save(out, format="PNG", compress_level=1)
+        if _is_blank_png(out.getvalue()):
+            # Uniform → don't hand back a black image the model will misread as a broken UI; say what it is.
             raise blank_capture_error(self.name, self.wid)
-        return img
+        return out.getvalue()
 
-    def _geometry_now(self) -> str | None:
-        """Current on-screen geometry as ``WxH+X+Y`` (for region capture), via xdotool."""
-        try:
-            out = subprocess.check_output(
-                ["xdotool", "getwindowgeometry", "--shell", str(self.wid)],
-                text=True,
-                timeout=5,
-            )
-        except (FileNotFoundError, subprocess.SubprocessError):
-            return None
-        p = dict(ln.split("=", 1) for ln in out.strip().splitlines() if "=" in ln)
-        try:
-            return f"{p['WIDTH']}x{p['HEIGHT']}+{max(0, int(p['X']))}+{max(0, int(p['Y']))}"
-        except (KeyError, ValueError):
-            return None
-
-    def _grab_region(self) -> tuple[int, int, int, int]:
-        """Pixel region ``(w, h, x, y)`` to grab for video via ffmpeg x11grab. A screen/monitor
-        target uses its known geometry — it has no window, so querying xdotool for the synthetic
-        wid would fail (#3). A window target reads its current on-screen geometry from xdotool, so
-        a window the user moved still records correctly."""
-        if self.is_screen:
-            return self.w, self.h, max(0, self.x), max(0, self.y)
-        out = subprocess.check_output(
-            ["xdotool", "getwindowgeometry", "--shell", str(self.wid)], text=True, timeout=5
+    def _unread(self, unread: Unreadable) -> "CaptureError":
+        if unread.gone:
+            return unreadable_window_error(self.name, self.wid)
+        return CaptureError(
+            f"Could not read {self.name!r}: {unread}. galaius does not bring a window of this desktop forward to look at it: the "
+            f"person may be working there. An app started with launch_app has a screen of its own, always readable. {_SCREEN_FALLBACK}"
         )
-        p = dict(ln.split("=", 1) for ln in out.strip().splitlines() if "=" in ln)
-        return int(p["WIDTH"]), int(p["HEIGHT"]), max(0, int(p["X"])), max(0, int(p["Y"]))
 
     def _grab_display(self) -> str:
-        """The X display ffmpeg's x11grab records from: a screen target's own (the host backend's
-        ``display``), else the session this process runs in."""
-        if not self.is_screen:
-            return os.environ.get("DISPLAY", ":0")
+        """The X display ffmpeg's x11grab records a screen target from: the host backend's ``display``."""
         display = getattr(self._backend, "display", None)
         if display is None:
             raise CaptureError(
@@ -361,44 +306,9 @@ class DesktopWindow(BaseModel):
             # A sandbox window lives on the backend's display (:N), not :0 — record there, or every
             # frame is a black grab of the wrong display (#18). Mirrors capture()'s backend dispatch.
             return self._backend.capture_video(self.name, duration, fps)
-        self._raise_window()  # record the target window's own pixels, not whatever buried it
-        grab_w, grab_h, grab_x, grab_y = self._grab_region()
-
-        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
-            output_path = Path(f.name)
-
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-f",
-                    "x11grab",
-                    "-video_size",
-                    f"{grab_w}x{grab_h}",
-                    "-framerate",
-                    str(fps),
-                    "-i",
-                    f"{self._grab_display()}+{grab_x},{grab_y}",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast",
-                    "-t",
-                    str(duration),
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-vf",
-                    "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                    str(output_path),
-                ],
-                check=True,
-                capture_output=True,
-                timeout=duration + 10,
-            )
-            return output_path.read_bytes()
-        finally:
-            output_path.unlink(missing_ok=True)
+        recorder = self._recorder(fps)
+        time.sleep(duration)
+        return recorder.stop()
 
     def start_video(self, fps: int = 10) -> None:
         """Begin a non-blocking recording of this window — returns at once so the agent can drive
@@ -409,13 +319,19 @@ class DesktopWindow(BaseModel):
             return
         if self.wid in _LOCAL_VIDEO_SESSIONS:
             return  # idempotent — a second start while one is live is a no-op
-        self._raise_window()
-        grab_w, grab_h, grab_x, grab_y = self._grab_region()
+        _LOCAL_VIDEO_SESSIONS[self.wid] = self._recorder(fps)
+
+    def _recorder(self, fps: int) -> _VideoSession | WindowVideo:
+        """A recording begun now: a screen target's region off its display, a window's own pixels, covered or not."""
+        if not self.is_screen:
+            try:
+                return WindowVideo(self.wid, fps)
+            except Unreadable as unread:
+                raise self._unread(unread) from None
+        display = self._grab_display()
         with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
             out = f.name
-        _LOCAL_VIDEO_SESSIONS[self.wid] = _VideoSession(
-            _ffmpeg_grab_args(self._grab_display(), grab_x, grab_y, grab_w, grab_h, fps, out, duration=None), out
-        )
+        return _VideoSession(_ffmpeg_grab_args(display, max(0, self.x), max(0, self.y), self.w, self.h, fps, out, duration=None), out)
 
     def stop_video(self) -> bytes | None:
         """Stop the session started by :meth:`start_video` and return its mp4 bytes, or None if none

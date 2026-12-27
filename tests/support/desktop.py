@@ -7,7 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from PIL import Image
+
 from galaius.desktop.backend import DesktopBackend
+from galaius.desktop.pixels import Unreadable
 from galaius.desktop.window import DesktopWindow
 from galaius.desktop.nested import NestedBackend
 
@@ -57,6 +60,24 @@ def desktop_window(
     if backend is not None:
         win._backend = backend
     return win
+
+
+def own_pixels(monkeypatch, shown: Image.Image | Unreadable) -> None:
+    """Every window of the person's display reads as ``shown``: its picture, or why it has none."""
+    class Fake:
+        def __init__(self, wid: int, display: str | None = None) -> None: ...
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_: object) -> None: ...
+
+        def frame(self) -> Image.Image:
+            if isinstance(shown, Unreadable):
+                raise shown
+            return shown
+
+    monkeypatch.setattr("galaius.desktop.window.WindowPixels", Fake)
 
 
 def bare_nested_backend(display: str | None = ":88", size: tuple[int, int] = (400, 400)) -> NestedBackend:

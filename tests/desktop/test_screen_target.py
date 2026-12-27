@@ -90,45 +90,6 @@ def test_window_input_unaffected_uses_coordtransform():
     assert win._input_xy(10, 10) == win._to_xdotool(10, 10)  # window path unchanged
 
 
-def test_window_capture_grabs_by_window_id():
-    win = DesktopWindow(name="t", wid=123, x=0, y=0, w=10, h=10)
-    with patch("subprocess.run", return_value=MagicMock(returncode=0)), \
-         patch("subprocess.check_output", return_value=b"PNG") as co:
-        win.capture()
-    assert co.call_args.args[0] == ["maim", "-i", "123"]
-
-
-def _nonblank_png() -> bytes:
-    import io
-    from PIL import Image as PILImage
-
-    img = PILImage.new("RGB", (8, 8), "black")
-    img.putpixel((0, 0), (255, 255, 255))  # non-uniform → not treated as a blank GPU surface
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
-
-
-def test_capture_raises_window_before_grabbing(monkeypatch):
-    """A window the user moved or buried must be brought to the front before capture, or maim
-    grabs whatever occludes it. This is the consumer red flag: an agent had to xdotool-activate
-    by hand because galaius captured the wrong window."""
-    win = DesktopWindow(name="App", wid=4242, x=0, y=0, w=100, h=100)
-    order: list[str] = []
-    monkeypatch.setattr(
-        "subprocess.run",
-        lambda cmd, *a, **k: order.append(" ".join(map(str, cmd))) or MagicMock(returncode=0),
-    )
-    monkeypatch.setattr(
-        "subprocess.check_output",
-        lambda cmd, *a, **k: order.append(" ".join(map(str, cmd))) or _nonblank_png(),
-    )
-    win.capture()
-    raise_i = next(i for i, c in enumerate(order) if "windowactivate" in c and "4242" in c)
-    grab_i = next(i for i, c in enumerate(order) if c.startswith("maim"))
-    assert raise_i < grab_i, f"window must be raised before maim grabs it; order={order}"
-
-
 @pytest.mark.asyncio
 async def test_window_target_input_stays_window_relative(monkeypatch):
     """A real window keeps window-relative input (--window <wid>) — unchanged behaviour."""
@@ -162,47 +123,23 @@ def test_resolve_target_routes_screen_to_screen_builder(monkeypatch):
 #     xdotool for the geometry of the synthetic screen wid (which crashed with exit 1). ---
 
 
-def _run_capture_video(win):
-    """Run capture_video with ffmpeg/xdotool stubbed; return the ffmpeg argv it built."""
-    run_cmds: list[list[str]] = []
-
-    def fake_run(cmd, **k):
-        run_cmds.append(cmd)
-        return MagicMock(returncode=0)
-
-    def no_xdotool(cmd, *a, **k):
-        if cmd and cmd[0] == "xdotool":
-            raise AssertionError("a screen target must not query xdotool for geometry")
-        return "WIDTH=800\nHEIGHT=600\nX=10\nY=20\n"
-
-    with patch("subprocess.run", fake_run), \
-         patch("subprocess.check_output", no_xdotool):
-        win.capture_video(duration=1, fps=5)
-    return run_cmds[0]
-
-
 def test_capture_video_screen_target_uses_known_geometry(monkeypatch):
     mon = DesktopWindow.screen("screen:1", _Host())  # 1920x1080 at +2560,0
-    ff = _run_capture_video(mon)
+    started: list[list[str]] = []
+
+    class Session:
+        def __init__(self, args, out):
+            started.append(args)
+
+        def stop(self):
+            return b"MP4"
+
+    monkeypatch.setattr("galaius.desktop.window._VideoSession", Session)
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **k: pytest.fail("a screen target asks xdotool nothing"))
+    assert mon.capture_video(duration=0.01, fps=5) == b"MP4"
+    ff = started[0]
     assert "x11grab" in ff and "1920x1080" in ff
     assert ff[ff.index("-i") + 1] == ":0+2560,0"  # region origin = monitor origin
-
-
-def test_capture_video_window_target_still_queries_xdotool(monkeypatch):
-    """A window is recorded on the session's own display, not a hard-coded ``:0``."""
-    monkeypatch.setenv("DISPLAY", ":7")
-    win = DesktopWindow(name="App", wid=4242, x=0, y=0, w=100, h=100)
-    run_cmds: list[list[str]] = []
-
-    def fake_co(cmd, *a, **k):  # the window path DOES read live geometry from xdotool
-        assert cmd[:2] == ["xdotool", "getwindowgeometry"]
-        return "WIDTH=800\nHEIGHT=600\nX=10\nY=20\n"
-
-    with patch("subprocess.run", lambda c, **k: run_cmds.append(c) or MagicMock()), \
-         patch("subprocess.check_output", fake_co):
-        win.capture_video(duration=1, fps=5)
-    ff = next(c for c in run_cmds if c[0] == "ffmpeg")  # skip the pre-record window-raise
-    assert "800x600" in ff and ff[ff.index("-i") + 1] == ":7+10,20"
 
 
 # --- headless/dedicated env: target="nested[:title]" drives an app in the isolated sandbox,
