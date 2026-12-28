@@ -314,7 +314,8 @@ def test_a_run_of_a_role_holding_a_gift_is_told_it_in_its_first_tool_list_and_no
     main, _supervised, took = _told(OTHER, "main", monkeypatch)
     assert main[-1] == role_s.name and took < 1.0 and not McpAnnouncement.given_path(OTHER).exists(), "a role holding no gift: nothing asked, nothing waited for"
     assert sorted(set(server.listed)) == sorted([f"irp_{HIS}", f"irp_{HERS}"]) and LINKED_AS not in server.listed, "each on its own pass, never on this PC's token"
-    assert json.loads(McpAnnouncement.given_path(HIS).read_text())["tools"][0]["name"] == TOOL.name and McpAnnouncement.given_path(HIS).stat().st_mode & 0o077 == 0
+    assert json.loads(McpAnnouncement.given_path(HIS).read_text())["tools"][0]["name"] == TOOL.name
+    assert os.name == "nt" or McpAnnouncement.given_path(HIS).stat().st_mode & 0o077 == 0   # a mode is POSIX
     nobody, _supervised, took = _told(None, "director", monkeypatch)
     assert nobody[-1] == role_s.name and took < 1.0, "outside a run: nothing of any run"
     server.server.shutdown()
