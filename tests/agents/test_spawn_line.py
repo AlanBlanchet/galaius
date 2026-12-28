@@ -102,18 +102,35 @@ def test_a_run_shares_its_place_with_its_first_child_one_level_only(at_work, sta
     assert line.describe(grandchild.run_id).endswith(STUCK)  # the one place's team waits on its own grandchild
 
 
-def test_a_word_asked_beside_the_work_leaves_that_work_the_place_it_shares(at_work, started):
-    """Every place taken: a colleague's word asked first took the place its caller shares, and the specialist waited for it to end."""
+@pytest.mark.parametrize("known", [False, True], ids=["started", "sent to one already open"])
+def test_a_word_asked_beside_the_work_goes_after_that_work(at_work, started, monkeypatch, known):
+    """2026-12-29, every place taken: two directors asked their word stood in line before the specialist, which waited 87 s behind them."""
     line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
     director = at_work("director")
-    word = line.enter(_spawn(parent="director").model_copy(update={"yields": True}))
-    specialist = line.enter(_spawn(parent="director"))
-    assert (word.ahead, specialist.ahead) == (0, None) and line._turn(word.run_id) == "wait"
+    if known:
+        colleague = register_run(run_id="colleague", pid=None, parent_run_id="director")
+        monkeypatch.setattr(spawn_line.agent_queue, "items_locked", lambda _run: [SimpleNamespace(state="pending", message_id=f"{spawn_line.BESIDE}1", sender="director")])
+        with line.resuming(colleague) as admitted:
+            assert not admitted
+        word = "colleague"
+    else:
+        word = line.enter(_spawn(parent="director").model_copy(update={"yields": True})).run_id
+    order = lambda: [place.run_id for place in line._places_seen()]  # noqa: E731
+    specialist, other = line.enter(_spawn(parent="director")), line.enter(_spawn(parent="another"))
+    assert specialist.ahead is None, "it takes the place its director shares"
+    assert order() == [specialist.run_id, other.run_id, word], "and whatever else is asked goes ahead of a word"
     line.leave(specialist.run_id)
+    line.leave(other.run_id)
+    with line._places() as places:
+        places[:] = [place.model_copy(update={"asked_at": place.asked_at - spawn_line.OVERTAKE_SECONDS}) for place in places]
+    assert line.enter(_spawn(parent="another")).ahead == 1, "but not for ever"
     director.kill()
     director.wait()
-    assert line._turn(word.run_id) != "wait", "a place is free: its turn, like anyone's"
-    assert line.enter(_spawn(parent="nobody")).ahead is not None
+    if known:
+        with line.resuming(colleague) as admitted:
+            assert admitted, "a place is free: its turn"
+    else:
+        assert line._turn(word) != "wait"
 
 
 def test_two_directors_each_waiting_for_the_other_s_word_both_get_it_with_every_place_taken(at_work, started):
@@ -731,7 +748,7 @@ def test_a_spawn_goes_where_its_roles_instances_setting_says(at_work, monkeypatc
     _ended("lead", agent="main", session_id="s1", parent_run_id=None, cwd=str(tmp_path))
     _ended("mid", agent="tech-lead", session_id="s1", parent_run_id="lead", cwd=str(tmp_path))
 
-    def deliver(run_id, task, *, only_if_idle, turn, sender=None, for_run, across_conversations):
+    def deliver(run_id, task, *, only_if_idle, turn, sender=None, message_id=None, for_run, across_conversations):
         assert only_if_idle != reg.get_run(run_id).working() and turn.refusal(task, None) is None
         assert across_conversations == (instances != "many")
         sent.append(run_id)
