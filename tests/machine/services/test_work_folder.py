@@ -17,7 +17,7 @@ from galaius_core import SERVICE_FILES_OUT, ServiceRefused
 from galaius.isolation.fence import FenceSpec
 from galaius.machine.services.work import Handed, RunFolder, ServiceWork
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="a service runs on Linux only")
+pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a service runs on Linux only")
 PROJECT, SERVICE = UUID(int=7), "lib." + "ab" * 16
 PNG = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 4, 4) + b"\x08\x02\x00\x00\x00" + b"\x00" * 4 + struct.pack(">I", 0) + b"IEND" + b"\xaeB`\x82"
 JPG = b"\xff\xd8\xff\xe0" + b"\x00" * 20 + b"\xff\xd9"

@@ -1029,6 +1029,7 @@ def test_a_fence_trial_slow_on_a_loaded_pc_gets_a_second_longer_try(monkeypatch:
     assert waited == tried
 
 
+@bubblewrap
 def test_a_person_s_installed_services_read_as_empty_inside_whatever_level_opens_a_folder_above_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A service runs a stranger's code only inside its own fence: an agent with a shell, started in a folder that holds galaius's
     data, would otherwise find the installed program and start it itself, or reach the folder the service writes in (threat read
