@@ -57,7 +57,7 @@ from galaius.agents.providers import PROVIDERS, AgentProvider, DeniedTool, held_
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.isolation.fence import FenceSpec
-from galaius.host import person_desktop
+from galaius.host import person_desktop, person_session
 from galaius.config.place_rules import PLACE_RULES
 from galaius.host.paths import UserPaths
 from galaius.host.file_lock import LockTimeout, SoleHolder, exclusive
@@ -875,9 +875,12 @@ def participant_environment(environment: Mapping[str, str]) -> dict[str, str]:
     (a PC runner's) never sends it to read the default registry, where it finds no run and no message;
     its PATH reaching every agent program's own folder, which a service manager's PATH lacks; a CLI's held login only
     when it names that login's folder (`held_environment`: a child never inherits its parent's); no handle on the person's
-    screen, held for galaius's MCP server alone (`person_desktop`), whatever path launched it."""
+    screen, held for galaius's MCP server alone (`person_desktop`), whatever path launched it. Started by a process that
+    works for every run (`Caller.serve_none`), whose own environment is no caller's choice but what the session said when
+    the background service started, it names the key agent the session announces now (`person_session.key_agent`)."""
     override = os.environ.get(UserPaths.AGENTS_OVERRIDE)
     found = {**person_desktop.held(held_environment(environment)), "PATH": AgentProvider.search_path(environment.get("PATH", os.defpath))}
+    found = person_session.key_agent(found) if Caller.serves_none() else found
     return {**found, UserPaths.AGENTS_OVERRIDE: str(agents_dir())} if override else found
 
 

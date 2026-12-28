@@ -6,6 +6,9 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- An agent's turn started after the computer's session opened reaches the SSH key agent that session offers. Started at sign-in before the
+  session, Galaius kept handing its agents the earlier agent, which held no key: their `git fetch` over SSH was refused until Galaius was started again.
+
 - After a restart of the computer, Galaius finds its screen again: started at sign-in before the desktop, it never looked twice, so its icon did not
   offer « Screen sharing » and that screen could not be watched until Galaius was started again.
 - Desktop app on Linux: a browser tab hands back to the app again. After an update, the desktop said « No Apps Available » for `galaius://open`;
