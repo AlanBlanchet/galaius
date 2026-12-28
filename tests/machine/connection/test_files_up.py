@@ -77,6 +77,21 @@ def test_what_did_not_go_through_goes_at_a_later_look(server) -> None:
     assert FilesUp.sweep(server.link) == 0 and server.asked == 3, "sent once"
 
 
+def test_one_file_that_did_not_reach_galaius_stops_no_other(server, monkeypatch) -> None:
+    """2026-12-28: of twenty files told at once, one met a cut line and the nineteen after it waited for the next look."""
+    cut, *others = [kept(f"run-{number}", b"%PDF " + bytes([number])) for number in range(4)]
+    push, cuts = WorkspaceTransfers.push_file, [1]
+
+    def pushed(self, key, source):
+        if key == cut and cuts:
+            cuts.pop()
+            raise httpx.ConnectError("no route")
+        push(self, key, source)
+    monkeypatch.setattr(WorkspaceTransfers, "push_file", pushed)
+    assert FilesUp.sweep(server.link) == 3 and set(server.held) == set(others) and owed() == 1
+    assert FilesUp.sweep(server.link) == 1 and cut in server.held and owed() == 0
+
+
 def test_no_server_keeps_the_note_and_a_file_gone_drops_it(server) -> None:
     key = kept("run-1", DECK)
     nobody = SimpleNamespace(endpoint=lambda path: f"http://127.0.0.1:9{path}", authorization={}, machine_id=LINKED)

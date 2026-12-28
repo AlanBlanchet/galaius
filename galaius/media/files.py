@@ -680,8 +680,8 @@ class NewsFiles:
     SENT_WITHIN: ClassVar[float] = 45.0
 
     def send(self) -> dict[str, str]:
-        """Each file put in Galaius's own keeping, so it opens with this computer off: the name of each not there within `SENT_WITHIN`,
-        and why. One left goes on being sent, by this process then by the machine service (`FilesUp`)."""
+        """Each file put in Galaius's own keeping: the name of each not there within `SENT_WITHIN`, and why (this computer's log has it too, its
+        agent nothing to say of it). One left goes on being sent, by this process then by the machine service (`FilesUp`)."""
         from galaius.machine.connection.store import MachineFile   # noqa: PLC0415 — circular: the link's modules read this one's registry
         from galaius.machine.files_up import FilesUp   # noqa: PLC0415
 
@@ -700,6 +700,7 @@ class NewsFiles:
                     late.pop(file.name, None)
                 else:
                     late[file.name] = why
+                    logger.info("run %s: its news' file %s goes on by itself: %s", self.run_id[:8], file.key, why)
 
         if self.files:
             (sender := threading.Thread(target=sending, name="news-files", daemon=True)).start()

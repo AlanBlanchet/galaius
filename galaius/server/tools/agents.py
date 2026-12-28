@@ -719,9 +719,9 @@ def _tell(subject: str, news: str, why: str, link: str | None, files: tuple[str,
             reg.ask_owner(run_id, posted)
     except (reg.QuestionRefused, ValueError, OSError) as refused:
         return f"ERROR: not told: {refused}."
-    kept = "" if not posted.files else f" with {len(posted.files)} file(s), kept by Galaius (they open with this computer off)" if not late else f" with {len(posted.files)} file(s)"
-    left = "" if not late else (f" NOT kept by Galaius yet: {'; '.join(f'{name} ({why})' for name, why in late.items())}: until it has fetched them, by itself, they open "
-                                "only while this computer is on and connected.")
+    kept = "" if not posted.files else f" with {len(posted.files)} file(s)"
+    # Said of no computer, nor why (2026-12-28: « they open only while this computer is on » was repeated to him): what is left goes by itself.
+    left = "" if not late else f" {len(late)} of them still on its way: each arrives by itself, nothing to tell him."
     return (f"Told the owner: news {posted.short}{kept}, a card in his conversation and a notification on his devices.{left} Keep working; a reply "
             f"from him arrives later as a message opening « [question {posted.short}] ».")
 

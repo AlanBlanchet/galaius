@@ -30,6 +30,7 @@ class FilesUp:
     #: A file the server never took is let go after this long (its own reader still finds it on this computer).
     KEPT_SECONDS: ClassVar[float] = 7 * 24 * 3600.0
     ON_ITS_WAY: ClassVar[str] = "still being sent"
+    NOT_REACHED: ClassVar[str] = "Galaius was not reached"
     ANOTHERS: ClassVar[str] = "it is not a file of the account this computer is linked to"
 
     @staticmethod
@@ -61,7 +62,7 @@ class FilesUp:
             return str(refused)
         except (OSError, httpx.HTTPError) as error:
             logger.info("run %s: file %s not sent yet: %s: %s", run_id[:8], key, type(error).__name__, error)
-            return "Galaius was not reached"
+            return cls.NOT_REACHED
         finally:
             os.close(held)   # before the note goes: Windows removes no open file
         noted.unlink(missing_ok=True)
@@ -75,7 +76,8 @@ class FilesUp:
 
     @classmethod
     def sweep(cls, link: MachineConfig) -> int:
-        """Every file still owed, oldest first, until one does not go through: the line, or its hourly limit, is the next one's too. How many went."""
+        """Every file still owed, oldest first. One that did not reach Galaius (a cut in the line) stops no other; one Galaius refused ends the
+        look: the next would be too. How many went."""
         try:
             owed = sorted(cls.folder().iterdir(), key=lambda path: path.stat().st_mtime)
         except OSError:   # none was ever noted, or one was sent as this looked
@@ -101,5 +103,6 @@ class FilesUp:
                 logger.info("run %s: file %s is kept by Galaius", run_id[:8], key)
             elif why not in (cls.ON_ITS_WAY, cls.ANOTHERS):
                 logger.info("run %s: file %s waits for the next look: %s", run_id[:8], key, why)
-                break
+                if why != cls.NOT_REACHED:
+                    break
         return sent
