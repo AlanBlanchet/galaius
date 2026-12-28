@@ -1,3 +1,4 @@
+import faulthandler
 import os
 from pathlib import Path
 import shutil
@@ -8,6 +9,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from _pytest.faulthandler import fault_handler_stderr_fd_key
 
 # Set BEFORE any galaius module is imported: importing `galaius.runtime` loads the model
 # registry, which now asks a running Ollama daemon what it has. A unit test must never reach the
@@ -64,6 +66,35 @@ PLAYWRIGHT_BROWSERS = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(
 # provider keys reached every unit test for the rest of the run, so a test needing a configured
 # model passed on a developer computer and failed on every CI runner. Collection reads no one's file.
 UserConfig.PATH = Path(__file__).resolve().parents[1] / "out" / "tests" / "no-user-config" / "config.env"
+
+
+#: Seconds after which a test still running has every thread's stack written to the run's error stream: past every unit
+#: test's own limit (`timeout` in pyproject.toml, 240 s for the longest mark), so a test that only is slow writes nothing.
+STUCK_SECONDS = 300
+
+
+def _says_where_it_is_stuck(config: pytest.Config) -> None:
+    """Arms faulthandler's own thread, which needs neither the interpreter lock nor the limit of a test (pytest-timeout).
+    2026-12-28, twice: a Windows runner's test process answered nothing for 12 minutes and that limit said nothing: it
+    is dropped as soon as a test raises (so are pytest's own `faulthandler_timeout` dumps), a thread holding the
+    interpreter lock keeps its timer from running, and with a second try allowed nothing is printed before the teardown ends."""
+    if fault_handler_stderr_fd_key in config.stash:   # absent under `-p no:faulthandler`
+        faulthandler.dump_traceback_later(STUCK_SECONDS, file=config.stash[fault_handler_stderr_fd_key])
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    _says_where_it_is_stuck(item.config)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_exception_interact(node: pytest.Item | pytest.Collector) -> None:
+    _says_where_it_is_stuck(node.config)   # after the plugins that dropped theirs: the teardown and the second try stay watched
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish() -> None:
+    faulthandler.cancel_dump_traceback_later()   # the stream it writes to closes with the session
 
 
 @pytest.fixture(autouse=True)
