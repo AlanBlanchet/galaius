@@ -201,6 +201,22 @@ class McpAnnouncement(BaseModel):
             return
 
     @classmethod
+    def told(cls, run: str) -> tuple[GatewayToolWire, ...] | None:
+        """What was last written of run `run`'s given tools (`record_given`); None when nothing readable is."""
+        try:
+            return GatewayServed.model_validate_json(PRIVATE_FILES.read_text(cls.given_path(run))).tools
+        except (OSError, ValueError):
+            return None
+
+    @classmethod
+    def told_since(cls, run: str, seconds: float) -> bool:
+        """Whether that was written in the last `seconds`."""
+        try:
+            return time.time() - cls.given_path(run).stat().st_mtime < seconds
+        except (OSError, ValueError):
+            return False
+
+    @classmethod
     def given(cls, run: str, wait: float | None = None) -> tuple[GatewayToolWire, ...]:
         """What run `run` was given as its launcher wrote it (`record_given`), waited for `wait` seconds at most
         (`GatewayServed.GIVEN_WAIT`): the launcher reads it beside the run's start, and this may be asked first. None once

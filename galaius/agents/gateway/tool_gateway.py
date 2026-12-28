@@ -317,20 +317,27 @@ class ToolGateway(BaseModel):
         return listed.model_copy(update={"tools": tuple(tool.model_copy(update={"sends": None, "held": False}) for tool in listed.tools)})
 
     @classmethod
-    def ahead(cls, run_id: str) -> None:
-        """Beside a run's start, nothing waiting for it: its pass asked (`RunPasses.ahead`), then, for a role the server says
-        holds a gift, what the run was given, written for that run's own first tool list (`McpAnnouncement.record_given`: an
-        agent CLI keeps the first list it reads). Written with none when it could not be read, so that list waits no longer.
-        A run of another role asks nothing and nothing is written for it."""
-        def given() -> None:
-            gateway = cls.linked()
-            run = None if gateway is None else RunPasses._run(run_id)
-            if run is None or RunPasses.role(run) not in gateway.cached().given_roles:
-                return
-            tools = (gateway.given(run.run_id) or GivenTools()).tools
-            McpAnnouncement.record_given(run.run_id, tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in tools))
+    def tell(cls, run_id: str) -> tuple[GatewayToolWire, ...] | None:
+        """What run `run_id`, at work, holds now, read on its own pass and written for its tool lists
+        (`McpAnnouncement.record_given`); none for a role the server says holds no gift, which asks nothing and writes nothing.
+        Not told now: what was last written stands, none when nothing was, so a list waits for it no longer."""
+        gateway = cls.linked()
+        run = None if gateway is None else RunPasses._run(run_id)
+        if run is None:
+            return McpAnnouncement.told(run_id)
+        if RunPasses.role(run) not in gateway.cached().given_roles:
+            return ()
+        listed, last = gateway.given(run.run_id), McpAnnouncement.told(run.run_id)
+        if listed is not None or last is None:
+            last = tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in (listed or GivenTools()).tools)
+            McpAnnouncement.record_given(run.run_id, last)
+        return last
 
-        RunPasses.ahead(run_id, then=given)
+    @classmethod
+    def ahead(cls, run_id: str) -> None:
+        """Beside a run's start, nothing waiting for it: its pass asked (`RunPasses.ahead`), then what the run was given told to
+        its own first tool list (`tell`: an agent CLI keeps the first list it reads)."""
+        RunPasses.ahead(run_id, then=lambda: cls.tell(run_id))
 
     def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None, holder: bool = False,
              given: bool = False, call_id: UUID | None = None) -> str:
@@ -484,7 +491,9 @@ class ServedGateway(BaseModel):
         if run_id is None or gateway is None or role is not None and role not in (gateway.kept() or self.listing).given_roles:
             return GivenTools()
         kept = self.given.get(run_id)
-        if kept is not None and not fresh and time.monotonic() - kept[0] < self.given_interval:
+        age = None if kept is None else time.monotonic() - kept[0]
+        # What its launcher wrote since (`ToolGateway.tell`) is newer than what is kept: read again, or this list undoes that one.
+        if age is not None and not fresh and age < self.given_interval and not McpAnnouncement.told_since(run_id, age):
             return kept[1]
         if (listed := gateway.given(run_id)) is None:
             return None if kept is None else kept[1]

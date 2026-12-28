@@ -459,6 +459,9 @@ class Config(BaseSettings):
     # server is still connecting, so it stays near the slowest real start: measured 2026-10-20 over 405 connects of
     # galaius's server, p95 1.6 s, max 5.6 s, a cold server 3.1-3.3 s.
     agent_mcp_startup_wait_seconds: Annotated[float, Field(ge=0)] = 10.0
+    # The same for a turn of an agent holding a tool its person gave it, whose program starts with the message when its list
+    # changed: 2026-12-28, galaius's server cold on a loaded computer connected in 6.5-11.4 s, and past ten the turn went without any tool.
+    agent_mcp_given_wait_seconds: Annotated[float, Field(ge=0)] = 45.0
     # How long an agent run lets an MCP server (galaius's own) take to connect before dropping it for the whole run; 0:
     # the CLI's own limit (Claude Code: 30 s). Measured 2026-12-07 while the agents' slice thrashed (memory pressure
     # 80-92 %): galaius's server, 1.2 s warm, connected in up to 78.6 s and one run lost it at 30 s.

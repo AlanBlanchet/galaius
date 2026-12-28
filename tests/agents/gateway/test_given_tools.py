@@ -426,6 +426,27 @@ def test_the_program_of_the_next_turn_started_ahead_keeps_what_the_run_was_given
     server.server.shutdown()
 
 
+def test_what_its_launcher_wrote_since_is_newer_than_what_the_shared_server_remembers(linked, tmp_path, monkeypatch) -> None:
+    """One more tool given less than a minute after this server last read the run's: the launcher tells it to the program's first
+    list, and the shared server's own, a minute old at most, would have taken it off again."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    server = Server({HIS: ()})
+    gateway = linked(server)
+    monkeypatch.setattr(RunPasses, "_run", staticmethod(lambda run_id: SimpleNamespace(run_id=run_id, agent="director", community=None, parent_run_id=None)))
+    PRIVATE_FILES.directory(gateway.cache_path.parent)
+    PRIVATE_FILES.replace_text(gateway.cache_path, GIVING.model_dump_json())
+    served = ServedGateway(listing=GIVING)
+    with as_run(HIS).bound():
+        assert asyncio.run(served.given_tools()) == []
+        server.given[f"irp_{HIS}"] = (TOOL,)
+        assert asyncio.run(served.given_tools()) == [], "kept for a minute"
+        told = ToolGateway.tell(HIS)
+        assert [tool.name for tool in told] == [TOOL.name] == [tool.name for tool in asyncio.run(served.given_tools())]
+        server.not_live = 10**6
+        assert ToolGateway.tell(HIS) == told == McpAnnouncement.told(HIS), "not told now: what was written stands"
+    server.server.shutdown()
+
+
 def test_a_run_of_a_role_holding_no_gift_asks_the_server_nothing_as_it_lists_its_tools(linked) -> None:
     server = Server({HIS: (TOOL,)})
     linked(server)

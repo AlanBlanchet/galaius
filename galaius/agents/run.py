@@ -1168,6 +1168,13 @@ class AheadLaunch(BaseModel):
     fence: FenceSpec | None = None
     #: Whose uploads these are, its run id apart (`AgentRun.sender`).
     sender: Sender = Sender()
+    #: The run's role holds a tool its person gave it: its turn waits longer for its tools (`mcp_wait`).
+    given: bool = False
+
+    @staticmethod
+    def mcp_wait(settings: Config, given: bool) -> float:
+        """Seconds a turn waits for its MCP servers before it starts without them."""
+        return max(settings.agent_mcp_startup_wait_seconds, settings.agent_mcp_given_wait_seconds) if given else settings.agent_mcp_startup_wait_seconds
 
     @staticmethod
     def turn_arguments(provider: AgentProvider, run_id: str, fence: FenceSpec | None, *, role: str | None,
@@ -1210,7 +1217,7 @@ class AheadLaunch(BaseModel):
         lost every event. At OS level the stream survives the caller, or galaius, dying. `ahead`: it
         reads what it is to do from its stdin, written later (`hand`)."""
         later, env = stderr is not None, self.provider.child_environment(
-            reg.participant_environment(env), mcp_wait_seconds=(settings := Config()).agent_mcp_startup_wait_seconds,
+            reg.participant_environment(env), mcp_wait_seconds=self.mcp_wait(settings := Config(), self.given),
             mcp_connect_seconds=settings.agent_mcp_connect_seconds)
         sink = reg.open_raw_events(run_id, append=later)
         stderr = stderr if later else reg.open_stderr(run_id, append=False)
@@ -1333,8 +1340,6 @@ class ResumeLaunch(AheadLaunch):
     reasoning: str | None
     #: The revision of the run's role it was built on.
     agent_ref: AgentRevisionRef | None = None
-    #: The run's role holds a tool its person gave it: its CLI starts with the turn, never ahead of it (`FollowUps`).
-    given: bool = False
 
     @classmethod
     def of(cls, provider: AgentProvider, run: reg.AgentRun, session_id: str, *, model: str | None, criterion: str | None, reasoning: str | None,
@@ -1396,7 +1401,8 @@ class ResumeLaunch(AheadLaunch):
         begun since (`lifecycle_token`: a turn another sender started wrote the session on)."""
         argv = self.provider.resume_ahead_command(self.session_id, **self.arguments)
         slot = json.dumps([argv, self.env, self.cwd, self.fence.model_dump(mode="json") if self.fence is not None else None], sort_keys=True)
-        return self.digest(self.env, slot, run.lifecycle_token or "")
+        told = McpAnnouncement.told(self.run_id) if self.given else None
+        return self.digest(self.env, slot, run.lifecycle_token or "", *(tool.model_dump_json() for tool in told or ()))
 
     async def start_ahead(self, stderr: BinaryIO) -> asyncio.subprocess.Process:
         """The turn's child, started now, reading its message from its stdin; its stream follows the
@@ -1594,7 +1600,7 @@ def launch_continuation(
     launch = ResumeLaunch.of(provider, run, session_id, model=model, criterion=criterion, reasoning=reasoning)
     argv, stdin = carried(provider, message, launch.command, lambda: provider.resume_ahead_command(session_id, **launch.arguments))
     return _spawn_turn(provider, argv, run, env=launch.env, raw_index=raw_index, model=launch.model, criterion=launch.criterion,
-                       reasoning=launch.reasoning, served_tools=launch.served_tools, record_locked=record_locked, stdin=stdin)
+                       reasoning=launch.reasoning, served_tools=launch.served_tools, record_locked=record_locked, stdin=stdin, given=launch.given)
 
 
 def carried(provider: AgentProvider, message: str, on_line: Callable[[str], list[str]],
@@ -1636,12 +1642,12 @@ def launch_editor_turn(
 def _spawn_turn(
     provider: AgentProvider, argv: list[str], run: reg.AgentRun, *, env: Mapping[str, str], raw_index: int,
     model: str | None, criterion: str | None, reasoning: str | None, served_tools: tuple[str, ...] | None | EllipsisType = ...,
-    record_locked: bool = False, stdin: bytes | None = None,
+    record_locked: bool = False, stdin: bytes | None = None, given: bool = False,
 ) -> ContinuationHandle:
     """Start one resumed turn of `run` from `argv` and its reaper, before returning; `stdin`: its turn, written to the
     child's stdin then closed (`carried`)."""
     settings = Config()
-    env = provider.child_environment(reg.participant_environment(env), mcp_wait_seconds=settings.agent_mcp_startup_wait_seconds,
+    env = provider.child_environment(reg.participant_environment(env), mcp_wait_seconds=AheadLaunch.mcp_wait(settings, given),
                                      mcp_connect_seconds=settings.agent_mcp_connect_seconds)
     command, cwd = contained(_fenced(spawnable(argv, env), run.fence, provider, run.sender), run_id=run.run_id), run.cwd or "."
     McpAnnouncement.forget_given(run.run_id)   # what its first start was given: read again below, never told again from then
@@ -2487,6 +2493,7 @@ async def run_agent(
         launch = ChildLaunch(
             provider=candidate_provider, cwd=cwd, environment=env, arguments=command_kwargs, meshed=handed, fence=candidate_fence,
             role=None if community else agent,
+            given=not community and agent in policy.gateway.given_roles,
             isolated=community is not None,
             unloaded=_unloaded_rules(policy.catalog, None if community else agent, candidate_provider, env),
             sender=reg.AgentRun(run_id="", provider=candidate_provider.name, name=label, cwd=cwd, parent_run_id=parent, community=community, origin=origin,
@@ -2496,7 +2503,7 @@ async def run_agent(
         # vendor session id, so it serves only the first child handed to that vendor.
         ahead = (warm is not None and candidate_provider.starts_ahead and not validated_images
                  and candidate_fence is None and vendor_session == run_id and not named
-                 and agent not in policy.gateway.given_roles)   # what it was given is read of a run at work alone (`FollowUps`)
+                 and not launch.given)   # what it was given is read of a run at work alone (`ToolGateway.tell`)
         held = warm.claim(launch.slot(), launch.key()) if warm is not None and ahead else None
         candidate_process = None
         if held is not None:
