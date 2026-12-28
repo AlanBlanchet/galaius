@@ -1,124 +1,115 @@
-//! A run's lines as a person reads them, however its PC handed them over: words still being written grow one line, an
-//! answer said then ended on is said once, a line or block read again (known by its instant and words) is left out
-//! (visual-critic 7595fe80 round 3: doubled and cut lines while a run streamed). Pure: tested apart from any read.
+//! A run's lines, however its reads handed them over: each once, by its name (`TranscriptItem::id`), its newest writing in
+//! its place; an answer given again takes the place of the one it `replaces`, once whole. Names alone are compared, never a
+//! time, a length or words: the server names every line from the run's record. Pure: tested apart from any read.
 
-use crate::api::{ItemKind, TranscriptItem};
+use std::collections::{HashMap, HashSet};
 
-/// The longest block of lines a PC reads back at once after a restart (its log re-read, every line stamped alike).
-const REPLAY_MAX: usize = 64;
+use crate::api::TranscriptItem;
 
-/// `incoming`, a read past what is held, added to `held`.
+/// Where a page stands against the lines held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// What was written since, or the newest page read again.
+    Below,
+    /// An older page.
+    Above,
+}
+
+/// `incoming`, a read past what is held, put into `held`.
 pub fn append(held: &mut Vec<TranscriptItem>, incoming: Vec<TranscriptItem>) {
-    if incoming.is_empty() {
-        return;
+    if !incoming.is_empty() {
+        put(held, incoming, Side::Below);
     }
-    let start = held.len().saturating_sub(1);
-    let sent: Vec<(Option<&str>, f64, &str)> = held.iter().filter(|line| line.kind == ItemKind::Sent).map(sent_key).collect();
-    let recent = &held[held.len().saturating_sub(REPLAY_MAX)..];
-    let fresh: Vec<TranscriptItem> = incoming
-        .into_iter()
-        .filter(|line| match line.kind {
-            // His message: by its id and words, whatever its clock says (a PC stamps lines when it first saw them).
-            ItemKind::Sent => !sent.contains(&sent_key(line)),
-            // Any other line read again is the same line at the same instant. Never « older than the last one held »: a PC
-            // stamps a step a few ms before the words written just ahead of it, and a read ending between them lost it.
-            _ => !recent.iter().any(|held| held.at == line.at && same_line(held, line)),
-        })
-        .collect();
-    held.extend(fresh);
-    collapse(held, start);
-    drop_replays(held, start.saturating_sub(REPLAY_MAX).max(1));
 }
 
 /// A whole page read cold: the same rules within it.
-pub fn tidy(mut lines: Vec<TranscriptItem>) -> Vec<TranscriptItem> {
-    collapse(&mut lines, 0);
-    drop_replays(&mut lines, 1);
-    lines
+pub fn tidy(lines: Vec<TranscriptItem>) -> Vec<TranscriptItem> {
+    let mut held = Vec::new();
+    append(&mut held, lines);
+    held
 }
 
-/// `older`, the page just before what is held, put above it; how many lines it added. A draft at its end whose whole
-/// words open what is held (or the answer held after it) is left out: lines held keep their places.
+/// `older`, the page just before what is held, put above it; how many lines now stand above the first one held.
 pub fn prepend(held: &mut Vec<TranscriptItem>, older: Vec<TranscriptItem>) -> usize {
-    let mut older = tidy(older);
-    if let (Some(last), Some(first)) = (older.last(), held.first()) {
-        let draft = drafts(last, first);
-        let said_then_ended = last.kind == ItemKind::Said && first.kind == ItemKind::Final && last.text == first.text;
-        if draft || said_then_ended {
-            older.pop();
+    if older.is_empty() {
+        return 0;
+    }
+    let first = held.first().map(|line| line.id.clone());
+    put(held, older, Side::Above);
+    first.map_or(held.len(), |first| held.iter().position(|line| line.id == first).unwrap_or(0))
+}
+
+/// `page` put into `held` in the record's order: a line held keeps its place, one not held follows the held line it follows
+/// in the page.
+fn put(held: &mut Vec<TranscriptItem>, page: Vec<TranscriptItem>, side: Side) {
+    let own: Vec<String> = held.iter().map(|line| line.id.clone()).collect();
+    let known: HashSet<String> = own.iter().cloned().collect();
+    let mut lines: HashMap<String, TranscriptItem> = held.drain(..).map(|line| (line.id.clone(), line)).collect();
+    let (mut leading, mut news) = (Vec::new(), HashMap::<String, Vec<String>>::new());
+    let (mut follows, mut meeting) = (None::<String>, None::<String>);
+    let mut met = Vec::new();
+    for line in page.into_iter().map(TranscriptItem::named) {
+        let id = line.id.clone();
+        let was = lines.get(&id).map(|was| was.version);
+        if was.is_none_or(|was| line.version > was) {
+            lines.insert(id.clone(), line);
+        }
+        if known.contains(&id) {
+            meeting.get_or_insert_with(|| id.clone());
+            met.push(id.clone());
+            follows = Some(id);
+        } else if was.is_none() {
+            match &follows {
+                Some(before) => news.entry(before.clone()).or_default().push(id),
+                None => leading.push(id),
+            }
         }
     }
-    let added = older.len();
-    held.splice(0..0, older);
-    added
-}
-
-fn sent_key(line: &TranscriptItem) -> (Option<&str>, f64, &str) {
-    match &line.message_id {
-        Some(id) => (Some(id.as_str()), 0.0, line.text.as_str()),
-        None => (None, line.at, line.text.as_str()),
+    let mut order = Vec::with_capacity(lines.len());
+    let opens = side == Side::Above || meeting.is_some() && meeting.as_ref() == own.first();
+    if opens {
+        order.append(&mut leading);
     }
-}
-
-/// `draft` is `line` still being written: the agent's words (said, or a headline) at its instant, `line`'s starting with
-/// its own.
-fn drafts(draft: &TranscriptItem, line: &TranscriptItem) -> bool {
-    let words = |line: &TranscriptItem| matches!(line.kind, ItemKind::Said | ItemKind::Stated);
-    words(draft) && words(line) && draft.at == line.at && line.text.starts_with(&draft.text)
-}
-
-/// From `from` on: a said line followed by the words it was a draft of is left out (`drafts`); a said line the answer
-/// after it repeats is that answer.
-fn collapse(lines: &mut Vec<TranscriptItem>, from: usize) {
-    let mut at = from + 1;
-    while at < lines.len() {
-        let (before, line) = (&lines[at - 1], &lines[at]);
-        if drafts(before, line) {
-            lines.remove(at - 1);
-            at = at.max(from + 2) - 1;
-            continue;
+    if side == Side::Above {
+        for id in own {
+            let after = news.remove(&id).unwrap_or_default();
+            order.push(id);
+            order.extend(after);
         }
-        // A said line the answer after it opens with is a draft of that answer, cut where a read ended (visual-critic
-        // 7c0953a5: « Aucun ` » stayed above the whole answer).
-        if before.kind == ItemKind::Said && line.kind == ItemKind::Final && line.text.len() > before.text.len() && line.text.starts_with(&before.text) {
-            lines.remove(at - 1);
-            at = at.max(from + 2) - 1;
-            continue;
-        }
-        if before.kind == ItemKind::Said && line.kind == ItemKind::Final && before.text == line.text {
-            lines[at - 1].kind = ItemKind::Final;
-            lines.remove(at);
-            continue;
-        }
-        at += 1;
-    }
-}
-
-/// Every field a reader sees alike: the same line read twice (two drafts of one answer are two lines).
-fn same_line(a: &TranscriptItem, b: &TranscriptItem) -> bool {
-    a.kind == b.kind && a.text == b.text && a.tool == b.tool && a.input == b.input
-}
-
-/// From `from` on, a block its PC read back: two lines or more stamped at one instant that repeat, word for word, the
-/// block just before them, with no message of his between. A live agent never writes several lines at one instant.
-fn drop_replays(lines: &mut Vec<TranscriptItem>, from: usize) {
-    let mut start = from.max(1);
-    while start < lines.len() {
-        let mut length = 1;
-        while start + length < lines.len() && lines[start + length].at == lines[start].at && length < REPLAY_MAX {
-            length += 1;
-        }
-        let block = start..start + length;
-        let replayed = length >= 2
-            && start >= length
-            && !lines[block.clone()].iter().any(|line| line.kind == ItemKind::Sent)
-            && lines[block.clone()].iter().zip(&lines[start - length..start]).all(|(line, before)| same_line(line, before));
-        if replayed {
-            lines.drain(block);
-        } else {
-            start += 1;
+    } else {
+        order.extend(own);
+        order.append(&mut leading);
+        for id in met {
+            order.extend(news.remove(&id).unwrap_or_default());
         }
     }
+    *held = standing(order.into_iter().filter_map(|id| lines.remove(&id)).collect());
+}
+
+/// The lines that stand: of all those giving one answer (`replaces`), the last; none still being written, the answer sent
+/// back standing until then.
+fn standing(lines: Vec<TranscriptItem>) -> Vec<TranscriptItem> {
+    let mut shown: Vec<TranscriptItem> = lines.into_iter().filter(|line| line.replaces.is_empty() || !line.writing).collect();
+    let given: HashMap<String, String> = shown.iter().filter(|line| !line.replaces.is_empty()).map(|line| (line.id.clone(), line.replaces.clone())).collect();
+    if given.is_empty() {
+        return shown;
+    }
+    let root = |id: &str| {
+        let (mut at, mut met) = (id, HashSet::new());
+        while let Some(first) = given.get(at).filter(|_| met.insert(at)) {
+            at = first;
+        }
+        at.to_owned()
+    };
+    let (mut last, mut gone) = (HashMap::<String, String>::new(), HashSet::new());
+    for line in shown.iter_mut().filter(|line| !line.replaces.is_empty()) {
+        // Each names the first of them, so one read later (a page above) gives way too.
+        line.replaces = root(&line.id);
+        gone.insert(line.replaces.clone());
+        gone.extend(last.insert(line.replaces.clone(), line.id.clone()));
+    }
+    shown.retain(|line| !gone.contains(&line.id));
+    shown
 }
 
 #[cfg(test)]

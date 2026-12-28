@@ -484,7 +484,7 @@ mod tests {
     #[test]
     fn the_time_worked_and_what_its_agent_does() {
         assert_eq!([40.0, 252.0, 25_920.0].map(|seconds| worked(seconds, English)), ["40 s of work", "4 min 12 s of work", "7 h 12 of work"]);
-        let said = |kind, text: &str, tool: Option<&str>| TranscriptItem { at: 100.0, kind, text: text.into(), tool: tool.map(str::to_owned), input: String::new(), message_id: None, media: Vec::new() };
+        let said = |kind, text: &str, tool: Option<&str>| TranscriptItem { at: 100.0, kind, text: text.into(), tool: tool.map(str::to_owned), input: String::new(), message_id: None, media: Vec::new(), ..Default::default() };
         let step = said(ItemKind::Step, "Draw the window", Some("Bash"));
         assert_eq!(doing(Some(&step), 0, 110.0, English), "Draw the window…");
         assert_eq!(doing(Some(&step), 0, 340.0, English), "Draw the window for 4 min…");

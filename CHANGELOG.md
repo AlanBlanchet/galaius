@@ -15,6 +15,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 - An agent that waited for a place starts on the login its conversation is on when its turn comes. A conversation moved to another login meanwhile
   had its waiting agents refused for the folder of the login before. Logins are still never mixed.
 - An agent asked on another program than its conversation's login is refused when it is asked, with what to do, no longer queued then refused.
+- Looking at a window of your desktop leaves you alone: a screenshot or a recording of an app reads its own picture, even behind other windows,
+  and no longer brings it to the front, takes the keyboard or moves the pointer. A minimised window is said to show nothing instead of being opened.
+- An agent's turn started after the computer's session opened reaches the SSH key agent that session offers. Started at sign-in before the
+  session, Galaius kept handing its agents the earlier agent, which held no key: their `git fetch` over SSH was refused until Galaius was started again.
 - After a restart of the computer, Galaius finds its screen again: started at sign-in before the desktop, it never looked twice, so its icon did not
   offer « Screen sharing » and that screen could not be watched until Galaius was started again.
 - Desktop app on Linux: a browser tab hands back to the app again. After an update, the desktop said « No Apps Available » for `galaius://open`;

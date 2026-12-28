@@ -168,7 +168,7 @@ impl Conversation {
 }
 
 /// galaius-core `TranscriptItem` kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemKind {
     Said,
@@ -181,6 +181,7 @@ pub enum ItemKind {
     Compacted,
     /// A message its machinery sent, not a person: a task's end, a resume (`TranscriptItem::plain`).
     Notice,
+    #[default]
     #[serde(other)]
     Other,
 }
@@ -195,8 +196,20 @@ pub const RESUMED: &str = "Resumed after your run was cut (";
 const NO_REPLY: [&str; 3] = ["[no reply]", "No response requested.", "No response requested"];
 
 /// galaius-core `TranscriptItem`: one line of a run as a person reads it.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct TranscriptItem {
+    /// The line's name, given by the server from the run's record: the same whichever read hands it over (`merge`).
+    #[serde(default)]
+    pub id: String,
+    /// Which writing of the line it is: the highest is the newest.
+    #[serde(default, skip_serializing_if = "unset")]
+    pub version: u64,
+    /// The first line that gave this answer, which an end-of-turn check sent back: this one takes its place.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub replaces: String,
+    /// Its words are still being written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub writing: bool,
     pub at: f64,
     pub kind: ItemKind,
     pub text: String,
@@ -212,7 +225,19 @@ pub struct TranscriptItem {
     pub media: Vec<Media>,
 }
 
+fn unset(version: &u64) -> bool {
+    *version == 0
+}
+
 impl TranscriptItem {
+    /// It under a name: its own, or, from a server (or a page kept) that names none, what it is made of.
+    pub(crate) fn named(mut self) -> Self {
+        if self.id.is_empty() {
+            self.id = format!("{:?}:{}:{}:{}:{}", self.kind, self.at, self.tool.as_deref().unwrap_or_default(), self.input, self.text);
+        }
+        self
+    }
+
     /// Whether a person wrote it into the run: a sender said is another agent, or the machinery.
     pub fn by_person(&self) -> bool {
         self.kind == ItemKind::Sent && (self.input.is_empty() || self.input == "operator")
@@ -1290,7 +1315,7 @@ mod tests {
         // What a run was asked first stays its request, whoever asked; any later one of an agent is a step of the work.
         assert_eq!(read(true, all()), [Sent, Sent, Sent, Notice, Notice, Notice, Step]);
         assert_eq!(read(false, all()), [Step, Sent, Sent, Notice, Notice, Notice, Step]);
-        let ended = |text: &str| TranscriptItem { at: 1.0, kind: ItemKind::Final, text: text.into(), tool: None, input: String::new(), message_id: None, media: vec![] };
+        let ended = |text: &str| TranscriptItem { at: 1.0, kind: ItemKind::Final, text: text.into(), tool: None, input: String::new(), message_id: None, media: vec![], ..Default::default() };
         assert_eq!(["", " [no reply]\n", "No.", "[no reply] but"].map(|text| ended(text).silent()), [true, true, false, false]);
         assert_eq!(["Sent.\n\n[no reply]\n", "One.\nTwo.", "[no reply]"].map(|text| ended(text).plain().text), ["Sent.", "One.\nTwo.", "[no reply]"]);
     }

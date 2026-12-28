@@ -102,10 +102,11 @@ def _spawns_start_here(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _never_joins_the_person_s_desktop(monkeypatch):
-    """No test takes the address of the person's own desktop from their session (`person_desktop.join`): what it draws stays off their screen."""
-    from galaius.host import person_desktop
-    monkeypatch.setattr(person_desktop, "join", lambda environment: None)
+def _never_asks_the_person_s_session(monkeypatch):
+    """No test takes what the person's own session announces (`person_session.announced`): what it draws stays off their
+    screen, and what it starts names no key agent of theirs."""
+    from galaius.host import person_session
+    monkeypatch.setattr(person_session, "announced", dict)
 
 
 @pytest.fixture

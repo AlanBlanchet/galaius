@@ -6,6 +6,8 @@ import subprocess
 import tempfile
 import time
 
+from PIL import Image
+
 
 def _ffmpeg_grab_args(
     display_spec: str, x: int, y: int, w: int, h: int, fps: int, out: str,
@@ -45,9 +47,12 @@ class _VideoSession:
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
+    def _finish(self) -> None:
+        self.proc.communicate(input=b"q", timeout=10)
+
     def stop(self) -> bytes:
         try:
-            self.proc.communicate(input=b"q", timeout=10)
+            self._finish()
         except subprocess.TimeoutExpired:
             self.proc.terminate()
             try:
@@ -68,3 +73,28 @@ class _VideoSession:
                 pass
 
 
+class RawVideo(_VideoSession):
+    """A recording fed picture by picture instead of grabbed off a screen; the end of its input finalizes the mp4."""
+
+    def __init__(self, size: tuple[int, int], fps: int) -> None:
+        self.size = size
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as file:
+            out = file.name
+        super().__init__([
+            "ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", f"{size[0]}x{size[1]}", "-framerate", str(fps),
+            "-i", "pipe:0", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", out,
+        ], out)
+
+    def write(self, picture: Image.Image) -> bool:
+        """One picture more; False once the recorder takes none."""
+        if picture.size != self.size:
+            picture = picture.crop((0, 0, *self.size))
+        try:
+            self.proc.stdin.write(picture.tobytes())
+            self.proc.stdin.flush()
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def _finish(self) -> None:
+        self.proc.communicate(timeout=10)

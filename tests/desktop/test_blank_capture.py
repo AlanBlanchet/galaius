@@ -14,12 +14,15 @@ say so, and don't spend a VLM call inventing an answer about an empty image.
 import subprocess
 
 import pytest
+from PIL import Image
 
+from galaius.desktop.pixels import Unreadable
 from galaius.desktop.window import DesktopWindow
 from galaius.vision.measure import blank_frame_reason
 
 
 from tests.support import solid_png, varied_png as _varied_png
+from tests.support.desktop import own_pixels
 
 def test_an_all_black_capture_is_reported_blank_with_its_colour():
     reason = blank_frame_reason(solid_png((320, 200), colour=(0, 0, 0)))
@@ -162,16 +165,13 @@ async def test_the_judgement_tools_are_gated_too():
 
 def _blank_capture(monkeypatch, *, pid: str | None, alive: bool):
     """A window whose every capture path comes back uniform, with a chosen liveness answer."""
-    black = solid_png(40, 40, (0, 0, 0))
-
     def fake(cmd, *a, **k):
-        if cmd[0] == "xdotool":
-            if "getwindowpid" in cmd:
-                if pid is None:
-                    raise subprocess.CalledProcessError(1, cmd)
-                return f"{pid}\n"
-            return "WIDTH=388\nHEIGHT=863\nX=0\nY=0\n"
-        return black
+        assert "getwindowpid" in cmd, f"looking asks X nothing else through a program: {cmd}"
+        if pid is None:
+            raise subprocess.CalledProcessError(1, cmd)
+        return f"{pid}\n"
+
+    own_pixels(monkeypatch, Image.new("RGB", (40, 40), "black"))
 
     monkeypatch.setattr("subprocess.check_output", fake)
     monkeypatch.setattr("galaius.desktop.window.process_alive", lambda _pid: alive)
@@ -230,21 +230,12 @@ def test_an_unknowable_pid_does_not_become_a_liveness_claim(monkeypatch):
 
 
 def test_a_window_whose_grab_FAILS_outright_is_reported_not_raised_raw(monkeypatch):
-    """Found by killing a real window rather than mocking one: for a genuinely dead window `maim
-    -i <wid>` does not return black at all — it exits non-zero. So the uniform-colour path never
-    runs, and what actually reached the agent was a raw CalledProcessError traceback naming a
-    numeric window id. Every real dead-window case took this branch, not the one above it.
-    """
+    """A genuinely dead window does not read black at all: X knows no such window. What reached the agent
+    then was a raw traceback naming a numeric window id."""
     from galaius.desktop.window import CaptureError
 
-    def fake(cmd, *a, **k):
-        if cmd[0] == "xdotool":
-            if "getwindowpid" in cmd:
-                return "4242\n"
-            raise subprocess.CalledProcessError(1, cmd)
-        raise subprocess.CalledProcessError(1, cmd)  # maim cannot read a dead window
-
-    monkeypatch.setattr("subprocess.check_output", fake)
+    own_pixels(monkeypatch, Unreadable("it closed", gone=True))
+    monkeypatch.setattr("subprocess.check_output", lambda cmd, *a, **k: "4242\n")
     monkeypatch.setattr("galaius.desktop.window.process_alive", lambda _pid: False)
     win = DesktopWindow(name="doomed", wid=123, x=0, y=0, w=300, h=200)
     with pytest.raises(CaptureError) as exc:
@@ -278,20 +269,9 @@ def test_the_local_backend_reports_an_unreadable_window_the_same_way(monkeypatch
 def test_blank_gpu_surface_capture_raises_actionable_error(monkeypatch):
     """An Android-emulator / GPU-surface window grabs uniform black via X — don't hand back a
     black image; raise a clear error naming the cause + the adb/compositor fixes."""
-    import io
-    from PIL import Image as PILImage
     from galaius.desktop.window import CaptureError
 
-    buf = io.BytesIO()
-    PILImage.new("RGB", (40, 40), "black").save(buf, format="PNG")
-    black = buf.getvalue()
-
-    def fake(cmd, *a, **k):  # maim → black; xdotool geometry → a valid region
-        if cmd[0] == "xdotool":
-            return "WIDTH=388\nHEIGHT=863\nX=0\nY=0\n"
-        return black
-
-    monkeypatch.setattr("subprocess.check_output", fake)
+    _blank_capture(monkeypatch, pid=None, alive=True)
     win = DesktopWindow(name="Android Emulator - Pixel_7:5554", wid=123, x=0, y=0, w=388, h=863)
     with pytest.raises(CaptureError) as exc:
         win.capture()

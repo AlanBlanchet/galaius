@@ -6,7 +6,6 @@ use std::time::Duration;
 use galaius_ui_core::api::{ItemKind, LatestSteps, StepRead, StepText, WholeStep};
 use galaius_ui_core::client::Error;
 use galaius_ui_core::secrets::masked;
-use galaius_ui_core::state::LINE_BASE;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -108,7 +107,7 @@ impl Galaius {
 
     /// The line the open step is at now: older ones may have come above it.
     pub(crate) fn viewed(&self) -> Option<usize> {
-        let line = (self.viewer.as_ref()?.key + self.state.prepended).checked_sub(LINE_BASE)?;
+        let line = self.state.line_of(self.viewer.as_ref()?.key)?;
         self.state.lines.get(line).is_some_and(|line| line.kind == ItemKind::Step).then_some(line)
     }
 
