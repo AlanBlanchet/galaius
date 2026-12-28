@@ -7,6 +7,7 @@ reads, a role's ranking (shown, after every measured model, outside a score bar)
 """
 
 import json
+import threading
 import time
 import uuid
 
@@ -105,6 +106,43 @@ def test_a_release_on_the_vendor_list_reaches_every_list_by_itself(board, monkey
         claude, codex = ClaudeCodeProvider(), CodexProvider()
         assert claude.can_run(registry[opus], {}) and codex.can_run(registry[new["openai"].partition("/")[2]], {})
         assert claude.model_id_for(registry[opus]) == opus.replace(".", "-")
+
+
+def test_a_thread_ranking_while_another_loads_the_registry_reads_the_whole_of_it(board, monkeypatch):
+    """A process resuming many runs ranks in one thread while another loads the registry again (a list changed on disk).
+    The load empties it, then fills it source by source: read meanwhile it held nothing, then only the models shipped with
+    the package, and a rule every listed model cleared was answered « nobody passes »."""
+    new = _never_seen()["anthropic"]
+    _serve(monkeypatch, "vendor/measured-one", new)
+    shipped = json.dumps({"providers": {}})
+    ranked = lambda: [model.id for model in Criteria.parse("aa.intelligence").qualifying(available_only=False)]  # noqa: E731
+    with catalog_of():
+        Model.load_registry(shipped)
+        whole = ranked()
+        assert whole[0] == "measured-one" and new.partition("/")[2] in whole
+
+        merge, filling, go = Model.merge_ranked.__func__, threading.Event(), threading.Event()
+
+        def held(cls, scores, rows):
+            """The load, stopped where it has emptied the registry and merged no live model yet."""
+            filling.set()
+            assert go.wait(60)
+            return merge(cls, scores, rows)
+
+        monkeypatch.setattr(Model, "merge_ranked", classmethod(held))
+        seen: list[list[str]] = []
+        loading = threading.Thread(target=Model.load_registry, args=(shipped,))
+        ranking = threading.Thread(target=lambda: seen.append(ranked()))
+        loading.start()
+        try:
+            assert filling.wait(60), "the load is under way"
+            ranking.start()
+            ranking.join(1.0)   # time to answer from the half-filled registry, were it readable
+        finally:
+            go.set()
+            loading.join(60)
+        ranking.join(60)
+        assert seen == [whole], "it waited for the load and ranked the whole registry"
 
 
 def test_the_vendor_list_is_read_again_within_minutes_not_at_the_ttl(monkeypatch):

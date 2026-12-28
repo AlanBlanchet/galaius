@@ -345,12 +345,21 @@ def _measured(path: Path | None = None) -> dict[tuple[str, str], float]:
         return {}
     try:
         stat = board.stat()
-        key = (str(board), stat.st_size, stat.st_mtime)
-        if (memo := _BOARD_MEMO.get(key)) is not None:
-            return memo
+    except OSError:
+        return {}
+    key = (str(board), stat.st_size, stat.st_mtime)
+    if (memo := _BOARD_MEMO.get(key)) is not None:
+        return memo
+    try:
         raw = json.loads(board.read_text())
     except (OSError, ValueError):
-        return {}
+        # There, and unreadable: the same board as last read stands until it is written again (no board read yet: none).
+        last = next((memo for (path, _size, _mtime), memo in _BOARD_MEMO.items() if path == str(board)), None)
+        if last is None:
+            return {}
+        _BOARD_MEMO.clear()
+        _BOARD_MEMO[key] = last
+        return last
     measured: dict[tuple[str, str], float] = {}
     for row in raw.get("scores") or []:
         name, value = row.get("name"), row.get("intelligence")
