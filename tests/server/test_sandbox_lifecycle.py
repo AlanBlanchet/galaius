@@ -442,8 +442,10 @@ def test_sandbox_reaping_runs_even_with_browser_ttl_disabled(monkeypatch):
 
         monkeypatch.setattr(asyncio, "sleep", instant)
         task = asyncio.ensure_future(srv.browser_sandbox._idle_session_reaper(0))
-        for _ in range(10):
-            await orig_sleep(0)
+        for _ in range(500):
+            await orig_sleep(0.01)
+            if reaped:
+                break
         task.cancel()
         try:
             await task

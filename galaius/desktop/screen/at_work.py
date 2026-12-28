@@ -7,11 +7,12 @@ a hand through a keyboard, a mouse, a touchpad."""
 
 import contextlib
 import logging
-import os
 import struct
 import threading
 import time
 from typing import ClassVar
+
+from galaius.account.caller import Caller
 
 _log = logging.getLogger("galaius")
 
@@ -142,7 +143,7 @@ class OwnDesk:
         if not cls.in_use():
             return
         if asked:
-            _log.info("an act on %r while its person works, said to be asked for by them (run %s)", name, os.environ.get("GALAIUS_RUN_ID", "none"))
+            _log.info("an act on %r while its person works, said to be asked for by them (run %s)", name, Caller.environ().get("GALAIUS_RUN_ID", "none"))
             return
         raise PersonAtWork(
             f"Not done: the person is working on this computer, and a click or a key in {name!r} would bring it in front of them and take "
