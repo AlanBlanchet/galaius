@@ -180,12 +180,18 @@ class TTLCache:
         re-reading plus re-validating the file each time was most of the pass. Held per ``build``:
         pass a module-level function (a fresh lambda per call never hits). The value is shared by
         every caller until the file's :meth:`version` or freshness moves: never mutate it.
+
+        A file that is there and cannot be read keeps the value last built, until it is written again: a process that
+        has read its list once never falls back to "no list" on one bad read.
         """
         version = self.version()  # before the read: a file replaced in between is built again next call
         held = self._built.get(build)
         if held is not None and held.version == version and held.fresh == self.fresh_since(held.fetched_at):
             return held.fresh, held.value
         raw = self.read()
+        if raw is None and version is not None and held is not None and held.version is not None:
+            held = self._built[build] = held.model_copy(update={"version": version, "fresh": self.fresh_since(held.fetched_at)})
+            return held.fresh, held.value
         held = self._built[build] = _Built(version=version, fetched_at=self._fetched_at(raw), fresh=self.is_fresh(raw),
                                            value=build(raw))
         return held.fresh, held.value

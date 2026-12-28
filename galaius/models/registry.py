@@ -725,7 +725,12 @@ class Model(RegistryMixin, BaseModel):
     #: When `catalog()` last compared those versions (monotonic): at most once per `INPUTS_CHECK_SECONDS`.
     _inputs_checked: ClassVar[float] = 0.0
     INPUTS_CHECK_SECONDS: ClassVar[float] = 30.0
-    _reloading: ClassVar[threading.Lock] = threading.Lock()
+    #: Held while a load fills the registry, and by `catalog()` while it reads whether one is due: a load empties the
+    #: registry, then fills it source by source (the bundled models first, the live ones seconds later), and a thread
+    #: ranking meanwhile chose from the half of it (2026-12-27: a process resuming many runs refused four resumes, « nobody
+    #: passes; best is » a bundled model, then « nothing in the catalog is runnable », while another thread loaded).
+    #: Re-entrant: a load asks the catalog its scores.
+    _loading: ClassVar[threading.RLock] = threading.RLock()
 
     @classmethod
     def _reset(cls) -> None:
@@ -745,18 +750,18 @@ class Model(RegistryMixin, BaseModel):
 
         A long-lived process (the run mirror ranking every role, a server) read the registry once at its start: a
         model the vendor list gained after that reached no role until a restart.
+
+        Asked while another thread loads it, it waits for that load and answers with the whole registry (`_loading`).
         """
-        if not cls._registry and not cls._catalog_loaded:
-            cls.load_registry()
-        elif cls._loaded_from is not None and time.monotonic() - cls._inputs_checked >= cls.INPUTS_CHECK_SECONDS:
-            cls._inputs_checked = time.monotonic()
-            models_json, versions = cls._loaded_from
-            if versions != cls._input_versions() and cls._reloading.acquire(blocking=False):
-                try:
+        with cls._loading:
+            if not cls._registry and not cls._catalog_loaded:
+                cls.load_registry()
+            elif cls._loaded_from is not None and time.monotonic() - cls._inputs_checked >= cls.INPUTS_CHECK_SECONDS:
+                cls._inputs_checked = time.monotonic()
+                models_json, versions = cls._loaded_from
+                if versions != cls._input_versions():
                     cls.load_registry(models_json)
-                finally:
-                    cls._reloading.release()
-        return cls._registry
+            return cls._registry
 
     @staticmethod
     def _input_versions() -> tuple:
@@ -848,7 +853,15 @@ class Model(RegistryMixin, BaseModel):
         Then the LIVE pass: a running Ollama daemon is asked what it actually has, since a
         bundled catalog structurally cannot know. Cached, short-timeout, silent — no daemon
         means no models, no error, no delay (see :mod:`galaius.inference.ollama`).
+
+        Whole for every other thread: one asking `catalog()` meanwhile waits for it (`_loading`).
         """
+        with cls._loading:
+            cls._fill(models_json)
+
+    @classmethod
+    def _fill(cls, models_json: str | None) -> None:
+        """What `load_registry` does, under its lock."""
         cls._reset()
         cls._provider_keys = {}
         cls._component_recommendations = []

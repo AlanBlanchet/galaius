@@ -52,6 +52,31 @@ def test_age_counts_forward_from_the_fetch():
     assert 0 <= age_of(time.time()) < 5
 
 
+def test_a_file_there_and_unreadable_keeps_the_value_last_built():
+    """One bad read never turns a list a process has read into « no list »; a file never read, or gone, still builds from nothing."""
+    import time
+
+    cache = TTLCache("thing.json", ttl_seconds=60)
+    builds = []
+
+    def build(raw):
+        builds.append(raw and raw["n"])
+        return raw and raw["n"]
+
+    cache.path.parent.mkdir(parents=True, exist_ok=True)
+    cache.path.write_text("{ half a fi")
+    assert cache.derived(build) == (False, None), "nothing was read before: there is no last value"
+    cache.write({"fetched_at": time.time(), "n": 1})
+    assert cache.derived(build) == (True, 1)
+    cache.path.write_text("{ half a fi")
+    assert [cache.derived(build) for _ in range(3)] == [(True, 1)] * 3, "the last one read stands"
+    assert builds == [None, 1], "and the unreadable file is read once, not at every ask"
+    cache.write({"fetched_at": time.time(), "n": 2})
+    assert cache.derived(build) == (True, 2), "written again, it is read again"
+    cache.path.unlink()
+    assert cache.derived(build) == (False, None), "a file that is gone is no list"
+
+
 def test_derived_is_built_once_per_file_version_and_again_when_the_file_ages(monkeypatch):
     """A ranking pass reads one cache thousands of times: one build per version, never a stale one."""
     import time
