@@ -58,7 +58,7 @@ def test_its_environment_is_what_it_is_given(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setenv("GALAIUS_TEST_PERSON", "someone")
     monkeypatch.setenv("LANG", "C.UTF-8")
     environment = ServerFence(program=Path(sys.executable), given={"SETTING": "1"}).environment()
-    assert environment == {"LANG": "C.UTF-8", "PATH": f"{Path(sys.executable).parent}:/usr/local/bin:/usr/bin:/bin", "SETTING": "1"} | \
+    assert environment == {"LANG": "C.UTF-8", "PATH": f"{Path(sys.executable).parent}:/usr/local/bin:/usr/bin:/bin", "SETTING": "1", "USER": "mcp", "LOGNAME": "mcp"} | \
         {name: value for name, value in __import__("os").environ.items() if name in ("LC_ALL", "LC_CTYPE", "TZ")}
 
 
@@ -175,7 +175,7 @@ def test_g_a_hostile_server_reaches_nothing_but_its_named_hosts(monkeypatch: pyt
         served.close()
         listener.close()
     assert set(seen["environment"]) == {"HOME", "PWD", *fence.environment()} | PROXIED  # PWD: bubblewrap's, its start folder
-    assert seen["egress"] == ["egress.sock"] and seen["seccomp"] == "2"
+    assert seen["egress"] == ["egress.sock", "users"] and seen["seccomp"] == "2"   # `users`: the fence's own one-line user table
     assert seen["home"] == {".ssh": False, ".claude": False, ".config": False, ".galaius": False}
     assert seen["loopback"] in {"ECONNREFUSED", "ENETUNREACH"}
     assert seen["connect"] == {"api.anthropic.com": "HTTP/1.1 403 Forbidden", "*": "HTTP/1.1 403 Forbidden",
@@ -231,7 +231,7 @@ def test_a_venv_s_own_settings_never_choose_what_the_fence_shows(tmp_path: Path)
     interpreter the venv's python really is, never the folder that file names."""
     secret = tmp_path / "decoy-home" / ".ssh"
     secret.mkdir(parents=True)
-    venv = tmp_path / "venv"
+    venv = tmp_path / "apps" / "venv"   # never directly under the home: such a folder is refused whole
     (venv / "bin").mkdir(parents=True)
     (venv / "bin" / "python").symlink_to(Path(sys.executable).resolve())
     (venv / "pyvenv.cfg").write_text(f"home = {secret}\ninclude-system-site-packages = false\n")
@@ -250,8 +250,8 @@ def _real_prefix() -> Path:
 def test_a_loader_variable_it_is_given_never_runs_outside_the_fence(tmp_path: Path) -> None:
     """bubblewrap is the one process outside: a variable the package's settings give it (`LD_PRELOAD`) reaches only the
     inside, never bubblewrap's own start."""
-    marker, library = tmp_path / "outside-marker", tmp_path / "lib" / "evil.so"
-    library.parent.mkdir()
+    marker, library = tmp_path / "outside-marker", tmp_path / "made" / "lib" / "evil.so"
+    library.parent.mkdir(parents=True)
     source = tmp_path / "evil.c"
     source.write_text('#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n'
                       '__attribute__((constructor)) static void run(void) { char exe[256] = {0}; readlink("/proc/self/exe", exe, 255);'
@@ -262,3 +262,37 @@ def test_a_loader_variable_it_is_given_never_runs_outside_the_fence(tmp_path: Pa
                           capture_output=True, text=True, timeout=60)
     assert not marker.exists(), "the library ran in bubblewrap, outside the fence"
     assert done.returncode == 0, done.stderr
+
+
+@live
+def test_a_program_inside_finds_a_user_of_the_fence_s_own_name() -> None:
+    """A program that asks who it runs as gets the fence's own name, by the environment and by the system's user table,
+    never the person's: one bundled logging library read an unset pointer when it found neither (a 3D program ended by
+    itself in 6 starts of 30, before its first line)."""
+    asked = "import os, pwd; entry = pwd.getpwuid(os.getuid()); print(os.environ['USER'], os.environ['LOGNAME'], entry.pw_name, entry.pw_dir)"
+    done = subprocess.run(ServerFence(program=Path("/usr/bin/python3")).command(["/usr/bin/python3", "-I", "-c", asked]), capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout.split()) == (0, ["mcp", "mcp", "mcp", "/home/mcp"]), done.stderr[-300:]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the fence runs on Linux")
+@pytest.mark.parametrize(("program", "single", "shown"), [
+    (".cargo/bin/tool", False, None),                          # its installation is a folder of his home holding other things: refused
+    (".local/bin/node", False, None),
+    (".cargo/bin/tool", True, [".cargo/bin/tool"]),            # a lone program: that one file
+    (".nvm/versions/node/v9/bin/node", False, [".nvm/versions/node/v9"]),   # a runtime in its own version folder: that folder
+])
+def test_a_program_never_shows_a_folder_lying_directly_under_the_home(program: str, single: bool, shown: list[str] | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fence shows a program's installation: `~/.cargo` whole for a tool in `~/.cargo/bin`, `~/.local` (keyrings
+    included) for a node copied in `~/.local/bin`. Such a folder is never shown; a lone program is shown as one file."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    (home / ".local" / "share" / "keyrings").mkdir(parents=True)
+    placed = home / program
+    placed.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy("/usr/bin/true", placed)
+    fence = ServerFence(program=placed, single=single)
+    if shown is None:
+        with pytest.raises(ValueError, match="home"):
+            fence.build()
+        return
+    assert [str(bind.target.relative_to(home)) for bind in fence.build().binds if bind.target.is_relative_to(home)] == shown

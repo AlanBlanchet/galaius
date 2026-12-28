@@ -175,6 +175,8 @@ UNSET = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
 SYSTEM = ("/usr", "/etc", "/opt", "/nix", "/snap", "/sys")
 MERGED = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 EGRESS_MOUNT = "/run/galaius-egress"
+#: The file of the egress folder holding the view's own user table (`Fence.named`), shown as `/etc/passwd`.
+USERS = "users"
 #: The media relay's socket inside a fence (`Config.media_relay`): `outer` serves `galaius.vision.relay` beside the
 #: egress proxy, outside, with this PC's keys.
 MEDIA_SOCKET = f"{EGRESS_MOUNT}/media.sock"
@@ -305,6 +307,9 @@ class Fence(BaseModel):
     public: bool = False
     #: The system folders and files shown read-only (None: `SYSTEM` whole, an agent's).
     system: tuple[str, ...] | None = None
+    #: The user a program inside finds for itself in the system's user table, by this name at `home` (`ServerFence.NAME`); None: no table
+    #: is added. A view with no entry for its user ends a program that reads it unchecked (glog's start, bundled in Blender).
+    named: str | None = None
     MODULE: ClassVar[str] = "galaius.isolation.fence"
 
     def command(self, argv: list[str]) -> list[str]:
@@ -323,6 +328,8 @@ class Fence(BaseModel):
         # The egress folder read-only: its socket is connected to, never written (a writable one is a host /tmp folder to fill).
         view += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--perms", "1777", "--dir", "/tmp/.X11-unix", "--tmpfs", "/run",
                  "--ro-bind", "{egress}", EGRESS_MOUNT, "--tmpfs", str(self.home)]
+        users = "" if self.named is None else f"{self.named}:x:{os.getuid()}:{os.getgid()}::{self.home}:/usr/sbin/nologin\n"
+        view += ["--ro-bind", "{egress}/" + USERS, "/etc/passwd"] if users else []
         for bind in self.binds:
             view += ["--bind" if bind.writable else "--ro-bind", str(bind.source), str(bind.target)]
         for folder in self.emptied:
@@ -342,7 +349,7 @@ class Fence(BaseModel):
         inner = [sys.executable, "-I", "-c", INNER, f"{EGRESS_MOUNT}/egress.sock", *argv]
         guard = SteeringGuard(reviews=self.reviews, guards=self.guards)
         return Outer(hosts=self.egress, guard=guard, keys=self.keys, media=self.media, lends=self.lends, environment=self.environment,
-                     seccomp=self.seccomp, public=self.public).command([bwrap, *view, "--", *inner])
+                     seccomp=self.seccomp, public=self.public, users=users).command([bwrap, *view, "--", *inner])
 
 
 class Scan(BaseModel):
@@ -720,6 +727,10 @@ class ServerFence(BaseModel):
     installed: tuple[Path, ...] = ()
     egress: tuple[str, ...] = ()
     given: dict[str, str] = Field(default_factory=dict)
+    #: `program` is one file with no installation of its own (a lone binary such as uv): shown alone, never with its folder.
+    single: bool = False
+    #: Who a program inside is, for itself: a fixed name, never the person's.
+    NAME: ClassVar[str] = "mcp"
     #: The variables of the starter's environment it keeps (a locale, a time zone): none that names a person, a session or a key.
     PASSED: ClassVar[tuple[str, ...]] = ("LANG", "LC_ALL", "LC_CTYPE", "TZ")
     #: The home folder it starts in: an empty one, gone when it ends.
@@ -734,22 +745,26 @@ class ServerFence(BaseModel):
     def environment(self) -> dict[str, str]:
         """Its whole environment, `HOME` and the proxy variables `INNER` sets aside."""
         folders = dict.fromkeys((str(self.program.parent), *self.SYSTEM_PATH))
-        return {**{name: os.environ[name] for name in self.PASSED if name in os.environ}, "PATH": ":".join(folders), **self.given}
+        return {**{name: os.environ[name] for name in self.PASSED if name in os.environ}, "PATH": ":".join(folders), "USER": self.NAME, "LOGNAME": self.NAME, **self.given}
 
     def build(self) -> Fence:
         """The fence, every folder it shows derived from what the runner resolved: `program` (followed to its real file) and
-        its installation, `installed`, galaius's own interpreter. Never from a file a package wrote: no `#!` line is followed
-        and no venv's `pyvenv.cfg` is read (a wheel overwrites it). ValueError when `program` is a script: a script is
-        started after an interpreter the runner resolved, in argv."""
+        its installation (the one file when `single`), `installed`, galaius's own interpreter. Never from a file a package wrote: no
+        `#!` line is followed and no venv's `pyvenv.cfg` is read (a wheel overwrites it). ValueError when `program` is a script (a script
+        is started after an interpreter the runner resolved, in argv), and when a folder of its own lies directly under the person's home
+        (`~/.cargo` for a tool in `~/.cargo/bin`, `~/.local` for one in `~/.local/bin`: his other programs and his keyrings)."""
         resolved = self.program.resolve()
         with resolved.open("rb") as start:
             if start.read(2) == b"#!":
                 raise ValueError(f"{self.program} is a script: start it after an interpreter (its argv), never by its #! line")
-        reached, roots = [self.program, resolved], [_install_root(resolved), _prefix(resolved), *self.installed]
+        home = Path.home().resolve()
+        reached, roots = [self.program, resolved], [*(() if self.single else (_install_root(resolved), _prefix(resolved))), *self.installed]
+        if any(root.resolve().parent == home for root in roots):
+            raise ValueError(f"{self.program} would show a folder lying directly under the home: a lone program is shown as one file (`single`), a runtime from its own version folder")
         paths, folders = _runs_from(Path(sys.executable))  # `INNER`'s own interpreter: galaius's installation, never a package's
         reached += paths
         roots += folders
-        home, binds = Path.home().resolve(), []
+        binds = [FenceBind(source=resolved, target=resolved, writable=False)] if self.single else []
         for root in dict.fromkeys(root.resolve() for root in roots):
             if root.is_dir() and not any(root.is_relative_to(folder) for folder in self.SHOWN) and not home.is_relative_to(root) \
                     and not any(root.is_relative_to(bind.target) for bind in binds):
@@ -758,7 +773,7 @@ class ServerFence(BaseModel):
         links = tuple({link: target for path in reached for link, target in _links(path)
                        if not any(link.is_relative_to(folder) or folder.is_relative_to(link) for folder in shown)}.items())
         return Fence(home=self.HOME, cwd=self.HOME, binds=tuple(binds), links=links, egress=self.egress, media=False,
-                     environment=self.environment(), seccomp=True, public=True, system=self.SHOWN)
+                     environment=self.environment(), seccomp=True, public=True, system=self.SHOWN, named=self.NAME)
 
     def command(self, argv: list[str]) -> list[str]:
         """`argv` (starting with `program`) run inside this fence."""
@@ -1092,6 +1107,8 @@ class Outer(BaseModel):
     environment: dict[str, str] | None = None
     seccomp: bool = False
     public: bool = False
+    #: The view's own user table (`Fence.named`), written beside the egress socket; empty: none.
+    users: str = ""
 
     def command(self, argv: list[str]) -> list[str]:
         """`argv` (bwrap's) started by this module outside."""
@@ -1117,6 +1134,8 @@ class Outer(BaseModel):
                 if self.lends:
                     threading.Thread(target=self.serve_tools, args=(os.path.join(folder, os.path.basename(TOOLS_SOCKET)), env), daemon=True).start()
                 filters = _seccomp_file(_filter(SERVER_SYSCALLS[platform.machine()], closed=True)) if self.seccomp else None
+                if self.users:
+                    Path(folder, USERS).write_text(self.users, encoding="utf-8")
                 argv = [part.replace("{egress}", folder) for part in argv]
                 if filters is not None:
                     argv = [str(filters) if part == SECCOMP_FD else part for part in argv]
