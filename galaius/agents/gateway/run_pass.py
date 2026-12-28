@@ -69,15 +69,20 @@ class RunPasses(BaseModel):
     _absent: ClassVar[dict[str, float]] = {}
 
     @classmethod
-    def ahead(cls, run_id: str) -> None:
+    def ahead(cls, run_id: str, then: Callable[[], None] | None = None) -> None:
         """Asks run `run_id`'s pass as it starts, beside the start: nothing waits for it, and one that fails is asked again at
-        the run's first call."""
+        the run's first call. `then`: what is read on that pass right after, beside the start too (`ToolGateway.ahead`)."""
         def ask() -> None:
             try:
                 if (connection := CatalogConnection.linked()) is not None:
                     cls(connection=connection).of(run_id)
             except (PassRefused, OSError, ValueError) as error:
                 logger.warning("run %s: its pass is asked again at its first connector call: %s", run_id[:8], error)
+            try:
+                if then is not None:
+                    then()
+            except (PassRefused, OSError, ValueError) as error:
+                logger.warning("run %s: what it was given is read at its first tool list: %s", run_id[:8], error)
 
         threading.Thread(target=contextvars.copy_context().run, args=(ask,), name=f"run-pass-{run_id[:8]}", daemon=True).start()
 

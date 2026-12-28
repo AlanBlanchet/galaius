@@ -1884,8 +1884,6 @@ def test_a_start_works_from_the_answer_another_process_just_had_without_asking(c
             return httpx.Response(200, headers={"Set-Cookie": "session=fixture-cookie; Path=/"}, json={})
         if request.method != "GET":
             return httpx.Response(200, json={})
-        if path.endswith("/agent-tools/given"):   # asked beside the tool list until the server says it gives runs tools: no read of its own
-            return httpx.Response(403, json={"code": "pass_needed"})
         asked.append(path)
         if down[0]:
             raise httpx.ConnectError("fixture network failure")

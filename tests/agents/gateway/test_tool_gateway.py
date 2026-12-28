@@ -12,7 +12,7 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 from galaius.agents.catalog.connection import CatalogConnection
-from galaius.mcp.announcement import GatewayServed, McpAnnouncement
+from galaius.mcp.announcement import GatewayServed
 from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, ServedGateway, ToolGateway
 
 
@@ -102,8 +102,6 @@ def test_a_list_cached_by_an_older_galaius_is_read_whole_again(tmp_path, monkeyp
     asked: list[str | None] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
-        if request.url.path.endswith("/given"):   # whether it gives runs tools (`ToolGateway._gives`): this one knows no such address
-            return httpx.Response(404)
         asked.append(request.headers.get("if-none-match"))
         tool = {"name": "ext__drive__send", "server_id": "s", "tool": "send", "sends": "path"}
         return httpx.Response(304) if asked[-1] else httpx.Response(200, json={"revision": "r1", "agents": {"main": [tool["name"]]}, "tools": [tool]})
@@ -115,31 +113,28 @@ def test_a_list_cached_by_an_older_galaius_is_read_whole_again(tmp_path, monkeyp
     assert [gateway.listing().tools[0].sends for _ in range(2)] == ["path", "path"] and asked == [None, '"r1"']
 
 
-def test_the_list_notes_whether_its_server_gives_runs_tools_of_their_own(tmp_path, monkeypatch) -> None:
-    """A run's first tool list depends on it (`McpAnnouncement.as_served`): asked on this PC's token beside the list per role
-    until the server says so (it refuses a PC by name; one without them knows no such address, another refusal says nothing),
-    then kept, an unchanged list included, and written where the next start reads it."""
+@pytest.mark.parametrize(("said", "kept"), [({"given_roles": ["director"]}, ("director",)), ({"given_roles": []}, ()), ({}, ())])
+def test_the_list_says_which_roles_hold_a_gift_and_a_copy_kept_without_it_is_read_whole_again(tmp_path, monkeypatch, said, kept) -> None:
+    """`given_roles` comes with the list per role, inside its revision (none on a server that gives none, or does not say): kept
+    with the list and written where a run's start reads it (`McpAnnouncement.as_served`). A copy an earlier galaius kept
+    without it, under the same revision, is asked whole again: « unchanged » would leave it without for good."""
+    from galaius.agents.gateway.tool_gateway import SHAPE
+    from galaius.mcp.announcement import McpAnnouncement
+
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    says = [(404, {"code": "not_found"}), (403, {"code": "forbidden"}), (500, {}), (403, {"code": "pass_needed"})]
-    asked: list[tuple[str, str | None]] = []
+    asked: list[str | None] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
-        asked.append((request.url.path, request.headers.get("if-none-match")))
-        if request.url.path == "/v1/machines/agent-tools/given":
-            status, body = says.pop(0)
-            return httpx.Response(status, json=body)
-        return httpx.Response(304) if asked[-1][1] else httpx.Response(200, json={"revision": "r1", "agents": {"main": []}, "tools": []})
+        asked.append(request.headers.get("if-none-match"))
+        return httpx.Response(304) if asked[-1] else httpx.Response(200, json={"revision": "r1", "agents": {"director": []}, "tools": [], **said})
 
     gateway = FakeServer(200, {}).gateway(tmp_path)
     monkeypatch.setattr(CatalogConnection, "connect", lambda self: httpx.Client(base_url="http://server", transport=httpx.MockTransport(answer)))
-    noted = []
-    for _ in range(6):
-        listing = gateway.listing()
-        McpAnnouncement.record_gateway(listing.served())
-        noted.append((listing.gifts, gateway.cached().gifts, GatewayServed.model_validate_json(McpAnnouncement.gateway_path().read_text()).gifts))
-    assert noted == [(False,) * 3] * 3 + [(True,) * 3] * 3, "said by the server alone, and kept from then on"
-    assert [path for path, _ in asked].count("/v1/machines/agent-tools/given") == 4 and says == [], "never asked again once it said so"
-    assert [tag for path, tag in asked if not path.endswith("/given")] == [None, *['"r1"'] * 5], "the list itself stayed unchanged all along"
+    gateway.cache_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.cache_path.write_text(json.dumps({"revision": "r1", "shape": SHAPE.removesuffix(",given_roles"), "agents": {"director": []}, "tools": []}))
+    assert [gateway.listing().given_roles for _ in range(2)] == [kept, kept] and asked == [None, '"r1"']
+    McpAnnouncement.record_gateway(gateway.cached().served())
+    assert GatewayServed.model_validate_json(McpAnnouncement.gateway_path().read_text()).given_roles == kept
 
 
 def test_a_sending_tool_takes_a_path_and_never_a_batch_the_agent_wrote(tmp_path, monkeypatch) -> None:

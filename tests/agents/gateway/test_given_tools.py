@@ -2,11 +2,14 @@
 pass, no other run reads them, and a call's inputs leave without anything this PC knows as a secret, or do not leave."""
 
 import asyncio
+import contextlib
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -15,27 +18,37 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection
-from galaius.agents.gateway import outgoing
+from galaius import mcp_relay
+from galaius.agents.gateway import outgoing, tool_gateway
 from galaius.agents.gateway.run_pass import RunPasses
 from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, GivenTools, ServedGateway, ToolGateway
 from galaius.agents.limits.subscriptions import Subscription
 from galaius.config.user import UserConfig
 from galaius.host.private_files import PRIVATE_FILES
-from galaius.mcp.announcement import GatewayServed
+from galaius.diagnostics.redaction import redact
+from galaius.data import PackageData
+from galaius.mcp.announcement import GatewayServed, McpAnnouncement
+from galaius.upgrade.supervisor import McpAhead, Message
 
-HIS, HERS = str(uuid4()), str(uuid4())
+HIS, HERS, OTHER = str(uuid4()), str(uuid4()), str(uuid4())
 #: What this PC is linked with in these tests, written in parts: a made-up value, no credential of anyone.
 LINKED_AS = "-".join(("iwk_fixture", "this", "pc", "0001"))
 TOOL = GatewayTool(name="ext__crm__find", server_id=str(uuid4()), tool="find", description="Finds a customer of the provider.", sends="path", held=True,
                    input_schema={"type": "object", "properties": {"query": {"type": "string"}}})
 
 
+#: The list per role of a server on which role `director` holds a gift now.
+GIVING = AgentToolList(given_roles=("director",))
+
+
 class Server:
     """The server's two routes for given tools: the list answers each pass with that run's own tools (403 for a PC's token, 409
     `not_live` times first), a call is kept as posted and answered."""
 
-    def __init__(self, given: dict[str, tuple[GatewayTool, ...]], not_live: int = 0) -> None:
+    def __init__(self, given: dict[str, tuple[GatewayTool, ...]], not_live: int = 0, silent: float = 0.0, **limits: float) -> None:
         self.given, self.not_live = {f"irp_{run}": tools for run, tools in given.items()}, not_live
+        #: Seconds it says nothing before it answers a list; what its PC's gateway waits (`ToolGateway`'s own fields).
+        self.silent, self.limits = silent, limits
         self.listed: list[str] = []
         self.posted: list[tuple[str, str]] = []
         fake = self
@@ -49,8 +62,9 @@ class Server:
                 self.send_response(status)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                with contextlib.suppress(OSError):   # a caller that stopped waiting
+                    self.end_headers()
+                    self.wfile.write(payload)
 
             def do_GET(self) -> None:
                 bearer = self.headers.get("authorization", "").removeprefix("Bearer ")
@@ -59,6 +73,7 @@ class Server:
                     return self._answer(404, {"code": "not_found"})
                 if not bearer.startswith(RunPasses.PREFIX):
                     return self._answer(403, {"code": "pass_needed", "error": "a run's own pass is needed"})
+                time.sleep(fake.silent)
                 if fake.not_live > 0:
                     fake.not_live -= 1
                     return self._answer(409, {"code": RunPasses.NOT_LIVE})
@@ -77,7 +92,7 @@ class Server:
             token.write_text(LINKED_AS)
             token.chmod(0o600)
         return ToolGateway(connection=CatalogConnection(endpoint=f"http://127.0.0.1:{self.server.server_address[1]}", workspace_id=uuid4(), auth_mode="token", token_file=token),
-                           call_timeout=2.0, call_margin=0.5, given_settle=3.0)
+                           **{"call_timeout": 2.0, "call_margin": 0.5, "given_settle": 3.0, **self.limits})
 
 
 @pytest.fixture
@@ -110,7 +125,7 @@ def strings(value: object) -> list[str]:
 def test_a_run_lists_what_it_was_given_on_its_own_pass_and_no_other_run_reads_it(linked) -> None:
     server = Server({HIS: (TOOL,)}, not_live=2)
     linked(server)
-    served = ServedGateway(listing=AgentToolList())   # one server for every run of the PC
+    served = ServedGateway(listing=GIVING)   # one server for every run of the PC
     with as_run(HIS).bound():
         his = asyncio.run(served.given_tools())
     with as_run(HERS).bound():
@@ -154,7 +169,7 @@ def test_a_given_call_leaves_without_any_secret_this_pc_knows(linked, tmp_path, 
         "password": shaped["a password by its name"],
         "limit": 12345678, "note": "dark-theme-is-no-secret stays",
     }
-    served = ServedGateway(listing=AgentToolList())
+    served = ServedGateway(listing=GIVING)
     with as_run(HIS, MY_SERVICE_TOKEN=planted["the run's own variable"]).bound():
         said = asyncio.run(served.call_given(TOOL.name, arguments))
     assert said[0].text == "[external:crm] found" and len(server.posted) == 1
@@ -174,7 +189,7 @@ def test_a_given_call_leaves_without_any_secret_this_pc_knows(linked, tmp_path, 
 def test_a_given_call_this_pc_cannot_clean_does_not_leave(linked, tmp_path, monkeypatch, failure: str) -> None:
     server = Server({HIS: (TOOL,)})
     linked(server)
-    served = ServedGateway(listing=AgentToolList())
+    served = ServedGateway(listing=GIVING)
     arguments = {"query": "x"}
     if failure == "a sign-in file that cannot be read":
         sign_in, _keys = outgoing.cli_sign_ins(Path.home())[0]
@@ -195,17 +210,117 @@ def test_a_given_call_this_pc_cannot_clean_does_not_leave(linked, tmp_path, monk
 def test_a_given_call_naming_a_bearer_leaves_whole_without_it(linked) -> None:
     """The word after « bearer » ran to the next blank: ending an input, it took the quote that closes it as JSON writes it
     (a quoted one, the backslash before it too), the inputs were no JSON any more and the call was refused as one this PC
-    cannot clean."""
+    cannot clean. Stopped at a quote, it no longer hid a word written in quotes: the quote, or the backslash and quote, that
+    opens the word is stepped over, the one that closes it left."""
     server = Server({HIS: (TOOL,)})
     linked(server)
     word = "-".join(("made", "up", "0123456789abcdef"))   # in parts: no credential of anyone
-    arguments = {"query": f"Authorization: Bearer {word}", "quoted": json.dumps({"header": f"bearer {word}", "then": [f"Bearer  {word}"]}), "after": "stays"}
+    arguments = {"query": f"Authorization: Bearer {word}", "quoted": json.dumps({"header": f"bearer {word}", "then": [f"Bearer  {word}"]}),
+                 "in quotes": f'Authorization: Bearer "{word}"', "in quotes, quoted": json.dumps({"header": f'Bearer "{word}"'}), "after": "stays"}
     with as_run(HIS).bound():
-        asyncio.run(ServedGateway(listing=AgentToolList()).call_given(TOOL.name, arguments))
+        asyncio.run(ServedGateway(listing=GIVING).call_given(TOOL.name, arguments))
     (_bearer, body), = server.posted
     posted = json.loads(body)["arguments"]
     assert word not in body and posted["after"] == "stays"
     assert posted["query"] == "Authorization: Bearer •••" and json.loads(posted["quoted"]) == {"header": "bearer •••", "then": ["Bearer  •••"]}
+    assert posted["in quotes"] == 'Authorization: Bearer "•••"' and json.loads(posted["in quotes, quoted"]) == {"header": 'Bearer "•••"'}
+    server.server.shutdown()
+
+
+@pytest.mark.parametrize(("written", "shown"), [('Bearer "{}"', 'Bearer "•••"'), ('{{"h": "Bearer \\"{}\\""}}', '{{"h": "Bearer \\"•••\\""}}'),
+                                                ('bearer \\\\\\"{}\\\\\\" x', 'bearer \\\\\\"•••\\\\\\" x'), ("Bearer {}", "Bearer •••"), ('"Bearer {}"', '"Bearer •••"')])
+def test_a_word_after_bearer_is_masked_in_quotes_or_not_and_nothing_around_it(written: str, shown: str) -> None:
+    word = "-".join(("made", "up", "0123456789abcdef"))
+    assert redact(written.format(word)) == shown.format()
+
+
+def _told(run: str | None, role: str | None, monkeypatch) -> tuple[list[str], list[str], float]:
+    """What a run's client is told at once by each relay (the shared server's, a run's own server's supervisor) as it asks its
+    first tool list, and how long writing that took: the announcement as its launcher writes it in the run's own environment."""
+    for name, value in (("GALAIUS_RUN_ID", run), (GatewayServed.ROLE, role), ("GALAIUS_PARENT_RUN_ID", None)):
+        monkeypatch.delenv(name, raising=False) if value is None else monkeypatch.setenv(name, value)
+    began = time.monotonic()
+    announced = McpAnnouncement.read(PackageData.path(PackageData.MCP_ANNOUNCEMENT)).resolved("1.2.3", "1.0").as_served()
+    took = time.monotonic() - began
+    ask = {"jsonrpc": "2.0", "id": 7, "method": "tools/list", "params": {}}
+    shared = mcp_relay.Ahead(announced.model_dump(mode="json")).answer(mcp_relay.Line.of(ask))
+    supervised = McpAhead(announced=announced).answer(Message.of(ask))
+    assert shared is not None and supervised is not None, "each relay answers the first tool list itself, at once"
+    return [tool["name"] for tool in shared.body["result"]["tools"]], [tool["name"] for tool in supervised.body["result"]["tools"]], took
+
+
+def test_a_run_of_a_role_holding_a_gift_is_told_it_in_its_first_tool_list_and_no_other_run_waits(linked, tmp_path, monkeypatch) -> None:
+    """2026-12-28: an agent CLI keeps the first tool list it reads, and each relay answers that one itself, from what the
+    launcher wrote: two runs given a tool listed galaius's own and their role's, none of theirs, and said they had none.
+    Holding the list for the server instead left a real client with no galaius tool at all. The launcher now reads what the
+    run was given beside its start, on the run's own pass, and the run's first list carries it after everything else."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(GatewayServed, "GIVEN_WAIT", 3.0)
+    server = Server({HIS: (TOOL,)}, not_live=1)
+    gateway = linked(server)
+    role_s = GatewayTool(name="ext__drive__list", server_id=str(uuid4()), tool="list", description="Lists a folder.", input_schema={"type": "object", "properties": {}})
+    listing = AgentToolList(revision="r1", shape=tool_gateway.SHAPE, agents={"director": (role_s.name,), "main": (role_s.name,)}, tools=(role_s,), given_roles=("director",))
+    PRIVATE_FILES.directory(gateway.cache_path.parent)
+    PRIVATE_FILES.replace_text(gateway.cache_path, listing.model_dump_json())
+    McpAnnouncement.record_gateway(listing.served())
+    roles = {HIS: "director", HERS: "director", OTHER: "main"}
+    monkeypatch.setattr(RunPasses, "_run", staticmethod(lambda run_id: SimpleNamespace(run_id=run_id, agent=roles[run_id], community=None, parent_run_id=None) if run_id in roles else None))
+    monkeypatch.setattr(RunPasses, "of", lambda self, run_id: f"irp_{run_id}" if run_id in roles else None)
+    for run in roles:
+        ToolGateway.ahead(run)   # as the launcher does once the run is registered, beside the start
+    for relay in _told(HIS, "director", monkeypatch)[:2]:
+        assert relay[-2:] == [role_s.name, TOOL.name] and "agent_list" in relay, "galaius's own, its role's, then what it was given"
+    hers, _supervised, _took = _told(HERS, "director", monkeypatch)
+    assert hers[-1] == role_s.name and TOOL.name not in hers, "another run of that role was given none: told none"
+    main, _supervised, took = _told(OTHER, "main", monkeypatch)
+    assert main[-1] == role_s.name and took < 1.0 and not McpAnnouncement.given_path(OTHER).exists(), "a role holding no gift: nothing asked, nothing waited for"
+    assert sorted(set(server.listed)) == sorted([f"irp_{HIS}", f"irp_{HERS}"]) and LINKED_AS not in server.listed, "each on its own pass, never on this PC's token"
+    assert json.loads(McpAnnouncement.given_path(HIS).read_text())["tools"][0]["name"] == TOOL.name and McpAnnouncement.given_path(HIS).stat().st_mode & 0o077 == 0
+    nobody, _supervised, took = _told(None, "director", monkeypatch)
+    assert nobody[-1] == role_s.name and took < 1.0, "outside a run: nothing of any run"
+    server.server.shutdown()
+
+
+def test_a_run_s_first_tool_list_waits_a_bounded_time_for_what_it_was_given_then_comes_without(linked, tmp_path, monkeypatch, caplog) -> None:
+    """No start hangs on the server. With it silent (slow, restarting, away), a run of a role holding a gift is told its
+    first tool list after `GatewayServed.GIVEN_WAIT` at most (4 s as shipped; here shortened), with galaius's own tools and
+    its role's in it, and that is said once; when its server lists the given ones later, each relay tells its client the
+    list changed. A run of another role waits for nothing. And once the launcher has written that it could read none, the
+    wait ends at once."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(GatewayServed, "GIVEN_WAIT", 0.6)
+    server = Server({HIS: (TOOL,)}, silent=30.0, list_timeout=0.3)
+    gateway = linked(server)
+    listing = AgentToolList(revision="r1", shape=tool_gateway.SHAPE, given_roles=("director",))
+    PRIVATE_FILES.directory(gateway.cache_path.parent)
+    PRIVATE_FILES.replace_text(gateway.cache_path, listing.model_dump_json())
+    McpAnnouncement.record_gateway(listing.served())
+    waited, _supervised, took = _told(HIS, "director", monkeypatch)
+    assert "agent_list" in waited and TOOL.name not in waited and 0.6 <= took < 0.6 + 3.0, f"{took:.1f} s: the wait's bound, not the server's silence"
+    assert [record.getMessage() for record in caplog.records if "was not read in time" in record.getMessage()] == [f"run {HIS[:8]}: what it was given was not read in time: its first tool list goes without, its server lists it once it answers"]
+    announced = McpAnnouncement.read(PackageData.path(PackageData.MCP_ANNOUNCEMENT)).resolved("1.2.3", "1.0").as_served()   # the file is still not there: waited again
+    later = {"jsonrpc": "2.0", "id": 9, "result": {"tools": [*announced.lists["tools/list"]["tools"], {"name": TOOL.name, "description": TOOL.description, "inputSchema": TOOL.input_schema}]}}
+    assert mcp_relay.Ahead(announced.model_dump(mode="json")).changed(mcp_relay.Line.of(later)), "the shared server's relay tells its client the list changed"
+    assert [note.body["method"] for note in McpAhead(announced=announced).changed(Message.of(later))] == ["notifications/tools/list_changed"]
+    assert _told(OTHER, "main", monkeypatch)[2] < 0.5, "a role holding no gift waits for nothing"
+    monkeypatch.setattr(RunPasses, "_run", staticmethod(lambda run_id: SimpleNamespace(run_id=run_id, agent="director", community=None, parent_run_id=None)))
+    ToolGateway.ahead(HIS)
+    deadline = time.monotonic() + 10
+    while not McpAnnouncement.given_path(HIS).exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    monkeypatch.setattr(GatewayServed, "GIVEN_WAIT", 20.0)
+    again, _supervised, took = _told(HIS, "director", monkeypatch)
+    assert TOOL.name not in again and took < 1.0, "the launcher wrote it could read none: no wait"
+    server.server.shutdown()
+
+
+def test_a_run_of_a_role_holding_no_gift_asks_the_server_nothing_as_it_lists_its_tools(linked) -> None:
+    server = Server({HIS: (TOOL,)})
+    linked(server)
+    served = ServedGateway(listing=AgentToolList(given_roles=("researcher",)))
+    with as_run(HIS).bound():
+        assert asyncio.run(served.given_tools()) == [] and asyncio.run(served.call_given(TOOL.name, {"query": "x"})) is None
+    assert server.listed == [] and server.posted == []
     server.server.shutdown()
 
 
@@ -217,6 +332,5 @@ def test_the_list_per_role_says_this_pc_serves_given_tools(linked, tmp_path, mon
         return httpx.Response(200, json={"revision": "r", "agents": {}, "tools": []})
     monkeypatch.setattr(CatalogConnection, "connect", lambda self: httpx.Client(base_url="http://server", transport=httpx.MockTransport(answer)))
     gateway = Server({}).gateway(tmp_path)
-    assert gateway.listing().revision == "r"
-    assert asked == ["http://server/v1/machines/agent-tools?holders=1&given=1", "http://server/v1/machines/agent-tools/given"], "the list, then whether runs are given tools"
+    assert gateway.listing().revision == "r" and asked == ["http://server/v1/machines/agent-tools?holders=1&given=1"]
     assert GivenTools().tools == ()
