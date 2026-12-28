@@ -12,6 +12,7 @@ from typing import ClassVar, Literal
 from uuid import uuid4
 
 from galaius.host.file_lock import FILE_LOCK
+from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.machine.presence import PresenceFiles
 from galaius.upgrade.store import Runtime, RuntimeStore
@@ -157,11 +158,22 @@ class TrayLauncher:
             logger.info("systemd-run refused the tray (%s); started as a process of its own", started.stderr.strip())
         subprocess.Popen(command, start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
 
+    @staticmethod
+    def own_session() -> bool:
+        """Whether an icon started here would stand for this connection. On Linux it is a unit of the desktop session, which reads the session's
+        settings folder: a connection kept in another one (a second computer simulated beside the person's own) starts none, for it would be
+        that person's icon, from this connection's code."""
+        if sys.platform != "linux" or shutil.which("systemd-run") is None or (mine := UserPaths.config()) == Path.home() / ".config" / "galaius":
+            return True
+        asked = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True, timeout=30)
+        kept = [line.partition("=")[2] for line in asked.stdout.splitlines() if line.startswith("XDG_CONFIG_HOME=")]
+        return any(Path(folder) / "galaius" == mine for folder in kept)
+
     @classmethod
     def ensure(cls) -> None:
         """The icon running in this session; a failure is logged, never the service's."""
         try:
-            if cls.session() and not cls.running():
+            if cls.session() and not cls.running() and cls.own_session():
                 cls.start()
         except (OSError, subprocess.SubprocessError, ValueError) as error:
             logger.warning("tray icon not started: %s", error)
