@@ -300,3 +300,26 @@ def test_a_secret_never_leaves_in_any_form_json_writes_it_in_a_call_s_texts_or_a
     tail = _answer(agents, _request("tail", run_id=run_id, cursor=0)).lines
     assert len(tail) >= 4 and not [form for form in forms for line in tail if form in line], "the lines a run shows, too"
     assert [json.loads(line)["kind"] for line in tail].count("tool") == 2
+
+
+def test_a_secret_that_is_json_itself_never_leaves_where_a_command_printed_it_whole(base, tmp_path, clock):  # noqa: F811
+    """A service account's file kept in a variable, printed by a command: the call's output is that JSON, as it is."""
+    key = "-----BEGIN " + "PRIVATE KEY-----\\nFIXTUREfixture0123456789\\n-----END " + "PRIVATE KEY-----\\n"   # in parts, a made-up body: no key of anyone
+    secret = '{"type": "service_account", "private_key": "' + key + '"}'
+    agents = _agents(base, tmp_path)
+    agents = agents.model_copy(update={"environment": {**agents.environment, "FIXTURE_CREDENTIALS": secret}})
+    run_id = str(uuid4())
+    reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", name="r", cwd=str(tmp_path), started_at=1.0, exit_code=0))
+    agents.runs.add(WebRun(run_id=run_id, root="project"))
+    reg.raw_events_path(run_id).write_text("".join(json.dumps(line) + "\n" for line in (
+        INIT, use("t-1", "Bash", command="echo $FIXTURE_CREDENTIALS"), result("t-1", secret), use("t-2", "Bash", command="env"), result("t-2", f"A=1\nFIXTURE_CREDENTIALS={secret}\n"))))
+    reg.read_events(run_id)
+    recorded_calls._kept.clear()
+    at = next(line for line in lines_of(run_id) if line["kind"] == "tool")["at"]
+    printed, listed = _answer(agents, _request("step", run_id=run_id, at=at)).calls
+    for call in (printed, listed):
+        assert not [text for text in (call.input.text, call.output.text, *call.lines) if "FIXTURE" in text.replace("FIXTURE_CREDENTIALS", "")]
+        assert all(json.loads(line)["kind"] in ("tool", "tool_result") for line in call.lines), "a masked line still reads"
+    assert json.loads(printed.output.text) == "•••" and listed.output.text == "A=1\nFIXTURE_CREDENTIALS=•••\n"
+    tail = _answer(agents, _request("tail", run_id=run_id, cursor=0)).lines
+    assert len(tail) >= 4 and not [line for line in tail if "FIXTURE" in line.replace("FIXTURE_CREDENTIALS", "")], "the lines a run shows, too"
