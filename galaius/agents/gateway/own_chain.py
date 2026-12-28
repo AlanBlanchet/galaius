@@ -75,10 +75,7 @@ def _under(run: reg.AgentRun, limits: frozenset[str]) -> bool:
 
 def carries_nothing(run: reg.AgentRun) -> bool:
     """What `run` said last was said before it was held as it is now: a run taking its place is not handed it."""
-    if not (listed := _listed()) or not (limits := _launched_under(run, listed)):
-        return False
-    since = run.went_on_in   # it left that session, and may have said nothing in the one it went on in
-    return not _under(run, limits) or since is not None and not any(event.kind == "text" for event in reg.events_from(run.run_id, since.line))
+    return bool(listed := _listed()) and bool(limits := _launched_under(run, listed)) and not _under(run, limits)
 
 
 def held_at_launch(run: reg.AgentRun) -> reg.HeldTo | None:
@@ -105,8 +102,8 @@ def chain(run_id: str, limits: frozenset[str]) -> frozenset[str]:
     # One that took over from another run was handed what that one said.
     before: dict[str, set[str]] = {}
     for each, run in tree.items():
-        for one, other in ((run.successor, each), (each, run.relaunched_from.run_id if run.relaunched_from is not None else None)):
-            if one is not None and other is not None:
+        for one, other in (*((taker, each) for taker in run.takers), (each, run.relaunched_from.run_id if run.relaunched_from is not None else None)):
+            if other is not None:
                 before.setdefault(one, set()).add(other)
     while True:
         # Under a run that is out, a run is out too: it was told what that one knew.
@@ -118,11 +115,13 @@ def chain(run_id: str, limits: frozenset[str]) -> frozenset[str]:
 
 
 def may_reach(caller: str, target: str, limits: frozenset[str]) -> bool:
-    """Run `caller`, held to `limits`, may write to run `target`: one of its chain, or one it works for now."""
-    from galaius.agents.gateway.call_asks import asks_of   # circular: it reads the relations, which import the launcher
+    """Run `caller`, held to `limits`, may write to run `target`: one of its chain, or one it works for now, whoever took over from that one."""
+    from galaius.agents.catalog import relations   # circular: they import the launcher
+    from galaius.agents.gateway.call_asks import asks_of
 
     run = reg.get_run(caller)
-    return target == caller or run is not None and target == run.parent_run_id or target in {ask["run_id"] for ask in asks_of(caller) or ()} or target in chain(caller, limits)
+    works_for = {run.parent_run_id, *(ask["run_id"] for ask in asks_of(caller) or ())} - {None} if run is not None else set()
+    return target == caller or target in works_for or target in {relations.live(each) for each in works_for} or target in chain(caller, limits)
 
 
 class Route(NamedTuple):

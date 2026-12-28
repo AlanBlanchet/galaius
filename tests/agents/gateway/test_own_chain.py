@@ -100,8 +100,10 @@ def test_the_one_a_limited_agent_works_for_keeps_its_team_when_it_writes_to_it(t
     director, artist = team.member("director", under=top, reads=SECRET), team.member("artist", under=top)
     for said in ({"text": "which size?"}, {"text": "half done", "fyi": True}):
         team.send(top, artist, **said)
-        assert team.sent(top, director) and own_chain.readable(top) is None and own_chain.not_shared(top, reg.get_run(director)) is None
+        assert team.sent(top, director) and team.sent(artist, top) and own_chain.readable(top) is None and own_chain.not_shared(top, reg.get_run(director)) is None
         team.end(top)
+    after = team.member("main")
+    assert relations.succeed(top, after) and team.sent(artist, top), "and is reached by who took over from it"
 
 
 def test_no_run_it_starts_works_for_one_that_read_elsewhere(team):
@@ -121,6 +123,9 @@ def test_a_run_that_took_over_from_one_out_of_the_chain_is_out_too(team):
     assert after in own_chain.chain(artist, own_chain.limits_now(artist)), "it took over what its own chain said"
     team.send(mine, writer, text=SECRET)
     assert not {mine, after} & own_chain.chain(artist, own_chain.limits_now(artist)), "its task carries what was written to the one before"
+    reg._update_fields(mine, {"back_from": [after]})   # he wrote to it: it has its work back, and hands it on once more
+    again = team.member("director", under=artist)
+    assert relations.succeed(mine, again) and not {after, again} & own_chain.chain(artist, own_chain.limits_now(artist))
 
 
 def test_another_computer_is_no_way_round(team, monkeypatch):
@@ -249,7 +254,10 @@ def test_an_agent_limited_after_it_read_elsewhere_starts_its_conversation_again(
     assert SECRET not in kept and "starts again" in kept
     with reg.raw_events_path(artist).open("a") as stream:
         stream.writelines(json.dumps(line) + "\n" for line in _turn_lines(session, "a turn since"))
+    team.send(artist, writer, text="go on", reports=(writer,))
+    team._keep(artist, [item.model_copy(update={"raw_index": reg.raw_line_count(artist) - 2}) for item in agent_queue.items_seen(artist)])
     reg.read_events(artist)
+    assert SECRET not in fallback._last_report(reg.get_run(artist)), "nor once it said something since"
     assert _turn(team, monkeypatch, artist) == session, "once, and never back to the first one its output names"
     next((team.folder.parent / ".claude").rglob(f"{session}.jsonl")).unlink()
     reg.resumable(provider_for("claude"), reg.get_run(artist), session, {})
