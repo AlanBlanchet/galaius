@@ -1240,13 +1240,13 @@ def test_a_queue_dispatcher_starts_with_no_handle_on_the_persons_screen_and_hand
 def test_galaius_mcp_takes_the_persons_screen_back(monkeypatch):
     """galaius's MCP server, started by a run's CLI, drives his screen (desktop target, the visible nested display, his
     sign-ins): `galaius mcp` gives the held values back, never over one its caller set itself."""
-    from galaius.cli import root
+    from galaius.cli import entry, root
     for name, value in {**HELD_DESKTOP, "DISPLAY": ":5"}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
     monkeypatch.delenv("XAUTHORITY", raising=False)
     monkeypatch.setattr(sys, "argv", ["galaius", "mcp"])
-    monkeypatch.setattr(root.Supervisor, "eligible", staticmethod(lambda: False))
+    monkeypatch.setattr(entry.Supervisor, "eligible", staticmethod(lambda: False))
     seen = {}
     monkeypatch.setattr(root, "app", lambda command: seen.update(os.environ))
     root.run()
