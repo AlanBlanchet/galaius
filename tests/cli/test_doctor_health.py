@@ -227,6 +227,15 @@ CI_RUNS = [{"workflowName": "ci", "status": "completed", "conclusion": "failure"
            {"workflowName": "ci", "status": "completed", "conclusion": "success", "headSha": "0000000", "createdAt": "2026-11-22T10:00:00Z", "url": "https://x/3"}]
 
 
+def test_an_address_that_refuses_this_pc_is_a_finding_with_since_when_and_why(tmp_path: Path) -> None:
+    assert health.refused(NOW, tmp_path / "none").findings == []
+    (tmp_path / "host.json").write_text(json.dumps({"address": "host", "since": NOW - 1800, "tries": 9, "next": NOW + 60, "why": "Permission denied (publickey)."}))
+    (tmp_path / "other.json").write_text("{")
+    known, garbled = health.refused(NOW, tmp_path).findings
+    assert known.startswith("host refuses this PC since ") and known.endswith("(30m): Permission denied (publickey); 9 tries, the next in 60s")
+    assert garbled.startswith("other refused this PC; its file is unreadable")
+
+
 def test_ci_judges_the_newest_run_of_each_workflow_and_a_cancelled_run_is_no_failure() -> None:
     check = health.ci(time.time(), fake({"gh": json.dumps(CI_RUNS)}), slug="o/r")
     assert len(check.findings) == 1 and "CI ci on main is failure at abcdef1" in check.findings[0] and "https://x/1" in check.findings[0]

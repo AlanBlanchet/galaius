@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- `galaius doctor` says which address refuses this computer's login, since when, why, and when it is tried next, where the program that connects
+  writes it down (`~/.galaius/refused/<address>.json`).
 - An agent's turn started after the computer's session opened reaches the SSH key agent that session offers. Started at sign-in before the
   session, Galaius kept handing its agents the earlier agent, which held no key: their `git fetch` over SSH was refused until Galaius was started again.
 

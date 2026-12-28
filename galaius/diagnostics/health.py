@@ -178,6 +178,25 @@ def link(now: float, run: Run, folder: Path | None = None) -> Check:
     return check
 
 
+# --- the addresses that refuse this PC -------------------------------------------------------------------------------
+
+def refused(now: float, folder: Path | None = None) -> Check:
+    """The addresses that refuse this PC's login: whatever program here connects writes one down as `<address>.json` (`since`, `next` in epoch
+    seconds, `tries`, `why`) in ~/.galaius/refused, so the others hold back, and removes it once let in."""
+    check = Check(area="refused")
+    for path in sorted((folder or Path.home() / ".galaius" / "refused").glob("*.json")):
+        try:
+            said = json.loads(path.read_text())
+            since, due, why = float(said["since"]), float(said["next"]), clip(str(said["why"])).rstrip(".")
+            check.findings.append(f"{path.stem} refuses this PC since {clock(since)} ({span(now - since)}): {why}; {int(said['tries'])} tries, "
+                                  + (f"the next in {span(due - now)}" if due > now else "the next is due"))
+        except FileNotFoundError:
+            continue    # let in meanwhile
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            check.findings.append(f"{path.stem} refused this PC; its file is unreadable: {clip(str(error))}")
+    return check
+
+
 # --- the app ---------------------------------------------------------------------------------------------------------
 
 
@@ -413,7 +432,7 @@ def look(run: Run = run_program, now: float | None = None) -> Health:
     moment = time.time() if now is None else now
     started = time.monotonic()
     areas: dict[str, Callable[[], Check]] = {
-        "link": lambda: link(moment, run), "app": lambda: app(moment), "units": lambda: units(run), "agents": lambda: agents(moment),
+        "link": lambda: link(moment, run), "refused": lambda: refused(moment), "app": lambda: app(moment), "units": lambda: units(run), "agents": lambda: agents(moment),
         "limits": limits, "ci": lambda: ci(moment, run), "efficiency": lambda: efficiency(moment),
     }
     pool = ThreadPoolExecutor(max_workers=len(areas), thread_name_prefix="doctor")
