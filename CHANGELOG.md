@@ -8,7 +8,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 - An agent's turn started after the computer's session opened reaches the SSH key agent that session offers. Started at sign-in before the
   session, Galaius kept handing its agents the earlier agent, which held no key: their `git fetch` over SSH was refused until Galaius was started again.
-
+- An agent calls the tools of a server you added by its address and gave it on a project: its run lists them for itself alone, on its own pass, and before a call leaves this computer takes out of its inputs every secret it knows (the run's own secret variables, Galaius's settings, each agent program's sign-in, this computer's token, run passes, and anything shaped like a credential). A call it cannot clean does not leave.
 - After a restart of the computer, Galaius finds its screen again: started at sign-in before the desktop, it never looked twice, so its icon did not
   offer « Screen sharing » and that screen could not be watched until Galaius was started again.
 - Desktop app on Linux: a browser tab hands back to the app again. After an update, the desktop said « No Apps Available » for `galaius://open`;

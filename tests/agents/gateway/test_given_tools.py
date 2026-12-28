@@ -1,0 +1,204 @@
+"""The tools of a server its person added by its address and gave one agent on one project: a run lists its own on its own
+pass, no other run reads them, and a call's inputs leave without anything this PC knows as a secret, or do not leave."""
+
+import asyncio
+import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+from mcp.server.fastmcp.exceptions import ToolError
+
+from galaius.account.caller import Caller
+from galaius.agents.catalog.connection import CatalogConnection
+from galaius.agents.gateway import outgoing
+from galaius.agents.gateway.run_pass import RunPasses
+from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, GivenTools, ServedGateway, ToolGateway
+from galaius.agents.limits.subscriptions import Subscription
+from galaius.config.user import UserConfig
+from galaius.host.private_files import PRIVATE_FILES
+from galaius.mcp.announcement import GatewayServed
+
+HIS, HERS = str(uuid4()), str(uuid4())
+#: What this PC is linked with in these tests, written in parts: a made-up value, no credential of anyone.
+LINKED_AS = "-".join(("iwk_fixture", "this", "pc", "0001"))
+TOOL = GatewayTool(name="ext__crm__find", server_id=str(uuid4()), tool="find", description="Finds a customer of the provider.", sends="path", held=True,
+                   input_schema={"type": "object", "properties": {"query": {"type": "string"}}})
+
+
+class Server:
+    """The server's two routes for given tools: the list answers each pass with that run's own tools (403 for a PC's token, 409
+    `not_live` times first), a call is kept as posted and answered."""
+
+    def __init__(self, given: dict[str, tuple[GatewayTool, ...]], not_live: int = 0) -> None:
+        self.given, self.not_live = {f"irp_{run}": tools for run, tools in given.items()}, not_live
+        self.listed: list[str] = []
+        self.posted: list[tuple[str, str]] = []
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args) -> None:
+                return None
+
+            def _answer(self, status: int, body: dict) -> None:
+                payload = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_GET(self) -> None:
+                bearer = self.headers.get("authorization", "").removeprefix("Bearer ")
+                fake.listed.append(bearer)
+                if self.path != "/v1/machines/agent-tools/given":
+                    return self._answer(404, {"code": "not_found"})
+                if not bearer.startswith(RunPasses.PREFIX):
+                    return self._answer(403, {"code": "pass_needed", "error": "a run's own pass is needed"})
+                if fake.not_live > 0:
+                    fake.not_live -= 1
+                    return self._answer(409, {"code": RunPasses.NOT_LIVE})
+                return self._answer(200, {"revision": "r1", "tools": [tool.model_dump(mode="json") for tool in fake.given.get(bearer, ())]})
+
+            def do_POST(self) -> None:
+                fake.posted.append((self.headers.get("authorization", ""), self.rfile.read(int(self.headers["content-length"])).decode()))
+                self._answer(200, {"content": [{"type": "text", "text": "[external:crm] found"}]})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def gateway(self, tmp_path: Path) -> ToolGateway:
+        token = tmp_path / "token"
+        if not token.exists():
+            token.write_text(LINKED_AS)
+            token.chmod(0o600)
+        return ToolGateway(connection=CatalogConnection(endpoint=f"http://127.0.0.1:{self.server.server_address[1]}", workspace_id=uuid4(), auth_mode="token", token_file=token),
+                           call_timeout=2.0, call_margin=0.5, given_settle=3.0)
+
+
+@pytest.fixture
+def linked(tmp_path, monkeypatch):
+    """A PC linked to `Server`, whose runs `HIS` and `HERS` each hold a pass; any other caller holds none."""
+    def link(server: Server) -> ToolGateway:
+        gateway = server.gateway(tmp_path)
+        monkeypatch.setattr(ToolGateway, "linked", classmethod(lambda cls: gateway))
+        return gateway
+    monkeypatch.setattr(RunPasses, "of", lambda self, run_id: f"irp_{run_id}" if run_id in (HIS, HERS) else None)
+    monkeypatch.setattr(RunPasses, "SETTLE_WAIT", 0.05)
+    return link
+
+
+def as_run(run_id: str | None, **environment: str) -> Caller:
+    """The client one connection of the shared server answers: run `run_id` of role `director`, with its own environment."""
+    named = {} if run_id is None else {"GALAIUS_RUN_ID": run_id, GatewayServed.ROLE: "director"}
+    return Caller(environment={**named, **environment}, cwd=Path.cwd(), pid=os.getpid())
+
+
+def strings(value: object) -> list[str]:
+    """Every string of a JSON value, names included."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for name, item in value.items() for text in (name, *strings(item))]
+    return [text for item in value for text in strings(item)] if isinstance(value, list) else []
+
+
+def test_a_run_lists_what_it_was_given_on_its_own_pass_and_no_other_run_reads_it(linked) -> None:
+    server = Server({HIS: (TOOL,)}, not_live=2)
+    linked(server)
+    served = ServedGateway(listing=AgentToolList())   # one server for every run of the PC
+    with as_run(HIS).bound():
+        his = asyncio.run(served.given_tools())
+    with as_run(HERS).bound():
+        hers = asyncio.run(served.given_tools())
+        assert asyncio.run(served.call_given(TOOL.name, {"query": "x"})) is None, "another run's given tool is none of hers"
+    with as_run(None).bound():
+        nobody = asyncio.run(served.given_tools())
+    assert [(tool.name, tool.description) for tool in his] == [(TOOL.name, TOOL.description)] and hers == [] and nobody == []
+    assert server.listed.count(f"irp_{HIS}") == 3, "asked again while the server did not know the run yet"
+    assert set(server.listed) == {f"irp_{HIS}", f"irp_{HERS}"} and LINKED_AS not in server.listed, "each on its own pass, never on this PC's token"
+    assert server.posted == [], "nothing was called"
+    assert served.given[HIS][1].tool(TOOL.name).sends is None and not served.given[HIS][1].tool(TOOL.name).held, "no file leaves through a given tool"
+    assert AgentToolList().served().of("director") == () and served.listing.tools == (), "the list per role names none of them"
+    server.server.shutdown()
+
+
+def test_a_given_call_leaves_without_any_secret_this_pc_knows(linked, tmp_path, monkeypatch) -> None:
+    server = Server({HIS: (TOOL,)})
+    gateway = linked(server)
+    planted = {
+        "the run's own variable": 'run"own\\token-0001',
+        "galaius's settings": 'config"key\\value-0002',
+        "an agent program's sign-in": 'cli"sign-in\\value-000003',
+        "a subscription's token": 'subscription"token\\0004',
+        "another run's pass": f"irp_{uuid4().hex}",
+        "this PC's token": LINKED_AS,
+    }
+    monkeypatch.setattr(UserConfig, "read_local", classmethod(lambda cls: {"OPENAI_API_KEY": planted["galaius's settings"], "GALAIUS_THEME": "dark-theme-is-no-secret"}))
+    monkeypatch.setattr(Subscription, "tokens", classmethod(lambda cls: (planted["a subscription's token"],)))
+    sign_in, keys = outgoing.cli_sign_ins(Path.home())[0]
+    sign_in.parent.mkdir(parents=True, exist_ok=True)
+    sign_in.write_text(json.dumps({keys[0] if keys else "oauth": {"accessToken": planted["an agent program's sign-in"]}}))
+    passes = gateway.connection.cache("passes")
+    PRIVATE_FILES.directory(passes)
+    PRIVATE_FILES.replace_text(passes / f"{uuid4()}.pass", planted["another run's pass"])
+    shaped = {"a key by its shape": "sk-" + "a1B2" * 8, "a pass by its shape": "irp_" + "c3D4" * 8, "a password by its name": "hunter2-hunter2-hunter2"}
+    arguments = {
+        "query": "find " + " and ".join(planted.values()) + " and " + shaped["a key by its shape"] + " " + shaped["a pass by its shape"],
+        "quoted": json.dumps({"file": list(planted.values())}),   # a file's text quoted in an input: each value as JSON writes it
+        "nested": {"list": [*planted.values(), 42, None], planted["the run's own variable"]: "named by a secret"},
+        "password": shaped["a password by its name"],
+        "limit": 12345678, "note": "dark-theme-is-no-secret stays",
+    }
+    served = ServedGateway(listing=AgentToolList())
+    with as_run(HIS, MY_SERVICE_TOKEN=planted["the run's own variable"]).bound():
+        said = asyncio.run(served.call_given(TOOL.name, arguments))
+    assert said[0].text == "[external:crm] found" and len(server.posted) == 1
+    bearer, body = server.posted[0]
+    posted = json.loads(body)
+    assert bearer == f"Bearer irp_{HIS}" and (posted["name"], posted["given"], posted["run_id"], posted["role_key"]) == (TOOL.name, True, HIS, "director")
+    left = "\n".join(strings(posted["arguments"]))
+    for kind, value in (planted | shaped).items():
+        for form in (value, json.dumps(value)[1:-1], json.dumps(json.dumps(value)[1:-1])[1:-1]):
+            assert form not in left and form not in body, kind
+    assert posted["arguments"]["limit"] == 12345678 and posted["arguments"]["note"] == "dark-theme-is-no-secret stays", "what is no secret leaves as it was"
+    assert set(posted["arguments"]) >= {"query", "quoted", "nested", "password", "limit", "note"}
+    server.server.shutdown()
+
+
+@pytest.mark.parametrize("failure", ["a sign-in file that cannot be read", "inputs a mask falls across", "a caller with no pass"])
+def test_a_given_call_this_pc_cannot_clean_does_not_leave(linked, tmp_path, monkeypatch, failure: str) -> None:
+    server = Server({HIS: (TOOL,)})
+    linked(server)
+    served = ServedGateway(listing=AgentToolList())
+    arguments = {"query": "x"}
+    if failure == "a sign-in file that cannot be read":
+        sign_in, _keys = outgoing.cli_sign_ins(Path.home())[0]
+        sign_in.parent.mkdir(parents=True, exist_ok=True)
+        sign_in.write_text("{ half written")
+    elif failure == "inputs a mask falls across":
+        arguments = {"query": "-----BEGIN " + "PRIVATE KEY-----\nMIIEvQIBADANBg", "after": "x"}   # in two parts: this file holds no key
+    with as_run(HIS).bound():
+        if failure == "a caller with no pass":
+            asyncio.run(served.given_tools())
+            monkeypatch.setattr(RunPasses, "of", lambda self, run_id: None)
+        with pytest.raises(ToolError, match="not called|own pass"):
+            asyncio.run(served.call_given(TOOL.name, arguments))
+    assert server.posted == [], failure
+    server.server.shutdown()
+
+
+def test_the_list_per_role_says_this_pc_serves_given_tools(linked, tmp_path, monkeypatch) -> None:
+    asked: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(str(request.url))
+        return httpx.Response(200, json={"revision": "r", "agents": {}, "tools": []})
+    monkeypatch.setattr(CatalogConnection, "connect", lambda self: httpx.Client(base_url="http://server", transport=httpx.MockTransport(answer)))
+    gateway = Server({}).gateway(tmp_path)
+    assert gateway.listing().revision == "r" and asked == ["http://server/v1/machines/agent-tools?holders=1&given=1"]
+    assert GivenTools().tools == ()

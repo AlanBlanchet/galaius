@@ -15,6 +15,7 @@ and a start read it with no network, and a server that does not answer leaves th
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Self
@@ -27,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
+from galaius.agents.gateway.outgoing import Unremoved, leaving_secrets, without_secrets as without_known_secrets
 from galaius.agents.gateway.run_pass import PassRefused, RunPasses
 from galaius.mcp.announcement import GatewayServed, GatewayToolName, GatewayToolWire, McpAnnouncement
 from galaius.host.private_files import PRIVATE_FILES
@@ -118,6 +120,21 @@ class AgentToolList(BaseModel):
                              tools=tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in self.tools if not tool.held))
 
 
+class GivenTools(BaseModel):
+    """What the server answers `GET /v1/machines/agent-tools/given` to one run, on that run's own pass: the tools of the
+    providers its person added by their address and gave its agent on its project, with their own descriptions. Read for that
+    run alone: never written beside the list per role, never shown to another run. No file leaves through one (`sends`), and
+    none is a member's held tool."""
+
+    model_config = ConfigDict(frozen=True)
+
+    revision: str = ""
+    tools: tuple[GatewayTool, ...] = ()
+
+    def tool(self, name: str) -> GatewayTool | None:
+        return next((tool for tool in self.tools if tool.name == name), None)
+
+
 class GatewayCallFailed(Exception):
     """A call the server refused or could not run: its words, for the agent to read. `passing`: it was not answered (too many
     calls, the server switching or out of reach), so the same call may pass later."""
@@ -185,7 +202,8 @@ class ToolGateway(BaseModel):
         try:
             with self.connection.connect() as client:
                 # `holders=1`: this galaius serves a member's tools to its holder runs alone (`ServedGateway.held`), so the server lists them.
-                response = client.get("/v1/machines/agent-tools?holders=1", headers={"if-none-match": f'"{cached.revision}"'} if cached.revision and cached.shape == SHAPE else {},
+                # `given=1`: it also serves, to each run on its own pass, the providers its person gave that run's agent (`given`).
+                response = client.get("/v1/machines/agent-tools?holders=1&given=1", headers={"if-none-match": f'"{cached.revision}"'} if cached.revision and cached.shape == SHAPE else {},
                                       timeout=self.list_timeout)
         except httpx.HTTPError as error:
             raise CatalogConnectionError(f"the server's tool list could not be read ({type(error).__name__})") from error
@@ -209,11 +227,39 @@ class ToolGateway(BaseModel):
         except CatalogConnectionError:
             return self.cached()
 
-    def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None, holder: bool = False) -> str:
+    #: Seconds a run's own list (`given`) is asked again for while the server does not know the run yet: a start never waits longer.
+    given_settle: float = 4.0
+
+    def given(self, run_id: str | None) -> GivenTools:
+        """What run `run_id` may call now of the providers its person gave its agent, asked on that run's own pass and never
+        on this PC's token: a caller that is no run of this PC, or has no pass, is given none. A server that does not know
+        the run yet is asked again for `given_settle` seconds. Whatever is not a list (an older server, a refusal, no
+        answer) is none: the list per role is untouched, and nothing is kept on disk."""
+        passes = RunPasses(connection=self.connection)
+        ends = time.monotonic() + self.given_settle
+        try:
+            for renewed in (False, True):
+                if (held := passes.of(run_id)) is None:
+                    return GivenTools()
+                with self.connection.connect() as client:
+                    while RunPasses.asleep(response := client.get("/v1/machines/agent-tools/given", timeout=self.list_timeout, headers={"Authorization": f"Bearer {held}"})) \
+                            and time.monotonic() < ends:
+                        time.sleep(RunPasses.SETTLE_WAIT)
+                if renewed or response.status_code != 401 or run_id is None:
+                    break
+                passes.forget(run_id)   # a pass the server holds no more: asked anew, once
+            listed = GivenTools.model_validate_json(response.content) if response.status_code == 200 else GivenTools()
+        except (PassRefused, httpx.HTTPError, CatalogConnectionError, ValidationError, OSError) as error:
+            logger.info("the tools given to run %s were not read (%s)", (run_id or "")[:8], type(error).__name__)
+            return GivenTools()
+        return listed.model_copy(update={"tools": tuple(tool.model_copy(update={"sends": None, "held": False}) for tool in listed.tools)})
+
+    def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None, holder: bool = False,
+             given: bool = False) -> str:
         """`_sent`, sent again with whom the run works for when the server asks (`call_asks`): it did nothing before."""
         from galaius.agents.gateway.call_asks import ASKED, HEADER, asks_of   # noqa: PLC0415 — circular, as in `hand_over_files`
 
-        body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id, **({"holder": True} if holder else {})}
+        body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id, **({"holder": True} if holder else {}), **({"given": True} if given else {})}
         response, answer = self._sent(body, run_id, budget, HEADER)
         if response.status_code == 409 and answer.get("code") == ASKED:
             asks = asks_of(run_id)   # None: it cannot be told here, and the server goes by its own records
@@ -225,13 +271,16 @@ class ToolGateway(BaseModel):
     def _sent(self, body: dict[str, Any], run_id: str | None, budget: float | None, headers: Mapping[str, str] | None = None) -> tuple[httpx.Response, dict[str, Any]]:
         """Run one gateway tool on the server; its answer. GatewayCallFailed: none came.
         `budget`: the seconds the server lists for that tool. A body's `holder`: a member's holder run calls (a stranger member's
-        tool answers no other). A run calls on its own pass (`RunPasses`), never on this PC's token; one the server knows no
-        more is asked anew, once."""
+        tool answers no other). Its `given`: a tool of a provider its person gave the run's agent (`GivenTools`), its inputs
+        already without this PC's secrets: it goes on the run's own pass or not at all. A run calls on its own pass
+        (`RunPasses`), never on this PC's token; one the server knows no more is asked anew, once."""
         timeout = max(self.call_timeout, (budget or 0.0) + self.call_margin)
         passes = RunPasses(connection=self.connection)
         for renewed in (False, True):
             try:
                 held = passes.of(run_id)
+                if body.get("given") and held is None:
+                    raise GatewayCallFailed(f"{body['name']} is called by a run of this PC on its own pass: this caller has none")
                 with self.connection.connect() as client:
                     response = passes.settled(lambda: client.post("/v1/machines/agent-tools/call", json=body, timeout=timeout,
                                                                   headers={**(headers or {}), **({} if held is None else {"Authorization": f"Bearer {held}"})}))
@@ -287,6 +336,12 @@ class ServedGateway(BaseModel):
     listing: AgentToolList = Field(default_factory=lambda: ToolGateway.current(online=False))
     interval: float = 120.0
     sender: Sender | None = None
+    #: Per run of this PC, what its person gave its agent as the server last said it (`GivenTools`) and when: in this process's
+    #: memory alone, read by that run only (one server serves every run of the PC), read again once `given_interval` old.
+    given: dict[str, tuple[float, GivenTools]] = Field(default_factory=dict)
+    given_interval: float = 60.0
+    #: Runs remembered at most, the one read longest ago dropped first.
+    given_runs: int = 256
 
     def tools(self) -> list[types.Tool]:
         return [types.Tool.model_validate(tool.model_dump()) for tool in self.listing.served().of(GatewayServed.role())]
@@ -322,6 +377,65 @@ class ServedGateway(BaseModel):
         await anyio.to_thread.run_sync(hand_over_files, name, arguments, run_id)
         try:
             text = await anyio.to_thread.run_sync(lambda: gateway.call(name, arguments, role=role, run_id=run_id, budget=listed.timeout if listed else None))
+        except GatewayCallFailed as error:
+            raise ToolError(str(error)) from error
+        return [types.TextContent(type="text", text=text)]
+
+    @staticmethod
+    def _asking() -> tuple[str | None, str | None]:
+        """The run this call is made for and the role it plays (`Caller`: its run scope first); no run for a process that is
+        no one (`messaging.no_one`)."""
+        from galaius.agents.messaging import no_one   # noqa: PLC0415 — circular, as in `hand_over_files`
+
+        if no_one() is not None:
+            return None, None
+        caller = Caller.environ()
+        return caller.get("GALAIUS_RUN_ID") or caller.get("GALAIUS_PARENT_RUN_ID") or None, GatewayServed.role()
+
+    def _given(self, run_id: str | None, *, fresh: bool = False) -> GivenTools:
+        """Run `run_id`'s own given tools: the list kept for it while younger than `given_interval`, else (or `fresh`) read now."""
+        gateway = ToolGateway.linked()
+        if run_id is None or gateway is None:
+            return GivenTools()
+        kept = self.given.get(run_id)
+        if kept is not None and not fresh and time.monotonic() - kept[0] < self.given_interval:
+            return kept[1]
+        listed = gateway.given(run_id)
+        self.given.pop(run_id, None)
+        self.given[run_id] = (time.monotonic(), listed)
+        while len(self.given) > self.given_runs:
+            self.given.pop(next(iter(self.given)))
+        return listed
+
+    async def given_tools(self) -> list[types.Tool]:
+        """What the run listing its tools was given, read on its own pass (`_given`): the tools its role's list does not already name."""
+        run_id, _role = await anyio.to_thread.run_sync(self._asking)
+        listed = await anyio.to_thread.run_sync(self._given, run_id)
+        return [types.Tool(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in listed.tools if not self.serves(tool.name)]
+
+    async def call_given(self, name: str, arguments: dict[str, Any]) -> list[types.TextContent] | None:
+        """One call of a tool the calling run was given; None when `name` is none of its own (another run's is none of its).
+        Its inputs leave without any secret this PC knows (`outgoing`), or do not leave; no file goes with them."""
+        run_id, role = await anyio.to_thread.run_sync(self._asking)
+        tool = (await anyio.to_thread.run_sync(self._given, run_id)).tool(name) or (await anyio.to_thread.run_sync(lambda: self._given(run_id, fresh=True))).tool(name)
+        gateway = ToolGateway.linked()
+        if tool is None or gateway is None or run_id is None:
+            return None
+        caller = Caller.current()
+
+        def leave() -> str:
+            from galaius.agents import registry as reg   # noqa: PLC0415 — circular: the launcher imports this module
+
+            try:
+                fence = getattr(reg.get_run(run_id), "fence", None)
+            except (OSError, ValueError) as error:
+                raise Unremoved(f"this run's record cannot be read right now ({type(error).__name__})") from error
+            cleaned = without_known_secrets(arguments, leaving_secrets(caller, gateway.connection, () if fence is None else fence.sign_in_files()))
+            return gateway.call(name, cleaned, role=role, run_id=run_id, budget=tool.timeout, given=True)
+        try:
+            text = await anyio.to_thread.run_sync(leave)
+        except Unremoved as error:
+            raise ToolError(f"{name} was not called: {error}") from error
         except GatewayCallFailed as error:
             raise ToolError(str(error)) from error
         return [types.TextContent(type="text", text=text)]
