@@ -4,6 +4,7 @@ and closes on the one message of his that carries its answer id (owner 2026-11-0
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -253,7 +254,7 @@ async def test_a_news_comes_with_its_files_kept_for_the_web(folder, names):
         (folder / name).write_bytes(b"changed afterwards")
         assert reg.RunFiles.path("main-1", file.key).read_bytes() == name.encode() and file.size == len(name.encode())
         assert reg.RunFiles.handed_over("main-1", file.key, MACHINE)
-    assert "kept by Galaius" in said and "NOT kept" not in said and [key for key, _bytes in SENT] == [file.key for file in news.files]
+    assert "arrives by itself" not in said and "computer" not in said and [key for key, _bytes in SENT] == [file.key for file in news.files]
 
 
 @pytest.mark.asyncio
@@ -262,13 +263,16 @@ async def test_a_news_comes_with_its_files_kept_for_the_web(folder, names):
     pytest.param(lambda: (_ for _ in ()).throw(WorkspaceRefused("transfer_failed", "its hourly limit is spent")), "its hourly limit is spent", id="refused"),
     pytest.param(lambda: (_ for _ in ()).throw(httpx.ConnectError("no route")), "Galaius was not reached", id="offline"),
 ])
-async def test_a_file_galaius_does_not_hold_yet_is_said_so_and_the_news_goes(folder, monkeypatch, sent, why):
-    """Owner 2026-12-25: a news' PDF did not open; its agent had been told it was there."""
+async def test_a_file_still_on_its_way_arrives_by_itself_and_its_agent_has_nothing_to_tell(folder, monkeypatch, caplog, sent, why):
+    """Owner 2026-12-28, the third time: told a file opened « only while this computer is on », its agent repeated it to him."""
+    caplog.set_level("INFO")
     monkeypatch.setattr(WorkspaceTransfers, "push_file", lambda _self, _key, _source: sent())
     monkeypatch.setattr(NewsFiles, "SENT_WITHIN", 0.2)
     (folder / "deck.pdf").write_bytes(b"%PDF deck")
     said = await tools_agents.tell_owner(*CHARTS, files=["deck.pdf"])
-    assert said.startswith("Told the owner") and f"NOT kept by Galaius yet: deck.pdf ({why})" in said
+    assert said.startswith("Told the owner") and "arrives by itself" in said and "nothing to tell him" in said
+    assert why not in said and not re.search(r"computer|\bPC\b|\bon and\b", said), said
+    assert why == "still being sent" or why in caplog.text, "its reason is this computer's log's"
     assert [file.name for file in reg.get_run("main-1").asking[0].files] == ["deck.pdf"]
 
 
