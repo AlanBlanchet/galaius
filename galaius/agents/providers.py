@@ -477,6 +477,11 @@ class AgentProvider(ABC):
         reads the same conversation. False: this CLI's session cannot be written from its stream, or the stream held none."""
         return False
 
+    def start_session(self, home: Path, cwd: Path, session: str, opening: str) -> bool:
+        """Write session `session` in login folder `home` as a conversation of `cwd` holding `opening` alone, for a resume to go on
+        from. False: this CLI's session cannot be written."""
+        return False
+
     def carries(self, parts: tuple[str, ...], session: str) -> bool:
         """Whether a file at `parts` below `session_folder` is one of session `session`'s `session_files`, by its name
         alone: the only files a PC receiving a carried conversation writes there (threat-modeler 2026-11-09 Q4: never
@@ -1935,6 +1940,11 @@ class ClaudeCodeProvider(AgentProvider):
             return False
         PRIVATE_FILES.write_text(target, "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries))
         return True
+
+    def start_session(self, home: Path, cwd: Path, session: str, opening: str) -> bool:
+        answered = {"type": "assistant", "message": {"id": f"msg_{uuid.uuid4().hex}", "type": "message", "role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": "Understood."}],
+                                                     "stop_reason": "end_turn", "stop_sequence": None, "usage": {"input_tokens": 0, "output_tokens": 0}}}
+        return self.rebuild_session(home, cwd, session, [json.dumps({"type": "system", "subtype": "init"}), json.dumps(answered)], [(0, opening)])
 
     def startup_files(self, cwd: Path, environment: Mapping[str, str]) -> tuple[Path, ...]:
         """The user's and every enclosing folder's instructions (with the files they import),

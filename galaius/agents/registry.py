@@ -376,6 +376,16 @@ def record_relaunch(relaunch: Relaunch, run_id: str) -> None:
             _merge_record_locked(relaunch.run_id, {"replaced_by": replacement.model_dump(mode="json")})
 
 
+class HeldTo(BaseModel):
+    """The connector folders a run's CLI session was made under (`own_chain`): nothing it read before is in it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    limits: tuple[str, ...]
+    #: Its whole conversation was, from its first word: one started again on the same record keeps its older lines.
+    whole: bool
+
+
 class AgentRun(OlderTokens, ContextGauge):
     """One supervised run.
 
@@ -570,6 +580,8 @@ class AgentRun(OlderTokens, ContextGauge):
     asked_by: tuple[str, ...] = ()
     #: Those of `asked_by` it was launched for, kept as they were then: one that writes to it later is told from them.
     launched_for: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    #: What the person holds it to, as its session was made (`own_chain.at_turn`); None: nothing.
+    held_to: HeldTo | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The runs its ended turn's report is still to be handed to (`handback.owed_at_end`), written with that end in one
     #: write (`_merge_record_locked`): every reader of its record knows which runs a turn is coming for from the instant it
     #: reads ended, before the hand-back's look queues that turn. Emptied for a run once its report was handed, read, or
@@ -1804,6 +1816,9 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
                    asked_by=asked_by, launched_for=asked_by, inherited_asks=dict(inherited_asks or {}), community=community,
                    lifecycle_token=secrets.token_hex(16),
                    started_at=time.time())
+    from galaius.agents.gateway import own_chain   # noqa: PLC0415 — circular: it reads this module
+    if (held_to := own_chain.held_at_launch(run)) is not None:
+        run = run.model_copy(update={"held_to": held_to})
     _write(run)
     if AccountHoldings().others(run.session_id):   # asked once it is on record: a sign-out either finds it there and stops it, or is seen here
         stop(run_id, by=StopActor(kind="pc_switch"))

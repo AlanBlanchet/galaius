@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from galaius.agents import agent_queue
 from galaius.agents import registry as reg
 from galaius.agents.transport.events import stream_lines
+from galaius.agents.gateway import own_chain
 from galaius.agents.messaging import Delivery, policy_for_continuation, queue_message, start_dispatcher
 from galaius.agents.providers import provider_for
 from galaius.agents.run import ResumeLaunch, mirror_while_alive, record_turn_stderr
@@ -232,6 +233,7 @@ class FollowUps(BaseModel):
         message may move the run to its role's current revision (`turns.revision`): the child is then one started now, on it. That
         costs no head start: a child started ahead is ended (`FollowUpWarm.hold`) before the prompt cache a move waits for."""
         move = await asyncio.to_thread(decide, run)
+        run = await asyncio.to_thread(own_chain.at_turn, run)
         launch = await asyncio.to_thread(self._launch, run.model_copy(update={"agent_ref": move.lands(run)}), environment)
         held = self.warm.claim(run.run_id, await asyncio.to_thread(launch.key, run))
         self.warm.forget(run.run_id)  # none is started for a turn about to begin

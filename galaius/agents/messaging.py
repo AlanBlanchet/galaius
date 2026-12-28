@@ -22,6 +22,7 @@ from galaius.agents.catalog import relations
 from galaius.agents.turns.critic_rounds import CriticRounds, turn_of
 from galaius.agents import registry as reg
 from galaius.agents.catalog.connection import CatalogOffline
+from galaius.agents.gateway import own_chain
 from galaius.agents.limits import fallback
 from galaius.agents.transport.events import Relation
 from galaius.agents.policy import PolicyError
@@ -330,6 +331,8 @@ def _queue_message(
         if run_id != named and reg.get_run(run_id) is None and turn.policed:
             # Its successor waits in line, no record yet: recorded on the run named, whose dispatcher adds it to that brief.
             run_id = named
+        if reg.get_run(speaker) is not None and turn.policed and not turn.event_fields().get("reports") and (refused := own_chain.refusal(speaker, reg.resolve_run_id(run_id) or run_id)) is not None:
+            return Delivery(state="error", text=f"ERROR: {refused}.", run_id=run_id)
     # His answer to a question of a run handed off since: its successor reads it, the card closes on the run that asked.
     holder = reg.resolve_run_id(run_id) or run_id
     answered = reg.question_answered(holder, message_id) if reg.get_run(speaker) is None else None

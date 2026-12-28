@@ -76,8 +76,26 @@ class GatewayTool(BaseModel):
     held: bool = False
 
 
-#: The fields this galaius reads of a tool.
-SHAPE = ",".join(sorted(GatewayTool.model_fields))
+class AgentLimit(BaseModel):
+    """One folder of a connector the person holds a role to, in one project of his: narrower than that project's own."""
+
+    model_config = ConfigDict(frozen=True)
+
+    connector: str
+    folder: str
+    #: What tells a conversation of that project: its folders, the roles whose every run it claims, and those listed there otherwise.
+    folders: tuple[str, ...] = ()
+    agents: tuple[str, ...] = ()
+    conversations: tuple[str, ...] = ()
+
+    def holds(self, run_id: str, cwd: str, agent: str | None) -> bool:
+        """The conversation whose top run is `run_id`, a run of `agent` in `cwd`, is that project's."""
+        return run_id in self.conversations or agent is not None and agent in self.agents \
+            or bool(cwd) and any(Path(cwd).resolve().is_relative_to(Path(folder).resolve()) for folder in self.folders)
+
+
+#: The fields this galaius reads: a tool's, and whom the person limits.
+SHAPE = ",".join((*sorted(GatewayTool.model_fields), "limited"))
 
 
 class AgentToolList(BaseModel):
@@ -90,6 +108,8 @@ class AgentToolList(BaseModel):
     shape: str = ""
     agents: dict[str, tuple[GatewayToolName, ...]] = Field(default_factory=dict)
     tools: tuple[GatewayTool, ...] = ()
+    #: By role, the folders the person holds it to (`own_chain`). None: this server does not say (an older one), never « nobody ».
+    limited: dict[str, tuple[AgentLimit, ...]] | None = None
 
     def names(self, role: str) -> tuple[str, ...]:
         """`role`'s gateway tools a run of it lists, as galaius's MCP server serves them (`ext__…`): a member's held ones left out."""
@@ -163,20 +183,23 @@ class ToolGateway(BaseModel):
 
     @classmethod
     def current(cls, *, online: bool) -> AgentToolList:
-        """This PC's listing: read again when `online` (the server just answered for the catalog;
-        at most once per `CatalogConnection.REUSE_SECONDS`), else the cached one; empty when the PC
-        is not linked."""
-        gateway = cls.linked()
-        if gateway is None:
-            listing = AgentToolList()
-        else:
-            listing = gateway.connection.recent("agent-tools", lambda _: gateway.refreshed(), kept=gateway.kept) if online else gateway.cached()
+        """`told`, its tools written for galaius's next start."""
+        listing = cls.told(online=online)
         try:
             McpAnnouncement.record_gateway(listing.served())
         except OSError as error:
             logger.warning("this PC's external tools could not be written for galaius's next start (%s): "
                            "an agent started now gets them only once its MCP server lists them", error)
         return listing
+
+    @classmethod
+    def told(cls, *, online: bool) -> AgentToolList:
+        """This PC's listing: read again when `online` (the server just answered for the catalog;
+        at most once per `CatalogConnection.REUSE_SECONDS`), else the cached one; empty when the PC
+        is not linked."""
+        if (gateway := cls.linked()) is None:
+            return AgentToolList()
+        return gateway.connection.recent("agent-tools", lambda _: gateway.refreshed(), kept=gateway.kept) if online else gateway.cached()
 
     @property
     def cache_path(self) -> Path:
@@ -216,6 +239,8 @@ class ToolGateway(BaseModel):
             value = AgentToolList.model_validate_json(response.content).model_copy(update={"shape": SHAPE})
         except ValidationError as error:
             raise CatalogConnectionError("the server's tool list is not one this galaius reads") from error
+        if value.limited is None:   # not said: whom the last answer that said it limits stays limited
+            value = value.model_copy(update={"limited": cached.limited})
         PRIVATE_FILES.replace_text(self.cache_path, value.model_dump_json())
         self.connection.confirmed("agent-tools", tag=value.revision)
         return value
