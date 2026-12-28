@@ -309,6 +309,32 @@ def test_a_process_renewing_in_the_background_never_waits_on_a_slow_renewal(monk
     assert connection.recent("agent-catalog", lambda known: reads.append(known) or "asked") == used and len(reads) == (1 if used == "renewed" else 2)
 
 
+@pytest.mark.parametrize(("asked", "found"), [("fixture-worker", True), ("nobody", False)])
+def test_a_start_finds_an_agent_made_after_the_last_renewal(catalog_home, monkeypatch, asked, found):
+    """A company whose first agent is made seconds before it is started: this PC still holds the catalog without it, and
+    « role 'main' is absent » refused the start until the next renewal. Asked once more, a name nobody has stays refused."""
+    whole = snapshot()
+    served = [AgentCatalogSnapshot.create((), whole.paradigms)]
+    connection, reads = CatalogConnection(endpoint="http://127.0.0.1:8767", auth_mode="preview", workspace_id=uuid4()), []
+
+    def policy() -> Policy:
+        def read(known):
+            reads.append(known)
+            return AgentCatalog(connection=connection, snapshot=CatalogSnapshot.model_validate(served[0].model_dump()), fetched_at=datetime.now(UTC))
+        return Policy.from_catalog(connection.recent("agent-catalog", read))
+
+    monkeypatch.setattr("galaius.agents.run.load_policy", policy)
+    held = policy()
+    served[0] = whole   # the agent is made on the web now
+    if found:
+        chosen, role, reference = resolve_role(held, asked, reference=None, parent=None, delegate=None)
+        assert role == asked and reference is not None and chosen.criterion_for(role) == "price.in >= 1"
+    else:
+        with pytest.raises(CatalogConnectionError, match="absent from the active server catalog"):
+            resolve_role(held, asked, reference=None, parent=None, delegate=None)
+    assert len(reads) == 2, "the server is asked once more, never in a loop"
+
+
 @pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ReadTimeout, httpx.RemoteProtocolError])
 def test_a_server_that_drops_the_connection_leaves_the_snapshot_in_use(catalog_home, failure):
     """A restarting server (a deploy, the tunnel) drops connections mid-answer: launches keep using
