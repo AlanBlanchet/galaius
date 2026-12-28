@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 
 import pytest
 
@@ -54,8 +55,6 @@ def test_age_counts_forward_from_the_fetch():
 
 def test_a_file_there_and_unreadable_keeps_the_value_last_built():
     """One bad read never turns a list a process has read into « no list »; a file never read, or gone, still builds from nothing."""
-    import time
-
     cache = TTLCache("thing.json", ttl_seconds=60)
     builds = []
 
