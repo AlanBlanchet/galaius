@@ -1047,8 +1047,9 @@ class Place(Held):
     #: The runs up its asking chain (`lineage`), read once as it takes its place, outside the line's lock: a priority
     #: naming any of them puts it ahead (`RunPriorities`), so a critic or a deployer serving a run he wants first goes too.
     lineage: tuple[str, ...] = ()
-    #: A word asked beside its caller's work (`Spawn.yields`, or a turn whose message is one: `BESIDE`): everything else goes ahead of it for
-    #: `OVERTAKE_SECONDS`, and it leaves that work the place its caller shares.
+    #: Nothing but a word asked beside its caller's work (`Spawn.yields`, or a run every message waiting of which is one: `BESIDE`): everything
+    #: else goes ahead of it for `OVERTAKE_SECONDS`, and it leaves that work the place its caller shares. Read again at every look: work given
+    #: meanwhile ends it.
     yields: bool = Field(default=False, exclude_if=lambda value: not value)
 
     def shared_with(self) -> str | None:
@@ -1757,9 +1758,22 @@ class SpawnLine(BaseModel):
             for index, place in enumerate(places):
                 if place.run_id == run_id and place.state == "waiting" and place.spawn is not None:
                     if text not in place.spawn.task:
-                        places[index] = place.model_copy(update={"spawn": place.spawn.model_copy(update={"task": f"{place.spawn.task}\n\n{text}"})})
+                        given = place.spawn.model_copy(update={"task": f"{place.spawn.task}\n\n{text}", "yields": False})
+                        places[index] = place = place.model_copy(update={"spawn": given})
+                        self._yielding(places, place, given.yields)
                     return True
         return False
+
+    @classmethod
+    def _yielding(cls, places: list[Place], place: Place, yields: bool) -> Place:
+        """`place`, waiting in `places`, as one that `yields` or no more: ranked again when that changed."""
+        if place.yields == yields:
+            return place
+        places.remove(place)
+        place = place.model_copy(update={"yields": yields})
+        places.insert(cls._rank(places, place), place)
+        places[:] = RunPriorities.seen().order(places)
+        return place
 
     def _defer(self, run_id: str, spawn: Spawn, holds: tuple[Hold, ...], *, asker: int | None) -> Admission:
         """`run_id`'s place back to `waiting`, behind every spawn waiting, until one of `holds` lifts (`_turn`; none: until its turn comes); its
@@ -1855,8 +1869,10 @@ class SpawnLine(BaseModel):
             place = next((place for place in places if place.run_id == run_id), None)
             if place is None or place.spawn is not None or not place.queued():
                 return False
+            if place.yields and not self._beside(agent_queue.items_seen(run_id)):
+                return False
             head = next(other for other in places if other.queued())
-            return not self._judged(places, place.parent_run_id, first=head is place)
+            return not self._judged(places, place.shared_with(), first=head is place)
 
     def waits_only_for_a_place(self, run_id: str) -> bool:
         """Whether `run_id`'s resumed turn waits in line for a place and nothing else: the line's gates alone decide it."""
@@ -1946,9 +1962,11 @@ class SpawnLine(BaseModel):
                 if place is not None:
                     places.remove(place)
                 place = Place(run_id=run.run_id, asked_at=time.time(), state="waiting", holder=me,
-                              holder_started=process_started(me), parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by), yields=self._beside(run))
+                              holder_started=process_started(me), parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by), yields=self._beside(agent_queue.items_locked(run.run_id)))
                 places.insert(self._rank(places, place), place)
                 places[:] = RunPriorities.seen().order(places)
+            elif place.state == "waiting":
+                place = self._yielding(places, place, self._beside(agent_queue.items_locked(run.run_id)))
             index = places.index(place)
             holds = self._every_login(run, hold) if hold is not None else ()   # what the native dispatcher waits on (`rust/front`, `Place::recheck`)
             said = Hold.said(holds) if holds else ""
@@ -1994,10 +2012,10 @@ class SpawnLine(BaseModel):
         return (hold, *(other for other in others if other is not None))
 
     @staticmethod
-    def _beside(run: reg.AgentRun) -> bool:
-        """`run`'s next turn is a word asked beside someone's work (`Place.yields`). Read under its record lock."""
-        pending = next((item for item in agent_queue.items_locked(run.run_id) if item.state == "pending"), None)
-        return pending is not None and pending.message_id.startswith(BESIDE)
+    def _beside(items: Sequence[agent_queue.QueueItem]) -> bool:
+        """Whether a run of these queued `items` has nothing to do but say words asked beside someone's work (`Place.yields`)."""
+        pending = [item for item in items if item.state == "pending"]
+        return bool(pending) and all(item.message_id.startswith(BESIDE) for item in pending)
 
     @staticmethod
     def _probe(run: reg.AgentRun, places: list[Place]) -> bool:

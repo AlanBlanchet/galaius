@@ -56,7 +56,7 @@ impl Kept {
             if line::orphan_ahead(&places, run_id) {
                 return true;
             }
-            let who = Subject { parent: mine.parent(), first: head == Some(run_id.as_str()) };
+            let who = Subject { parent: mine.shared_with(), first: head == Some(run_id.as_str()) };
             watch.gates_on(&places, now).check(&who).is_none()
         })
     }

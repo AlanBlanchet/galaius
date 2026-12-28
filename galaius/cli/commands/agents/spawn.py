@@ -107,7 +107,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     person's app; it stands in the thread that project's directors share. --concerns <role> (repeatable) names each other director it
     touches: they are asked their word as the work starts, and it reaches the one who has it as a message. --hard-to-undo
     money|public|deletion|client_file, only when the work itself spends money, publishes or sends something outside, deletes for good or
-    changes a client's file: that director then starts nobody before they spoke and it said what it decided.
+    changes a client's file: that director then starts nobody before they spoke and it said what it decided. It gives no permission.
 
     --machine <name, id or auto> starts it on another of your PCs instead (auto: the other PC with the most free
     places), through this PC's own link: no second sign-in. --project <name or id> is the project it works on there

@@ -201,7 +201,8 @@ async def agent_spawn(
         reaches the director who has it as a message. Most work touches none: leave it out.
     hard_to_undo: with concerns, only when the work itself spends money ("money"), publishes or sends something outside ("public"), deletes for
         good ("deletion") or changes a client's own file ("client_file"): that director then starts nobody before the others have spoken and
-        it said what it decided. A draft, a proposal, a page not published yet can be taken back: leave it out, the work starts at once.
+        it said what it decided. A draft, a proposal, a page not published yet can be taken back: leave it out, the work starts at once. It is an order of work and
+        gives no permission: whatever needs the person's yes still needs it.
     permission_mode: shared intent describing how much the agent may do on its own. galaius
         translates it into each provider's CLI vocabulary; an intent with no exact provider
         equivalent uses the provider's safest useful mapping. Omit to leave the CLI's own

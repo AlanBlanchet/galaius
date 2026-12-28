@@ -44,6 +44,11 @@ impl Place {
         self.text("parent_run_id")
     }
 
+    /// The run whose place it may share, or take back (`Place.shared_with`): none for a word asked beside its caller's work.
+    pub fn shared_with(&self) -> Option<&str> {
+        if truthy(self.0.get("yields")) { None } else { self.parent() }
+    }
+
     fn waiting(&self) -> bool {
         self.text("state") == Some("waiting")
     }
@@ -183,6 +188,13 @@ mod tests {
         let mut place = json!({"run_id": run_id, "state": "waiting", "said": "", "holds": [], "spawn": {"task": "t"}});
         place.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         place
+    }
+
+    #[test]
+    fn a_word_asked_beside_the_work_shares_no_place() {
+        let line = |extra: Value| Place::line(Some(json!([place("a", extra)]).to_string().as_bytes())).unwrap();
+        assert_eq!(line(json!({"parent_run_id": "lead"}))[0].shared_with(), Some("lead"));
+        assert_eq!(line(json!({"parent_run_id": "lead", "yields": true}))[0].shared_with(), None);
     }
 
     /// The cases of `test_a_lean_waiter_wakes_only_for_the_head_a_published_run_or_a_stale_line`, one for one.

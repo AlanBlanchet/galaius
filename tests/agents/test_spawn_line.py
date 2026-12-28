@@ -133,6 +133,37 @@ def test_a_word_asked_beside_the_work_goes_after_that_work(at_work, started, mon
         assert line._turn(word) != "wait"
 
 
+def test_work_given_to_a_run_that_owes_a_word_no_longer_yields(at_work, started, monkeypatch):
+    """A place marked once: real work sent to a director whose word still waited stood behind everything for up to thirty minutes."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("busy")
+    colleague = register_run(run_id="colleague", pid=None, parent_run_id="at-rest")
+    word, work = (SimpleNamespace(state="pending", message_id=id_) for id_ in (f"{spawn_line.BESIDE}1", "m1"))
+    queued = [word]
+    for read in ("items_locked", "items_seen"):
+        monkeypatch.setattr(spawn_line.agent_queue, read, lambda _run: list(queued))
+    order = lambda: [place.run_id for place in line._places_seen()]  # noqa: E731
+
+    def look() -> None:
+        with line.resuming(colleague) as admitted:
+            assert not admitted
+    look()
+    first = line.enter(_spawn(parent="lead-1")).run_id
+    assert order() == [first, "colleague"] and line.still_waits("colleague"), "words alone yield"
+    queued.append(work)
+    assert not line.still_waits("colleague"), "looked at whole again as soon as work arrives"
+    look()
+    second = line.enter(_spawn(parent="lead-2")).run_id
+    assert order() == [first, "colleague", second], "nothing asked after passes it any more"
+    queued[:] = [word]
+    line.let_go("colleague")
+    queued.append(work)
+    look()
+    assert not next(place for place in line._places_seen() if place.run_id == "colleague").yields, "a word then work, from the start"
+    beside = line.enter(_spawn(parent="busy").model_copy(update={"yields": True})).run_id
+    assert line.add_to_brief(beside, "Real work") and not next(place for place in line._places_seen() if place.run_id == beside).yields
+
+
 def test_two_directors_each_waiting_for_the_other_s_word_both_get_it_with_every_place_taken(at_work, started):
     line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60)
     for run_id in ("finance", "legal"):

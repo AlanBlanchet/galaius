@@ -66,7 +66,7 @@ impl Watch {
             return None; // neither a place nor the memory holds it: the full waiter starts it at once
         }
         let first = line::head(line).is_some_and(|head| head.run_id() == mine.run_id());
-        let who = Subject { parent: mine.parent(), first };
+        let who = Subject { parent: mine.shared_with(), first };
         let limit = self.gates.limit;
         let mut gates = self.gates_on(line, now);
         if !mine.queued() {
@@ -81,7 +81,7 @@ impl Watch {
             let ids: Vec<&str> = match (hold, gates.1.at_work()) {
                 (Hold::Places, Ok(at_work)) => line
                     .iter()
-                    .filter(|place| place.queued() && at_work.fits(&Subject { parent: place.parent(), first: false }, limit))
+                    .filter(|place| place.queued() && at_work.fits(&Subject { parent: place.shared_with(), first: false }, limit))
                     .filter_map(Place::run_id)
                     .collect(),
                 _ => Vec::new(), // past the memory limit no turn starts, a shared place's neither
