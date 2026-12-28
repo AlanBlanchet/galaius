@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable, Iterator
 
 import pytest
 
+from galaius.account.caller import Caller
 from galaius.desktop.screen.at_work import OwnDesk, PersonAtWork
 from galaius.desktop.window import DesktopWindow
 from galaius.server import targets
@@ -120,6 +121,36 @@ async def test_a_batch_begun_while_they_are_away_stops_when_they_are_back(desk: 
     person.moves()
     with pytest.raises(PersonAtWork):
         await window.type_text("hello")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("act", [lambda window: window.scroll(20, 20, "down", 400), lambda window: window.drag(20, 20, 60, 60, 400)], ids=["scroll", "drag"])
+async def test_a_long_act_stops_under_their_hand(desk: tuple[Desktop, Person], monkeypatch: pytest.MonkeyPatch, act: Callable[[DesktopWindow], Awaitable[object]]) -> None:
+    desktop, person = desk
+    window = _app(desktop)
+    monkeypatch.setattr(OwnDesk, "AWAY_SECONDS", 2.0)
+    person.moves()
+    time.sleep(2.2)
+    back = threading.Timer(1.0, person.moves)
+    back.start()
+    began = time.monotonic()
+    with pytest.raises(PersonAtWork):
+        await act(window)
+    assert time.monotonic() - began < 4
+    root = display.Display()
+    assert not root.screen().root.query_pointer().mask & X.Button1Mask, "the button is let go"
+    root.close()
+
+
+@pytest.mark.asyncio
+async def test_an_act_they_asked_for_is_noted_with_the_run_that_asks(desk: tuple[Desktop, Person], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """The shared server answers every run: its own environment names none of them."""
+    desktop, person = desk
+    monkeypatch.setattr(Caller, "environ", classmethod(lambda cls: {"GALAIUS_RUN_ID": "run-of-the-caller"}))
+    person.moves()
+    with caplog.at_level("INFO", logger="galaius"):
+        await _app(desktop, asked=True).press_key("Escape")
+    assert "run-of-the-caller" in caplog.text
 
 
 @pytest.mark.asyncio

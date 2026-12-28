@@ -150,16 +150,17 @@ def _reap_sandbox(ttl: int = 0) -> None:
     their task, and leave the window on the user's desktop to close by hand. Idle-past-ttl closes
     it exactly like an idle browser session (#36's sibling); the next launch_app respawns fresh.
     A live recording session blocks reaping — the agent is mid-capture."""
-    if _sandbox is None:
-        return
-    if not _sandbox.is_alive():
-        health_fn = getattr(_sandbox, "display_health", None)
-        reason = health_fn() if health_fn is not None else "the nested display stopped answering"
-        _close_sandbox(reason)
-        return
-    if ttl > 0 and _sandbox.idle_seconds() > ttl and not _sandbox.is_recording_any():
-        _log.info("auto-closing sandbox idle for %.0fs", _sandbox.idle_seconds())
-        _close_sandbox(f"the idle reaper closed it after {_sandbox.idle_seconds():.0f}s unused")
+    with _starting:
+        if _sandbox is None:
+            return
+        if not _sandbox.is_alive():
+            health_fn = getattr(_sandbox, "display_health", None)
+            reason = health_fn() if health_fn is not None else "the nested display stopped answering"
+            _close_sandbox(reason)
+            return
+        if ttl > 0 and _sandbox.idle_seconds() > ttl and not _sandbox.is_recording_any():
+            _log.info("auto-closing sandbox idle for %.0fs", _sandbox.idle_seconds())
+            _close_sandbox(f"the idle reaper closed it after {_sandbox.idle_seconds():.0f}s unused")
 
 
 async def _idle_session_reaper(ttl: int) -> None:
@@ -178,6 +179,6 @@ async def _idle_session_reaper(ttl: int) -> None:
                 closed = await _sessions.close_idle(ttl)
                 if closed:
                     _log.info("auto-closed idle browser session(s): %s", ", ".join(closed))
-            _reap_sandbox(config.sandbox_idle_ttl)
+            await asyncio.to_thread(_reap_sandbox, config.sandbox_idle_ttl)   # it may wait for a launch, or for a screen to close
         except Exception:  # a transient error must never kill the reaper
             _log.exception("idle session reaper error")
