@@ -112,7 +112,7 @@ def said(agents, run_id: str, at: float, call: str) -> tuple[str, str | None, tu
 
 
 def lines_of(run_id: str) -> list[dict]:
-    return [json.loads(line) for line in reg.events_path(run_id).read_text().splitlines()]
+    return [json.loads(line) for line in reg.events_path(run_id).read_text().split("\n") if line]   # a line may hold U+2028, which `splitlines` cuts at
 
 
 @pytest.mark.parametrize("program", RECORDS)
@@ -261,3 +261,42 @@ def test_a_run_the_web_may_not_read_is_refused_and_a_secret_of_this_pc_never_lea
     agents.runs.add(WebRun(run_id=run_id, root="project"))
     given, answer, _whole = said(agents, run_id, call["at"], "t-env")
     assert "fixture-secret-value" not in given + answer and answer.endswith("••• end") and len(answer) > 3000
+
+
+def every_form(secret: str, deep: int = 5) -> set[str]:
+    """`secret` as it is and as JSON writes it inside a string, up to `deep` times over: in ASCII or not, the characters HTML
+    reads by their number or not, as its writers differ."""
+    forms = level = {secret}
+    for _ in range(deep):
+        level = {json.dumps(form, ensure_ascii=ascii)[1:-1] for form in level for ascii in (True, False)}
+        level |= {form.replace("<", "\\u003C").replace("&", "\\u0026").replace("'", "\\u0027") for form in level}
+        forms = forms | level
+    return forms
+
+
+@pytest.mark.parametrize("secret", ["plain-fixture-0001", 'quo"te-fixture-0001', "back\\slash-fixture-01", "line-one-fixture\nline-two-fixture", "accentué-fixture-01",
+                                    "tab\tand\u2028odd-\U0001f600-fixture", '"edge-fixture-0001\\', "sl/ash<&>'-fixture-01"])
+def test_a_secret_never_leaves_in_any_form_json_writes_it_in_a_call_s_texts_or_a_run_s_lines(base, tmp_path, clock, secret):  # noqa: F811
+    agents = _agents(base, tmp_path)
+    agents = agents.model_copy(update={"environment": {**agents.environment, "FIXTURE_API_KEY": secret}})
+    run_id = str(uuid4())
+    reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", name="r", cwd=str(tmp_path), started_at=1.0, exit_code=0))
+    agents.runs.add(WebRun(run_id=run_id, root="project"))
+    nested = json.dumps({"file": json.dumps({"key": secret})})   # a file of JSON written by a call: the secret written three times over
+    reg.raw_events_path(run_id).write_text("".join(json.dumps(line) + "\n" for line in (
+        INIT, use("t-1", "Bash", command=f"use {secret} now"), result("t-1", f"got {secret} " + "x" * 3000),
+        use("t-2", "Write", content=nested), result("t-2", f"wrote {nested}"))))
+    reg.read_events(run_id)
+    recorded_calls._kept.clear()
+    forms, at = every_form(secret), next(line for line in lines_of(run_id) if line["kind"] == "tool")["at"]
+    assert any(form in reg.events_path(run_id).read_text() for form in forms), "the record on this computer holds it"
+    first, second = _answer(agents, _request("step", run_id=run_id, at=at)).calls
+    for call in (first, second):
+        for text in (call.input.text, call.output.text, *call.lines):
+            assert not [form for form in forms if form in text], text[:300]
+        assert all(json.loads(line)["kind"] in ("tool", "tool_result") for line in call.lines), "a masked line still reads"
+    assert json.loads(first.input.text) == {"command": "use ••• now"} and first.output.text.startswith("got ••• xxx")
+    assert json.loads(json.loads(json.loads(second.input.text)["content"])["file"]) == {"key": "•••"}, "masked where it stands, the rest whole"
+    tail = _answer(agents, _request("tail", run_id=run_id, cursor=0)).lines
+    assert len(tail) >= 4 and not [form for form in forms for line in tail if form in line], "the lines a run shows, too"
+    assert [json.loads(line)["kind"] for line in tail].count("tool") == 2

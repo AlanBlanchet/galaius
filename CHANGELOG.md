@@ -6,6 +6,11 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A secret of this computer holding a quote, a backslash, a line end or a letter outside ASCII is masked in what a call of a run was
+  given and in the lines a run shows, as JSON writes it there, however many times over. It was masked as it is only, and a run's lines
+  were masked of the logins' tokens alone, not of the environment's credentials.
+- A guest's agent that waited for a place starts in the guest's closed folder whatever run it names as its parent, and a start put back
+  in line keeps the login it noted as it first took its place.
 - A call of a run is read whole from the computer that ran it (`AgentStepRequest`): what it was given and what it answered, as its
   program wrote them, found by the instant and the id of its line, a long text in parts. Same rule as a run's lines: only a run the web
   may read there, its lines and texts masked of every secret this runner knows. When the program's own record is gone, the short form
@@ -21,10 +26,14 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   it and uses it there, and nothing shows on your own screen. One at a time; it closes by itself when the agent is done.
 - Looking at a window of your desktop leaves you alone: a screenshot or a recording of an app reads its own picture, even behind other windows,
   and no longer brings it to the front, takes the keyboard or moves the pointer. A minimised window is said to show nothing instead of being opened.
+- An agent written to while Galaius reads its model lists again is resumed. Its resume was refused, « nobody passes; best is » an older model or
+  « nothing in the catalog is runnable », because the model was chosen from a list half read. A list file that cannot be read keeps the last one read.
+
 - `galaius doctor` says which address refuses this computer's login, since when, why, and when it is tried next, where the program that connects
   writes it down (`~/.galaius/refused/<address>.json`).
 - An agent's turn started after the computer's session opened reaches the SSH key agent that session offers. Started at sign-in before the
   session, Galaius kept handing its agents the earlier agent, which held no key: their `git fetch` over SSH was refused until Galaius was started again.
+- An agent calls the tools of a server you added by its address and gave it on a project: its run lists them for itself alone, on its own pass, and before a call leaves this computer takes out of its inputs every secret it knows (the run's own secret variables, Galaius's settings, each agent program's sign-in, this computer's token, run passes, and anything shaped like a credential). A call it cannot clean does not leave.
 - After a restart of the computer, Galaius finds its screen again: started at sign-in before the desktop, it never looked twice, so its icon did not
   offer « Screen sharing » and that screen could not be watched until Galaius was started again.
 - Desktop app on Linux: a browser tab hands back to the app again. After an update, the desktop said « No Apps Available » for `galaius://open`;
@@ -34,6 +43,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 - A computer lent to someone opens to their agents only the folders lent, at the level lent, read again at each message. Reading images, video and
   audio is not part of a loan: it would be paid with the owner's keys. A server that does not say what is lent starts nothing.
 - The rounds a critic may take on one branch count only those that judged it: the branch holding the commit its report names after « JUDGED », else its maker's. A branch cut from the same base as a judged one, merged into it, or built beside a slice that passed starts at none. A judged branch renamed or cut again keeps its count.
+- A branch another maker cut from a branch still there, and wrote on since, starts its own count of critic rounds: the rounds that judged the branch it stands on no longer refuse it a critic. The same maker's new cut, a branch with nothing written yet, and one whose judged branch was deleted or renamed still count them.
+- When the platform's reader says a question is not the person's to answer, the asking agent now reads the reader's reason too: who decides instead.
 - A review that says « OK to queue », « OK: », « NOT OK » or « HOLD » has given its verdict: it counts as a round, no longer as one that ended with none. Only « PASS » and « ACCEPTED » say the work passed: « OK », « GO » and « GO WITH … » leave it open, whatever a later line says.
 - Screen sharing is turned on by a press on the computer's own screen: « Screen sharing » in Galaius's icon there opens a small window that asks, and `galaius screen on` opens the same one instead of turning it on. An agent's run that asks for it is refused, and while it is up Galaius presses and types nothing on that screen. Its owner can turn it off from the web.
 - A computer's owner adds or removes a folder whose scripts Galaius may run from the web, and reads a script whole before allowing it. A script reached through a link is not shown.

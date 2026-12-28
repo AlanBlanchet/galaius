@@ -19,8 +19,10 @@ spent on it, and the same maker's next branch starts at none (2026-12-24: a make
 refused a critic on work none had judged). A round is on the branch it judged: the one holding the commit its report names after
 JUDGED, else its maker's (2026-12-27: four branches cut from one unmerged base shared their rounds, three makers were refused a
 critic on work none had judged). A branch holding the judged commit, or one written on the judged branch, while the main line
-does not, is that slice under another name (`_placed`): a rename or a new cut never resets the count. Where the maker's branch or
-the round's is unknown, the slice is the maker and the runs it handed off to (`relations.live`).
+does not, is that slice under another name (`_placed`): a rename or a new cut never resets the count. A branch another maker cut
+from the judged commit of a branch still there, and wrote on since, stands on that slice and is not it (2026-12-27: three rounds
+on a branch not merged yet refused a critic to the maker of the next slice, cut from it, whose work none had judged). Where the
+maker's branch or the round's is unknown, the slice is the maker and the runs it handed off to (`relations.live`).
 
 A round counts once its run reached a verdict (`track.verdict_of`: PASS, FAIL, PARTIAL, GO WITH …) or while it is still on it; one whose run ended with
 no verdict (killed, timed out, BLOCKED) judged nothing and is counted apart (`CriticCap.unjudged`, its own ceiling: a
@@ -33,6 +35,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Self
 
@@ -107,10 +110,17 @@ class CriticRounds(BaseModel):
         whose hand-off chain ends where `maker`'s does."""
         live, ends, artifact = relations.live(maker), {}, artifact_of(maker)
         entries = [entry for entry in self._ledger() if entry.role == role]
-        placed = {} if artifact is None else _placed(artifact, entries)
+
+        def own(entry: Round) -> bool:
+            """Whether it was for `maker`, or a run its work was handed to or from."""
+            if entry.maker not in ends:
+                ends[entry.maker] = relations.live(entry.maker)
+            return ends[entry.maker] == live
+
+        placed = {} if artifact is None else _placed(artifact, entries, own)
         asks: dict[str, list[Round]] = {}
         for entry in entries:
-            if placed[entry] if entry in placed else ends.setdefault(entry.maker, relations.live(entry.maker)) == live:
+            if placed[entry] if entry in placed else own(entry):
                 asks.setdefault(entry.ask(), []).append(entry)
         return asks
 
@@ -287,12 +297,15 @@ def _tip(artifact: str) -> str | None:
     return quiet_git(Path(git), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") or None
 
 
-def _placed(artifact: str, entries: list[Round]) -> dict[Round, bool]:
+def _placed(artifact: str, entries: list[Round], own: Callable[[Round], bool]) -> dict[Round, bool]:
     """Whether each of `entries` judged the slice on branch `artifact`; one git cannot place, and whose own branch is unknown, is left
-    out. It did when the commit it judged (`_named`, else its branch's then) is off the main line (the main checkout's HEAD, `TRUNKS`)
-    and `artifact` holds it, or holds a commit written on the branch judged (`_Branch.wrote`): that branch renamed, or cut again. What
-    both only share, the base they were cut from or a branch merged into one, was judged on neither. Two exceptions. A round
-    of its own branch whose report names only commits of others is theirs. A slice that passed is closed (`_closed`)."""
+    out. `own`: whether one was for the maker asking, or a run its work was handed to or from. It did when the commit it judged
+    (`_named`, else its branch's then) is off the main line (the main checkout's HEAD, `TRUNKS`) and `artifact` holds it, or holds a
+    commit written on the branch judged (`_Branch.wrote`): that branch renamed, or cut again. What both only share, the base they
+    were cut from or a branch merged into one, was judged on neither. Three exceptions. A round of its own branch whose report names
+    only commits of others is theirs. A slice that passed is closed (`_closed`). A round not `own`, on a branch still there, whose
+    judged commit `artifact` was cut from and has written on since, judged the slice `artifact` stands on, not it
+    (`_Branch.stands_on`)."""
     repository = Path(artifact.partition("#")[0])
     placed = {entry: entry.artifact == artifact for entry in entries if entry.artifact is not None}
     trunks = [*quiet_git(repository, "rev-parse", "--verify", "--quiet", "HEAD").split(),
@@ -321,6 +334,7 @@ def _placed(artifact: str, entries: list[Round]) -> dict[Round, bool]:
     judged |= named | {entry: [entry.commit, *named[entry]] for entry in inside if entry.commit}
     mine = _reached([branches[artifact].tip], unmerged)
     past = _reached(branches[artifact].tips, unmerged)
+    under = branches[artifact].stands_on(unmerged)
 
     def elsewhere(entry: Round) -> bool:
         """Whether its report names commits of other branches, none of this one nor of one it was judged inside."""
@@ -342,6 +356,8 @@ def _placed(artifact: str, entries: list[Round]) -> dict[Round, bool]:
     for home, rounds in on.items():
         passed, closed = (0.0, set()) if home is None else _closed(branches[artifact], branches[home], rounds, mine, unmerged, answers)
         for entry, commit in rounds:
+            if commit in under and home is not None and branches[home].tip is not None and not own(entry):
+                continue
             wrote = {commit} if home is None else branches[home].wrote(commit, unmerged)
             if entry.at > passed and not mine.isdisjoint(wrote - closed):
                 placed[entry] = True
@@ -405,6 +421,12 @@ class _Branch(BaseModel):
         """Whether `commit` was made on this branch, or may have been (the branch is gone): it was there, or is on its own line, never
         brought by a merge alone."""
         return self.tip is None or commit in self.tips or commit in _line(self.tip, unmerged)
+
+    def stands_on(self, unmerged: dict[str, list[str]]) -> set[str]:
+        """The commits of `unmerged` it was cut from, once it has written on them (its own line holds a commit beyond them): the work
+        under it, another slice's. Nothing while it has written nothing (it is still what it was cut from), or its beginning is not kept."""
+        under = set() if self.cut is None or self.tip is None else _reached([self.cut], unmerged)
+        return under if not under.issuperset(_line(self.tip, unmerged)) else set()
 
     def wrote(self, tip: str, unmerged: dict[str, list[str]]) -> set[str]:
         """The commits of `unmerged` up to `tip` written on this branch, or that it was moved forward to: neither those it was cut from

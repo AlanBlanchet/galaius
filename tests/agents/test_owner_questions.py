@@ -506,6 +506,7 @@ def test_his_answer_to_a_run_handed_off_reaches_the_one_that_took_over(monkeypat
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("verdict", "posted", "said_back"), [
     pytest.param(QuestionVerdict(fault="not_his", why="test"), False, "not his to answer", id="not-his"),
+    pytest.param(QuestionVerdict(fault="not_his", why="a review of ours: your coordinator decides it"), False, "your coordinator decides it", id="not-his-and-who-decides"),
     pytest.param(QuestionVerdict(fault="unclear", why="dis ce qu'est la preprod"), False, "dis ce qu'est la preprod", id="unclear"),
     pytest.param(QuestionVerdict(fault="effect", why="A et B sont inversés"), False, "A et B sont inversés", id="label-and-effect"),
     pytest.param(QuestionVerdict(fault="same", same=7), True, "Asked", id="names-no-question"),

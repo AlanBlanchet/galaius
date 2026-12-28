@@ -594,7 +594,8 @@ class _SessionScopedMCP(FastMCP):
         # display driven and seen, outputs in its scratch folder (`resolve_output_path`).
         if config.scratch is not None:
             return [tool for tool in await super().list_tools() if GatewayServed.fenced(tool.meta)]
-        return [*await super().list_tools(), *self.gateway.tools()]
+        # Its role's gateway tools, then what its person gave this very run's agent (read on the run's own pass, for it alone).
+        return [*await super().list_tools(), *self.gateway.tools(), *await self.gateway.given_tools()]
 
     async def call_tool(self, name: str, arguments: dict):
         # A community run first, before any other route (a gateway tool included): what it was lent, or nothing.
@@ -618,6 +619,9 @@ class _SessionScopedMCP(FastMCP):
             raise ToolError(f"{name}: a read-only run calls only {', '.join(sorted(tool.name for tool in await self.list_tools()))}")
         if self.gateway.serves(name):
             return await self.gateway.call(name, arguments)
+        # A gateway name its role's list lacks: a tool its person gave this run's agent, or nothing galaius serves it.
+        if name.startswith(GATEWAY_PREFIX) and (answered := await self.gateway.call_given(name, dict(arguments or {}))) is not None:
+            return answered
         return await super().call_tool(name, arguments)
 
     def tool(self, *args, category: ToolCategory, meta: dict | None = None, read_only: bool = False, fenced: bool = False, **kwargs):
