@@ -69,7 +69,7 @@ from galaius.prompts.projection import coordinator_instructions, unloaded_rules
 from galaius.runtime import config
 from galaius.host.uploads import Sender, paced
 from galaius.host.windowless import console_python
-from galaius.mcp.announcement import GatewayServed
+from galaius.mcp.announcement import GatewayServed, McpAnnouncement
 
 
 log = logging.getLogger(__name__)
@@ -1603,6 +1603,7 @@ def _spawn_turn(
     env = provider.child_environment(reg.participant_environment(env), mcp_wait_seconds=settings.agent_mcp_startup_wait_seconds,
                                      mcp_connect_seconds=settings.agent_mcp_connect_seconds)
     command, cwd = contained(_fenced(spawnable(argv, env), run.fence, provider, run.sender), run_id=run.run_id), run.cwd or "."
+    McpAnnouncement.forget_given(run.run_id)   # what its first start was given: read again below, never told again from then
     stderr_file = tempfile.TemporaryFile()
     try:
         if deciding.Host.here is not None:
@@ -1634,6 +1635,7 @@ def _spawn_turn(
             process.wait(timeout=5)
         stderr_file.close()
         raise RuntimeError(f"agent run {run.run_id!r} disappeared during continuation")
+    ToolGateway.ahead(run.run_id)   # beside the turn, as at its first start: its pass, and what it is given now
     return _reaped(ContinuationHandle(run.run_id, process, raw_index, stderr_file, current.lifecycle_token))
 
 

@@ -181,6 +181,15 @@ class McpAnnouncement(BaseModel):
                 continue
 
     @classmethod
+    def forget_given(cls, run: str) -> None:
+        """What was written of run `run`'s given tools, dropped: its next start has them read again (a tool taken back since
+        is not told again). A run whose id is no such file's name had none."""
+        try:
+            cls.given_path(run).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            return
+
+    @classmethod
     def given(cls, run: str, wait: float | None = None) -> tuple[GatewayToolWire, ...]:
         """What run `run` was given as its launcher wrote it (`record_given`), waited for `wait` seconds at most
         (`GatewayServed.GIVEN_WAIT`): the launcher reads it beside the run's start, and this may be asked first. None once
