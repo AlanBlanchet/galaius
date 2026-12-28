@@ -222,8 +222,9 @@ class Spawn(BaseModel):
     origin: reg.RunOrigin | None = None
     #: A member's lent pin, kept by a run started again (`run_agent`'s `subscription`): it never runs on the owner's logins.
     subscription: RunSubscription | None = None
-    #: The login its conversation was on as it took its place (`run.login_asked`, None this PC's own): what it starts on once its parent's
-    #: record is gone. While that record is there it is the word: a conversation moved meanwhile takes its waiting children along.
+    #: The login its conversation was on as it first took its place (`run.login_asked`, None this PC's own): what it starts on once its
+    #: parent's record is gone. While that record is there it is the word: a conversation moved meanwhile takes its waiting children
+    #: along; but a guest's (`lent`) it starts on whatever that record says.
     asked_in: RunSubscription | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The login a run started again was on (program, subscription; None its PC's own): its walk's own, every other one read
     #: under his shares before it is taken (`run_agent`'s `asked_on`). None: this ask is the start.
@@ -476,7 +477,8 @@ class Spawn(BaseModel):
         asked_by = tuple(dict.fromkeys(asker for asker in (self.for_run, *inherited) if asker and asker != self.parent_run_id))
         arguments |= {"name": self.name or self.agent, "provider_modes": self.provider_modes or None,
                       "asked_by": asked_by, "inherited_asks": inherited}
-        if self.asked_in is not None and self.subscription is None and self.parent_run_id is not None and reg.get_run(self.parent_run_id) is None:
+        # A guest's start is a guest's, whatever run it names as its parent: that run's record, an owner's, is no word for it.
+        if self.asked_in is not None and self.subscription is None and (self.asked_in.lent or self.parent_run_id is not None and reg.get_run(self.parent_run_id) is None):
             arguments["subscription"] = self.asked_in
         if self.asker.kind == "person":
             arguments["own_task"] = self.task   # he asks himself, at his terminal: a script, a test or an agent asking is no word of his
@@ -1600,7 +1602,8 @@ class SpawnLine(BaseModel):
         `waiting` at its rank in line (`_rank`), held by a waiter started here. Its relation refusing it
         (`Spawn.relation_refusal`): `RelationRefused`, no place taken; nor is one for a model its role's rule does not rank
         (`run.refuse_model`: `ModelUnavailable`), nor for what its conversation's login cannot start (`run.login_asked`: `SubscriptionRefused`)."""
-        spawn = spawn.model_copy(update={"asked_in": login_asked(spawn.provider, parent_run_id=spawn.parent_run_id, subscription=spawn.subscription)})
+        if spawn.asked_in is None:   # one put back in line keeps what it noted as it first took its place: the process putting it back is not its asker
+            spawn = spawn.model_copy(update={"asked_in": login_asked(spawn.provider, parent_run_id=spawn.parent_run_id, subscription=spawn.subscription)})
         refuse_model(spawn.model, provider=provider_for(spawn.provider) if spawn.provider is not None else None, agent=spawn.agent,
                      agent_ref=spawn.agent_ref, delegate=spawn.delegate, parent_run_id=spawn.parent_run_id, community=spawn.community)
         run_id, me = str(uuid.uuid4()), Caller.current().pid  # the caller asking: a client gone frees its place
