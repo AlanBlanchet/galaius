@@ -15,7 +15,7 @@ from typing import Self
 from PIL import Image, ImageChops
 from pydantic import BaseModel, PrivateAttr, computed_field
 
-from galaius.desktop.screen.at_work import OwnDesk
+from galaius.desktop.screen.at_work import OwnDesk, PersonAtWork
 from galaius.desktop.coords import CoordTransform
 from galaius.desktop.cursor import Cursor
 from galaius.desktop.pixels import Unreadable, WindowPixels, WindowVideo
@@ -595,6 +595,9 @@ class DesktopWindow(BaseModel):
                 iy = round(xfy + (xty - xfy) * i / steps)
                 await self._mousemove(ix, iy)
                 await asyncio.sleep(_DRAG_STEP_DELAY)
+        except PersonAtWork:
+            await self._mousemove(xfx, xfy)   # let go where it was taken: a drop there leaves things as they were
+            raise
         finally:
             await self._run("xdotool", "mouseup", "1")
         # Settle move at the drop point (#136): a webview that captured the pointer for the drag
