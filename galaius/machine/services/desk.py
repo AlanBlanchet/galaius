@@ -16,9 +16,12 @@ work here, its owner's own, never a lent one), and the folder its files move to 
 - A call arriving within `HALT` seconds of a stop of its service is refused: sent before the stop, it must not start it again.
 - The desk's lock is held for its own records only, never while a service is started, asked or ended: a service that takes
   its time holds no other one, and a stop always gets through (one asked while a service starts ends that start).
+- No process of a service runs that the desk does not know: it is handed each one as soon as it exists (`Starting.live`,
+  `Install.live`), so a stop, a removal and the watch reach a service that is not ready yet, or never will be.
 - An install is ended by a removal: whatever it was doing is killed, and it writes no record afterwards."""
 
 import contextlib
+import hashlib
 import logging
 import shutil
 import subprocess
@@ -27,6 +30,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, Self
 from uuid import UUID
@@ -60,6 +64,15 @@ class Held(BaseModel):
     work: ServiceWork
 
 
+class Starting(BaseModel):
+    """One service being started for a run, with the desk's lock free. `wanted`: False once a stop asked for it meanwhile.
+    `live`: its process tree, from the moment it exists."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    wanted: bool = True
+    live: LiveService | None = None
+
+
 class Install(BaseModel):
     """One install under way, and what a removal ends it by."""
 
@@ -68,6 +81,13 @@ class Install(BaseModel):
     cancelled: SkipValidation[Any] = Field(default_factory=threading.Event)
     #: The scope of the step it is in (a name, or a pattern of names): a download, the service whose tools it reads.
     unit: str = ""
+    #: The service whose tools it is reading, from the moment its process exists.
+    live: LiveService | None = None
+
+    def born(self, live: LiveService) -> None:
+        self.live = live
+        if self.cancelled.is_set():
+            live.kill()
 
     @property
     def alive(self) -> bool:
@@ -85,6 +105,8 @@ class Install(BaseModel):
         self.cancelled.set()
         until = time.monotonic() + seconds
         while self.alive and time.monotonic() < until:
+            if (live := self.live) is not None:
+                live.kill()
             if self.unit and (manager := shutil.which("systemctl")) is not None:
                 subprocess.run([manager, "--user", "kill", "--signal=KILL", f"{self.unit}.scope"], capture_output=True, check=False, timeout=20)
             self.thread.join(0.5)
@@ -104,8 +126,8 @@ class ServiceDesk(BaseModel):
     #: When the server last asked to stop a service, for one run or (None) for all.
     halted: dict[tuple[str, UUID | None], float] = Field(default_factory=dict)
     installing: dict[str, Install] = Field(default_factory=dict)
-    #: The (service, run) being started, outside the lock: False once a stop asked for it meanwhile.
-    starting: dict[tuple[str, UUID], bool] = Field(default_factory=dict)
+    #: The (service, run) being started, outside the lock.
+    starting: dict[tuple[str, UUID], Starting] = Field(default_factory=dict)
     #: The call ids under way.
     calling: set[UUID] = Field(default_factory=set)
     lock: SkipValidation[Any] = Field(default_factory=threading.RLock)
@@ -120,7 +142,14 @@ class ServiceDesk(BaseModel):
     #: How a service's program is started from its kept entry point: its own folder first on the path, never the person's site.
     RUNNER: ClassVar[str] = ("import importlib, sys\nsite, module, name = sys.argv[1:4]\nsys.argv = [sys.argv[4]]\nsys.path.insert(0, site)\n"
                              "value = importlib.import_module(module)\nfor part in name.split('.'):\n    value = getattr(value, part)\nsys.exit(value())")
+    #: What every scope of a live service is named by, before the mark of the data folder it belongs to (`units`).
     UNITS: ClassVar[str] = "galaius-service-live-"
+
+    @property
+    def units(self) -> str:
+        """What the scopes of THIS desk's live services are named by: `UNITS` and a mark of its store's folder. One person's
+        service manager is shared by every galaius he runs (his own, a copy, a test PC): each ends only its own leftovers."""
+        return f"{self.UNITS}{hashlib.sha256(str(self.store.root.resolve()).encode()).hexdigest()[:10]}-"
 
     @classmethod
     def here(cls) -> Self:
@@ -167,12 +196,17 @@ class ServiceDesk(BaseModel):
         with self.lock:
             keys = [key for key in self.held if key[0] == service and (not runs or key[1] in runs)]
             ending = [(key, self.held.pop(key)) for key in keys]
-            self.starting.update({key: False for key in self.starting if key[0] == service and (not runs or key[1] in runs)})
+            unwanted = [starting for key, starting in self.starting.items() if key[0] == service and (not runs or key[1] in runs)]
+            for starting in unwanted:
+                starting.wanted = False
             for key, _ in ending:
                 if why is not None:
                     self.ended[key] = why
         for _, held in ending:
             held.live.stop()
+        for starting in unwanted:
+            if (live := starting.live) is not None:
+                live.kill()   # whoever is starting it finds it ended, and gives its place back
 
     def remove(self, service: str) -> None:
         """Its install ended if one is under way, stopped everywhere, then its program, its record and its work folders
@@ -198,14 +232,15 @@ class ServiceDesk(BaseModel):
         self.store.clear()
 
     def sweep(self) -> None:
-        """Scopes of live services with no desk holding them (their runner was killed) are ended."""
+        """Scopes of this data folder's live services (`units`) that this desk does not hold (their runner was killed) are
+        ended; a scope of another galaius of the same person is not looked at."""
         if (manager := shutil.which("systemctl")) is None:
             return
-        listed = subprocess.run([manager, "--user", "list-units", "--no-legend", "--plain", "--all", f"{self.UNITS}*.scope"], capture_output=True, text=True, check=False, timeout=20)
+        listed = subprocess.run([manager, "--user", "list-units", "--no-legend", "--plain", "--all", f"{self.units}*.scope"], capture_output=True, text=True, check=False, timeout=20)
         with self.lock:
             mine = {f"{held.live.unit}.scope" for held in self.held.values()}
         for unit in (line.split()[0] for line in listed.stdout.splitlines() if line.strip()):
-            if unit.startswith(self.UNITS) and unit not in mine:
+            if unit.startswith(self.units) and unit not in mine:
                 subprocess.run([manager, "--user", "kill", "--signal=KILL", unit], capture_output=True, check=False, timeout=20)
 
     def _usable(self) -> None:
@@ -238,6 +273,7 @@ class ServiceDesk(BaseModel):
             install = self.installing[request.service] = Install()
             install.thread = threading.Thread(target=self._installed, args=(record, kept, install), daemon=True)
             install.thread.start()
+            self._watch()
 
     def _installed(self, record: ServiceRecord, kept: KeptPlan, install: Install) -> None:
         """Its files downloaded and unpacked, its applications too, its tools read once in a throwaway folder under the
@@ -259,13 +295,16 @@ class ServiceDesk(BaseModel):
                         raise
             ready = record.model_copy(update={"listing": self.store.listing(self.store.folders(record, kept))})
             with tempfile.TemporaryDirectory(prefix="galaius-tools-") as scratch:
-                unit = f"{self.UNITS}read-{record.service[4:16]}"
+                unit = f"{self.units}read-{record.service[4:16]}"
                 install.step(f"{unit}-*")
-                live = self._started(ready, kept, Path(scratch), unit)
                 try:
-                    tools = live.tools()
+                    live = self._started(ready, kept, Path(scratch), unit, install.born)
+                    try:
+                        tools = live.tools()
+                    finally:
+                        live.stop()
                 finally:
-                    live.stop()
+                    install.live = None
             if not tools:
                 raise ServiceRefused("list_moved", "the service lists no tool")
             self._settled(install, ready.model_copy(update={"state": "ready", "tools": tools}))
@@ -283,16 +322,16 @@ class ServiceDesk(BaseModel):
             else:
                 self.store.write(record)
 
-    def _started(self, record: ServiceRecord, kept: KeptPlan, work: Path, unit: str) -> LiveService:
+    def _started(self, record: ServiceRecord, kept: KeptPlan, work: Path, unit: str, born: Callable[[LiveService], None]) -> LiveService:
         """The service of `record` started from its kept plan in `work`: its applications first on its path, galaius's own
-        Python running its entry point."""
+        Python running its entry point. `born` is handed its process tree as soon as it exists (`LiveService.start`)."""
         program, *apps = self.store.folders(record, kept)
         module, _, name = kept.entry.partition(":")
         path = ":".join((*(str(place / app.folder) for place, app in zip(apps, kept.apps, strict=True)), "/usr/local/bin", "/usr/bin", "/bin"))
         python = Path(sys.executable)
         argv = LiveService.fenced(python, [str(python), "-I", "-c", self.RUNNER, str(program / "site"), module, name, kept.plan.command], (program, *apps),
                                   {"PATH": path, "PYTHONDONTWRITEBYTECODE": "1"}, work)
-        return LiveService.start(argv, self.bounds, unit, work)
+        return LiveService.start(argv, self.bounds, unit, work, born)
 
     def _run(self, run_id: UUID) -> RunFolder:
         """The folder run `run_id` works in, with that run's own fence, by this PC's own registry: a run at work here, its
@@ -344,7 +383,7 @@ class ServiceDesk(BaseModel):
                     raise ServiceRefused("busy", "the service is being started for this run: try again in a moment")
                 if len(self.held) + len(self.starting) >= self.LIVE:
                     raise ServiceRefused("busy", f"{self.LIVE} services are already at work on this computer: try again when one has ended")
-                self.starting[key] = True
+                self.starting[key] = Starting()
         if several:
             self.stop(request.service, {request.run_id})
             raise ServiceRefused("several_projects", "a service works for one run in one project: it was ended")
@@ -365,6 +404,8 @@ class ServiceDesk(BaseModel):
             outcome = ServiceRefused("file_refused", "the folder the service's files move through is not a plain folder: nothing was copied")
         over = isinstance(outcome, ServiceRefused) and outcome.refusal.reason in {"stopped", "timed_out", "folder_full"}
         with self.lock:
+            if over and outcome.refusal.reason == "stopped" and (why := self.ended.pop(key, None)) is not None:
+                outcome = why   # the watch ended it under this call, and knows why (its folder was full): told now, once
             over = over and self.held.get(key) is held and self.held.pop(key) is held
             self.answered[request.id] = outcome
             while len(self.answered) > self.ANSWERS:
@@ -380,8 +421,18 @@ class ServiceDesk(BaseModel):
         take as long as a service likes. Held only if, once it has started, no stop was asked meanwhile and its project
         is still worked on from that one folder."""
         key, work = (request.service, request.run_id), ServiceWork(root=self.work, project_id=request.project_id, service=request.service)
+
+        def born(live: LiveService) -> None:
+            with self.lock:
+                starting = self.starting.get(key)
+                if starting is not None:
+                    starting.live = live
+            if starting is None or not starting.wanted:
+                live.kill()
+
         try:
-            live = self._started(record, self.store.checked(record), work.make(), f"{self.UNITS}{request.service[4:16]}-{request.run_id.hex[:12]}")
+            self._watch()
+            live = self._started(record, self.store.checked(record), work.make(), f"{self.units}{request.service[4:16]}-{request.run_id.hex[:12]}", born)
         except BaseException as error:
             with self.lock:
                 self.starting.pop(key, None)
@@ -392,7 +443,8 @@ class ServiceDesk(BaseModel):
                 raise ServiceRefused("file_refused", "the folder the service's files move through is not a plain folder: it is not started") from None
             raise
         with self.lock:
-            wanted = self.starting.pop(key, False)
+            starting = self.starting.pop(key, None)
+            wanted = starting is not None and starting.wanted
             shared = any(other.project_id == request.project_id and other.folder != folder for other in self.held.values())
             if wanted and not shared:
                 held = self.held[key] = Held(live=live, project_id=request.project_id, folder=folder, work=work)
@@ -419,14 +471,25 @@ class ServiceDesk(BaseModel):
 
     def _watched(self) -> None:
         """While a service lives: one whose folder is over its bound, that had no call for too long, that ended by itself or
-        whose run is no longer at work is ended. Stops when none is left."""
+        whose run is no longer at work is ended. One that is not ready yet (being started for a run, or read for its tools
+        by an install) is weighed too, and ended when it took longer than any start may. Stops when none is left."""
         while True:
             time.sleep(self.WATCH)
             with self.lock:
                 looked = list(self.held.items())
-                if not looked:
+                young = [live for live in (*(starting.live for starting in self.starting.values()), *(install.live for install in self.installing.values())) if live is not None]
+                if not looked and not self.starting and not any(install.alive for install in self.installing.values()):
                     self.watching = False
                     return
+            for live in young:
+                try:
+                    if time.monotonic() - live.born > LiveService.STARTS * LiveService.READY + LiveService.TOLD + 30:
+                        raise ServiceRefused("timed_out", "the service was not ready in the time any start may take")
+                    live.weigh()
+                except ServiceRefused:
+                    live.kill()   # whoever is starting it finds it ended
+                except Exception:  # noqa: BLE001 — the watch outlives whatever one service made of its folder
+                    logger.exception("the watch of a starting service failed")
             for (service, run_id), held in looked:
                 try:
                     self._looked(service, run_id, held)

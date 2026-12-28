@@ -27,7 +27,7 @@ from galaius.machine.services.fetch import KeptPlan
 from galaius.machine.services.live import ServiceBounds
 from galaius.machine.services.store import ServiceRecord, ServiceStore
 from galaius.machine.services.work import ServiceWork
-from tests.machine.services.test_live_service import DOUBLE, PYTHON, scopes
+from tests.machine.services.test_live_service import DOUBLE, PYTHON, scopes, scopes_named
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux") or not available()[0] or not PYTHON.is_file() or not scopes(), reason="no fence or no user scope on this PC")
 SERVICE, OTHER, THIRD = ("lib." + pair * 16 for pair in ("ab", "cd", "ef"))
@@ -342,3 +342,56 @@ def test_a_call_id_arriving_twice_at_once_runs_once(desk, monkeypatch: pytest.Mo
     under_way.join(10)
     monkeypatch.setattr(ServiceWork, "hand", handed)
     assert first == ["2"] and call(made, "count", id=counted).text == "2" and call(made, "count").text == "3"
+
+
+@pytest.mark.parametrize(("mode", "stopped"), [
+    (("bad_error",), False),            # an answer the protocol does not allow
+    (("full_pipe",), False),            # a write of ours it never reads
+    (("deaf",), False),
+    (("early", str(3 << 20)), False),   # full before it is ready
+    (("early", "0"), True),             # stopped, then removed, while it starts
+])
+def test_after_any_failed_or_stopped_start_no_process_of_it_is_left_and_no_place_is_kept(mode: tuple[str, ...], stopped: bool, desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Last read, blocking: three calls left three services running that neither `held` nor `starting` knew, 31 MB in a 1 MB
+    folder; a removal ended none, and the limit of two never counted them."""
+    made, _, tmp_path = desk
+    monkeypatch.setattr(desk_module.LiveService, "READY", 5.0)
+    moded(made, SERVICE, *mode)
+    ended: list[object] = []
+
+    def asking() -> None:
+        try:
+            ended.append(call(made, "recall").text)
+        except ServiceRefused as refused:
+            ended.append(refused.refusal.reason)
+        except Exception as error:  # noqa: BLE001 — the row says what a call ended as, whatever it is
+            ended.append(type(error).__name__)
+
+    thread = threading.Thread(target=asking, daemon=True)
+    thread.start()
+    if stopped:
+        time.sleep(1.5)
+        assert [starting.live is not None for starting in made.starting.values()] == [True]      # known to the desk as soon as it exists
+        within(5, lambda: made.remove(SERVICE))
+    thread.join(25)
+    assert not thread.is_alive() and ended and ended[0] in {"stopped", "timed_out", "folder_full"}
+    made.remove(SERVICE)
+    assert (made.held, made.starting) == ({}, {}) and scopes_named(made.units) == []
+    assert not (tmp_path / "data" / "pc-services-work" / str(PROJECT) / SERVICE).exists()
+
+
+def test_a_desk_ends_what_its_own_data_folder_left_behind_and_nothing_of_another_galaius(desk) -> None:
+    """Two galaius of one person (his own and a copy, a test PC, two test runs) share his service manager: the start of one
+    ended the live services of the other."""
+    made, _, tmp_path = desk
+    assert call(made, "remember", {"value": "kept"}).text == "kept"
+    live = next(iter(made.held.values())).live
+    ServiceDesk(store=ServiceStore(root=tmp_path / "elsewhere" / "pc-services"), work=tmp_path / "elsewhere" / "work").sweep()   # another galaius starts
+    time.sleep(1)
+    assert live.alive and call(made, "recall").text == "kept"
+    ServiceDesk(store=made.store, work=made.work).sweep()            # this data folder's own runner starts again: what the old one left is ended
+    for _ in range(20):
+        if not live.alive:
+            break
+        time.sleep(0.25)
+    assert not live.alive

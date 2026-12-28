@@ -11,9 +11,12 @@ standard input and output (MCP), and served two things only: its tool list and t
 - What it is served: its `instructions` are never read, and a request it makes of its own (use the person's model, ask him
   something, list folders) is answered with a refusal. One answer line over `ANSWER_MAX` ends it.
 - What it says is never kept without bound: a notification is read and dropped, and more than `SAID` answers or requests
-  waiting unread (between two calls nobody reads) end it.
-- Nothing of ours waits on it for ever: a write to a service that does not read is ended, with the service, at the time its
-  answer was due."""
+  waiting unread (between two calls nobody reads) end it. Nor is it read without bound: more than `NOISE` bytes nobody
+  waits for (dropped lines, its error stream) between two requests of ours end it.
+- Nothing of ours waits on it for ever: every write to it is made under a time limit (`_due`) that ends the service, and
+  so the write, when it does not read; what it may make us write back is short (`OWN` refusals, each of a short id).
+- A start ends in a ready service or in none: whatever goes wrong between its first process and its being ready, that
+  process tree is ended. Whoever starts it is handed it as soon as it exists (`born`), so it can be ended from outside."""
 
 import json
 import os
@@ -24,6 +27,8 @@ import subprocess
 import threading
 import time
 from collections import deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, ClassVar, Self
 from uuid import uuid4
@@ -104,6 +109,10 @@ class LiveService(BaseModel):
     ended: SkipValidation[Any] = Field(default_factory=threading.Event)
     #: Since when every look at its processes found one hiding its open files (`unlinked`); None: the last one found none.
     hiding: float | None = None
+    #: The bytes it sent that nobody waits for since our last request to it (`NOISE`).
+    noise: int = 0
+    #: When its first process was started.
+    born: float = Field(default_factory=time.monotonic)
     errors: deque = Field(default_factory=lambda: deque(maxlen=64))
     asked: int = 0
     calling: SkipValidation[Any] = Field(default_factory=threading.Lock)
@@ -124,6 +133,12 @@ class LiveService(BaseModel):
     OWN: ClassVar[int] = 64
     #: Seconds a process of its own may hide its open files before that counts as a full folder.
     HIDING: ClassVar[float] = 1.0
+    #: The bytes it may send that nobody waits for between two requests of ours; more ends it.
+    NOISE: ClassVar[int] = 32 << 20
+    #: The longest text a request of its own may be named by: our refusal repeats that name down our pipe to it.
+    NAMED: ClassVar[int] = 64
+    #: Seconds a write of ours outside a request (telling it it may start) may take.
+    TOLD: ClassVar[float] = 10.0
 
     @staticmethod
     def fenced(program: Path, argv: list[str], installed: tuple[Path, ...], given: dict[str, str], work: Path) -> list[str]:
@@ -132,27 +147,36 @@ class LiveService(BaseModel):
         return built.model_copy(update={"binds": (*built.binds, FenceBind(source=work, target=LiveService.EXCHANGE, writable=True)), "cwd": LiveService.EXCHANGE}).command(argv)
 
     @classmethod
-    def start(cls, argv: list[str], bounds: ServiceBounds, unit: str, work: Path) -> Self:
+    def start(cls, argv: list[str], bounds: ServiceBounds, unit: str, work: Path, born: Callable[[Self], None] | None = None) -> Self:
         """`argv` (already fenced, writing in `work`) started under `bounds`, ready. One that ends before it is ready is
         started once more. Its scope is `unit` and a part drawn for this start alone: ending an older start of the same
-        service never ends this one."""
+        service never ends this one. `born` is handed each process tree as soon as it exists, before anything is asked of
+        it. Whatever is raised from then on, by the service, by `born` or by this code, that tree is ended first: a start
+        leaves a ready service or none."""
         for attempt in range(cls.STARTS):
             name = f"{unit}-{uuid4().hex[:8]}"
             live = cls(process=subprocess.Popen(bounds.scoped(name, argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE),
                        bounds=bounds, unit=name, work=work)
-            threading.Thread(target=live._read, daemon=True).start()
-            threading.Thread(target=live._drain, daemon=True).start()
             try:
+                threading.Thread(target=live._read, daemon=True).start()
+                threading.Thread(target=live._drain, daemon=True).start()
+                if born is not None:
+                    born(live)
                 live._ask("initialize", {"protocolVersion": cls.PROTOCOL, "capabilities": {}, "clientInfo": {"name": "galaius", "version": "1"}}, cls.READY, late="timed_out")
+                if not bounds.held(live.process.pid):
+                    raise ServiceRefused("no_limits", "this computer did not hold the service's bounds on memory and tasks: it is ended")
+                with live._due(cls.TOLD):
+                    live._tell("notifications/initialized")
+                if live.ended.is_set() or not live.alive:
+                    raise ServiceRefused("stopped", "the service ended as it was told it may start")
             except ServiceRefused as refused:
                 live.stop()
                 if refused.refusal.reason != "stopped" or attempt == cls.STARTS - 1:
                     raise
                 continue
-            if not bounds.held(live.process.pid):
+            except BaseException:
                 live.stop()
-                raise ServiceRefused("no_limits", "this computer did not hold the service's bounds on memory and tasks: it is ended")
-            live._tell("notifications/initialized")
+                raise
             return live
         raise AssertionError("unreachable: the last start raises")
 
@@ -262,14 +286,14 @@ class LiveService(BaseModel):
                 pass
 
     def _ask(self, method: str, params: dict[str, Any], seconds: float, late: str = "stopped") -> dict[str, Any]:
-        """The result of one request, its folder weighed each second it is awaited. It ended, said too much or wrote too much:
-        ended, `stopped` / `folder_full`. No answer within `seconds`: ended, `late`. A service that does not read would hold
-        our write to it for ever: it is killed at that same time from a thread of its own, which frees the write."""
+        """The result of one request, its folder weighed each second it is awaited. It ended, said too much, wrote too much
+        or answered what its protocol does not allow: ended, `stopped` / `folder_full`. No answer within `seconds`: ended,
+        `late`. Whatever else is raised here ends it too: it is then in a state nobody knows."""
         self.asked += 1
         until, weighed, own = time.monotonic() + seconds, float("-inf"), 0
-        guard = threading.Timer(seconds, self.kill)
-        guard.daemon = True
-        guard.start()
+        with self.counting:
+            self.noise = 0
+        guard = self._armed(seconds)
         try:
             self._tell(method, params, self.asked)
             while (left := until - time.monotonic()) > 0:
@@ -289,19 +313,46 @@ class LiveService(BaseModel):
                 if line.get("id") == self.asked and "method" not in line:
                     if isinstance(line.get("result"), dict):
                         return line["result"]
-                    return {"isError": True, "content": [{"type": "text", "text": str((line.get("error") or {}).get("message", "the service refused the request"))[:2000]}]}
+                    if not isinstance(error := line.get("error"), dict):
+                        raise ServiceRefused("stopped", "the service answered what its protocol does not allow: it is ended, what it held is gone")
+                    return {"isError": True, "content": [{"type": "text", "text": str(error.get("message", "the service refused the request"))[:2000]}]}
                 if "method" in line:
-                    # A request of its own (the person's model, a question to him, his folders): never served.
+                    # A request of its own (the person's model, a question to him, his folders): never served. Our refusal
+                    # repeats its name: a long one, or many, would fill our pipe to a service that does not read.
                     own += 1
-                    if own > self.OWN:
+                    name = line["id"]
+                    short = isinstance(name, str) and len(name) <= self.NAMED or isinstance(name, int) and not isinstance(name, bool) and abs(name) < 1 << 63
+                    if own > self.OWN or not short:
                         raise ServiceRefused("stopped", "the service asked for more than it answered: it is ended, what it held is gone")
-                    self._send({"jsonrpc": "2.0", "id": line["id"], "error": {"code": -32601, "message": "not served to a service"}})
+                    self._send({"jsonrpc": "2.0", "id": name, "error": {"code": -32601, "message": "not served to a service"}})
             raise ServiceRefused(late, f"the service did not answer within {seconds:g} s: it is ended, what it held is gone")
-        except ServiceRefused:
+        except BaseException:
             self.stop()
             raise
         finally:
             guard.cancel()
+
+    def _armed(self, seconds: float) -> threading.Timer:
+        """A time limit on what is written to it from now: after `seconds` its tree is killed from a thread of its own, which
+        frees a write a service that does not read would hold for ever. The caller cancels it once the writing is done."""
+        guard = threading.Timer(seconds, self.kill)
+        guard.daemon = True
+        guard.start()
+        return guard
+
+    @contextmanager
+    def _due(self, seconds: float) -> Iterator[None]:
+        guard = self._armed(seconds)
+        try:
+            yield
+        finally:
+            guard.cancel()
+
+    def _noised(self, size: int) -> bool:
+        """Whether, with `size` more bytes nobody waits for, it sent more of them than `NOISE` since our last request."""
+        with self.counting:
+            self.noise += size
+            return self.noise > self.NOISE
 
     def _tell(self, method: str, params: dict[str, Any] | None = None, number: int | None = None) -> None:
         self._send({"jsonrpc": "2.0", **({} if number is None else {"id": number}), "method": method, **({} if params is None else {"params": params})})
@@ -315,7 +366,8 @@ class LiveService(BaseModel):
 
     def _read(self) -> None:
         """Its answers and its own requests, parsed, into `said`; a notification (nobody waits for one) is read and dropped.
-        It is ended once it wrote one line over `ANSWER_MAX`, or left more unread than `SAID` lines or `WAITING` bytes."""
+        It is ended once it wrote one line over `ANSWER_MAX`, left more unread than `SAID` lines or `WAITING` bytes, or
+        sent more than `NOISE` bytes of lines that are dropped (reading them costs this process its time)."""
         try:
             while line := self.process.stdout.readline(self.ANSWER_MAX + 1):
                 if len(line) > self.ANSWER_MAX:
@@ -323,8 +375,10 @@ class LiveService(BaseModel):
                 try:
                     parsed = json.loads(line)
                 except (ValueError, RecursionError):
-                    continue
+                    parsed = None
                 if not isinstance(parsed, dict) or "id" not in parsed:
+                    if self._noised(len(line)):
+                        break
                     continue
                 with self.counting:
                     if self.waiting + len(line) > self.WAITING:
@@ -341,9 +395,13 @@ class LiveService(BaseModel):
             pass
 
     def _drain(self) -> None:
-        """Its error stream read to its end so it never blocks on it; the last chunks kept (`errors`)."""
+        """Its error stream read to its end so it never blocks on it; the last chunks kept (`errors`). More than `NOISE`
+        bytes of it between two requests of ours end it."""
         try:
-            while chunk := self.process.stderr.read1(1024):
-                self.errors.append(chunk)
+            while chunk := self.process.stderr.read1(65536):
+                self.errors.append(chunk[-1024:])
+                if self._noised(len(chunk)):
+                    self.kill()
+                    return
         except (OSError, ValueError):
             pass

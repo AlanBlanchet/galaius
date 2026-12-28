@@ -6,6 +6,7 @@ that never reads, one that talks between calls, files deleted and kept open, byt
 without bound, a scope's name used twice."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from galaius_core import ServiceRefused
 
 from galaius.isolation.fence import available
 from galaius.machine.services.live import LiveService, ServiceBounds
+from galaius.machine.services.work import ServiceWork
 
 DOUBLE = Path(__file__).parents[2] / "fixtures" / "mcp" / "service_double.py"
 PYTHON = Path("/usr/bin/python3")
@@ -45,6 +47,26 @@ def service(tmp_path: Path):
     yield start, work
     for live in started:
         live.stop()
+    holder = os.open(tmp_path, os.O_RDONLY)   # a row closed a folder to everyone: opened again, or nobody can delete it
+    try:
+        if (top := ServiceWork._entered(holder, "work")) is not None:
+            try:
+                ServiceWork._emptied(top)
+            finally:
+                os.close(top)
+    finally:
+        os.close(holder)
+
+
+def scopes_named(prefix: str, seconds: float = 4.0) -> list[str]:
+    """The scopes still there under that name, once whatever was ending had `seconds` to end."""
+    until = time.monotonic() + seconds
+    while True:
+        listed = subprocess.run(["systemctl", "--user", "list-units", "--plain", "--no-legend", f"{prefix}*.scope"], capture_output=True, text=True).stdout
+        units = [line.split()[0] for line in listed.splitlines() if line.strip()]
+        if not units or time.monotonic() > until:
+            return units
+        time.sleep(0.25)
 
 
 def left(live: LiveService) -> str:
@@ -188,3 +210,27 @@ def test_ending_an_old_service_leaves_a_new_one_of_the_same_name_alone(service) 
     old.stop()
     time.sleep(0.5)
     assert new.alive and new.call("recall", {})[0] == "None"
+
+
+@pytest.mark.parametrize("mode", ["bad_error", "full_pipe"])
+def test_a_start_that_fails_any_way_leaves_no_process_and_waits_on_no_write(mode: str, service, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Last read, A and B: an error given as a text raised something `start` did not catch, and the service ran on,
+    unknown to all; a pipe our own refusal had filled held the one write `start` made outside its time limit, for ever."""
+    start, _ = service
+    monkeypatch.setattr(LiveService, "READY", 5.0)
+    unit = f"galaius-service-test-{uuid4().hex[:10]}"
+    refused_within(15, lambda: start(SMALL, mode, unit=unit), "stopped")
+    assert scopes_named(unit) == []
+
+
+@pytest.mark.parametrize("mode", ["noisy", "grumble"])
+def test_one_that_sends_what_nobody_reads_without_end_is_ended(mode: str, service) -> None:
+    """Last read, to fix 1: lines we drop took 4.2 s of processor in 8 s and slowed the runner's other work to 55 %."""
+    start, _ = service
+    live = start(SMALL, mode)
+    for _ in range(40):
+        if not live.alive:
+            break
+        time.sleep(0.25)
+    assert not live.alive
+    refused_within(5, lambda: live.call("recall", {}), "stopped")
