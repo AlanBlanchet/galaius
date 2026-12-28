@@ -23,6 +23,8 @@ _sandbox_replace_reason: str | None = None  # why the CURRENT _sandbox replaced 
 
 #: One launch at a time starts or replaces the display: a card's takes seconds, off the event loop.
 _starting = threading.RLock()
+#: What a caller on the event loop waits for it: longer than a look at the sandbox takes, shorter than a launch.
+_LOOK_SECONDS = 1.0
 
 
 def _get_sandbox(size: str | None = None, card: bool | None = None, *, wait: bool = True):
@@ -41,14 +43,14 @@ def _get_sandbox(size: str | None = None, card: bool | None = None, *, wait: boo
 
     ``card``: whether the graphics card draws it (`CardScreen`); like ``size``, only an explicit
     choice that differs from the running one respawns it, None attaches to whichever runs.
-    ``wait=False``: refused, not waited for, while a launch takes its seconds to start one (a caller on the event loop).
+    ``wait=False`` (a caller on the event loop): refused after `_LOOK_SECONDS`, not waited for, while one is started or closed.
 
     A long session can exhaust or kill the nested X server (e.g. dozens of leaked GPU apps); the
     cached backend would then reject every launch until restarted. So a dead sandbox is torn down
     and respawned transparently here — the agent never has to manually reset it (#10)."""
     global _sandbox
-    if not _starting.acquire(blocking=wait):
-        raise RuntimeError("a launch is starting it now: try again in a few seconds")
+    if not _starting.acquire(timeout=-1 if wait else _LOOK_SECONDS):
+        raise RuntimeError("it is being started or closed right now: try again in a few seconds")
     try:
         if _sandbox is not None:
             if not _sandbox.is_alive():
@@ -150,16 +152,17 @@ def _reap_sandbox(ttl: int = 0) -> None:
     their task, and leave the window on the user's desktop to close by hand. Idle-past-ttl closes
     it exactly like an idle browser session (#36's sibling); the next launch_app respawns fresh.
     A live recording session blocks reaping — the agent is mid-capture."""
-    if _sandbox is None:
-        return
-    if not _sandbox.is_alive():
-        health_fn = getattr(_sandbox, "display_health", None)
-        reason = health_fn() if health_fn is not None else "the nested display stopped answering"
-        _close_sandbox(reason)
-        return
-    if ttl > 0 and _sandbox.idle_seconds() > ttl and not _sandbox.is_recording_any():
-        _log.info("auto-closing sandbox idle for %.0fs", _sandbox.idle_seconds())
-        _close_sandbox(f"the idle reaper closed it after {_sandbox.idle_seconds():.0f}s unused")
+    with _starting:
+        if _sandbox is None:
+            return
+        if not _sandbox.is_alive():
+            health_fn = getattr(_sandbox, "display_health", None)
+            reason = health_fn() if health_fn is not None else "the nested display stopped answering"
+            _close_sandbox(reason)
+            return
+        if ttl > 0 and _sandbox.idle_seconds() > ttl and not _sandbox.is_recording_any():
+            _log.info("auto-closing sandbox idle for %.0fs", _sandbox.idle_seconds())
+            _close_sandbox(f"the idle reaper closed it after {_sandbox.idle_seconds():.0f}s unused")
 
 
 async def _idle_session_reaper(ttl: int) -> None:
@@ -178,6 +181,6 @@ async def _idle_session_reaper(ttl: int) -> None:
                 closed = await _sessions.close_idle(ttl)
                 if closed:
                     _log.info("auto-closed idle browser session(s): %s", ", ".join(closed))
-            _reap_sandbox(config.sandbox_idle_ttl)
+            await asyncio.to_thread(_reap_sandbox, config.sandbox_idle_ttl)   # it may wait for a launch, or for a screen to close
         except Exception:  # a transient error must never kill the reaper
             _log.exception("idle session reaper error")

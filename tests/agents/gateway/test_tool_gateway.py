@@ -113,6 +113,30 @@ def test_a_list_cached_by_an_older_galaius_is_read_whole_again(tmp_path, monkeyp
     assert [gateway.listing().tools[0].sends for _ in range(2)] == ["path", "path"] and asked == [None, '"r1"']
 
 
+@pytest.mark.parametrize(("said", "kept"), [({"given_roles": ["director"]}, ("director",)), ({"given_roles": []}, ()), ({}, ())])
+def test_the_list_says_which_roles_hold_a_gift_and_a_copy_kept_without_it_is_read_whole_again(tmp_path, monkeypatch, said, kept) -> None:
+    """`given_roles` comes with the list per role, inside its revision (none on a server that gives none, or does not say): kept
+    with the list and written where a run's start reads it (`McpAnnouncement.as_served`). A copy an earlier galaius kept
+    without it, under the same revision, is asked whole again: « unchanged » would leave it without for good."""
+    from galaius.agents.gateway.tool_gateway import SHAPE
+    from galaius.mcp.announcement import McpAnnouncement
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    asked: list[str | None] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers.get("if-none-match"))
+        return httpx.Response(304) if asked[-1] else httpx.Response(200, json={"revision": "r1", "agents": {"director": []}, "tools": [], **said})
+
+    gateway = FakeServer(200, {}).gateway(tmp_path)
+    monkeypatch.setattr(CatalogConnection, "connect", lambda self: httpx.Client(base_url="http://server", transport=httpx.MockTransport(answer)))
+    gateway.cache_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.cache_path.write_text(json.dumps({"revision": "r1", "shape": SHAPE.removesuffix(",given_roles"), "agents": {"director": []}, "tools": []}))
+    assert [gateway.listing().given_roles for _ in range(2)] == [kept, kept] and asked == [None, '"r1"']
+    McpAnnouncement.record_gateway(gateway.cached().served())
+    assert GatewayServed.model_validate_json(McpAnnouncement.gateway_path().read_text()).given_roles == kept
+
+
 def test_a_sending_tool_takes_a_path_and_never_a_batch_the_agent_wrote(tmp_path, monkeypatch) -> None:
     """2026-12-18: a call carrying its own `sending` (names and places it made up) and no path was forwarded as it was."""
     server, sent = FakeServer(200, {"content": [{"type": "text", "text": "forwarded"}]}), []

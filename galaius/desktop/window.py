@@ -15,7 +15,7 @@ from typing import Self
 from PIL import Image, ImageChops
 from pydantic import BaseModel, PrivateAttr, computed_field
 
-from galaius.desktop.screen.at_work import OwnDesk
+from galaius.desktop.screen.at_work import OwnDesk, PersonAtWork
 from galaius.desktop.coords import CoordTransform
 from galaius.desktop.cursor import Cursor
 from galaius.desktop.pixels import Unreadable, WindowPixels, WindowVideo
@@ -35,6 +35,8 @@ _TYPE_DELAY_MS = 12
 _DRAG_STEPS = 24  # Flutter needs a fine, slow pointer path for a kinetic drag/scroll (#13)
 _DRAG_STEP_DELAY = 0.015
 _LINE_RE = re.compile(r"(0x[0-9a-fA-F]+)\s+\"([^\"]+)\".*?(\d+)x(\d+)\+(-?\d+)\+(-?\d+)")
+#: Notches of a scroll, steps of a drag, between two looks at whether the person came back: a long one stops under their hand.
+_LOOK_EVERY = 4
 #: What `xdotool` does that X counts as somebody's input.
 _PRESSES = {("mousemove",), ("click",), ("mousedown",), ("mouseup",), ("type",), ("key",)}
 _SCROLL_BUTTON = {"down": 5, "up": 4, "left": 6, "right": 7}
@@ -561,7 +563,9 @@ class DesktopWindow(BaseModel):
         await self._focus()
         await asyncio.sleep(_FOCUS_DELAY)
         button = str(_SCROLL_BUTTON[direction])
-        for _ in range(amount):
+        for notch in range(amount):
+            if notch % _LOOK_EVERY == 0:
+                await self._leave_the_person()
             await self._clickbtn(button)
 
     async def drag(self, fx: int, fy: int, tx: int, ty: int, steps: int = _DRAG_STEPS):
@@ -585,10 +589,15 @@ class DesktopWindow(BaseModel):
         # and fling, not a couple of teleports (#12, #13).
         try:
             for i in range(1, steps + 1):
+                if i % _LOOK_EVERY == 0:
+                    await self._leave_the_person()
                 ix = round(xfx + (xtx - xfx) * i / steps)
                 iy = round(xfy + (xty - xfy) * i / steps)
                 await self._mousemove(ix, iy)
                 await asyncio.sleep(_DRAG_STEP_DELAY)
+        except PersonAtWork:
+            await self._mousemove(xfx, xfy)   # let go where it was taken: a drop there leaves things as they were
+            raise
         finally:
             await self._run("xdotool", "mouseup", "1")
         # Settle move at the drop point (#136): a webview that captured the pointer for the drag

@@ -103,7 +103,7 @@ class AccountHoldings:
     """The record and the members it governs, for the link whose machine file is in `folder` (this user's when None)."""
 
     SET_ASIDE: ClassVar[tuple[str, ...]] = ("machine-agent-runs.json", "machine-agent-runs.older.json", "screen-passkeys.json", "functions.json")
-    DROPPED: ClassVar[tuple[str, ...]] = ("screen.json", "peer-seal", "peer-keys.json", "mcp-gateway-tools.json", "app-language", "error-reports")
+    DROPPED: ClassVar[tuple[str, ...]] = ("screen.json", "peer-seal", "peer-keys.json", "mcp-gateway-tools.json", "mcp-given-tools", "app-language", "error-reports")
     #: Members only an account's pages make: one found with no account on record was left by an account an older galaius signed out.
     TRACES: ClassVar[tuple[str, ...]] = ("machine-agent-runs.json", "machine-workspaces.json", "screen-passkeys.json")
 

@@ -5,11 +5,14 @@ upgrade relay answers a client's handshake and first listings from its worker's 
 while that worker still starts (`galaius.upgrade.supervisor.McpProtocol`), so an agent CLI that
 waits only a moment for its MCP servers finds every galaius tool in its first tool list."""
 
+import logging
 import os
+import time
 from collections.abc import Mapping
 from importlib.metadata import distributions
 from pathlib import Path
 from typing import Annotated, ClassVar, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -22,6 +25,8 @@ from galaius.host.private_files import PRIVATE_FILES
 GATEWAY_PREFIX = "ext__"
 #: A gateway tool's name: the prefix, then what providers accept within 64 characters with both prefixes.
 GatewayToolName = Annotated[str, Field(pattern=rf"^{GATEWAY_PREFIX}[A-Za-z0-9_-]{{1,60}}$")]
+
+logger = logging.getLogger(__name__)
 
 
 class GatewayToolWire(BaseModel):
@@ -53,13 +58,31 @@ class GatewayServed(BaseModel):
     #: The `_meta` key marking a tool a read-only run calls (`_SessionScopedMCP.tool`'s `fenced`).
     FENCED: ClassVar[str] = "fenced"
 
+    #: Seconds a run's first tool list waits, at most, for what its launcher reads of the tools the run was given
+    #: (`McpAnnouncement.given`): the server gives a run its pass once it sees the run at work, a second or two after its start.
+    GIVEN_WAIT: ClassVar[float] = 4.0
+    #: Days a run's given tools stay written here.
+    GIVEN_DAYS: ClassVar[float] = 30.0
+
     agents: dict[str, tuple[GatewayToolName, ...]] = {}
     tools: tuple[GatewayToolWire, ...] = ()
+    #: The roles holding a tool their person gave them (`AgentToolList.given_roles`): a run of one is told what it was given
+    #: in its first tool list, and no other run waits for anything.
+    given_roles: tuple[str, ...] = ()
 
     @classmethod
     def role(cls) -> str | None:
         """The role this process's run plays; None outside a run started by galaius (an editor session)."""
         return Caller.environ().get(cls.ROLE) or None
+
+    @classmethod
+    def run(cls) -> str | None:
+        """The run this process's server is asked by (`ServedGateway._asking`'s rule), as its id is written; None outside a run."""
+        caller = Caller.environ()
+        try:
+            return str(UUID(caller.get("GALAIUS_RUN_ID") or caller.get("GALAIUS_PARENT_RUN_ID") or ""))
+        except ValueError:
+            return None
 
     @classmethod
     def scratch(cls) -> str | None:
@@ -137,19 +160,69 @@ class McpAnnouncement(BaseModel):
         a re-linked or unlinked PC's file follows it). OSError when it cannot be written."""
         PRIVATE_FILES.replace_text(cls.gateway_path(), served.model_dump_json())
 
+    @classmethod
+    def given_path(cls, run: str) -> Path:
+        """Where run `run`'s given tools are written, beside the link they come from (`gateway_path`'s rule), for that run alone."""
+        return cls.gateway_path().with_name("mcp-given-tools") / f"{UUID(run)}.json"
+
+    @classmethod
+    def record_given(cls, run: str, tools: tuple[GatewayToolWire, ...]) -> None:
+        """Write what run `run` was given, in its wire shape, as its launcher read it on the run's own pass
+        (`ToolGateway.ahead`); none is written too, so the run's first list waits no longer. OSError when it cannot be."""
+        path = cls.given_path(run)
+        PRIVATE_FILES.directory(path.parent)
+        PRIVATE_FILES.replace_text(path, GatewayServed(tools=tools).model_dump_json())
+        cutoff = time.time() - GatewayServed.GIVEN_DAYS * 86400
+        for other in path.parent.iterdir():
+            try:
+                if other.stat().st_mtime < cutoff:
+                    other.unlink()
+            except OSError:
+                continue
+
+    @classmethod
+    def forget_given(cls, run: str) -> None:
+        """What was written of run `run`'s given tools, dropped: its next start has them read again (a tool taken back since
+        is not told again). A run whose id is no such file's name had none."""
+        try:
+            cls.given_path(run).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            return
+
+    @classmethod
+    def given(cls, run: str, wait: float | None = None) -> tuple[GatewayToolWire, ...]:
+        """What run `run` was given as its launcher wrote it (`record_given`), waited for `wait` seconds at most
+        (`GatewayServed.GIVEN_WAIT`): the launcher reads it beside the run's start, and this may be asked first. None once
+        that time is over or when the file is not one this galaius wrote: the list goes without them."""
+        path, ends = cls.given_path(run), time.monotonic() + (GatewayServed.GIVEN_WAIT if wait is None else wait)
+        while True:
+            try:
+                return GatewayServed.model_validate_json(PRIVATE_FILES.read_text(path)).tools
+            except FileNotFoundError:
+                if time.monotonic() >= ends:
+                    logger.warning("run %s: what it was given was not read in time: its first tool list goes without, its server lists it once it answers", run[:8])
+                    return ()
+                time.sleep(0.05)
+            except (OSError, ValueError):
+                return ()
+
     def as_served(self, path: Path | None = None) -> Self:
         """The announcement as this run's server lists it (`_SessionScopedMCP.list_tools`): a read-only run's
         (`GatewayServed.scratch`) its `fenced` tools alone; another's with the gateway tools of its role (`GatewayServed`)
-        after galaius's own, unchanged when there are none or the file is not one this galaius wrote (unreadable, not
-        private, another shape)."""
+        after galaius's own, then, for a run of a role holding a gift, the tools that run was given (`given`: an agent CLI
+        keeps the first list it reads, and they stand in no list per role). Unchanged when there are none or the file is not
+        one this galaius wrote (unreadable, not private, another shape)."""
         listed = self.lists.get("tools/list")
         if GatewayServed.scratch() and listed is not None:
             fenced = [tool for tool in listed["tools"] if GatewayServed.fenced(tool.get("_meta"))]
             return self.model_copy(update={"lists": {**self.lists, "tools/list": {**listed, "tools": fenced}}})
         try:
-            tools = GatewayServed.model_validate_json(PRIVATE_FILES.read_text(path or self.gateway_path())).of(GatewayServed.role())
+            served, role, run = GatewayServed.model_validate_json(PRIVATE_FILES.read_text(path or self.gateway_path())), GatewayServed.role(), GatewayServed.run()
         except (OSError, ValueError):
             return self
+        tools = served.of(role)
+        if listed is not None and run is not None and role in served.given_roles:
+            tools = (*tools, *(tool for tool in self.given(run) if tool.name not in {held.name for held in tools}))
         if not tools or listed is None:
             return self
         return self.model_copy(update={"lists": {**self.lists, "tools/list": {**listed, "tools": [*listed["tools"], *(tool.model_dump(mode="json") for tool in tools)]}}})

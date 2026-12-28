@@ -94,8 +94,8 @@ class AgentLimit(BaseModel):
             or bool(cwd) and any(Path(cwd).resolve().is_relative_to(Path(folder).resolve()) for folder in self.folders)
 
 
-#: The fields this galaius reads: a tool's, and whom the person limits.
-SHAPE = ",".join((*sorted(GatewayTool.model_fields), "limited"))
+#: The fields this galaius reads: a tool's, whose person gave it providers of his own, and whom the person limits.
+SHAPE = ",".join((*sorted(GatewayTool.model_fields), "limited", "given_roles"))
 
 
 class AgentToolList(BaseModel):
@@ -110,6 +110,9 @@ class AgentToolList(BaseModel):
     tools: tuple[GatewayTool, ...] = ()
     #: By role, the folders the person holds it to (`own_chain`). None: this server does not say (an older one), never « nobody ».
     limited: dict[str, tuple[AgentLimit, ...]] | None = None
+    #: The roles holding, now, a tool their person gave them (`ToolGateway.given`); none on a server that gives none. Part of
+    #: the list's revision. Only a run of such a role is asked what it was given.
+    given_roles: tuple[str, ...] = ()
 
     def names(self, role: str) -> tuple[str, ...]:
         """`role`'s gateway tools a run of it lists, as galaius's MCP server serves them (`ext__…`): a member's held ones left out."""
@@ -136,7 +139,7 @@ class AgentToolList(BaseModel):
 
     def served(self) -> GatewayServed:
         """Its tools as galaius's MCP server lists them, per role (`ServedGateway.tools`, `McpAnnouncement.record_gateway`)."""
-        return GatewayServed(agents={role: self.names(role) for role in self.agents},
+        return GatewayServed(agents={role: self.names(role) for role in self.agents}, given_roles=self.given_roles,
                              tools=tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in self.tools if not tool.held))
 
 
@@ -259,7 +262,8 @@ class ToolGateway(BaseModel):
         """What run `run_id` may call now of the providers its person gave its agent, asked on that run's own pass and never
         on this PC's token: a caller that is no run of this PC, or has no pass, is given none. A server that does not know
         the run yet is asked again for `given_settle` seconds. Whatever is not a list (an older server, a refusal, no
-        answer) is none: the list per role is untouched, and nothing is kept on disk."""
+        answer) is none: the list per role is untouched. Kept in this process's memory; on disk only what a run's launcher
+        writes for that run's first tool list (`ahead`: names and schemas, in a private file of its own)."""
         passes = RunPasses(connection=self.connection)
         ends = time.monotonic() + self.given_settle
         try:
@@ -278,6 +282,22 @@ class ToolGateway(BaseModel):
             logger.info("the tools given to run %s were not read (%s)", (run_id or "")[:8], type(error).__name__)
             return GivenTools()
         return listed.model_copy(update={"tools": tuple(tool.model_copy(update={"sends": None, "held": False}) for tool in listed.tools)})
+
+    @classmethod
+    def ahead(cls, run_id: str) -> None:
+        """Beside a run's start, nothing waiting for it: its pass asked (`RunPasses.ahead`), then, for a role the server says
+        holds a gift, what the run was given, written for that run's own first tool list (`McpAnnouncement.record_given`: an
+        agent CLI keeps the first list it reads). Written with none when it could not be read, so that list waits no longer.
+        A run of another role asks nothing and nothing is written for it."""
+        def given() -> None:
+            gateway = cls.linked()
+            run = None if gateway is None else RunPasses._run(run_id)
+            if run is None or RunPasses.role(run) not in gateway.cached().given_roles:
+                return
+            tools = gateway.given(run.run_id).tools
+            McpAnnouncement.record_given(run.run_id, tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in tools))
+
+        RunPasses.ahead(run_id, then=given)
 
     def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None, holder: bool = False,
              given: bool = False) -> str:
@@ -418,9 +438,14 @@ class ServedGateway(BaseModel):
         return caller.get("GALAIUS_RUN_ID") or caller.get("GALAIUS_PARENT_RUN_ID") or None, GatewayServed.role()
 
     def _given(self, run_id: str | None, *, fresh: bool = False) -> GivenTools:
-        """Run `run_id`'s own given tools: the list kept for it while younger than `given_interval`, else (or `fresh`) read now."""
+        """Run `run_id`'s own given tools: the list kept for it while younger than `given_interval`, else (or `fresh`) read now.
+        None for a run whose role holds no gift (`AgentToolList.given_roles`): the server is not asked, its list does not wait.
+        Which roles hold one is read from the list this PC keeps on disk, as a run's launcher reads it (`ToolGateway.ahead`),
+        and from this server's own only where none is kept: its own is read again every `interval` seconds, and a run started
+        in between by a launcher that knew of the gift was served none of it."""
         gateway = ToolGateway.linked()
-        if run_id is None or gateway is None:
+        role = GatewayServed.role()   # None: a member's holder run, whose role its record alone says
+        if run_id is None or gateway is None or role is not None and role not in (gateway.kept() or self.listing).given_roles:
             return GivenTools()
         kept = self.given.get(run_id)
         if kept is not None and not fresh and time.monotonic() - kept[0] < self.given_interval:
