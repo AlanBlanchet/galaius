@@ -316,3 +316,11 @@ def test_a_list_not_said_never_reads_as_nobody(tmp_path, monkeypatch, answers, h
         gateway.cache_path.parent.mkdir(parents=True, exist_ok=True)
         gateway.cache_path.write_text(older)
         assert bool(gateway.cached().limited) is held
+
+
+def test_whom_he_limits_stays_limited_when_this_pcs_own_token_cannot_be_read(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    gateway = ToolGateway(connection=CatalogConnection(endpoint="http://127.0.0.1:9", workspace_id=uuid4(), auth_mode="token", token_file=tmp_path / "gone"))
+    gateway.limits_path.parent.mkdir(parents=True, exist_ok=True)
+    gateway.limits_path.write_text('{"limited": {"artist": [{"connector": "drive", "folder": "inside"}]}}')
+    assert "artist" in (gateway.refreshed().limited or {})

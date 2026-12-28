@@ -265,10 +265,11 @@ class ToolGateway(BaseModel):
         return value
 
     def refreshed(self) -> AgentToolList:
-        """`listing`, or the cached one when the server cannot be read now."""
+        """`listing`, or the cached one when the server cannot be read now, this PC's own token included (`ValueError`): whom the person
+        limits stays limited by the list kept here, and a start goes on."""
         try:
             return self.listing()
-        except CatalogConnectionError:
+        except (CatalogConnectionError, ValueError):
             return self.cached()
 
     #: Seconds a run's own list (`given`) is asked again for while the server does not know the run yet: a start never waits longer.
