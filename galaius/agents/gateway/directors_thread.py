@@ -5,7 +5,7 @@ meeting, and for subjects they may be responsible, they have their word to say Â
 New work the agent heading a conversation gives a director, by a start or by a message, is an ask that stands there (`Ask.given`, the one way
 in for both). The directors it concerns are asked their word by runs of their own reporting to the one who has the work (`Ask.gather`), which
 starts nobody before each has spoken, or ended without a word, and before it said what it decided (`held`). No clock: what ends a wait is an
-entry of the thread or the end of a run. A server that cannot be reached holds nothing.
+entry of the thread or the end of a run. A server that cannot be reached holds nothing; an ask it did not take is said to who gives the work.
 
 Each of them reads what it has not read as a turn of it starts and with each message (`DirectorsThread.said`), kept as read once that turn
 runs (`told`)."""
@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 
 #: Seconds one request may take: a card is written while its turn waits.
 SECONDS = 4.0
+#: The same for an ask to write and for what holds a start: a server starting again answers its first requests in more than `SECONDS`.
+START_SECONDS = 15.0
 #: The longest sentence an ask takes, as its server reads it.
 SENTENCE_MAX = 300
 
@@ -107,7 +109,7 @@ class DirectorsThread(BaseModel):
     _shown: ClassVar[dict[str, dict[UUID, int]]] = {}
 
     @staticmethod
-    def sent(method: str, run_id: str, path: str = "", *, body: dict[str, Any] | None = None, proven: bool = True, **params: str | None) -> httpx.Response | None:
+    def sent(method: str, run_id: str, path: str = "", *, body: dict[str, Any] | None = None, proven: bool = True, seconds: float = SECONDS, **params: str | None) -> httpx.Response | None:
         """The server's answer about run `run_id`, asked on its own pass (`proven`) or on this PC's token; None: no server, or one that gives no
         passes. Unreached: no answer now."""
         try:
@@ -121,18 +123,18 @@ class DirectorsThread(BaseModel):
             with connection.connect() as client:
                 def ask() -> httpx.Response:
                     return client.request(method, f"/v1/machines/runs/{run_id}/directors{path}", params={key: value for key, value in params.items() if value is not None},
-                                          json=body, headers=headers, timeout=SECONDS)
+                                          json=body, headers=headers, timeout=seconds)
                 return RunPasses.settled(ask) if proven else ask()
         except (httpx.HTTPError, CatalogConnectionError, PassRefused, OSError, ValueError) as error:
             raise Unreached(f"the directors' thread could not be reached ({str(error)[:160] or type(error).__name__})") from error
 
     @classmethod
-    def read(cls, run_id: str | None, project: UUID | None = None) -> Self:
+    def read(cls, run_id: str | None, project: UUID | None = None, *, seconds: float = SECONDS) -> Self:
         """As run `run_id` finds it now. `project`: the one its start named, for a run its server does not know yet."""
         run = reg.get_run(run_id) if run_id is not None else None
         if run is None:
             return cls()
-        answer = cls.sent("GET", run.run_id, proven=False, project=None if project is None else str(project), role=run.agent, conversation=reg.conversation_of(run.parent_run_id or run.run_id))
+        answer = cls.sent("GET", run.run_id, proven=False, seconds=seconds, project=None if project is None else str(project), role=run.agent, conversation=reg.conversation_of(run.parent_run_id or run.run_id))
         if answer is None or answer.status_code == 404:
             return cls()
         if answer.status_code != 200:
@@ -209,7 +211,7 @@ class Ask(BaseModel):
             if message:
                 return None, task
             try:
-                if DirectorsThread.read(asker.run_id).projects:
+                if DirectorsThread.read(asker.run_id, seconds=START_SECONDS).projects:
                     raise AskRefused(cls.NEEDED)
             except Unreached as error:
                 logger.info("the start of %s goes without an ask: %s", role, error)
@@ -217,15 +219,22 @@ class Ask(BaseModel):
         others = tuple(dict.fromkeys(each for each in concerns if each != role))
         identity = uuid.uuid5(UUID(asker.run_id), "\n".join((role, ask, *sorted(others))))
         try:
-            answer = DirectorsThread.sent("POST", asker.run_id, "/asks", body={"id": str(identity), "owner": role, "concerned": list(others), "sentence": ask, "project": project})
-        except Unreached as error:
-            logger.warning("the ask of %s is not in the directors' thread: %s", role, error)
-            return None, task
+            answer = cls._sent(asker.run_id, {"id": str(identity), "owner": role, "concerned": list(others), "sentence": ask, "project": project})
+        except Unreached as error:   # never given in silence without its ask: who gives it says which
+            raise AskRefused(f"{error}: nothing was given. Give it again; if the thread still does not answer, give it without ask and concerns") from error
         said = cls._answer(answer)
         if said is None:   # a conversation in no project, a server without threads
             return None, task
         found = cls(id=identity, seq=said, by=asker.run_id, owner=role, sentence=ask, brief=task, concerned=others)
         return found, f"{task}\n\n{found._note()}"
+
+    @staticmethod
+    def _sent(run_id: str, body: dict[str, Any]) -> httpx.Response | None:
+        """The ask sent, once more when nothing answered: the same entry under its id, however many times it is sent."""
+        try:
+            return DirectorsThread.sent("POST", run_id, "/asks", body=body, seconds=START_SECONDS)
+        except Unreached:
+            return DirectorsThread.sent("POST", run_id, "/asks", body=body, seconds=START_SECONDS)
 
     @staticmethod
     def _answer(answer: httpx.Response | None) -> int | None:
@@ -268,7 +277,7 @@ class Ask(BaseModel):
         asked, done, failed = {}, set(), ""
         try:
             with reg.shared_state(f"directors-{self.id}"):   # the start and the hold never ask the same one twice
-                there = next((one for one in DirectorsThread.read(owner).asks if one.id == self.id), None)
+                there = next((one for one in DirectorsThread.read(owner, seconds=START_SECONDS).asks if one.id == self.id), None)
                 done = {one.role for one in there.concerned if one.run or one.spoke} if there is not None else set()
                 for role in self.concerned:
                     if role not in done:
@@ -326,7 +335,7 @@ def held(policy: "Policy", asker: "Asker") -> str | None:
     if asker.run_id is None or asker.role == asker.COORDINATOR or not directs(policy, asker.role, asker.COORDINATOR):
         return None
     try:
-        asks = DirectorsThread.read(asker.run_id).asks
+        asks = DirectorsThread.read(asker.run_id, seconds=START_SECONDS).asks
     except Unreached as error:
         logger.warning("run %s starts its people without the directors' thread: %s", asker.run_id[:8], error)
         return None
@@ -336,7 +345,7 @@ def held(policy: "Policy", asker: "Asker") -> str | None:
             now = Ask(id=ask.id, seq=ask.seq, by=asker.run_id, owner=asker.role or "", sentence=ask.sentence, brief="",
                       concerned=tuple(one.role for one in silent if one.role)).gather(asker.run_id, asker)
             try:   # who gave the work may have asked them meanwhile
-                silent = next((one.silent() for one in DirectorsThread.read(asker.run_id).asks if one.id == ask.id), silent)
+                silent = next((one.silent() for one in DirectorsThread.read(asker.run_id, seconds=START_SECONDS).asks if one.id == ask.id), silent)
             except Unreached as error:
                 logger.info("run %s: %s", asker.run_id[:8], error)
         # One nobody could ask is waited for by nothing.

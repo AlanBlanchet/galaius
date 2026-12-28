@@ -15,7 +15,7 @@ from galaius.agents import registry as reg
 from galaius.agents.catalog import relations
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.gateway import directors_thread
-from galaius.agents.gateway.directors_thread import Ask, DirectorsThread, Unreached
+from galaius.agents.gateway.directors_thread import Ask, AskRefused, DirectorsThread, Unreached
 from galaius.agents.gateway.project_team import ProjectTeams
 from galaius.agents.messaging import Asker
 from galaius.agents.spawn_line import Spawn, SpawnLine, StartNew
@@ -196,7 +196,11 @@ def test_a_start_says_its_ask_and_a_conversation_in_no_project_needs_none(thread
     thread.server.none = True
     assert thread.given(ask=None) == (None, "The whole brief") == thread.given()
     thread.server.none, thread.server.down = False, True
-    assert thread.given(ask=None) == (None, "The whole brief") == thread.given()
+    assert thread.given(ask=None) == (None, "The whole brief"), "a server that answers nothing stops no work"
+    before = len(thread.server.calls)
+    with pytest.raises(AskRefused, match="nothing was given. Give it again"):
+        thread.given()   # it was started without its ask, and nobody was told
+    assert len(thread.server.calls) == before + 2, "sent once more before that is said"
 
 
 @pytest.mark.parametrize("way", ["tool", "terminal"])

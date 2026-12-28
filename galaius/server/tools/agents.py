@@ -308,8 +308,8 @@ async def agent_spawn(
     label = name or agent or (prov.name if prov else "agent")
     try:
         with reg.session_context(session_id) as owner:
-            spawn = Spawn.asked(
-                task=task, cwd=cwd or str(Caller.current().cwd), provider=provider, agent=agent, name=name, model=model,
+            spawn = await asyncio.to_thread(   # its ask is written on the server
+                Spawn.asked, task=task, cwd=cwd or str(Caller.current().cwd), provider=provider, agent=agent, name=name, model=model,
                 permission_mode=permission_mode, profile=profile, agent_ref=agent_ref, delegate=delegate,
                 image_paths=tuple(Path(path) for path in (image_paths or ())), denied_tools=tuple(denied_tools or ()),
                 session_id=owner, continues=continues, for_run=for_run, helper=helper, community=started_from, fresh=fresh, asker=asker,
