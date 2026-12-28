@@ -4,19 +4,23 @@ dispatcher with no message lost or sent twice. Real child processes: the next tu
 its message from its stdin, as Claude's stream-json input does."""
 
 import asyncio
+import dataclasses
 import os
 import sys
+from uuid import UUID
 
 import pytest
 
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents import registry as reg
+from galaius.agents.gateway.tool_gateway import AgentToolList, ToolGateway
 from galaius.agents.turns import followup as followup_module
 from galaius.agents import run as run_module
 from galaius.agents.turns.followup import FollowUps
 from galaius.agents.limits.warm import WarmStart
 from galaius.agents.providers import ClaudeCodeProvider
+from galaius.mcp.announcement import GatewayToolWire, McpAnnouncement
 from tests.support.agents import ScriptedProvider, install_provider, said, use_policy
 
 #: The next turn's child: waits for its message, says it read it (as `--replay-user-messages` does), answers it.
@@ -60,6 +64,7 @@ class _Provider(ScriptedProvider):
 
 
 RUNS = ("r1", "r2", "r3", "r4")
+RUN = str(UUID(int=7))
 
 
 @pytest.fixture
@@ -104,6 +109,57 @@ async def test_a_follow_up_goes_to_the_child_started_when_the_turn_ended(provide
         assert _replies() == ["got hello"]
         assert provider.resumed == [] and provider.dispatchers == [], "no dispatcher, no second resume"
         await _until(lambda: followups.warm.holding == ("r1",), "no child started for the turn after")
+    finally:
+        followups.close()
+
+
+def _shape(name: str) -> GatewayToolWire:
+    return GatewayToolWire(name=f"ext__x_shapes_ab12cd__{name}", inputSchema={"type": "object"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("told, now, ahead, dispatched", [
+    (("make",), ("make",), True, False),             # nothing moved: the child started ahead, its list the one it holds now
+    (("make",), None, True, False),                  # the server does not say: the last list stands, a call is decided there anyway
+    (("make",), (), True, True),                     # taken back since: that child is ended, another starts with the list of now
+    (("make",), ("make", "paint"), True, True),      # one more given since
+    (None, ("make",), False, False),                 # never told (given since its first message): none ahead, its child starts with the message
+])
+async def test_the_next_turn_of_a_run_given_a_tool_is_started_ahead_and_never_on_another_list(provider, tmp_path, monkeypatch, told, now, ahead, dispatched):
+    """2026-12-28, real models: a CLI fixes its tools as it starts, and what a run was given is read of a run at work alone. Started
+    ahead with the first turn's list it missed what changed since; started with each message it cost nine seconds a message, and
+    past ten the turn went without any tool."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    load, asked = run_module.load_policy, []
+    monkeypatch.setattr(run_module, "load_policy", lambda *args, **options: dataclasses.replace(load(*args, **options), gateway=AgentToolList(given_roles=("tester",))))
+    if told is not None:
+        McpAnnouncement.record_given(RUN, tuple(map(_shape, told)))
+
+    def tell(cls, run_id):
+        asked.append((run_id, reg.get_run(run_id).working()))
+        if now is not None:
+            McpAnnouncement.record_given(run_id, tuple(map(_shape, now)))
+        return McpAnnouncement.told(run_id)
+    monkeypatch.setattr(ToolGateway, "tell", classmethod(tell))
+    monkeypatch.setattr(ToolGateway, "ahead", classmethod(lambda cls, run_id: tell(cls, run_id)))
+    reg.register(run_id=RUN, pid=999999, provider=provider.name, name="worker", task="t", agent="tester", provider_session_id="vendor")
+    followups = FollowUps(warm=WarmStart(delay=0, check_every=0.02, hold=60))
+    try:
+        await followups.ready(RUN, environment=dict(os.environ))
+        if ahead:
+            await _until(lambda: followups.warm.holding == (RUN,), "no child started ahead")
+        else:
+            await asyncio.sleep(0.2)
+            assert followups.warm.holding == ()
+        assert asked == [], "nothing is asked of a run between two turns"
+        assert (await followups.send(RUN, "hello", environment=dict(os.environ))).state == "queued"
+        if dispatched:
+            await _until(lambda: provider.dispatchers == [RUN], "the changed list did not start another child")
+            assert _replies(RUN) == [] and agent_queue.items(RUN)[-1].state == "pending"
+        else:
+            await _until(lambda: agent_queue.items(RUN)[-1].state == "replied", "the turn was not settled")
+            assert _replies(RUN) == ["got hello"] and provider.dispatchers == []
+        assert asked == [(RUN, True)], "asked once, of the run at work"
     finally:
         followups.close()
 

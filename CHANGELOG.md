@@ -6,6 +6,15 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- An agent held to a list of tools sees the ones its person gave it, on the project he gave them for: a service on his computer, a provider added by its
+  address. Its computer listed them, but its CLI (Claude Code, Codex) is held to its role's exact names and hid every one of them. Its list now opens
+  galaius's server whole and denies by name each tool its role does not have; its command line names nothing he gave, and a run given nothing shows none.
+- What a run was given is in its tool list at each of the person's messages, given before the conversation or since its first message, and a tool taken
+  back is gone at the next one. The next turn's program still starts ahead, on the list last told; once the run is at work what it holds is read again, and
+  a list that changed starts another program. « Not told now » is no longer read as « given nothing ». Where a program does start with the message, its turn
+  waits for its tools (`agent_mcp_given_wait_seconds`) instead of going without any.
+- A conversation started right after its agent was given a tool has it: a start asked from the app reads this computer's tool list again while its folder is
+  prepared (two seconds at most), instead of going by one up to fifteen seconds old.
 - A critic's read counts for the commits its maker wrote: a branch standing on another maker's unmerged branch no longer inherits that one's reads, whether
   they passed or not, once it holds work of its own (an empty commit or a merge is none). The cap is the same, and a maker's new branch still keeps its count.
 - A computer at rest starts fewer programs. A login's program was started two or three times every two minutes to read its usage, used or not: it is

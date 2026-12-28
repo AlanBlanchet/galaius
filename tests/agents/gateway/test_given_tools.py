@@ -23,12 +23,14 @@ from galaius.agents.gateway import outgoing, tool_gateway
 from galaius.agents.gateway.run_pass import RunPasses
 from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, GivenTools, ServedGateway, ToolGateway
 from galaius.agents.limits.subscriptions import Subscription
+from galaius.agents.providers import ClaudeCodeProvider, CodexProvider
+from galaius.agents.run import beside_given, served_tools
 from galaius.config.user import UserConfig
 from galaius.diagnostics.redaction import redact
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.diagnostics.redaction import redact
 from galaius.data import PackageData
-from galaius.mcp.announcement import GatewayServed, McpAnnouncement
+from galaius.mcp.announcement import GatewayServed, GatewayToolWire, McpAnnouncement
 from galaius.upgrade.supervisor import McpAhead, Message
 
 HIS, HERS, OTHER = str(uuid4()), str(uuid4()), str(uuid4())
@@ -286,6 +288,51 @@ def _told(run: str | None, role: str | None, monkeypatch) -> tuple[list[str], li
     return [tool["name"] for tool in shared.body["result"]["tools"]], [tool["name"] for tool in supervised.body["result"]["tools"]], took
 
 
+def shown(argv: list[str], listed: list[str]) -> set[str]:
+    """Which of `listed`, the tools galaius's server lists, a CLI started with `argv` shows its model, by that CLI's own rule
+    (measured on Claude Code 2.1.358 against a stand-in API: a definition's list takes exact names or a whole server, and what
+    `--disallowedTools` names goes whatever the list says; Codex's `enabled_tools` / `disabled_tools` say the same)."""
+    if "--agents" in argv:
+        definition, = json.loads(argv[argv.index("--agents") + 1]).values()
+        allowed, denied = set(definition["tools"]), set(argv[argv.index("--disallowedTools") + 1].split(","))
+        return {name for name in listed if (f"mcp__galaius__{name}" in allowed or "mcp__galaius" in allowed) and f"mcp__galaius__{name}" not in denied}
+    scope = {key.rpartition(".")[2]: json.loads(value) for key, _, value in (word.partition("=") for word in argv if word.startswith("mcp_servers.galaius.")) if key.endswith("_tools")}
+    return {name for name in listed if name in scope.get("enabled_tools", listed) and name not in scope.get("disabled_tools", ())}
+
+
+@pytest.mark.parametrize("turn", ["first", "next"])
+@pytest.mark.parametrize("provider", [ClaudeCodeProvider(), CodexProvider()], ids=lambda provider: provider.name)
+@pytest.mark.parametrize("role", ["director", "designer"])
+def test_a_cli_held_to_its_role_s_tools_shows_what_that_run_was_given_and_nothing_more(provider, role, turn, tmp_path, monkeypatch) -> None:
+    """2026-12-28, the first real model given a service: its PC listed the 38 tools, its CLI showed none, held to the exact
+    names its role has, and the agent answered that nothing here made a 3D file. Whatever gives a tool is the same to a CLI: a
+    provider added by its address, a service of this PC."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(GatewayServed, "GIVEN_WAIT", 0.0)
+    service = GatewayTool(name="ext__x_shapes_ab12cd__make", server_id=str(uuid4()), tool="make", service="lib." + "ab" * 16)
+    McpAnnouncement.record_gateway(GIVING.served())
+    McpAnnouncement.record_given(HIS, tuple(GatewayToolWire(name=tool.name, inputSchema=tool.input_schema) for tool in (TOOL, service)))
+    has = ["Read", "mcp__galaius__screenshot", "mcp__galaius__report_write"]
+    tools, denied = beside_given(SimpleNamespace(gateway=GIVING), role, has, ("mcp__galaius__evaluate_js",))
+    scope = dict(allowed_tools=tools, denied_tools=denied, agent=role, agent_prompt="p", coarse_accepted=True)
+    argv = provider.command("t", cwd=".", model=None, mcp_config=None, run_id=HIS, **scope) if turn == "first" else provider.resume_command("s", "t", **scope)
+
+    def listed(run: str) -> list[str]:
+        with as_run(run, **{GatewayServed.ROLE: role}).bound():
+            served = McpAnnouncement.read(PackageData.path(PackageData.MCP_ANNOUNCEMENT)).resolved("1.2.3", "1.0").as_served()
+        return [tool["name"] for tool in served.lists["tools/list"]["tools"]]
+    given = {TOOL.name, service.name} if role == "director" else set()
+    assert shown(argv, listed(HIS)) == {"screenshot", "report_write"} | given
+    assert shown(argv, listed(OTHER)) == {"screenshot", "report_write"}, "a run of that role given nothing, on another project"
+    assert "ext__" not in " ".join(argv), "its command line names nothing he gave"
+    assert (tools == has) == (role != "director") and served_tools(ClaudeCodeProvider(), tools) == tuple(has)
+
+
+@pytest.mark.parametrize("tools", [None, []])
+def test_a_role_with_every_tool_or_none_keeps_it(tools) -> None:
+    assert beside_given(SimpleNamespace(gateway=GIVING), "director", tools, ()) == (tools, ())
+
+
 def test_a_run_of_a_role_holding_a_gift_is_told_it_in_its_first_tool_list_and_no_other_run_waits(linked, tmp_path, monkeypatch) -> None:
     """2026-12-28: an agent CLI keeps the first tool list it reads, and each relay answers that one itself, from what the
     launcher wrote: two runs given a tool listed galaius's own and their role's, none of theirs, and said they had none.
@@ -351,6 +398,52 @@ def test_a_run_s_first_tool_list_waits_a_bounded_time_for_what_it_was_given_then
     monkeypatch.setattr(GatewayServed, "GIVEN_WAIT", 20.0)
     again, _supervised, took = _told(HIS, "director", monkeypatch)
     assert TOOL.name not in again and took < 1.0, "the launcher wrote it could read none: no wait"
+    server.server.shutdown()
+
+
+@pytest.mark.parametrize("since", ["between two turns", "between two turns, its server just started", "taken back"])
+def test_the_program_of_the_next_turn_started_ahead_keeps_what_the_run_was_given(linked, tmp_path, monkeypatch, since) -> None:
+    """2026-12-28, the second message to a real model given a service: its program had started as the first turn ended, when the
+    server says of the run that it is not at work; read as « given nothing », the shared server's list took the 38 tools off the first one."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    server = Server({HIS: (TOOL,)}, given_settle=0.1)
+    gateway = linked(server)
+    monkeypatch.setattr(RunPasses, "_run", staticmethod(lambda run_id: SimpleNamespace(run_id=run_id, agent="director", community=None, parent_run_id=None)))
+    PRIVATE_FILES.directory(gateway.cache_path.parent)
+    PRIVATE_FILES.replace_text(gateway.cache_path, GIVING.model_dump_json())
+    McpAnnouncement.record_given(HIS, (GatewayToolWire(name=TOOL.name, description=TOOL.description, inputSchema=TOOL.input_schema),))
+    served = ServedGateway(listing=GIVING)
+    served.given_interval = 0.0
+    with as_run(HIS).bound():
+        if since != "between two turns, its server just started":
+            assert [tool.name for tool in asyncio.run(served.given_tools())] == [TOOL.name]
+        if since == "taken back":
+            server.given.clear()
+        else:
+            server.not_live = 10**6
+        listed = [tool.model_dump(exclude_none=True) for tool in asyncio.run(served.given_tools())]
+    assert listed == ([] if since == "taken back" else [{"name": TOOL.name, "description": TOOL.description, "inputSchema": TOOL.input_schema}])
+    server.server.shutdown()
+
+
+def test_what_its_launcher_wrote_since_is_newer_than_what_the_shared_server_remembers(linked, tmp_path, monkeypatch) -> None:
+    """One more tool given less than a minute after this server last read the run's: the launcher tells it to the program's first
+    list, and the shared server's own, a minute old at most, would have taken it off again."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    server = Server({HIS: ()})
+    gateway = linked(server)
+    monkeypatch.setattr(RunPasses, "_run", staticmethod(lambda run_id: SimpleNamespace(run_id=run_id, agent="director", community=None, parent_run_id=None)))
+    PRIVATE_FILES.directory(gateway.cache_path.parent)
+    PRIVATE_FILES.replace_text(gateway.cache_path, GIVING.model_dump_json())
+    served = ServedGateway(listing=GIVING)
+    with as_run(HIS).bound():
+        assert asyncio.run(served.given_tools()) == []
+        server.given[f"irp_{HIS}"] = (TOOL,)
+        assert asyncio.run(served.given_tools()) == [], "kept for a minute"
+        told = ToolGateway.tell(HIS)
+        assert [tool.name for tool in told] == [TOOL.name] == [tool.name for tool in asyncio.run(served.given_tools())]
+        server.not_live = 10**6
+        assert ToolGateway.tell(HIS) == told == McpAnnouncement.told(HIS), "not told now: what was written stands"
     server.server.shutdown()
 
 

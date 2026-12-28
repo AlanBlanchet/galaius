@@ -19,7 +19,7 @@ import tempfile
 import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, ClassVar
 from weakref import WeakKeyDictionary
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -28,11 +28,14 @@ from galaius.agents import agent_queue
 from galaius.agents import registry as reg
 from galaius.agents.transport.events import stream_lines
 from galaius.agents.gateway import own_chain
+from galaius.agents.gateway.run_pass import PassRefused
+from galaius.agents.gateway.tool_gateway import ToolGateway
 from galaius.agents.messaging import Delivery, policy_for_continuation, queue_message, start_dispatcher
 from galaius.agents.providers import provider_for
 from galaius.agents.run import ResumeLaunch, mirror_while_alive, record_turn_stderr
 from galaius.agents.limits.warm import WarmStart, end_waiting
 from galaius.agents.turns.revision import RevisionMove, decide
+from galaius.mcp.announcement import McpAnnouncement
 
 log = logging.getLogger(__name__)
 
@@ -152,6 +155,8 @@ class FollowUps(BaseModel):
         except (OSError, ValueError, RuntimeError) as error:
             log.info("no follow-up child for %s: %s", run_id[:8], error)
             return
+        if launch.given and await asyncio.to_thread(McpAnnouncement.told, run_id) is None:   # its CLI fixes its tools as it starts, and none were told yet
+            return
 
         def still() -> bool:
             current = reg.get_run(run_id)
@@ -236,6 +241,8 @@ class FollowUps(BaseModel):
         run = await asyncio.to_thread(own_chain.at_turn, run)
         launch = await asyncio.to_thread(self._launch, run.model_copy(update={"agent_ref": move.lands(run)}), environment)
         held = self.warm.claim(run.run_id, await asyncio.to_thread(launch.key, run))
+        if launch.given and held is None:
+            await asyncio.to_thread(McpAnnouncement.forget_given, run.run_id)   # its first list waits for what it is given now (`_start`)
         self.warm.forget(run.run_id)  # none is started for a turn about to begin
         log.info("follow-up to %s: %s", run.run_id[:8], "its child started ahead" if held is not None else "no fresh child held, one starts now")
         return Ready(launch=launch, process=held.process if held is not None else await self._started(launch), move=move)
@@ -268,6 +275,8 @@ class FollowUps(BaseModel):
             end_waiting(process)
             return False
         try:
+            if launch.given and not await self._lists_what_it_holds(run_id):
+                raise RuntimeError("what it was given changed since its program started")
             await launch.hand(process, claimed.text, claimed.images)
         except BaseException:  # it never got the message whole: ended, and the message back in the queue
             end_waiting(process)
@@ -275,6 +284,22 @@ class FollowUps(BaseModel):
             raise
         self._keep(asyncio.create_task(self._turn(run_id, claimed, process, environment)), run_id, environment)
         return True
+
+    #: Seconds a message waits at most for what its run, now at work, holds: past them it goes with the list last told.
+    TELLS_WITHIN: ClassVar[float] = 4.0
+
+    async def _lists_what_it_holds(self, run_id: str) -> bool:
+        """Whether the program about to read run `run_id`'s message lists what the run holds now (`ToolGateway.tell`). One started
+        with the message was told nothing yet: read beside its start, its first list waits for it. One started ahead lists what
+        was last told; a call of a tool taken back since is the server's to refuse whatever it lists."""
+        if (told := await asyncio.to_thread(McpAnnouncement.told, run_id)) is None:
+            ToolGateway.ahead(run_id)
+            return True
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(ToolGateway.tell, run_id), self.TELLS_WITHIN) == told
+        except (TimeoutError, PassRefused, OSError, ValueError) as error:
+            log.info("follow-up to %s goes with the tools it was last told: %s", run_id[:8], type(error).__name__)
+            return True
 
     async def _started(self, launch: ResumeLaunch) -> asyncio.subprocess.Process:
         stderr = tempfile.TemporaryFile()
