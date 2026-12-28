@@ -324,6 +324,24 @@ def test_a_run_of_a_role_holding_no_gift_asks_the_server_nothing_as_it_lists_its
     server.server.shutdown()
 
 
+@pytest.mark.parametrize(("remembered", "on_disk", "asked"), [((), ("director",), True), (("director",), (), False)],
+                         ids=["given-since-this-server-last-read-its-list", "taken-back-since"])
+def test_whether_a_role_holds_a_gift_is_read_where_a_run_s_launcher_reads_it(linked, remembered, on_disk, asked) -> None:
+    """One server serves every run of the PC and reads its list again only now and then: a run started in between, whose
+    launcher read the list this PC keeps and was given its tools, was served none and could call none. The list kept is the
+    newer of the two, so it also says a role holds a gift no more."""
+    server = Server({HIS: (TOOL,)})
+    gateway = linked(server)
+    PRIVATE_FILES.directory(gateway.cache_path.parent)
+    PRIVATE_FILES.replace_text(gateway.cache_path, AgentToolList(given_roles=on_disk).model_dump_json())
+    served = ServedGateway(listing=AgentToolList(given_roles=remembered))
+    with as_run(HIS).bound():
+        listed = [tool.name for tool in asyncio.run(served.given_tools())]
+        called = asyncio.run(served.call_given(TOOL.name, {"query": "x"}))
+    assert (listed, called is not None, bool(server.listed), len(server.posted)) == (([TOOL.name], True, True, 1) if asked else ([], False, False, 0))
+    server.server.shutdown()
+
+
 def test_the_list_per_role_says_this_pc_serves_given_tools(linked, tmp_path, monkeypatch) -> None:
     asked: list[str] = []
 

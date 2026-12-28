@@ -405,10 +405,13 @@ class ServedGateway(BaseModel):
 
     def _given(self, run_id: str | None, *, fresh: bool = False) -> GivenTools:
         """Run `run_id`'s own given tools: the list kept for it while younger than `given_interval`, else (or `fresh`) read now.
-        None for a run whose role holds no gift (`AgentToolList.given_roles`): the server is not asked, its list does not wait."""
+        None for a run whose role holds no gift (`AgentToolList.given_roles`): the server is not asked, its list does not wait.
+        Which roles hold one is read from the list this PC keeps on disk, as a run's launcher reads it (`ToolGateway.ahead`),
+        and from this server's own only where none is kept: its own is read again every `interval` seconds, and a run started
+        in between by a launcher that knew of the gift was served none of it."""
         gateway = ToolGateway.linked()
         role = GatewayServed.role()   # None: a member's holder run, whose role its record alone says
-        if run_id is None or gateway is None or role is not None and role not in self.listing.given_roles:
+        if run_id is None or gateway is None or role is not None and role not in (gateway.kept() or self.listing).given_roles:
             return GivenTools()
         kept = self.given.get(run_id)
         if kept is not None and not fresh and time.monotonic() - kept[0] < self.given_interval:
