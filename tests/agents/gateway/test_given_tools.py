@@ -292,7 +292,9 @@ def test_a_run_of_a_role_holding_a_gift_is_told_it_in_its_first_tool_list_and_no
     Holding the list for the server instead left a real client with no galaius tool at all. The launcher now reads what the
     run was given beside its start, on the run's own pass, and the run's first list carries it after everything else."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setattr(GatewayServed, "GIVEN_WAIT", 3.0)
+    # Long on purpose: the list comes as soon as the launcher has written, and how long it waits at most is the next row's.
+    # At 3 s this row failed one run in three on a loaded computer, the launcher's read still under way.
+    monkeypatch.setattr(GatewayServed, "GIVEN_WAIT", 30.0)
     server = Server({HIS: (TOOL,)}, not_live=1)
     gateway = linked(server)
     role_s = GatewayTool(name="ext__drive__list", server_id=str(uuid4()), tool="list", description="Lists a folder.", input_schema={"type": "object", "properties": {}})
