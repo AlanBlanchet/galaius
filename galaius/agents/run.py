@@ -44,7 +44,7 @@ from galaius.agents.limits import usage_asks, walk
 from galaius.agents.limits import quota
 from galaius.agents.catalog import relations
 from galaius.agents import run_folder
-from galaius.agents.gateway.run_pass import RunPasses
+from galaius.agents.gateway.tool_gateway import ToolGateway
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.catalog.connection import RoleAbsent
 from galaius.agents.catalog import community as community_agents
@@ -69,7 +69,7 @@ from galaius.prompts.projection import coordinator_instructions, unloaded_rules
 from galaius.runtime import config
 from galaius.host.uploads import Sender, paced
 from galaius.host.windowless import console_python
-from galaius.mcp.announcement import GatewayServed
+from galaius.mcp.announcement import GatewayServed, McpAnnouncement
 
 
 log = logging.getLogger(__name__)
@@ -1627,6 +1627,7 @@ def _spawn_turn(
     env = provider.child_environment(reg.participant_environment(env), mcp_wait_seconds=settings.agent_mcp_startup_wait_seconds,
                                      mcp_connect_seconds=settings.agent_mcp_connect_seconds)
     command, cwd = contained(_fenced(spawnable(argv, env), run.fence, provider, run.sender), run_id=run.run_id), run.cwd or "."
+    McpAnnouncement.forget_given(run.run_id)   # what its first start was given: read again below, never told again from then
     stderr_file = tempfile.TemporaryFile()
     try:
         if deciding.Host.here is not None:
@@ -1658,6 +1659,7 @@ def _spawn_turn(
             process.wait(timeout=5)
         stderr_file.close()
         raise RuntimeError(f"agent run {run.run_id!r} disappeared during continuation")
+    ToolGateway.ahead(run.run_id)   # beside the turn, as at its first start: its pass, and what it is given now
     return _reaped(ContinuationHandle(run.run_id, process, raw_index, stderr_file, current.lifecycle_token))
 
 
@@ -2494,7 +2496,7 @@ async def run_agent(
             lends=pinned if candidate.provider in keys else None, media=shown,
             login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task, beside=beside,
         )
-        RunPasses.ahead(run_id)
+        ToolGateway.ahead(run_id)   # its pass, and what its person gave its agent
         if registered is not None and named:
             registered(run_id)
         # A model coming off a block is the re-check: it gets long enough to say "still refused"

@@ -210,6 +210,20 @@ def test_the_next_account_reaches_nothing_of_the_one_before_and_the_same_one_fin
         assert [json.loads(found.read_text())[0]["run_id"] for found in kept.rglob("machine-agent-runs.json")] == [left.first]
 
 
+def test_what_a_run_was_given_is_kept_for_no_one_once_its_account_leaves(computer: Computer) -> None:
+    """The tools a person gave an agent, written for a run's first tool list (their names, what they do): another account
+    signing in here found them on disk, for up to thirty days."""
+    from galaius.mcp.announcement import GatewayServed, GatewayToolWire, McpAnnouncement
+
+    computer.sign_in("her")
+    run = str(uuid4())
+    McpAnnouncement.record_gateway(GatewayServed(given_roles=("director",)))
+    McpAnnouncement.record_given(run, (GatewayToolWire(name="ext__crm__find", description="Finds a customer of hers.", inputSchema={"type": "object"}),))
+    assert McpAnnouncement.given_path(run).is_file() and McpAnnouncement.given_path(run).parent.parent == AccountHoldings().folder
+    account_login.logout()
+    assert not McpAnnouncement.given_path(run).parent.exists() and not McpAnnouncement.gateway_path().exists()
+
+
 def test_the_first_account_finds_its_own_back_after_another_worked_here(computer: Computer, sleeper: subprocess.Popen) -> None:
     left = Left(before := computer.sign_in("her"), sleeper)
     everything = left.reached(before)

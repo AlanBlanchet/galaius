@@ -1211,6 +1211,24 @@ def test_a_resumed_turn_starts_with_no_handle_on_the_persons_screen(tmp_path, mo
     assert _desktop_said(said) == HELD_DESKTOP
 
 
+def test_a_resumed_turn_has_what_its_run_was_given_read_again(tmp_path, monkeypatch):
+    """What a run was given is written for its first tool list as it starts. A tool taken back since stood in that file still,
+    and each resumed turn's first list named it again: a resumed turn drops the file, then has it read again on the run's pass."""
+    from galaius.agents.gateway.tool_gateway import ToolGateway
+    from galaius.mcp.announcement import GatewayToolWire, McpAnnouncement
+
+    run_id, asked = str(uuid.uuid4()), []
+    provider = QueueProvider()
+    provider.resume_command = lambda session_id, message, **kwargs: [sys.executable, "-c", "pass"]
+    install_provider(monkeypatch, provider)
+    McpAnnouncement.record_given(run_id, (GatewayToolWire(name="ext__crm__find", inputSchema={"type": "object"}),))
+    monkeypatch.setattr(ToolGateway, "ahead", classmethod(lambda cls, asking: asked.append((asking, McpAnnouncement.given_path(asking).exists()))))
+    run = reg.register(run_id=run_id, pid=None, provider=provider.name, name="tester", agent="tester", cwd=str(tmp_path), session_id="vendor")
+    handle = run_module.launch_continuation(provider, run, "vendor", "and one more thing", model="fixture-model", criterion=None, reasoning=None, raw_index=0)
+    handle.wait()
+    assert asked == [(run_id, False)], "dropped before the turn starts, then asked again"
+
+
 @pytest.mark.parametrize("environment", [DESKTOP, HELD_DESKTOP], ids=["the launcher's desktop", "a parent run's held one"])
 def test_a_queue_dispatcher_starts_with_no_handle_on_the_persons_screen_and_hands_it_on_held(tmp_path, environment):
     """The dispatcher a queued message starts (`start_participant`) and every turn it resumes: none, held all the way down."""

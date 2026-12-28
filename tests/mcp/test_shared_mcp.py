@@ -16,7 +16,7 @@ import pytest
 
 import galaius
 import galaius.mcp_relay as relay_module
-from galaius.mcp.announcement import McpAnnouncement
+from galaius.mcp.announcement import GatewayServed, GatewayToolWire, McpAnnouncement
 from galaius.mcp.endpoint import SharedEndpoint
 from tests.support.child_site import isolated_module
 
@@ -466,6 +466,30 @@ def test_a_lent_run_s_relay_never_answers_its_tools_ahead(tmp_path, monkeypatch,
         monkeypatch.setenv(relay_module.LENT_RUN, lent)
     relay = relay_module.McpRelay(relay_module.Endpoint(socket=str(tmp_path / "s.sock"), start=["false"], log=str(tmp_path / "log"), ahead=str(announced)))
     assert (relay.ahead is not None) == answered_ahead and not announced.exists()
+
+
+def test_a_run_given_a_tool_is_told_it_by_its_relay_in_its_first_tool_list(endpoint, tmp_path, monkeypatch, relay):
+    """What the launcher writes for a relay (`Endpoint.for_client`: `as_served`, in the run's own environment) holds, for a run of
+    a role holding a gift, the tools that run was given: its client reads them in its first `tools/list`, answered at once
+    like every other list, and keeps them."""
+    run, tool = "22222222-2222-4222-8222-222222222222", {"name": "ext__given__find", "description": "Finds.", "inputSchema": {"type": "object", "properties": {}}}
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("GALAIUS_RUN_ID", run)
+    monkeypatch.setenv(GatewayServed.ROLE, "director")
+    McpAnnouncement.record_gateway(GatewayServed(given_roles=("director",)))
+    McpAnnouncement.record_given(run, (GatewayToolWire(**tool),))
+    told = announcement().as_served()
+    ahead = tmp_path / "ahead.json"
+    ahead.write_text(told.model_dump_json())
+    client = Client({**endpoint, "ahead": str(ahead)}, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
+    try:
+        assert client.start()["result"]["serverInfo"]["name"] == "galaius"
+        first = client.call("tools/list")["result"]["tools"]
+        assert first[-1] == tool and "agent_list" in [listed["name"] for listed in first]
+        if relay == "native":
+            assert not Path(endpoint["socket"]).exists(), "answered before a server listens"
+    finally:
+        client.close()
 
 
 @pytest.mark.timeout(300)   # it waits for servers to leave, four times over
