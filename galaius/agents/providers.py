@@ -1746,8 +1746,8 @@ class ClaudeCodeProvider(AgentProvider):
     @classmethod
     def deferred_loading(cls, allowed_tools: list[str]) -> list[str]:
         """`allowed_tools`, with the tool loader added to a role listing `DEFER_FROM` MCP tools or more."""
-        listed = sum(tool.startswith("mcp__") for tool in allowed_tools)
-        return allowed_tools if listed < cls.DEFER_FROM or cls.TOOL_LOADER in allowed_tools else [*allowed_tools, cls.TOOL_LOADER]
+        few = EVERY_OWN_TOOL not in allowed_tools and sum(tool.startswith("mcp__") for tool in allowed_tools) < cls.DEFER_FROM   # a service he gives has dozens
+        return allowed_tools if few or cls.TOOL_LOADER in allowed_tools else [*allowed_tools, cls.TOOL_LOADER]
 
     def role_arguments(self, agent: str | None, agent_prompt: str | None,
                        allowed_tools: list[str] | None, denied_tools: tuple[str, ...]) -> list[str]:
@@ -2361,6 +2361,8 @@ class _CodexMesh(BaseModel):
 #: splitting a role's tool list on this prefix is what tells the EXACTLY-enforceable part from
 #: the part codex can only approximate with a sandbox mode.
 _GALAIUS_MCP_PREFIX = "mcp__galaius__"
+#: In a tool list, every tool galaius's server lists the run, those named in its denied list aside (`run.beside_given`).
+EVERY_OWN_TOOL = _GALAIUS_MCP_PREFIX.removesuffix("__")
 
 
 def _partition_galaius_tools(tools) -> tuple[list[str], list[str]]:
@@ -2369,7 +2371,7 @@ def _partition_galaius_tools(tools) -> tuple[list[str], list[str]]:
     for tool in tools:
         if tool.startswith(_GALAIUS_MCP_PREFIX):
             galaius_tools.append(tool.removeprefix(_GALAIUS_MCP_PREFIX))
-        else:
+        elif tool != EVERY_OWN_TOOL:
             other.append(tool)
     return galaius_tools, other
 
@@ -2953,7 +2955,7 @@ class CodexProvider(AgentProvider):
         allowed_galaius, _ = _partition_galaius_tools(allowed_tools)
         denied_galaius, _ = _partition_galaius_tools(denied_tools)
         args = []
-        if allowed_galaius:
+        if allowed_galaius and EVERY_OWN_TOOL not in allowed_tools:
             args += ["-c", f"mcp_servers.galaius.enabled_tools={json.dumps(sorted(set(allowed_galaius)))}"]
         if denied_galaius:
             args += ["-c", f"mcp_servers.galaius.disabled_tools={json.dumps(sorted(set(denied_galaius)))}"]

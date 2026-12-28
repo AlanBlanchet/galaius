@@ -55,7 +55,7 @@ from galaius.isolation.fence import TOOLS_PIPE, TOOLS_SOCKET, FenceSpec, availab
 from galaius.host.processes import process_group_options, spawnable
 from galaius.agents.policy import TOOL_PREFIX, Policy
 from galaius.agents.catalog.profiles import overlay_for, profiles_from
-from galaius.agents.providers import PROJECT_SETTINGS_OFF, PROVIDERS, AgentProvider, program_providers, ClaudeTurnSettings, UnsupportedToolPolicy, fits_argv, validate_denied_tools, _safe_process_detail
+from galaius.agents.providers import EVERY_OWN_TOOL, PROJECT_SETTINGS_OFF, PROVIDERS, AgentProvider, program_providers, ClaudeTurnSettings, UnsupportedToolPolicy, fits_argv, validate_denied_tools, _safe_process_detail
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.agents.model_family import listed_as
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionCapped, SubscriptionRefused
@@ -1084,9 +1084,22 @@ def tools_of(policy: Policy, role: str, community: bool, holding: tuple[str, ...
     return [*own, *(f"{TOOL_PREFIX}{name}" for name in (REQUEST_TOOL, *LENT_TOOLS))]
 
 
+def beside_given(policy: Policy, role: str | None, tools: list[str] | None, denied: tuple[str, ...]) -> tuple[list[str] | None, tuple[str, ...]]:
+    """The two tool lists the CLI of a run of `role` is started with, so that it shows what its person gave that very run. Those
+    names are read on the run's own pass, so after its start (`ToolGateway.ahead`), and a CLI hides every tool its list does not
+    name. The list of a role holding a gift opens galaius's server whole (`EVERY_OWN_TOOL`), and each tool that server announces
+    which the role does not have is denied by name: a name in no list at all is one given to this run. Any other role's lists,
+    and those of a galaius that announces nothing (what to deny is not known), are returned as they are."""
+    if not tools or role not in policy.gateway.given_roles or not (announced := McpAnnouncement.own_tools()):
+        return tools, denied
+    others = (f"{TOOL_PREFIX}{name}" for name in announced)
+    return [*tools, EVERY_OWN_TOOL], tuple(dict.fromkeys((*denied, *(tool for tool in others if tool not in tools))))
+
+
 def served_tools(provider: AgentProvider, tools: list[str] | None) -> tuple[str, ...] | None:
-    """What a run's record keeps of `tools` (`AgentRun.served_tools`): the list, when `provider` serves exactly it; else None."""
-    return tuple(tools) if tools is not None and provider.exact_tools else None
+    """What a run's record keeps of `tools` (`AgentRun.served_tools`): the role's list, when `provider` serves exactly it (what the
+    run was given stands in no list: `beside_given`); else None."""
+    return tuple(tool for tool in tools if tool != EVERY_OWN_TOOL) if tools is not None and provider.exact_tools else None
 
 
 def require_galaius(role: str | None, tools: list[str] | None, provider: AgentProvider, environment: Mapping[str, str], *,
@@ -1343,6 +1356,7 @@ class ResumeLaunch(AheadLaunch):
         coarse_accepted = policy.accepts_coarse_tool_policy(run.agent, provider.name) if run.agent else False
         tools = tools_of(policy, run.agent, run.community is not None, run.community.member_tools if run.community is not None else ())
         provider.validate_tool_policy(tools, run.denied_tools, coarse_accepted=coarse_accepted)
+        listed, denied = (tools, run.denied_tools) if run.community is not None else beside_given(policy, run.agent, tools, run.denied_tools)
         if refusal := provider.sandbox_refusal():
             raise ModelUnavailable(sentence=f"{provider.name} cannot continue this run on this PC: {refusal}")
         env = {**GatewayServed.environment(environment, None if run.community else run.agent), **routed, "GALAIUS_RUN_ID": run.run_id,
@@ -1351,7 +1365,7 @@ class ResumeLaunch(AheadLaunch):
         arguments = dict(
             model=model, permission_mode=run.permission_mode, fence_decides=decides,
             reasoning=reasoning, agent=run.agent,
-            allowed_tools=tools, denied_tools=run.denied_tools,
+            allowed_tools=listed, denied_tools=denied,
             agent_prompt=(run.community.prompt(run.agent, run.parent_run_id or "") if run.community is not None
                           else _role_prompt(catalog, run.agent, provider, env) if catalog is not None else None),
             mcp_config=mesh_config(run_id=run.run_id, role=run.agent, fence=run.fence)
@@ -2149,6 +2163,7 @@ async def run_agent(
     effort = policy.effort_for(agent, chosen=reasoning)
     auth_cache: dict[tuple[str, str], tuple[bool | None, str]] = {}
     allowed_tools = tools_of(policy, agent, community is not None, community.member_tools if community is not None else ())
+    listed_tools, unlisted_tools = (allowed_tools, denied_tools) if community is not None else beside_given(policy, agent, allowed_tools, denied_tools)
     # A model that refused for quota a moment ago refuses again: passing it over BEFORE the spawn
     # is what stops every launch paying the same dead-child tax. It goes to the END of the walk, never
     # out of it: tried once every other candidate refused or could not start — a stale note must never
@@ -2441,7 +2456,7 @@ async def run_agent(
         command_kwargs: dict[str, object] = dict(
             cwd=cwd, model=candidate_model, agent=agent, permission_mode=candidate_permission_mode,
             fence_decides=fence_decides(candidate_provider, candidate_fence, candidate_permission_mode),
-            allowed_tools=allowed_tools, reasoning=candidate_effort, coarse_accepted=candidate_coarse_accepted,
+            allowed_tools=listed_tools, reasoning=candidate_effort, coarse_accepted=candidate_coarse_accepted,
         )
         if command_kwargs["fence_decides"] and candidate_provider.touch_of(candidate_permission_mode) is TouchScope.READ_ONLY:
             brief += (f"Read-only run: {cwd} and everything you see are read-only (the system refuses a write); " +
@@ -2456,8 +2471,8 @@ async def run_agent(
             command_kwargs["agent_prompt"] = community.prompt(parent_run.agent if parent_run is not None and parent_run.agent else agent, parent or "")
         elif policy.catalog is not None:
             command_kwargs["agent_prompt"] = _role_prompt(policy.catalog, agent, candidate_provider, env)
-        if denied_tools:
-            command_kwargs["denied_tools"] = denied_tools
+        if unlisted_tools:
+            command_kwargs["denied_tools"] = unlisted_tools
         # A CLI whose stdin message carries images starts reading it (`ahead_command`) and is handed them whole.
         stdin_images = bool(kept) and candidate_provider.stdin_images
         if kept and not stdin_images:

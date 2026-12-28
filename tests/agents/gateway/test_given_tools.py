@@ -23,12 +23,14 @@ from galaius.agents.gateway import outgoing, tool_gateway
 from galaius.agents.gateway.run_pass import RunPasses
 from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, GivenTools, ServedGateway, ToolGateway
 from galaius.agents.limits.subscriptions import Subscription
+from galaius.agents.providers import ClaudeCodeProvider, CodexProvider
+from galaius.agents.run import beside_given, served_tools
 from galaius.config.user import UserConfig
 from galaius.diagnostics.redaction import redact
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.diagnostics.redaction import redact
 from galaius.data import PackageData
-from galaius.mcp.announcement import GatewayServed, McpAnnouncement
+from galaius.mcp.announcement import GatewayServed, GatewayToolWire, McpAnnouncement
 from galaius.upgrade.supervisor import McpAhead, Message
 
 HIS, HERS, OTHER = str(uuid4()), str(uuid4()), str(uuid4())
@@ -284,6 +286,51 @@ def _told(run: str | None, role: str | None, monkeypatch) -> tuple[list[str], li
     supervised = McpAhead(announced=announced).answer(Message.of(ask))
     assert shared is not None and supervised is not None, "each relay answers the first tool list itself, at once"
     return [tool["name"] for tool in shared.body["result"]["tools"]], [tool["name"] for tool in supervised.body["result"]["tools"]], took
+
+
+def shown(argv: list[str], listed: list[str]) -> set[str]:
+    """Which of `listed`, the tools galaius's server lists, a CLI started with `argv` shows its model, by that CLI's own rule
+    (measured on Claude Code 2.1.358 against a stand-in API: a definition's list takes exact names or a whole server, and what
+    `--disallowedTools` names goes whatever the list says; Codex's `enabled_tools` / `disabled_tools` say the same)."""
+    if "--agents" in argv:
+        definition, = json.loads(argv[argv.index("--agents") + 1]).values()
+        allowed, denied = set(definition["tools"]), set(argv[argv.index("--disallowedTools") + 1].split(","))
+        return {name for name in listed if (f"mcp__galaius__{name}" in allowed or "mcp__galaius" in allowed) and f"mcp__galaius__{name}" not in denied}
+    scope = {key.rpartition(".")[2]: json.loads(value) for key, _, value in (word.partition("=") for word in argv if word.startswith("mcp_servers.galaius.")) if key.endswith("_tools")}
+    return {name for name in listed if name in scope.get("enabled_tools", listed) and name not in scope.get("disabled_tools", ())}
+
+
+@pytest.mark.parametrize("turn", ["first", "next"])
+@pytest.mark.parametrize("provider", [ClaudeCodeProvider(), CodexProvider()], ids=lambda provider: provider.name)
+@pytest.mark.parametrize("role", ["director", "designer"])
+def test_a_cli_held_to_its_role_s_tools_shows_what_that_run_was_given_and_nothing_more(provider, role, turn, tmp_path, monkeypatch) -> None:
+    """2026-12-28, the first real model given a service: its PC listed the 38 tools, its CLI showed none, held to the exact
+    names its role has, and the agent answered that nothing here made a 3D file. Whatever gives a tool is the same to a CLI: a
+    provider added by its address, a service of this PC."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(GatewayServed, "GIVEN_WAIT", 0.0)
+    service = GatewayTool(name="ext__x_shapes_ab12cd__make", server_id=str(uuid4()), tool="make", service="lib." + "ab" * 16)
+    McpAnnouncement.record_gateway(GIVING.served())
+    McpAnnouncement.record_given(HIS, tuple(GatewayToolWire(name=tool.name, inputSchema=tool.input_schema) for tool in (TOOL, service)))
+    has = ["Read", "mcp__galaius__screenshot", "mcp__galaius__report_write"]
+    tools, denied = beside_given(SimpleNamespace(gateway=GIVING), role, has, ("mcp__galaius__evaluate_js",))
+    scope = dict(allowed_tools=tools, denied_tools=denied, agent=role, agent_prompt="p", coarse_accepted=True)
+    argv = provider.command("t", cwd=".", model=None, mcp_config=None, run_id=HIS, **scope) if turn == "first" else provider.resume_command("s", "t", **scope)
+
+    def listed(run: str) -> list[str]:
+        with as_run(run, **{GatewayServed.ROLE: role}).bound():
+            served = McpAnnouncement.read(PackageData.path(PackageData.MCP_ANNOUNCEMENT)).resolved("1.2.3", "1.0").as_served()
+        return [tool["name"] for tool in served.lists["tools/list"]["tools"]]
+    given = {TOOL.name, service.name} if role == "director" else set()
+    assert shown(argv, listed(HIS)) == {"screenshot", "report_write"} | given
+    assert shown(argv, listed(OTHER)) == {"screenshot", "report_write"}, "a run of that role given nothing, on another project"
+    assert "ext__" not in " ".join(argv), "its command line names nothing he gave"
+    assert (tools == has) == (role != "director") and served_tools(ClaudeCodeProvider(), tools) == tuple(has)
+
+
+@pytest.mark.parametrize("tools", [None, []])
+def test_a_role_with_every_tool_or_none_keeps_it(tools) -> None:
+    assert beside_given(SimpleNamespace(gateway=GIVING), "director", tools, ()) == (tools, ())
 
 
 def test_a_run_of_a_role_holding_a_gift_is_told_it_in_its_first_tool_list_and_no_other_run_waits(linked, tmp_path, monkeypatch) -> None:

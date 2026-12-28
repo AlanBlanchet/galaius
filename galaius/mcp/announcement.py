@@ -140,6 +140,17 @@ class McpAnnouncement(BaseModel):
         galaius, library = (next(distributions(name=name, path=[str(site)]), None) for name in ("galaius", "mcp"))
         return None if found is None or galaius is None or library is None else found.resolved(galaius.version, library.version)
 
+    @classmethod
+    def own_tools(cls) -> tuple[str, ...]:
+        """The names of galaius's own tools a client started now is listed: those this galaius announces and those of the active
+        runtime, where it is another one (a service started before an upgrade); () when neither ships a snapshot."""
+        from galaius.upgrade.store import RuntimeStore   # noqa: PLC0415 — circular: the store names its runtimes' own servers
+
+        shipped = PackageData.path(PackageData.MCP_ANNOUNCEMENT)
+        paths = [shipped] if (site := RuntimeStore.default().active().site_packages) is None else [shipped, site / "galaius" / "data" / PackageData.MCP_ANNOUNCEMENT]
+        found = [announced for path in dict.fromkeys(paths) if (announced := cls.read(path)) is not None]
+        return tuple(dict.fromkeys(tool["name"] for announced in found for tool in announced.lists.get("tools/list", {}).get("tools", ())))
+
     def resolved(self, galaius_version: str, server_version: str) -> "McpAnnouncement":
         """The snapshot as an install running galaius `galaius_version` on MCP library `server_version` says it."""
         return self.model_copy(update={"server_version": server_version, "instructions": self.instructions.replace(self.version_marker, galaius_version)})
