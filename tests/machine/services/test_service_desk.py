@@ -1,10 +1,14 @@
 """The service desk (`galaius.machine.services.desk.ServiceDesk`): a server's six requests are answered from this PC's own
 records. A request never chooses what is started, where files go, or whose run it is. Threat read of 28 Dec: the PC trusted
-the message's command and id, a lent run, a run in two projects, a call run twice, services kept without number. The
-service itself is the stand-in of the live rows, installed by hand in a store of the test's own."""
+the message's command and id, a lent run, a run in two projects, a call run twice, services kept without number. Threat
+read of the code (same day): a file the run's own fence hides, a start that held every other service, the disk bound gone
+round four ways, a tool list without bound, a plan dropped under an installed service, a removal during an install, one
+call id run twice at once. The service itself is the stand-in of the live rows, installed by hand in a store of the test's own."""
 
+import json
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -16,26 +20,27 @@ from galaius_core.tools.mcp_tool import McpTool
 from pydantic import ValidationError
 
 from galaius.agents import registry as reg
-from galaius.isolation.fence import available
+from galaius.isolation.fence import FenceSpec, available
 from galaius.machine.services import desk as desk_module
 from galaius.machine.services.desk import ServiceDesk
 from galaius.machine.services.fetch import KeptPlan
 from galaius.machine.services.live import ServiceBounds
 from galaius.machine.services.store import ServiceRecord, ServiceStore
+from galaius.machine.services.work import ServiceWork
 from tests.machine.services.test_live_service import DOUBLE, PYTHON, scopes
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux") or not available()[0] or not PYTHON.is_file() or not scopes(), reason="no fence or no user scope on this PC")
 SERVICE, OTHER, THIRD = ("lib." + pair * 16 for pair in ("ab", "cd", "ef"))
 PROJECT, RUN = UUID(int=1), UUID(int=101)
 BASE = {"machine": {"id": str(UUID(int=9))}, "workspace_id": str(UUID(int=8)), "initiator_account": str(UUID(int=7)), "expires_at": "2099-01-01T00:00:00Z", "signature": "0" * 64}
-TOOLS = tuple(McpTool(name=name, description=f"{name} (stand-in)", input_schema={"type": "object"}) for name in ("remember", "recall", "write", "fill", "ask_model", "flood", "sleep", "spawn", "where"))
+TOOLS = tuple(McpTool(name=name, description=f"{name} (stand-in)", input_schema={"type": "object"}) for name in ("remember", "recall", "write", "fill", "ask_model", "flood", "sleep", "spawn", "where", "count", "deaf", "hold", "close"))
 
 
 class Run:
     """What the registry says of one run."""
 
-    def __init__(self, cwd: Path, status: str = "running", lent: bool = False) -> None:
-        self.cwd, self.status, self.subscription, self.fence = str(cwd), status, type("Pinned", (), {"lent": lent})(), None
+    def __init__(self, cwd: Path, status: str = "running", lent: bool = False, fence: FenceSpec | None = None) -> None:
+        self.cwd, self.status, self.subscription, self.fence = str(cwd), status, type("Pinned", (), {"lent": lent})(), fence
 
 
 @pytest.fixture
@@ -67,6 +72,25 @@ def call(desk: ServiceDesk, tool: str, arguments: dict | None = None, *, service
         "service": service, "run_id": str(run), "project_id": str(project), "tool": tool, "arguments": arguments or {},
         "plan_digest": record.plan_digest if record else "0" * 64, "tools_digest": McpTool.digest(record.tools if record else ()), **changed})
     return desk.answer(request).service_answer
+
+
+def moded(desk: ServiceDesk, service: str, *mode: str) -> None:
+    """The stand-in installed as `service` misbehaves that way from its next start (`service_double`)."""
+    record = desk.store.record(service)
+    kept = desk.store.kept(record.plan_digest)
+    (desk.store.program(service, record.plan_digest) / "site" / "service_double.mode").write_text(json.dumps(list(mode)))
+    desk.store.write(record.model_copy(update={"listing": desk.store.listing(desk.store.folders(record, kept))}))
+
+
+def asked(op: str, **fields) -> object:
+    return MACHINE_AGENT_REQUESTS.validate_python({"op": op, "id": str(uuid4()), **BASE, **fields})
+
+
+def within(seconds: float, act):
+    began = time.monotonic()
+    result = act()
+    assert time.monotonic() - began < seconds
+    return result
 
 
 def refusal(desk: ServiceDesk, *arguments, **named) -> str:
@@ -184,3 +208,137 @@ def test_a_changed_program_is_not_started_and_removal_leaves_nothing(desk) -> No
     assert refusal(made, "recall") == "not_installed"
     made.leave()
     assert made.services() == ()
+
+
+def test_a_fenced_run_s_service_gets_and_gives_only_what_that_run_s_own_fence_allows(desk) -> None:
+    """Row 1: `_run` passed the folder on and never the run's levels."""
+    made, runs, tmp_path = desk
+    for name in ("open/notes.txt", "private/notes.txt"):
+        (tmp_path / "project" / name).parent.mkdir()
+        (tmp_path / "project" / name).write_text("his own")
+    spec = FenceSpec(working_directory=tmp_path, levels={"project": "write", "project/private": "hidden"}, start=tmp_path / "project", state=tmp_path / "state")
+    runs[str(RUN)] = Run(tmp_path / "project", fence=spec)
+    assert refusal(made, "recall", files=["private/notes.txt"]) == "file_refused"
+    assert call(made, "recall", files=["open/notes.txt"]).text == "None"
+    png = "89504e470d0a1a0a0000000d49484452" + "00" * 17 + "0000000049454e44ae426082"
+    runs[str(RUN)] = Run(tmp_path / "project", fence=spec.model_copy(update={"reads_only": True}))       # read-only since: nothing is written for it
+    answer = call(made, "write", {"name": "crate.png", "hex": png})
+    assert (answer.files, answer.files_left) == ((), 1) and not (tmp_path / "project" / ServiceWork.HANDED).exists()
+
+
+def test_a_start_that_takes_its_time_holds_no_other_service_and_a_stop_ends_it(desk) -> None:
+    """Row 2: the start held the desk's lock, so a stop and another service's call waited as long as it did."""
+    made, runs, tmp_path = desk
+    runs[str(UUID(int=102))] = Run(tmp_path / "project")
+    moded(made, SERVICE, "early", "0")                                   # 8 s before it is ready
+    slow: list[str] = []
+    starting = threading.Thread(target=lambda: slow.append(refusal(made, "recall")))
+    starting.start()
+    time.sleep(1.5)
+    assert within(5, lambda: call(made, "recall", service=OTHER, run=UUID(int=102)).text) == "None"
+    within(5, lambda: made.answer(asked("service_stop", service=SERVICE, runs=[str(RUN)])))
+    starting.join(20)
+    assert slow == ["stopped"] and [key[0] for key in made.held] == [OTHER]
+
+
+@pytest.mark.parametrize(("mode", "tool", "arguments"), [
+    ((), "hold", {"megabytes": 3, "seconds": 30}),       # deleted and kept open
+    ((), "close", {"bytes": 3 << 20}),                   # under a folder with its rights removed
+    (("early", str(3 << 20)), "recall", {}),             # written before it says it is ready
+])
+def test_the_folder_s_bound_holds_whatever_way_it_is_written_and_the_folder_is_emptied(mode: tuple[str, ...], tool: str, arguments: dict, desk) -> None:
+    """Row 4, the desk's 1 MB folder: each way round it ends the service as full, and leaves a folder a next call can start in."""
+    made, _, tmp_path = desk
+    if mode:
+        moded(made, SERVICE, *mode)
+    assert within(6 if mode else 12, lambda: refusal(made, tool, arguments)) == "folder_full" and made.held == {}   # before it is ready: not 8 s later
+    assert not (tmp_path / "data" / "pc-services-work" / str(PROJECT) / SERVICE).exists()
+    moded(made, SERVICE)
+    assert call(made, "recall").text == "None"
+    made.remove(SERVICE)
+    assert not (tmp_path / "data" / "pc-services-work" / str(PROJECT) / SERVICE).exists()
+
+
+@pytest.fixture
+def installs(desk, monkeypatch: pytest.MonkeyPatch):
+    """An install whose download is the stand-in copied in place, misbehaving as the row says; `gate` holds it back."""
+    made, _, _ = desk
+    told: dict = {"mode": [], "gate": threading.Event()}
+    told["gate"].set()
+
+    def install(kept, target: Path, *_, **__) -> None:
+        told["gate"].wait(30)
+        (target / "site").mkdir(parents=True, exist_ok=True)
+        shutil.copy(DOUBLE, target / "site" / "service_double.py")
+        (target / "site" / "service_double.mode").write_text(json.dumps(told["mode"]))
+
+    monkeypatch.setattr(desk_module.ServiceFetch, "install", install)
+    record = made.store.record(SERVICE)
+    made.remove(SERVICE)
+
+    def start() -> None:
+        made.answer(asked("service_install", service=SERVICE, package=record.package.model_dump(), plan_digest=record.plan_digest))
+
+    def state() -> tuple[str, str | None] | None:
+        for _ in range(120):
+            now = made.store.record(SERVICE)
+            if now is None or now.state != "installing":
+                break
+            time.sleep(0.25)
+        return None if now is None else (now.state, now.refusal.reason if now.refusal else None)
+
+    return made, told, start, state
+
+
+@pytest.mark.parametrize(("mode", "ends"), [
+    ([], ("ready", None)),
+    (["early", str(3 << 20)], ("refused", "folder_full")),      # row 4: it wrote while its tools were read, and nothing weighed it
+    (["tools", "513", "10"], ("refused", "too_big")),           # row 5: one list broke the list of every service
+    (["tools", "500", "7000"], ("refused", "too_big")),
+])
+def test_an_install_reads_its_tools_under_the_same_bounds_as_a_call(mode: list[str], ends: tuple[str, str | None], installs) -> None:
+    made, told, start, state = installs
+    told["mode"] = mode
+    start()
+    assert state() == ends and made.held == {}
+
+
+def test_removing_a_service_while_it_is_installed_ends_the_install_and_leaves_no_record(installs) -> None:
+    """Row 11: the install went on, then wrote a « refused » record of a service that was no longer there."""
+    made, told, start, state = installs
+    told["gate"].clear()
+    start()
+    assert made.store.record(SERVICE).state == "installing"
+    made.answer(asked("service_remove", service=SERVICE))
+    told["gate"].set()
+    time.sleep(3)
+    assert made.store.record(SERVICE) is None and SERVICE not in {said.service for said in made.services()}
+    assert not (made.store.root / "programs" / SERVICE).exists()
+    start()                                                              # asked again afterwards: installed
+    assert state() == ("ready", None)
+
+
+def test_a_plan_an_installed_service_names_is_kept_however_many_others_are_looked_at(desk) -> None:
+    """Row 7: 32 other plans read, and the installed one answered `not_installed` while its state said ready."""
+    made, _, _ = desk
+    for number in range(ServiceStore.PLANS + 8):
+        plan = ServicePlan(package=McpPackage(kind="pypi", identifier=f"other-{number}", version="1.0.0"), command="other", parts=(ServicePart(name=f"other-{number}", version="1.0.0", digest="sha256:" + "0" * 64, bytes=1),))
+        made.store.keep(KeptPlan(plan=plan, files={}, entry="other:main"))
+    assert call(made, "recall").text == "None"
+    assert len(list((made.store.root / "plans").glob("*.json"))) <= ServiceStore.PLANS + 1
+
+
+def test_a_call_id_arriving_twice_at_once_runs_once(desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same id, the second arriving while the first is not answered yet: it ran again (read, not tried, by the reader)."""
+    made, _, _ = desk
+    assert call(made, "count").text == "1"
+    handed = ServiceWork.hand
+    monkeypatch.setattr(ServiceWork, "hand", lambda *arguments: time.sleep(1.5) or handed(*arguments))   # the first is back from the service, not yet kept
+    counted, first = str(uuid4()), []
+    under_way = threading.Thread(target=lambda: first.append(call(made, "count", id=counted).text))
+    under_way.start()
+    time.sleep(0.7)
+    assert refusal(made, "count", id=counted) == "busy"
+    under_way.join(10)
+    monkeypatch.setattr(ServiceWork, "hand", handed)
+    assert first == ["2"] and call(made, "count", id=counted).text == "2" and call(made, "count").text == "3"

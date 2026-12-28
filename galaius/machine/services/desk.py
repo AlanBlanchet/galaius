@@ -6,11 +6,17 @@ work here, its owner's own, never a lent one), and the folder its files move to 
 
 - One process per (service, run), bound to the one project its first call named: another project for the same run, or
   another folder for the same project, is refused (`several_projects`) and ends it.
-- A call id is answered once: asked again, its kept answer is given and nothing runs.
+- A file goes in, and a file comes out, only where the calling run's own fence lets that run read and write at this call
+  (`RunFolder`): a service is no way round a level.
+- A call id is answered once: asked again, its kept answer is given and nothing runs; arriving again while the first is
+  still under way, it is `busy`.
 - A service that ended (idle too long, past a bound, by itself) says so at the next call (`stopped`, `folder_full`): never a
   silent fresh start. A folder that was full is emptied with it.
-- `LIVE` services at once on a PC; another is `busy`.
-- A call arriving within `HALT` seconds of a stop of its service is refused: sent before the stop, it must not start it again."""
+- `LIVE` services at once on a PC, those starting counted; another is `busy`.
+- A call arriving within `HALT` seconds of a stop of its service is refused: sent before the stop, it must not start it again.
+- The desk's lock is held for its own records only, never while a service is started, asked or ended: a service that takes
+  its time holds no other one, and a stop always gets through (one asked while a service starts ends that start).
+- An install is ended by a removal: whatever it was doing is killed, and it writes no record afterwards."""
 
 import contextlib
 import logging
@@ -38,7 +44,7 @@ from galaius.isolation.fence import available
 from galaius.machine.services.fetch import KeptPlan, ServiceFetch
 from galaius.machine.services.live import LiveService, ServiceBounds
 from galaius.machine.services.store import ServiceRecord, ServiceStore
-from galaius.machine.services.work import ServiceWork
+from galaius.machine.services.work import RunFolder, ServiceWork
 
 
 logger = logging.getLogger(__name__)
@@ -54,6 +60,36 @@ class Held(BaseModel):
     work: ServiceWork
 
 
+class Install(BaseModel):
+    """One install under way, and what a removal ends it by."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    thread: SkipValidation[Any] = None
+    cancelled: SkipValidation[Any] = Field(default_factory=threading.Event)
+    #: The scope of the step it is in (a name, or a pattern of names): a download, the service whose tools it reads.
+    unit: str = ""
+
+    @property
+    def alive(self) -> bool:
+        return self.thread is not None and self.thread.is_alive()
+
+    def step(self, unit: str) -> str:
+        """`unit`, noted as the step now under way. ServiceRefused `stopped` once the install was ended."""
+        self.unit = unit
+        if self.cancelled.is_set():
+            raise ServiceRefused("stopped", "the install was ended: the service was removed")
+        return unit
+
+    def end(self, seconds: float = 30.0) -> None:
+        """Ended, the step it is in killed until its thread is gone or `seconds` passed (it then ends at its next step)."""
+        self.cancelled.set()
+        until = time.monotonic() + seconds
+        while self.alive and time.monotonic() < until:
+            if self.unit and (manager := shutil.which("systemctl")) is not None:
+                subprocess.run([manager, "--user", "kill", "--signal=KILL", f"{self.unit}.scope"], capture_output=True, check=False, timeout=20)
+            self.thread.join(0.5)
+
+
 class ServiceDesk(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     store: ServiceStore
@@ -67,7 +103,11 @@ class ServiceDesk(BaseModel):
     answered: OrderedDict = Field(default_factory=OrderedDict)
     #: When the server last asked to stop a service, for one run or (None) for all.
     halted: dict[tuple[str, UUID | None], float] = Field(default_factory=dict)
-    installing: dict[str, threading.Thread] = Field(default_factory=dict)
+    installing: dict[str, Install] = Field(default_factory=dict)
+    #: The (service, run) being started, outside the lock: False once a stop asked for it meanwhile.
+    starting: dict[tuple[str, UUID], bool] = Field(default_factory=dict)
+    #: The call ids under way.
+    calling: set[UUID] = Field(default_factory=set)
     lock: SkipValidation[Any] = Field(default_factory=threading.RLock)
     watching: bool = False
     LIVE: ClassVar[int] = 2
@@ -117,15 +157,17 @@ class ServiceDesk(BaseModel):
         """Every service as it stands. An install its runner did not live to end is said refused, so asking again starts it."""
         with self.lock:
             for record in self.store.records():
-                if record.state == "installing" and not (record.service in self.installing and self.installing[record.service].is_alive()):
+                if record.state == "installing" and not (record.service in self.installing and self.installing[record.service].alive):
                     self.store.write(record.model_copy(update={"state": "refused", "refusal": ServiceRefusal(reason="index_unreachable")}))   # interrupted: asked again, it starts again
             return tuple(record.said for record in self.store.records())
 
     def stop(self, service: str, runs: set[UUID] | None = None, why: ServiceRefused | None = None) -> None:
-        """Its processes ended in `runs` (none named: in every run). `why`: what its next call there is told."""
+        """Its processes ended in `runs` (none named: in every run), one still starting as soon as it has started. `why`:
+        what its next call there is told."""
         with self.lock:
             keys = [key for key in self.held if key[0] == service and (not runs or key[1] in runs)]
             ending = [(key, self.held.pop(key)) for key in keys]
+            self.starting.update({key: False for key in self.starting if key[0] == service and (not runs or key[1] in runs)})
             for key, _ in ending:
                 if why is not None:
                     self.ended[key] = why
@@ -133,10 +175,17 @@ class ServiceDesk(BaseModel):
             held.live.stop()
 
     def remove(self, service: str) -> None:
-        """Stopped everywhere, then its program, its record and its work folders deleted; done as well when there is none."""
+        """Its install ended if one is under way, stopped everywhere, then its program, its record and its work folders
+        deleted; done as well when there is none."""
         ServiceStore.NAME.validate_python(service)
+        with self.lock:
+            install = self.installing.get(service)
+        if install is not None:
+            install.end()
         self.stop(service)
         with self.lock:
+            if install is not None and not install.alive and self.installing.get(service) is install:
+                self.installing.pop(service)
             self.store.forget(service)
             for project in (self.work.iterdir() if self.work.is_dir() else ()):
                 with contextlib.suppress(ValueError, OSError):
@@ -179,48 +228,60 @@ class ServiceDesk(BaseModel):
             raise ServiceRefused("digest_differs", "the plan to install is not the one this computer resolved: read it again before installing")
         with self.lock:
             record = self.store.record(request.service)
-            under_way = request.service in self.installing and self.installing[request.service].is_alive()
+            under_way = request.service in self.installing and self.installing[request.service].alive
             if record is not None and record.plan_digest == request.plan_digest and (record.state == "ready" or under_way):
                 return
             if under_way:
                 raise ServiceRefused("busy", "another version of this service is being installed on this computer")
             record = ServiceRecord(service=request.service, package=kept.plan.package, plan_digest=request.plan_digest, state="installing")
             self.store.write(record)
-            self.installing[request.service] = threading.Thread(target=self._installed, args=(record, kept), daemon=True)
-            self.installing[request.service].start()
+            install = self.installing[request.service] = Install()
+            install.thread = threading.Thread(target=self._installed, args=(record, kept, install), daemon=True)
+            install.thread.start()
 
-    def _installed(self, record: ServiceRecord, kept: KeptPlan) -> None:
-        """Its files downloaded and unpacked, its applications too, its tools read once in a throwaway folder; then `ready`,
-        or `refused` with why."""
+    def _installed(self, record: ServiceRecord, kept: KeptPlan, install: Install) -> None:
+        """Its files downloaded and unpacked, its applications too, its tools read once in a throwaway folder under the
+        bounds of a call; then `ready`, or `refused` with why. Ended by a removal (`Install.end`): no record is written."""
         try:
             self.stop(record.service, why=ServiceRefused("stopped", "the service was installed again: what it held is gone"))
             program = self.store.program(record.service, record.plan_digest)
             shutil.rmtree(program, ignore_errors=True)
             program.mkdir(mode=0o700, parents=True)
-            ServiceFetch.install(kept, program)
+            ServiceFetch.install(kept, program, install.step(ServiceFetch.unit_name()))
             for app in kept.apps:
                 if not (place := self.store.app(app)).is_dir():
+                    unit = install.step(ServiceFetch.unit_name())
                     place.mkdir(mode=0o700, parents=True)
                     try:
-                        ServiceFetch.app(app, place)
+                        ServiceFetch.app(app, place, unit)
                     except BaseException:
                         shutil.rmtree(place, ignore_errors=True)
                         raise
             ready = record.model_copy(update={"listing": self.store.listing(self.store.folders(record, kept))})
             with tempfile.TemporaryDirectory(prefix="galaius-tools-") as scratch:
-                live = self._started(ready, kept, Path(scratch), f"{self.UNITS}read-{record.service[4:16]}")
+                unit = f"{self.UNITS}read-{record.service[4:16]}"
+                install.step(f"{unit}-*")
+                live = self._started(ready, kept, Path(scratch), unit)
                 try:
                     tools = live.tools()
                 finally:
                     live.stop()
             if not tools:
                 raise ServiceRefused("list_moved", "the service lists no tool")
-            self.store.write(ready.model_copy(update={"state": "ready", "tools": tools}))
+            self._settled(install, ready.model_copy(update={"state": "ready", "tools": tools}))
         except ServiceRefused as refused:
-            self.store.write(record.model_copy(update={"state": "refused", "refusal": refused.refusal}))
+            self._settled(install, record.model_copy(update={"state": "refused", "refusal": refused.refusal}))
         except Exception:  # noqa: BLE001 — an install never stays « installing » for ever
             logger.exception("the install of service %s failed", record.service)
-            self.store.write(record.model_copy(update={"state": "refused", "refusal": ServiceRefusal(reason="index_unreachable")}))
+            self._settled(install, record.model_copy(update={"state": "refused", "refusal": ServiceRefusal(reason="index_unreachable")}))
+
+    def _settled(self, install: Install, record: ServiceRecord) -> None:
+        """What an install ended as, written; of one a removal ended, nothing is written and what it had put down is deleted."""
+        with self.lock:
+            if install.cancelled.is_set():
+                self.store.forget(record.service)
+            else:
+                self.store.write(record)
 
     def _started(self, record: ServiceRecord, kept: KeptPlan, work: Path, unit: str) -> LiveService:
         """The service of `record` started from its kept plan in `work`: its applications first on its path, galaius's own
@@ -231,23 +292,35 @@ class ServiceDesk(BaseModel):
         python = Path(sys.executable)
         argv = LiveService.fenced(python, [str(python), "-I", "-c", self.RUNNER, str(program / "site"), module, name, kept.plan.command], (program, *apps),
                                   {"PATH": path, "PYTHONDONTWRITEBYTECODE": "1"}, work)
-        return LiveService.start(argv, self.bounds, unit)
+        return LiveService.start(argv, self.bounds, unit, work)
 
-    def _run(self, run_id: UUID) -> Path:
-        """The folder run `run_id` works in, by this PC's own registry: a run at work here, its owner's own. ServiceRefused
-        `run_unknown` otherwise (no such run, an ended one, one lent to another person, one whose folder is gone)."""
+    def _run(self, run_id: UUID) -> RunFolder:
+        """The folder run `run_id` works in, with that run's own fence, by this PC's own registry: a run at work here, its
+        owner's own. ServiceRefused `run_unknown` otherwise (no such run, an ended one, one lent to another person, one
+        whose folder is gone)."""
         run = reg.get_run(str(run_id))
         lent = run is not None and ((run.subscription is not None and run.subscription.lent) or (run.fence is not None and bool(run.fence.lent_places)))
         if run is None or lent or run.status not in {"running", "waiting"} or not run.cwd or not (folder := Path(run.cwd).resolve()).is_dir():
             raise ServiceRefused("run_unknown", "no run of this computer's owner is at work here under that id")
-        return folder
+        return RunFolder(path=folder, spec=run.fence)
 
     def _call(self, request: ServiceCallRequest) -> MachineAgentAnswer:
+        """One call, its id held from its arrival to its answer: the same id is never under way twice."""
         with self.lock:
             if (kept_answer := self.answered.get(request.id)) is not None:
                 if isinstance(kept_answer, ServiceRefused):
                     raise kept_answer
                 return kept_answer.model_copy(update={"request_id": request.id})
+            if request.id in self.calling:
+                raise ServiceRefused("busy", "this call is already under way on this computer: asked again later, it gets its answer")
+            self.calling.add(request.id)
+        try:
+            return self._called(request)
+        finally:
+            with self.lock:
+                self.calling.discard(request.id)
+
+    def _called(self, request: ServiceCallRequest) -> MachineAgentAnswer:
         self._usable()
         record = self.store.record(request.service)
         if record is None or record.state != "ready":
@@ -256,7 +329,8 @@ class ServiceDesk(BaseModel):
             raise ServiceRefused("digest_differs", "the service installed on this computer is not the one that was approved")
         if request.tools_digest != McpTool.digest(record.tools) or request.tool not in {tool.name for tool in record.tools}:
             raise ServiceRefused("list_moved", "the tools of the service installed on this computer are not those that were approved")
-        folder, key = self._run(request.run_id), (request.service, request.run_id)
+        run, key = self._run(request.run_id), (request.service, request.run_id)
+        folder = run.path
         with self.lock:
             if (why := self.ended.pop(key, None)) is not None:
                 raise why
@@ -264,22 +338,24 @@ class ServiceDesk(BaseModel):
                 raise ServiceRefused("stopped", "the service was stopped for this run a moment ago: it is not started again by a call sent before that")
             held = self.held.get(key)
             bound = [other for other in self.held.values() if other.project_id == request.project_id and other.folder != folder]
-            if (held is not None and (held.project_id != request.project_id or held.folder != folder)) or bound:
-                self.stop(request.service, {request.run_id})
-                raise ServiceRefused("several_projects", "a service works for one run in one project: it was ended")
-            if held is None:
-                if len(self.held) >= self.LIVE:
+            several = (held is not None and (held.project_id != request.project_id or held.folder != folder)) or bool(bound)
+            if held is None and not several:
+                if key in self.starting:
+                    raise ServiceRefused("busy", "the service is being started for this run: try again in a moment")
+                if len(self.held) + len(self.starting) >= self.LIVE:
                     raise ServiceRefused("busy", f"{self.LIVE} services are already at work on this computer: try again when one has ended")
-                work = ServiceWork(root=self.work, project_id=request.project_id, service=request.service)
-                live = self._started(record, self.store.checked(record), work.make(), f"{self.UNITS}{request.service[4:16]}-{request.run_id.hex[:12]}")
-                held = self.held[key] = Held(live=live, project_id=request.project_id, folder=folder, work=work)
-                self._watch()
+                self.starting[key] = True
+        if several:
+            self.stop(request.service, {request.run_id})
+            raise ServiceRefused("several_projects", "a service works for one run in one project: it was ended")
+        if held is None:
+            held = self._begun(request, record, folder)
         try:
-            held.work.take(folder, request.files)
+            held.work.take(run, request.files)
             before = held.work.stamp()
             text, cut, failed = held.live.call(request.tool, request.arguments)
-            self._weighed(held)
-            files, left = held.work.hand(folder, before)
+            held.live.weigh()
+            files, left = held.work.hand(run, before)
             outcome: MachineAgentAnswer | ServiceRefused = MachineAgentAnswer(request_id=request.id, service_answer=ServiceAnswer(text=text, cut=cut, failed=failed, files=files, files_left=left))
         except ServiceRefused as refused:
             if refused.refusal.reason == "busy":
@@ -287,16 +363,45 @@ class ServiceDesk(BaseModel):
             outcome = refused
         except OSError:
             outcome = ServiceRefused("file_refused", "the folder the service's files move through is not a plain folder: nothing was copied")
+        over = isinstance(outcome, ServiceRefused) and outcome.refusal.reason in {"stopped", "timed_out", "folder_full"}
         with self.lock:
-            if isinstance(outcome, ServiceRefused) and outcome.refusal.reason in {"stopped", "timed_out", "folder_full"} and self.held.get(key) is held:
-                self.held.pop(key)
-                self._ended(held, outcome)
+            over = over and self.held.get(key) is held and self.held.pop(key) is held
             self.answered[request.id] = outcome
             while len(self.answered) > self.ANSWERS:
                 self.answered.popitem(last=False)
+        if over:
+            self._ended(held, outcome)
         if isinstance(outcome, ServiceRefused):
             raise outcome
         return outcome
+
+    def _begun(self, request: ServiceCallRequest, record: ServiceRecord, folder: Path) -> Held:
+        """The service started for the run of `request`, whose place `starting` holds, with the lock NOT held: a start can
+        take as long as a service likes. Held only if, once it has started, no stop was asked meanwhile and its project
+        is still worked on from that one folder."""
+        key, work = (request.service, request.run_id), ServiceWork(root=self.work, project_id=request.project_id, service=request.service)
+        try:
+            live = self._started(record, self.store.checked(record), work.make(), f"{self.UNITS}{request.service[4:16]}-{request.run_id.hex[:12]}")
+        except BaseException as error:
+            with self.lock:
+                self.starting.pop(key, None)
+            if isinstance(error, ServiceRefused) and error.refusal.reason == "folder_full":
+                with contextlib.suppress(OSError):
+                    work.remove()   # full before it was ready: emptied, or no call could ever start it there again
+            if isinstance(error, OSError) and not isinstance(error, ServiceRefused):   # a refusal is an OSError too
+                raise ServiceRefused("file_refused", "the folder the service's files move through is not a plain folder: it is not started") from None
+            raise
+        with self.lock:
+            wanted = self.starting.pop(key, False)
+            shared = any(other.project_id == request.project_id and other.folder != folder for other in self.held.values())
+            if wanted and not shared:
+                held = self.held[key] = Held(live=live, project_id=request.project_id, folder=folder, work=work)
+                self._watch()
+                return held
+        live.stop()
+        if shared:
+            raise ServiceRefused("several_projects", "a service works for one run in one project: it was ended")
+        raise ServiceRefused("stopped", "the service was stopped for this run while it was starting")
 
     @staticmethod
     def _ended(held: Held, why: ServiceRefused) -> None:
@@ -305,11 +410,6 @@ class ServiceDesk(BaseModel):
         if why.refusal.reason == "folder_full":
             with contextlib.suppress(OSError):
                 held.work.remove()
-
-    def _weighed(self, held: Held) -> None:
-        size, files = held.work.weight()
-        if size > self.bounds.folder or files > self.bounds.files:
-            raise ServiceRefused("folder_full", "the service's folder is full: it is ended and its folder emptied, what it held is gone")
 
     def _watch(self) -> None:
         with self.lock:
@@ -328,24 +428,28 @@ class ServiceDesk(BaseModel):
                     self.watching = False
                     return
             for (service, run_id), held in looked:
-                why: ServiceRefused | None = None
                 try:
-                    self._run(run_id)
-                except ServiceRefused:
-                    self.stop(service, {run_id})
-                    continue
-                if not held.live.alive or held.live.idle > self.bounds.idle:
-                    why = ServiceRefused("stopped", "the service ended since the last call: what it held is gone")
-                else:
-                    try:
-                        self._weighed(held)
-                    except ServiceRefused as refused:
-                        why = refused
-                    except OSError:
-                        why = ServiceRefused("folder_full", "the service's folder can no longer be read: it is ended")
-                if why is not None:
-                    with self.lock:
-                        if self.held.get((service, run_id)) is held:
-                            self.held.pop((service, run_id))
-                            self.ended[(service, run_id)] = why
-                    self._ended(held, why)
+                    self._looked(service, run_id, held)
+                except Exception:  # noqa: BLE001 — the watch outlives whatever one service made of its folder
+                    logger.exception("the watch of service %s failed", service)
+
+    def _looked(self, service: str, run_id: UUID, held: Held) -> None:
+        why: ServiceRefused | None = None
+        try:
+            self._run(run_id)
+        except ServiceRefused:
+            self.stop(service, {run_id})
+            return
+        if not held.live.alive or held.live.idle > self.bounds.idle:
+            why = ServiceRefused("stopped", "the service ended since the last call: what it held is gone")
+        else:
+            try:
+                held.live.weigh()
+            except ServiceRefused as refused:
+                why = refused
+        if why is not None:
+            with self.lock:
+                if self.held.get((service, run_id)) is held:
+                    self.held.pop((service, run_id))
+                    self.ended[(service, run_id)] = why
+            self._ended(held, why)

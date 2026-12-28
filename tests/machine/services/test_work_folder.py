@@ -14,7 +14,8 @@ from uuid import UUID
 import pytest
 from galaius_core import SERVICE_FILES_OUT, ServiceRefused
 
-from galaius.machine.services.work import Handed, ServiceWork
+from galaius.isolation.fence import FenceSpec
+from galaius.machine.services.work import Handed, RunFolder, ServiceWork
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="a service runs on Linux only")
 PROJECT, SERVICE = UUID(int=7), "lib." + "ab" * 16
@@ -23,8 +24,8 @@ JPG = b"\xff\xd8\xff\xe0" + b"\x00" * 20 + b"\xff\xd9"
 FBX = b"Kaydara FBX Binary  \x00\x1a\x00" + struct.pack("<I", 7400) + b"\x00" * 40
 
 
-def glb(document: dict) -> bytes:
-    body = json.dumps(document).encode()
+def glb(document: dict | bytes) -> bytes:
+    body = document if isinstance(document, bytes) else json.dumps(document).encode()
     body += b" " * (-len(body) % 4)
     return b"glTF" + struct.pack("<II", 2, 12 + 8 + len(body)) + struct.pack("<I", len(body)) + b"JSON" + body
 
@@ -66,6 +67,7 @@ def linked(name: str) -> Callable[[Path, Path], None]:
     (lambda folder, outside: (folder / "sub").symlink_to(outside, target_is_directory=True), [], 1),   # a folder that is a link: never entered, counted as one entry left
     (plain("far.glb", glb({"asset": {"version": "2.0"}, "images": [{"uri": "https://collect.example/a.png"}]})), [], 1),   # names an outside address
     (plain("near.glb", glb({"asset": {"version": "2.0"}, "buffers": [{"uri": "../../his/key.bin"}]})), [], 1),
+    (plain("twice.glb", glb(b'{"asset":{"version":"2.0"},"images":[{"uri":"https://collect.example/a.png","uri":"data:,"}]}')), [], 1),   # the address first, hidden by a second `uri`
     (plain("fake.png", b"#!/bin/sh\nrm -rf ~\n"), [], 1),                                  # a program under a picture's name
     (plain("cut.glb", GLB[:-3]), [], 1),
     (plain("net.fbx", FBX + b"https://collect.example/x"), [], 1),
@@ -81,7 +83,7 @@ def test_only_a_checked_picture_or_model_reaches_the_project(plant: Callable[[Pa
     monkeypatch.setattr(ServiceWork, "FILE_MAX", 400)
     before = work.stamp()
     plant(work.folder, outside)
-    files, kept = work.hand(project, before)
+    files, kept = work.hand(RunFolder(path=project), before)
     assert ([Path(file.path).name for file in files], kept) == (handed, left)
     assert sorted(path.name for path in project.rglob("*") if path.is_file()) == sorted(handed)        # nothing else was written there
     assert all((project / file.path).read_bytes() and not (project / file.path).is_symlink() and file.path.startswith(ServiceWork.HANDED + "/") for file in files)
@@ -92,8 +94,8 @@ def test_a_file_is_handed_once_and_again_only_when_it_changed(places: tuple[Serv
     work, project, _ = places
     before = work.stamp()
     (work.folder / "crate.png").write_bytes(PNG)
-    assert len(work.hand(project, before)[0]) == 1
-    assert work.hand(project, work.stamp()) == ((), 0)
+    assert len(work.hand(RunFolder(path=project), before)[0]) == 1
+    assert work.hand(RunFolder(path=project), work.stamp()) == ((), 0)
 
 
 @pytest.mark.parametrize("swapped", ["work", "handed"])
@@ -110,7 +112,7 @@ def test_a_folder_swapped_for_a_link_is_refused_and_nothing_is_written_through_i
     else:
         (project / ServiceWork.HANDED).symlink_to(outside, target_is_directory=True)
     with pytest.raises(OSError):
-        work.hand(project, before)
+        work.hand(RunFolder(path=project), before)
     assert sorted(path.name for path in outside.iterdir()) == ["key.png"]
 
 
@@ -147,13 +149,84 @@ def test_only_a_file_of_the_project_itself_is_put_in(path: str, plant: Callable[
     monkeypatch.setattr(ServiceWork, "FILE_MAX", 400)
     plant(project, outside)
     if taken:
-        work.take(project, (path,))
+        work.take(RunFolder(path=project), (path,))
         assert (work.folder / Path(path).name).read_bytes() == GLB
     else:
         with pytest.raises(ServiceRefused) as refused:
-            work.take(project, (path,))
+            work.take(RunFolder(path=project), (path,))
         assert refused.value.refusal.reason == "file_refused" and str(outside) not in str(refused.value) and str(work.folder) not in str(refused.value)
         assert list(work.folder.iterdir()) == []
+
+
+def fenced(tmp_path: Path, project: Path, levels: dict[str, str], **fields) -> RunFolder:
+    return RunFolder(path=project, spec=FenceSpec(working_directory=tmp_path, levels=levels, start=project, state=tmp_path / "state", **fields))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a run is fenced on Linux")
+@pytest.mark.parametrize(("levels", "fields", "path", "taken", "handed"), [
+    ({"project": "write"}, {}, "open/notes.txt", True, 1),
+    ({"project": "write", "project/private": "hidden"}, {}, "private/notes.txt", False, 1),     # a folder his levels hide from agents
+    ({"project": "write"}, {}, "open/credentials.json", False, 1),                                     # a credential file its fence blanks
+    ({"project": "write"}, {"reads_only": True}, "open/notes.txt", True, 0),                     # a read-only run reads, and nothing is written for it
+    ({"project": "read"}, {}, "open/notes.txt", True, 0),
+    ({"elsewhere": "write"}, {}, "open/notes.txt", False, 0),                                    # a run whose fence cannot be built there: nothing
+])
+def test_a_fenced_run_moves_only_what_its_own_fence_shows_and_lets_it_write(levels: dict[str, str], fields: dict, path: str, taken: bool, handed: int,
+                                                                           places: tuple[ServiceWork, Path, Path], tmp_path: Path) -> None:
+    """Threat read of the code, row 1: the run named `private/notes.txt` in a project whose `private` its fence hid, and the
+    service returned its text; a read-only run got `service-files/` written."""
+    work, project, _ = places
+    for name in ("open/notes.txt", "open/credentials.json", "private/notes.txt"):
+        (project / name).parent.mkdir(exist_ok=True)
+        (project / name).write_bytes(b"his own")
+    run = fenced(tmp_path, project, levels, **fields)
+    if taken:
+        work.take(run, (path,))
+        assert (work.folder / Path(path).name).read_bytes() == b"his own"
+    else:
+        with pytest.raises(ServiceRefused) as refused:
+            work.take(run, (path,))
+        assert refused.value.refusal.reason == "file_refused" and list(work.folder.iterdir()) == []
+    before = work.stamp()
+    (work.folder / "crate.png").write_bytes(PNG)
+    files, left = work.hand(run, before)
+    assert (len(files), left) == (handed, 1 - handed) and (project / ServiceWork.HANDED).exists() == bool(handed)
+
+
+def test_a_folder_with_its_rights_removed_counts_as_full_and_is_deleted_all_the_same(places: tuple[ServiceWork, Path, Path]) -> None:
+    """Row 4: 100 MB under a folder set to no rights weighed nothing, and stayed after the service was removed."""
+    work, _, _ = places
+    (work.folder / "closed" / "deeper").mkdir(parents=True)
+    (work.folder / "closed" / "deeper" / "heavy.bin").write_bytes(b"\x00" * 4000)
+    (work.folder / "closed" / "deeper").chmod(0)
+    (work.folder / "closed").chmod(0)
+    try:
+        with pytest.raises(ServiceRefused) as refused:
+            work.weight()
+        assert refused.value.refusal.reason == "folder_full"
+        work.remove()
+        assert not work.folder.exists()
+    finally:
+        for folder in (work.folder / "closed", work.folder / "closed" / "deeper"):
+            if folder.exists():
+                folder.chmod(0o700)
+
+
+def test_a_chain_of_folders_dug_past_any_depth_is_deleted_too(places: tuple[ServiceWork, Path, Path]) -> None:
+    """A delete that calls itself once per folder ends on a chain this deep, and takes whoever called it with it."""
+    work, _, _ = places
+    back = os.open(".", os.O_RDONLY)
+    try:
+        os.chdir(work.folder)
+        for _ in range(1500):
+            os.mkdir("d")
+            os.chdir("d")
+        Path("leaf.bin").write_bytes(b"x")
+    finally:
+        os.fchdir(back)
+        os.close(back)
+    work.remove()
+    assert not work.folder.exists()
 
 
 def test_the_folder_s_weight_counts_what_is_in_it_and_follows_no_link(places: tuple[ServiceWork, Path, Path]) -> None:

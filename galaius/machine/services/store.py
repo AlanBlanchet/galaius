@@ -55,9 +55,12 @@ class ServiceStore(BaseModel):
         return cls(root=UserPaths.services())
 
     def keep(self, kept: KeptPlan) -> None:
+        """`kept` written; of the plans no service's record names, the newest `PLANS` stay. A plan a record names is what
+        that service is started from: it goes with its record (`forget`), never because other plans were looked at."""
         folder = self.root / "plans"
         self._write(folder / f"{kept.plan.digest}.json", kept.model_dump_json())
-        for old in sorted(folder.glob("*.json"), key=lambda path: path.stat().st_mtime)[:-self.PLANS]:
+        named = {record.plan_digest for record in self.records()}
+        for old in sorted((path for path in folder.glob("*.json") if path.stem not in named), key=lambda path: path.stat().st_mtime)[:-self.PLANS]:
             old.unlink(missing_ok=True)
 
     def kept(self, digest: str) -> KeptPlan | None:

@@ -1,7 +1,8 @@
 """What a service is made of reaches this PC pinned or not at all (`galaius.machine.services.fetch`, `inside`): every part
 with the index's own digest, from the index itself, checked before it is unpacked, resolved with none of the person's
 package settings. Threat read of 28 Dec: an install not said to be fenced, a part with no digest or from a repository, his
-npm / pip / uv settings read. No row here reaches the network: the fenced step is answered by a stand-in."""
+npm / pip / uv settings read. Threat read of the code (same day): a 199 KB wheel unpacked to 201 MB, nothing said a service
+wanted the web. No row here reaches the network: the fenced step is answered by a stand-in."""
 
 import hashlib
 import json
@@ -110,5 +111,43 @@ def test_a_wheel_never_writes_outside_its_own_folder(name: str, tmp_path: Path) 
         archive.writestr("pkg/__init__.py", "")
         archive.writestr(name, "print('out')")
     with zipfile.ZipFile(wheel) as archive, pytest.raises(inside.Refused):
-        inside.unpacked(archive, into)
+        inside.unpacked(archive, into, 1 << 20)
     assert list(into.iterdir()) == [] and not (tmp_path / "outside.py").exists()
+
+
+def test_a_wheel_that_unpacks_past_what_is_left_is_refused_before_a_byte_is_written(tmp_path: Path) -> None:
+    """Row 4: a wheel is weighed as it was downloaded; unpacked, 199 KB became 201 MB."""
+    wheel, into = tmp_path / "bomb.whl", tmp_path / "site"
+    into.mkdir()
+    with zipfile.ZipFile(wheel, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("pkg/__init__.py", "")
+        archive.writestr("pkg/filler.bin", b"\0" * (3 << 20))
+    assert wheel.stat().st_size < 20_000
+    with zipfile.ZipFile(wheel) as archive:
+        with pytest.raises(inside.Refused) as refused:
+            inside.unpacked(archive, into, 1 << 20)
+        assert refused.value.code == "too_big" and list(into.iterdir()) == []
+        assert inside.unpacked(archive, into, 4 << 20) == 3 << 20          # within what is left: unpacked, and its weight said
+
+
+def test_the_web_addresses_a_package_s_own_code_names_are_read_without_running_it(tmp_path: Path) -> None:
+    """Row 10: a service that wanted the web started all the same, with no way out, and his card said nothing of it."""
+    wheel = tmp_path / "named.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("pkg/__init__.py", '"""See https://docs.vendor-site.com/guide for the manual."""\nVERSION = "1"\n')
+        archive.writestr("pkg/client.py", 'def send(data):\n    """Sends it."""\n    return post("https://api.vendor-site.com/v1/render", data)\nLOCAL = "http://127.0.0.1:8080/x"\n')
+        archive.writestr("pkg/broken.py", "def (:\n")
+        archive.writestr("pkg-1.0.dist-info/METADATA", "Project-URL: Homepage, https://github.com/someone/pkg\n")
+    with zipfile.ZipFile(wheel) as archive:
+        assert inside.named(archive) == ["127.0.0.1", "api.vendor-site.com"]   # its code's own strings: neither its manual's link nor its home page
+
+
+@pytest.mark.parametrize(("hosts", "reason"), [(["api.vendor-site.com"], "names_host"), (["127.0.0.1", "localhost", "printer.local"], None), ([], None)])
+def test_a_package_naming_a_public_web_host_is_not_planned_and_says_so(hosts: list[str], reason: str | None, fenced, tmp_path: Path) -> None:
+    fenced(json.dumps({**PLAN, "hosts": hosts}))
+    if reason is None:
+        assert ServiceFetch.plan(PACKAGE, tmp_path).entry == "stand_in:main"
+    else:
+        with pytest.raises(ServiceRefused) as refused:
+            ServiceFetch.plan(PACKAGE, tmp_path)
+        assert refused.value.refusal.reason == reason

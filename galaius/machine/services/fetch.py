@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from galaius_core import ServicePart, ServicePlan, ServiceRefusalCode, ServiceRefused
-from galaius_core.tools.mcp_found import McpPackage
+from galaius_core.tools.mcp_found import McpPackage, exact_host
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.isolation.fence import FenceBind, ServerFence, available
@@ -75,14 +75,18 @@ class ServiceFetch(BaseModel):
     INSIDE: ClassVar[Path] = Path(__file__).with_name("inside.py")
     #: The package index and where it keeps its files.
     INDEX: ClassVar[tuple[str, ...]] = ("pypi.org", "files.pythonhosted.org")
-    #: The most bytes a package and all it needs may weigh.
+    #: The most bytes a package and all it needs may weigh as downloaded, and once unpacked.
     MOST: ClassVar[int] = 500 << 20
+    UNPACKED: ClassVar[int] = 2 << 30
+    #: What the scope of one step is named, a part drawn for it after.
+    UNITS: ClassVar[str] = "galaius-service-fetch-"
     CODES: ClassVar[frozenset[str]] = frozenset(get_args(ServiceRefusalCode))
 
     @classmethod
-    def run(cls, op: str, job: dict[str, Any], hosts: tuple[str, ...], target: Path, seconds: float) -> dict[str, Any]:
+    def run(cls, op: str, job: dict[str, Any], hosts: tuple[str, ...], target: Path, seconds: float, unit: str | None = None) -> dict[str, Any]:
         """`op` of `inside.py` on `job`, reaching `hosts` only and writing in `target` only. ServiceRefused with the reason
-        it gives, `not_linux` / `fence_missing` / `no_limits` where it cannot run fenced and bounded."""
+        it gives, `not_linux` / `fence_missing` / `no_limits` where it cannot run fenced and bounded. `unit`: the scope it
+        runs in, named by a caller that may have to end it (`unit_name`)."""
         if not sys.platform.startswith("linux"):
             raise ServiceRefused("not_linux", "a service is installed and run on a Linux computer only for now")
         if not available()[0]:
@@ -91,7 +95,7 @@ class ServiceFetch(BaseModel):
         built = ServerFence(program=python, installed=(cls.INSIDE.parent,), egress=hosts,
                             given={"UV_NO_CONFIG": "1", "UV_CACHE_DIR": "/tmp/uv-cache", "PYTHONDONTWRITEBYTECODE": "1"}).build()
         built = built.model_copy(update={"binds": (*built.binds, FenceBind(source=target, target=LiveService.EXCHANGE, writable=True)), "cwd": LiveService.EXCHANGE})
-        argv = ServiceBounds().scoped(f"galaius-service-fetch-{uuid4().hex[:12]}", built.command([str(python), "-I", str(cls.INSIDE), op]))
+        argv = ServiceBounds().scoped(unit or cls.unit_name(), built.command([str(python), "-I", str(cls.INSIDE), op]))
         try:
             done = subprocess.run(argv, input=json.dumps({**job, "target": str(LiveService.EXCHANGE)}), capture_output=True, text=True, timeout=seconds, check=False)
             said = json.loads(done.stdout.strip().splitlines()[-1])
@@ -104,12 +108,21 @@ class ServiceFetch(BaseModel):
         return said
 
     @classmethod
+    def unit_name(cls) -> str:
+        return f"{cls.UNITS}{uuid4().hex[:12]}"
+
+    @classmethod
     def plan(cls, package: McpPackage, scratch: Path) -> KeptPlan:
-        """All that starting `package` would download, read from its index alone; `scratch` an empty folder of its own."""
+        """All that starting `package` would download, read from its index alone; `scratch` an empty folder of its own.
+        ServiceRefused `names_host` for a package whose own code names a public web host (`inside.named`): a service has
+        no way out to the web, so one that wants it is said not startable instead of starting to fail."""
         if package.kind != "pypi":
             raise ServiceRefused("kind_not_fetched", f"a {package.kind} package is not installed by Galaius yet: PyPI packages only for now")
         said = cls.run("plan", {"name": package.identifier, "version": package.version, "uv": str(Uv.find().path), "most": cls.MOST, "scratch": "/tmp"}, cls.INDEX, scratch, 80)
         try:
+            hosts = sorted({host for host in said.get("hosts", ()) if exact_host(host) is not None})
+            if hosts:
+                raise ServiceRefused("names_host", f"its code names a web address ({hosts[0]}): a service has no way out to the web for now, so it is not installed")
             parts = tuple(ServicePart(name=part["name"], version=part["version"], digest=part["digest"], bytes=part["bytes"]) for part in said["parts"])
             files = {part["digest"]: str(part["url"]) for part in said["parts"]}
             release = next(part.version for part in parts if part.name == package.identifier.lower().replace("_", "-").replace(".", "-"))
@@ -124,12 +137,12 @@ class ServiceFetch(BaseModel):
             raise ServiceRefused("not_locked", "the package's plan cannot be pinned: a part of it has no digest, or its entry point cannot be read") from None
 
     @classmethod
-    def install(cls, kept: KeptPlan, target: Path) -> None:
-        """The parts of `kept` downloaded, checked and unpacked in `target` (its `site` folder)."""
+    def install(cls, kept: KeptPlan, target: Path, unit: str | None = None) -> None:
+        """The parts of `kept` downloaded, checked and unpacked in `target` (its `site` folder), `UNPACKED` bytes at most."""
         parts = [{**part.model_dump(), "url": kept.files[part.digest]} for part in kept.plan.parts]
-        cls.run("install", {"parts": parts}, cls.INDEX, target, 900)
+        cls.run("install", {"parts": parts, "unpacked": cls.UNPACKED}, cls.INDEX, target, 900, unit)
 
     @classmethod
-    def app(cls, app: ServiceApp, target: Path) -> None:
+    def app(cls, app: ServiceApp, target: Path, unit: str | None = None) -> None:
         """`app` downloaded from its publisher, checked and unpacked in `target`."""
-        cls.run("app", app.model_dump(include={"url", "sha256", "bytes"}), (urlsplit(app.url).hostname or "",), target, 1800)
+        cls.run("app", app.model_dump(include={"url", "sha256", "bytes"}), (urlsplit(app.url).hostname or "",), target, 1800, unit)

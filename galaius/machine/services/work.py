@@ -19,18 +19,20 @@ import os
 import re
 import stat
 import struct
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager, suppress
+from functools import cached_property
 from pathlib import Path
 from typing import ClassVar
 from uuid import UUID
 
-from galaius_core import SERVICE_FILES_MAX, ServiceFile, ServiceRefused
+from galaius_core import SERVICE_FILES_MAX, AgentRefused, ServiceFile, ServiceRefused
 from galaius_core.machine.places import PlacePath
 from galaius_core.machine.service import ServiceName
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
 from galaius.host.pinned_directory import PinnedDirectory
+from galaius.isolation.fence import Fence, FenceSpec
 
 #: What one entry of the folder was when a call began: changed time, size, inode (`ServiceWork.stamp`).
 Stamp = dict[str, tuple[int, int, int]]
@@ -58,6 +60,15 @@ class Handed:
         return data[:23] == b"Kaydara FBX Binary  \x00\x1a\x00" and Handed.ADDRESS.search(data) is None
 
     @staticmethod
+    def once(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        """One JSON object, refused (ValueError) when it gives a name twice: a reader that keeps the first `uri` and a check
+        that keeps the last would not see the same file."""
+        made = dict(pairs)
+        if len(made) != len(pairs):
+            raise ValueError("a name given twice")
+        return made
+
+    @staticmethod
     def glb(data: bytes) -> bool:
         """A binary glTF 2 whole in its bytes: every buffer and picture inside the file or a `data:` text, none at an address."""
         if len(data) < 20 or data[:4] != b"glTF":
@@ -66,7 +77,7 @@ class Handed:
         if version != 2 or length != len(data) or kind != Handed.JSON_CHUNK or 20 + first > length:
             return False
         try:
-            pending = [json.loads(data[20:20 + first])]
+            pending = [json.loads(data[20:20 + first], object_pairs_hook=Handed.once)]
         except (ValueError, RecursionError):
             return False
         if not isinstance(pending[0], dict):
@@ -84,6 +95,40 @@ class Handed:
     CHECKS: ClassVar[dict[str, Callable[[bytes], bool]]] = {".png": png, ".jpg": jpg, ".fbx": fbx, ".glb": glb}
 
 
+class RunFolder(BaseModel):
+    """The folder a run works in, as that run itself may read and write it NOW: an unfenced run (`spec` None) as the person
+    it runs as; a fenced one by the view its own fence gives it, built from the levels as they are at this call. A service
+    is given, and gives, nothing its caller could not have read or written with its own hands."""
+
+    model_config = ConfigDict(frozen=True)
+    path: Path
+    spec: FenceSpec | None = None
+
+    @cached_property
+    def view(self) -> Fence | None:
+        """Its fence as its levels are now; None where it has none, or none can be built for it (then it is shown nothing)."""
+        try:
+            return None if self.spec is None else self.spec.build()
+        except (AgentRefused, OSError, ValueError):
+            return None
+
+    def shown(self, parts: Sequence[str], write: bool = False) -> tuple[Path, tuple[str, ...]] | None:
+        """Where the run finds `parts` of its folder, as (a folder its view is made of, the names beneath it): the place itself
+        or the staging copy it sees instead. None when its fence hides the place (a level, a folder read as empty, a
+        credential file read as blank) or, for `write`, shows it read-only. Read by names alone: whoever opens the result
+        follows no link (`PinnedDirectory`), so the place checked is the place opened."""
+        if self.spec is None:
+            return self.path, tuple(parts)
+        target = self.path.joinpath(*parts)
+        if self.view is None or target in self.view.blanked or any(target.is_relative_to(folder) for folder in self.view.emptied):
+            return None
+        # A later mount covers an earlier one: the last bind holding the place is the one the run sees.
+        bind = next((bind for bind in reversed(self.view.binds) if target.is_relative_to(bind.target)), None)
+        if bind is None or (write and not bind.writable):
+            return None
+        return bind.source, target.relative_to(bind.target).parts
+
+
 class ServiceWork(BaseModel):
     """One service's folder for one project: `<root>/<project id>/<service>`. The service's name is checked by its type
     before it is ever part of a path (`ServiceName`: `lib.` and 32 hex digits)."""
@@ -99,6 +144,8 @@ class ServiceWork(BaseModel):
     #: How deep the folder is walked, and the entries read before the walk gives up (`folder_full`).
     DEPTH: ClassVar[int] = 12
     ENTRIES: ClassVar[int] = 20_000
+    #: The folders held open at once while it is deleted: a chain deeper than this is moved up before it is entered.
+    DEEP: ClassVar[int] = 64
     #: A name with nothing a shell, a path or a hidden file is made of.
     PLAIN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
     PATHS: ClassVar[TypeAdapter[tuple[PlacePath, ...]]] = TypeAdapter(tuple[PlacePath, ...])
@@ -113,9 +160,15 @@ class ServiceWork(BaseModel):
             return self.folder
 
     def remove(self) -> None:
-        """The folder and all in it deleted, through no link; done as well when there is none."""
+        """The folder and all in it deleted, through no link, whatever a service made of it (`_emptied`); done as well when
+        there is none."""
         with suppress(FileNotFoundError), PinnedDirectory.at(self.folder.parent) as parent:
             try:
+                if (top := self._entered(getattr(parent, "descriptor", None), self.service)) is not None:
+                    try:
+                        self._emptied(top)
+                    finally:
+                        os.close(top)
                 parent.rmtree(self.service)
             except NotADirectoryError:
                 parent.unlink(self.service)
@@ -130,12 +183,20 @@ class ServiceWork(BaseModel):
             return {path: (facts.st_mtime_ns, facts.st_size, facts.st_ino) for path, _, _, facts in self._walk(folder)}
 
     def weight(self) -> tuple[int, int]:
-        """(bytes, files) of the plain files in the folder; a link counts for nothing and is never followed."""
-        with self._pinned() as folder:
-            sizes = [facts.st_size for _, _, _, facts in self._walk(folder) if stat.S_ISREG(facts.st_mode)]
+        return self.weighed(self.folder)
+
+    @classmethod
+    def weighed(cls, folder: Path) -> tuple[int, int]:
+        """(bytes, files) of the plain files in `folder`; a link counts for nothing and is never followed. ServiceRefused
+        `folder_full` for one that cannot be read (its rights removed): what cannot be weighed counts as too much."""
+        try:
+            with PinnedDirectory.at(folder) as pinned:
+                sizes = [facts.st_size for _, _, _, facts in cls._walk(pinned) if stat.S_ISREG(facts.st_mode)]
+        except PermissionError:
+            raise ServiceRefused("folder_full", "the service's folder can no longer be read: it counts as full") from None
         return sum(sizes), len(sizes)
 
-    def take(self, project: Path, paths: tuple[str, ...]) -> None:
+    def take(self, project: RunFolder, paths: tuple[str, ...]) -> None:
         """Each of `paths` (the project's own files, named by the agent) copied into the folder under its own name; all of
         them or none. ServiceRefused `file_refused` for a path that is no plain file of the project reached without a link."""
         try:
@@ -144,12 +205,11 @@ class ServiceWork(BaseModel):
             raise ServiceRefused("file_refused", "a file to put in is named by its path inside the project") from None
         read: dict[str, bytes] = {}
         for path in named:
-            *parents, name = path.split("/")
-            try:
-                with PinnedDirectory.open(project, *parents) as source:
+            name = path.rpartition("/")[2]
+            data = None
+            if (shown := project.shown(path.split("/"))) is not None:
+                with suppress(OSError), PinnedDirectory.open(shown[0], *shown[1][:-1]) as source:
                     data = self._read(source, name)
-            except OSError:
-                data = None
             if data is None or self.PLAIN.fullmatch(name) is None or name in read:
                 raise ServiceRefused("file_refused", f"{path} is not put in: only a plain file of the project itself, under {self.FILE_MAX >> 20} MB, with a plain name")
             read[name] = data
@@ -157,7 +217,7 @@ class ServiceWork(BaseModel):
             for name, data in read.items():
                 self._write(folder, name, data)
 
-    def hand(self, project: Path, since: Stamp) -> tuple[tuple[ServiceFile, ...], int]:
+    def hand(self, project: RunFolder, since: Stamp) -> tuple[tuple[ServiceFile, ...], int]:
         """The checked copies of what changed in the folder since `since`, written in `project`'s `HANDED` folder, and how
         many changed entries were left where they are (another kind, a link, a failed check, over `SERVICE_FILES_MAX`).
         OSError when the folder or `HANDED` is not a real folder (a link): nothing is written."""
@@ -168,13 +228,14 @@ class ServiceWork(BaseModel):
             for path, name, _ in changed:
                 check = Handed.CHECKS.get(Path(name).suffix)
                 data = None
-                if check is not None and len(files) < SERVICE_FILES_MAX and name not in files and self.PLAIN.fullmatch(name) is not None:
+                shown = project.shown((self.HANDED, name), write=True)
+                if shown is not None and check is not None and len(files) < SERVICE_FILES_MAX and name not in files and self.PLAIN.fullmatch(name) is not None:
                     with suppress(OSError), PinnedDirectory.open(folder.path, *path.split("/")[:-1]) as holder:
                         data = self._read(holder, name)
                 if data is None or not check(data):
                     left += 1
                     continue
-                with PinnedDirectory.open(project, self.HANDED, create=True) as out:
+                with PinnedDirectory.open(shown[0], *shown[1][:-1], create=True) as out:
                     self._write(out, name, data, mode=0o644)
                 files[name] = ServiceFile(path=f"{self.HANDED}/{name}", bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
         return tuple(files.values()), left
@@ -184,13 +245,15 @@ class ServiceWork(BaseModel):
         with PinnedDirectory.at(self.folder, create=create) as folder:
             yield folder
 
-    def _walk(self, folder: PinnedDirectory, prefix: str = "", depth: int = 0, seen: list[int] | None = None) -> Iterator[tuple[str, PinnedDirectory, str, os.stat_result]]:
+    @classmethod
+    def _walk(cls, folder: PinnedDirectory, prefix: str = "", depth: int = 0, seen: list[int] | None = None) -> Iterator[tuple[str, PinnedDirectory, str, os.stat_result]]:
         """Every entry that is not a folder, as (its path from the top, its folder, its name, its own facts): a link is
-        reported as the link it is, and a folder that is a link is never entered."""
+        reported as the link it is, and a folder that is a link is never entered. ServiceRefused `folder_full` past `ENTRIES`
+        or `DEPTH`, and for a folder that cannot be entered (its rights removed)."""
         seen = [0] if seen is None else seen
         for name in sorted(folder.names()):
             seen[0] += 1
-            if seen[0] > self.ENTRIES or depth > self.DEPTH:
+            if seen[0] > cls.ENTRIES or depth > cls.DEPTH:
                 raise ServiceRefused("folder_full", "the service's folder holds too many files or folders")
             try:
                 facts = folder.stat(name)
@@ -199,8 +262,73 @@ class ServiceWork(BaseModel):
             if not stat.S_ISDIR(facts.st_mode):
                 yield f"{prefix}{name}", folder, name, facts
                 continue
-            with suppress(OSError), folder.child(name) as child:
-                yield from self._walk(child, f"{prefix}{name}/", depth + 1, seen)
+            with ExitStack() as entered:
+                try:
+                    child = entered.enter_context(folder.child(name))
+                except FileNotFoundError:
+                    continue  # gone since it was listed
+                except OSError:
+                    raise ServiceRefused("folder_full", "a folder the service made cannot be read: it counts as full") from None
+                yield from cls._walk(child, f"{prefix}{name}/", depth + 1, seen)
+
+    @staticmethod
+    def _entered(holder: int | None, name: str) -> int | None:
+        """Folder `name` of the open folder `holder`, opened to be emptied: its owner's rights given back first (a service can
+        take them from a folder it made, which could then be neither weighed nor deleted), reached through no link. None
+        for what is no folder, is gone, or where the system cannot pin a folder that way."""
+        if holder is None or not hasattr(os, "O_PATH"):
+            return None
+        try:
+            pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY, dir_fd=holder)
+        except OSError:
+            return None
+        try:
+            os.chmod(f"/proc/self/fd/{pinned}", 0o700)   # the folder that handle holds, whatever its name is by now
+            return os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY | os.O_DIRECTORY)
+        except OSError:
+            return None
+        finally:
+            os.close(pinned)
+
+    @classmethod
+    def _emptied(cls, top: int) -> None:
+        """Everything in the open folder `top` deleted: a link as the link it is, a folder after it was entered (`_entered`).
+        No call nests in another and at most `DEEP` folders are open at once (a deeper chain is moved up to `top` first), so
+        no depth a service digs runs this out of stack or of open files. OSError when a whole pass over `top` deletes nothing."""
+        stack: list[tuple[int, Iterator[os.DirEntry[str]], str]] = [(top, os.scandir(top), "")]
+        moved, deleted = 0, 1
+        try:
+            while stack:
+                current, entries, _ = stack[-1]
+                entry = next(entries, None)
+                if entry is None:
+                    if len(stack) > 1:
+                        _, _, name = stack.pop()
+                        os.close(current)
+                        with suppress(OSError):
+                            os.rmdir(name, dir_fd=stack[-1][0])
+                            deleted += 1
+                        continue
+                    if not os.listdir(top):
+                        return
+                    if not deleted:   # what is left was moved up, or cannot be deleted
+                        raise OSError("part of the service's folder could not be deleted")
+                    deleted, stack[0] = 0, (top, os.scandir(top), "")
+                    continue
+                for delete in (os.unlink, os.rmdir):
+                    with suppress(OSError):
+                        delete(entry.name, dir_fd=current)
+                        deleted += 1
+                        break
+                else:
+                    if len(stack) >= cls.DEEP:
+                        moved += 1
+                        os.rename(entry.name, f"moved-{moved}-{os.urandom(6).hex()}", src_dir_fd=current, dst_dir_fd=top)
+                    elif (child := cls._entered(current, entry.name)) is not None:
+                        stack.append((child, os.scandir(child), entry.name))
+        finally:
+            for descriptor, _, _ in stack[1:]:
+                os.close(descriptor)
 
     def _read(self, folder: PinnedDirectory, name: str) -> bytes | None:
         """The bytes of plain file `name`, read from one handle opened without following a link; None for anything else

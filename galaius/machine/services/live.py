@@ -6,25 +6,34 @@ standard input and output (MCP), and served two things only: its tool list and t
 - The bounds (`ServiceBounds`): a scope of the user's service manager with memory (no swap), processors and tasks capped, and
   the kernel's own limit on the size of one file. They are read back from the scope once the service answers: a bound that
   is not there ends it (`no_limits`). The fence's temporary folders live in memory, so they count in the memory bound.
+- Its folder is weighed from its first second, each second it is asked anything (`weigh`): the plain files in it, the files
+  it deleted and still holds open, a folder it closed (counted as full), and the free space its disk keeps.
 - What it is served: its `instructions` are never read, and a request it makes of its own (use the person's model, ask him
-  something, list folders) is answered with a refusal. One answer line over `ANSWER_MAX` ends it."""
+  something, list folders) is answered with a refusal. One answer line over `ANSWER_MAX` ends it.
+- What it says is never kept without bound: a notification is read and dropped, and more than `SAID` answers or requests
+  waiting unread (between two calls nobody reads) end it.
+- Nothing of ours waits on it for ever: a write to a service that does not read is ended, with the service, at the time its
+  answer was due."""
 
 import json
 import os
 import queue
 import shutil
+import stat
 import subprocess
 import threading
 import time
 from collections import deque
 from pathlib import Path
 from typing import Any, ClassVar, Self
+from uuid import uuid4
 
-from galaius_core import SERVICE_CALL_SECONDS, SERVICE_TEXT_MAX, ServiceRefused
+from galaius_core import SERVICE_CALL_SECONDS, SERVICE_TEXT_MAX, SERVICE_TOOLS_MAX, ServiceRefused, service_tools_fit
 from galaius_core.tools.mcp_tool import McpTool
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation, ValidationError
 
 from galaius.isolation.fence import FenceBind, ServerFence
+from galaius.machine.services.work import ServiceWork
 
 
 class ServiceBounds(BaseModel):
@@ -42,6 +51,8 @@ class ServiceBounds(BaseModel):
     #: Seconds one call may take, and seconds without a call before it is ended.
     call: float = SERVICE_CALL_SECONDS
     idle: float = 30 * 60
+    #: The least free space the disk of its folder keeps: below it no service starts, and one at work is ended.
+    free: int = 4 << 30
     #: The control files of a scope holding what was asked, as the kernel writes them back.
     READ_BACK: ClassVar[tuple[str, ...]] = ("memory.max", "memory.swap.max", "pids.max", "cpu.max")
 
@@ -59,10 +70,15 @@ class ServiceBounds(BaseModel):
         return [manager, "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", "-p", f"MemoryMax={self.memory}", "-p", "MemorySwapMax=0",
                 "-p", f"CPUQuota={self.processors * 100}%", "-p", f"TasksMax={self.tasks}", "--", limiter, f"--fsize={self.file}", "--core=0", "--", *argv]
 
+    @staticmethod
+    def group(pid: int) -> Path:
+        """The control folder of the scope process `pid` runs in. OSError when it ended."""
+        return Path("/sys/fs/cgroup") / Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").strip().rpartition("::")[2].lstrip("/")
+
     def held(self, pid: int) -> bool:
         """Whether the scope process `pid` runs in really holds these bounds."""
         try:
-            group = Path("/sys/fs/cgroup") / Path(f"/proc/{pid}/cgroup").read_text(encoding="utf-8").strip().rpartition("::")[2].lstrip("/")
+            group = self.group(pid)
             return all((group / name).read_text(encoding="utf-8").strip() == value for name, value in self.asked.items())
         except OSError:
             return False
@@ -71,13 +87,23 @@ class ServiceBounds(BaseModel):
 class LiveService(BaseModel):
     """One started service. `start` returns it once it answered `initialize` under its bounds; `tools` and `call` are the
     whole of what it is asked; `stop` ends its tree. Every failure is a `ServiceRefused`: `stopped` when it ended or
-    misbehaved (what it held is gone), `timed_out`, `busy` (one call at a time), `no_limits`."""
+    misbehaved (what it held is gone), `timed_out`, `busy` (one call at a time), `no_limits`, `folder_full`, `too_big` (its
+    tool list)."""
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
     process: subprocess.Popen
     bounds: ServiceBounds
     unit: str
-    said: queue.Queue = Field(default_factory=queue.Queue)
+    #: The folder it writes in, as it is on this PC (`weigh`).
+    work: Path
+    #: What it said that somebody may wait for, each with the bytes of its line: at most `SAID` of them, `WAITING` bytes.
+    said: queue.Queue = Field(default_factory=lambda: queue.Queue(maxsize=LiveService.SAID))
+    waiting: int = 0
+    counting: SkipValidation[Any] = Field(default_factory=threading.Lock)
+    #: Set once nothing more will be read from it.
+    ended: SkipValidation[Any] = Field(default_factory=threading.Event)
+    #: Since when every look at its processes found one hiding its open files (`unlinked`); None: the last one found none.
+    hiding: float | None = None
     errors: deque = Field(default_factory=lambda: deque(maxlen=64))
     asked: int = 0
     calling: SkipValidation[Any] = Field(default_factory=threading.Lock)
@@ -91,6 +117,13 @@ class LiveService(BaseModel):
     PROTOCOL: ClassVar[str] = "2025-06-18"
     #: Starts tried before a service that ends before it is ready is given up.
     STARTS: ClassVar[int] = 2
+    #: The answers and requests of its own that may wait unread, and their bytes; more ends it.
+    SAID: ClassVar[int] = 64
+    WAITING: ClassVar[int] = 8 << 20
+    #: The requests of its own refused while one answer is awaited; more ends it.
+    OWN: ClassVar[int] = 64
+    #: Seconds a process of its own may hide its open files before that counts as a full folder.
+    HIDING: ClassVar[float] = 1.0
 
     @staticmethod
     def fenced(program: Path, argv: list[str], installed: tuple[Path, ...], given: dict[str, str], work: Path) -> list[str]:
@@ -99,15 +132,18 @@ class LiveService(BaseModel):
         return built.model_copy(update={"binds": (*built.binds, FenceBind(source=work, target=LiveService.EXCHANGE, writable=True)), "cwd": LiveService.EXCHANGE}).command(argv)
 
     @classmethod
-    def start(cls, argv: list[str], bounds: ServiceBounds, unit: str) -> Self:
-        """`argv` (already fenced) started under `bounds`, ready. One that ends before it is ready is started once more."""
+    def start(cls, argv: list[str], bounds: ServiceBounds, unit: str, work: Path) -> Self:
+        """`argv` (already fenced, writing in `work`) started under `bounds`, ready. One that ends before it is ready is
+        started once more. Its scope is `unit` and a part drawn for this start alone: ending an older start of the same
+        service never ends this one."""
         for attempt in range(cls.STARTS):
-            live = cls(process=subprocess.Popen(bounds.scoped(f"{unit}-{attempt}", argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE),
-                       bounds=bounds, unit=f"{unit}-{attempt}")
+            name = f"{unit}-{uuid4().hex[:8]}"
+            live = cls(process=subprocess.Popen(bounds.scoped(name, argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE),
+                       bounds=bounds, unit=name, work=work)
             threading.Thread(target=live._read, daemon=True).start()
             threading.Thread(target=live._drain, daemon=True).start()
             try:
-                live._ask("initialize", {"protocolVersion": cls.PROTOCOL, "capabilities": {}, "clientInfo": {"name": "galaius", "version": "1"}}, cls.READY)
+                live._ask("initialize", {"protocolVersion": cls.PROTOCOL, "capabilities": {}, "clientInfo": {"name": "galaius", "version": "1"}}, cls.READY, late="timed_out")
             except ServiceRefused as refused:
                 live.stop()
                 if refused.refusal.reason != "stopped" or attempt == cls.STARTS - 1:
@@ -130,13 +166,19 @@ class LiveService(BaseModel):
         return 0.0 if self.calling.locked() else time.monotonic() - self.last
 
     def tools(self) -> tuple[McpTool, ...]:
-        """Its tools as it lists them. One it describes in a way the contract cannot hold ends it (`stopped`)."""
-        listed = self._ask("tools/list", {}, self.READY).get("tools")
+        """Its tools as it lists them. One it describes in a way the contract cannot hold ends it (`stopped`), and so does a
+        list longer or heavier than a run is shown (`too_big`, `galaius_core.service_tools_fit`)."""
+        listed = self._ask("tools/list", {}, self.READY, late="timed_out").get("tools")
         try:
-            return tuple(McpTool(name=tool["name"], description=str(tool.get("description") or "")[:4000], input_schema=tool.get("inputSchema") or {}) for tool in listed)
+            tools = tuple(McpTool(name=tool["name"], description=str(tool.get("description") or "")[:4000], input_schema=tool.get("inputSchema") or {})
+                          for tool in listed[:SERVICE_TOOLS_MAX + 1])
         except (TypeError, KeyError, AttributeError, ValidationError):
             self.stop()
             raise ServiceRefused("stopped", "the service listed tools that cannot be read: it is ended") from None
+        if not service_tools_fit(tools):
+            self.stop()
+            raise ServiceRefused("too_big", "the service lists more tools, or describes them at more length, than a run is shown: it is ended")
+        return tools
 
     def call(self, tool: str, arguments: dict[str, Any]) -> tuple[str, bool, bool]:
         """(text, whether it was cut at `SERVICE_TEXT_MAX`, whether the tool says it failed) of one call."""
@@ -151,14 +193,68 @@ class LiveService(BaseModel):
             self.last = time.monotonic()
             self.calling.release()
 
-    def stop(self) -> None:
-        """Its whole tree ended: the fence's first process killed (every process inside dies with it), then whatever is
-        left in its scope."""
+    def weigh(self) -> None:
+        """ServiceRefused `folder_full` when what it wrote is past its bounds: the plain files of its folder plus the files it
+        deleted and still holds open (`unlinked`), a folder that can no longer be read, or a disk left with less than its
+        floor. The caller ends it."""
+        try:
+            size, files = ServiceWork.weighed(self.work)
+            free = shutil.disk_usage(self.work).free
+        except ServiceRefused:
+            raise
+        except OSError:
+            raise ServiceRefused("folder_full", "the service's folder can no longer be read: it is ended") from None
+        if size + self.unlinked() > self.bounds.folder or files > self.bounds.files:
+            raise ServiceRefused("folder_full", "the service's folder is full: it is ended and its folder emptied, what it held is gone")
+        if free < self.bounds.free:
+            raise ServiceRefused("folder_full", "this computer's disk is nearly full: no service runs on it until space is freed")
+
+    def unlinked(self) -> int:
+        """The bytes of the files its processes deleted and still hold open on the disk of its folder: in no listing, on the
+        disk all the same until they end. 0 once its scope is gone. ServiceRefused `folder_full` when, for `HIDING` seconds
+        of looks in a row, one of its processes hid the files it holds open (it gave up being inspected by its own user):
+        what cannot be weighed counts as full. One look is no proof: the fence's own first process is such a one for an
+        instant while it builds the view."""
+        try:
+            device = os.stat(self.work).st_dev
+            processes = (self.bounds.group(self.process.pid) / "cgroup.procs").read_text(encoding="utf-8").split()
+        except OSError:
+            return 0
+        sizes: dict[int, int] = {}
+        hidden = False
+        for process in processes:
+            try:
+                numbers = os.listdir(f"/proc/{process}/fd")
+            except PermissionError:
+                hidden = True
+                continue
+            except OSError:
+                continue   # it ended since it was listed
+            for number in numbers:
+                try:
+                    facts = os.stat(f"/proc/{process}/fd/{number}")
+                except OSError:
+                    continue
+                if stat.S_ISREG(facts.st_mode) and facts.st_nlink == 0 and facts.st_dev == device:
+                    sizes[facts.st_ino] = facts.st_size
+        now = time.monotonic()
+        self.hiding = (now if self.hiding is None else self.hiding) if hidden else None
+        if self.hiding is not None and now - self.hiding >= self.HIDING:
+            raise ServiceRefused("folder_full", "a process of the service hides the files it holds open: it is ended")
+        return sum(sizes.values())
+
+    def kill(self) -> None:
+        """Its whole tree ended, from any thread, its streams left as they are: the fence's first process killed (every
+        process inside dies with it), then whatever is left in its scope. A write of ours waiting on it then fails."""
         if self.alive:
             self.process.kill()
-        self.process.wait()
         if (manager := shutil.which("systemctl")) is not None:
             subprocess.run([manager, "--user", "kill", "--signal=KILL", f"{self.unit}.scope"], capture_output=True, check=False, timeout=20)
+
+    def stop(self) -> None:
+        """Its whole tree ended (`kill`) and its streams closed."""
+        self.kill()
+        self.process.wait()
         for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
             try:
                 stream.close()
@@ -166,27 +262,46 @@ class LiveService(BaseModel):
                 pass
 
     def _ask(self, method: str, params: dict[str, Any], seconds: float, late: str = "stopped") -> dict[str, Any]:
-        """The result of one request. It ended, answered an error frame of the protocol, or a line too long: `stopped`."""
+        """The result of one request, its folder weighed each second it is awaited. It ended, said too much or wrote too much:
+        ended, `stopped` / `folder_full`. No answer within `seconds`: ended, `late`. A service that does not read would hold
+        our write to it for ever: it is killed at that same time from a thread of its own, which frees the write."""
         self.asked += 1
-        self._tell(method, params, self.asked)
-        until = time.monotonic() + seconds
-        while (left := until - time.monotonic()) > 0:
-            try:
-                line = self.said.get(timeout=min(left, 1.0))
-            except queue.Empty:
-                continue
-            if line is None:
-                self.stop()
-                raise ServiceRefused("stopped", "the service ended: what it held is gone")
-            if line.get("id") == self.asked and "method" not in line:
-                if isinstance(line.get("result"), dict):
-                    return line["result"]
-                return {"isError": True, "content": [{"type": "text", "text": str((line.get("error") or {}).get("message", "the service refused the request"))[:2000]}]}
-            if "method" in line and "id" in line:
-                # A request of its own (the person's model, a question to him, his folders): never served.
-                self._send({"jsonrpc": "2.0", "id": line["id"], "error": {"code": -32601, "message": "not served to a service"}})
-        self.stop()
-        raise ServiceRefused(late, f"the service did not answer within {seconds:g} s: it is ended, what it held is gone")
+        until, weighed, own = time.monotonic() + seconds, float("-inf"), 0
+        guard = threading.Timer(seconds, self.kill)
+        guard.daemon = True
+        guard.start()
+        try:
+            self._tell(method, params, self.asked)
+            while (left := until - time.monotonic()) > 0:
+                if time.monotonic() - weighed >= 1.0:
+                    self.weigh()
+                    weighed = time.monotonic()
+                try:
+                    line, size = self.said.get(timeout=min(left, 1.0))
+                except queue.Empty:
+                    if not self.ended.is_set():
+                        continue
+                    line, size = None, 0
+                with self.counting:
+                    self.waiting -= size
+                if line is None:
+                    raise ServiceRefused("stopped", "the service ended: what it held is gone")
+                if line.get("id") == self.asked and "method" not in line:
+                    if isinstance(line.get("result"), dict):
+                        return line["result"]
+                    return {"isError": True, "content": [{"type": "text", "text": str((line.get("error") or {}).get("message", "the service refused the request"))[:2000]}]}
+                if "method" in line:
+                    # A request of its own (the person's model, a question to him, his folders): never served.
+                    own += 1
+                    if own > self.OWN:
+                        raise ServiceRefused("stopped", "the service asked for more than it answered: it is ended, what it held is gone")
+                    self._send({"jsonrpc": "2.0", "id": line["id"], "error": {"code": -32601, "message": "not served to a service"}})
+            raise ServiceRefused(late, f"the service did not answer within {seconds:g} s: it is ended, what it held is gone")
+        except ServiceRefused:
+            self.stop()
+            raise
+        finally:
+            guard.cancel()
 
     def _tell(self, method: str, params: dict[str, Any] | None = None, number: int | None = None) -> None:
         self._send({"jsonrpc": "2.0", **({} if number is None else {"id": number}), "method": method, **({} if params is None else {"params": params})})
@@ -199,20 +314,31 @@ class LiveService(BaseModel):
             pass  # it ended: the read side says so
 
     def _read(self) -> None:
-        """Its answer lines, parsed, into `said`; None once it ended or wrote one line over `ANSWER_MAX`."""
+        """Its answers and its own requests, parsed, into `said`; a notification (nobody waits for one) is read and dropped.
+        It is ended once it wrote one line over `ANSWER_MAX`, or left more unread than `SAID` lines or `WAITING` bytes."""
         try:
             while line := self.process.stdout.readline(self.ANSWER_MAX + 1):
                 if len(line) > self.ANSWER_MAX:
                     break
                 try:
                     parsed = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue
-                if isinstance(parsed, dict):
-                    self.said.put(parsed)
-        except (OSError, ValueError):
+                if not isinstance(parsed, dict) or "id" not in parsed:
+                    continue
+                with self.counting:
+                    if self.waiting + len(line) > self.WAITING:
+                        break
+                    self.waiting += len(line)
+                self.said.put_nowait((parsed, len(line)))
+        except (OSError, ValueError, queue.Full):
             pass
-        self.said.put(None)
+        self.ended.set()
+        self.kill()
+        try:
+            self.said.put_nowait((None, 0))   # wakes whoever awaits an answer; with no room left, `ended` tells it
+        except queue.Full:
+            pass
 
     def _drain(self) -> None:
         """Its error stream read to its end so it never blocks on it; the last chunks kept (`errors`)."""

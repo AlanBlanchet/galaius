@@ -1,13 +1,16 @@
 """What runs INSIDE the fetch fence, as a file of its own (`python -I inside.py <op>`): it imports nothing of galaius, reaches
 the package index and nothing else (the fence's proxy), reads one JSON job on its standard input and prints one JSON line.
 
-    plan     the exact release, every wheel it needs with the index's own sha256 and size, its entry point: nothing installed
-    install  each wheel of a kept plan downloaded, its digest checked BEFORE it is unpacked, then unpacked: never run
+    plan     the exact release, every wheel it needs with the index's own sha256 and size, its entry point, the web hosts
+             its own code names: nothing installed
+    install  each wheel of a kept plan downloaded, its digest checked BEFORE it is unpacked, then unpacked while the whole
+             stays under the weight the job allows: never run
     app      one application archive downloaded, its digest checked before it is unpacked
 
 No package code runs here: uv resolves from the wheels' metadata (`--only-binary :all:`), a wheel is a zip that is unpacked.
 A refusal is `{"refused": <ServiceRefusalCode>, "why": <sentence>}`; the caller trusts none of this output unchecked."""
 
+import ast
 import hashlib
 import json
 import os
@@ -29,6 +32,12 @@ INDEX, FILES = "https://pypi.org", "https://files.pythonhosted.org/"
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9][A-Za-z0-9.!+_-]*)\s*\\?$")
 #: The most of one index answer, and of one read.
 ANSWER_MAX, CHUNK = 8 << 20, 1 << 20
+#: A web address in a string of a package's code, as far as its host (`named`).
+ADDRESS = re.compile(r"https?://([A-Za-z0-9.-]+)")
+#: The most of a package's code read for addresses (one file, all of them, the files), and the hosts said of it.
+CODE_FILE, CODE_MAX, CODE_FILES, HOSTS_MAX = 4 << 20, 32 << 20, 4000, 32
+#: The most entries one wheel unpacks to.
+ENTRIES_MAX = 100_000
 
 
 class Refused(Exception):
@@ -114,6 +123,7 @@ def plan(job: dict) -> dict:
     with zipfile.ZipFile(held) as wheel:
         about = {Path(entry).name: wheel.read(entry).decode("utf-8", "replace") for entry in wheel.namelist()
                  if Path(entry).parent.name.endswith(".dist-info") and Path(entry).name in {"entry_points.txt", "METADATA"} and entry.count("/") == 1}
+        hosts = named(wheel)
     held.unlink()
     scripts, inside = {}, False
     for line in about.get("entry_points.txt", "").splitlines():
@@ -125,28 +135,61 @@ def plan(job: dict) -> dict:
         raise Refused("no_wheel", "the package names no program to start")
     command = name if name in scripts else sorted(scripts)[0]
     facts = Parser().parsestr(about.get("METADATA", ""))
-    return {"parts": parts, "command": command, "entry": scripts[command], "words": " ".join(filter(None, (name, facts.get("Summary"), facts.get("Keywords")))).lower()}
+    return {"parts": parts, "command": command, "entry": scripts[command], "hosts": hosts,
+            "words": " ".join(filter(None, (name, facts.get("Summary"), facts.get("Keywords")))).lower()}
 
 
-def unpacked(archive: zipfile.ZipFile, into: Path) -> None:
-    """Every entry written beneath `into`: one that would land elsewhere, or is a link, is refused."""
-    top = into.resolve()
-    for entry in archive.infolist():
+def named(wheel: zipfile.ZipFile) -> list[str]:
+    """The hosts of the web addresses a package's own code holds in its strings, the text that documents a module, a class
+    or a function left out (a link to a manual is not a call): read, never run. A sign and no proof: code can build an
+    address this reading does not see, and nothing is opened on its word — a service has no way out either way."""
+    hosts: set[str] = set()
+    read = 0
+    for entry in wheel.infolist()[:CODE_FILES]:
+        if not entry.filename.endswith(".py") or entry.file_size > CODE_FILE:
+            continue
+        read += entry.file_size
+        if read > CODE_MAX:
+            break
+        try:
+            tree = ast.parse(wheel.read(entry))
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
+            continue
+        manuals = {id(node.body[0].value) for node in ast.walk(tree)
+                   if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and node.body
+                   and isinstance(node.body[0], ast.Expr) and isinstance(node.body[0].value, ast.Constant)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in manuals:
+                hosts.update(host.lower().strip(".") for host in ADDRESS.findall(node.value))
+    return sorted(hosts)[:HOSTS_MAX]
+
+
+def unpacked(archive: zipfile.ZipFile, into: Path, most: int) -> int:
+    """Every entry written beneath `into`, and the bytes that took: one that would land elsewhere, or is a link, is refused,
+    and so is an archive that unpacks to more than `most` bytes or `ENTRIES_MAX` entries, before a byte of it is written
+    (an archive is weighed as it was downloaded; unpacked, 199 KB can be 201 MB). An entry is read up to the size it
+    states and no further, so the sizes stated bound what is written."""
+    top, entries = into.resolve(), archive.infolist()
+    for entry in entries:
         target = (into / entry.filename).resolve()
         if not target.is_relative_to(top) or (entry.external_attr >> 16) & 0o170000 == 0o120000:
             raise Refused("not_locked", "a downloaded file would write outside its own folder")
+    weight = sum(entry.file_size for entry in entries)
+    if weight > most or len(entries) > ENTRIES_MAX:
+        raise Refused("too_big", "the package unpacks to more than a service may be")
     archive.extractall(into)
+    return weight
 
 
 def install(job: dict) -> dict:
-    target, held = Path(job["target"]), Path(job["target"]) / "wheel.part"
+    target, held, left = Path(job["target"]), Path(job["target"]) / "wheel.part", int(job["unpacked"])
     (target / "site").mkdir(parents=True, exist_ok=True)
     for part in job["parts"]:
         if not part["url"].startswith(FILES):
             raise Refused("not_locked", "part of the plan comes from elsewhere than its index")
         downloaded(part["url"], part["digest"].partition(":")[2], part["bytes"], held)
         with zipfile.ZipFile(held) as wheel:
-            unpacked(wheel, target / "site")
+            left -= unpacked(wheel, target / "site", left)
         held.unlink()
     return {"installed": len(job["parts"])}
 
