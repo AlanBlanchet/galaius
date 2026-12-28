@@ -197,15 +197,16 @@ def readers(run_id: str | None = None) -> Readers:
                    left=(lambda: left_behind(run_id)) if run_id is not None else None)
 
 
-def lines(facts: TurnFacts, *, read: Readers | None = None, run_id: str | None = None, team: Reader | None = None, his: bool = True) -> str:
-    """The card's lines for run `run_id`'s turn, every reader (`readers`, and `team`) run at once within `facts.seconds`. Not `his` (a
-    turn no word of his starts): the team's alone."""
-    if not facts.enabled or not (his or team):
+def lines(facts: TurnFacts, *, read: Readers | None = None, run_id: str | None = None, team: Reader | None = None,
+          thread: Reader | None = None, his: bool = True) -> str:
+    """The card's lines for run `run_id`'s turn, every reader (`readers`, `team`, `thread`) run at once within `facts.seconds`. Not `his` (a
+    turn no word of his starts): the team's and the directors' thread alone (`thread`: what the run has not read of it)."""
+    if not facts.enabled or not (his or team or thread):
         return ""
     read = read or readers(run_id)
     tasks: dict[str, Reader] = {**({"build": read.build, "pcs": read.pcs, "this_pc": read.this_pc, **{f"login:{name}": reader for name, reader in read.logins.items()},
                                     **({"left": read.left} if read.left is not None else {})} if his else {}),
-                                **({"team": team} if team is not None else {})}
+                                **({"team": team} if team is not None else {}), **({"thread": thread} if thread is not None else {})}
     pool = ThreadPoolExecutor(max_workers=len(tasks))
     futures: dict[str, Future] = {key: pool.submit(reader) for key, reader in tasks.items()}
     wait(futures.values(), timeout=facts.seconds)
@@ -213,7 +214,9 @@ def lines(facts: TurnFacts, *, read: Readers | None = None, run_id: str | None =
     said = {key: _said(future, facts.seconds) for key, future in futures.items()}
     if "team" in futures and not (futures["team"].done() and futures["team"].exception() is None):
         said["team"] = f"The team of this conversation's project: {said['team']}."
-    teams = (said["team"],) if said.get("team") else ()   # nothing said of a project with none
+    if "thread" in futures and not (futures["thread"].done() and futures["thread"].exception() is None):
+        said["thread"] = f"The directors' thread of this project: {said['thread']}."
+    teams = tuple(said[each] for each in ("team", "thread") if said.get(each))   # nothing said of a project with none
     if not his:
         return "\n".join(teams)
     logins = ", ".join(f"{name} {said[f'login:{name}']}" for name in read.logins) or "none"

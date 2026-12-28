@@ -47,6 +47,7 @@ from galaius.account.caller import RUN_VARIABLES, Caller
 from galaius.agents.transport.events import AgentEvent, Author, MessageFields, RunCut
 from galaius.agents.providers import PROVIDERS, AgentProvider, _safe_process_detail, provider_for
 from galaius.agents.catalog.relations import card, heading
+from galaius.agents.gateway.directors_thread import DirectorsThread
 from galaius import editor_hook
 from galaius.inbox_hook import HEADING, OPERATOR
 from galaius.host.file_stamp import FileStamp
@@ -2259,7 +2260,8 @@ def main() -> None:
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--inject":
         if said := inject(sys.argv[2]):
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n\n---\n\n".join(said)}}))
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "\n\n---\n\n".join(said)}}), flush=True)
+            DirectorsThread.told(sys.argv[2])
         return
     raise SystemExit("usage: python -m galaius.agents.agent_queue --serve TOKEN [--resume STATE] | --decide | --dispatch RUN_ID [TOKEN] | --inject RUN_ID")
 

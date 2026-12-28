@@ -709,7 +709,7 @@ def test_a_spawn_goes_where_its_roles_instances_setting_says(at_work, monkeypatc
     _ended("lead", agent="main", session_id="s1", parent_run_id=None, cwd=str(tmp_path))
     _ended("mid", agent="tech-lead", session_id="s1", parent_run_id="lead", cwd=str(tmp_path))
 
-    def deliver(run_id, task, *, only_if_idle, turn, for_run, across_conversations):
+    def deliver(run_id, task, *, only_if_idle, turn, sender=None, for_run, across_conversations):
         assert only_if_idle != reg.get_run(run_id).working() and turn.refusal(task, None) is None
         assert across_conversations == (instances != "many")
         sent.append(run_id)

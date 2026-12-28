@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 from uuid import UUID
 
 from galaius.account.app_language import NAMES, AppLanguage
+from galaius.agents.gateway.directors_thread import DirectorsThread, directs
 from galaius.agents.gateway.project_team import ProjectTeams
 from galaius.agents.turns import record_recall
 from galaius.agents.turns import facts as turn_facts
@@ -779,8 +780,10 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None =
         if words and (recalled := _recalled(run, words)):
             lines.append(recalled)
         # Read once, as the turn starts. The team is asked of the conversation's top run: the one the server knows first.
-        if not mid_turn and (facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id, his=bool(words),
-                                                       team=lambda: ProjectTeams.read(top, project_id).said(None if coordinates else run.agent))):
+        # What it has not read of the directors' thread, with a message as well: it is read before it goes on.
+        thread = (lambda: DirectorsThread.said(run.run_id, project_id)) if coordinates or _directs(run.agent) else None
+        if facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id, his=bool(words) and not mid_turn, thread=thread,
+                                     team=None if mid_turn else lambda: ProjectTeams.read(top, project_id).said(None if coordinates else run.agent)):
             lines.append(facts)
     if (language := AppLanguage.default().held()) is not None:
         lines.append(f"App language: {NAMES[language]}.")
@@ -788,6 +791,16 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None =
     lines.append(f"When this turn ends your final message goes to {goes_to} by itself: never send it, never ack a report." if goes_to
                  else "Every ask of you is answered: when this turn ends your final message goes to nobody; never ack a report.")
     return "\n".join(lines)
+
+
+def _directs(role: str) -> bool:
+    """Whether `role` is a director (`directors_thread.directs`); not told when the company's agents cannot be read."""
+    from galaius.agents.policy import PolicyError   # noqa: PLC0415 — circular: the policy reads this module's records
+    from galaius.agents.run import load_policy   # noqa: PLC0415 — circular: the launcher draws this card
+    try:
+        return directs(load_policy(), role, "main")
+    except PolicyError:
+        return False
 
 
 def report_section(report: str, name: str) -> str:

@@ -151,3 +151,14 @@ def test_a_sending_tool_takes_a_path_and_never_a_batch_the_agent_wrote(tmp_path,
     with pytest.raises(ToolError):
         asyncio.run(ServedGateway(listing=listing).call(tool.name, {"folder": "f", "path": "a.pdf"}))
     assert asyncio.run(served.call(tool.name, {"folder": "f", "path": "a.pdf"}))[0].text == "sent" and sent == [{"folder": "f", "path": "a.pdf"}]
+
+
+@pytest.mark.parametrize(("said", "hints"), [({"read_only": True}, {"readOnlyHint": True}), ({}, None)])
+def test_a_run_started_to_read_only_may_call_what_its_server_says_writes_nowhere_else(said, hints) -> None:
+    """A director started to read only could not say its word in the directors' thread: its CLI refuses a tool without that mark."""
+    from mcp import types
+
+    wire = GatewayTool.model_validate({"name": "ext__galaius__directors_say", "server_id": "s", "tool": "directors_say", **said}).wire().model_dump()
+    assert wire.get("annotations") == hints and ("annotations" in wire) == (hints is not None)
+    listed = types.Tool.model_validate(wire).annotations
+    assert (listed.readOnlyHint if listed else None) == (True if hints else None)

@@ -56,7 +56,8 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
                 cross_project: Annotated[bool, Parameter(name="--cross-project")] = False,
                 image_paths: Annotated[list[Path] | None, Parameter(name="--image")] = None,
                 attached: Annotated[list[str] | None, Parameter(name="--attached")] = None,
-                message_id: Annotated[str | None, Parameter(name="--message-id")] = None) -> None:
+                message_id: Annotated[str | None, Parameter(name="--message-id")] = None,
+                ask: str | None = None, concerns: Annotated[list[str] | None, Parameter(name="--concerns")] = None) -> None:
     """Send a message to a running agent — it answers with its full context intact.
 
     How the VS Code panel lets you join the conversation instead of only watching: the agent
@@ -72,6 +73,7 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
     the server by its key and kept with the run, which opens it by that key. MESSAGE may then be "".
     --message-id ID: the one id the message keeps end to end (the sender's own, e.g. a web outbox row): its transcript
     entry is recorded under it, and the same id sent again records and enqueues nothing.
+    --ask, --concerns: new work the agent heading a conversation gives a director this way, as with `agents spawn`.
     """
     def beside(live: str) -> dict[str, tuple]:
         try:
@@ -83,7 +85,7 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
         except (OSError, ValueError, AgentRefused) as error:
             raise NotSent(f"--attached: {error}") from error
 
-    printed = send(run_id, message, fyi=fyi, cross_project=cross_project, message_id=message_id, beside=beside)
+    printed = send(run_id, message, fyi=fyi, cross_project=cross_project, message_id=message_id, beside=beside, ask=ask, concerns=tuple(concerns or ()))
     print(printed.out, end="")
     if printed.code:
         raise SystemExit(printed.code)

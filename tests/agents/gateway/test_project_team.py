@@ -130,4 +130,4 @@ def test_no_card_says_anyone_may_be_called(server):
 
 def test_no_mid_turn_note_asks_for_it(server):
     register_run(LEAD, agent="main")
-    assert SAID not in server.card(mid_turn=True) and server.asked == []
+    assert SAID not in server.card(mid_turn=True) and not [path for path in server.asked if "/team" in path]

@@ -37,6 +37,8 @@ class GatewayToolWire(BaseModel):
     name: GatewayToolName
     description: str = ""
     inputSchema: dict
+    #: MCP's own marks (`readOnlyHint`: a read-only run may call it); None: none, and nothing on the wire.
+    annotations: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class GatewayServed(BaseModel):
