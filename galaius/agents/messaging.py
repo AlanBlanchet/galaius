@@ -394,9 +394,9 @@ def _queue_message(
         rounds = CriticRounds.here()
         task = kind is not Relation.REPORT and not turn.event_fields().get("fyi")
         asker = asking_run() or (speaker if origin is not None else None)
-        maker = rounds.maker_of(run, for_run=for_run, sender=asker) if task else None
+        maker = rounds.maker_of(run.agent, for_run=for_run, asker=asker, critic=run.run_id) if task else None
         asked_in = turn_of(asker)
-        if (capped := rounds.refusal(run.agent, maker, asker=asker, turn=asked_in)) is not None:
+        if (capped := rounds.refusal(run.agent, maker, asker=asker, turn=asked_in, text=message, critic=run.run_id, named=for_run is not None)) is not None:
             return Delivery(state="error", text=f"ERROR: {capped}", run_id=run.run_id)
         panel = rounds.open_panel(run.agent, maker, asker=asker, turn=asked_in)   # read before it is queued: the critic is at work on it then
         try:

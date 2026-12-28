@@ -524,7 +524,8 @@ class Spawn(BaseModel):
             return nested
         # A critic's round on a maker's work past the cap (`CriticRounds`): asked by an agent, refused.
         asker = self._asker()
-        if (capped := CriticRounds.here().refusal(self._role_name(), self._maker(), asker=asker, turn=turn_of(asker))) is not None:
+        if (capped := CriticRounds.here().refusal(self._role_name(), self._maker(), asker=asker, turn=turn_of(asker), text=self.task,
+                                                 named=self.for_run is not None)) is not None:
             return capped
         here = {run.run_id for run in reg.stored_tree(reg.conversation_of(caller.run_id))}
         if self.continues is not None and self.continues != caller.run_id:
@@ -552,15 +553,10 @@ class Spawn(BaseModel):
                 "on, name the run it continues")
 
     def _maker(self) -> str | None:
-        """Whose work a critic it starts judges (`CriticRounds`): `for_run`, else the agent run spawning it — a maker's own
-        critic children are rounds on its work (2026-12-09: an app-engineer's six critic children, one `--for` itself, read
-        1 of 3 and the deploy queue refused its at-cap fixes); a coordinator naming no maker judges no one's."""
-        if self.for_run is not None or self.parent_run_id is None:
-            return self.for_run
-        parent = reg.get_run(self.parent_run_id)
-        if parent is None or parent.agent in Config().agent_turn_reviews.coordinators:
-            return None
-        return parent.run_id
+        """Whose work a critic it starts judges (`CriticRounds.maker_of`): a maker's own critic children are rounds on its work
+        (2026-12-09: an app-engineer's six critic children, one `--for` itself, read 1 of 3 and the deploy queue refused its at-cap
+        fixes), a coordinator's naming no maker are its own."""
+        return CriticRounds.here().maker_of(self._role_name(), for_run=self.for_run, asker=self._asker())
 
     def _asker(self) -> str | None:
         """The run asking this spawn: the one its entry read (`asker`, which no flag changes), else its parent when that
