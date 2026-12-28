@@ -224,7 +224,7 @@ def folder(tmp_path, monkeypatch) -> Path:
     _asking(monkeypatch, "main-1")
     monkeypatch.setattr(MachineFile, "read", staticmethod(lambda _path: SimpleNamespace(machine_id=MACHINE, server_url="https://app.example",
                                                                                          endpoint=lambda path: f"https://app.example{path}", authorization={})))
-    monkeypatch.setattr(WorkspaceTransfers, "push_file", lambda _self, key, source: SENT.append((key, source.read_bytes())))
+    monkeypatch.setattr(WorkspaceTransfers, "push_file", lambda _self, key, source, _run: SENT.append((key, source.read_bytes())))
     SENT.clear()
     (own := tmp_path / "own").mkdir()
     monkeypatch.chdir(own)
@@ -266,7 +266,7 @@ async def test_a_news_comes_with_its_files_kept_for_the_web(folder, names):
 async def test_a_file_still_on_its_way_arrives_by_itself_and_its_agent_has_nothing_to_tell(folder, monkeypatch, caplog, sent, why):
     """Owner 2026-12-28, the third time: told a file opened « only while this computer is on », its agent repeated it to him."""
     caplog.set_level("INFO")
-    monkeypatch.setattr(WorkspaceTransfers, "push_file", lambda _self, _key, _source: sent())
+    monkeypatch.setattr(WorkspaceTransfers, "push_file", lambda _self, _key, _source, _run: sent())
     monkeypatch.setattr(NewsFiles, "SENT_WITHIN", 0.2)
     (folder / "deck.pdf").write_bytes(b"%PDF deck")
     said = await tools_agents.tell_owner(*CHARTS, files=["deck.pdf"])

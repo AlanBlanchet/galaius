@@ -4,6 +4,8 @@ import email
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
 
 import docx
 import openpyxl
@@ -255,6 +257,36 @@ def test_a_file_of_any_format_is_kept_under_one_key_with_its_story_and_handed_by
     with pytest.raises(ValueError, match="not a file this run holds"):
         write(FileSpec(path="out.md", content="x"), replace=False, sources=[file_key(b"nobody has this", ".txt")])
     assert OWNER_MAKER not in handed_lines(turn.handed)
+
+
+@pytest.mark.parametrize(("linked", "largest", "goes"), [
+    pytest.param(True, None, True, id="this computer linked"),
+    pytest.param(True, 5, False, id="larger than Galaius keeps"),
+    pytest.param(False, None, False, id="linked to no account"),
+])
+def test_a_file_an_agent_makes_is_sent_to_galaius_by_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool, largest: int | None, goes: bool) -> None:
+    """2026-12-28: made with `create_file` or `keep_file` it shows in his chat with a button to open it, its computer off too: owed to the
+    server from the moment it is kept, as a news' file is. What cannot go changes nothing for the agent that made it."""
+    from galaius.machine.connection.store import MachineFile
+    from galaius.machine.files_up import FilesUp
+    from galaius.media.files import keep
+    machine = uuid4()
+
+    def read(_path):
+        if not linked:
+            raise FileNotFoundError("no machine file")
+        return SimpleNamespace(machine_id=machine)
+    monkeypatch.setattr(MachineFile, "read", staticmethod(read))
+    if largest is not None:
+        monkeypatch.setattr(FilesUp, "LARGEST", largest)
+    register_run(run_id="maker")
+    _as(monkeypatch, "maker")
+    (tmp_path / "take.mkv").write_bytes(b"made by a shell")
+    keys = [write(FileSpec(path="in.csv", rows=ROWS), replace=False).key, keep("take.mkv").key, keep("take.mkv").key]
+    noted = sorted(path.name for path in FilesUp.folder().iterdir()) if FilesUp.folder().is_dir() else []
+    assert all(reg.RunFiles.holds("maker", key) for key in keys)
+    assert noted == (sorted({f"maker.{key}" for key in keys}) if goes else [])
+    assert all(reg.RunFiles.handed_over("maker", key, machine) is goes for key in keys)
 
 
 def test_keep_file_never_keeps_a_credential_a_link_or_a_person_s_own_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

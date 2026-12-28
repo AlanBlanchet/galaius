@@ -6,6 +6,7 @@ import os
 import threading
 import time
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import httpx
@@ -14,6 +15,7 @@ import pytest
 from galaius.account.holdings import AccountHoldings
 from galaius.agents import registry as reg
 from galaius.host.file_lock import FILE_LOCK
+from galaius.host.line import LINE
 from galaius.machine.files_up import FilesUp
 from galaius.machine.projects.workspace_copy import WorkspaceTransfers
 
@@ -26,7 +28,7 @@ LINKED = uuid4()
 def server():
     """Takes each PUT slowly (a slow line: `pause` seconds after each piece), refusing the first `refuse` of them; what it holds, by path."""
     held: dict[str, bytes] = {}
-    said = SimpleNamespace(held=held, refuse=0, asked=0, pause=0.005)
+    said = SimpleNamespace(held=held, refuse=0, asked=0, pause=0.005, runs={}, too_large=set())
 
     class Relay(http.server.BaseHTTPRequestHandler):
         def do_PUT(self) -> None:
@@ -42,9 +44,13 @@ def server():
                 while len(body) < left:
                     body += self.rfile.read(min(65536, left - len(body)))
                     time.sleep(said.pause)
-            if said.asked > said.refuse:
-                held[self.path.rsplit("/", 1)[-1]] = body
-            self.send_response(204 if said.asked > said.refuse else 429)
+            asked = urlsplit(self.path)
+            key, status = asked.path.rsplit("/", 1)[-1], 204 if said.asked > said.refuse else 429
+            if key in said.too_large:
+                status = 413
+            if status == 204:
+                held[key], said.runs[key] = body, parse_qs(asked.query).get("run")
+            self.send_response(status)
             self.end_headers()
 
         def log_message(self, *_args) -> None: ...
@@ -82,14 +88,40 @@ def test_one_file_that_did_not_reach_galaius_stops_no_other(server, monkeypatch)
     cut, *others = [kept(f"run-{number}", b"%PDF " + bytes([number])) for number in range(4)]
     push, cuts = WorkspaceTransfers.push_file, [1]
 
-    def pushed(self, key, source):
+    def pushed(self, key, source, run):
         if key == cut and cuts:
             cuts.pop()
             raise httpx.ConnectError("no route")
-        push(self, key, source)
+        push(self, key, source, run)
     monkeypatch.setattr(WorkspaceTransfers, "push_file", pushed)
     assert FilesUp.sweep(server.link) == 3 and set(server.held) == set(others) and owed() == 1
     assert FilesUp.sweep(server.link) == 1 and cut in server.held and owed() == 0
+
+
+def test_a_file_only_made_goes_by_itself_saying_whose_it_is_and_after_those_he_was_told_of(server, monkeypatch) -> None:
+    """A file no news names (`create_file`, `keep_file`): nobody waits for it, so it leaves a line paid by the byte alone, and holds back
+    nothing he was told of; one he is then told of goes as those do."""
+    large, small = (reg.RunFiles.keep("run-1", content, ".pdf") for content in (b"%PDF" + bytes(3000), b"%PDF small"))
+    for key in (large, small):
+        reg.RunFiles.hand_over("run-1", key, LINKED)
+        FilesUp.note("run-1", key, made=True)
+    told = kept("run-2", DECK)
+    monkeypatch.setattr(LINE, "every", 0)
+    monkeypatch.setattr(LINE, "_read", lambda: True)
+    assert FilesUp.sweep(server.link) == 1 and list(server.held) == [told] and owed() == 2
+    FilesUp.note("run-1", large)
+    FilesUp.note("run-1", large, made=True)   # made again since: he still waits for it
+    assert FilesUp.sweep(server.link) == 1 and large in server.held and owed() == 1
+    monkeypatch.setattr(LINE, "_read", lambda: False)
+    assert FilesUp.sweep(server.link) == 1 and server.runs == {told: ["run-2"], large: ["run-1"], small: ["run-1"]} and owed() == 0
+
+
+def test_a_file_galaius_has_no_room_for_waits_and_stops_no_other(server) -> None:
+    film, deck = kept("run-1", b"%PDF film"), kept("run-2", b"%PDF deck")
+    server.too_large.add(film)
+    assert FilesUp.sweep(server.link) == 1 and set(server.held) == {deck} and owed() == 1
+    server.too_large.clear()
+    assert FilesUp.sweep(server.link) == 1 and film in server.held and owed() == 0
 
 
 def test_no_server_keeps_the_note_and_a_file_gone_drops_it(server) -> None:

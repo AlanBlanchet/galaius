@@ -517,7 +517,25 @@ def save(path: str, data: bytes | Path, *, replace: bool, sources: Iterable[str]
     kept = reg.RunFiles.keep(run.run_id, data, suffix, key, HandedFile(key=key, name=name, story=story)) if run is not None and story is not None else None
     # The same bytes again (a retried call, a file made twice): the story it was first kept with stays, so the answer is the same.
     held = reg.RunFiles.entry(run.run_id, key) if kept is not None and run is not None else None
+    if kept is not None and run is not None:
+        _to_the_web(run.run_id, key, size)
     return Written(target, size, kept, held.story if held is not None else story)
+
+
+def _to_the_web(run_id: str, key: str, size: int) -> None:
+    """The file run `run_id` just made shows in its person's chat, there to open with this computer off too: handed to the web
+    (`RunFiles.hand_to_web`), whatever started that run, and sent by the machine service (`FilesUp`). What cannot go is said in the log alone:
+    the file is made."""
+    from galaius.machine.files_up import FilesUp   # noqa: PLC0415 — circular: the link's modules read this one's registry
+
+    if size > FilesUp.LARGEST:
+        logger.info("run %s: file %s (%d bytes) is larger than Galaius keeps: read from this computer", run_id[:8], key, size)
+        return
+    try:
+        reg.RunFiles.hand_to_web(run_id, [key])
+        FilesUp.note(run_id, key, made=True)
+    except (OSError, ValueError) as error:
+        logger.info("run %s: file %s stays on this computer: %s", run_id[:8], key, error)
 
 
 def story_of(run: "reg.AgentRun | None", sources: Iterable[str], replaces: str | None, size: int | None = None) -> FileStory | None:
@@ -613,6 +631,7 @@ def keep(path: str, *, sources: Iterable[str] = (), replaces: str | None = None)
         assert story is not None
         reg.RunFiles.keep(run.run_id, scratch / "copy", key_suffix(key), key, _handed(path, key, story))
     held = reg.RunFiles.entry(run.run_id, key)
+    _to_the_web(run.run_id, key, size)
     return Written(Caller.current().cwd.resolve() / path, size, key, held.story if held is not None else story)
 
 
