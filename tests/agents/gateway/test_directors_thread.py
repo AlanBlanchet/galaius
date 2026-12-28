@@ -36,7 +36,7 @@ class Server:
         self.asks: dict[str, dict] = {}
         self.calls: list[tuple[str, str, str, dict | None]] = []
         self.unread: list[str] = []
-        self.down = self.none = False
+        self.down = self.none = self.shared = False
 
     def sent(self, method: str, run_id: str, path: str = "", *, body: dict | None = None, proven: bool = True, **params) -> httpx.Response:
         self.calls.append((method, run_id, path, body))
@@ -46,11 +46,13 @@ class Server:
             role = (reg.get_run(run_id) or SimpleNamespace(agent=None)).agent
             assert params["role"] == role and params["conversation"] == HEAD, "a run the server does not know yet is told by its PC"
             asks = [] if self.none else [{key: value for key, value in ask.items() if key != "owner"} for ask in self.asks.values() if ask["owner"] == role]
-            project = {"id": PROJECT, "name": "Shop", "unread": self.unread, "older": 3 if self.unread else 0, "last": len(self.unread)}
+            project = {"id": PROJECT, "name": "Shop", "may_write": not self.shared, "unread": self.unread, "older": 3 if self.unread else 0, "last": len(self.unread)}
             return httpx.Response(200, json={"projects": [] if self.none else [project], "asks": asks})
         if path == "/asks":
             if self.none:
                 return httpx.Response(409, json={"code": "no_project"})
+            if self.shared:
+                return httpx.Response(403, json={"code": "read_only"})
             if "nobody" in body["concerned"]:
                 return httpx.Response(422, json={"code": "no_such_agent", "detail": "no director here plays: nobody"})
             ask = self.asks.setdefault(body["id"], {"id": body["id"], "seq": len(self.asks) + 1, "sentence": body["sentence"], "project": PROJECT, "decided": False, "owner": body["owner"],
@@ -136,6 +138,8 @@ def test_one_that_cannot_be_asked_holds_nothing_and_the_owner_is_told(thread, mo
     assert ask.gather(OWNER, thread.main) == {}
     ((run, said, sender),) = told
     assert run == OWNER and "finance-director could not be asked" in said and "Decide without it" in said and sender == reg.SPAWN_LOST_SENDER
+    assert "asked as you first start one of your people" in thread.given("legal-director", elsewhere=True)[1], "nobody asks them from here: it is not told to wait"
+    thread.server.asks.popitem()
     assert "say first what you decided" in thread.reach(OWNER, "backend-engineer"), "nothing waits for a word that cannot come"
 
 
@@ -195,7 +199,9 @@ def test_a_start_says_its_ask_and_a_conversation_in_no_project_needs_none(thread
     assert thread.given()[0] == thread.given()[0] and len(thread.server.asks) == 1, "the same start again is the same ask"
     thread.server.none = True
     assert thread.given(ask=None) == (None, "The whole brief") == thread.given()
-    thread.server.none, thread.server.down = False, True
+    thread.server.none, thread.server.shared = False, True
+    assert thread.given(ask=None) == (None, "The whole brief") == thread.given(), "someone else's project keeps its own directors' asks alone"
+    thread.server.shared, thread.server.down = False, True
     assert thread.given(ask=None) == (None, "The whole brief"), "a server that answers nothing stops no work"
     before = len(thread.server.calls)
     with pytest.raises(AskRefused, match="nothing was given. Give it again"):

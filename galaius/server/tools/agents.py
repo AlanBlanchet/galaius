@@ -255,7 +255,7 @@ async def agent_spawn(
         if (kept := await asyncio.to_thread(_kept_here)) is not None:
             return kept
         try:
-            _written, task = await asyncio.to_thread(Ask.given, asker, load_policy(), agent, task, ask, concerns or (), project=project)
+            _written, task = await asyncio.to_thread(Ask.given, asker, load_policy(), agent, task, ask, concerns or (), project=project, elsewhere=True)
         except (ValueError, RuntimeError) as e:
             return f"ERROR: {e}"
         return await asyncio.to_thread(_peer_spawn, machine, project, task, agent, provider, model, permission_mode, cwd)

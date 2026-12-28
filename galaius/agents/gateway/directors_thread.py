@@ -89,6 +89,8 @@ class ProjectThread(BaseModel):
 
     id: UUID
     name: str
+    #: Its person's own project: the thread of one shared with them is read, never written.
+    may_write: bool = True
     #: What the run has not read, the newest of it, each on one line.
     unread: tuple[str, ...] = ()
     #: How many more it has not read, older.
@@ -194,9 +196,10 @@ class Ask(BaseModel):
     NEW_WORK: ClassVar[str] = "If this gives new work, send it with ask=\"one sentence\" (--ask) and concerns=[the other directors it touches] (--concerns): the directors' thread keeps it."
 
     @classmethod
-    def given(cls, asker: "Asker", policy: "Policy", role: str | None, task: str, ask: str | None, concerns: Sequence[str], *, project: str | None = None, message: bool = False) -> tuple[Self | None, str]:
+    def given(cls, asker: "Asker", policy: "Policy", role: str | None, task: str, ask: str | None, concerns: Sequence[str], *, project: str | None = None, message: bool = False, elsewhere: bool = False) -> tuple[Self | None, str]:
         """(the ask written for new work `asker` gives an agent of `role`, None when none is; what that agent is told: `task`, and where its ask
-        stands). One way in for a start and for a message (`message`: a precision or an answer needs none). ValueError: why it is refused."""
+        stands). One way in for a start and for a message (`message`: a precision or an answer needs none). `elsewhere`: on another PC, where whom it concerns is asked as that agent first
+        starts someone (`held`). ValueError: why it is refused."""
         ask = " ".join((ask or "").split())
         heads = asker.role == asker.COORDINATOR and asker.outside != "person" and asker.run_id is not None
         if not heads or not directs(policy, role, asker.COORDINATOR):
@@ -211,7 +214,7 @@ class Ask(BaseModel):
             if message:
                 return None, task
             try:
-                if DirectorsThread.read(asker.run_id, seconds=START_SECONDS).projects:
+                if any(each.may_write for each in DirectorsThread.read(asker.run_id, seconds=START_SECONDS).projects):
                     raise AskRefused(cls.NEEDED)
             except Unreached as error:
                 logger.info("the start of %s goes without an ask: %s", role, error)
@@ -223,10 +226,10 @@ class Ask(BaseModel):
         except Unreached as error:   # never given in silence without its ask: who gives it says which
             raise AskRefused(f"{error}: nothing was given. Give it again; if the thread still does not answer, give it without ask and concerns") from error
         said = cls._answer(answer)
-        if said is None:   # a conversation in no project, a server without threads
+        if said is None:   # a conversation in no project, someone else's project, a server without threads
             return None, task
         found = cls(id=identity, seq=said, by=asker.run_id, owner=role, sentence=ask, brief=task, concerned=others)
-        return found, f"{task}\n\n{found._note()}"
+        return found, f"{task}\n\n{found._note(elsewhere)}"
 
     @staticmethod
     def _sent(run_id: str, body: dict[str, Any]) -> httpx.Response | None:
@@ -247,13 +250,14 @@ class Ask(BaseModel):
             body = {}
         if answer.status_code in (200, 201):
             return int(body["seq"])
-        if body.get("code") == "no_project":
+        if body.get("code") in ("no_project", "read_only"):
             return None
         raise AskRefused(body.get("detail") or body.get("error") or body.get("message") or f"the directors' thread refused this ask (HTTP {answer.status_code})")
 
-    def _note(self) -> str:
+    def _note(self, elsewhere: bool = False) -> str:
         """What the director who has the work reads under its task."""
-        first = (f"These directors are asked their word before the work starts: {', '.join(self.concerned)}. Each one's report comes to you by itself: end your turn meanwhile; an objection is "
+        asked = ("asked as you first start one of your people, a start that then waits for them" if elsewhere else "asked before the work starts")
+        first = (f"These directors have their word to say, {asked}: {', '.join(self.concerned)}. Each one's report comes to you by itself: end your turn meanwhile; an objection is "
                  "yours to answer, by what you decide." if self.concerned else "No other director is concerned.")
         return (f"[The directors' thread, entry {self.seq}: « {self.sentence} ». The work is yours. {first} Then say what you decided and why, in one sentence: "
                 f"directors_say(kind=\"decided\", about={self.seq}). You start nobody before that.]")
