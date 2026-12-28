@@ -194,12 +194,34 @@ def test_an_answer_carries_no_more_than_its_size_and_says_it_holds_more(base, tm
     together = next(line for line in lines_of(run_id) if line["kind"] == "tool" and line["tool_id"] == "t-b")   # read with t-a's answer
     both = _answer(agents, _request("step", run_id=run_id, at=together["at"]))
     assert [call.call for call in both.calls] == ["t-a", "t-b"] and not both.truncated
-    monkeypatch.setattr(recorded_calls, "ANSWER_CHARS", 1)
+    monkeypatch.setattr(recorded_calls, "ANSWER_BYTES", 1)
     recorded_calls._kept.clear()
     cut = _answer(agents, _request("step", run_id=run_id, at=together["at"]))
     assert [call.call for call in cut.calls] == ["t-a"] and cut.truncated, "its first call always, and that it holds others"
     named = _answer(agents, _request("step", run_id=run_id, at=together["at"], call="t-b"))
     assert [call.call for call in named.calls] == ["t-b"] and not named.truncated, "a call left out is read by its id"
+
+
+#: What the platform takes in one message from a PC: past it the PC's link is dropped.
+ONE_MESSAGE = 16 * 1024 * 1024
+
+
+@pytest.mark.parametrize("letter", ["a", "é", "\U0001f600"])
+def test_an_answer_is_weighed_in_the_bytes_it_is_written_in_whatever_its_letters(base, tmp_path, clock, letter):  # noqa: F811
+    agents = _agents(base, tmp_path)
+    run_id, text = str(uuid4()), letter * MACHINE_STEP_PART
+    reg.save_run(reg.AgentRun(run_id=run_id, provider="claude", name="r", cwd=str(tmp_path), started_at=1.0, exit_code=0))
+    agents.runs.add(WebRun(run_id=run_id, root="project"))
+    reg.raw_events_path(run_id).write_text("".join(json.dumps(line) + "\n" for line in (
+        INIT, *(line for n in range(4) for line in (use(f"t-{n}", "Write", content=text), result(f"t-{n}", text))))))
+    reg.read_events(run_id)
+    recorded_calls._kept.clear()
+    answer = _answer(agents, _request("step", run_id=run_id, at=next(line for line in lines_of(run_id) if line["kind"] == "tool")["at"]))
+    sent = len(json.dumps({"type": "agent_answer", "result": answer.model_dump(mode="json")}))   # as `machine.connection.answers` sends it
+    carried = [len(json.dumps(call.model_dump(mode="json"))) for call in answer.calls]
+    assert sent < ONE_MESSAGE and answer.truncated and carried, (sent, len(carried))
+    assert len(carried) == 1 or sum(carried) <= recorded_calls.ANSWER_BYTES, "past its first call, never more than its size"
+    assert sum(carried) + carried[0] > recorded_calls.ANSWER_BYTES, "and no call left out that fitted (each weighs the same here)"
 
 
 def test_a_run_the_web_may_not_read_is_refused_and_a_secret_of_this_pc_never_leaves(base, tmp_path, clock):  # noqa: F811

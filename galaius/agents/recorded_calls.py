@@ -22,10 +22,11 @@ from galaius.agents.providers import PROVIDERS, clipped
 CALLS_MAX = 16
 #: Answered calls kept between the parts of one read, the oldest dropped first, and the characters they may hold together.
 _KEPT, _KEPT_CHARS = 8, 8_000_000
-#: Characters one answer carries at most, its calls' texts and their lines together: a call past it is left out, and read when
-#: asked by its id. Each text comes as one part of 256 KiB at most and an answer holds up to 32 of them; written as JSON a
-#: character takes up to 6 bytes, and a message to the platform stays under 16 MB.
-ANSWER_CHARS = 2 * 1024 * 1024
+#: Bytes one answer carries at most, its calls as the message to the platform writes them (`written`): a call past it is left
+#: out, and read when asked by its id. Counted as written, never in characters: one character takes 1 to 12 bytes there (an
+#: emoji 12), the first call is carried whatever it weighs (two parts of 256 KiB characters: 6.3 MB at most, with its lines),
+#: and a message to the platform stays under 16 MB.
+ANSWER_BYTES = 2 * 1024 * 1024
 _CHUNK = 16 * 1024 * 1024
 
 
@@ -110,13 +111,18 @@ class _Lines:
         return count
 
 
+def written(value: object) -> int:
+    """The bytes `value` takes in a message to the platform, which writes JSON in ASCII (`machine.connection.answers`)."""
+    return len(json.dumps(value))
+
+
 def fitting(weights: Iterable[int]) -> int:
-    """How many calls of an answer, in their order, it carries, `weights` the characters each takes: its first always, then each
-    one while they all stay within `ANSWER_CHARS`."""
+    """How many calls of an answer, in their order, it carries, `weights` the bytes each takes as written (`written`; read one
+    at a time, none past the first left out): its first always, then each one while they all stay within `ANSWER_BYTES`."""
     total = count = 0
     for weight in weights:
         total += weight
-        if count and total > ANSWER_CHARS:
+        if count and total > ANSWER_BYTES:
             break
         count += 1
     return count
