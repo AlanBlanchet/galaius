@@ -136,15 +136,18 @@ class CriticRounds(BaseModel):
         with reg.shared_state("critic-rounds") as (raw, _write, _keep):
             return _rounds(raw)
 
-    def _asks(self, role: str, maker: str) -> dict[str, list[Round]]:
+    def _asks(self, role: str, maker: str, *, unnamed: bool = False) -> dict[str, list[Round]]:
         """Every ask of critic `role` on the slice `maker` works on, oldest first, its runs' entries by round (`Round.ask`):
         those that judged its branch (`artifact_of`, `_placed`); where its branch or the entry's is unknown, those for any run
-        whose hand-off chain ends where `maker`'s does."""
+        whose hand-off chain ends where `maker`'s does. An ask a coordinator named no maker for is no work of its own, unless `unnamed`: it
+        may ask of four works none had judged, or be the run that queues one, and each counts where its report says it judged."""
         live, ends, artifact = relations.live(maker), {}, artifact_of(maker)
         entries = [entry for entry in self._ledger() if entry.role == role]
 
         def own(entry: Round) -> bool:
             """Whether it was for `maker`, or a run its work was handed to or from."""
+            if not unnamed and entry.artifact is None and entry.maker == entry.asker and _heads(entry.maker):
+                return False
             if entry.maker not in ends:
                 ends[entry.maker] = relations.live(entry.maker)
             return ends[entry.maker] == live
@@ -209,7 +212,7 @@ class CriticRounds(BaseModel):
         is given: once given, the critic it goes to is at work on it."""
         if asker is None or turn is None or role is None or maker is None or role not in self.cap.roles:
             return None
-        return _open(self._asks(role, maker), asker, turn)
+        return _open(self._asks(role, maker, unnamed=True), asker, turn)
 
     def refusal(self, role: str | None, maker: str | None, *, asker: str | None, turn: str | None, text: str = "",
                 critic: str | None = None, named: bool = True) -> str | None:
@@ -220,9 +223,7 @@ class CriticRounds(BaseModel):
         if asker is None or role is None or maker is None or role not in self.cap.roles:
             return None
         with _one_look():
-            # A coordinator that names no maker may ask of four works none had judged: its asks count where their reports say they judged.
-            own = maker != asker or not _heads(asker) or artifact_of(asker) is not None
-            if own and (capped := self._over(role, maker, self._asks(role, maker), asker, turn)) is not None:
+            if (capped := self._over(role, maker, self._asks(role, maker), asker, turn)) is not None:
                 return capped + ("" if named or artifact_of(asker) is not None else " An ask for another run's work names it: galaius agents spawn --for.")
             for artifact, asks in self._beside(role, maker, text, critic):
                 if (capped := self._over(role, maker, asks, asker, turn, beside=artifact)) is not None:

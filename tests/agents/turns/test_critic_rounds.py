@@ -120,14 +120,14 @@ def test_an_agent_clearing_its_run_id_is_still_the_agent_asking(three_rounds, mo
 
 def test_a_lead_dispatching_critics_with_no_maker_named_is_not_capped_by_them(monkeypatch):
     """A coordinator sending visual-critic to slice after slice, or over the whole product, has no maker to name: each round is written down
-    (it counts on the branch its report says it judged), none keeps it from the next work."""
+    (it counts on the branch its report says it judged), none keeps it from the next work, nor reads as a cap reached on what it queues."""
     _run("lead")
     _run("eng", parent="lead")
     for index, name in enumerate(("p1", "p2", "p3")):
         _next_turn("lead") if index else None
         _spawned(name, parent="lead", for_run=None)
     _next_turn("lead")
-    assert _ask("visual-critic", parent="lead", for_run="eng") is None and len(CriticRounds.here().spent("visual-critic", IDS["lead"])) == 3
+    assert _ask("visual-critic", parent="lead", for_run="eng") is None and CriticRounds.here().spent("visual-critic", IDS["lead"]) == []
     assert Spawn(task="review it", cwd=".", agent="visual-critic", parent_run_id=IDS["lead"]).naming_refusal() is None
 
 
@@ -744,7 +744,19 @@ def test_a_round_its_coordinator_names_no_maker_for_counts_where_its_report_says
     _spawned("rev2", parent="lead", for_run=for_run)
     _ends("rev2", f"FAIL: row 1.\nJUDGED: {_head(first)}")
     assert (_count("eng", first), _count("eng2", other)) == (4, 0)
-    assert len(CriticRounds.here().spent("visual-critic", IDS[for_run or "lead"])) == 1
+    assert len(CriticRounds.here().spent("visual-critic", IDS[for_run or "lead"])) == (0 if for_run is None else 1)
+
+
+def test_a_blind_panel_its_coordinator_names_no_maker_for_is_one_round_of_the_branch_it_judged(tmp_path):
+    first = _worktree(tmp_path, "first")
+    _commit(first, "one")
+    for name in ("lead", "eng"):
+        _run(name)
+    for name in ("p1", "p2", "p3"):
+        _spawned(name, parent="lead", for_run=None)
+    for name in ("p1", "p2", "p3"):
+        _ends(name, f"FAIL: row 1.\nJUDGED: {_head(first)}")
+    assert _count("eng", first) == 1
 
 
 @pytest.mark.parametrize("line", ["JUDGED: {other}", "", "JUDGED: {first}, {other}"])
