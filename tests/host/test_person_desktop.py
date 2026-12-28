@@ -13,20 +13,8 @@ from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.runner import MachineRunner
 from galaius.machine.tray.launch import TrayLauncher
 
-join = person_desktop.join   # kept here: `conftest.py` takes it from every test
+join = person_desktop.join
 linux = pytest.mark.skipif(sys.platform != "linux", reason="other systems start it inside the session")
-
-
-@pytest.fixture
-def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """What the session manager knows: the lines of this file."""
-    known, command = tmp_path / "known", tmp_path / "bin" / "systemctl"
-    command.parent.mkdir()
-    command.write_text(f'#!/bin/sh\n[ "$*" = "--user show-environment" ] && cat {known}\n')
-    command.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{command.parent}:/usr/bin:/bin")
-    known.write_text("LANG=en_GB.UTF-8\n")
-    return known
 
 
 @linux
@@ -43,7 +31,7 @@ def test_it_takes_the_desktop_the_session_knows_and_nothing_else(session: Path) 
 
 
 @linux
-def test_without_a_session_manager_nothing_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_a_session_manager_nothing_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: None) -> None:
     monkeypatch.setenv("PATH", str(tmp_path))
     join(mine := {})
     assert mine == {}
