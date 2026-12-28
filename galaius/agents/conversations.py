@@ -41,6 +41,7 @@ from galaius.agents import registry as reg
 from galaius.agents.transport.events import AgentEvent, instant
 from galaius.agents.providers import PROVIDERS, AgentProvider
 from galaius.agents.limits.subscriptions import Subscription
+from galaius.agents.gateway import own_chain
 from galaius.agents.gateway.tool_gateway import CONVERSATION_TOOLS, FILE_READERS
 from galaius.host.file_lock import FILE_LOCK
 from galaius.machine.agents import MachineAgents
@@ -231,6 +232,8 @@ class ConversationScope(BaseModel):
     #: The asking run's own conversation: a search never finds it (its brief, its own calls); None for
     #: the person's own session, whose earlier prompts stay found.
     own: str | None = None
+    #: The only runs whose conversations it reads (`own_chain.readable`: the person holds it to one folder); None: every one in `root`.
+    only: frozenset[str] | None = None
 
     @classmethod
     def of_caller(cls, environment: Mapping[str, str], cwd: str, every_project: bool) -> Self:
@@ -241,7 +244,7 @@ class ConversationScope(BaseModel):
             raise PermissionError(f"{held} reads no other conversation")
         if every_project:
             raise PermissionError("only the person's own session searches every project; an agent searches its own project")
-        return cls(root=cls.project(run.cwd or cwd), own=run.run_id)
+        return cls(root=cls.project(run.cwd or cwd), own=run.run_id, only=own_chain.readable(run.run_id))
 
     @staticmethod
     def asking(environment: Mapping[str, str]) -> reg.AgentRun | None:
@@ -297,7 +300,9 @@ class ConversationScope(BaseModel):
         if not self.root:
             return own, ()
         inside = self.root.rstrip(os.sep) + os.sep
-        return f"((c.cwd = ? OR substr(c.cwd, 1, ?) = ?) AND {own})", (self.root, len(inside), inside)
+        only = tuple(sorted(self.only)) if self.only is not None else ()
+        kept = "" if self.only is None else f" AND c.id IN ({', '.join('?' * len(only))})"
+        return f"((c.cwd = ? OR substr(c.cwd, 1, ?) = ?) AND {own}{kept})", (self.root, len(inside), inside, *only)
 
 
 class ConversationIndex(BaseModel):
@@ -676,6 +681,8 @@ class ConversationIndex(BaseModel):
                 (id_or_prefix, re.sub(r"([%_\\])", r"\\\1", id_or_prefix) + "%", *held_in))]
             exact = [value for value in ids if value == id_or_prefix]
             if not exact and len(ids) != 1:
+                if not ids and scope.only is not None:
+                    raise LookupError(own_chain.ELSEWHERE)
                 raise LookupError(f"no conversation {id_or_prefix!r} here" if not ids else f"{id_or_prefix!r} starts several conversations; give more of its id")
             return self._conversations(db, exact or ids, self.secrets)[0]
 
@@ -740,6 +747,8 @@ class ConversationAnswers(BaseModel):
         indexed = f"{coverage.conversations} conversations indexed on this computer" if coverage.conversations else "the index"
         head = (f"{len(hits)} conversation(s) match {query!r} in {scope.root or 'every project'} "
                 f"({indexed}{still}; {time.monotonic() - started:.2f} s).")
+        if scope.only is not None:
+            head += f" Only yours: {own_chain.ELSEWHERE}."
         if not hits:
             return head
         out = [head, UNTRUSTED]

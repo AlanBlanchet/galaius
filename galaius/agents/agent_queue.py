@@ -203,7 +203,9 @@ class QueuedTurn(BaseModel, ABC):
         the policy read now (`CatalogOffline`: that policy cannot be read JUST NOW)."""
         provider, criterion, model, reasoning = _fresh_policy(run)
         # Circular layers: run imports this module (its turns' inbox hook).
+        from galaius.agents.gateway import own_chain
         from galaius.agents.run import launch_continuation
+        run = own_chain.at_turn(run)
         return launch_continuation(provider, run, run.provider_session_id or run.run_id, prompt, model=model, criterion=criterion,
                                    reasoning=reasoning, raw_index=raw_index, record_locked=True)
 
@@ -1624,10 +1626,11 @@ def _permanent(error: Exception) -> bool:
     """A resume refused for a reason waiting cannot change, so never tried again (`dispatch`): the policy's own no
     (`ModelUnavailable`: a provider switched off, no criterion, no definition, a permission this CLI refuses, no model
     clearing the criterion, the catalog refusing this computer's access), a coded refusal (`Refused`: a subscription
-    refused or at its cap), a folder that cannot be put back (`FolderUnrecoverable`). A catalog request that failed
+    refused or at its cap), a folder that cannot be put back (`FolderUnrecoverable`), a conversation that cannot start again (`CannotStartAgain`). A catalog request that failed
     otherwise (an HTTP 5xx) is a passing cause, whatever wraps it; every other error is tried again."""
     # Circular layers: run imports this module (its turns' inbox hook).
     from galaius.agents.run import ModelUnavailable
+    from galaius.agents.gateway.own_chain import CannotStartAgain
     from galaius.agents.run_folder import FolderUnrecoverable
 
     chain: list[BaseException] = []
@@ -1637,7 +1640,7 @@ def _permanent(error: Exception) -> bool:
         cause = cause.__cause__ or cause.__context__
     if any(isinstance(cause, CatalogConnectionError) and not isinstance(cause, CatalogAuthenticationError) for cause in chain):
         return False
-    return isinstance(error, (ModelUnavailable, Refused, FolderUnrecoverable))
+    return isinstance(error, (ModelUnavailable, Refused, FolderUnrecoverable, CannotStartAgain))
 
 
 def _again_locked(run_id: str, item: QueueItem, why: str) -> bool:

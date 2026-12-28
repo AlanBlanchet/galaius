@@ -87,6 +87,7 @@ from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.agents.policy import PAUSED_ROLES, TOOL_PREFIX, Policy, PolicyError, policy_path
 from galaius.agents.providers import provider_for
 from galaius.agents.catalog.vocabulary import TouchScope
+from galaius.agents.gateway import own_chain
 from galaius.agents.gateway.direction import Direction
 from galaius.agents.gateway.holder_asks import HolderAsks
 from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, launch_pin, load_policy, login_asked, refuse_model, resolve_role, run_agent, tools_of
@@ -533,6 +534,10 @@ class Spawn(BaseModel):
             role = self._role_name()
             if predecessor is None or predecessor.run_id not in here or not predecessor.plays(role) or self._busy(predecessor):
                 return f"continues names {self.continues[:8]}: only your own run, or an ended {role or 'agent'} of your conversation, is yours to hand off"
+            if (elsewhere := own_chain.not_shared(caller.run_id, predecessor)) is not None:
+                return f"continues names {self.continues[:8]}, which {elsewhere}: start a new one without it"
+        if self.for_run is not None and own_chain.route(caller.run_id, self.for_run) is not None:
+            return f"for_run names {self.for_run[:8]}, which works for others too, and you are held to one folder: start it for your own work, without for_run"
         if self.for_run is not None and self.for_run not in here:
             target = reg.get_run(self.for_run)
             if target is None or (target.run_id not in caller.askers and caller.run_id not in target.askers):
@@ -722,6 +727,8 @@ class Spawn(BaseModel):
         busy = self._busy(run)
         if not busy and run.status not in relations.REUSABLE:
             return "is working"
+        if (elsewhere := own_chain.not_shared(self.parent_run_id, run)) is not None:
+            return elsewhere
         if run.replaced_by is not None:
             return f"was refused at launch, relaunched as {run.replaced_by.run_id[:8]}"
         if run.taken_by is not None:
@@ -772,7 +779,8 @@ class Spawn(BaseModel):
         """`single`: every other run of its role in its conversation, none busy (`_busy`), forgotten (`reg.forget`); their ids."""
         if not self.single or (resolved := self._role()) is None:
             return []
-        return [run.run_id for run in self._peers(resolved[1]) if run.run_id != keep and not self._busy(run) and reg.forget(run.run_id)]
+        return [run.run_id for run in self._peers(resolved[1]) if run.run_id != keep and not self._busy(run)
+                and own_chain.not_shared(self.parent_run_id, run) is None and reg.forget(run.run_id)]
 
     def _within(self, run: reg.AgentRun) -> bool:
         """Whether this spawn's folder is `run`'s own or inside it."""

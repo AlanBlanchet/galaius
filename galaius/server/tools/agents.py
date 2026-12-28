@@ -35,6 +35,7 @@ from galaius.agents.catalog import relations
 from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.conversations import ConversationAnswers, ConversationScope
+from galaius.agents.gateway import own_chain
 from galaius.agents.providers import PROVIDERS, available_providers, provider_caveat_note, provider_for
 from galaius.agents.run import load_policy, run_agent
 from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine, StartNew
@@ -49,15 +50,15 @@ logger = logging.getLogger(__name__)
 AGENT_READ_SECONDS = 30.0
 
 
-def _fmt(run: reg.AgentRun, waiting: str | None = None) -> str:
-    """One run's line; `waiting`: what `SpawnLine.waiting_said` says of it, in place of its last activity."""
+def _fmt(run: reg.AgentRun, waiting: str | None = None, *, quiet: bool = False) -> str:
+    """One run's line; `waiting`: what `SpawnLine.waiting_said` says of it, in place of its last activity; `quiet`: that is left out."""
     bits = [f"[{run.status}]", run.run_id[:8], f"({run.provider})", run.name]
     if run.foreign:
         bits.append("— not started by galaius")
     if run.cost_usd is not None:
         bits.append(f"~${run.cost_usd:.4f}")
     # A community agent's own words are read quoted (`agent_events`), never in a list line.
-    if said := waiting or (run.last if run.community is None else "community agent: agent_events shows what it does"):
+    if said := waiting or ("" if quiet else run.last if run.community is None else "community agent: agent_events shows what it does"):
         bits.append(f"· {said}")
     return "  " + " ".join(bits)
 
@@ -66,6 +67,11 @@ def _peer(machine: str):
     """(client, the other PC named by `machine`) for a run placed on another of the person's PCs."""
     client = PeerClient()
     return client, pick(client.fleet(), machine)
+
+
+def _kept_here() -> str | None:
+    """The refusal of `machine` to an agent the person holds to one folder (`own_chain.kept_here`)."""
+    return None if (why := own_chain.kept_here(messaging.asking_run())) is None else f"ERROR: {why}."
 
 
 def _peer_said(action) -> str:
@@ -239,6 +245,8 @@ async def agent_spawn(
     if refused is not None:
         return f"ERROR: {refused}"
     if machine is not None:
+        if (kept := await asyncio.to_thread(_kept_here)) is not None:
+            return kept
         return await asyncio.to_thread(_peer_spawn, machine, project, task, agent, provider, model, permission_mode, cwd)
     try:
         prov = provider_for(provider) if provider is not None else None
@@ -423,7 +431,8 @@ def agent_list(include_foreign: bool = False, session_id: str | None = None, all
         installed = ", ".join(p.name for p in available_providers()) or "none installed"
         return f"{scope}: No agent runs. Providers available here: {installed}."
     waiting = line.waiting_said()
-    lines = [_fmt(r, waiting.get(r.run_id)) for r in runs]
+    unread = own_chain.unread(messaging.asking_run(), (r.run_id for r in runs))
+    lines = [_fmt(r, waiting.get(r.run_id), quiet=r.run_id in unread) for r in runs]
     live = sum(1 for r in runs if r.status == "running")
     total = sum(r.cost_usd or 0 for r in runs)
     tree = [f"  {r.run_id[:8]} ← spawned by {r.parent_run_id[:8]}"
@@ -451,6 +460,8 @@ def _fenced_team() -> tuple[str, frozenset[str]] | None:
 def agent_events(run_id: str, limit: int = 20, machine: str | None = None) -> str:
     """What an agent has actually been doing — its most recent events, oldest first. `machine`: a run you placed on another of the person's PCs (agent_spawn(machine=...))."""
     if machine is not None:
+        if (kept := _kept_here()) is not None:
+            return kept
         return _peer_events(machine, run_id, limit)
     resolved = reg.resolve_run_id(run_id) or run_id
     try:
@@ -462,6 +473,8 @@ def agent_events(run_id: str, limit: int = 20, machine: str | None = None) -> st
         return f"{run_id[:8]}: {waiting}" if waiting is not None else f"ERROR: {fenced[0]} reads only its own team's runs."
     if (run := reg.get_run(resolved)) is not None and AccountHoldings().others(run.session_id):
         return f"ERROR: no agent run {run_id!r}. Use agent_list to see the run ids."
+    if own_chain.unread(messaging.asking_run(), (resolved,)):
+        return f"ERROR: {own_chain.ELSEWHERE}."
     events = reg.read_events(resolved)
     if not events:
         if (waiting := SpawnLine.here().describe(run_id)) is not None:
@@ -514,13 +527,21 @@ def agent_providers() -> str:
     return "Agent providers:\n" + "\n".join(lines)
 
 
-def _deliver(run_id: str, message: str, fyi: bool, files: tuple[str, ...] = ()) -> "tuple[messaging.Delivery, str | None] | str":
-    """`agent_send`'s delivery (records and a dispatcher process): the delivery and what its turn waits for, or the refusal."""
+def _deliver(run_id: str, message: str, fyi: bool, files: tuple[str, ...] = ()) -> "tuple[messaging.Delivery, str | None] | str | own_chain.Route":
+    """`agent_send`'s delivery (records and a dispatcher process): the delivery and what its turn waits for, or the refusal. A route: its
+    caller, held to one folder, has no conversation of its own with that agent yet, and this ask opens it."""
     if reg.resolve_run_id(run_id) is None and (waiting := SpawnLine.here().describe(run_id)) is not None:
         return f"ERROR: {run_id[:8]} has not started ({waiting}); send once it runs."
     # A tool is never the person: no override of the project rule here (`galaius agents send --cross-project`).
     if (refused := messaging.send_refusal(run_id)) is not None:
         return f"ERROR: {refused}"
+    target = reg.resolve_run_id(run_id)
+    if target is not None and (away := own_chain.route(messaging.asking_run(), relations.live(target))) is not None:
+        if away.to is None and away.role is not None and not fyi and not files:
+            return away
+        if away.to is None:
+            return f"ERROR: you are held to one folder, and {run_id[:8]} works for others too: send it your ask alone first, which opens a conversation of your own with it."
+        run_id = away.to
     # Shared with `galaius agents send`, so both surfaces use one routing and policy lifecycle.
     delivery = messaging.deliver_message(run_id, message, turn=agent_queue.MessageTurn(fyi=fyi, files=files))
     return delivery, SpawnLine.here().waits(delivery.run_id) if delivery.state == "queued" else None
@@ -552,8 +573,13 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
         the placing agent reads its events.
     """
     if machine is not None:
+        if (kept := await asyncio.to_thread(_kept_here)) is not None:
+            return kept
         return await asyncio.to_thread(_peer_send, machine, run_id, message, tuple(files or ()))
     sent = await asyncio.to_thread(_deliver, run_id, message, fyi, tuple(files or ()))
+    if isinstance(sent, own_chain.Route):
+        opened = await agent_spawn(task=message, agent=sent.role)
+        return opened if opened.startswith("ERROR") else f"{run_id[:8]} works for others too, and you are held to one folder: a conversation of your own with {sent.role} takes your ask.\n{opened}"
     if isinstance(sent, str):
         return sent
     delivery, waiting = sent

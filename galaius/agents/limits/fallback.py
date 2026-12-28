@@ -58,8 +58,13 @@ ALREADY_READ = ("Its last report, which whoever it reports to already has: never
 
 def _last_report(run: reg.AgentRun) -> str:
     from galaius.agents.catalog import relations   # noqa: PLC0415 — circular, as `_successor`
+    from galaius.agents.gateway import own_chain   # noqa: PLC0415 — circular, as `_successor`
 
-    return "\n\n".join(relations.final_parts(run.run_id))[-REPORT_CHARS:]
+    if own_chain.carries_nothing(run):
+        return ""
+    # What it said in the session it left stays there, whatever opened a turn since.
+    answer = relations.answer_of(run.run_id, start=0 if run.went_on_in is None else run.went_on_in.line)
+    return "" if answer is None else "\n\n".join(answer.parts)[-REPORT_CHARS:]
 
 
 def hand_on(run: reg.AgentRun, message: str) -> str | None:

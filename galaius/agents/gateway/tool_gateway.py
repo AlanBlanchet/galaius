@@ -76,8 +76,26 @@ class GatewayTool(BaseModel):
     held: bool = False
 
 
-#: The fields this galaius reads of a tool.
-SHAPE = ",".join((*sorted(GatewayTool.model_fields), "given_roles"))
+class AgentLimit(BaseModel):
+    """One folder of a connector the person holds a role to, in one project of his: narrower than that project's own."""
+
+    model_config = ConfigDict(frozen=True)
+
+    connector: str
+    folder: str
+    #: What tells a conversation of that project: its folders, the roles whose every run it claims, and those listed there otherwise.
+    folders: tuple[str, ...] = ()
+    agents: tuple[str, ...] = ()
+    conversations: tuple[str, ...] = ()
+
+    def holds(self, run_id: str, cwd: str, agent: str | None) -> bool:
+        """The conversation whose top run is `run_id`, a run of `agent` in `cwd`, is that project's."""
+        return run_id in self.conversations or agent is not None and agent in self.agents \
+            or bool(cwd) and any(Path(cwd).resolve().is_relative_to(Path(folder).resolve()) for folder in self.folders)
+
+
+#: The fields this galaius reads: a tool's, whose person gave it providers of his own, and whom the person limits.
+SHAPE = ",".join((*sorted(GatewayTool.model_fields), "limited", "given_roles"))
 
 
 class AgentToolList(BaseModel):
@@ -90,6 +108,8 @@ class AgentToolList(BaseModel):
     shape: str = ""
     agents: dict[str, tuple[GatewayToolName, ...]] = Field(default_factory=dict)
     tools: tuple[GatewayTool, ...] = ()
+    #: By role, the folders the person holds it to (`own_chain`). None: this server does not say (an older one), never « nobody ».
+    limited: dict[str, tuple[AgentLimit, ...]] | None = None
     #: The roles holding, now, a tool their person gave them (`ToolGateway.given`); none on a server that gives none. Part of
     #: the list's revision. Only a run of such a role is asked what it was given.
     given_roles: tuple[str, ...] = ()
@@ -166,20 +186,23 @@ class ToolGateway(BaseModel):
 
     @classmethod
     def current(cls, *, online: bool) -> AgentToolList:
-        """This PC's listing: read again when `online` (the server just answered for the catalog;
-        at most once per `CatalogConnection.REUSE_SECONDS`), else the cached one; empty when the PC
-        is not linked."""
-        gateway = cls.linked()
-        if gateway is None:
-            listing = AgentToolList()
-        else:
-            listing = gateway.connection.recent("agent-tools", lambda _: gateway.refreshed(), kept=gateway.kept) if online else gateway.cached()
+        """`told`, its tools written for galaius's next start."""
+        listing = cls.told(online=online)
         try:
             McpAnnouncement.record_gateway(listing.served())
         except OSError as error:
             logger.warning("this PC's external tools could not be written for galaius's next start (%s): "
                            "an agent started now gets them only once its MCP server lists them", error)
         return listing
+
+    @classmethod
+    def told(cls, *, online: bool) -> AgentToolList:
+        """This PC's listing: read again when `online` (the server just answered for the catalog;
+        at most once per `CatalogConnection.REUSE_SECONDS`), else the cached one; empty when the PC
+        is not linked."""
+        if (gateway := cls.linked()) is None:
+            return AgentToolList()
+        return gateway.connection.recent("agent-tools", lambda _: gateway.refreshed(), kept=gateway.kept) if online else gateway.cached()
 
     @property
     def cache_path(self) -> Path:
@@ -188,7 +211,7 @@ class ToolGateway(BaseModel):
 
     def cached(self) -> AgentToolList:
         """The last listing this PC read from its server; empty when it never read one (or it is unreadable)."""
-        return self.kept() or AgentToolList()
+        return self.kept() or AgentToolList(limited=self._limited())
 
     def kept(self, revision: str | None = None) -> AgentToolList | None:
         """The listing on disk (the one at `revision` when named), None when there is none this galaius reads."""
@@ -196,7 +219,21 @@ class ToolGateway(BaseModel):
             held = AgentToolList.model_validate_json(self.cache_path.read_bytes())
         except (OSError, ValidationError):
             return None
+        if held.limited is None:
+            held = held.model_copy(update={"limited": self._limited()})
         return held if revision is None or (held.revision, held.shape) == (revision, SHAPE) else None
+
+    @property
+    def limits_path(self) -> Path:
+        """Whom the person limits as a server last said, in a file no older galaius writes: each version on this PC writes `cache_path`,
+        and one that knows no limit drops them there."""
+        return self.connection.cache("agent-limits.json")
+
+    def _limited(self) -> dict[str, tuple[AgentLimit, ...]] | None:
+        try:
+            return AgentToolList.model_validate_json(self.limits_path.read_bytes()).limited
+        except (OSError, ValidationError):
+            return None
 
     def listing(self) -> AgentToolList:
         """The listing read now (`If-None-Match` the cached one: an unchanged list costs a 304; one cached by a galaius
@@ -219,6 +256,10 @@ class ToolGateway(BaseModel):
             value = AgentToolList.model_validate_json(response.content).model_copy(update={"shape": SHAPE})
         except ValidationError as error:
             raise CatalogConnectionError("the server's tool list is not one this galaius reads") from error
+        if value.limited is None:   # not said: whom the last answer that said it limits stays limited
+            value = value.model_copy(update={"limited": cached.limited})
+        elif value.limited != self._limited():
+            PRIVATE_FILES.replace_text(self.limits_path, AgentToolList(limited=value.limited).model_dump_json())
         PRIVATE_FILES.replace_text(self.cache_path, value.model_dump_json())
         self.connection.confirmed("agent-tools", tag=value.revision)
         return value
