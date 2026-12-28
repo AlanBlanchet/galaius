@@ -31,6 +31,7 @@ from galaius.agents.catalog.relations import report_of, report_section
 from galaius.agents.turns.review_marks import Marks
 from galaius.account.caller import RUN_VARIABLES
 from galaius.config.settings import TurnReview, TurnReviews
+from galaius.machine.peer import overflow
 
 log = logging.getLogger(__name__)
 
@@ -102,22 +103,24 @@ class TurnReviewWatch(BaseModel):
         durable rows; the asks made (each failure logged, never retried: its mark is written first)."""
         if not reviews.enabled:
             return []
+        unstarted = overflow.without_record()   # before the records: an agent leaves the line once its record is written
         records = reg._stored_records()
         marks = turn_review_marks.read()
         before = marks.model_copy(deep=True)
         with relations.one_read(records):   # each successor's chain was read from disk: 2,272 records a look, 2.2 s of CPU a minute (2026-12-23)
-            asks = [*self._answers(records, reviews, marks), *self._durable(records, reviews, marks)]
+            asks = [*self._answers(records, reviews, marks, unstarted), *self._durable(records, reviews, marks)]
         if marks != before:
             turn_review_marks.update(lambda stored: stored.with_(marks))   # merged with a look made meanwhile
         for ask in asks:
             ask.make()
         return asks
 
-    def _answers(self, records: Sequence[reg.AgentRun], reviews: TurnReviews, marks: Marks) -> list[Ask]:
+    def _answers(self, records: Sequence[reg.AgentRun], reviews: TurnReviews, marks: Marks,
+                 unstarted: Mapping[str, tuple[overflow.Unstarted, ...]] | None = None) -> list[Ask]:
         """Per root coordinator run settled since its mark (agents back), one ask of each review whose signal what the
         person said in those turns carries; each mark moves to that end. A run another took over from is reviewed with that
         one: the answer he reads last is there, and what he said to either is looked at once."""
-        asks, asked = [], handback.Asked.of(records)
+        asks, asked = [], handback.Asked.of(records, unstarted)
         on_record = {run.run_id for run in records}
         replaced = {run.run_id: run.taken_by for run in records if run.taken_by and (run.taken_by in on_record or reg.in_line(run.taken_by))}
         for run in records:
@@ -192,12 +195,10 @@ def _calls(review: TurnReview, text: str, earlier: Sequence[str]) -> str | None:
 
 
 def _settled(run: reg.AgentRun, asked: handback.Asked) -> bool:
-    """Whether `run` ended its turn with nothing waiting for it, every agent it waits on back, and their reports handed
-    back to it (`handback.owes_reports`): the answer reviewed is the one the person reads last, never the « not yet »
+    """Whether `run` ended its turn with nothing waiting for it, every agent it waits on back, started or not and however
+    far below (`handback.Asked.coming`), and their reports handed back to it (`handback.owes_reports`): the answer reviewed is the one the person reads last, never the « not yet »
     before the hand-back, and a review asked while that hand-back is still to come holds it (2026-11-07)."""
-    return (run.status in handback._ENDED_ITS_TURN and not handback._pending(run)
-            and not any(handback._agents_answering(run.run_id, asked, among=handback._pending))
-            and not handback.owes_reports(run.run_id, asked))
+    return run.status in handback._ENDED_ITS_TURN and not asked.coming(run) and not handback.owes_reports(run.run_id, asked)
 
 
 def _launched_by_person(run: reg.AgentRun) -> bool:

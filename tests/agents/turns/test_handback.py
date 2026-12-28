@@ -22,7 +22,9 @@ from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents import registry as reg
 from galaius.agents.transport.events import Relation
 from galaius.cli.commands.agents.runs import agents_work_for
+from galaius.agents import spawn_line
 from galaius.agents.spawn_line import Spawn, SpawnLine
+from galaius.host.processes import process_started
 from tests.support import register_run
 from tests.support.agents import setup_queue
 
@@ -808,10 +810,12 @@ def _only_a_review_at_work_the_role_ran_elsewhere():
     _ended("fc16d3e8-0000", time.time() - 3600, agent="infra-engineer", parent_run_id="other", task="Fork: push our fixes")
 
 
-def _spawn_still_in_line(monkeypatch):
+def _spawn_still_in_line():
     _working(LEAD, agent="main")
-    place = type("Place", (), {"run_id": "queued-1", "role": "infra-engineer", "label": lambda self: "infra-engineer"})()
-    monkeypatch.setattr(running_claim.SpawnLine, "waiting_for", lambda self, parent: [place] if parent == LEAD else [])
+    me = os.getpid()
+    with spawn_line._listed(spawn_line.LINE_STATE, spawn_line.Place) as places:
+        places.append(spawn_line.Place(run_id="queued-1", asked_at=time.time(), state="waiting", holder=me, holder_started=process_started(me),
+                                       parent_run_id=LEAD, role="infra-engineer", spawn=Spawn(task="push", cwd=".", agent="infra-engineer", parent_run_id=LEAD)))
 
 
 @pytest.mark.parametrize("member, close, refused, says", [
