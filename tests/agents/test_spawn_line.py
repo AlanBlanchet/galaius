@@ -655,10 +655,16 @@ OLDER = {"id": str(uuid.UUID(int=1)), "revision": str(uuid.UUID(int=2))}
     # `one`: the PC's run of the role, whatever project it works for.
     pytest.param([("eng1", {"session_id": "s2", "parent_run_id": None, "cwd": "/elsewhere"})], {"instances": "one"}, "eng1", "",
                  id="one-crosses-projects"),
-    # Owner 2026-11-03 « we should be able to call as many "ingenieur backend" and other agents as we want »: `many` never
-    # hands a task to a run already there, idle or at work.
-    pytest.param([("eng1", {})], {"instances": "many"}, None, "", id="many-starts-new-beside-an-idle-one"),
-    pytest.param([("eng1", {"busy": True}), ("eng2", {})], {"instances": "many"}, None, "", id="many-starts-new-beside-a-busy-one"),
+    # Owner 2026-11-03 « we should be able to call as many "ingenieur backend" and other agents as we want », 2026-12-27 « you made
+    # multiple instances of agents, instead of re-using them (for the ones we can call multiple times !) »: an idle one takes the task,
+    # one at work is never waited for.
+    pytest.param([("eng1", {})], {"instances": "many"}, "eng1", "", id="many-idle-one-reused"),
+    pytest.param([("eng1", {"busy": True}), ("eng2", {})], {"instances": "many"}, "eng2", "", id="many-the-idle-one-beside-a-busy-one"),
+    pytest.param([("eng1", {"busy": True})], {"instances": "many"}, None, "eng1 is at work", id="many-starts-new-beside-a-busy-one"),
+    pytest.param([("eng1", {"parent_run_id": "other-lead"}), ("other-lead", {"agent": "main", "parent_run_id": None})], {"instances": "many"}, None, "",
+                 id="many-other-conversation-not-a-peer"),
+    pytest.param([("eng1", {"context": (150_001, 1_000_000)})], {"instances": "many"}, None,
+                 "eng1 holds 150001 tokens of context, past the 150000 a new task may inherit", id="many-too-full-starts-new"),
     pytest.param([("eng1", {"parent_run_id": None})], {"parent_run_id": None}, "eng1", "", id="no-parent-same-session-continued"),
     # The effort a person set on its conversation stays with that conversation: the task handed on runs at its role's.
     pytest.param([("eng1", {"reasoning_set": "max"})], {}, "eng1", "", id="reused-run-drops-the-effort-set-on-its-conversation"),
@@ -680,11 +686,14 @@ OLDER = {"id": str(uuid.UUID(int=1)), "revision": str(uuid.UUID(int=2))}
                  {"instances": "many", "single": True}, None, "", id="single-many-other-conversation-not-a-peer"),
     # Owner 2026-11-08 « many to many »: a run of an `N-N` role (a critic shared by makers) takes another caller's task.
     pytest.param([("eng1", {})], {"instances": "many", "callers": "many"}, "eng1", "", id="n-n-continued-in-its-conversation"),
-    pytest.param([("eng1", {})], {"instances": "many", "callers": "many", "fresh": True}, None, "", id="n-n-fresh-starts-new"),
+    # `fresh` starts a new one for a reason read here (`test_reuse` holds them); the person's own is his to say.
+    pytest.param([("eng1", {})], {"instances": "many", "callers": "many", "fresh": True}, "eng1", "", id="n-n-fresh-without-a-reason-reused"),
+    pytest.param([("eng1", {})], {"instances": "many", "fresh": True, "asker": PERSON}, None, "", id="fresh-by-the-person-starts-new"),
+    pytest.param([("eng1", {"busy": True})], {"instances": "many", "callers": "many", "fresh": True}, None, "eng1 is at work", id="n-n-fresh-beside-a-busy-one"),
 ])
 def test_a_spawn_goes_where_its_roles_instances_setting_says(at_work, monkeypatch, tmp_path, peers, asked, continued, why):
     """A role keeping one run at a time (`per_project` here, unless the case names another) hands each task to that
-    run; `many` starts one per task (owner 2026-11-03)."""
+    run, at work or not; `many` hands it to an idle one and starts another beside those at work."""
     instances = asked.pop("instances", "per_project")
     callers = {"callers": asked.pop("callers")} if "callers" in asked else {}
     monkeypatch.setattr(spawn_line, "load_policy",

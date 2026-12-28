@@ -3,6 +3,8 @@ commands would open their windows on his screen (2026-12-04: a run's end-to-end 
 taken back by galaius's MCP server, the route that drives his screen and opens his sign-ins. Its values travel held, under
 `HELD_PREFIX` names, from the launcher through every run and run it starts to that server."""
 
+import subprocess
+import sys
 from collections.abc import Mapping, MutableMapping
 
 #: The variables a program reaches the person's screen through.
@@ -25,3 +27,16 @@ def restore(environment: MutableMapping[str, str]) -> None:
     for name in VARIABLES:
         if (value := environment.pop(HELD_PREFIX + name, None)) and not environment.get(name):
             environment[name] = value
+
+
+def join(environment: MutableMapping[str, str]) -> None:
+    """`environment`, the background service's own, given the desktop of its owner's session on Linux when it knows none: a service
+    started at sign-in is there before the desktop is, and the session manager learns the desktop's address only then."""
+    if not sys.platform.startswith("linux") or any(environment.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY")):
+        return
+    try:
+        said = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return  # no session manager here
+    known = dict(line.split("=", 1) for line in said.splitlines() if "=" in line)
+    environment.update({name: known[name] for name in VARIABLES if known.get(name) and not environment.get(name)})

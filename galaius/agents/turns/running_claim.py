@@ -1,6 +1,6 @@
 """A close saying « RUNNING » tells the person a run is at work and its report will come back to this conversation. Only
-a run that reports to the closing one wakes it (`handback.reporting`, a spawn still in line); without one nothing ever
-answers him. `refusal` says why such a close may not stand; `galaius.close_hook` refuses it at the end of the turn,
+a run that reports to the closing one wakes it (`handback.reporting`: at work, resting on agents of its own, or not
+started yet); without one nothing ever answers him. `refusal` says why such a close may not stand; `galaius.close_hook` refuses it at the end of the turn,
 running `python -m galaius.agents.turns.running_claim RUN_ID` with the close on stdin (it prints the reason, if any).
 
 2026-11-10: a coordinator closed « RUNNING: push and install guide; infra-engineer reports back here. »; owner
@@ -16,9 +16,7 @@ from datetime import datetime
 
 from galaius.agents import registry as reg
 from galaius.agents.catalog import relations
-from galaius.agents.spawn_line import SpawnLine
 from galaius.close_hook import claimed
-from galaius.machine.peer import overflow
 from galaius.agents.turns import handback, unshipped
 
 #: Roles whose name is an everyday word in a close (« the main page », « galaius ships it »), never read as a run named.
@@ -68,11 +66,11 @@ def refusal(run_id: str, text: str, *, now: float | None = None, cwd: str | None
     run = reg.get_run(run_id)
     if not lines or run is None:
         return unshipped.refusal(run_id, text, cwd)
-    reporters = handback.reporting(run_id)
-    in_line = [*SpawnLine.here().waiting_for(run_id), *overflow.placed_for(run_id)]
+    coming = handback.reporting(run_id)
+    reporters, in_line = coming.runs, coming.unstarted
     conversation = reg.conversation_of(run_id)
     at_work = [other for other in reg.stored_tree(conversation) if other.run_id != run_id and relations._working(other)]
-    covering_ids = {other.run_id for other in (*reporters, *at_work)} | {place.run_id for place in in_line}
+    covering_ids = {other.run_id for other in (*reporters, *at_work)} | {place.run_id for place in in_line if place.run_id}
     covering_roles = {other.agent for other in (*reporters, *at_work) if other.agent} | {place.role for place in in_line if place.role}
     records = reg._stored_records()
     roles = {other.agent for other in records if other.agent} - UNNAMED_ROLES - {run.agent}
@@ -88,7 +86,7 @@ def refusal(run_id: str, text: str, *, now: float | None = None, cwd: str | None
            f"it names {', '.join([*missing_roles, *missing_ids])}, not at work for this conversation")
     lines_out = [f"RUNNING CHECK (galaius runtime): this close says « {lines[-1][:160]} », but {why}.",
                  "Reporting back to you: " + ("; ".join([*(_line(other) for other in reporters),
-                                                         *(f"{reg.short_id(place.run_id)} {place.label()}, in line" for place in in_line)]) or "none") + "."]
+                                                         *(place.awaited() for place in in_line)]) or "none") + "."]
     for role in missing_roles:
         elsewhere = sorted((other for other in records if other.agent == role and other.started_at >= now - ELSEWHERE_SECONDS
                             and reg.conversation_of(other.run_id) != conversation), key=lambda other: other.started_at, reverse=True)
@@ -99,8 +97,9 @@ def refusal(run_id: str, text: str, *, now: float | None = None, cwd: str | None
     if named:
         lines_out.append("Every role or run id on a RUNNING line counts as a run at work for you: name a role you only work on "
                          "as « its rows » or « the tester's rows ».")
-    lines_out.append("Dispatch what is still owed (spawn it and end your turn: its report resumes this run), or close on what "
-                     "is true now: DONE, PARTIAL or BLOCKED.")
+    lines_out.append("Dispatch what is still owed (spawn it and end your turn: its report resumes this run), or send the run "
+                     "that holds the work a message (it then owes you its report again), or close on what is true now: DONE, "
+                     "or BLOCKED: <reason>.")
     return "\n".join(lines_out)
 
 

@@ -27,7 +27,7 @@
   "server": "galaius",
   "name": "agent_spawn",
   "category": "agents",
-  "description": "Start an agent to work alongside you and return its run id immediately. The role's relation to yours (its `relations`: who may call it, how many of its runs answer) decides: `1-N` (most roles) starts a new run for every task; `N-1` (a role keeping one run, the deployer) hands the task to its run on this PC / of this project, queued behind its turn while it works, and refuses a second beside a live one; `N-N` hands it to an idle run of the role in this conversation; `max_live` caps how many you run at once. A role whose relations do not name yours is refused."
+  "description": "Start an agent to work alongside you and return its run id immediately. The role's relation to yours (its `relations`: who may call it, how many of its runs answer) decides: `1-N` (most roles) hands the task to an idle run of the role in this conversation, whose context is not too full, as its next turn, and starts another beside one at work; a check does so only for work it has read (a first look is another run's); `N-1` (a role keeping one run, the deployer) hands the task to its run on this PC / of this project, queued behind its turn while it works, and refuses a second beside a live one; `N-N` hands it to a run of the role in this conversation, at work or not. The answer names the run that took it, or why a new one started. `max_live` caps how many you run at once. A role whose relations do not name yours is refused."
  },
  {
   "server": "galaius",

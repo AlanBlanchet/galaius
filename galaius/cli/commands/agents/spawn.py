@@ -60,14 +60,14 @@ def _refuse(error: Exception) -> NoReturn:
 
 
 def _reach(community: str | None, machine: str | None, agent: str | None, agent_id: UUID | None, agent_revision: UUID | None,
-           delegate: str | None, parent_run_id: str | None) -> tuple[messaging.Asker, bool]:
+           delegate: str | None, parent_run_id: str | None, continues: str | None = None, project: str | None = None) -> tuple[messaging.Asker, bool]:
     """Who asks from this terminal (`messaging.Asker.asking`, read once for the whole start), and whether it may start any
     agent. A start beyond what it may start is refused here, before anything is read, placed or started: the rule
     `agent_spawn` asks (`Spawn.reach`), so a run reaches no role by its shell that its tool refuses it."""
     try:
         asker = messaging.Asker.asking()
         free, refused = Spawn.reach(asker, community, machine, agent=agent, agent_ref=AgentCatalog.reference(agent_id, agent_revision),
-                                    delegate=delegate, parent_run_id=parent_run_id)
+                                    delegate=delegate, parent_run_id=parent_run_id, continues=continues, project=project)
     except (ValueError, RuntimeError) as error:
         _refuse(error)
     if refused is not None:
@@ -119,7 +119,8 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     Asked from an agent run's process (read from the run scope it lives in, never from a variable), it starts what that
     run's `agent_spawn` tool starts and nothing else: the one rule is `Spawn.reach`'s (declared delegates, the checks
     any role may ask for, roles naming its role among their callers by name, its own role, community agents and
-    skills; never a role paused on this PC). Your own terminal starts any.
+    skills; never a role paused on this PC). The agent heading a conversation starts its directors, each of whom starts its own
+    people; the refusal of anyone else names the director. Your own terminal starts any.
     --parent-run-id defaults to the calling agent's recorded run from its environment.
     --session-id records the owning conversation, otherwise inherited from the parent,
     GALAIUS_SESSION_ID, or the CLI harness CODEX_THREAD_ID. Unknown ownership stays unknown.
@@ -137,11 +138,16 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     cannot leave that watch running (macOS, Windows), the id comes after it.
     --fence names a file holding what the run's OS fence is built from (`galaius.isolation.fence.FenceSpec`
     JSON); every turn builds it again from the machine's levels. The machine runner writes it.
-    The role's relation to the caller's (its `relations`) decides where the task goes: `1-N` (the default) starts a new
-    run every time; `N-1` gives it to the role's run on this PC / of this project as its next turn (its context intact,
-    queued behind its turn while it works) and print its id, and refuses a second beside a live one; `N-N` gives it to
-    an idle run of the role in the conversation; past its `max_live` runs at once, or from a role it does not name, the
-    spawn is refused. --fresh starts a new one instead of handing it over, never a second `N-1` run beside a live one. --single keeps ONE agent of the role in the conversation (a job queue's worker): one at work is queued
+    The role's relation to the caller's (its `relations`) decides where the task goes: `1-N` (the default) gives it to an
+    idle run of the role in the conversation, whose context is not too full, as its next turn, and starts another beside
+    one at work; a check does so only for work it has read. `N-1` gives it to the role's run on this PC / of this project
+    (its context intact, queued behind its turn while it works), and refuses a second beside a live one; `N-N` gives it to
+    a run of the role in the conversation, at work or not. The id of the run that took it is printed; past the role's
+    `max_live` runs at once, or from a role it does not name, the spawn is refused. --fresh asks for a new one: at your own
+    terminal it starts; from an agent, when the one there is at work, too full, unfit, worked on other files than the task
+    names, or is a check that has not read them, the reason kept on the new run's record; never a second `N-1` run
+    beside a live one.
+    --single keeps ONE agent of the role in the conversation (a job queue's worker): one at work is queued
     the task behind its turn instead of another started beside it, and every other one of the role not at work is
     forgotten (`agents clear`) once the task is handed over or its run started (one queued for a place keeps them).
     --for names the run of this computer (full or short id) the task is asked for (an operator passing on its ask: the
@@ -156,7 +162,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     """
 
 
-    asker, free = _reach(community, machine, agent, agent_id, agent_revision, delegate, parent_run_id)
+    asker, free = _reach(community, machine, agent, agent_id, agent_revision, delegate, parent_run_id, continues, project)
     try:
         if for_run is not None and machine is not None:
             raise ValueError("--for names an agent run of this computer: a start on another PC (--machine) takes none")
@@ -173,7 +179,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
         if read and community is None:
             raise ValueError("--read hands files to a community agent: pass --community too")
         started_from = CommunityAgent.read(community, task).handing(read or ()) if community is not None else None
-        if started_from is not None and (refused := Spawn.holder_refusal(started_from, free)) is not None:
+        if started_from is not None and (refused := Spawn.entry_refusal(asker, community, started_from, free)) is not None:
             raise ValueError(refused)
     except (ValueError, CatalogConnectionError) as error:
         print(f"ERROR: community entry {community!r} cannot start: {error}", file=sys.stderr)

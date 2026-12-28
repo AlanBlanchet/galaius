@@ -89,12 +89,33 @@ pub enum Said {
     Port { ask: String },
     /// That press started nothing: its port closes.
     Shut { ask: String },
+    /// He pressed a key of the line of a file he saved (`saving::Line`), by the line's number: the page names no file.
+    File { id: u64, act: Act },
+    /// The page draws those lines: it is told them, and the choice of place.
+    Saving,
+    /// He asks for another folder: the system's own window lets him choose it.
+    Folder,
+    /// Whether he is asked where each time.
+    Ask { on: bool },
+    /// This computer's own connection is started again, its pause ended (`pc::press`): a message of his waits for it.
+    Startpc,
     /// The app's own page: open the sign-in page again.
     Reopen,
     /// The app's own page: the server's sign-in card instead (a password account).
     Password,
     /// The app's own page: try the server again.
     Retry,
+}
+
+/// What he does with a file he saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Act {
+    Open,
+    Show,
+    Elsewhere,
+    Again,
+    Close,
 }
 
 /// A page's message with the word that proves who wrote it (`key`: this start's, held by the app's own script in the
@@ -115,7 +136,7 @@ pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> 
     let platform = origin(from).is_some_and(|found| found == server.to_ascii_lowercase());
     match said {
         Said::Notify { ref ask, .. } if ask.as_ref().is_some_and(|ask| ask.len() > 64) => None,
-        Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed => (platform && !key.is_empty() && shown == key).then_some(said),
+        Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed | Said::File { .. } | Said::Saving | Said::Folder | Said::Ask { .. } | Said::Startpc => (platform && !key.is_empty() && shown == key).then_some(said),
         Said::Port { ref ask } | Said::Shut { ref ask } => (platform && !key.is_empty() && shown == key && ask.len() <= 64).then_some(said),
         Said::Reopen | Said::Password | Said::Retry => from.starts_with("about:").then_some(said),
     }
@@ -188,17 +209,6 @@ pub fn asked(pressed: bool, gesture: bool, redirect: bool) -> bool {
         pressed
     } else {
         gesture
-    }
-}
-
-/// The name a downloaded file is kept under: the suggested one without its folders and without leading dots (his
-/// shell and his desktop read files so named as their own settings); `galaius` when nothing is left.
-pub fn download_name(suggested: &str) -> String {
-    let name = suggested.rsplit(['/', '\\']).next().unwrap_or("").trim().trim_start_matches('.').trim();
-    if name.is_empty() {
-        "galaius".to_owned()
-    } else {
-        name.to_owned()
     }
 }
 
@@ -339,6 +349,10 @@ mod tests {
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"page","gate":true}"#), None);
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"page","gate":true,"key":""}"#), None);
         assert_eq!(said(SERVER, "k1", page, r#"{"kind":"notify","title":"Fini","key":"k2"}"#), None);
+        assert_eq!(said(SERVER, "k1", page, r#"{"kind":"startpc","key":"k1"}"#), Some(Said::Startpc));
+        for (from, key) in [(page, "k2"), ("about:blank", "k1"), ("https://elsewhere.example/", "k1")] {
+            assert_eq!(said(SERVER, "k1", from, &format!(r#"{{"kind":"startpc","key":"{key}"}}"#)), None);
+        }
         assert_eq!(said(SERVER, "k1", page, r##"{"kind":"place","place":"#data"}"##), None);
         assert_eq!(said(SERVER, "k1", page, r##"{"kind":"place","place":"#data","key":"k1"}"##), Some(Said::Place { place: "#data".into() }));
         assert_eq!(said(SERVER, "", page, r#"{"kind":"page","key":""}"#), None);
@@ -402,17 +416,6 @@ mod tests {
         assert!(asked(true, false, true), "the server's redirect of an address he pressed");
         assert!(!asked(false, false, true), "a redirect of an address a frame or the app itself asked");
         assert!(!asked(true, false, false), "a frame's own ask, after a press elsewhere");
-    }
-
-    #[test]
-    fn a_download_keeps_a_plain_name_never_a_hidden_or_a_placed_one() {
-        assert_eq!(download_name("rapport.pdf"), "rapport.pdf");
-        assert_eq!(download_name(".bashrc"), "bashrc");
-        assert_eq!(download_name("...profile"), "profile");
-        assert_eq!(download_name("../../.config/autostart/x.desktop"), "x.desktop");
-        assert_eq!(download_name("C:\\Users\\x\\.ssh\\config"), "config");
-        assert_eq!(download_name(" . "), "galaius");
-        assert_eq!(download_name(""), "galaius");
     }
 
     #[test]

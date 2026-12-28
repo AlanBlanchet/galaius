@@ -1,14 +1,14 @@
 //! A computer: every call on one line to its server, files readable by their user alone, the sign-in through the system browser.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures_channel::oneshot;
 use futures_util::FutureExt;
 
-use super::{Call, Pending, Platform, Reply, Store, Transport};
+use super::{saved, Call, Pending, Platform, Reply, Store, Transport};
 use crate::client::{config_dir, write_private, Error, Server, Session, CALL_LIMIT};
 use crate::{host, signin};
 use crate::tokens::Theme;
@@ -174,14 +174,6 @@ impl Store for Native {
     }
 }
 
-/// `name` in `folder`, numbered when a file of that name is there: his is never written over.
-fn free_path(folder: &Path, name: &str) -> PathBuf {
-    // A name from the server is one file's, never a way out of the folder.
-    let name = Path::new(name).file_name().and_then(|name| name.to_str()).unwrap_or("file");
-    let (stem, end) = name.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()).map_or((name, String::new()), |(stem, end)| (stem, format!(".{end}")));
-    (0..).map(|at| folder.join(if at == 0 { name.to_owned() } else { format!("{stem} ({at}){end}") })).find(|path| !path.exists()).expect("a free number")
-}
-
 /// Where a key lives: under galaius's settings folder.
 fn path(key: &str) -> Option<PathBuf> {
     Some(config_dir()?.join(key))
@@ -223,10 +215,8 @@ impl Platform for Native {
     }
 
     fn hand(&self, name: &str, bytes: Vec<u8>) -> Result<(), Error> {
-        let folder = dirs::download_dir().or_else(dirs::home_dir).ok_or_else(|| Error::Unreadable("no folder for downloads".into()))?;
-        let path = free_path(&folder, name);
-        std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, bytes)).map_err(|why| Error::Unreadable(why.to_string()))?;
-        signin::open_browser(&path.to_string_lossy()).map_err(|why| Error::Unreadable(why.to_string()))
+        let kept = saved::Choice::recalled().folder().and_then(|folder| saved::write(&folder, name, &bytes));
+        kept.map(drop).map_err(|why| Error::Unreadable(format!("the file was not saved ({why:?})")))
     }
 
     fn language(&self) -> Language {
@@ -247,18 +237,6 @@ mod tests {
     use super::*;
     use crate::client::Refusal;
 
-    #[test]
-    fn a_file_handed_over_never_leaves_the_folder_nor_writes_over_his() {
-        let folder = std::env::temp_dir().join(format!("galaius-hand-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        assert_eq!(free_path(&folder, "../../etc/passwd"), folder.join("passwd"));
-        std::fs::write(folder.join("Plan.pdf"), b"his").unwrap();
-        assert_eq!(free_path(&folder, "Plan.pdf"), folder.join("Plan (1).pdf"));
-        assert_eq!(free_path(&folder, ".."), folder.join("file"));
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[cfg(unix)]
     #[test]
     fn what_is_kept_is_in_a_folder_of_his_alone() {
         use std::os::unix::fs::PermissionsExt;

@@ -6,13 +6,16 @@
 // Opened from the Start menu, the program shows its window alone: no console beside it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod asked;
 #[cfg(target_os = "linux")]
 mod dropped;
 mod instance;
 mod pages;
 mod pc;
+mod pressed;
 mod remembered;
 mod rules;
+mod saving;
 mod screens;
 mod shell;
 mod signed;

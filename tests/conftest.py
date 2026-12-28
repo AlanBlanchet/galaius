@@ -101,6 +101,13 @@ def _spawns_start_here(monkeypatch):
     monkeypatch.setattr(Detached, "possible", staticmethod(lambda: False))
 
 
+@pytest.fixture(autouse=True)
+def _never_joins_the_person_s_desktop(monkeypatch):
+    """No test takes the address of the person's own desktop from their session (`person_desktop.join`): what it draws stays off their screen."""
+    from galaius.host import person_desktop
+    monkeypatch.setattr(person_desktop, "join", lambda environment: None)
+
+
 @pytest.fixture
 def media_output_root() -> Path:
     """Unique private media output outside global /tmp, including repeated/concurrent runs."""
