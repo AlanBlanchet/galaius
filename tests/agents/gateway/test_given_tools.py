@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -218,6 +219,42 @@ def test_a_given_call_naming_a_bearer_leaves_whole_without_it(linked) -> None:
 def test_a_word_after_bearer_is_masked_in_quotes_or_not_and_nothing_around_it(written: str, shown: str) -> None:
     word = "-".join(("made", "up", "0123456789abcdef"))
     assert redact(written.format(word)) == shown.format()
+
+
+@pytest.mark.parametrize("inside", [r"\/", r"\u002b", r"\u003d", r"\u002B\/\u003D", r"\\/", r"\\\u002b"])
+@pytest.mark.parametrize("written", ['{{"h":"Bearer {}"}}', "Authorization: Bearer {} then", '{{"h": "{{\\"a\\": \\"bearer {}\\"}}"}}'])
+def test_a_word_after_bearer_is_masked_past_the_backslash_a_json_writer_puts_inside_it(written: str, inside: str) -> None:
+    """Some JSON writers escape a slash, a plus or an equals sign inside a string: the mask stopped at that backslash and left
+    the rest of the word readable. A backslash before a quote still ends it."""
+    head, tail = "HEADfix", "TAILfixture" + "+01=="   # in parts: no credential of anyone
+    shown = redact(written.format(head + inside + tail))
+    assert head not in shown and tail not in shown and shown == written.format("•••")
+
+
+@pytest.mark.parametrize("written", ['{"q": "who is the bearer "}', '{"q":"bearer ","n":1}', '["Bearer  ", "x"]', '{"bearer ": 1}', "the bearer ",
+                                     '{"q": "{\\"a\\": \\"bearer \\"}"}'])
+def test_a_text_ending_on_bearer_and_a_blank_holds_no_word_to_mask(written: str) -> None:
+    """Nothing follows it but what closes the JSON around it: masked, the text was no JSON any more."""
+    assert redact(written) == written
+
+
+def test_a_given_call_whose_input_ends_on_bearer_and_a_blank_leaves_as_it_is(linked) -> None:
+    """It names no secret: it was refused as a call this PC could not clean."""
+    server = Server({HIS: (TOOL,)})
+    linked(server)
+    arguments = {"query": "who is the bearer ", "then": ["bearer  "], "after": "stays"}
+    with as_run(HIS).bound():
+        asyncio.run(ServedGateway(listing=AgentToolList()).call_given(TOOL.name, arguments))
+    (_bearer, body), = server.posted
+    assert json.loads(body)["arguments"] == arguments
+    server.server.shutdown()
+
+
+def test_a_long_run_of_backslashes_after_bearer_costs_nothing() -> None:
+    for text in ("bearer " + "\\" * 300_000, "bearer x" + "\\" * 300_000 + "u", "bearer " + "\\u002" * 60_000):
+        began = time.process_time()
+        redact(text)
+        assert time.process_time() - began < 2.0
 
 
 def test_the_list_per_role_says_this_pc_serves_given_tools(linked, tmp_path, monkeypatch) -> None:
