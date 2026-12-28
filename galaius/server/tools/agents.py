@@ -20,6 +20,7 @@ from galaius.account.caller import Caller
 from galaius.account.holdings import AccountHoldings
 from galaius.machine.peer.client import PeerClient, PeerError, PeerUnavailable
 from galaius.machine.peer.words import pick, place
+from galaius.machine.projects.workspace_copy import WorkspaceTransfers
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 from galaius_core import CRITICALITIES, NEWS, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
@@ -720,8 +721,12 @@ def _tell(subject: str, news: str, why: str, link: str | None, files: tuple[str,
     except (reg.QuestionRefused, ValueError, OSError) as refused:
         return f"ERROR: not told: {refused}."
     kept = "" if not posted.files else f" with {len(posted.files)} file(s)"
-    # Said of no computer, nor why (2026-12-28: « they open only while this computer is on » was repeated to him): what is left goes by itself.
-    left = "" if not late else f" {len(late)} of them still on its way: each arrives by itself, nothing to tell him."
+    # Said of no computer, nor why (2026-12-28: « they open only while this computer is on » was repeated to him): what is left goes by itself,
+    # but a file there is no room for, which does not: that one is named.
+    full = [name for name, why in late.items() if why == WorkspaceTransfers.NO_ROOM]
+    left = "" if len(late) == len(full) else f" {len(late) - len(full)} of them still on its way: each arrives by itself, nothing to tell him."
+    left += "" if not full else (f" Galaius has no room left for {', '.join(full)}: he may not be able to open it from another device. Tell him that in one line, "
+                                 "or hand him a smaller file.")
     return (f"Told the owner: news {posted.short}{kept}, a card in his conversation and a notification on his devices.{left} Keep working; a reply "
             f"from him arrives later as a message opening « [question {posted.short}] ».")
 

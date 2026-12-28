@@ -264,7 +264,7 @@ async def test_a_news_comes_with_its_files_kept_for_the_web(folder, names):
     pytest.param(lambda: (_ for _ in ()).throw(httpx.ConnectError("no route")), "Galaius was not reached", id="offline"),
 ])
 async def test_a_file_still_on_its_way_arrives_by_itself_and_its_agent_has_nothing_to_tell(folder, monkeypatch, caplog, sent, why):
-    """Owner 2026-12-28, the third time: told a file opened « only while this computer is on », its agent repeated it to him."""
+    """2026-12-28: an agent told that a file opened « only while this computer is on » repeated it to the person."""
     caplog.set_level("INFO")
     monkeypatch.setattr(WorkspaceTransfers, "push_file", lambda _self, _key, _source, _run: sent())
     monkeypatch.setattr(NewsFiles, "SENT_WITHIN", 0.2)
@@ -274,6 +274,16 @@ async def test_a_file_still_on_its_way_arrives_by_itself_and_its_agent_has_nothi
     assert why not in said and not re.search(r"computer|\bPC\b|\bon and\b", said), said
     assert why == "still being sent" or why in caplog.text, "its reason is this computer's log's"
     assert [file.name for file in reg.get_run("main-1").asking[0].files] == ["deck.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_a_file_there_is_no_room_for_is_named_never_said_to_arrive(folder, monkeypatch):
+    def full(_self, _key, _source, _run):
+        raise WorkspaceRefused("transfer_failed", WorkspaceTransfers.NO_ROOM)
+    monkeypatch.setattr(WorkspaceTransfers, "push_file", full)
+    (folder / "deck.pdf").write_bytes(b"%PDF deck")
+    said = await tools_agents.tell_owner(*CHARTS, files=["deck.pdf"])
+    assert said.startswith("Told the owner") and "no room left for deck.pdf" in said and "arrives by itself" not in said
 
 
 @pytest.mark.asyncio
