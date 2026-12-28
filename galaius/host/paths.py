@@ -27,6 +27,17 @@ class UserPaths:
             return Path.home() / "Library" / "Application Support" / "galaius"
         return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "galaius"
 
+    @classmethod
+    def services(cls) -> Path:
+        """The services a person had installed on this PC: their plans, their programs, the applications they drive
+        (`galaius.machine.services.store`). In no project; an agent's fence shows it empty."""
+        return cls.data().resolve() / "pc-services"
+
+    @classmethod
+    def service_work(cls) -> Path:
+        """The folders those services write in, one per project and service (`galaius.machine.services.work`): theirs alone."""
+        return cls.data().resolve() / "pc-services-work"
+
     #: Where the agent registry lives when set (`agents`).
     AGENTS_OVERRIDE: ClassVar[str] = "GALAIUS_AGENTS_DIR"
 

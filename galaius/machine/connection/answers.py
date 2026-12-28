@@ -21,6 +21,7 @@ from galaius.machine.connection import logs, signing
 from galaius.machine.connection.runs import Runs
 from galaius.machine.connection.files import MachineDataFiles, MachineFiles
 from galaius.desktop.screen.desk import ScreenDesk
+from galaius.machine.services.desk import ServiceDesk
 
 logger = logging.getLogger(__package__)
 
@@ -30,6 +31,8 @@ class Answers(Runs):
 
     #: This computer's screen sessions (`ScreenDesk`), made for the enrollment that first asks.
     _screen_desk: ScreenDesk | None
+    #: This computer's services (`ServiceDesk`): made at the first request about them, it holds the ones at work.
+    _service_desk: ServiceDesk | None
     #: Agent actions already accepted (id -> expiry): each is taken once (`_answer_agent_request`).
     _agent_requests: dict[UUID, datetime]
     #: The answer of each accepted action the server may ask again (`idempotent_feature`), by its id,
@@ -130,7 +133,8 @@ class Answers(Runs):
             if request.machine.id != config.machine_id or request.workspace_id != config.workspace_id:
                 raise PermissionError("agent request targets another machine")
             signing.verify(config, request, "agent request")
-            if request.action:
+            # A request about a service is repeated safely by its desk (a call id is answered once, from its kept answer).
+            if request.action and request.feature != PcFeature.PC_SERVICES:
                 now = datetime.now(UTC)
                 self._agent_requests = {key: until for key, until in self._agent_requests.items() if until > now}
                 self._agent_answers = {key: answer for key, answer in self._agent_answers.items() if key in self._agent_requests}
@@ -166,6 +170,10 @@ class Answers(Runs):
             if request.feature in {PcFeature.PLACES, PcFeature.PLACE_ACCEPT}:
                 answer = await asyncio.to_thread(PlaceDesk(self).answer, request)
                 await self._tell(socket, answer, held)
+                return
+            if request.feature == PcFeature.PC_SERVICES:
+                answer = await asyncio.to_thread(self._services().answer, request)
+                await self._tell(socket, answer, None if request.action else held)
                 return
             if request.feature == PcFeature.SCRIPT_FOLDERS:
                 answer = await asyncio.to_thread(ScriptDesk(self).answer, request)
@@ -206,6 +214,11 @@ class Answers(Runs):
         if answered is not None:
             answered.set_result(answer)
         await self._tell(socket, answer, None if request.action else held)
+
+    def _services(self) -> ServiceDesk:
+        if self._service_desk is None:
+            self._service_desk = ServiceDesk.here()
+        return self._service_desk
 
     def _screen(self, config: MachineConfig) -> ScreenDesk:
         """The screen desk of this enrollment (a re-linked machine gets a new one: its id is in every offer)."""

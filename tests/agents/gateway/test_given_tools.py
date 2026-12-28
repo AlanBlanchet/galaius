@@ -10,7 +10,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -392,3 +392,17 @@ def test_the_list_per_role_says_this_pc_serves_given_tools(linked, tmp_path, mon
     gateway = Server({}).gateway(tmp_path)
     assert gateway.listing().revision == "r" and asked == ["http://server/v1/machines/agent-tools?holders=1&given=1"]
     assert GivenTools().tools == ()
+
+
+def test_a_call_of_a_service_s_tool_names_itself_and_no_other_call_does(linked) -> None:
+    """A tool of a service installed on a PC keeps what it did: the same call sent twice (the server asking again, a pass renewed)
+    must be one call, and two calls of the same words (« undo » twice) two. So each call the agent makes carries an id of its
+    own; a tool of anything else carries none (a server that does not know the field refuses an unknown one)."""
+    of_a_service = TOOL.model_copy(update={"name": "ext__pc__make", "tool": "make", "sends": None, "held": False, "service": "lib." + "ab" * 16})
+    server = Server({HIS: (TOOL, of_a_service)})
+    linked(server)
+    with as_run(HIS).bound():
+        for name in (of_a_service.name, of_a_service.name, TOOL.name):
+            asyncio.run(ServedGateway(listing=GIVING).call_given(name, {"query": "undo"}))
+    first, second, plain = (json.loads(body) for _, body in server.posted)
+    assert UUID(first["call_id"]) != UUID(second["call_id"]) and "call_id" not in plain

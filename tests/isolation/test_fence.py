@@ -20,6 +20,8 @@ from uuid import uuid4
 
 import pytest
 
+from galaius.host.paths import UserPaths
+
 from galaius.agents import providers
 from galaius.agents.providers import CodexProvider
 from galaius.agents.run import _fenced, _galaius_command
@@ -1025,3 +1027,18 @@ def test_a_fence_trial_slow_on_a_loaded_pc_gets_a_second_longer_try(monkeypatch:
         with pytest.raises(fence.FenceTrialUnanswered, match="too busy"):
             asked()
     assert waited == tried
+
+
+def test_a_person_s_installed_services_read_as_empty_inside_whatever_level_opens_a_folder_above_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A service runs a stranger's code only inside its own fence: an agent with a shell, started in a folder that holds galaius's
+    data, would otherwise find the installed program and start it itself, or reach the folder the service writes in (threat read
+    of 2026-12-28). Both read as empty inside an agent's fence; nothing is named when they lie outside what it shows."""
+    work = tmp_path / "wd" / "work"
+    monkeypatch.setenv("XDG_DATA_HOME", str(work / "share"))
+    kept = [UserPaths.services(), UserPaths.service_work()]
+    for folder in kept:
+        folder.mkdir(parents=True)
+    spec = FenceSpec(working_directory=tmp_path / "wd", levels={"work": "write"}, start=work, state=tmp_path / "state")
+    assert set(kept) <= set(spec.build().emptied) and all(folder.is_relative_to(work) for folder in kept)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "elsewhere"))
+    assert not any("pc-services" in str(folder) for folder in spec.build().emptied)

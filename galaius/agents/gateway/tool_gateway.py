@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Self
+from uuid import UUID, uuid4
 
 import anyio
 import httpx
@@ -74,6 +75,9 @@ class GatewayTool(BaseModel):
     #: A stranger's MCP member's tool: served on this PC to a run holding that member alone (`ServedGateway.held`), never in
     #: a run of its role's own list.
     held: bool = False
+    #: The service installed on a PC it is a tool of (`lib.` and 32 hex digits); None: a tool of anything else. Such a tool
+    #: keeps what it did, so each call of it carries an id of its own (`ToolGateway.call`, `call_id`).
+    service: str | None = None
 
 
 class AgentLimit(BaseModel):
@@ -317,11 +321,13 @@ class ToolGateway(BaseModel):
         RunPasses.ahead(run_id, then=given)
 
     def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None, holder: bool = False,
-             given: bool = False) -> str:
-        """`_sent`, sent again with whom the run works for when the server asks (`call_asks`): it did nothing before."""
+             given: bool = False, call_id: UUID | None = None) -> str:
+        """`_sent`, sent again with whom the run works for when the server asks (`call_asks`): it did nothing before. `call_id`:
+        this one call of a service's tool, the same however many times its body is sent: the server runs it once."""
         from galaius.agents.gateway.call_asks import ASKED, HEADER, asks_of   # noqa: PLC0415 — circular, as in `hand_over_files`
 
-        body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id, **({"holder": True} if holder else {}), **({"given": True} if given else {})}
+        body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id, **({"holder": True} if holder else {}), **({"given": True} if given else {}),
+                **({} if call_id is None else {"call_id": str(call_id)})}
         response, answer = self._sent(body, run_id, budget, HEADER)
         if response.status_code == 409 and answer.get("code") == ASKED:
             asks = asks_of(run_id)   # None: it cannot be told here, and the server goes by its own records
@@ -498,7 +504,7 @@ class ServedGateway(BaseModel):
             except (OSError, ValueError) as error:
                 raise Unremoved(f"this run's record cannot be read right now ({type(error).__name__})") from error
             cleaned = without_known_secrets(arguments, leaving_secrets(caller, gateway.connection, () if fence is None else fence.sign_in_files()))
-            return gateway.call(name, cleaned, role=role, run_id=run_id, budget=tool.timeout, given=True)
+            return gateway.call(name, cleaned, role=role, run_id=run_id, budget=tool.timeout, given=True, call_id=uuid4() if tool.service is not None else None)
         try:
             text = await anyio.to_thread.run_sync(leave)
         except Unremoved as error:

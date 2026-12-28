@@ -6,6 +6,7 @@ from typing import Annotated
 from cyclopts import Parameter
 
 from galaius.account.login import LoginError, login as sign_in, logout as sign_out
+from galaius.machine.services.desk import ServiceDesk
 
 
 def login(
@@ -42,9 +43,11 @@ def login(
 
 def logout() -> None:
     """Disconnect this computer: its machine and CLI key are revoked on the server, the background
-    service stops, and its saved credentials are deleted."""
+    service stops, its saved credentials are deleted, and the services installed here for its account are ended and deleted
+    (nobody could ask it to any more)."""
     try:
         sign_out()
     except LoginError as error:
         print(f"galaius logout: {error}", file=sys.stderr)
         raise SystemExit(1) from None
+    ServiceDesk.here().leave()

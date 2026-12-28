@@ -524,6 +524,9 @@ class FenceSpec(BaseModel):
         # A folder set below `read` inside one set at `read` or later: empty inside.
         emptied += [base.joinpath(*split(path)) for path, level in sorted(places.levels.items())
                     if LEVEL_RANK[level] < LEVEL_RANK["read"] and LEVEL_RANK[places.inherited(split(path))] >= LEVEL_RANK["read"]]
+        # The services a person had installed and the folders they write in (galaius's own data): a stranger's code that runs
+        # in its own fence only, never started nor reached from an agent's, whatever level opens a folder above them.
+        emptied += [kept for kept in (UserPaths.services(), UserPaths.service_work()) if kept.is_dir() and any(kept.is_relative_to(bind.target) for bind in binds)]
         if self.scratch is not None:
             binds.append(FenceBind(source=_private(self.scratch), target=self.scratch, writable=True))
         binds += self._tool_state(home)

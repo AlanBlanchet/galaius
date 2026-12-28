@@ -130,6 +130,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         #: File queries being answered (held so the loop does not drop them mid-answer).
         self._queries: set[asyncio.Task] = set()
         self._screen_desk = None
+        self._service_desk = None
         self._agent_requests = {}
         self._agent_answers = {}
         self._answered = Answered()
@@ -383,6 +384,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                                                           "app_language": self.app_language.held()}))
                         if await self._serve(socket, config):
                             self.presence.link = "refused"
+                            self._services().leave()
                             return
                     if self._stop.is_set():
                         return
@@ -410,6 +412,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                         self.presence.link = "refused"
                         logger.error("machine token was revoked or rejected; connection stopped", extra={"machine_id": config.machine_id})
                         print("Machine token was revoked or rejected; connection stopped.", file=sys.stderr)
+                        self._services().leave()   # out of its account, nobody can ask it to: its services end and are deleted here
                         return
                     logger.warning("machine token refused (%d of %d): asking again before stopping", refusals, self.refusal_tries, extra={"machine_id": config.machine_id})
                 self._last_failure = f"the connection closed (code {error.code})"
@@ -426,6 +429,7 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                         self.presence.link = "refused"
                         logger.error("machine token was refused (HTTP %s); connection stopped", error.response.status_code, extra={"machine_id": config.machine_id})
                         print("Machine token was revoked or rejected; connection stopped.", file=sys.stderr)
+                        self._services().leave()   # out of its account, nobody can ask it to: its services end and are deleted here
                         return
                     logger.warning("machine token refused (HTTP %s, %d of %d): asking again before stopping", error.response.status_code, refusals, self.refusal_tries,
                                    extra={"machine_id": config.machine_id})
