@@ -52,6 +52,38 @@ UNHEARD_SECONDS = 6.0
 CLOSED_SECONDS = 45.0
 
 
+#: The longest wait between two looks at messages nothing happened to since the look before (`KeptLooks`).
+LOOK_SECONDS_MAX = 60.0
+
+
+class KeptLooks:
+    """When the messages kept for his editor are looked at again (`EditorConversations.carry_on`: each look starts his CLI):
+    at once when one came, was handed or read, or when a session found closed is due to have its messages opened; else after
+    twice the wait before, up to `LOOK_SECONDS_MAX`."""
+
+    def __init__(self) -> None:
+        #: Since when each session with something kept was found closed (`carry_on`).
+        self.closed: dict[str, float] = {}
+        self._seen: tuple[dict[str, float], frozenset[str]] | None = None
+        self._last, self._wait = 0.0, 0.0
+
+    def due(self, kept: dict[str, float], now: float) -> bool:
+        """`kept`: what is unread now (`editor_hook.unread_files`)."""
+        if not kept and not self.closed:
+            self._seen = None
+            return False
+        seen = dict(kept), frozenset(self.closed)
+        if seen != self._seen:
+            self._seen, self._wait = seen, 0.0
+        elif now - self._last < self._wait and not any(self._last < at + CLOSED_SECONDS <= now for at in self.closed.values()):
+            return False
+        # A message is not judged unheard before `UNHEARD_SECONDS`: a look before that says nothing of it, and is not counted.
+        if not kept or max(kept.values()) + UNHEARD_SECONDS <= now:
+            self._wait = min(max(self._wait * 2, 15.0), LOOK_SECONDS_MAX)
+        self._last = now
+        return True
+
+
 def claude_projects() -> Path:
     """Where the Claude Code of his editor keeps its conversations on this computer, its settings beside it."""
     return Path.home() / ".claude" / "projects"
@@ -441,11 +473,7 @@ class ClaudeEditor(EditorConversations):
         """Kept, or handed to the session and not in its own transcript (`editor_hook.settle`): never read on a hook's word."""
         if run.provider != self.provider.name or not run.provider_session_id:
             return frozenset()
-        try:
-            transcript = self._file(UUID(run.provider_session_id))
-        except (PermissionError, ValueError):
-            transcript = None
-        return editor_hook.settle(self.inbox, run.provider_session_id, transcript)
+        return editor_hook.settle(self.inbox, run.provider_session_id, self._transcript(run.provider_session_id))
 
     def keep_as(self, run: reg.AgentRun, text: str, message_id: str, *, who: str, own: str = "") -> None:
         name = message_id if editor_hook._MESSAGE.fullmatch(message_id) else hashlib.sha256(message_id.encode()).hexdigest()
@@ -468,8 +496,21 @@ class ClaudeEditor(EditorConversations):
         if settings.exists():
             os.utime(settings)
 
+    def _unsettled(self) -> dict[str, float]:
+        """What is kept or handed and still unread (`editor_hook.unread`), what each session's own transcript shows read first
+        (`editor_hook.settle`): nothing else settles a message his open editor was handed while no page reads that conversation."""
+        for session_id in editor_hook.unread(self.inbox):
+            editor_hook.settle(self.inbox, session_id, self._transcript(session_id))
+        return editor_hook.unread(self.inbox)
+
+    def _transcript(self, session_id: str) -> Path | None:
+        try:
+            return self._file(UUID(session_id))
+        except (PermissionError, ValueError):
+            return None
+
     def carry_on(self, closed: dict[str, float], now: float) -> list[str]:
-        waits = editor_hook.unread(self.inbox) if self.agents.continue_conversations and self.inbox.is_dir() else {}
+        waits = self._unsettled() if self.agents.continue_conversations and self.inbox.is_dir() else {}
         for session_id in set(closed) - set(waits):
             del closed[session_id]
         if not any(now - at >= UNHEARD_SECONDS for at in waits.values()):
@@ -494,7 +535,8 @@ class ClaudeEditor(EditorConversations):
     def go_on(self, run: reg.AgentRun) -> list[str]:
         if run.provider != self.provider.name or not run.provider_session_id or not self.inbox.is_dir():
             return []
-        self.waiting(run)   # one its transcript shows is read, whatever became of the hook that handed it
+        # One its transcript shows anywhere is read, whatever became of the hook that handed it: never sent again as a turn.
+        editor_hook.settle(self.inbox, run.provider_session_id, self._transcript(run.provider_session_id), whole=True)
         opened = []
         for message in editor_hook.leave(self.inbox, run.provider_session_id):
             holder = message.run or run.run_id

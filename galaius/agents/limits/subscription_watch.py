@@ -1,7 +1,8 @@
 """The PC runner's watch over its logins' usage: the usage lines each running run pinned to a subscription
 appends are read as they come (caps applied, `registry.subscription_heard`); every login here, each
-program's default one (the owner's own editor sessions') and each subscription's, is asked its usage now
-by its own CLI (`ask`, `AgentProvider.current_usage`); what moved goes to the server (`SubscriptionUsageReport`).
+program's default one (the owner's own editor sessions') and each subscription's, is asked its usage
+by its own CLI (`ask`, `AgentProvider.current_usage`) while something can have moved it (`LoginCheck.due`); what moved goes to
+the server (`SubscriptionUsageReport`).
 
 Its own reader, not the registry's event fold: `registry.append_event` folds a CONVERSATION's events
 only, and the incremental stream mirror runs in the MCP server's loop, not in the runner; and Codex
@@ -11,18 +12,81 @@ import asyncio
 import json
 import threading
 import time
+from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
+from typing import Literal
+from uuid import UUID
 
 from galaius_core import AgentProvider, LoginIdentity, LoginUsage, ShutEntry, SubscriptionUsageReport, UsageWindow
-from pydantic import BaseModel, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr
 
 from galaius.agents import registry as reg
-from galaius.agents.limits import quota
+from galaius.agents.limits import held, quota
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents.transport.events import stream_lines
 from galaius.agents.providers import PROVIDERS, AgentProvider as Program, held_environment
 from galaius.agents.limits.subscriptions import Subscription, SubscriptionRefused
+from galaius.host.file_stamp import FileStamp
+
+#: Which logins one pass asks (`SubscriptionWatch.ask`): `all` of them (a sign-in here just ended), `due` those something can have
+#: moved (the timed pass), `shown` every one not asked within `ASK_SECONDS` (the person looks at their usage now).
+Pass = Literal["all", "due", "shown"]
+#: How often a login in use is asked its usage: 1-2 s, about 1 s of CPU, no model turn each.
+ASK_SECONDS = 120.0
+#: How often one nobody uses on this computer is asked all the same: another computer or the vendor's own app can use its account.
+#: Under the half hour past which a page says when a reading was taken.
+UNUSED_ASK_SECONDS = 1200.0
+#: A login within this many points of a share it is passed over at (`SwitchPolicy.share`) is asked as one in use.
+NEAR_POINTS = 15
+
+
+class LoginCheck(BaseModel):
+    """The last time a login's CLI was asked, and what tells that asking it again could say something else."""
+
+    #: 0: it could not answer, so the next pass asks it once more.
+    at: float
+    #: The stamps of the files its sign-in is kept in (never read), once it answered (a CLI renews its token as it answers):
+    #: moved since, it may be another account.
+    files: tuple[FileStamp | None, ...]
+    #: Which login it is; None: it could not say.
+    identity: LoginIdentity | None
+    #: It is signed in and its CLI names no window for it (a held token, an API key): its runs' own lines say its usage (`heard`).
+    silent: bool
+
+    @staticmethod
+    def stamps(home: Path) -> tuple[FileStamp | None, ...]:
+        return tuple(FileStamp.at(home / name) for name in (*Subscription.CREDENTIALS, held.HELD))
+
+    def same_sign_in(self, files: tuple[FileStamp | None, ...]) -> bool:
+        """Its sign-in is known to be the one asked then; a login kept in no file here (a system keychain) never is."""
+        return any(files) and files == self.files
+
+    def due(self, which: Pass, now: float, files: tuple[FileStamp | None, ...], usage: Collection[UsageWindow], worked: float, stopped: bool,
+            transcripts: Callable[[], Iterable[Path]]) -> bool:
+        """`usage`: its readings; `worked`: when a run was last seen working on it; `stopped`: its vendor said its limit is
+        reached; `transcripts`: its CLI's sessions, listed last, for one written since: his editor's, a terminal's."""
+        if which == "all" or files != self.files or not 0 <= (since := now - self.at) < UNUSED_ASK_SECONDS:   # a clock set back asks again
+            return True
+        if since < ASK_SECONDS:
+            return False
+        if which == "shown":
+            return True
+        return not self.silent and (worked > self.at or self._near(usage, now, stopped) or self._written(transcripts()))
+
+    def _near(self, usage: Collection[UsageWindow], now: float, stopped: bool) -> bool:
+        """A window close to the share its login is passed over at, or one that reopened since. One used up has nothing to say
+        before that; a login `stopped` with none read used up is asked, only a reading ending that stop (`quota.usage_heard`)."""
+        if stopped and all(window.used_percent < 100 for window in usage):
+            return True
+        rule = SwitchPolicy.current(online=False)
+        return any(window.resets_at is not None and self.at < window.resets_at.timestamp() <= now
+                   or window.used_percent < 100 and (share := rule.share(window.window)) is not None and window.used_percent >= share - NEAR_POINTS
+                   for window in usage)
+
+    def _written(self, transcripts: Iterable[Path]) -> bool:
+        return any((stamp := FileStamp.at(path)) is not None and stamp.mtime_ns / 1e9 > self.at for path in transcripts)
 
 
 class LoginReading(BaseModel):
@@ -56,25 +120,34 @@ class SubscriptionWatch(BaseModel):
     """Byte offsets into each file it reads (a run's raw stream, a Codex session record): a line is read once; each
     program's default login's reading (`ask`)."""
 
+    #: Told, from the thread of `heard`, that a run started on a login whose last check is older than one in use gets: the start
+    #: that chose it read an old figure.
+    chosen_listeners: list[Callable[[], None]] = Field(default_factory=list, exclude=True)
     _offsets: dict[Path, int] = PrivateAttr(default_factory=dict)
     _records: dict[str, Path] = PrivateAttr(default_factory=dict)
     _logins: dict[AgentProvider, LoginReading] = PrivateAttr(default_factory=dict)
+    #: Each login's last check, by its program and subscription (None: the default login).
+    _checks: dict[tuple[str, UUID | None], LoginCheck] = PrivateAttr(default_factory=dict)
+    #: When a run was last seen working on each login, and those the last look saw at work (`heard`).
+    _worked: dict[tuple[str, UUID | None], float] = PrivateAttr(default_factory=dict)
+    _working: frozenset[tuple[str, UUID | None]] = PrivateAttr(default=frozenset())
     #: `ask` writes `_logins` on the runner's loop; `report`, `sent` and the program states read it from threads.
     _lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
     #: The shut entries the server last heard from this runner (`SubscriptionUsageReport.shut`); None: none yet on this connection.
     _shut_reported: tuple[ShutEntry, ...] | None = PrivateAttr(default=None)
 
-    async def ask(self, environment: dict[str, str]) -> None:
-        """Each program's default login (`environment`: the system variables), then each subscription in its own folder:
-        its usage and which login it is now as its CLI says (`identity`), one CLI at a time. Not installed: no reading;
-        a CLI that could not answer leaves the last one. A subscription's go to its folder (`Subscription.observe`, as
-        a run's would, `Subscription.identify`)."""
+    async def ask(self, environment: dict[str, str], which: Pass = "all") -> None:
+        """Each program's default login (`environment`: the system variables), then each subscription in its own folder, those
+        of `which`: its usage and which login it is now as its CLI says, one CLI at a time (`_asked`). Not installed: no
+        reading; a CLI that could not answer leaves the last one. A subscription's go to its folder (`Subscription.observe`,
+        as a run's would, `Subscription.identify`)."""
         environment = held_environment(environment)
         for name, provider in PROVIDERS.items():
-            installed = provider.available()
             asked = time.time()
-            usage = await provider.current_usage(environment) if installed else ()
-            identity = await self.identity(provider, environment) if installed else LoginIdentity()
+            answer = await self._asked(provider, None, environment, which, self.login_usage(name)) if provider.available() else ((), LoginIdentity())
+            if answer is None:
+                continue
+            usage, identity = answer
             if usage is not None:
                 await asyncio.to_thread(quota.usage_heard, name, usage, asked=asked)
             with self._lock:
@@ -84,8 +157,10 @@ class SubscriptionWatch(BaseModel):
         for subscription in await asyncio.to_thread(Subscription.all):
             overlaid = held_environment({**environment, **subscription.overlay()})
             asked = time.time()
-            usage = await subscription.program.current_usage(overlaid)
-            identity = await self.identity(subscription.program, overlaid)
+            # Its readings as they were kept, a reopened window's too: that it reopened since the last check is a reason to ask.
+            if (answer := await self._asked(subscription.program, subscription.id, overlaid, which, subscription.state().usage)) is None:
+                continue
+            usage, identity = answer
             if usage is not None and not self.keeps(usage, identity):
                 await asyncio.to_thread(subscription.observe, usage, whole=True)
                 await asyncio.to_thread(quota.usage_heard, subscription.program.name, usage, asked=asked, subscription=subscription.id)
@@ -97,6 +172,38 @@ class SubscriptionWatch(BaseModel):
         from galaius.agents.limits import usage_asks   # circular: usage_asks walks the registry, which imports this module
 
         await usage_asks.read_unread(logins, environment, SwitchPolicy.current(online=False), vendor=False)
+
+    async def _asked(self, provider: Program, subscription: UUID | None, environment: dict[str, str], which: Pass,
+                     usage: tuple[UsageWindow, ...]) -> tuple[tuple[UsageWindow, ...] | None, LoginIdentity | None] | None:
+        """What one login's CLI says now, its usage and which login it is; None: not due (`LoginCheck.due`; `usage`: its
+        readings). Who it is takes starts of its own, so it is asked again only once its sign-in moved. A CLI that could not
+        answer is asked once more at the next pass, then as any other."""
+        login, home, now = (provider.name, subscription), provider.auth_home(environment), time.time()
+        files, last = await asyncio.to_thread(LoginCheck.stamps, home), self._checks.get(login)
+        if last is not None and not await asyncio.to_thread(last.due, which, now, files, usage, self._worked.get(login, 0.0), self._stopped(login),
+                                                            partial(provider.transcripts, home)):
+            return None
+        read = await provider.current_usage(environment)
+        known = last is not None and last.same_sign_in(files) and last.identity is not None and (read != () or last.silent)
+        identity = last.identity if known else await self.identity(provider, environment)
+        again = (read is None or identity is None) and (last is None or last.at > 0)
+        self._checks[login] = LoginCheck(at=0.0 if again else now, files=await asyncio.to_thread(LoginCheck.stamps, home), identity=identity,
+                                         silent=read == () and identity is not None and bool(identity.login))
+        return read, identity
+
+    @staticmethod
+    def _stopped(login: tuple[str, UUID | None]) -> bool:
+        """Its vendor said its usage limit is reached, for every model."""
+        return any((entry.provider, entry.login) == (login[0], str(login[1] or "")) and entry.reason == "limit" and entry.model is None and entry.family is None
+                   for entry in quota.shut_entries())
+
+    def _seen_working(self, logins: frozenset[tuple[str, UUID | None]]) -> None:
+        now = time.time()
+        started, self._working = logins - self._working, logins
+        self._worked.update(dict.fromkeys(logins, now))
+        if any((last := self._checks.get(login)) is not None and now - last.at >= ASK_SECONDS for login in started):
+            for listener in tuple(self.chosen_listeners):
+                listener()
 
     @staticmethod
     def keeps(usage: tuple[UsageWindow, ...] | None, identity: LoginIdentity | None) -> bool:
@@ -123,6 +230,7 @@ class SubscriptionWatch(BaseModel):
         """Every running run's usage lines appended since the last call: a run pinned to a subscription feeds that subscription's
         windows and pools, one on this PC's own login that login's (`login_heard`); a pool at his stop holds its family there."""
         live = reg.running_runs()   # one sweep of the run records (~0.1 s of CPU for 5,600) for both kinds
+        self._seen_working(frozenset((run.provider, run.subscription_id) for run in live))
         running = [run for run in live if run.subscription_id is not None]
         for run in running:
             provider = PROVIDERS[run.provider]

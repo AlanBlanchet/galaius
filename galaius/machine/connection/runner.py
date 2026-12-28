@@ -645,6 +645,8 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
                 self.peer_seal.keep(response)
             elif response.get("type") == "app_language":
                 self.app_language.keep(response.get("language"))
+            elif response.get("type") == "usage_shown":
+                self._usage_shown()
             elif response.get("type") == "peer_switch":
                 PeerSwitch.on(True) if response.get("peer_runs") is True else PeerSwitch.off()
             elif response.get("type") == "peer_reply":
