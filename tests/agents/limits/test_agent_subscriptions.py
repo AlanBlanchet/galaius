@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from galaius_core import AGENT_PROGRAMS, AgentMoveRequest, MachineRef, SubscriptionAllowance, SubscriptionChoice, UsageWindow, SubscriptionChoices, SubscriptionLimits
+from galaius_core import AGENT_PROGRAMS, AgentMoveRequest, LoginIdentity, MachineRef, SubscriptionAllowance, SubscriptionChoice, UsageWindow, SubscriptionChoices, SubscriptionLimits
 
 from galaius.agents import agent_queue, registry as reg
 from galaius.agents.limits import admission, quota
@@ -24,6 +24,7 @@ from galaius.agents.transport.events import AgentEvent
 from galaius.agents.providers import PROVIDERS, ClaudeCodeProvider, program_providers
 from galaius.agents import run as run_module
 from galaius.agents.run import run_agent
+from galaius.agents.limits import subscription_watch as watch_module
 from galaius.agents.limits.subscription_watch import SubscriptionWatch
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionCapped, SubscriptionRefused
 from galaius.host.private_files import PRIVATE_FILES
@@ -745,6 +746,141 @@ def test_each_login_here_says_its_own_usage_and_a_subscriptions_never_mixes_with
     (Path.home() / "signed_out").touch()
     asyncio.run(watch.ask(environment))
     assert (watch.login_usage("claude"), subscription.usage()) == ((), ())
+
+
+def test_a_login_is_asked_again_only_while_something_can_have_moved_its_usage_and_with_one_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each pass started every login's CLI twice, used or not. A timed pass asks a login a run worked on, a session of its folder
+    was written to, close to its share, whose window reopened or whose sign-in moved; one nobody uses, twice an hour. His usage
+    page asks every one not just asked, a sign-in every one, a run starting on one at rest wakes the pass. Who it is, is asked again only once its sign-in moved."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    install_fake_cli(bin_dir, "claude", TESTS / "fixtures" / "agents" / "fake_usage.py")
+    environment = {"PATH": os.pathsep.join((str(bin_dir), str(Path(sys.executable).parent))), "HOME": str(Path.home())}
+    monkeypatch.setenv("PATH", environment["PATH"])
+    login = Subscription.create(uuid4(), "claude")
+    signed = login.folder / ".credentials.json"
+    signed.write_text("{}")
+    watch, clock, started, mute = SubscriptionWatch(), [time.time()], [], []
+    monkeypatch.setattr(watch_module.time, "time", lambda: clock[0])
+    program, usage, identity = type(PROVIDERS["claude"]), type(PROVIDERS["claude"]).current_usage, SubscriptionWatch.identity
+
+    async def used(self, env, **options):
+        if env.get("CLAUDE_CONFIG_DIR") == str(login.folder):
+            started.append("usage")
+        return await usage(self, env, **options)
+
+    async def named(provider, env):
+        if env.get("CLAUDE_CONFIG_DIR") == str(login.folder):
+            started.append("identity")
+        return None if mute else await identity(provider, env)
+    monkeypatch.setattr(program, "current_usage", used)
+    monkeypatch.setattr(SubscriptionWatch, "identity", staticmethod(named))
+
+    def passed(which: str = "due", after: float = 121) -> list[str]:
+        started.clear()
+        clock[0] += after
+        asyncio.run(watch.ask(environment, which))
+        return list(started)
+
+    def reading(percent: float, resets: float) -> None:
+        login.observe((UsageWindow(window="weekly", used_percent=percent, observed_at=datetime.now(UTC), resets_at=datetime.fromtimestamp(clock[0] + resets, UTC)),), whole=True)
+
+    assert passed() == ["usage", "identity"]                       # never asked
+    reading(40, 86400)
+    assert passed() == []                                          # nobody used it since
+    watch._worked["claude", login.id] = clock[0] + 60
+    assert passed() == ["usage"]                                   # a run worked on it: one start
+    reading(40, 86400)
+    session = login.folder / "projects" / "here" / "own.jsonl"
+    session.parent.mkdir(parents=True)
+    session.write_text("{}\n")
+    os.utime(session, (clock[0] + 60, clock[0] + 60))
+    assert passed() == ["usage"]                                   # a session of its folder was written to
+    reading(85, 86400)
+    assert passed() == ["usage"]                                   # close to the share it is passed over at
+    reading(100, 86400)
+    assert passed() == []                                          # used up: nothing new before it reopens
+    reading(100, 60)
+    assert passed() == ["usage"]                                   # it reopened
+    reading(40, 86400)
+    quota.pause_login("claude", "usage_limit", subscription=login.id, until=clock[0] + 86400)
+    assert passed() == ["usage"]                                   # its vendor stopped it, and no reading says so: only one ends that
+    quota.forget_login("claude", subscription=login.id)
+    reading(40, 86400)
+    os.utime(signed, (1, 1))
+    assert passed(after=5) == ["usage", "identity"]                # its sign-in moved: maybe another account
+    reading(40, 86400)
+    assert passed("shown", after=5) == [] and passed("shown") == ["usage"]   # his page is open: never twice in a row
+    assert passed("all", after=5) == ["usage"]                     # a sign-in ended here
+    reading(40, 86400)
+    assert passed() == [] and passed(after=1800) == ["usage"]      # used elsewhere, maybe
+    reading(40, 86400)
+    (Path.home() / "failing").touch()
+    assert passed("all") == ["usage"] == passed() and passed() == []   # it could not answer: once more at the next pass, then as any
+    (Path.home() / "failing").unlink()
+    mute.append(1)
+    os.utime(signed, (2, 2))
+    assert passed() == ["usage", "identity"]                       # who it is could not be said: the same, never at every pass
+    reading(40, 86400)
+    assert passed() == ["usage", "identity"]
+    reading(40, 86400)
+    assert passed() == []
+    mute.clear()
+    (Path.home() / "held").touch()
+    assert passed("all")[:1] == ["usage"]
+    watch._worked["claude", login.id] = clock[0] + 60
+    assert passed() == []                                          # its CLI names no window for it: its runs' own lines do
+    told = []
+    watch.chosen_listeners.append(lambda: told.append(1))
+    clock[0] += 300
+    for _ in range(2):
+        watch._seen_working(frozenset({("claude", login.id)}))
+    assert told == [1]                                             # once, as its first run starts
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_a_run_at_work_has_its_login_asked_at_every_pass_and_the_other_logins_left_at_rest(own: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The PC's own login and a subscription, a real run seen by `heard`: it wakes the pass once, its login alone is asked while it
+    works, then none. A session or a sign-in file written in `~/.claude` (his editor's) has the PC's own asked too."""
+    login, watch, clock, asked = Subscription.create(uuid4(), "claude"), SubscriptionWatch(), [time.time()], []
+    monkeypatch.setattr(watch_module.time, "time", lambda: clock[0])
+    program, folder, home = type(PROVIDERS["claude"]), str(login.folder), Path.home() / ".claude"
+
+    async def usage(self, env, **options):
+        asked.append(env.get("CLAUDE_CONFIG_DIR") != folder)
+        return (UsageWindow(window="weekly", used_percent=40, observed_at=datetime.now(UTC), resets_at=datetime.fromtimestamp(clock[0] + 86400, UTC)),)
+
+    async def identity(provider, env):
+        return LoginIdentity(account="his", login="0" * 16)
+    monkeypatch.setattr(PROVIDERS["codex"].__class__, "available", lambda self: False)
+    monkeypatch.setattr(program, "available", lambda self: True)
+    monkeypatch.setattr(program, "current_usage", usage)
+    monkeypatch.setattr(SubscriptionWatch, "identity", staticmethod(identity))
+
+    def passed() -> list[bool]:
+        asked.clear()
+        clock[0] += 121
+        watch.heard()
+        asyncio.run(watch.ask({"PATH": os.environ["PATH"], "HOME": str(Path.home())}, "due"))
+        return list(asked)
+
+    woken = []
+    watch.chosen_listeners.append(lambda: woken.append(1))
+    assert passed() == [True, False] and passed() == []
+    worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    try:
+        reg.register(run_id=str(uuid4()), pid=worker.pid, provider="claude", name="w",
+                     subscription=None if own else RunSubscription(subscription_id=login.id, limits=SubscriptionLimits()))
+        assert [passed(), passed()] == [[own], [own]] and woken == [1]
+    finally:
+        worker.kill()
+        worker.wait()
+    assert passed() == [] and woken == [1]
+    for name in ("projects/-work/own.jsonl", ".credentials.json"):
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("{}")
+        os.utime(home / name, (clock[0] + 60, clock[0] + 60))
+        assert passed() == [True] and passed() == [], name
 
 
 @pytest.mark.parametrize("entry", ["create", "bound", "launch", "movable"])

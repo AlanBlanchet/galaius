@@ -236,17 +236,25 @@ def ring(inbox: Path, session_id: str) -> bool:
     return True
 
 
-def unread(inbox: Path) -> dict[str, float]:
-    """Each session a message is kept for that no turn of it has read (`settle`), with when the oldest one was kept or handed."""
+def unread_files(inbox: Path) -> dict[str, float]:
+    """The name of each message kept here that no turn of its session has read (`settle`), with when it was kept or handed."""
     found: dict[str, float] = {}
     for path in (path for suffix in (PENDING, READ, LEAVING) for path in inbox.glob(f"*{suffix}")):
-        session_id = path.name.split(".")[0]
         try:
             at = os.lstat(path).st_mtime
         except OSError:
             continue
-        if _SESSION.fullmatch(session_id):
-            found[session_id] = min(at, found.get(session_id, at))
+        if _SESSION.fullmatch(path.name.split(".")[0]):
+            found[path.name] = at
+    return found
+
+
+def unread(inbox: Path) -> dict[str, float]:
+    """Each session such a message is kept for (`unread_files`), with when the oldest one was kept or handed."""
+    found: dict[str, float] = {}
+    for name, at in unread_files(inbox).items():
+        session_id = name.split(".")[0]
+        found[session_id] = min(at, found.get(session_id, at))
     return found
 
 
@@ -377,10 +385,32 @@ def his_messages(text: str) -> tuple[tuple[str, str], ...]:
     return tuple(found)
 
 
-def settle(inbox: Path, session_id: str, transcript: Path | None, *, now: float | None = None) -> frozenset[str]:
+def _holds(transcript: Path | None, end: bytes) -> bool:
+    """Whether `transcript` holds `end` anywhere, read from its end back, a block of `TRANSCRIPT_TAIL` at a time: another thread
+    goes on between two blocks of a long one."""
+    if transcript is None:
+        return False
+    try:
+        with transcript.open("rb") as handle:
+            at, after = os.fstat(handle.fileno()).st_size, b""   # `after`: what follows the block read, for an end cut in two
+            while at > 0:
+                start = max(0, at - TRANSCRIPT_TAIL)
+                handle.seek(start)
+                block = handle.read(at - start) + after
+                if end in block:
+                    return True
+                at, after = start, block[:len(end)]
+    except OSError:
+        pass
+    return False
+
+
+def settle(inbox: Path, session_id: str, transcript: Path | None, *, now: float | None = None, whole: bool = False) -> frozenset[str]:
     """The ids of the messages for `session_id` its agent has not read: still kept, or handed over and not (yet) in the
     session's own `transcript`. One the transcript holds is read: its words are removed from here (`.seen`). One handed
-    `SEEN_WITHIN_SECONDS` ago that it never showed (a hook whose answer was lost) is said unread for good (`.lost`)."""
+    `SEEN_WITHIN_SECONDS` ago that it never showed (a hook whose answer was lost) is said unread for good (`.lost`), its whole
+    transcript searched once first: a long session writes past `TRANSCRIPT_TAIL` before anyone looks. `whole`: searched for
+    each, by a caller about to send again what is unread."""
     if not _SESSION.fullmatch(session_id):
         return frozenset()
     now = time.time() if now is None else now
@@ -399,7 +429,8 @@ def settle(inbox: Path, session_id: str, transcript: Path | None, *, now: float 
             age = now - os.lstat(path).st_mtime
         except OSError:
             continue
-        if _end(_id(path)).encode() in tail:
+        end = _end(_id(path)).encode()
+        if end in tail or (whole or age > SEEN_WITHIN_SECONDS) and _holds(transcript, end):
             _emptied(path, SEEN)
         else:
             unread.add(_id(path))
