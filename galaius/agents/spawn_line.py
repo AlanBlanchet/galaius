@@ -535,6 +535,8 @@ class Spawn(BaseModel):
                 return f"continues names {self.continues[:8]}: only your own run, or an ended {role or 'agent'} of your conversation, is yours to hand off"
             if (elsewhere := own_chain.not_shared(caller.run_id, predecessor)) is not None:
                 return f"continues names {self.continues[:8]}, which {elsewhere}: start a new one without it"
+        if self.for_run is not None and own_chain.route(caller.run_id, self.for_run) is not None:
+            return f"for_run names {self.for_run[:8]}, which works for others too, and you are held to one folder: start it for your own work, without for_run"
         if self.for_run is not None and self.for_run not in here:
             target = reg.get_run(self.for_run)
             if target is None or (target.run_id not in caller.askers and caller.run_id not in target.askers):

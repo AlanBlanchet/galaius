@@ -13,11 +13,14 @@ from galaius.agents import agent_queue, messaging, registry as reg, spawn_line
 from galaius.agents import run as agent_run
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.agents.conversations import ConversationAnswers, ConversationIndex
+from galaius.agents.catalog import relations
+from galaius.agents.gateway import own_chain
 from galaius.agents.gateway.tool_gateway import AgentToolList, ToolGateway
 from galaius.agents.limits import fallback
 from galaius.agents.policy import Policy
 from galaius.agents.providers import provider_for
 from galaius.agents.transport.events import AgentEvent
+from galaius.machine.peer import overflow
 from galaius.server.tools import agents as tools
 from tests.agents.gateway.test_call_asks import Runs
 
@@ -42,7 +45,7 @@ class Team(Runs):
         self.monkeypatch.setattr(ToolGateway, "told", classmethod(lambda cls, *, online: listing), raising=False)
 
     def member(self, role: str, *, under: str | None = None, reads: str = "", done: bool = True, **fields) -> str:
-        run_id = self.launched(agent=role, parent_run_id=under, cwd=str(self.folder), model="m", session_id="s1", agent_ref=REVISION, permission_mode="read_only", **fields)
+        run_id = self.launched(agent=role, parent_run_id=under, cwd=str(self.folder), model="m", session_id="s1", agent_ref=REVISION, permission_mode="read_only", first_word=True, **fields)
         reg._update_fields(run_id, {"provider_session_id": run_id})
         reg.raw_events_path(run_id).write_text("".join(json.dumps(line) + "\n" for line in _turn_lines(run_id, reads or "ok")))
         with reg.events_path(run_id).open("a") as stream:
@@ -90,6 +93,47 @@ def test_nothing_changes_for_the_others_and_for_him(team):
     assert reg.get_run(director).model_dump().get("held_to") is None
     team.limit()
     assert team.sent(artist, director), "held no more"
+
+
+def test_the_one_a_limited_agent_works_for_keeps_its_team_when_it_writes_to_it(team):
+    top = team.member("main")
+    director, artist = team.member("director", under=top, reads=SECRET), team.member("artist", under=top)
+    for said in ({"text": "which size?"}, {"text": "half done", "fyi": True}):
+        team.send(top, artist, **said)
+        assert team.sent(top, director) and own_chain.readable(top) is None and own_chain.not_shared(top, reg.get_run(director)) is None
+        team.end(top)
+
+
+def test_no_run_it_starts_works_for_one_that_read_elsewhere(team):
+    top = team.member("main")
+    director, artist = team.member("director", under=top, reads=SECRET), team.member("artist", under=top)
+    started = spawn_line.Spawn(task="ask it", cwd=str(team.folder), agent="writer", parent_run_id=artist, session_id="s1", for_run=director)
+    assert "one folder" in (started.naming_refusal() or "") and started.model_copy(update={"for_run": top}).naming_refusal() is None
+    mine = team.member("writer", under=artist)
+    assert messaging.queue_message(mine, "ask it", sender=artist, for_run=director).state == "error"
+
+
+def test_a_run_that_took_over_from_one_out_of_the_chain_is_out_too(team):
+    artist, writer = team.member("artist"), team.member("writer", reads=SECRET)
+    mine = team.member("director", under=artist)
+    after = team.member("director", under=artist)
+    assert {mine, after} <= own_chain.chain(artist, own_chain.limits_now(artist)) and relations.succeed(mine, after)
+    assert after in own_chain.chain(artist, own_chain.limits_now(artist)), "it took over what its own chain said"
+    team.send(mine, writer, text=SECRET)
+    assert not {mine, after} & own_chain.chain(artist, own_chain.limits_now(artist)), "its task carries what was written to the one before"
+
+
+def test_another_computer_is_no_way_round(team, monkeypatch):
+    artist, writer = team.member("artist"), team.member("writer")
+    for door in ("_peer_events", "_peer_send", "_peer_spawn"):
+        monkeypatch.setattr(tools, door, lambda *_args: f"read {SECRET}")
+    calls = ((tools.agent_events, {"run_id": str(uuid4())}), (tools.agent_send, {"run_id": str(uuid4()), "message": "hi"}), (tools.agent_spawn, {"task": "t", "agent": "director"}))
+    for caller, held in ((artist, True), (writer, False)):
+        team.acting(caller)
+        for tool, given in calls:
+            assert (SECRET not in asyncio.run(_called(tool, machine="other", **given))) is held
+        why = overflow.why_not(spawn_line.Spawn(task="t", cwd=str(team.folder), agent="director", parent_run_id=caller, session_id="s1"), "director", ("director",))
+        assert ("one folder" in (why or "")) is held
 
 
 def _asks(team, monkeypatch, artist: str, director: str, **said) -> tuple[str, list[str]]:
@@ -199,6 +243,7 @@ def test_an_agent_limited_after_it_read_elsewhere_starts_its_conversation_again(
     team.limit("inside")
     assert SECRET not in fallback._last_report(reg.get_run(artist)), "nor by a run that takes its place before that turn"
     session = _turn(team, monkeypatch, artist)
+    assert SECRET not in fallback._last_report(reg.get_run(artist)), "nor by one that takes its place when that turn never started"
     assert session != artist and reg.get_run(artist).provider_session_id == session
     kept = next((team.folder.parent / ".claude").rglob(f"{session}.jsonl")).read_text()
     assert SECRET not in kept and "starts again" in kept
@@ -219,6 +264,16 @@ def test_an_agent_limited_after_it_read_elsewhere_starts_its_conversation_again(
     assert _turn(team, monkeypatch, writer) == writer
     fresh = team.member("artist")
     assert _turn(team, monkeypatch, fresh) == fresh, "one started under the limit read nothing else"
+
+
+def test_a_conversation_taken_from_another_computer_starts_again(team, monkeypatch):
+    first, session = str(uuid4()), str(uuid4())
+    built = reg.register(run_id=first, pid=None, provider="claude", name="a", task="t", cwd=str(team.folder), agent="artist", provider_session_id=session)
+    moved = reg.carried_in(built, {"went_on_in": {"session": session, "line": 2}, "held_to": {"limits": ["drive inside"], "whole": True}})
+    reg.raw_events_path(first).write_text("".join(json.dumps(line) + "\n" for line in [*_turn_lines(first, SECRET), *_turn_lines(session, "since")]))
+    reg.read_events(first)
+    assert reg.get_run(first).provider_session_id == session, "the one it went on in there"
+    assert moved.held_to is None and _turn(team, monkeypatch, first) not in {first, session}
 
 
 def test_a_cli_that_cannot_leave_what_it_read_takes_no_turn(team, monkeypatch):

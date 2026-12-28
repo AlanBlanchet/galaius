@@ -1,8 +1,8 @@
 """What an agent held to one folder may learn from the other agents of this computer: nothing they read elsewhere.
 
 The server refuses the calls (`call_asks`); a text another agent already read stands in that agent's conversation, on this computer. So a run
-held to a folder (`limits_now`: its role, or the role of anyone it works for now, has an entry in the server's list where its conversation
-is) reaches its own chain alone: itself, and the runs under it held to that folder from their first word, to which nobody outside the chain
+held to a folder (`limits_now`: its role, or the role of whoever it was started for, has an entry in the server's list where its
+conversation is) reaches its own chain alone: itself, and the runs under it held to that folder from their first word, to which nobody outside the chain
 wrote. Asking another agent opens a conversation of its own for it (`route`), and comes back to that one. Those it works for it still
 writes to. Nobody held: nothing here applies, and nothing is read but the list.
 
@@ -35,7 +35,7 @@ class CannotStartAgain(RuntimeError):
 
 
 def _listed(*, online: bool = False) -> Mapping[str, tuple[AgentLimit, ...]]:
-    """By role, whom the person holds: the list kept on this computer, `online` read again first (a turn, a start, a message)."""
+    """By role, whom the person holds: the list kept on this computer, `online` read again first (a turn, a start). A message waits on no server."""
     return ToolGateway.told(online=online).limited or {}
 
 
@@ -60,14 +60,12 @@ def _launched_under(run: reg.AgentRun, listed: Mapping[str, tuple[AgentLimit, ..
     return found
 
 
-def limits_now(run_id: str | None, *, online: bool = False) -> frozenset[str]:
-    """The folders run `run_id` is held to at this moment, its own and those of everyone it works for; empty: none."""
-    from galaius.agents.gateway.call_asks import asks_of   # circular: it reads the relations, which import the launcher
-
-    if run_id is None or not (listed := _listed(online=online)) or (run := reg.get_run(run_id)) is None:
+def limits_now(run_id: str | None) -> frozenset[str]:
+    """The folders run `run_id` is held to, its own and those of whoever it was started for; empty: none. One that a held run writes to
+    is not held by that: a held run writes to its own chain, or to one it works for, who stays free to use the rest of its team."""
+    if run_id is None or not (listed := _listed()) or (run := reg.get_run(run_id)) is None:
         return frozenset()
-    asking = [asker for ask in asks_of(run_id) or () if (asker := reg.get_run(str(ask["run_id"]))) is not None]
-    return _launched_under(run, listed).union(*(_own(asker, listed) for asker in asking))
+    return _launched_under(run, listed)
 
 
 def _under(run: reg.AgentRun, limits: frozenset[str]) -> bool:
@@ -77,8 +75,10 @@ def _under(run: reg.AgentRun, limits: frozenset[str]) -> bool:
 
 def carries_nothing(run: reg.AgentRun) -> bool:
     """What `run` said last was said before it was held as it is now: a run taking its place is not handed it."""
-    limits = _launched_under(run, listed) if (listed := _listed()) else frozenset()
-    return bool(limits) and not _under(run, limits)
+    if not (listed := _listed()) or not (limits := _launched_under(run, listed)):
+        return False
+    since = run.went_on_in   # it left that session, and may have said nothing in the one it went on in
+    return not _under(run, limits) or since is not None and not any(event.kind == "text" for event in reg.events_from(run.run_id, since.line))
 
 
 def held_at_launch(run: reg.AgentRun) -> reg.HeldTo | None:
@@ -90,7 +90,7 @@ def held_at_launch(run: reg.AgentRun) -> reg.HeldTo | None:
 
 def _others_wrote(run_id: str, chain: Iterable[str]) -> bool:
     """Somebody outside `chain` wrote to it, whatever they asked: the person, or an agent not of it. A press that makes it go on says nothing."""
-    from galaius.agents.gateway.call_asks import _read   # circular, as in `limits_now`
+    from galaius.agents.gateway.call_asks import _read   # circular, as in `may_reach`
 
     inside = {*chain, *reg.SYSTEM_SENDERS}
     return any(event.from_run not in inside and event.by != "program" and event.text.strip() not in reg.SYSTEM_BRIEFS for event in _read(run_id).messages.values())
@@ -102,9 +102,16 @@ def chain(run_id: str, limits: frozenset[str]) -> frozenset[str]:
     if (own := reg.get_run(run_id)) is not None:
         tree[run_id] = own
     kept = {each for each, run in tree.items() if _under(run, limits) and run.held_to.whole}
+    # One that took over from another run was handed what that one said.
+    before: dict[str, set[str]] = {}
+    for each, run in tree.items():
+        for one, other in ((run.successor, each), (each, run.relaunched_from.run_id if run.relaunched_from is not None else None)):
+            if one is not None and other is not None:
+                before.setdefault(one, set()).add(other)
     while True:
         # Under a run that is out, a run is out too: it was told what that one knew.
-        out = {each for each in kept if each != run_id and (tree[each].parent_run_id not in kept | {run_id} or _others_wrote(each, kept | {run_id}))}
+        out = {each for each in kept if each != run_id and (tree[each].parent_run_id not in kept | {run_id} or not before.get(each, set()) <= kept | {run_id}
+                                                       or _others_wrote(each, kept | {run_id}))}
         if not out:
             return frozenset(kept)
         kept -= out
@@ -112,7 +119,7 @@ def chain(run_id: str, limits: frozenset[str]) -> frozenset[str]:
 
 def may_reach(caller: str, target: str, limits: frozenset[str]) -> bool:
     """Run `caller`, held to `limits`, may write to run `target`: one of its chain, or one it works for now."""
-    from galaius.agents.gateway.call_asks import asks_of   # circular, as in `limits_now`
+    from galaius.agents.gateway.call_asks import asks_of   # circular: it reads the relations, which import the launcher
 
     run = reg.get_run(caller)
     return target == caller or run is not None and target == run.parent_run_id or target in {ask["run_id"] for ask in asks_of(caller) or ()} or target in chain(caller, limits)
@@ -127,7 +134,7 @@ class Route(NamedTuple):
 
 def route(caller: str | None, target: str) -> Route | None:
     """None: the message goes where it was sent."""
-    if caller is None or not (limits := limits_now(caller, online=True)) or may_reach(caller, target, limits):
+    if caller is None or not (limits := limits_now(caller)) or may_reach(caller, target, limits):
         return None
     role = named.agent if (named := reg.get_run(target)) is not None and named.community is None else None   # a community agent wears its caller's role
     own = [run for each in chain(caller, limits) if (run := reg.get_run(each)) is not None and run.parent_run_id == caller and role is not None and run.agent == role]
@@ -141,6 +148,11 @@ def refusal(caller: str | None, target: str) -> str | None:
     there = f"write to {away.to[:8]}, your own conversation with it" if away.to else \
         f"start one with agent_spawn(agent=\"{away.role}\"): it opens a conversation for your ask alone" if away.role else "ask the agent that started you"
     return f"you are held to one folder, and {target[:8]} works for others too: {there}"
+
+
+def kept_here(caller: str | None) -> str | None:
+    """Why run `caller` places no run on another PC, and reads and writes to none there; None: it may. Only this PC knows its chain."""
+    return "you are held to one folder, and work on this computer only: leave `machine` out" if limits_now(caller) else None
 
 
 def not_shared(caller: str | None, run: reg.AgentRun) -> str | None:

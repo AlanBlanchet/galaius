@@ -1810,7 +1810,8 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
              subscription: RunSubscription | None = None, lends: RunSubscription | None = None, media: tuple[str, ...] = (),
              login: str = "", asked_by: tuple[str, ...] = (),
              inherited_asks: Mapping[str, float] | None = None, community: CommunityAgent | None = None,
-             origin: RunOrigin | None = None, own_task: str = "", beside: str = "") -> AgentRun:
+             origin: RunOrigin | None = None, own_task: str = "", beside: str = "", first_word: bool = False) -> AgentRun:
+    """`first_word`: its session begins with this very start, so all of it is made under what the person holds it to now."""
     provider_impl = PROVIDERS.get(provider)
     definition = definition_path
     if definition is None and agent_ref is None:
@@ -1828,7 +1829,7 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
                    lifecycle_token=secrets.token_hex(16),
                    started_at=time.time())
     from galaius.agents.gateway import own_chain   # noqa: PLC0415 — circular: it reads this module
-    if (held_to := own_chain.held_at_launch(run)) is not None:
+    if first_word and (held_to := own_chain.held_at_launch(run)) is not None:
         run = run.model_copy(update={"held_to": held_to})
     _write(run)
     if AccountHoldings().others(run.session_id):   # asked once it is on record: a sign-out either finds it there and stops it, or is seen here
@@ -2430,8 +2431,11 @@ def leaving(run_id: str) -> AgentRun | None:
 
 def carried_in(built: AgentRun, sent: Mapping[str, object]) -> AgentRun:
     """Run `built` (registered here from the server's facts and this PC's settings) with what its conversation shows
-    taken from `sent`, the sending PC's record (`CARRIED_SHOWN`), saved."""
-    run = AgentRun.model_validate({**built.model_dump(mode="json"), **{key: sent[key] for key in CARRIED_SHOWN if key in sent}})
+    taken from `sent`, the sending PC's record (`CARRIED_SHOWN`), saved; and that the session it was carried with is one it went on in,
+    leaving the first its stream names."""
+    went_on = sent.get("went_on_in")
+    kept = {"went_on_in": went_on} if isinstance(went_on, dict) and went_on.get("session") == built.provider_session_id else {}
+    run = AgentRun.model_validate({**built.model_dump(mode="json"), **{key: sent[key] for key in CARRIED_SHOWN if key in sent}, **kept})
     save_run(run)
     return run
 

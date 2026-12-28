@@ -69,6 +69,11 @@ def _peer(machine: str):
     return client, pick(client.fleet(), machine)
 
 
+def _kept_here() -> str | None:
+    """The refusal of `machine` to an agent the person holds to one folder (`own_chain.kept_here`)."""
+    return None if (why := own_chain.kept_here(messaging.asking_run())) is None else f"ERROR: {why}."
+
+
 def _peer_said(action) -> str:
     try:
         return action()
@@ -240,6 +245,8 @@ async def agent_spawn(
     if refused is not None:
         return f"ERROR: {refused}"
     if machine is not None:
+        if (kept := await asyncio.to_thread(_kept_here)) is not None:
+            return kept
         return await asyncio.to_thread(_peer_spawn, machine, project, task, agent, provider, model, permission_mode, cwd)
     try:
         prov = provider_for(provider) if provider is not None else None
@@ -453,6 +460,8 @@ def _fenced_team() -> tuple[str, frozenset[str]] | None:
 def agent_events(run_id: str, limit: int = 20, machine: str | None = None) -> str:
     """What an agent has actually been doing — its most recent events, oldest first. `machine`: a run you placed on another of the person's PCs (agent_spawn(machine=...))."""
     if machine is not None:
+        if (kept := _kept_here()) is not None:
+            return kept
         return _peer_events(machine, run_id, limit)
     resolved = reg.resolve_run_id(run_id) or run_id
     try:
@@ -564,6 +573,8 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
         the placing agent reads its events.
     """
     if machine is not None:
+        if (kept := await asyncio.to_thread(_kept_here)) is not None:
+            return kept
         return await asyncio.to_thread(_peer_send, machine, run_id, message, tuple(files or ()))
     sent = await asyncio.to_thread(_deliver, run_id, message, fyi, tuple(files or ()))
     if isinstance(sent, own_chain.Route):

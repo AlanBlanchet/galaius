@@ -2492,7 +2492,7 @@ async def run_agent(
             provider_session_id=vendor_session if candidate_provider.session_is_run else None,
             agent_ref=selected_ref, revision_chosen=revision_chosen, definition_path=definition_path, fence=candidate_fence, subscription=candidate_pin,
             lends=pinned if candidate.provider in keys else None, media=shown,
-            login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task, beside=beside,
+            login=login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task, beside=beside, first_word=True,
         )
         RunPasses.ahead(run_id)
         if registered is not None and named:
@@ -2582,7 +2582,7 @@ async def run_agent(
         candidates=candidates, skipped=tuple(skipped), denied_tools=denied_tools, served_tools=served_tools(provider, allowed_tools),
         provider_session_id=provider.session_named(run_id),
         agent_ref=selected_ref, revision_chosen=revision_chosen, definition_path=definition_path, fence=fence, subscription=pinned, lends=lends, media=shown,
-        login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task, beside=beside,
+        login=chosen_login, asked_by=asked_by, inherited_asks=inherited_asks, community=community, origin=origin, own_task=own_task, beside=beside, first_word=True,
     )
     if (passed := _passed_for_a_limit(candidates, skipped, chosen_index)) is not None:
         with reg.record_lock(run_id):

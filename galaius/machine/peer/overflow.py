@@ -28,6 +28,7 @@ from pydantic import BaseModel, ValidationError
 
 from galaius.agents import messaging
 from galaius.agents import registry as reg
+from galaius.agents.gateway import own_chain
 from galaius.agents.spawn_line import Admission, Place, Spawn, SpawnLine
 from galaius.config.settings import Config
 from galaius.host.paths import UserPaths
@@ -123,6 +124,8 @@ def why_not(spawn: Spawn, role: str | None, roles: tuple[str, ...]) -> str | Non
         return "a provider or model is named: another PC runs the model its rule picks"
     if spawn.permission_mode is not None and spawn.permission_mode not in AGENT_TOUCH_SCOPES:
         return f"permission mode {spawn.permission_mode} exists on this PC only"
+    if own_chain.kept_here(spawn.parent_run_id) is not None:
+        return "its asker is held to one folder, and only this PC knows which conversations are its own"
     if spawn.continues or spawn.community is not None or spawn.fence is not None or spawn.image_paths or spawn.for_run:
         return "it continues a run, hands files or is asked for another run of this PC"
     return None
