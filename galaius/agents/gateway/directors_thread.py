@@ -28,6 +28,7 @@ from galaius.lazy import deferred
 if TYPE_CHECKING:
     from galaius.agents.messaging import Asker
     from galaius.agents.policy import Policy
+    from galaius.agents.registry import AgentRun
 
 #: What reads this module as it loads, read at its first use.
 direction = deferred("galaius.agents.gateway.direction")
@@ -131,9 +132,9 @@ class DirectorsThread(BaseModel):
             raise Unreached(f"the directors' thread could not be reached ({str(error)[:160] or type(error).__name__})") from error
 
     @classmethod
-    def read(cls, run_id: str | None, project: UUID | None = None, *, seconds: float = SECONDS) -> Self:
-        """As run `run_id` finds it now. `project`: the one its start named, for a run its server does not know yet."""
-        run = reg.get_run(run_id) if run_id is not None else None
+    def read(cls, run: "AgentRun | str | None", project: UUID | None = None, *, seconds: float = SECONDS) -> Self:
+        """As `run` finds it now: its record, or its id. `project`: the one its start named, for a run its server does not know yet."""
+        run = reg.get_run(run) if isinstance(run, str) else run
         if run is None:
             return cls()
         answer = cls.sent("GET", run.run_id, proven=False, seconds=seconds, project=None if project is None else str(project), role=run.agent, conversation=reg.conversation_of(run.parent_run_id or run.run_id))
@@ -147,9 +148,10 @@ class DirectorsThread(BaseModel):
             raise Unreached("the directors' thread is not one this galaius reads") from error
 
     @classmethod
-    def said(cls, run_id: str, project: UUID | None = None) -> str:
-        """What the card of a turn of run `run_id` says of it: what that run has not read; "" when nothing is new."""
-        found, shown = cls.read(run_id, project), cls._shown.setdefault(run_id, {})
+    def said(cls, run: "AgentRun", project: UUID | None = None) -> str:
+        """What the card of a turn of `run` says of it: what that run has not read; "" when nothing is new. From the record handed in: a first
+        turn's card is drawn before it can be read back."""
+        found, shown = cls.read(run, project), cls._shown.setdefault(run.run_id, {})
         said = []
         for each in found.projects:
             shown[each.id] = each.last

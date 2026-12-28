@@ -37,13 +37,14 @@ class Server:
         self.calls: list[tuple[str, str, str, dict | None]] = []
         self.unread: list[str] = []
         self.down = self.none = self.shared = False
+        self.starting = SimpleNamespace(agent=None)
 
     def sent(self, method: str, run_id: str, path: str = "", *, body: dict | None = None, proven: bool = True, **params) -> httpx.Response:
         self.calls.append((method, run_id, path, body))
         if self.down:
             raise Unreached("down")
         if method == "GET":
-            role = (reg.get_run(run_id) or SimpleNamespace(agent=None)).agent
+            role = (reg.get_run(run_id) or self.starting).agent
             assert params["role"] == role and params["conversation"] == HEAD, "a run the server does not know yet is told by its PC"
             asks = [] if self.none else [{key: value for key, value in ask.items() if key != "owner"} for ask in self.asks.values() if ask["owner"] == role]
             project = {"id": PROJECT, "name": "Shop", "may_write": not self.shared, "unread": self.unread, "older": 3 if self.unread else 0, "last": len(self.unread)}
@@ -263,6 +264,16 @@ def test_a_director_reads_what_is_new_at_its_start_and_with_a_message_and_it_is_
     register_run(engineer := str(uuid.uuid4()), agent="backend-engineer", parent_run_id=OWNER)
     calls = len(thread.server.calls)
     assert "directors' thread" not in relations.card(reg.get_run(engineer), mid_turn=mid_turn) and len(thread.server.calls) == calls
+
+
+def test_a_director_reads_the_thread_on_the_very_card_it_starts_on(thread, monkeypatch):
+    """That card is drawn before its run has a record: it read nothing, and one started after a decision went against it."""
+    monkeypatch.setattr(AgentCatalog, "active", classmethod(lambda cls: None))
+    monkeypatch.setattr("galaius.agents.run.load_policy", _policy)
+    thread.server.unread = ["5. 2026-12-28 Finance-director, decided, on 4: Non, on garde."]
+    starting = reg.AgentRun(run_id=str(uuid.uuid4()), provider="claude", name="", agent="legal-director", task="Write the terms", parent_run_id=HEAD, started_at=0.0)
+    thread.server.starting = starting
+    assert reg.get_run(starting.run_id) is None and "decided, on 4: Non, on garde." in relations.card(starting)
 
 
 @pytest.mark.parametrize(("state", "is_over"), [("at_work", False), ("ended", True), ("message_waiting", False), ("in_line", False), ("gone", True)])

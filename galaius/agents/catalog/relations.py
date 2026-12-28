@@ -781,7 +781,7 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None =
             lines.append(recalled)
         # Read once, as the turn starts. The team is asked of the conversation's top run: the one the server knows first.
         # What it has not read of the directors' thread, with a message as well: it is read before it goes on.
-        thread = (lambda: DirectorsThread.said(run.run_id, project_id)) if coordinates or _directs(run.agent) else None
+        thread = (lambda: DirectorsThread.said(run, project_id)) if coordinates or _directs(run.agent) else None
         if facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id, his=bool(words) and not mid_turn, thread=thread,
                                      team=None if mid_turn else lambda: ProjectTeams.read(top, project_id).said(None if coordinates else run.agent)):
             lines.append(facts)
