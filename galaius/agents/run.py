@@ -46,7 +46,7 @@ from galaius.agents.catalog import relations
 from galaius.agents import run_folder
 from galaius.agents.gateway.tool_gateway import ToolGateway
 from galaius.agents.catalog.entries import AgentCatalog
-from galaius.agents.catalog.connection import RoleAbsent
+from galaius.agents.catalog.connection import CatalogConnection, RoleAbsent
 from galaius.agents.catalog import community as community_agents
 from galaius.agents.catalog.community import LENT_TOOLS, REQUEST_TOOL, CommunityAgent
 from galaius.agents.limits.ceiling import contained, settled_config
@@ -1841,8 +1841,21 @@ def launch_pin(policy: Policy, agent: str | None, *, reference: AgentRevisionRef
 def resolve_role(policy: Policy, agent: str | None, *, reference: AgentRevisionRef | None, parent: str | None,
                  delegate: str | None) -> tuple[Policy, str, AgentRevisionRef | None]:
     """The policy, role and catalog revision a launch runs as (`Policy.for_launch`), its parent the run
-    `parent` (`_parent_pin`)."""
-    policy, role = policy.for_launch(agent, reference=reference, parent=_parent_pin(policy, parent, delegate), capability=delegate)
+    `parent` (`_parent_pin`). A role absent from the catalog this process holds is looked for once in the
+    server's own: an agent made a moment ago is not in it before the next renewal (`CatalogConnection.renew_every`)."""
+    def chosen(held: Policy) -> tuple[Policy, str]:
+        return held.for_launch(agent, reference=reference, parent=_parent_pin(held, parent, delegate), capability=delegate)
+
+    try:
+        policy, role = chosen(policy)
+    except RoleAbsent:
+        if policy.catalog is None:
+            raise
+        with CatalogConnection.renewing():
+            fresh = load_policy()
+        if fresh.catalog is None or fresh.catalog.snapshot.cursor == policy.catalog.snapshot.cursor:
+            raise
+        policy, role = chosen(fresh)
     if not role:
         raise ModelUnavailable(sentence="Choose a named agent role; anonymous delegation bypasses role criteria")
     if policy.catalog is None:
