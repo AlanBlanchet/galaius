@@ -304,14 +304,19 @@ class WorkspaceTransfers(BaseModel):
             for target in made:
                 target.unlink(missing_ok=True)
 
-    def push_file(self, key: str, source: Path) -> None:
-        """The file at `source` put in the server's relay under `key` (`FILE_RELAY_PART_ROUTE`): what another PC of the company then pulls. A refusal
-        (the link's hourly limit, too large) raises at once, naming it."""
+    #: Why the server took no file, when the next one may still go (`push_file`).
+    NO_ROOM: ClassVar[str] = "the server has no room for this file"
+
+    def push_file(self, key: str, source: Path, run: str | None = None) -> None:
+        """The file at `source` put in the server's relay under `key` (`FILE_RELAY_PART_ROUTE`): what another PC of the company then pulls, or what
+        run `run` of this one made, opened from there. A refusal (the link's hourly limit, too large) raises at once, naming it."""
         with source.open("rb") as stream:
-            response = httpx.put(self.endpoint(FILE_RELAY_PART_ROUTE.format(key=key)), headers=self.headers, content=stream,
+            response = httpx.put(self.endpoint(FILE_RELAY_PART_ROUTE.format(key=key)), params={"run": run} if run is not None else None, headers=self.headers, content=stream,
                                  timeout=httpx.Timeout(self.timeout, read=self.timeout + self.LEAVES))
         if response.status_code == 429:
             raise WorkspaceRefused("transfer_failed", "this PC's link carried its hourly limit of bytes: the file waits for the hour to move on")
+        if response.status_code == 413:
+            raise WorkspaceRefused("transfer_failed", self.NO_ROOM)
         if response.is_error:
             raise WorkspaceRefused("transfer_failed", f"the server refused the file (HTTP {response.status_code})")
 

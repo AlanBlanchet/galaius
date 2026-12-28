@@ -45,7 +45,7 @@ class PassServer:
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 bearer = self.headers["authorization"].removeprefix("Bearer ")
-                status, answer = (fake.bind(body, bearer, self.headers[RunPasses.PARENT]) if self.path == RunPasses.ROUTE else fake.call(bearer))
+                status, answer = (fake.bind(body, bearer, self.headers[RunPasses.PARENT], self.headers["x-galaius-parent-run"]) if self.path == RunPasses.ROUTE else fake.call(bearer))
                 payload = json.dumps(answer).encode()
                 self.send_response(status)
                 self.send_header("content-length", str(len(payload)))
@@ -59,13 +59,13 @@ class PassServer:
         self.asleep -= 1
         return self.asleep >= 0
 
-    def bind(self, body: dict, bearer: str, parent: str | None) -> tuple[int, dict]:
+    def bind(self, body: dict, bearer: str, parent: str | None, parent_run: str | None) -> tuple[int, dict]:
         if self._asleep() or body["run_id"] in self.over:
             return 409, {"code": RunPasses.NOT_LIVE}
         if self.refusing is not None:
             return self.refusing, {}
         assert bearer == PC_TOKEN
-        row = {**body, "parent": self.run_of(parent) if parent else None}
+        row = {**body, "parent": self.run_of(parent) if parent else None, "parent_run": parent_run}
         kept = self.bound.setdefault(body["run_id"], row)
         return (200, {}) if kept["pass_sha256"] == body["pass_sha256"] else (409, {"code": "pass_taken"})
 
@@ -206,6 +206,9 @@ def test_a_run_whose_parent_is_over_calls_as_itself(server, monkeypatch, above, 
     reg.save_run(reg.get_run(parent).model_copy(update={"status": above}))
     assert called(child, monkeypatch) == f"called as {child}"
     assert server.bound[child]["parent"] == (parent if passed else None), "no pass shown: the server's own record names the chain"
+    assert (server.bound[child]["parent_run"], server.bound[parent]["parent_run"] if passed else grandparent) == (parent, grandparent), "named all the same: it can only close"
+    editor = started("researcher", str(uuid4()))
+    assert called(editor, monkeypatch) and server.bound[editor]["parent_run"] is None, "a launcher with no record here is no run"
 
 
 def test_a_conversation_the_person_began_has_a_pass_of_its_own(server, monkeypatch):
