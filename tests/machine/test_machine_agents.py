@@ -39,7 +39,7 @@ from galaius.agents import registry as reg
 from galaius.agents.host import ConversationRefused
 from galaius.agents.run import ModelUnavailable
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionRefused
-from galaius.machine.editors import ClaudeEditor
+from galaius.machine.editors import ClaudeEditor, KeptLooks
 from galaius.machine.agents import LISTED_RUNS, NO_REPLAY, OLDER_RUNS, LogRing, MachineAgents, MachineSessions, interaction_digest
 from galaius.machine.editors import EditorConversations
 from galaius.machine import web_runs
@@ -1249,6 +1249,48 @@ def test_a_kept_message_wakes_a_session_at_rest_and_goes_on_here_once_its_editor
     agent_queue.mark(run, agent_queue.items(run)[1].id, "replied", error=agent_queue.KEPT_THERE)
     assert agent_queue.queue_kept(run, str(third.request_id), typed=True, own="") and [item.state for item in agent_queue.items(run)] == ["replied", "pending"]
     assert editor.carry_on(closed, now + 300) == [] and [event.text for event in reg.read_messages(run)] == ["one", "two", "three"]
+
+
+def test_a_message_his_open_editor_read_is_settled_by_the_clients_own_pass_which_then_starts_nothing(
+        base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _no_live_claude: list[dict]) -> None:
+    """Four messages handed to an open session stayed « handed » for days, its CLI started every 10 s for them: only a page
+    reading that conversation settled them. The pass settles them, however far back a long session wrote them."""
+    agents = _agents(base, tmp_path, continue_conversations=True).model_copy(update={"editor_projects": tmp_path / "projects"})
+    path, session = _editor(tmp_path, base, base / "project")
+    editor = next(kind for kind in EditorConversations.every(agents) if kind.provider.name == "claude")
+    _no_live_claude.append({"pid": 4242, "sessionId": str(session), "status": "busy"})
+    monkeypatch.setattr(editor_hook, "TRANSCRIPT_TAIL", 64)
+    starts = []
+    monkeypatch.setattr(ClaudeCodeProvider, "live_sessions", lambda self: starts.append(1) or _no_live_claude)
+    editor_hook.keep(editor.inbox, str(session), "far", "read long ago")
+    editor_hook.keep(editor.inbox, str(session), "gone", "its hook's answer was lost")
+    far, gone = editor_hook.take(editor.inbox, str(session))
+    with path.open("a") as transcript:
+        transcript.write(json.dumps({"content": editor_hook.handed([far])}) + "\n" + json.dumps({"content": "x" * 500}) + "\n")
+    handed = time.time() - editor_hook.SEEN_WITHIN_SECONDS - 60
+    for file in editor.inbox.glob(f"*{editor_hook.READ}"):
+        os.utime(file, (handed, handed))
+    assert editor.carry_on({}, time.time()) == [] and starts == []
+    assert [file.name.split(".")[2:] for file in sorted(editor.inbox.glob("*.*.*.*"))] == [["far", "seen"], ["gone", "lost"]]
+    # Read minutes ago, far back already, and its editor closes: never sent again as a turn.
+    editor_hook.keep(editor.inbox, str(session), "just", "read just now")
+    with path.open("a") as transcript:
+        transcript.write(json.dumps({"content": editor_hook.handed(editor_hook.take(editor.inbox, str(session)))}) + "\n" + json.dumps({"content": "x" * 500}) + "\n")
+    run = reg.AgentRun(run_id=str(uuid4()), provider="claude", name="r", cwd=str(tmp_path), started_at=1.0, provider_session_id=str(session))
+    assert editor.go_on(run) == [] and not editor_hook.unread(editor.inbox)
+
+
+def test_looks_at_a_kept_message_nothing_happens_to_are_spaced_and_one_that_moved_is_looked_at_again_at_once() -> None:
+    looks, kept = KeptLooks(), {"one": 0.0}
+    at = [now for now in range(10, 610, 10) if looks.due(kept, float(now))]
+    assert at[:4] == [10, 30, 60, 120] and len(at) == 12                       # one a minute at most, of 60 passes
+    assert looks.due({**kept, "two": 611.0}, 612.0) and looks.due({**kept, "two": 611.0}, 622.0)   # new: again once it can be unheard
+    assert not looks.due({**kept, "two": 611.0}, 632.0)
+    looks.closed["session"] = 640.0
+    assert looks.due({**kept, "two": 611.0}, 642.0) and not looks.due({**kept, "two": 611.0}, 652.0)
+    assert [now for now in range(662, 702, 10) if looks.due({**kept, "two": 611.0}, float(now))] == [662, 692]   # its messages are due at 685
+    looks.closed.clear()
+    assert not looks.due({}, 1000.0)
 
 
 def test_words_sent_after_his_editor_closed_go_behind_those_still_waiting_for_it(

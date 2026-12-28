@@ -6,6 +6,12 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A computer at rest starts fewer programs. A login's program was started two or three times every two minutes to read its usage, used or not: it is
+  now asked once, while something can have moved that usage (a run or a session working on it, a limit close or just reopened, a sign-in changed there);
+  every 20 minutes otherwise, and at once when the person opens their usage page (`usage_shown`) or a run starts on a login at rest.
+- A message read by a conversation open in the editor is settled as read by the computer itself, however far back the conversation holds it: until a page
+  looked at that conversation, Claude Code was started every 10 seconds for it, and one read far back could be said unread, or sent again once the editor
+  closed. A message that still waits is looked at less and less often, once a minute at most, and at once when anything about it moves.
 - A « Bearer » value named in what an agent sends a given tool, or in a line shown on the web, is hidden whether it is written in quotes or not, and the text around it stays whole: a call naming one was refused as one this computer could not clean. It is hidden whole where a JSON writer put a backslash inside it (before a slash, a plus or an equals sign): what followed stayed readable. A text ending on the word « bearer » holds nothing to hide and is no longer refused.
 - When a key and the file that holds it are both secrets of this computer, nothing of the file stays readable where a command printed it: the key was masked first and the rest of the file was left. A text nested too deep to be read as JSON no longer makes a step fail to open.
 - A secret that is JSON itself (a service account's file kept in a variable) no longer shows where a command printed it whole: a step opened from the web left it readable when the output was that JSON and nothing else.

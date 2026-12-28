@@ -2,12 +2,14 @@
 
 import asyncio
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 import websockets
 from galaius.agents.turns.handback import EndWatch, SilenceWatch
 from galaius.agents.turns.reviews import TurnReviewWatch
 from galaius.config.settings import Config
-from galaius.agents.limits.subscription_watch import SubscriptionWatch
+from galaius.agents.limits.subscription_watch import ASK_SECONDS, Pass, SubscriptionWatch
 from galaius.agents import registry as reg
 import logging
 
@@ -16,7 +18,7 @@ from galaius.machine.connection import logs
 from galaius.machine.connection.config import MachineConfig
 from galaius.machine.connection.faults import EnrollmentChanged
 from galaius.machine.connection.runs import Runs
-from galaius.machine.editors import claude_projects, inbox_beside
+from galaius.machine.editors import KeptLooks, claude_projects, inbox_beside
 
 logger = logging.getLogger(__package__)
 
@@ -33,11 +35,12 @@ class Watches(Runs):
     #: the records that moved (~0.15 s for ~5,000); at `settle_seconds` a finished agent's report waited up to a minute
     #: before its coordinator could answer the person.
     handback_seconds = 10
-    #: How often, while connected, each login here is asked its usage by its own CLI (`SubscriptionWatch.ask`: 1-2 s,
-    #: about 1 s of CPU, no model turn each).
-    usage_ask_seconds = 120
+    #: How often, while connected, the logins in use here are asked their usage by their own CLI (`SubscriptionWatch.ask`).
+    usage_ask_seconds = ASK_SECONDS
     #: What watches this PC's logins' usage.
     _subscriptions: SubscriptionWatch
+    #: Called when the server says the person looks at their logins' usage now (`_ask_usage`).
+    _usage_shown: Callable[[], None] = staticmethod(lambda: None)
 
     async def _follow_up(self, config: MachineConfig) -> None:
         """At start: the messages to web runs a former runner left queued go to their dispatchers,
@@ -81,30 +84,42 @@ class Watches(Runs):
             await asyncio.sleep(self.subscription_seconds)
 
     async def _ask_usage(self) -> None:
-        """Every `usage_ask_seconds` while connected, and at once after a sign-in here ends signed in
-        (`AgentPrograms.signed_in`), each login's usage as its CLI says (`SubscriptionWatch.ask`; reported within
-        `subscription_seconds`); a failed pass is tried again next time."""
-        wanted, loop = asyncio.Event(), asyncio.get_running_loop()
+        """Every `usage_ask_seconds` while connected, the usage its CLI says of each login something can have moved
+        (`SubscriptionWatch.ask`; reported within `subscription_seconds`); at once every login's after a sign-in here ends signed
+        in (`AgentPrograms.signed_in`), every one not just asked when the person looks at their usage (`_usage_shown`), and the
+        one a run starts on after a rest (`SubscriptionWatch.chosen_listeners`). A failed pass is tried again next time."""
+        wanted, loop, which = asyncio.Event(), asyncio.get_running_loop(), "due"
 
-        def signed_in() -> None:  # the sign-in's own thread; a connection already gone asks at its next one
+        def want(kind: Pass) -> None:
+            nonlocal which
+            which = kind if which == "due" or kind == "all" else which   # never less than what is already wanted
+            wanted.set()
+
+        def told(kind: Pass) -> None:  # from another thread; a connection already gone asks at its next one
             try:
-                loop.call_soon_threadsafe(wanted.set)
+                loop.call_soon_threadsafe(want, kind)
             except RuntimeError:
                 pass
+        signed_in, chosen = partial(told, "all"), partial(told, "due")
+        self._subscriptions.chosen_listeners.append(chosen)
         self.programs.signed_in_listeners.append(signed_in)
+        self._usage_shown = lambda: want("shown")
         try:
             while True:
+                now, which = which, "due"
+                wanted.clear()
                 try:
-                    await self._subscriptions.ask(self.programs.environment)
+                    await self._subscriptions.ask(self.programs.environment, now)
                 except Exception:  # never the connection's end: the next pass asks again
                     logger.exception("asking the logins' usage failed")
                 try:
                     await asyncio.wait_for(wanted.wait(), self.usage_ask_seconds)
                 except TimeoutError:
                     pass
-                wanted.clear()
         finally:  # this connection's own: the next one listens for itself
             self.programs.signed_in_listeners.remove(signed_in)
+            self._subscriptions.chosen_listeners.remove(chosen)
+            self._usage_shown = lambda: None
 
     async def _report_usage(self, socket) -> None:
         """Every `subscription_seconds` while connected, the subscriptions whose usage moved enough
@@ -140,11 +155,11 @@ class Watches(Runs):
     async def _hand_back(self, config: MachineConfig) -> None:
         """Every `handback_seconds`, resume each parent whose last pending agent ended since (`handback.EndWatch`), and look
         again at the messages kept for his editor that it has not read (`EditorConversations.carry_on`)."""
-        watch, closed = await asyncio.to_thread(EndWatch), {}
+        watch, looks = await asyncio.to_thread(EndWatch), KeptLooks()
         while True:
             await asyncio.sleep(self.handback_seconds)
             try:
-                for run_id in await asyncio.to_thread(self._carry_on, config, closed):
+                for run_id in await asyncio.to_thread(self._carry_on, config, looks):
                     logger.info("run %s opens a turn on a message its editor closed without reading", run_id[:8])
             except EnrollmentChanged:
                 pass  # the connection loop reconnects with the new enrollment; the next pass reads it
@@ -159,11 +174,11 @@ class Watches(Runs):
             except Exception:  # one unreadable record never stops the watch
                 logger.exception("handing agents' reports back failed")
 
-    def _carry_on(self, config: MachineConfig, closed: dict[str, float]) -> list[str]:
-        if not closed and not editor_hook.unread(inbox_beside(claude_projects())):
-            return []   # nothing kept, as nearly always: one folder listed, nothing else read
+    def _carry_on(self, config: MachineConfig, looks: KeptLooks) -> list[str]:
         now = time.time()
-        return [run_id for editor in self.editors(self._current_config(config)) for run_id in editor.carry_on(closed, now)]
+        if not looks.due(editor_hook.unread_files(inbox_beside(claude_projects())), now):
+            return []   # nothing kept, as nearly always (one folder listed, nothing else read), or nothing new since a look just before
+        return [run_id for editor in self.editors(self._current_config(config)) for run_id in editor.carry_on(looks.closed, now)]
 
     async def _review_turns(self) -> None:
         """Every `settle_seconds`, ask the reviews each coordinator's answer to the person that ended owes, and hand each
