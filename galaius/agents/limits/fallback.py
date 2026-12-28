@@ -63,8 +63,7 @@ def _last_report(run: reg.AgentRun) -> str:
     if own_chain.carries_nothing(run):
         return ""
     # What it said in the session it left stays there, whatever opened a turn since.
-    answer = relations.answer_of(run.run_id, start=0 if run.went_on_in is None else run.went_on_in.line)
-    return "" if answer is None else "\n\n".join(answer.parts)[-REPORT_CHARS:]
+    return "\n\n".join(relations.final_parts(run.run_id, start=0 if run.went_on_in is None else run.went_on_in.line))[-REPORT_CHARS:]
 
 
 def hand_on(run: reg.AgentRun, message: str) -> str | None:
