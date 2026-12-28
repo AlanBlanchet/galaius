@@ -78,7 +78,7 @@ from galaius.machine.projects.workspaces import MachineWorkspaces, unusable
 from galaius.machine.projects.git_state import GitFolder
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.machine.projects.project_files import ProjectFolder
-from galaius.diagnostics.redaction import mask, redact, secret_values
+from galaius.diagnostics.redaction import Written, redact, secret_values
 from galaius.machine.projects.workspace_copy import WorkspaceRefused
 from galaius.host.paths import UserPaths
 from galaius_core import AgentRefused, TooLarge
@@ -853,22 +853,23 @@ class MachineAgents(BaseModel):
 
     def _step(self, request: AgentStepRequest) -> MachineAgentAnswer:
         """The calls a run's stream holds at the instant asked, each whole (`recorded_calls`), under `_tail`'s rule: only a run the
-        web may read (`_require_run`), only what that run's own record holds, its lines masked as `_tail` masks them and its texts of
-        every secret this runner knows. `request.call`: the calls of that id only. A part (`offset`, `output`): the text asked from
+        web may read (`_require_run`), only what that run's own record holds, its lines masked as `_tail` masks them and its texts
+        alike: of every secret this runner knows, as it is and as JSON writes it (`redaction.Written`: one holding a quote, a
+        backslash or a line end stands escaped in a call's input). `request.call`: the calls of that id only. A part (`offset`, `output`): the text asked from
         there, the other one left out; more calls at that instant than an answer carries (`MACHINE_STEP_CALLS` of them,
         `recorded_calls.ANSWER_BYTES` bytes in all, as the answer is written): `truncated`, and a call left out is read by its id."""
         run = self._require_run(request.run_id)
         self._readable(run)
-        tokens, secrets = Subscription.tokens(), self.secrets
+        secrets = Written.of(self.secrets)
 
         def part(said: Said | None, asked: bool) -> AgentStepText | None:
             if said is None:
                 return None
-            text = mask(said.text, secrets)
+            text = secrets.mask(said.text)
             return AgentStepText.of(text, request.offset if asked else len(text) if request.offset or request.output else 0, said.whole)
 
         calls = [call for call in calls_at(run, request.at, request.call) if len(call.call) <= 200]
-        made = [AgentCall(call=call.call, lines=tuple(mask(line, tokens) for line in call.lines), input=part(call.given, not request.output),
+        made = [AgentCall(call=call.call, lines=tuple(secrets.mask(line, json_text=True) for line in call.lines), input=part(call.given, not request.output),
                           output=part(call.answer, request.output))
                 for call in calls[:MACHINE_STEP_CALLS]]
         carried = made[:fitting(written(one.model_dump(mode="json")) for one in made)]
@@ -909,8 +910,8 @@ class MachineAgents(BaseModel):
         whole, count = 0, 0
         while count < TAIL_LINES and (newline := data.find(b"\n", whole)) >= 0:
             whole, count = newline + 1, count + 1
-        tokens = Subscription.tokens()
-        lines = tuple(mask(line.decode("utf-8", "replace"), tokens) for line in data[:whole].split(b"\n") if line)
+        secrets = Written.of(self.secrets)   # every secret this runner knows, as a line of JSON writes it
+        lines = tuple(secrets.mask(line.decode("utf-8", "replace"), json_text=True) for line in data[:whole].split(b"\n") if line)
         if cursor is None and (placed := next((item for item in self.runs.read() if item.run_id == request.run_id and item.source), None)):
             lines = (*next((said for editor in EditorConversations.every(self) if (said := editor.history(placed.source, before=run.started_at or time.time()))), ()),
                      *lines)[-TAIL_LINES:]
