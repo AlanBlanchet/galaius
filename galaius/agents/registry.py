@@ -2411,7 +2411,10 @@ def ancestor_run() -> AgentRun | None:
     Where runs have scopes the scope answers first (`Caller.scope_run`: `setsid -f` leaves a process in it; a unit
     `systemd-run` started is no one, `Caller.unowned`); this walk serves systems without one (Windows, macOS). Only
     the fence holds a run to its subscription (A3): a lent run starts only inside it; an unfenced run
-    on the owner's own subscription can reach his own default login, never another account's."""
+    on the owner's own subscription can reach his own default login, never another account's. None in a process working for every
+    run (`Caller.serve_none`): the run it was started below is not the one it works for."""
+    if Caller.serves_none():
+        return None
     ancestors = set(process_ancestry(Caller.current().pid))
     return next((run for run in running_runs() if run.pid is not None and (run.pid, run.pid_started) in ancestors), None)
 

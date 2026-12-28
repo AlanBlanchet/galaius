@@ -475,6 +475,33 @@ def _pin(subscription: RunSubscription | None, holder: reg.AgentRun | None, envi
                                    parent_own=holder.subscription if holder is not None and holder.lends is not None else None)
 
 
+def _speaks(environment: Mapping[str, str] | None) -> dict[str, str]:
+    """The environment a start is made in: `environment` when its caller passes one, else the current caller's. A process working for every
+    run (`Caller.serve_none`: a start's waiter, a dispatcher) speaks for no login: the folder it names is the one of whichever run it was
+    started from, as that run was then."""
+    found = dict(Caller.environ(environment))
+    return Subscription.unpinned(found) if environment is None and Caller.serves_none() else found
+
+
+def _asked_from(parent_run_id: str | None, environment: Mapping[str, str], subscription: RunSubscription | None) -> tuple[str | None, reg.AgentRun | None, reg.AgentRun | None, RunSubscription | None]:
+    """A start's parent, that run's record, the run its process descends from, and what it is pinned to (`_pin`). The run this process descends
+    from holds it to its subscription whatever the environment says."""
+    parent = parent_run_id or environment.get("GALAIUS_PARENT_RUN_ID") or None
+    parent_run, ancestor = reg.get_run(parent) if parent is not None else None, reg.ancestor_run()
+    holder = ancestor if ancestor is not None and ancestor.subscription is not None else parent_run
+    return parent, parent_run, ancestor, _pin(subscription, holder, environment, child=parent is not None or ancestor is not None)
+
+
+def login_asked(provider: str | None, *, parent_run_id: str | None = None, subscription: RunSubscription | None = None) -> RunSubscription | None:
+    """The login a start asked now runs on, as `run_agent` finds it; raised now (`SubscriptionRefused`) when that login cannot start it (an
+    environment naming a folder no record explains, `provider` another program than the login's): its asker hears it before it holds an id,
+    never from the line (2026-12-27: asked on Codex in a conversation on a Claude login, answered « Queued », refused at its turn)."""
+    pinned = _asked_from(parent_run_id, _speaks(None), subscription)[-1]
+    if provider is not None and pinned is not None and pinned.subscription_id is not None and (held := Subscription.of(pinned.subscription_id).provider) != provider:
+        raise SubscriptionRefused("pinned_elsewhere", f"this conversation is on a {held} login, which never starts a {provider} agent: ask it again without a provider, it starts on {held}")
+    return pinned
+
+
 def _pinned_program(pinned: RunSubscription, provider: AgentProvider | None) -> AgentProvider | None:
     """The program a start pinned to `pinned` runs: its subscription's, refused when `provider` is another; `provider` when it names none."""
     if pinned.subscription_id is None:
@@ -518,12 +545,9 @@ def refuse_model(model: str | None, *, provider: AgentProvider | None = None, ag
     model is judged: whatever else keeps the start from being ranked is the start's own to say."""
     if not model:
         return
-    environment = dict(Caller.environ())
-    parent = parent_run_id or environment.get("GALAIUS_PARENT_RUN_ID") or None
-    parent_run, ancestor = reg.get_run(parent) if parent is not None else None, reg.ancestor_run()
+    environment = _speaks(None)
     try:
-        pinned = _pin(None, ancestor if ancestor is not None and ancestor.subscription is not None else parent_run, environment,
-                      child=parent is not None or ancestor is not None)
+        parent, parent_run, ancestor, pinned = _asked_from(parent_run_id, environment, None)
         free = provider is None
         if pinned is not None:
             environment, provider = pinned.within(environment), _pinned_program(pinned, provider)
@@ -1990,13 +2014,8 @@ async def run_agent(
     candidate is still ranked under it, and every skip (quota included) is recorded on the run
     that finally started, naming which candidate ran and why each earlier one was passed over.
     """
-    environment = dict(Caller.environ(environment))
-    parent = parent_run_id or environment.get("GALAIUS_PARENT_RUN_ID") or None
-    parent_run = reg.get_run(parent) if parent is not None else None
-    # The run this process descends from holds it to its subscription whatever the environment says.
-    ancestor = reg.ancestor_run()
-    holder = ancestor if ancestor is not None and ancestor.subscription is not None else parent_run
-    pinned = _pin(subscription, holder, environment, child=parent is not None or ancestor is not None)
+    environment = _speaks(environment)
+    parent, parent_run, ancestor, pinned = _asked_from(parent_run_id, environment, subscription)
     for choice in (choices.subscriptions if choices is not None and not (pinned is not None and pinned.lent) else ()):
         # The caps the server names for each of his subscriptions here, kept for a run taking one beside its login (`_held_keys`).
         with contextlib.suppress(SubscriptionRefused, OSError, ValueError):

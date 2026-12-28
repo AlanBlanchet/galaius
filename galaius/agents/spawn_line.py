@@ -89,7 +89,7 @@ from galaius.agents.providers import provider_for
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.agents.gateway.direction import Direction
 from galaius.agents.gateway.holder_asks import HolderAsks
-from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, launch_pin, load_policy, refuse_model, resolve_role, run_agent, tools_of
+from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, launch_pin, load_policy, login_asked, refuse_model, resolve_role, run_agent, tools_of
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius.config.user import UserConfig
@@ -222,6 +222,9 @@ class Spawn(BaseModel):
     origin: reg.RunOrigin | None = None
     #: A member's lent pin, kept by a run started again (`run_agent`'s `subscription`): it never runs on the owner's logins.
     subscription: RunSubscription | None = None
+    #: The login its conversation was on as it took its place (`run.login_asked`, None this PC's own): what it starts on once its parent's
+    #: record is gone. While that record is there it is the word: a conversation moved meanwhile takes its waiting children along.
+    asked_in: RunSubscription | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The login a run started again was on (program, subscription; None its PC's own): its walk's own, every other one read
     #: under his shares before it is taken (`run_agent`'s `asked_on`). None: this ask is the start.
     asked_on: tuple[str, UUID | None] | None = None
@@ -230,7 +233,7 @@ class Spawn(BaseModel):
     holder: bool = False
     #: Its fields `start` passes to `run_agent` other than by their own names.
     NOT_RUN_ARGUMENTS: ClassVar[frozenset[str]] = frozenset({"task", "provider", "session_id", "for_run", "single", "continues", "helper",
-                                                             "cross_project", "relaunches", "fresh", "asker", "holder"})
+                                                             "cross_project", "relaunches", "fresh", "asker", "holder", "asked_in"})
 
     @classmethod
     def relaunching(cls, run: reg.AgentRun) -> Spawn:
@@ -473,6 +476,8 @@ class Spawn(BaseModel):
         asked_by = tuple(dict.fromkeys(asker for asker in (self.for_run, *inherited) if asker and asker != self.parent_run_id))
         arguments |= {"name": self.name or self.agent, "provider_modes": self.provider_modes or None,
                       "asked_by": asked_by, "inherited_asks": inherited}
+        if self.asked_in is not None and self.subscription is None and self.parent_run_id is not None and reg.get_run(self.parent_run_id) is None:
+            arguments["subscription"] = self.asked_in
         if self.asker.kind == "person":
             arguments["own_task"] = self.task   # he asks himself, at his terminal: a script, a test or an agent asking is no word of his
         if self.relaunches is not None:
@@ -1594,7 +1599,8 @@ class SpawnLine(BaseModel):
         """Take a place for `spawn`: `starting` when it may start now (the caller starts it, then `leave`s), else
         `waiting` at its rank in line (`_rank`), held by a waiter started here. Its relation refusing it
         (`Spawn.relation_refusal`): `RelationRefused`, no place taken; nor is one for a model its role's rule does not rank
-        (`run.refuse_model`: `ModelUnavailable`)."""
+        (`run.refuse_model`: `ModelUnavailable`), nor for what its conversation's login cannot start (`run.login_asked`: `SubscriptionRefused`)."""
+        spawn = spawn.model_copy(update={"asked_in": login_asked(spawn.provider, parent_run_id=spawn.parent_run_id, subscription=spawn.subscription)})
         refuse_model(spawn.model, provider=provider_for(spawn.provider) if spawn.provider is not None else None, agent=spawn.agent,
                      agent_ref=spawn.agent_ref, delegate=spawn.delegate, parent_run_id=spawn.parent_run_id, community=spawn.community)
         run_id, me = str(uuid.uuid4()), Caller.current().pid  # the caller asking: a client gone frees its place
@@ -2141,6 +2147,7 @@ def main() -> None:
     lean = int(arguments[2]) if len(arguments) == 3 and arguments[1] == "--yields" and arguments[2].isdigit() else None
     if len(arguments) != 1 and lean is None or once and lean is None:
         raise SystemExit("usage: python -m galaius.agents.spawn_line RUN_ID [--yields WAITER_PID [--once]]")
+    Caller.serve_none()   # started from whichever process asked or held its place: its run's login and parent are the records', never its own (`run_agent`)
     share_malloc_arenas()  # one waiter per spawn in line, 12 threads each: ~120 of its 252 MB sat in their arenas (2026-11-09)
     RuntimeStore.default().register(Runtime.own(), os.getpid())  # its runtime stays until it ends
     raise SystemExit(YIELDED if SpawnLine.here().wait(arguments[0], lean=lean, once=once, command=tuple(sys.argv[1:])) else 0)
