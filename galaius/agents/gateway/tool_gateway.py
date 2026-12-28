@@ -208,6 +208,14 @@ class ToolGateway(BaseModel):
             return AgentToolList()
         return gateway.connection.recent("agent-tools", lambda _: gateway.refreshed(), kept=gateway.kept) if online else gateway.cached()
 
+    @classmethod
+    def renewed(cls) -> None:
+        """The listing asked again now, whatever its age (a 304 when nothing moved): what the person changed a moment ago, a tool he
+        just gave the agent he starts, is in what the next start here reads."""
+        if cls.linked() is not None:
+            with CatalogConnection.renewing():
+                cls.current(online=True)
+
     @property
     def cache_path(self) -> Path:
         """One file per server and company: a PC re-linked elsewhere never reads another's tools."""

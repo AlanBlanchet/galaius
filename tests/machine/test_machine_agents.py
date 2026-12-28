@@ -1812,6 +1812,37 @@ def test_a_start_is_answered_once_its_run_exists_not_when_its_quota_window_ends(
     assert walked == [str(first.run_id)] and [run.run_id for run in WebRuns(path=tmp_path / "web-runs.json").read()] == [first.run_id]
 
 
+@pytest.mark.parametrize("server", ["answers", "is slow", "fails"])
+def test_a_start_reads_what_he_gave_its_agent_a_moment_ago_and_never_waits_long_for_it(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: str) -> None:
+    """2026-12-28: a tool given, then a message at once: the PC reads its list every 15 s, so the agent started without the tool."""
+    read: list[str] = []
+    release = threading.Event()
+
+    def renewed() -> None:
+        if server == "is slow":
+            release.wait(20)
+        if server == "fails":
+            raise OSError("no route")
+        read.append("list")
+
+    async def launch(provider, task, *, run_id, registered, **options):
+        read.append("start")
+        reg.register(run_id=run_id, pid=None, provider="claude", name="w", agent="main", model="m", cwd=options["cwd"], task=task)
+        registered(run_id)
+        return SimpleNamespace(run_id=run_id)
+    monkeypatch.setattr("galaius.machine.agents.ToolGateway.renewed", renewed)
+    monkeypatch.setattr("galaius.machine.agents.TOLD_WITHIN", 0.3)
+    monkeypatch.setattr("galaius.machine.agents.run_agent", launch)
+
+    async def asked() -> MachineAgentAnswer:
+        try:
+            return await asyncio.wait_for(_agents(base, tmp_path).answer(_request("start", root="project", role="main", text="the crate")), 10)
+        finally:
+            release.set()
+    assert asyncio.run(asked()).error is None
+    assert read[:2] == (["list", "start"] if server == "answers" else ["start", "list"] if server == "is slow" else ["start"])
+
+
 def test_a_walk_that_fails_after_its_start_was_answered_ends_the_run_failed_with_why(base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     async def launch(provider, task, *, run_id, registered, **options):
         reg.register(run_id=run_id, pid=None, provider="claude", name="w", agent="main", model="m", cwd=options["cwd"], task=task)

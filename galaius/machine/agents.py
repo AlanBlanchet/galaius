@@ -47,6 +47,7 @@ from galaius_core import (
 )
 from galaius.account.holdings import WEB_SESSION, AccountHoldings
 from galaius.agents import agent_queue
+from galaius.agents.gateway.tool_gateway import ToolGateway
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.agents import registry as reg
@@ -94,6 +95,8 @@ T = TypeVar("T")
 
 #: Seconds a start request waits for its agent to be running; the start itself goes on past it.
 START_SECONDS = 120.0
+#: Seconds after a start was asked past which it no longer waits for this PC's tool list, read again beside its folder.
+TOLD_WITHIN = 2.0
 #: What a cold `tail` (no cursor) reads back from the end of a run's stream.
 COLD_TAIL = 48 * 1024
 #: Lines one `tail` answer carries at most (`MachineAgentAnswer.lines`); the cursor stops after the last.
@@ -1116,10 +1119,14 @@ class MachineAgents(BaseModel):
                                   subscription_id=started.subscription_id if started is not None else None)
 
     async def _start_once(self, request: AgentStartRequest) -> MachineAgentAnswer:
+        # He gave this agent a tool a moment ago, then wrote to it: read beside what the folder takes, older than `policy_renew_seconds` never.
+        told, asked = asyncio.ensure_future(asyncio.to_thread(ToolGateway.renewed)), time.monotonic()
+        told.add_done_callback(lambda done: done.cancelled() or done.exception() and logger.info("this start goes by the tool list held here: %s", done.exception()))
         pinned = await asyncio.to_thread(self.pinned, request)
         folder, written, fence, review = await asyncio.to_thread(self._prepare_start, request, pinned)
         refresh = await asyncio.to_thread(self._refresh, folder)
         environment = await asyncio.to_thread(self.launcher_environment_in, folder)
+        await asyncio.wait({told}, timeout=max(0.0, asked + TOLD_WITHIN - time.monotonic()))
 
         run_id = uuid4()  # named up front: the id stays the run's whichever candidate of the walk ends up running it
         shown: concurrent.futures.Future[None] = concurrent.futures.Future()
