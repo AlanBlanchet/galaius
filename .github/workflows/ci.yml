@@ -145,7 +145,7 @@ jobs:
             -RedirectStandardOutput suite.log -RedirectStandardError suite.err `
             -ArgumentList '-m', 'pytest', '-m', '"not integration"', '-v', '-rfEsR', '-p', 'no:cacheprovider', '@shard.txt'
           if (-not $pytest.WaitForExit(18 * 60 * 1000)) {
-            "== HUNG: last lines"; Get-Content suite.log -Tail 40; Get-Content suite.err -Tail 40
+            "== HUNG: last lines"; Get-Content suite.log -Tail 40; Get-Content suite.err -Tail 600  # every thread's stack, written by tests/conftest.py
             "== processes"; Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize -Wrap | Out-String -Width 300
             taskkill /T /F /PID $pytest.Id
             exit 1
@@ -157,7 +157,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-suite-log-${{ matrix.shard }}
-          path: suite.log
+          path: |
+            suite.log
+            suite.err
           if-no-files-found: warn
 
   # The extension is TypeScript that nothing else compiles: until now `tsc` ran only inside
