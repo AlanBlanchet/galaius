@@ -6,6 +6,11 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A secret of this computer holding a quote, a backslash, a line end or a letter outside ASCII is masked in what a call of a run was
+  given and in the lines a run shows, as JSON writes it there, however many times over. It was masked as it is only, and a run's lines
+  were masked of the logins' tokens alone, not of the environment's credentials.
+- A guest's agent that waited for a place starts in the guest's closed folder whatever run it names as its parent, and a start put back
+  in line keeps the login it noted as it first took its place.
 - A call of a run is read whole from the computer that ran it (`AgentStepRequest`): what it was given and what it answered, as its
   program wrote them, found by the instant and the id of its line, a long text in parts. Same rule as a run's lines: only a run the web
   may read there, its lines and texts masked of every secret this runner knows. When the program's own record is gone, the short form

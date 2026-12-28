@@ -137,6 +137,29 @@ def test_a_child_whose_parents_record_is_gone_at_its_turn_keeps_the_login_it_was
     assert chat.ran_in(admission.run_id) == chat.folder("x")
 
 
+def test_a_guests_start_keeps_the_guests_closed_folder_whatever_run_it_names_as_its_parent(chat: Conversation) -> None:
+    chat.on(None)   # the owner's run, on the PC's own login, at work
+    register_run("guest", pid=os.getppid(), agent="tester", cwd=chat.cwd, subscription=RunSubscription(lent=True), parent_run_id=chat.parent)
+    closed = str(Subscription.closed_overlay()[FOLDERS["claude"]])
+    with Caller(environment={**chat.environment(None), FOLDERS["claude"]: closed}, cwd=chat.cwd, pid=os.getpid()).bound():   # asked from the guest's run
+        admission = chat.line.enter(Spawn(task="t", cwd=chat.cwd, agent="tester", parent_run_id=chat.parent))
+    chat.patch.setattr(SpawnLine, "_judged", lambda self, places, parent, *, first: True)
+    chat.turn_comes(admission.run_id, None)
+    assert chat.ran_in(admission.run_id) == closed and reg.get_run(admission.run_id).subscription.lent, "never on the owner's login, his run's record there or not"
+
+
+def test_a_start_put_back_in_line_keeps_the_login_it_noted_as_it_first_took_its_place(chat: Conversation) -> None:
+    chat.on("x")
+    first = chat.ask("x")
+    waiting = next(place.spawn for place in spawn_line._seen("spawn-line", spawn_line.Place) if place.run_id == first.run_id)
+    reg.forget(chat.parent)
+    with Caller(environment=chat.environment(None), cwd=chat.cwd, pid=os.getpid()).bound():   # put back by a process naming no folder
+        again = chat.line.enter(waiting)
+    chat.patch.setattr(SpawnLine, "_judged", lambda self, places, parent, *, first: True)
+    chat.turn_comes(again.run_id, None)
+    assert chat.ran_in(again.run_id) == chat.folder("x")
+
+
 @pytest.mark.parametrize(("pinned", "named", "provider", "says"), [
     pytest.param("x", "x", "codex", "without a provider", id="another program than its conversation's login (27 Dec)"),
     pytest.param(None, "y", None, "another subscription's folder", id="a folder no record explains, on the PC's own login"),
