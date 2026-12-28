@@ -74,6 +74,27 @@ def test_a_secret_that_is_json_itself_is_masked_where_a_command_prints_it_whole(
     assert json.loads(quoted.mask('{"a": "quoted-fixture-01", "b": ["x \\"quoted-fixture-01"]}')) == {"a": "•••", "b": ['x "quoted-fixture-01']}
 
 
+def test_a_key_and_the_file_that_holds_it_both_secrets_leave_nothing_of_the_file_readable():
+    """The key was masked first, as the file writes it: the file was then no longer found as it is, and the rest of it (who it
+    belongs to) stayed readable. The longest value is masked in all its forms before the next one."""
+    key = "-----BEGIN " + "PRIVATE KEY-----\nFIXTUREfixture0123456789\n-----END " + "PRIVATE KEY-----\n"   # in parts, a made-up body: no key of anyone
+    held = json.dumps({"type": "service_account", "client_email": "fixture-mail@example.invalid", "private_key": key})
+    for secrets in ([key, held], [held, key]):
+        written = Written.of(secrets)
+        for where, text in {"alone": held, "beside words": f"got {held} back", "in a JSON text": json.dumps({"out": held, "then": [key]}), "as a value": '{"file": ' + held + "}"}.items():
+            masked = written.mask(text)
+            assert not [left for left in ("FIXTURE", "fixture-mail", "service_account") if left in masked], (where, masked[:200])
+    assert Written.of([key, held]).mask(held) == '"•••"' and Written.of([key, held]).mask(f"key {key} end") == "key ••• end"
+
+
+def test_a_text_nested_too_deep_to_read_as_json_is_masked_as_any_text():
+    """Thousands of levels deep, reading it as JSON failed and so did the mask (no answer at all for that step)."""
+    secret = 'quo"te-fixture-0001'
+    deep = "[" * 100_000 + secret + "]" * 100_000
+    for said in (None, True):
+        assert Written.of([secret]).mask(deep, said) == "[" * 100_000 + "•••" + "]" * 100_000
+
+
 WORDS = "plain words of a run, \\\"quoted\\\" and C:\\\\x\\\\y é \\u00e9 "
 #: A secret, a text its longest plain part (or what it begins with) stands all over, and the secret as that text carries it
 #: once, at its end.

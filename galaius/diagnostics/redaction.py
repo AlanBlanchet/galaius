@@ -305,16 +305,18 @@ class Written:
         character a JSON string never carries as it is can only stand across two strings, where it is not that value and
         masking it would break the text: left there. Unless that value is JSON itself: a JSON text carries it whole as one of
         its own values (a command printing a service account's file), masked as one (`_as_a_value`)."""
-        for shaped in self.shaped:
-            if shaped.stretch in text:
+        written = dict((shaped.secret, shaped) for shaped in self.shaped)
+        one_value = None if json_text is not False else False   # read once, at the first value that could tell the difference
+        for secret in self.exact:   # the longest first, each in all its forms before the next: masked first, a key held in a file's text would cut the file
+            shaped = written.get(secret)
+            if shaped is not None and shaped.stretch in text:
                 text = shaped.mask(text)
-        apart = dict((shaped.secret, shaped.json_itself) for shaped in self.shaped if shaped.never_bare and shaped.secret in text)
-        one_value = bool(apart) and json_text is not False and _is_json(text)
-        for secret in self.exact:
-            if not one_value or secret not in apart:
-                text = text.replace(secret, "•••")
-            elif apart[secret]:
-                text = _as_a_value(text, secret)
+            if shaped is not None and shaped.never_bare and secret in text:
+                one_value = _is_json(text) if one_value is None else one_value
+                if one_value:
+                    text = _as_a_value(text, secret) if shaped.json_itself else text
+                    continue
+            text = text.replace(secret, "•••")
         return text
 
 
@@ -345,7 +347,7 @@ def _is_json(text: str) -> bool:
         return False
     try:
         json.loads(text)
-    except ValueError:
+    except (ValueError, RecursionError):   # nested deeper than it can be read: masked as any text
         return False
     return True
 
