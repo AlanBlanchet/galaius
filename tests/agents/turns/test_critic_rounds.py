@@ -118,9 +118,9 @@ def test_an_agent_clearing_its_run_id_is_still_the_agent_asking(three_rounds, mo
     assert sent.state == "error" and "visual-critic already took 3 rounds with a verdict" in sent.text
 
 
-def test_a_lead_dispatching_critics_with_no_maker_named_spends_its_own_rounds(monkeypatch):
-    """2026-12-28: a coordinator leaving `--for` out was never counted, so a capped slice went on being judged. Its unnamed asks are its own
-    rounds; an ask that names its maker is that maker's, and still taken."""
+def test_a_lead_dispatching_critics_with_no_maker_named_is_not_capped_by_them(monkeypatch):
+    """A coordinator sending visual-critic to slice after slice, or over the whole product, has no maker to name: each round is written down
+    (it counts on the branch its report says it judged), none keeps it from the next work."""
     _run("lead")
     _run("eng", parent="lead")
     for index, name in enumerate(("p1", "p2", "p3")):
@@ -128,8 +128,7 @@ def test_a_lead_dispatching_critics_with_no_maker_named_spends_its_own_rounds(mo
         _spawned(name, parent="lead", for_run=None)
     _next_turn("lead")
     assert _ask("visual-critic", parent="lead", for_run="eng") is None and len(CriticRounds.here().spent("visual-critic", IDS["lead"])) == 3
-    refused = Spawn(task="review it", cwd=".", agent="visual-critic", parent_run_id=IDS["lead"]).naming_refusal()
-    assert "visual-critic already took 3 rounds" in refused and "--for" in refused
+    assert Spawn(task="review it", cwd=".", agent="visual-critic", parent_run_id=IDS["lead"]).naming_refusal() is None
 
 
 def test_a_blind_panel_asked_in_one_turn_is_one_round():

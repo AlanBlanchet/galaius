@@ -18,8 +18,8 @@ A slice is the branch its maker works on (`artifact_of`): a fresh maker on it, h
 spent on it, and the same maker's next branch starts at none (2026-12-24: a maker whose first slice took three rounds was
 refused a critic on work none had judged). The asker's words never choose the count (2026-12-28: a commit named in a message, a
 JUDGED line, an empty commit each bought a capped branch three more rounds): an ask is for the branch its sender works on, a
-coordinator names its maker, `--for` (`CriticRounds.maker_of`); a commit it names only adds the branch it was written on to those
-that must be under the cap (`CriticRounds._beside`). A round is on the branch it was asked on, and on each one that wrote a commit
+coordinator names its maker, `--for` (`CriticRounds.maker_of`), and where it names none the ask counts on the branch its report
+says it judged; a commit an ask names only adds the branch it was written on to those that must be under the cap (`CriticRounds._beside`). A round is on the branch it was asked on, and on each one that wrote a commit
 its report names after JUDGED (2026-12-27: four branches cut from one unmerged base shared their rounds, three makers were refused
 a critic on work none had judged). A branch holding the judged commit, or one written on the judged branch, while the main line
 does not, is that slice under another name (`_placed`): a rename or a new cut never resets the count. A branch another maker cut
@@ -179,10 +179,8 @@ class CriticRounds(BaseModel):
             return None
         if asker is None:
             return for_run
-        run = reg.get_run(asker)
-        if for_run is None or (run is not None and run.agent not in Config().agent_turn_reviews.coordinators):
-            if artifact_of(asker) is not None:
-                return asker
+        if (for_run is None or not _heads(asker)) and artifact_of(asker) is not None:
+            return asker
         if for_run is not None:
             return for_run
         taken = self._taken(critic)
@@ -222,7 +220,9 @@ class CriticRounds(BaseModel):
         if asker is None or role is None or maker is None or role not in self.cap.roles:
             return None
         with _one_look():
-            if (capped := self._over(role, maker, self._asks(role, maker), asker, turn)) is not None:
+            # A coordinator that names no maker may ask of four works none had judged: its asks count where their reports say they judged.
+            own = maker != asker or not _heads(asker) or artifact_of(asker) is not None
+            if own and (capped := self._over(role, maker, self._asks(role, maker), asker, turn)) is not None:
                 return capped + ("" if named or artifact_of(asker) is not None else " An ask for another run's work names it: galaius agents spawn --for.")
             for artifact, asks in self._beside(role, maker, text, critic):
                 if (capped := self._over(role, maker, asks, asker, turn, beside=artifact)) is not None:
@@ -266,6 +266,12 @@ class CriticRounds(BaseModel):
             rounds.append(Round(role=role, maker=maker, run_id=run_id, at=moment, asker=asker, turn=turn,
                                 panel=panel or f"{run_id}@{moment}", artifact=artifact, commit=commit))
             write(json.dumps([entry.model_dump() for entry in rounds]).encode())
+
+
+def _heads(run_id: str) -> bool:
+    """Whether run `run_id` heads a conversation (`agent_turn_reviews.coordinators`), or has no record here (the person's own session)."""
+    run = reg.get_run(run_id)
+    return run is None or run.agent in Config().agent_turn_reviews.coordinators
 
 
 def _by_ask(entries: list[Round], counted: dict[Round, bool]) -> dict[str, list[Round]]:

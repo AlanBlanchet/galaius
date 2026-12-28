@@ -50,7 +50,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 - A critic's rounds are counted by the work, never by how they are asked: on the branch the asking agent works on (a coordinator names its maker with `--for`), and on
   each branch its report says it « JUDGED ». A commit named in the ask only adds the branch it was written on to those that must be under the limit. A branch
   cut from judged work starts at none once that work passed, no longer after one commit. One cut from the same base, or built beside a slice that
-  passed, starts at none; a judged branch renamed or cut again keeps its count. A coordinator that names no maker spends rounds of its own.
+  passed, starts at none; a judged branch renamed or cut again keeps its count. A coordinator that names no maker is counted by those reports alone.
 - A branch another maker cut from a branch still there, and wrote on since, starts its own count of critic rounds: the rounds that judged the branch it stands on no longer refuse it a critic. The same maker's new cut, a branch with nothing written yet, and one whose judged branch was deleted or renamed still count them.
 - When the platform's reader says a question is not the person's to answer, the asking agent now reads the reader's reason too: who decides instead.
 - A review that says « OK to queue », « OK: », « NOT OK » or « HOLD » has given its verdict: it counts as a round, no longer as one that ended with none. Only « PASS » and « ACCEPTED » say the work passed: « OK », « GO » and « GO WITH … » leave it open, whatever a later line says.
