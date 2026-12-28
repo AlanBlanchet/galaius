@@ -63,6 +63,7 @@ class _FakeNested:
         self.closed = False
         # mirror NestedBackend.size (2nd positional arg) so _get_sandbox's size-change check works
         self.size = a[1] if len(a) > 1 else srv.core.config.nested_size
+        self.card = k.get("card", False)
         _FakeNested.instances.append(self)
 
     def is_alive(self):
@@ -119,6 +120,15 @@ def test_get_sandbox_reuses_a_live_display(monkeypatch):
     srv.browser_sandbox._sandbox = live
     assert srv.browser_sandbox._get_sandbox() is live
     assert len(_FakeNested.instances) == 1, "no needless respawn of a healthy sandbox"
+
+
+@pytest.mark.parametrize(("running", "asked", "kept"), [(True, None, True), (True, True, True), (True, False, False), (False, True, False), (False, None, True)])
+def test_only_the_other_choice_of_graphics_replaces_the_display(monkeypatch, running, asked, kept):
+    monkeypatch.setattr("galaius.desktop.nested.NestedBackend", _FakeNested)
+    srv.browser_sandbox._sandbox = live = _FakeNested(card=running)
+    now = srv.browser_sandbox._get_sandbox(None, asked)
+    assert (now is live) is kept and live.closed is not kept
+    assert now.card is (running if asked is None else asked)
 
 
 # --- self-heal carries its reason forward, and a caller can tell its sandbox was replaced (#141/#159) ---

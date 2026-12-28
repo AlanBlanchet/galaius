@@ -590,13 +590,13 @@ _X11_PINS = {
 }
 
 
-def sandbox_child_env(base: dict[str, str], display: str, shim_dir: str) -> dict[str, str]:
+def sandbox_child_env(base: dict[str, str], display: str, shim_dir: str, *, card: bool = False) -> dict[str, str]:
     """The environment every sandboxed child gets: the host's, with the escapes closed.
 
     Pure so containment guarantees are testable without an X server. Three jobs: point the
     child at the nested DISPLAY and pin toolkits to X11 (#85), contain URL opening so it can't
     reach the user's browser (#83), and force software GL (a nested display has no usable
-    hardware GL, so a GPU app renders black).
+    hardware GL, so a GPU app renders black) unless ``card``: that display is the graphics card's.
 
     URL containment is done TWICE over, because ``$BROWSER`` alone isn't enough — verified live:
     ``xdg-open`` resolves the ``x-scheme-handler/https`` desktop association first, only
@@ -614,7 +614,10 @@ def sandbox_child_env(base: dict[str, str], display: str, shim_dir: str) -> dict
     env["DISPLAY"] = display
     env["BROWSER"] = f"{shim_dir}/sandbox-open"
     env["PATH"] = f"{shim_dir}:{base.get('PATH', '/usr/bin:/bin')}"
-    env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")  # an explicit global override still wins
+    if card:
+        env.pop("LIBGL_ALWAYS_SOFTWARE", None)
+    else:
+        env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")  # an explicit global override still wins
     return env
 
 

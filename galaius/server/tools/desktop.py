@@ -6,7 +6,9 @@ import asyncio
 import json
 import math
 import os
+import re
 import shlex
+import subprocess
 import tempfile
 from fractions import Fraction
 from pathlib import Path
@@ -20,6 +22,8 @@ from galaius.config.settings import Config
 from galaius.desktop.window import DesktopWindow
 from galaius.desktop import backend as desktop_backend
 from galaius.desktop import host as desktop_host
+from galaius.desktop.backend import _gl_unrendered
+from galaius.desktop.screen.graphics_card import CardScreen
 from galaius.desktop.nested import KillReport
 from galaius.desktop.launch import (
     _resolve_nested_size, apply_launch_rewrites, needs_shell, split_env_assignments,
@@ -277,6 +281,29 @@ async def list_desktop_windows() -> str:
     return "\n\n".join(parts)
 
 
+#: What an app says when it is the drawing that failed.
+_SAYS_GRAPHICS = re.compile(r"\b(?:lib)?E?GLX?\b|opengl|vulkan|\bdri[23]?\b|\bgpu\b|direct3d|d3d\d|dxvk|swrast|llvmpipe|framebuffer", re.IGNORECASE)
+_CARD_SHARED = ("\nThis display is drawn by the computer's graphics card, which the person's own programs use too: call reset_sandbox as "
+                "soon as you are done with it.")
+
+
+def _card_advice(backend: object) -> str:
+    """What an app the processor could not draw is offered; the agent, who knows what its command does twice, decides."""
+    if getattr(backend, "card", False) or CardScreen.missing() is not None:
+        return ""
+    return (' If it needs a real graphics card (a game, a 3D editor, an app stuck on its logo), launch it again with graphics="card": a '
+            "private display too, drawn by this computer's card. The command then runs a second time.")
+
+
+def _all_black(backend: object, names: list[str]) -> bool:
+    """Whether no window just opened shows anything; one that closes meanwhile says nothing of the drawing."""
+    grab = getattr(backend, "capture_window", None)
+    try:
+        return grab is not None and all(_gl_unrendered(grab(name)) for name in names)
+    except (subprocess.SubprocessError, OSError, RuntimeError):
+        return False
+
+
 @mcp.tool(category="desktop", fenced=True)
 async def launch_app(
     command: str,
@@ -285,6 +312,7 @@ async def launch_app(
     device: str | None = None,
     cwd: str | None = None,
     replace: bool = True,
+    graphics: Literal["software", "card"] | None = None,
 ) -> str:
     """Launch an app in galaius's isolated sandbox display and drive it there.
 
@@ -325,6 +353,11 @@ async def launch_app(
         several live copies of the same app accumulated and captures composited a stray widget
         from an older instance over the current window. Pass replace=False to run two apps side
         by side on one display.
+    graphics: what draws the display. By default the processor does ("software"), enough for most apps. "card": this
+        computer's graphics card, for an app the processor cannot draw (a game, a 3D editor, an app black or stuck
+        on its logo); as private as the other, nothing shows on the person's screen. The card is shared with
+        the person's own programs and has one such display at a time: reset_sandbox when done. Launching
+        with the other choice respawns the sandbox; leaving it out keeps the running one.
     """
     if unsupported := targets._desktop_unsupported():
         return unsupported
@@ -338,7 +371,7 @@ async def launch_app(
             return f"ERROR: cwd {cwd!r} is not a directory"
         cwd = str(cwd_path)
     try:
-        backend = browser_sandbox._get_sandbox(resolved_size)
+        backend = await asyncio.to_thread(browser_sandbox._get_sandbox, resolved_size, None if graphics is None else graphics == "card")
     except RuntimeError as e:  # Xephyr/Xvfb not installed
         return f"ERROR: sandbox unavailable — {e}"
     env: dict[str, str] | None = None
@@ -360,7 +393,7 @@ async def launch_app(
                     f"{', '.join(assignments)} but names no program to run; put it after them, "
                     f"e.g. `{command} app`")
         env = assignments or None
-        argv, flutter_note = apply_launch_rewrites(argv, getattr(backend, "display", ":?"))
+        argv, flutter_note = apply_launch_rewrites(argv, getattr(backend, "display", ":?"), card=getattr(backend, "card", False))
     # An identical command already running is almost never a second app wanted: it's a retried
     # tool call. Spawning anyway once produced two same-titled windows, target="nested:<title>"
     # silently alternating between them — ~20 actions landed on the invisible one (#87). Point the
@@ -417,7 +450,8 @@ async def launch_app(
                 tail = await asyncio.to_thread(backend.proc_output, proc)
             detail = f"\nIts output:\n{tail}" if tail else ""
             return (f"App exited immediately (rc={proc.returncode}) — the command failed, not the "
-                    f"sandbox (the display was healthy and is kept up for retries).{detail}")
+                    f"sandbox (the display was healthy and is kept up for retries).{detail}"
+                    + (_card_advice(backend) if proc.returncode < 0 or _SAYS_GRAPHICS.search(tail) else ""))
         windows = await asyncio.to_thread(backend.list_windows)
         if windows:
             break
@@ -426,7 +460,7 @@ async def launch_app(
         health = backend.display_health() if hasattr(backend, "display_health") else ""
         health = f" {health}" if health else ""
         return (f"Launched `{command}` in the sandbox but no window appeared within {wait:.0f}s.{flutter_note}{health} "
-                f"It may still be starting — retry list_desktop_windows, or raise `wait`.")
+                f"It may still be starting — retry list_desktop_windows, or raise `wait`.{_card_advice(backend)}")
     # Fit each new window to fill the (now correctly-shaped) display, so a mobile app isn't a
     # small rectangle floating in a big screen — then nudge a software-GL app (Flutter/Electron)
     # once so it starts rendered (a stale black buffer otherwise persists until a configure event
@@ -439,6 +473,7 @@ async def launch_app(
             await asyncio.to_thread(fit, name)
         if repaint is not None:
             await asyncio.to_thread(repaint, name)
+    black = await asyncio.to_thread(_all_black, backend, [name for _, name in windows])
     # Offer the window ID alongside the title: an app with no per-instance title makes
     # target="nested:<title>" ambiguous the moment a second window exists — wid: cannot drift (#87).
     targets_out = "\n".join(
@@ -446,6 +481,7 @@ async def launch_app(
     )
     return (
         f"Launched `{command}` in the sandbox.{flutter_note}{replaced_note} Drive it with:\n{targets_out}"
+        + (_CARD_SHARED if getattr(backend, "card", False) else f"\nIts window is black so far.{_card_advice(backend)}" if black else "")
     )
 
 

@@ -40,7 +40,7 @@ def _desktop_unsupported(is_screen: bool = False) -> str | None:
 def _resolve_nested_target(spec: str) -> tuple[DesktopWindow | None, None, str | None]:
     """Resolve target="nested" (whole sandbox screen) or "nested:<title>" (one sandbox window)."""
     try:
-        backend = browser_sandbox._get_sandbox()
+        backend = browser_sandbox._get_sandbox(wait=False)
     except RuntimeError as e:  # nested server (Xephyr/Xvfb) not installed
         return None, None, f"ERROR: sandbox unavailable — {e}"
     title = spec.split(":", 1)[1].strip() if ":" in spec else ""
@@ -140,6 +140,10 @@ def _looks_like_editor(name: str) -> bool:
     return any(m in low for m in _EDITOR_TITLE_MARKERS)
 
 
+#: What names one window of the person's own screen in a `target` when they asked for the act there.
+ASKED_WINDOW = "screen:window:"
+
+
 def _find_desktop_window(title: str) -> DesktopWindow | str:
     windows = DesktopWindow.all()
     if not windows:
@@ -193,10 +197,12 @@ def _resolve_target(
         return None, None, "Cannot combine a desktop `target` with a browser `session`"
     if is_desktop:
         t = target.strip()
-        is_screen = t.lower() == "screen" or t.lower().startswith("screen:")
+        asked = t.lower().startswith(ASKED_WINDOW)   # one window of the person's own screen, acted on because they asked
+        t = t[len(ASKED_WINDOW):].strip() if asked else t
+        is_screen = not asked and (t.lower() == "screen" or t.lower().startswith("screen:"))
         if unsupported := _desktop_unsupported(is_screen):
             return None, None, unsupported
-        if t.lower() == "nested" or t.lower().startswith("nested:"):
+        if not asked and (t.lower() == "nested" or t.lower().startswith("nested:")):
             return _resolve_nested_target(t)
         if is_screen:
             try:
@@ -207,6 +213,8 @@ def _resolve_target(
             result = _find_desktop_window(t)
         if isinstance(result, str):
             return None, None, result
+        if asked:
+            result._asked = True
         return result, None, None
     return None, core._sessions.get(session), None
 

@@ -94,6 +94,9 @@ async def run_actions(
       your own session (or the named `session`). This is the default for all web automation.
     - A NATIVE desktop app (not a web page — e.g. a terminal, editor, Electron/GTK/Qt window):
       set `target=<window title substring>`. Call list_desktop_windows FIRST to discover titles.
+      While the person works on this computer such an act is refused (it would take their front window,
+      pointer and keyboard): start the app with launch_app and use `nested:<title>`. Only when they
+      asked for it on their own screen: `target="screen:window:<title>"`.
     - The whole desktop: `target="screen"` (all monitors combined) or `target="screen:<index>"`
       for one monitor (list_desktop_windows shows the monitor indexes) — Linux, Windows, macOS.
       key_press / type_text there go to the desktop itself (the focused window, the OS launcher;

@@ -25,6 +25,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 - An agent that waited for a place starts on the login its conversation is on when its turn comes. A conversation moved to another login meanwhile
   had its waiting agents refused for the folder of the login before. Logins are still never mixed.
 - An agent asked on another program than its conversation's login is refused when it is asked, with what to do, no longer queued then refused.
+- While you work on your computer, an agent no longer clicks or types in an app on your screen: it is told to start the app on a screen of its
+  own. It still does when you asked for it there, or when you have been away for five minutes. Acts on the whole screen are as before.
+- An app that needs a real graphics card (a game, a 3D editor) can run on a private screen drawn by your computer's card, on Linux: an agent sees
+  it and uses it there, and nothing shows on your own screen. One at a time; it closes by itself when the agent is done.
 - Looking at a window of your desktop leaves you alone: a screenshot or a recording of an app reads its own picture, even behind other windows,
   and no longer brings it to the front, takes the keyboard or moves the pointer. A minimised window is said to show nothing instead of being opened.
 - An agent written to while Galaius reads its model lists again is resumed. Its resume was refused, « nobody passes; best is » an older model or
