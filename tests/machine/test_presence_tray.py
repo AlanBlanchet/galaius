@@ -396,3 +396,17 @@ def test_a_linux_desktop_shows_the_icon_only_where_something_lists_such_icons(mo
     finally:
         daemon.terminate()
         daemon.wait(10)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the icon is a unit of the desktop session on Linux only")
+@pytest.mark.parametrize(("kept", "session", "starts"), [(None, "", True), ("elsewhere", "", False), ("elsewhere", "XDG_CONFIG_HOME={kept}\n", True), ("elsewhere", "XDG_CONFIG_HOME=/other\n", False)])
+def test_a_connection_kept_beside_the_persons_own_puts_no_icon_on_their_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kept: str | None, session: str, starts: bool) -> None:
+    folder, started = tmp_path / (kept or ".config"), []
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(folder)) if kept else monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setattr(TrayLauncher, "session", staticmethod(lambda: True))
+    monkeypatch.setattr(TrayLauncher, "start", classmethod(lambda cls: started.append(cls)))
+    monkeypatch.setattr("galaius.machine.tray.launch.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("galaius.machine.tray.launch.subprocess.run", lambda command, **_: subprocess.CompletedProcess(command, 0, session.format(kept=folder), ""))
+    TrayLauncher.ensure()
+    assert bool(started) is starts
