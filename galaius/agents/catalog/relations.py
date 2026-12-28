@@ -406,9 +406,9 @@ def final_words(run_id: str) -> str:
     return "\n\n".join(final_parts(run_id))
 
 
-def final_parts(run_id: str, *, askers: Collection[str] = ()) -> tuple[str, ...]:
-    """What run `run_id` answered its latest ask: `answer_of` over its whole stream."""
-    answer = answer_of(run_id, askers=askers)
+def final_parts(run_id: str, *, askers: Collection[str] = (), start: int = 0) -> tuple[str, ...]:
+    """What run `run_id` answered its latest ask: `answer_of` over its stream from line `start` on."""
+    answer = answer_of(run_id, askers=askers, start=start)
     return () if answer is None else answer.parts
 
 
