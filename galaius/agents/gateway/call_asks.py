@@ -1,4 +1,4 @@
-"""Whom a run works for as it calls a tool of the server, told with the call.
+"""Whom a run works for as it calls a tool of the server, told when the server asks (`HEADER`, `ASKED`): only where it matters.
 
 The server holds an agent to the narrower access of the one that asked it. What the run was asked reaches the server's own copy of its
 record some seconds later, on a loaded computer; here it is written before its agent reads a word of it (`agent_queue.inject` and the
@@ -15,14 +15,22 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterator
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from uuid import UUID
 
 from galaius.agents import registry as reg
 
+if TYPE_CHECKING:
+    from galaius.agents.agent_queue import QueueItem
+    from galaius.agents.transport.events import AgentEvent
+
 logger = logging.getLogger(__name__)
 #: Askers named at most with one call; past it the call says nothing, and the server goes by its own records.
 MAX_ASKS = 200
+#: On a call that can be sent again with whom its run works for; a server that needs it did nothing and answers `ASKED`.
+HEADER, ASKED = {"x-galaius-asks": "1"}, "say_asks"
+#: Asks climbed at most: a run that asked twice worked for others in between.
+MAX_CLIMBED = 5000
 _TURN_END = re.compile(rb'"kind": ?"(?:done|error)"')
 
 
@@ -31,6 +39,19 @@ class Ask(NamedTuple):
 
     run_id: str
     at: float | None
+
+
+class _Said(NamedTuple):
+    #: The messages its turns read, in that order.
+    opened: list[QueueItem]
+    #: Every message sent to it, by id.
+    messages: dict[str, AgentEvent]
+
+
+def _get(run_id: str) -> reg.AgentRun | None:
+    """Its record, read once for one call (`relations.one_read`)."""
+    from galaius.agents.catalog import relations   # circular, as in `_above`
+    return relations._get(run_id)
 
 
 def _is_run(said: str) -> bool:
@@ -44,7 +65,7 @@ def _is_run(said: str) -> bool:
 def _under(run_id: str, top: str) -> bool:
     """`run_id` was started by `top`, or by a run under it."""
     seen = {run_id}
-    while (run := reg.get_run(run_id)) is not None and (above := run.parent_run_id) and above not in seen:
+    while (run := _get(run_id)) is not None and (above := run.parent_run_id) and above not in seen:
         if above == top:
             return True
         run_id = above
@@ -61,18 +82,24 @@ def _first_turn_over(run: reg.AgentRun) -> bool:
         return False
 
 
-def _above(run: reg.AgentRun, moment: float | None) -> Iterator[Ask]:
-    """Who `run` worked for at `moment` (None: now)."""
+def _read(run_id: str) -> _Said:
+    """What `run_id` was sent, as it stands now."""
     # Circular: the queue and the relations import the launcher, which imports this module's callers.
     from galaius.agents.agent_queue import MessageTurn, items_seen
     from galaius.agents.catalog.relations import _messages
 
+    opened = sorted((item for item in items_seen(run_id) if isinstance(item.turn, MessageTurn) and item.started_at is not None), key=lambda item: item.started_at)
+    return _Said(opened, {event.event_id: event for event in _messages(run_id) if event.to_run == run_id})
+
+
+def _above(run: reg.AgentRun, moment: float | None, sent: _Said) -> Iterator[Ask]:
+    """Who `run` worked for at `moment` (None: now)."""
+
     start = run.started_at or None
     if run.parent_run_id:
         yield Ask(run.parent_run_id, start)
-    opened = sorted((item for item in items_seen(run.run_id) if isinstance(item.turn, MessageTurn) and item.started_at is not None and (moment is None or item.started_at <= moment)),
-                    key=lambda item: item.started_at)
-    said = {event.event_id: event for event in _messages(run.run_id) if event.to_run == run.run_id}
+    said = sent.messages
+    opened = [item for item in sent.opened if moment is None or item.started_at <= moment]
     asks = [item for item in opened if not ((event := said.get(item.message_id)) is not None and event.reports)]
     # Those it was launched for beside the run that launched it, for its first turn. A run that writes to it joins them as it sends
     # (`registry.note_asker`): that one asks from the turn that reads it.
@@ -93,28 +120,37 @@ def _above(run: reg.AgentRun, moment: float | None) -> Iterator[Ask]:
 
 
 def asks_of(run_id: str | None) -> list[dict[str, object]] | None:
-    """The body's `asked_by`: every run `run_id` works for now, those above them included. None: it cannot be told here. `known`: this
-    computer has its record, so who is above it is in the list too."""
+    """The body's `asked_by`: every run `run_id` works for now, those above them included, each once. None: it cannot be told here.
+    `known`: this computer has its record, so who is above it is in the list too; one it has not is named with each time it asked."""
+    from galaius.agents.catalog.relations import one_read   # circular, as in `_above`
+
     if run_id is None:
         return None
-    found: dict[Ask, bool] = {}
+    seen, known, elsewhere = {Ask(run_id, None)}, dict[str, float | None](), dict[Ask, None]()
+    sent: dict[str, _Said] = {}
     try:
-        waiting: list[tuple[str, float | None]] = [(run_id, None)]
-        while waiting:
-            each, moment = waiting.pop()
-            if (run := reg.get_run(each)) is None:
-                if each == run_id:
-                    return None
-                found[Ask(each, moment)] = False
-                continue
-            for ask in _above(run, moment):
-                if ask.run_id == run_id or ask in found or not _is_run(ask.run_id):
+        with one_read():
+            if reg.get_run(run_id) is None:
+                return None
+            waiting = [Ask(run_id, None)]
+            while waiting:
+                each = waiting.pop()
+                if (run := _get(each.run_id)) is None:
+                    elsewhere[each] = None
                     continue
-                if len(found) >= MAX_ASKS:
+                if each.run_id != run_id:
+                    known.setdefault(each.run_id, each.at)
+                if len(seen) > MAX_CLIMBED:
                     return None
-                found[ask] = True
-                waiting.append(ask)
+                if each.run_id not in sent:
+                    sent[each.run_id] = _read(each.run_id)
+                for ask in _above(run, each.at, sent[each.run_id]):
+                    if ask.run_id != run_id and ask not in seen and _is_run(ask.run_id):
+                        seen.add(ask)
+                        waiting.append(ask)
     except (OSError, ValueError) as error:
         logger.warning("run %s: whom it works for could not be read for its call: %s", run_id[:8], error)
         return None
-    return [{"run_id": ask.run_id, "at": ask.at, "known": known} for ask, known in found.items()]
+    if len(known) + len(elsewhere) > MAX_ASKS:
+        return None
+    return [*({"run_id": each, "at": at, "known": True} for each, at in known.items()), *({"run_id": ask.run_id, "at": ask.at, "known": False} for ask in elsewhere)]

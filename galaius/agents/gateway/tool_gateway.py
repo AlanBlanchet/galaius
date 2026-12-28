@@ -27,7 +27,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
-from galaius.agents.gateway.call_asks import asks_of
 from galaius.agents.gateway.run_pass import PassRefused, RunPasses
 from galaius.mcp.announcement import GatewayServed, GatewayToolName, GatewayToolWire, McpAnnouncement
 from galaius.host.private_files import PRIVATE_FILES
@@ -76,7 +75,7 @@ class GatewayTool(BaseModel):
 
 
 #: The fields this galaius reads of a tool.
-SHAPE = ",".join((*sorted(GatewayTool.model_fields), "asks"))
+SHAPE = ",".join(sorted(GatewayTool.model_fields))
 
 
 class AgentToolList(BaseModel):
@@ -89,8 +88,6 @@ class AgentToolList(BaseModel):
     shape: str = ""
     agents: dict[str, tuple[GatewayToolName, ...]] = Field(default_factory=dict)
     tools: tuple[GatewayTool, ...] = ()
-    #: The server reads whom a run works for with each call (`call_asks`); one that does not say so refuses a field it does not know.
-    asks: bool = False
 
     def names(self, role: str) -> tuple[str, ...]:
         """`role`'s gateway tools a run of it lists, as galaius's MCP server serves them (`ext__…`): a member's held ones left out."""
@@ -213,13 +210,23 @@ class ToolGateway(BaseModel):
             return self.cached()
 
     def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None, holder: bool = False) -> str:
-        """Run gateway tool `name` on the server; its text answer. GatewayCallFailed says why not.
-        `budget`: the seconds the server lists for that tool. `holder`: a member's holder run calls (a stranger member's
+        """`_sent`, sent again with whom the run works for when the server asks (`call_asks`): it did nothing before."""
+        from galaius.agents.gateway.call_asks import ASKED, HEADER, asks_of   # noqa: PLC0415 — circular, as in `hand_over_files`
+
+        body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id, **({"holder": True} if holder else {})}
+        response, answer = self._sent(body, run_id, budget, HEADER)
+        if response.status_code == 409 and answer.get("code") == ASKED:
+            asks = asks_of(run_id)   # None: it cannot be told here, and the server goes by its own records
+            response, answer = self._sent(body if asks is None else {**body, "asked_by": asks}, run_id, budget)
+        if response.status_code != 200:
+            raise GatewayCallFailed(str(answer.get("error") or f"the Galaius server refused the call (HTTP {response.status_code})"), passing=response.status_code == 429 or response.status_code >= 500)
+        return "\n".join(str(part.get("text", "")) for part in answer.get("content", ()) if isinstance(part, dict))
+
+    def _sent(self, body: dict[str, Any], run_id: str | None, budget: float | None, headers: Mapping[str, str] | None = None) -> tuple[httpx.Response, dict[str, Any]]:
+        """Run one gateway tool on the server; its answer. GatewayCallFailed: none came.
+        `budget`: the seconds the server lists for that tool. A body's `holder`: a member's holder run calls (a stranger member's
         tool answers no other). A run calls on its own pass (`RunPasses`), never on this PC's token; one the server knows no
         more is asked anew, once."""
-        body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id, **({"holder": True} if holder else {})}
-        if self.cached().asks and (asks := asks_of(run_id)) is not None:
-            body["asked_by"] = asks
         timeout = max(self.call_timeout, (budget or 0.0) + self.call_margin)
         passes = RunPasses(connection=self.connection)
         for renewed in (False, True):
@@ -227,7 +234,7 @@ class ToolGateway(BaseModel):
                 held = passes.of(run_id)
                 with self.connection.connect() as client:
                     response = passes.settled(lambda: client.post("/v1/machines/agent-tools/call", json=body, timeout=timeout,
-                                                                  headers={} if held is None else {"Authorization": f"Bearer {held}"}))
+                                                                  headers={**(headers or {}), **({} if held is None else {"Authorization": f"Bearer {held}"})}))
             except PassRefused as error:
                 raise GatewayCallFailed(str(error), passing=error.passing) from error
             except httpx.TimeoutException as error:
@@ -243,10 +250,7 @@ class ToolGateway(BaseModel):
             if held is None or renewed or response.status_code != 401 or answer.get("code") != RunPasses.UNKNOWN:
                 break
             passes.forget(run_id)
-        if response.status_code != 200:
-            words = answer.get("error") if isinstance(answer, dict) else None
-            raise GatewayCallFailed(str(words or f"the Galaius server refused the call (HTTP {response.status_code})"), passing=response.status_code == 429 or response.status_code >= 500)
-        return "\n".join(str(part.get("text", "")) for part in answer.get("content", ()) if isinstance(part, dict))
+        return response, answer
 
 #: Runs a call of a tool that sends files (`GatewayTool.sends`): (gateway, tool, arguments, role, run) -> its answer.
 Sender = Callable[[ToolGateway, GatewayTool, dict[str, Any], str | None, str | None], str]

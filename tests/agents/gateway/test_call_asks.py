@@ -4,14 +4,15 @@ import json
 import time
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from galaius.agents import agent_queue, registry as reg
 from galaius.agents.gateway import call_asks
-from galaius.agents.gateway.call_asks import asks_of
-from galaius.agents.gateway.tool_gateway import SHAPE, AgentToolList, ToolGateway
+from galaius.agents.gateway.call_asks import ASKED, asks_of
+from galaius.agents.gateway.tool_gateway import GatewayCallFailed, ToolGateway
 from galaius.agents.transport.events import AgentEvent
-from tests.agents.gateway.test_tool_gateway import LISTING, FakeServer
+from tests.agents.gateway.test_tool_gateway import FakeServer
 
 
 class Runs:
@@ -91,6 +92,9 @@ def test_those_above_are_told_as_they_worked_when_they_asked(runs):
     assert named(started) == named(asked) == {between, first}, "the ask that made it start or write stands, whatever it does since"
     again = runs.run(parent_run_id=between)
     assert named(again) == {between}
+    runs.send(again, asked)
+    runs.send(again, between)
+    assert sorted(ask["run_id"] for ask in asks_of(again)) == sorted((between, asked, first)), "each once, however often it asked"
 
 
 def test_a_run_launched_for_another_works_for_it_in_its_first_turn(runs):
@@ -118,16 +122,29 @@ def test_what_cannot_be_told_is_not_said(runs, monkeypatch):
     assert asks_of(holder) is None
 
 
-@pytest.mark.parametrize("reads", [True, False])
-def test_a_call_says_it_to_a_server_that_reads_it_and_to_no_other(runs, tmp_path, monkeypatch, reads):
+def test_a_call_says_it_when_the_server_asks_and_at_no_other_time(runs, tmp_path, monkeypatch):
     asker, holder = runs.run(), runs.run()
     runs.send(holder, asker)
-    fake = FakeServer(200, {"content": []})
-    gateway = fake.gateway(tmp_path)
-    monkeypatch.setattr(ToolGateway, "cached", lambda self: LISTING.model_copy(update={"asks": reads}))
-    gateway.call("ext__Context7__query-docs", {}, role="researcher", run_id=holder)
-    assert [ask["run_id"] for ask in fake.calls[-1].get("asked_by", ())] == ([asker] if reads else [])
-    assert ("asked_by" in fake.calls[-1]) is reads and AgentToolList().asks is False and "asks" in SHAPE
+    done, asked = (200, {"content": [{"type": "text", "text": "done"}]}), (409, {"code": ASKED})
+    gateway, sent = FakeServer(200, {}).gateway(tmp_path), []
+
+    def call(*answers) -> tuple[str, list[tuple[bool, object]]]:
+        sent.clear()
+        left = list(answers)
+
+        def answer(self, body, run_id, budget, headers=None):
+            sent.append((bool(headers), body.get("asked_by")))
+            status, said = left.pop(0)
+            return httpx.Response(status), said
+        monkeypatch.setattr(ToolGateway, "_sent", answer)
+        return gateway.call("ext__Context7__query-docs", {}, role="researcher", run_id=holder), list(sent)
+    assert call(done) == ("done", [(True, None)])
+    said, (first, second) = call(asked, done)
+    assert (said, first) == ("done", (True, None)) and second[0] is False and [ask["run_id"] for ask in second[1]] == [asker]
+    monkeypatch.setattr(call_asks, "MAX_ASKS", 0)
+    assert call(asked, done) == ("done", [(True, None), (False, None)]), "it cannot be told: never asked twice"
+    with pytest.raises(GatewayCallFailed):
+        call(asked, asked)
 
 
 def test_a_long_first_turn_costs_no_whole_read_of_its_stream_twice(runs):
