@@ -18,7 +18,9 @@ editor window each refreshing on startup spent it, after which `galaius refresh`
 """
 
 import json
+import logging
 import os
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -102,6 +104,8 @@ def _retry_after(value: str | None) -> float | None:
     except (TypeError, ValueError):
         return None
 
+
+log = logging.getLogger(__name__)
 
 class _Built(BaseModel):
     """A value :meth:`TTLCache.derived` built, and the file version and fetch it was built from."""
@@ -190,6 +194,7 @@ class TTLCache:
             return held.fresh, held.value
         raw = self.read()
         if raw is None and version is not None and held is not None and held.version is not None:
+            log.warning("%s is there and cannot be read: what was last read of it stands until it is written again", self.path)
             held = self._built[build] = held.model_copy(update={"version": version, "fresh": self.fresh_since(held.fetched_at)})
             return held.fresh, held.value
         held = self._built[build] = _Built(version=version, fetched_at=self._fetched_at(raw), fresh=self.is_fresh(raw),
@@ -266,7 +271,8 @@ class TTLCache:
 
     @staticmethod
     def _write_json(target: Path, payload: dict) -> None:
-        temp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        # Its thread's too: two threads of one process writing one cache shared a temp, and left half a file.
+        temp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             temp.write_text(json.dumps(payload))

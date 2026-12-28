@@ -340,6 +340,7 @@ def _effort(name: str) -> str:
 
 def _measured(path: Path | None = None) -> dict[tuple[str, str], float]:
     """Every (model, effort) Artificial Analysis measured, as `live_scores` describes; a row naming no effort is keyed ""."""
+    global _BOARD_MEMO
     board = path or leaderboard_path()
     if board is None:
         return {}
@@ -357,8 +358,8 @@ def _measured(path: Path | None = None) -> dict[tuple[str, str], float]:
         last = next((memo for (path, _size, _mtime), memo in _BOARD_MEMO.items() if path == str(board)), None)
         if last is None:
             return {}
-        _BOARD_MEMO.clear()
-        _BOARD_MEMO[key] = last
+        _log.warning("%s is there and cannot be read: the board last read stands until it is written again", board)
+        _BOARD_MEMO = {key: last}
         return last
     measured: dict[tuple[str, str], float] = {}
     for row in raw.get("scores") or []:
@@ -381,9 +382,9 @@ def _measured(path: Path | None = None) -> dict[tuple[str, str], float]:
             row_key = bare_model_name(entry.model_id or _leaderboard_key(entry.model_name))
             if row_key in listed and entry.status == "eligible":
                 measured.setdefault((row_key, (entry.effort or "").lower()), entry.score)
-    # One entry: a changed board gets a new key, old one not worth keeping.
-    _BOARD_MEMO.clear()
-    _BOARD_MEMO[(str(board), stat.st_size, stat.st_mtime)] = measured
+    # One entry: a changed board gets a new key, old one not worth keeping. Bound whole: a thread reading meanwhile finds
+    # the last board or this one, never none.
+    _BOARD_MEMO = {key: measured}
     return measured
 
 

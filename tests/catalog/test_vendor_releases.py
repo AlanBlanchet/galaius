@@ -10,6 +10,7 @@ import json
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 
 import pytest
 
@@ -108,41 +109,65 @@ def test_a_release_on_the_vendor_list_reaches_every_list_by_itself(board, monkey
         assert claude.model_id_for(registry[opus]) == opus.replace(".", "-")
 
 
-def test_a_thread_ranking_while_another_loads_the_registry_reads_the_whole_of_it(board, monkeypatch):
+SHIPPED = json.dumps({"providers": {}})
+
+
+def _ranked() -> list[str]:
+    return [model.id for model in Criteria.parse("aa.intelligence").qualifying(available_only=False)]
+
+
+@contextmanager
+def _a_load_under_way(monkeypatch):
+    """Another thread loads the registry and is stopped where it has merged no live model yet; it goes on at the end."""
+    merge, filling, go = Model.merge_ranked.__func__, threading.Event(), threading.Event()
+
+    def held(cls, scores, rows):
+        filling.set()
+        assert go.wait(60)
+        return merge(cls, scores, rows)
+
+    monkeypatch.setattr(Model, "merge_ranked", classmethod(held))
+    loading = threading.Thread(target=Model.load_registry, args=(SHIPPED,))
+    loading.start()
+    try:
+        assert filling.wait(60), "the load is under way"
+        yield
+    finally:
+        go.set()
+        loading.join(60)
+
+
+def test_a_thread_reading_the_registry_while_another_loads_it_again_reads_the_whole_of_it(board, monkeypatch):
     """A process resuming many runs ranks in one thread while another loads the registry again (a list changed on disk).
-    The load empties it, then fills it source by source: read meanwhile it held nothing, then only the models shipped with
-    the package, and a rule every listed model cleared was answered « nobody passes »."""
-    new = _never_seen()["anthropic"]
-    _serve(monkeypatch, "vendor/measured-one", new)
-    shipped = json.dumps({"providers": {}})
-    ranked = lambda: [model.id for model in Criteria.parse("aa.intelligence").qualifying(available_only=False)]  # noqa: E731
+    The load emptied the list in place, then filled it source by source: read meanwhile it held nothing, then only the
+    models shipped with the package, and a rule every listed model cleared was answered « nobody passes »."""
+    new = _never_seen()["anthropic"].partition("/")[2]
+    _serve(monkeypatch, "vendor/measured-one", "anthropic/" + new)
     with catalog_of():
-        Model.load_registry(shipped)
-        whole = ranked()
-        assert whole[0] == "measured-one" and new.partition("/")[2] in whole
+        Model.load_registry(SHIPPED)
+        in_hand, whole = Model.catalog(), _ranked()
+        listed = [model.id for model in in_hand]
+        assert whole[0] == "measured-one" and new in whole
+        with _a_load_under_way(monkeypatch):
+            assert [model.id for model in in_hand] == listed, "a list a thread is reading is never emptied under it"
+            assert _ranked() == whole, "asked meanwhile, the registry is the one the last load left, whole"
+            assert [model.id for model in Model.registry()] == listed and Model.by_id(new) is not None
+            assert Model.entry_digest(new), "a reader that asks by id reads the same whole list"
+        assert _ranked() == whole and [model.id for model in in_hand] == listed
 
-        merge, filling, go = Model.merge_ranked.__func__, threading.Event(), threading.Event()
 
-        def held(cls, scores, rows):
-            """The load, stopped where it has emptied the registry and merged no live model yet."""
-            filling.set()
-            assert go.wait(60)
-            return merge(cls, scores, rows)
-
-        monkeypatch.setattr(Model, "merge_ranked", classmethod(held))
+def test_a_thread_asking_during_the_first_load_waits_for_the_whole_registry(board, monkeypatch):
+    """Nothing whole exists yet: the thread that asks waits for the load, and never reads the list as far as it is filled."""
+    _serve(monkeypatch, "vendor/measured-one", _never_seen()["anthropic"])
+    with catalog_of():
         seen: list[list[str]] = []
-        loading = threading.Thread(target=Model.load_registry, args=(shipped,))
-        ranking = threading.Thread(target=lambda: seen.append(ranked()))
-        loading.start()
-        try:
-            assert filling.wait(60), "the load is under way"
+        ranking = threading.Thread(target=lambda: seen.append(_ranked()))
+        with _a_load_under_way(monkeypatch):
             ranking.start()
-            ranking.join(1.0)   # time to answer from the half-filled registry, were it readable
-        finally:
-            go.set()
-            loading.join(60)
+            ranking.join(1.0)   # time to answer from the half-filled list, were it readable
+            assert seen == [], "it waits"
         ranking.join(60)
-        assert seen == [whole], "it waited for the load and ranked the whole registry"
+        assert seen == [_ranked()] and seen[0][0] == "measured-one"
 
 
 def test_the_vendor_list_is_read_again_within_minutes_not_at_the_ttl(monkeypatch):

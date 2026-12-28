@@ -52,19 +52,24 @@ class RegistryMixin:
         cls._registry = []
 
     @classmethod
-    def registry(cls) -> list[Self]:
+    def _rows(cls) -> list[Self]:
+        """The rows every reader here reads: one place a subclass whose registry is loaded again decides which list that is."""
         return cls._registry  # type: ignore[return-value]
 
     @classmethod
+    def registry(cls) -> list[Self]:
+        return cls._rows()
+
+    @classmethod
     def by_id(cls, id: str) -> "Self | None":
-        return next((x for x in cls._registry if x.id == id), None)
+        return next((x for x in cls._rows() if x.id == id), None)
 
     @classmethod
     def entry_digest(cls, id: str) -> str:
         """A short digest of the registered entry `id` names: its id, provider, capabilities and prices — not its score, which
         moves with every board. "" for an id no entry carries. What a vendor's refusal of the model is remembered against: the
         refusal holds while this stays the same (`quota.withdrawn`)."""
-        row = cls.by_id(id) or next((x for x in cls._registry if x.catalog_id == id), None)
+        row = cls.by_id(id) or next((x for x in cls._rows() if x.catalog_id == id), None)
         if row is None:
             return ""
         entry = row.model_dump(mode="json", exclude={"intelligence_score", "listed_at"})
@@ -77,7 +82,7 @@ class RegistryMixin:
         litellm's price for that id (None prices when it has none), NOT registered. A ranking made
         elsewhere (this PC's server) can name a model the bundled snapshot never heard of; it carries
         no score, so it never enters a ranking made here."""
-        known = next((x for x in cls._registry if x.catalog_id == catalog_id), None)
+        known = next((x for x in cls._rows() if x.catalog_id == catalog_id), None)
         if known is not None:
             return known
         provider, _, model_id = catalog_id.partition("/")
@@ -420,7 +425,7 @@ class Model(RegistryMixin, BaseModel):
     def by_capability(
         cls, cap: ModelCapability, available_only: bool = True
     ) -> list[Self]:
-        results = [m for m in cls._registry if m.can(cap)]
+        results = [m for m in cls._rows() if m.can(cap)]
         if available_only:
             results = [m for m in results if m.is_available()]
         results.sort(key=lambda m: m.thrift)
@@ -494,6 +499,7 @@ class Model(RegistryMixin, BaseModel):
             data = json.loads(raw)
         except (ValueError, TypeError):
             _log.warning("Invalid GALAIUS_MODELS_JSON, skipping")
+            cls._provider_keys, cls._component_recommendations, cls._coord_formats = {}, [], {}
             return
 
         models_config = ModelsConfig.model_validate(data)
@@ -614,7 +620,7 @@ class Model(RegistryMixin, BaseModel):
         available = set(cls.available_providers())
         models = [
             m
-            for m in cls._registry
+            for m in cls._rows()
             if m.can(cap) and m.provider in available and m.is_served()
         ]
         models.sort(key=lambda m: m.thrift)
@@ -725,12 +731,22 @@ class Model(RegistryMixin, BaseModel):
     #: When `catalog()` last compared those versions (monotonic): at most once per `INPUTS_CHECK_SECONDS`.
     _inputs_checked: ClassVar[float] = 0.0
     INPUTS_CHECK_SECONDS: ClassVar[float] = 30.0
-    #: Held while a load fills the registry, and by `catalog()` while it reads whether one is due: a load empties the
-    #: registry, then fills it source by source (the bundled models first, the live ones seconds later), and a thread
-    #: ranking meanwhile chose from the half of it (2026-12-27: a process resuming many runs refused four resumes, « nobody
-    #: passes; best is » a bundled model, then « nothing in the catalog is runnable », while another thread loaded).
-    #: Re-entrant: a load asks the catalog its scores.
+    #: Held by a load, and by `catalog()` while it reads whether one is due. A load fills a registry source by source
+    #: (the bundled models first, the live ones seconds later, their scores last), and a thread ranking meanwhile chose
+    #: from the half of it (2026-12-27: a process resuming many runs refused four resumes, « nobody passes; best is » a
+    #: bundled model, then « nothing in the catalog is runnable », while another thread loaded). Re-entrant: a load
+    #: asks the catalog its scores.
     _loading: ClassVar[threading.RLock] = threading.RLock()
+    #: While a load fills a new list: the registry as the last load left it, whole, which every other thread reads
+    #: until the new one is whole (`_rows`); never changed once it is here. None: no load is under way.
+    _shown: ClassVar[list | None] = None
+    #: The thread loading it (`threading.get_ident`): the only one that reads the list being filled.
+    _loader: ClassVar[int | None] = None
+
+    @classmethod
+    def _rows(cls) -> list["Model"]:
+        rows, shown = cls._registry, cls._shown   # in this order: a load names what it shows before it binds its new list
+        return rows if shown is None or cls._loader == threading.get_ident() else shown
 
     @classmethod
     def _reset(cls) -> None:
@@ -751,8 +767,11 @@ class Model(RegistryMixin, BaseModel):
         A long-lived process (the run mirror ranking every role, a server) read the registry once at its start: a
         model the vendor list gained after that reached no role until a restart.
 
-        Asked while another thread loads it, it waits for that load and answers with the whole registry (`_loading`).
+        Asked while another thread loads it again, it answers with the registry as the last load left it (`_shown`);
+        while the first load is under way there is none, and it waits for that load (`_loading`).
         """
+        if (shown := cls._shown) and cls._loader != threading.get_ident():
+            return shown
         with cls._loading:
             if not cls._registry and not cls._catalog_loaded:
                 cls.load_registry()
@@ -854,25 +873,29 @@ class Model(RegistryMixin, BaseModel):
         bundled catalog structurally cannot know. Cached, short-timeout, silent — no daemon
         means no models, no error, no delay (see :mod:`galaius.inference.ollama`).
 
-        Whole for every other thread: one asking `catalog()` meanwhile waits for it (`_loading`).
+        Whole for every other thread. It fills a NEW list: the one it replaces is never emptied, so a thread reading it
+        keeps the whole of it, and every reader asking meanwhile is given that one (`_rows`). Each table beside the rows
+        (`_provider_keys`, `_served`, …) is replaced by one assignment, never blanked first.
         """
         with cls._loading:
-            cls._fill(models_json)
+            cls._loader, cls._shown = threading.get_ident(), cls._registry
+            cls._registry, cls._loaded_from = [], None
+            try:
+                cls._fill(models_json)
+            finally:
+                cls._shown = cls._loader = None
 
     @classmethod
     def _fill(cls, models_json: str | None) -> None:
-        """What `load_registry` does, under its lock."""
-        cls._reset()
-        cls._provider_keys = {}
-        cls._component_recommendations = []
-        cls._coord_formats = {}
-        cls._served = {}
+        """What `load_registry` does, under its lock, into the new list."""
         cls._catalog_loaded = True
         raw = models_json or PackageData.models_raw()
         if raw:
             cls._load_from_json(raw)
         else:
+            cls._provider_keys, cls._component_recommendations, cls._coord_formats = {}, [], {}
             cls._load_from_litellm()
+        served_before = cls._served
         grounding_raw = PackageData.grounding_raw()
         if grounding_raw:
             cls.hydrate_measured(grounding_raw)
@@ -886,6 +909,8 @@ class Model(RegistryMixin, BaseModel):
             cls.merge_ollama(ollama.serving())
         except Exception:  # a live source must never be able to break the catalog
             _log.debug("ollama discovery failed; using the bundled catalog", exc_info=True)
+        if cls._served is served_before:   # nothing answered this load: what the last one heard is no longer served
+            cls._served = {}
         try:
             # The second live pass, same reason as the first: the board on disk ranks models the
             # bundled snapshot never heard of, and a criterion can't choose what the catalog
