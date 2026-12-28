@@ -21,7 +21,7 @@ _SECRET_SHAPES = (
                r"(?![\d.]+(?:[\s\"',;]|$))[^\s\"',;]{8,}"),
     re.compile(r"(?i)\b(AGE-SECRET-KEY-1)[0-9A-Z]{20,}"),
     re.compile(r"(?i)(bearer\s+)\S+"),
-    re.compile(r"\b(iwm_|iwk_|sk-|sk_live_|rk_live_|ghp_|gho_|github_pat_|glpat-|xox[bpas]-)[A-Za-z0-9_\-]{6,}"),
+    re.compile(r"\b(iwm_|iwk_|irp_|sk-|sk_live_|rk_live_|ghp_|gho_|github_pat_|glpat-|xox[bpas]-)[A-Za-z0-9_\-]{6,}"),
     re.compile(r"\b(AIza)[0-9A-Za-z_\-]{30,}|\b(hf_)[A-Za-z0-9]{30,}|\b(AKIA)[0-9A-Z]{16}\b|\b(eyJ)[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}"),
     re.compile(r"\b(\d{8,10}:)[A-Za-z0-9_-]{35}\b"),
     re.compile(r"(://[^/\s:@]{1,256}:)[^@\s]{1,512}(?=@)"),
@@ -68,7 +68,7 @@ def masks(text: str, secrets: tuple[str, ...] = ()) -> list[tuple[int, int]]:
 _PLAIN = bytes(byte if 0x20 <= byte < 0x7f or byte in b"\t\n\r" else 0x0a for byte in range(256))
 #: What every credential shape holds (lower case; a bot token's `:` after its digits): a raw scan runs the shapes only
 #: around them, SHAPE_REACH characters on (a whole megabyte through every shape takes a quarter second).
-_TRIGGERS = ("-----begin ", "putty-user-key-file-", "age-secret-key-1", "private_key", "private-key", "privatekey", "key_data", "key-data", "keydata", "api_key", "api-key", "apikey", "secret", "token", "password", "passwd", "credential", "bearer", "iwm_", "iwk_", "sk-", "sk_live_",
+_TRIGGERS = ("-----begin ", "putty-user-key-file-", "age-secret-key-1", "private_key", "private-key", "privatekey", "key_data", "key-data", "keydata", "api_key", "api-key", "apikey", "secret", "token", "password", "passwd", "credential", "bearer", "iwm_", "iwk_", "irp_", "sk-", "sk_live_",
              "rk_live_", "ghp_", "gho_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "aiza", "hf_", "akia", "eyj", "://", ":")
 SHAPE_REACH = 4096
 
