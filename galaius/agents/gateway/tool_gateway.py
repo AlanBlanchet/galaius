@@ -211,7 +211,7 @@ class ToolGateway(BaseModel):
 
     def cached(self) -> AgentToolList:
         """The last listing this PC read from its server; empty when it never read one (or it is unreadable)."""
-        return self.kept() or AgentToolList()
+        return self.kept() or AgentToolList(limited=self._limited())
 
     def kept(self, revision: str | None = None) -> AgentToolList | None:
         """The listing on disk (the one at `revision` when named), None when there is none this galaius reads."""
@@ -219,7 +219,21 @@ class ToolGateway(BaseModel):
             held = AgentToolList.model_validate_json(self.cache_path.read_bytes())
         except (OSError, ValidationError):
             return None
+        if held.limited is None:
+            held = held.model_copy(update={"limited": self._limited()})
         return held if revision is None or (held.revision, held.shape) == (revision, SHAPE) else None
+
+    @property
+    def limits_path(self) -> Path:
+        """Whom the person limits as a server last said, in a file no older galaius writes: each version on this PC writes `cache_path`,
+        and one that knows no limit drops them there."""
+        return self.connection.cache("agent-limits.json")
+
+    def _limited(self) -> dict[str, tuple[AgentLimit, ...]] | None:
+        try:
+            return AgentToolList.model_validate_json(self.limits_path.read_bytes()).limited
+        except (OSError, ValidationError):
+            return None
 
     def listing(self) -> AgentToolList:
         """The listing read now (`If-None-Match` the cached one: an unchanged list costs a 304; one cached by a galaius
@@ -244,6 +258,8 @@ class ToolGateway(BaseModel):
             raise CatalogConnectionError("the server's tool list is not one this galaius reads") from error
         if value.limited is None:   # not said: whom the last answer that said it limits stays limited
             value = value.model_copy(update={"limited": cached.limited})
+        elif value.limited != self._limited():
+            PRIVATE_FILES.replace_text(self.limits_path, AgentToolList(limited=value.limited).model_dump_json())
         PRIVATE_FILES.replace_text(self.cache_path, value.model_dump_json())
         self.connection.confirmed("agent-tools", tag=value.revision)
         return value

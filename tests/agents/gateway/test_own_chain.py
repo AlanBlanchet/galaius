@@ -312,3 +312,7 @@ def test_a_list_not_said_never_reads_as_nobody(tmp_path, monkeypatch, answers, h
         monkeypatch.setattr(CatalogConnection, "connect", lambda self, response=response: httpx.Client(base_url="http://server", transport=httpx.MockTransport(lambda _request: response)))
         read = gateway.refreshed()
     assert bool(read.limited) is held and bool(gateway.cached().limited) is held
+    for older in ('{"revision": "2", "shape": "name"}', "{"):   # an older galaius of this computer writes the shared list, or it cannot be read
+        gateway.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        gateway.cache_path.write_text(older)
+        assert bool(gateway.cached().limited) is held
