@@ -55,6 +55,8 @@ class RunPasses(BaseModel):
     PREFIX: ClassVar[str] = "irp_"
     #: The header carrying the pass of the run that started this one.
     PARENT: ClassVar[str] = "x-galaius-parent-pass"
+    #: The header naming that run, whether it has a pass to show or not: the server closes on it, and opens nothing by it.
+    PARENT_RUN: ClassVar[str] = "x-galaius-parent-run"
     #: What a call answers for a pass the server holds no more (this PC linked again, a run left unused for long): asked anew.
     UNKNOWN: ClassVar[str] = "pass_unknown"
     #: What the server answers for a run its record does not say is at work: just started or resumed, that record on its way
@@ -154,10 +156,12 @@ class RunPasses(BaseModel):
             secret = f"{self.PREFIX}{secrets.token_urlsafe(32)}"
             PRIVATE_FILES.write_secret(pending, secret)
         above = self._above(run.parent_run_id)
+        parent = self._run(run.parent_run_id)
+        shown = {**({} if above is None else {self.PARENT: above}), **({} if parent is None else {self.PARENT_RUN: parent.run_id})}
         body = {"run_id": run.run_id, "role_key": self.role(run), "pass_sha256": hashlib.sha256(secret.encode()).hexdigest()}
         try:
             with self.connection.connect() as client:
-                response = self.settled(lambda: client.post(self.ROUTE, json=body, headers={} if above is None else {self.PARENT: above}, timeout=self.timeout))
+                response = self.settled(lambda: client.post(self.ROUTE, json=body, headers=shown, timeout=self.timeout))
         except (httpx.HTTPError, CatalogConnectionError) as error:
             raise PassRefused(f"this run has no pass yet: the Galaius server cannot be reached from this PC right now ({error})", passing=True) from error
         if response.status_code in (404, 405):
