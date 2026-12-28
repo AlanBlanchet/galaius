@@ -20,6 +20,7 @@ from galaius.agents.gateway.run_pass import RunPasses
 from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, GivenTools, ServedGateway, ToolGateway
 from galaius.agents.limits.subscriptions import Subscription
 from galaius.config.user import UserConfig
+from galaius.diagnostics.redaction import redact
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.mcp.announcement import GatewayServed
 
@@ -190,6 +191,33 @@ def test_a_given_call_this_pc_cannot_clean_does_not_leave(linked, tmp_path, monk
             asyncio.run(served.call_given(TOOL.name, arguments))
     assert server.posted == [], failure
     server.server.shutdown()
+
+
+def test_a_given_call_naming_a_bearer_leaves_whole_without_it(linked) -> None:
+    """The word after « bearer » ran to the next blank: ending an input, it took the quote that closes it as JSON writes it
+    (a quoted one, the backslash before it too), the inputs were no JSON any more and the call was refused as one this PC
+    cannot clean. A word written in quotes is hidden too: the quote, or the backslash and quote, that opens it is stepped
+    over, the one that closes it left."""
+    server = Server({HIS: (TOOL,)})
+    linked(server)
+    word = "-".join(("made", "up", "0123456789abcdef"))   # in parts: no credential of anyone
+    arguments = {"query": f"Authorization: Bearer {word}", "quoted": json.dumps({"header": f"bearer {word}", "then": [f"Bearer  {word}"]}),
+                 "in quotes": f'Authorization: Bearer "{word}"', "in quotes, quoted": json.dumps({"header": f'Bearer "{word}"'}), "after": "stays"}
+    with as_run(HIS).bound():
+        asyncio.run(ServedGateway(listing=AgentToolList()).call_given(TOOL.name, arguments))
+    (_bearer, body), = server.posted
+    posted = json.loads(body)["arguments"]
+    assert word not in body and posted["after"] == "stays"
+    assert posted["query"] == "Authorization: Bearer •••" and json.loads(posted["quoted"]) == {"header": "bearer •••", "then": ["Bearer  •••"]}
+    assert posted["in quotes"] == 'Authorization: Bearer "•••"' and json.loads(posted["in quotes, quoted"]) == {"header": 'Bearer "•••"'}
+    server.server.shutdown()
+
+
+@pytest.mark.parametrize(("written", "shown"), [('Bearer "{}"', 'Bearer "•••"'), ('{{"h": "Bearer \\"{}\\""}}', '{{"h": "Bearer \\"•••\\""}}'),
+                                                ('bearer \\\\\\"{}\\\\\\" x', 'bearer \\\\\\"•••\\\\\\" x'), ("Bearer {}", "Bearer •••"), ('"Bearer {}"', '"Bearer •••"')])
+def test_a_word_after_bearer_is_masked_in_quotes_or_not_and_nothing_around_it(written: str, shown: str) -> None:
+    word = "-".join(("made", "up", "0123456789abcdef"))
+    assert redact(written.format(word)) == shown.format()
 
 
 def test_the_list_per_role_says_this_pc_serves_given_tools(linked, tmp_path, monkeypatch) -> None:

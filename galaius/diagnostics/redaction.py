@@ -22,7 +22,9 @@ _SECRET_SHAPES = (
     re.compile(r"(?i)(\b[\w.-]{0,40}(?:api[_-]?key|secret|token|password|passwd|credential|private[_-]?key|key[_-]?data)[\w.-]{0,40}[\"']?\s*[:=]\s*[\"']?)"
                r"(?![\d.]+(?:[\s\"',;]|$))[^\s\"',;]{8,}"),
     re.compile(r"(?i)\b(AGE-SECRET-KEY-1)[0-9A-Z]{20,}"),
-    re.compile(r"(?i)(bearer\s+)\S+"),
+    # The word after it, in quotes or not: past the quote (or the backslash and quote) that opens it, up to the one that ends
+    # it where it is written as JSON. Taken to the next blank, it took the quote closing a JSON string with it.
+    re.compile(r"(?i)(bearer\s+[\"\\]*)[^\s\"\\]+"),
     re.compile(r"\b(iwm_|iwk_|irp_|sk-|sk_live_|rk_live_|ghp_|gho_|github_pat_|glpat-|xox[bpas]-)[A-Za-z0-9_\-]{6,}"),
     re.compile(r"\b(AIza)[0-9A-Za-z_\-]{30,}|\b(hf_)[A-Za-z0-9]{30,}|\b(AKIA)[0-9A-Z]{16}\b|\b(eyJ)[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}"),
     re.compile(r"\b(\d{8,10}:)[A-Za-z0-9_-]{35}\b"),

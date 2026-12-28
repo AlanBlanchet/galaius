@@ -6,6 +6,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A « Bearer » value named in what an agent sends a given tool, or in a line shown on the web, is hidden whether it is written in quotes or not, and the text around it stays whole: a call naming one was refused as one this computer could not clean.
 - When a key and the file that holds it are both secrets of this computer, nothing of the file stays readable where a command printed it: the key was masked first and the rest of the file was left. A text nested too deep to be read as JSON no longer makes a step fail to open.
 - A secret that is JSON itself (a service account's file kept in a variable) no longer shows where a command printed it whole: a step opened from the web left it readable when the output was that JSON and nothing else.
 - A secret that begins with an accented letter is masked where it follows a backslash in a text written for the web; it was left readable there.
