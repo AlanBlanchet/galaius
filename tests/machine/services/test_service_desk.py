@@ -175,12 +175,15 @@ def test_a_service_that_ended_says_so_once_then_starts_again(desk, monkeypatch: 
         time.sleep(0.25)
     assert refusal(made, "recall") == "stopped" and call(made, "recall").text == "None"
     made.bounds = made.bounds.model_copy(update={"idle": 600.0})
-    runs[str(RUN)] = Run(Path("/"), status="finished")                  # its run ended: its service ends with it
+    kept = runs[str(RUN)]
+    runs[str(RUN)] = Run(Path("/"), status="finished")                  # its run's turn ended: its service ends with it
     for _ in range(40):
         if not made.held:
             break
         time.sleep(0.25)
     assert made.held == {}
+    runs[str(RUN)] = kept                                               # the same run at work again (a next message): told once, never an empty scene found by itself
+    assert refusal(made, "recall") == "stopped" and call(made, "recall").text == "None"
 
 
 def test_a_call_sent_before_a_stop_and_arriving_after_it_does_not_start_the_service_again(desk, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -395,3 +398,17 @@ def test_a_desk_ends_what_its_own_data_folder_left_behind_and_nothing_of_another
             break
         time.sleep(0.25)
     assert not live.alive
+
+
+def test_removing_the_last_service_of_a_plan_leaves_nothing_of_it_on_the_disk(desk) -> None:
+    """Both parts run together: after « Désinstaller » the plan's file and the project's empty work folder were still there."""
+    made, _, tmp_path = desk
+    data = tmp_path / "data"
+    digest = made.store.record(SERVICE).plan_digest
+    call(made, "write", {"name": "keep.bin", "bytes": 4})
+    made.remove(SERVICE)
+    assert (data / "pc-services" / "plans" / f"{digest}.json").is_file()          # two other services are started from that plan
+    assert not (data / "pc-services-work" / str(PROJECT)).exists()
+    made.remove(OTHER)
+    made.remove(THIRD)
+    assert not (data / "pc-services").exists() and not (data / "pc-services-work").exists() and data.is_dir()

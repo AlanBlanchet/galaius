@@ -11,6 +11,7 @@ a service and a plan's digest; the command, the files and the folders always com
 import os
 import shutil
 import stat
+from contextlib import suppress
 from pathlib import Path
 from typing import ClassVar, Self
 
@@ -93,15 +94,26 @@ class ServiceStore(BaseModel):
         return tuple(record for name in names if self.NAME.validator.isinstance_python(name) and (record := self.record(name)) is not None)
 
     def forget(self, service: str) -> None:
-        """Its program and its record deleted, and every application no remaining service uses; done as well when there is none."""
+        """Its program and its record deleted, with the plan it was started from and every application no remaining service
+        uses; done as well when there is none. Once no service remains, nothing does: the plans only looked at go too, and
+        the folders that are then empty."""
+        gone = self.record(service)
         folder = self.root / "programs" / self.NAME.validate_python(service)
         if folder.is_symlink():
             folder.unlink()
         shutil.rmtree(folder, ignore_errors=True)
-        used = {app.name for record in self.records() if (kept := self.kept(record.plan_digest)) is not None for app in kept.apps}
+        left = self.records()
+        if not left:
+            shutil.rmtree(self.root / "plans", ignore_errors=True)
+        elif gone is not None and gone.plan_digest not in {record.plan_digest for record in left}:
+            (self.root / "plans" / f"{gone.plan_digest}.json").unlink(missing_ok=True)
+        used = {app.name for record in left if (kept := self.kept(record.plan_digest)) is not None for app in kept.apps}
         for app in APPS:
             if app.name not in used:
                 shutil.rmtree(self.app(app), ignore_errors=True)
+        for emptied in ("plans", "programs", "apps", ""):
+            with suppress(OSError):   # only a folder with nothing left in it goes
+                (self.root / emptied).rmdir()
 
     def clear(self) -> None:
         """Every service of this PC deleted (it left its account)."""

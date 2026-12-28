@@ -202,6 +202,8 @@ class ServiceDesk(BaseModel):
             for key, _ in ending:
                 if why is not None:
                     self.ended[key] = why
+            while len(self.ended) > self.ANSWERS:   # a run that never calls again is never told: the oldest go
+                self.ended.pop(next(iter(self.ended)))
         for _, held in ending:
             held.live.stop()
         for starting in unwanted:
@@ -224,6 +226,10 @@ class ServiceDesk(BaseModel):
             for project in (self.work.iterdir() if self.work.is_dir() else ()):
                 with contextlib.suppress(ValueError, OSError):
                     ServiceWork(root=self.work, project_id=UUID(project.name), service=service).remove()
+                with contextlib.suppress(OSError):   # a project no service works for any more keeps no folder here
+                    project.rmdir()
+            with contextlib.suppress(OSError):
+                self.work.rmdir()
 
     def leave(self) -> None:
         """This PC left its account: every service ended and deleted."""
@@ -501,7 +507,9 @@ class ServiceDesk(BaseModel):
         try:
             self._run(run_id)
         except ServiceRefused:
-            self.stop(service, {run_id})
+            # Its run is no longer at work (a turn ended, or the run did). The same run at work again, at a next message, is
+            # told so at its first call: it never finds what the service held (an open scene) gone by itself.
+            self.stop(service, {run_id}, why=ServiceRefused("stopped", "the service was ended when this run last stopped working: what it held and had not saved is gone; call again to start it afresh"))
             return
         if not held.live.alive or held.live.idle > self.bounds.idle:
             why = ServiceRefused("stopped", "the service ended since the last call: what it held is gone")
