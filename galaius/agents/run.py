@@ -1333,6 +1333,8 @@ class ResumeLaunch(AheadLaunch):
     reasoning: str | None
     #: The revision of the run's role it was built on.
     agent_ref: AgentRevisionRef | None = None
+    #: The run's role holds a tool its person gave it: its CLI starts with the turn, never ahead of it (`FollowUps`).
+    given: bool = False
 
     @classmethod
     def of(cls, provider: AgentProvider, run: reg.AgentRun, session_id: str, *, model: str | None, criterion: str | None, reasoning: str | None,
@@ -1377,7 +1379,8 @@ class ResumeLaunch(AheadLaunch):
         )
         env.update(provider.effort_environment(reasoning))
         return cls(provider=provider, run_id=run.run_id, session_id=session_id, cwd=run.cwd or ".", env=env, arguments=arguments,
-                   model=model, criterion=criterion, reasoning=reasoning, agent_ref=run.agent_ref, fence=run.fence, sender=run.sender)
+                   model=model, criterion=criterion, reasoning=reasoning, agent_ref=run.agent_ref, fence=run.fence, sender=run.sender,
+                   given=run.community is None and run.agent in policy.gateway.given_roles)
 
     @property
     def served_tools(self) -> tuple[str, ...] | None:
@@ -2492,7 +2495,8 @@ async def run_agent(
         # A child started ahead for this very launch skips its CLI's own startup. Its run id is the
         # vendor session id, so it serves only the first child handed to that vendor.
         ahead = (warm is not None and candidate_provider.starts_ahead and not validated_images
-                 and candidate_fence is None and vendor_session == run_id and not named)
+                 and candidate_fence is None and vendor_session == run_id and not named
+                 and agent not in policy.gateway.given_roles)   # what it was given is read of a run at work alone (`FollowUps`)
         held = warm.claim(launch.slot(), launch.key()) if warm is not None and ahead else None
         candidate_process = None
         if held is not None:

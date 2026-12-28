@@ -28,11 +28,13 @@ from galaius.agents import agent_queue
 from galaius.agents import registry as reg
 from galaius.agents.transport.events import stream_lines
 from galaius.agents.gateway import own_chain
+from galaius.agents.gateway.tool_gateway import ToolGateway
 from galaius.agents.messaging import Delivery, policy_for_continuation, queue_message, start_dispatcher
 from galaius.agents.providers import provider_for
 from galaius.agents.run import ResumeLaunch, mirror_while_alive, record_turn_stderr
 from galaius.agents.limits.warm import WarmStart, end_waiting
 from galaius.agents.turns.revision import RevisionMove, decide
+from galaius.mcp.announcement import McpAnnouncement
 
 log = logging.getLogger(__name__)
 
@@ -152,6 +154,8 @@ class FollowUps(BaseModel):
         except (OSError, ValueError, RuntimeError) as error:
             log.info("no follow-up child for %s: %s", run_id[:8], error)
             return
+        if launch.given:   # its CLI fixes its tools as it starts, and what it was given is read of a run at work alone
+            return
 
         def still() -> bool:
             current = reg.get_run(run_id)
@@ -236,6 +240,8 @@ class FollowUps(BaseModel):
         run = await asyncio.to_thread(own_chain.at_turn, run)
         launch = await asyncio.to_thread(self._launch, run.model_copy(update={"agent_ref": move.lands(run)}), environment)
         held = self.warm.claim(run.run_id, await asyncio.to_thread(launch.key, run))
+        if launch.given:
+            await asyncio.to_thread(McpAnnouncement.forget_given, run.run_id)   # its first list waits for what it is given now (`_start`)
         self.warm.forget(run.run_id)  # none is started for a turn about to begin
         log.info("follow-up to %s: %s", run.run_id[:8], "its child started ahead" if held is not None else "no fresh child held, one starts now")
         return Ready(launch=launch, process=held.process if held is not None else await self._started(launch), move=move)
@@ -268,6 +274,8 @@ class FollowUps(BaseModel):
             end_waiting(process)
             return False
         try:
+            if launch.given:
+                ToolGateway.ahead(run_id)   # beside the turn, now that the run is at work, as at its first start
             await launch.hand(process, claimed.text, claimed.images)
         except BaseException:  # it never got the message whole: ended, and the message back in the queue
             end_waiting(process)

@@ -4,19 +4,23 @@ dispatcher with no message lost or sent twice. Real child processes: the next tu
 its message from its stdin, as Claude's stream-json input does."""
 
 import asyncio
+import dataclasses
 import os
 import sys
+from uuid import UUID
 
 import pytest
 
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents import registry as reg
+from galaius.agents.gateway.tool_gateway import AgentToolList, ToolGateway
 from galaius.agents.turns import followup as followup_module
 from galaius.agents import run as run_module
 from galaius.agents.turns.followup import FollowUps
 from galaius.agents.limits.warm import WarmStart
 from galaius.agents.providers import ClaudeCodeProvider
+from galaius.mcp.announcement import GatewayToolWire, McpAnnouncement
 from tests.support.agents import ScriptedProvider, install_provider, said, use_policy
 
 #: The next turn's child: waits for its message, says it read it (as `--replay-user-messages` does), answers it.
@@ -60,6 +64,7 @@ class _Provider(ScriptedProvider):
 
 
 RUNS = ("r1", "r2", "r3", "r4")
+RUN = str(UUID(int=7))
 
 
 @pytest.fixture
@@ -104,6 +109,38 @@ async def test_a_follow_up_goes_to_the_child_started_when_the_turn_ended(provide
         assert _replies() == ["got hello"]
         assert provider.resumed == [] and provider.dispatchers == [], "no dispatcher, no second resume"
         await _until(lambda: followups.warm.holding == ("r1",), "no child started for the turn after")
+    finally:
+        followups.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("since", ["given before the conversation", "given since its first message"])
+async def test_the_next_turn_of_a_run_given_a_tool_starts_with_its_message_and_is_told_it(provider, tmp_path, monkeypatch, since):
+    """2026-12-28, a real model on its second message: a CLI fixes its tools as it starts, and what a run was given is read of a run
+    at work alone, so a child started between two turns knew the list of the first one, or, for a tool given since, none."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    load, happened = run_module.load_policy, []
+    monkeypatch.setattr(run_module, "load_policy", lambda *args, **options: dataclasses.replace(load(*args, **options), gateway=AgentToolList(given_roles=("tester",))))
+    tool = GatewayToolWire(name="ext__x_shapes_ab12cd__make", inputSchema={"type": "object"})
+    if since == "given before the conversation":
+        McpAnnouncement.record_given(RUN, (tool,))
+    monkeypatch.setattr(ToolGateway, "ahead", classmethod(lambda cls, run_id: happened.append(("asked", run_id, reg.get_run(run_id).working(), McpAnnouncement.given_path(run_id).exists()))))
+    start = run_module.ResumeLaunch.start_ahead
+
+    async def started(launch, stderr):
+        happened.append(("started", launch.run_id, reg.get_run(launch.run_id).working(), McpAnnouncement.given_path(launch.run_id).exists()))
+        return await start(launch, stderr)
+    monkeypatch.setattr(run_module.ResumeLaunch, "start_ahead", started)
+    reg.register(run_id=RUN, pid=999999, provider=provider.name, name="worker", task="t", agent="tester", provider_session_id="vendor")
+    followups = FollowUps(warm=WarmStart(delay=0, check_every=0.02, hold=60))
+    try:
+        await followups.ready(RUN, environment=dict(os.environ))
+        await asyncio.sleep(0.2)
+        assert followups.warm.holding == () and happened == [], "none is started before its message"
+        assert (await followups.send(RUN, "hello", environment=dict(os.environ))).state == "queued"
+        await _until(lambda: agent_queue.items(RUN)[-1].state == "replied", "the turn was not settled")
+        assert _replies(RUN) == ["got hello"] and provider.dispatchers == []
+        assert happened[:2] == [("started", RUN, False, False), ("asked", RUN, True, False)], "its first list waits for what is asked once it is at work"
     finally:
         followups.close()
 
