@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
+from galaius.agents.gateway.call_asks import asks_of
 from galaius.agents.gateway.run_pass import PassRefused, RunPasses
 from galaius.mcp.announcement import GatewayServed, GatewayToolName, GatewayToolWire, McpAnnouncement
 from galaius.host.private_files import PRIVATE_FILES
@@ -75,7 +76,7 @@ class GatewayTool(BaseModel):
 
 
 #: The fields this galaius reads of a tool.
-SHAPE = ",".join(sorted(GatewayTool.model_fields))
+SHAPE = ",".join((*sorted(GatewayTool.model_fields), "asks"))
 
 
 class AgentToolList(BaseModel):
@@ -88,6 +89,8 @@ class AgentToolList(BaseModel):
     shape: str = ""
     agents: dict[str, tuple[GatewayToolName, ...]] = Field(default_factory=dict)
     tools: tuple[GatewayTool, ...] = ()
+    #: The server reads whom a run works for with each call (`call_asks`); one that does not say so refuses a field it does not know.
+    asks: bool = False
 
     def names(self, role: str) -> tuple[str, ...]:
         """`role`'s gateway tools a run of it lists, as galaius's MCP server serves them (`ext__…`): a member's held ones left out."""
@@ -215,6 +218,8 @@ class ToolGateway(BaseModel):
         tool answers no other). A run calls on its own pass (`RunPasses`), never on this PC's token; one the server knows no
         more is asked anew, once."""
         body = {"name": name, "arguments": arguments, "role_key": role, "run_id": run_id, **({"holder": True} if holder else {})}
+        if self.cached().asks and (asks := asks_of(run_id)) is not None:
+            body["asked_by"] = asks
         timeout = max(self.call_timeout, (budget or 0.0) + self.call_margin)
         passes = RunPasses(connection=self.connection)
         for renewed in (False, True):
