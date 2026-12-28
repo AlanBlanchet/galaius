@@ -580,8 +580,8 @@ def _read_cold(run_id: str, posted: OwnerQuestion) -> str | None:
             return None
         case "same":
             return reg.already_put(put[verdict.same]) if verdict.same is not None and verdict.same < len(put) else None
-        case "not_his":
-            return NOT_HIS
+        case "not_his":   # its reason says who decides instead, when the reader names one (a review of ours: the coordinator)
+            return f"{NOT_HIS} ({verdict.why})" if verdict.why else NOT_HIS
         case _:
             return f"read cold, he would not understand it: {verdict.why}. Write it again for someone who knows nothing of your work"
 

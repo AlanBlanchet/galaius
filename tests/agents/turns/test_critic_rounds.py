@@ -421,6 +421,43 @@ def test_a_round_on_a_sibling_branch_is_no_round_of_this_one(member, tmp_path):
 
 
 @pytest.mark.parametrize("member, counted", [
+    ("another-maker-s-next-slice", 0),
+    ("the-same-maker-s", 3),                    # its own judged work under a new name: a new cut never resets the count
+    ("its-hand-off-s", 3),
+    ("another-maker-s-nothing-written-yet", 3),   # still exactly what was judged
+    ("another-maker-s-the-judged-one-deleted", 3),
+])
+def test_a_slice_cut_from_a_branch_not_merged_yet_is_not_judged_by_that_branch_s_rounds(member, counted, tmp_path):
+    """2026-12-27: three rounds on a branch not merged yet, each naming one of its commits; another maker cut the next slice from
+    it, wrote on it, took the parent's later commits by a rebase and wrote again: refused a critic none had given its work. The
+    parent keeps its three; so does its own work cut again, by its maker or one it was handed to, or by anyone once the parent is
+    gone or while nothing is written on the cut."""
+    parent = _worktree(tmp_path, "parent")
+    _run("lead")
+    _run("eng", parent="lead")
+    _run("eng2", parent="lead")
+    for name in ("p1", "p2", "p3"):
+        _commit(parent, f"for-{name}")
+        _judging("eng", parent, (name, f"FAIL: row 1.\nJUDGED: {_head(parent)}"))
+    _commit(parent, "after-the-last-round")
+    child = _worktree(tmp_path, "child", "parent")
+    maker = "eng" if member == "the-same-maker-s" else "eng2"
+    if member == "its-hand-off-s":
+        assert relations.succeed(IDS["eng"], IDS["eng2"])
+    if "nothing-written" not in member:
+        _commit(child, "own1")
+        _commit(parent, "later")
+        _git(child, "rebase", "-q", "parent")
+        _commit(child, "own2")
+    if "deleted" in member:
+        _git(tmp_path / "repository", "worktree", "remove", "--force", str(parent))
+        _git(tmp_path / "repository", "branch", "-q", "-D", "parent")
+    assert _count(maker, child) == counted
+    if "deleted" not in member and member != "the-same-maker-s":
+        assert _count("eng", parent) == 3, "the judged branch keeps its rounds"
+
+
+@pytest.mark.parametrize("member, counted", [
     ("beside-the-judged-one-and-took-its-passed-commit", 0),
     ("cut-from-that-one", 0),
     ("beside-the-judged-one-its-last-verdict-a-fail", 3),
