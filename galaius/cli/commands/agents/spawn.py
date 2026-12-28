@@ -25,7 +25,7 @@ from galaius.agents.providers import (
     provider_for,
 )
 from galaius.machine.peer import overflow
-from galaius.agents.gateway.directors_thread import Ask
+from galaius.agents.gateway.directors_thread import Ask, HardToUndo
 from galaius.agents.run import load_policy, run_agent
 from galaius.agents.spawn_line import Spawn
 from galaius.agents.turns import commands
@@ -94,7 +94,8 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
                  cross_project: Annotated[bool, Parameter(name="--cross-project")] = False,
                  community: str | None = None,
                  read: Annotated[list[Path] | None, Parameter(name="--read")] = None,
-                 ask: str | None = None, concerns: Annotated[list[str] | None, Parameter(name="--concerns")] = None) -> None:
+                 ask: str | None = None, concerns: Annotated[list[str] | None, Parameter(name="--concerns")] = None,
+                 hard_to_undo: Annotated[HardToUndo | None, Parameter(name="--hard-to-undo")] = None) -> None:
     """Start an agent and print its id as soon as it is on record with its process up, without waiting for it.
 
     --community <entry id> starts the community library's entry (`galaius agents community "<need>"` lists them) as the
@@ -104,7 +105,9 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
 
     --ask "<one sentence>" (the agent heading a conversation, starting a director on a project): what is asked, in the language of the
     person's app; it stands in the thread that project's directors share. --concerns <role> (repeatable) names each other director it
-    touches: they are asked their word first, and the one who has the work starts nobody before they spoke and it said what it decided.
+    touches: they are asked their word as the work starts, and it reaches the one who has it as a message. --hard-to-undo
+    money|public|deletion|client_file, only when the work itself spends money, publishes or sends something outside, deletes for good or
+    changes a client's file: that director then starts nobody before they spoke and it said what it decided.
 
     --machine <name, id or auto> starts it on another of your PCs instead (auto: the other PC with the most free
     places), through this PC's own link: no second sign-in. --project <name or id> is the project it works on there
@@ -180,7 +183,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
         _refuse(error)
     if machine is not None:
         try:
-            _written, task = Ask.given(asker, load_policy(), agent, task, ask, concerns or (), project=project)
+            _written, task = Ask.given(asker, load_policy(), agent, task, ask, concerns or (), hard_to_undo, project=project)
         except (ValueError, RuntimeError) as error:
             _refuse(error)
         _spawn_on_machine(machine, project, folder, task, agent=agent, provider=provider, model=model, permission=permission_mode, here=cwd)
@@ -209,7 +212,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
             quota_window=quota_window,
             fence=FenceSpec.model_validate_json(fence.read_text()) if fence is not None else None,
             for_run=for_run, single=single, continues=continues, helper=helper, cross_project=cross_project,
-            community=started_from, fresh=fresh, ask=ask, concerns=tuple(concerns or ()), project=project,
+            community=started_from, fresh=fresh, ask=ask, concerns=tuple(concerns or ()), hard_to_undo=hard_to_undo, project=project,
         )
         if starts is None:
             return

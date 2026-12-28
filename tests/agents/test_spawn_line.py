@@ -102,6 +102,28 @@ def test_a_run_shares_its_place_with_its_first_child_one_level_only(at_work, sta
     assert line.describe(grandchild.run_id).endswith(STUCK)  # the one place's team waits on its own grandchild
 
 
+def test_a_word_asked_beside_the_work_leaves_that_work_the_place_it_shares(at_work, started):
+    """Every place taken: a colleague's word asked first took the place its caller shares, and the specialist waited for it to end."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    director = at_work("director")
+    word = line.enter(_spawn(parent="director").model_copy(update={"yields": True}))
+    specialist = line.enter(_spawn(parent="director"))
+    assert (word.ahead, specialist.ahead) == (0, None) and line._turn(word.run_id) == "wait"
+    line.leave(specialist.run_id)
+    director.kill()
+    director.wait()
+    assert line._turn(word.run_id) != "wait", "a place is free: its turn, like anyone's"
+    assert line.enter(_spawn(parent="nobody")).ahead is not None
+
+
+def test_two_directors_each_waiting_for_the_other_s_word_both_get_it_with_every_place_taken(at_work, started):
+    line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    for run_id in ("finance", "legal"):
+        at_work(run_id)
+    words = [line.enter(_spawn(parent=run_id)) for run_id in ("finance", "legal")]
+    assert [word.ahead for word in words] == [None, None], "each word shares its caller's place"
+
+
 def test_runs_waiting_on_their_agents_give_their_place_back_until_they_wake(at_work, started):
     """2026-10-17: 6 places of 6 held, half by runs only waiting on their children; critic verdicts queued behind them."""
     line = SpawnLine(limit=6, waiting_flag_minutes=5, waiting_gap_seconds=60)

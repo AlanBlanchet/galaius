@@ -90,7 +90,7 @@ from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.agents.gateway import own_chain
 from galaius.agents.gateway import directors_thread
 from galaius.agents.gateway.direction import Direction
-from galaius.agents.gateway.directors_thread import Ask
+from galaius.agents.gateway.directors_thread import Ask, HardToUndo
 from galaius.agents.gateway.holder_asks import HolderAsks
 from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, launch_pin, load_policy, login_asked, refuse_model, resolve_role, run_agent, tools_of
 from galaius.config.place_rules import PLACE_RULES
@@ -237,9 +237,12 @@ class Spawn(BaseModel):
     holder: bool = False
     #: The ask of the directors' thread it gives the work of (`directors_thread.Ask`): those it concerns are asked their word once a run has it.
     ask: Ask | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: A word asked beside its caller's work (`directors_thread.Ask`): it leaves the place its caller shares with its first child to that work,
+    #: and takes a free one at its turn.
+    yields: bool = Field(default=False, exclude_if=lambda value: not value)
     #: Its fields `start` passes to `run_agent` other than by their own names.
     NOT_RUN_ARGUMENTS: ClassVar[frozenset[str]] = frozenset({"task", "provider", "session_id", "for_run", "single", "continues", "helper",
-                                                             "cross_project", "relaunches", "fresh", "asker", "holder", "asked_in", "ask"})
+                                                             "cross_project", "relaunches", "fresh", "asker", "holder", "asked_in", "ask", "yields"})
 
     @classmethod
     def relaunching(cls, run: reg.AgentRun) -> Spawn:
@@ -263,14 +266,14 @@ class Spawn(BaseModel):
 
     @classmethod
     def asked(cls, *, parent_run_id: str | None = None, asker: messaging.Asker | None = None, ask: str | None = None, concerns: Sequence[str] = (),
-              project: str | None = None, **fields) -> Spawn:
+              hard_to_undo: HardToUndo | None = None, project: str | None = None, **fields) -> Spawn:
         """A spawn as its caller asks it: its parent the run asking (`_parent`) unless one is named, its `asker` the one its
         entry read and `reach` judged (`messaging.Asker.asking`, read here when none is handed: a unit `systemd-run`
         started is refused, `ValueError`). A process of a run at work (`reg.ancestor_run`) never starts a run outside its
         tree: an empty parent, or the variable cleared from its environment, is refused (`ValueError`; 2026-10-17: 282 such
         spawns in 68 transcripts started runs nobody's report reached). The person's terminal, and a queue's process its
         run let go of, descend from no run. A community spawn names no role, no run to take over and no helper: it runs
-        as its caller's child (`run.run_agent`). `ask`, `concerns`: what the directors' thread keeps of the work given to a director, and
+        as its caller's child (`run.run_agent`). `ask`, `concerns`, `hard_to_undo`: what the directors' thread keeps of the work given to a director, and
         the others it touches (`Ask.given`), on `project` when the conversation is in several."""
         if fields.get("community") is not None and any(fields.get(name) for name in ("agent", "agent_ref", "delegate", "continues", "helper")):
             raise ValueError("a community spawn starts its entry as your child: name no agent, agent_ref, delegate, continues or helper with it")
@@ -280,23 +283,23 @@ class Spawn(BaseModel):
             raise ValueError(f"run {calling.run_id} asks this spawn: an empty --parent-run-id or a cleared GALAIUS_PARENT_RUN_ID "
                              "would start a run outside its tree, its report reaching no one. Spawn it plainly: it reports "
                              f"to {calling.run_id[:8]}.")
-        spawn = cls(parent_run_id=parent, asker=asker, **fields)._given(ask, concerns, project)
+        spawn = cls(parent_run_id=parent, asker=asker, **fields)._given(ask, concerns, hard_to_undo, project)
         if parent is None or parent != asker.run_id or (found := spawn.relation()) is None or found[1] is not None:
             return spawn
         told = HolderAsks.told(parent, found[0])   # read here once: never under the line's lock
         return spawn.model_copy(update={"holder": told, "fresh": spawn.fresh or told})   # the server knows it by the run that asked: its parent
 
-    def _given(self, ask: str | None, concerns: Sequence[str], project: str | None) -> Spawn:
+    def _given(self, ask: str | None, concerns: Sequence[str], hard_to_undo: HardToUndo | None, project: str | None) -> Spawn:
         """This start, its ask written in the directors' thread when it gives a director new work. One handing work on, a community entry's, or
         one about to be refused for a run it names writes none."""
         found = None if self.continues or self.community is not None else self._role()
         if found is None:
-            if ask or concerns:
-                raise ValueError("ask and concerns go with new work given to a director of the company: leave them out")
+            if ask or concerns or hard_to_undo:
+                raise ValueError("ask, concerns and hard_to_undo go with new work given to a director of the company: leave them out")
             return self
-        if (ask or concerns or self.asker.role == self.asker.COORDINATOR) and self.naming_refusal() is not None:
+        if (ask or concerns or hard_to_undo or self.asker.role == self.asker.COORDINATOR) and self.naming_refusal() is not None:
             return self
-        written, task = Ask.given(self.asker, found[0], found[1], self.task, ask, concerns, project=project)
+        written, task = Ask.given(self.asker, found[0], found[1], self.task, ask, concerns, hard_to_undo, project=project)
         return self if written is None else self.model_copy(update={"ask": written, "task": task})
 
     @staticmethod
@@ -381,7 +384,7 @@ class Spawn(BaseModel):
                 if not Spawn._its_own(asker, continues, resolved[0]) \
                         and (refused := Spawn._direction(policy, asker, project).refusal(resolved[0])) is not None:
                     return False, refused
-        # A director whose ask still waits for a word, or for its own decision, starts nobody; handing its own work on is no start.
+        # A director whose ask nobody can take back waits for a word, or for its own decision, starts nobody; handing its own work on is no start.
         if run is not None and run.community is None and (resolved is None or resolved[0] != run.agent) \
                 and (waits := directors_thread.held(policy, asker)) is not None:
             return False, waits
@@ -714,6 +717,10 @@ class Spawn(BaseModel):
                       if run_id not in gone and (run := reg.get_run(run_id)) is not None and run.plays(role)), None)
         return None if above is None else (f"{role} already works above you ({reg.short_id(above)}): a second is never started below it; "
                                            "ask that run (agent_send), or say it in your report")
+
+    def shared_with(self) -> str | None:
+        """The run whose place it may share, or take back while that run waits; None: it takes a free one at its turn (`yields`)."""
+        return None if self.yields else self.parent_run_id
 
     def light(self, resolved: tuple[Policy, str, AgentRevisionRef | None] | None) -> bool:
         """Whether it would run light (`light`), its role `resolved` (`_role`): it then starts without a place. Its provider is
@@ -1590,7 +1597,7 @@ class SpawnLine(BaseModel):
         of the runs behind it: which of them start ahead of the line (`_admits` with `first` False). Written when it changes,
         and every few seconds while it does not (their `READY_TTL`)."""
         ids = [] if at_work is None else [
-            place.run_id for place in places if place.queued() and self._fits(at_work, place.parent_run_id, first=False)]
+            place.run_id for place in places if place.queued() and self._fits(at_work, place.spawn.shared_with() if place.spawn is not None else place.parent_run_id, first=False)]
         now = time.time()
         with reg.shared_state(READY_STATE) as (raw, replace, _):
             at, before = published(raw)
@@ -1653,7 +1660,7 @@ class SpawnLine(BaseModel):
             ahead = sum(other.queued() for other in places[:index])
             load = self.load([other for other in places if other is not place])
             starts = (True if role in self.unqueued_roles else self._memory_hold() is None if spawn.light(resolved)
-                      else self._admits([other for other in places if other is not place], spawn.parent_run_id, first=ahead == 0))
+                      else self._admits([other for other in places if other is not place], spawn.shared_with(), first=ahead == 0))
             if starts:
                 places[index] = place.model_copy(update={"state": "starting"})
         if not starts:
@@ -2112,7 +2119,7 @@ class SpawnLine(BaseModel):
                     return "wait"
                 places[index] = place = place.model_copy(update={"holds": (), "said": ""})
             head = next(other for other in places if other.queued())
-            if place.role not in self.unqueued_roles and not self._judged(places, place.parent_run_id, first=head.run_id == run_id):
+            if place.role not in self.unqueued_roles and not self._judged(places, place.spawn.shared_with(), first=head.run_id == run_id):
                 return "wait"
             # Its relation asked again as it starts: a run of a role keeping one may have started meanwhile.
             if (refused := place.spawn.relation_refusal([other for other in places if other.run_id != run_id], gone)) is not None:

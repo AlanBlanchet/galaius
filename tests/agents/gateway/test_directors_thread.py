@@ -56,7 +56,7 @@ class Server:
                 return httpx.Response(403, json={"code": "read_only"})
             if "nobody" in body["concerned"]:
                 return httpx.Response(422, json={"code": "no_such_agent", "detail": "no director here plays: nobody"})
-            ask = self.asks.setdefault(body["id"], {"id": body["id"], "seq": len(self.asks) + 1, "sentence": body["sentence"], "project": PROJECT, "decided": False, "owner": body["owner"],
+            ask = self.asks.setdefault(body["id"], {"id": body["id"], "seq": len(self.asks) + 1, "sentence": body["sentence"], "project": PROJECT, "decided": False, "owner": body["owner"], "hard_to_undo": body.get("hard_to_undo"),
                                                     "concerned": [{"role": role, "name": role.capitalize(), "run": None, "spoke": False} for role in body["concerned"]]})
             return httpx.Response(201, json={"id": ask["id"], "seq": ask["seq"]})
         if path.endswith("/concerned"):
@@ -100,17 +100,27 @@ def thread(monkeypatch):
 
 
 
-def test_an_ask_that_concerns_one_director_waits_for_its_decision_alone(thread):
-    ask, task = thread.given()
-    assert task.startswith("The whole brief") and SENTENCE in task and "No other director" in task
+@pytest.mark.parametrize("hard_to_undo", [None, "money"])
+def test_an_ask_that_concerns_one_director_starts_at_once(thread, hard_to_undo):
+    ask, task = thread.given(hard_to_undo=hard_to_undo)
+    assert task.startswith("The whole brief") and SENTENCE in task and "No other director" in task and "Start now" in task
     assert ask.gather(OWNER, thread.main) == {} and not thread.started
-    assert "say first what you decided" in thread.reach(OWNER, "backend-engineer")
-    thread.server.ask["decided"] = True
-    assert thread.reach(OWNER, "backend-engineer") is None
+    assert thread.reach(OWNER, "backend-engineer") is None, "nobody else has a word to say: nothing to wait for"
+
+
+def test_work_that_can_be_taken_back_starts_while_those_it_touches_are_asked(thread):
+    """Main agent, 2026-12-28, on his « everything is slow »: work a director can start alone starts at once, the others' word joins it."""
+    ask, task = thread.given("finance-director", "legal-director")
+    assert "Start now" in task and "finance-director, legal-director" in task and "wait for none" in task and "You start nobody" not in task
+    assert len(ask.gather(OWNER, thread.main)) == 2 and all("while the work starts" in spawn.task for spawn in thread.started)
+    assert thread.reach(OWNER, "backend-engineer") is None and len(thread.started) == 2
+    thread.given("marketing-director", ask="Une autre page")   # cut before anyone was asked
+    assert thread.reach(OWNER, "backend-engineer") is None and thread.started[-1].agent == "marketing-director", "asked then, waited for by nothing"
 
 
 def test_those_it_touches_speak_before_the_owner_starts_anyone(thread, monkeypatch):
-    ask, task = thread.given("finance-director", "legal-director", "production-manager")
+    ask, task = thread.given("finance-director", "legal-director", "production-manager", hard_to_undo="public")
+    assert "cannot be taken back (public)" in task and "You start nobody before that" in task and "Start now" not in task
     assert "finance-director, legal-director" in task
     finance, legal = ask.gather(OWNER, thread.main).values()
     assert [(spawn.agent, spawn.parent_run_id, spawn.holder) for spawn in thread.started] == [("finance-director", OWNER, False), ("legal-director", OWNER, False)], "they report to it"
@@ -135,11 +145,11 @@ def test_one_that_cannot_be_asked_holds_nothing_and_the_owner_is_told(thread, mo
         raise IndexError("tuple index out of range")
     monkeypatch.setattr(SpawnLine, "asked_apart", broken)
     monkeypatch.setattr(messaging, "deliver_message", lambda run_id, said, **rest: told.append((run_id, said, rest["sender"])))
-    ask, _task = thread.given("finance-director")
+    ask, _task = thread.given("finance-director", hard_to_undo="money")
     assert ask.gather(OWNER, thread.main) == {}
     ((run, said, sender),) = told
     assert run == OWNER and "finance-director could not be asked" in said and "Decide without it" in said and sender == reg.SPAWN_LOST_SENDER
-    assert "asked as you first start one of your people" in thread.given("legal-director", elsewhere=True)[1], "nobody asks them from here: it is not told to wait"
+    assert "asked as you first start one of your people" in thread.given("legal-director", hard_to_undo="money", elsewhere=True)[1], "nobody asks them from here: it is not told to wait"
     thread.server.asks.popitem()
     assert "say first what you decided" in thread.reach(OWNER, "backend-engineer"), "nothing waits for a word that cannot come"
 
@@ -158,7 +168,7 @@ def test_who_is_asked_waits_for_its_place_like_any_start_and_starts_by_itself(mo
 
 def test_one_nobody_asked_yet_is_asked_when_the_owner_first_starts_someone(thread):
     """The process that gave the work ended between the two: nothing waits for good."""
-    thread.given("finance-director")
+    thread.given("finance-director", hard_to_undo="deletion")
     assert "Finance-director" in thread.reach(OWNER, "backend-engineer")
     assert [(spawn.agent, spawn.parent_run_id, spawn.holder) for spawn in thread.started] == [("finance-director", OWNER, True)]
     assert "Finance-director" in thread.reach(OWNER, "backend-engineer") and len(thread.started) == 1
@@ -166,7 +176,7 @@ def test_one_nobody_asked_yet_is_asked_when_the_owner_first_starts_someone(threa
 
 @pytest.mark.parametrize("case", ["another_ask_s_owner", "an_engineer", "the_main_agent", "server_down", "no_project", "its_own_successor"])
 def test_nothing_else_is_held(thread, case):
-    thread.given("finance-director")
+    thread.given("finance-director", hard_to_undo="money")
     if case == "another_ask_s_owner":
         register_run(other := str(uuid.uuid4()), agent="marketing-director", parent_run_id=HEAD)
         assert thread.reach(other, "writer") is None
@@ -193,6 +203,10 @@ def test_a_start_says_its_ask_and_a_conversation_in_no_project_needs_none(thread
         thread.given("nobody")
     with pytest.raises(ValueError, match="leave them out"):
         thread.given(role="backend-engineer")
+    with pytest.raises(ValueError, match="leave them out"):
+        thread.given(role="backend-engineer", ask=None, hard_to_undo="money")
+    with pytest.raises(ValueError, match="ask="):
+        thread.given(ask=None, message=True, hard_to_undo="money")
     with pytest.raises(ValueError, match="leave them out"):
         thread.given(asker=Asker(kind="run", run_id=OWNER, role="production-manager"), role="finance-director")
     assert thread.given(ask=None, role="backend-engineer") == (None, "The whole brief")
@@ -228,7 +242,7 @@ def test_new_work_given_by_message_to_a_director_already_open_is_the_same_ask(th
             return asyncio.run(tool.agent_send(OWNER, message, **{key: list(value) if key == "concerns" else value for key, value in more.items()}))
         return commands.send(OWNER, message, **more).out
     assert Ask.NEW_WORK in send("One more thing about the last page") and said == [(OWNER, "One more thing about the last page")] and not thread.server.asks
-    answer = send("The whole brief", ask=SENTENCE, concerns=("finance-director",))
+    answer = send("The whole brief", ask=SENTENCE, concerns=("finance-director",), hard_to_undo="client_file")
     assert "Sent." in answer and Ask.NEW_WORK not in answer
     assert said[-1][1].startswith("The whole brief") and "finance-director" in said[-1][1]
     assert [(spawn.agent, spawn.parent_run_id) for spawn in thread.started] == [("finance-director", OWNER)]
@@ -240,8 +254,8 @@ def test_new_work_given_by_message_to_a_director_already_open_is_the_same_ask(th
 def test_a_start_carries_its_ask_to_whichever_run_takes_it(thread, monkeypatch):
     monkeypatch.setattr(Spawn, "naming_refusal", lambda self: None)
     monkeypatch.setattr(Spawn, "_role", lambda self: (_policy(), self.agent, None))
-    spawn = Spawn.asked(task="The whole brief", cwd="/", agent="production-manager", parent_run_id=HEAD, asker=thread.main, ask=SENTENCE, concerns=["finance-director"])
-    assert spawn.ask is not None and spawn.task.startswith("The whole brief\n\n[The directors' thread")
+    spawn = Spawn.asked(task="The whole brief", cwd="/", agent="production-manager", parent_run_id=HEAD, asker=thread.main, ask=SENTENCE, concerns=["finance-director"], hard_to_undo="money")
+    assert spawn.ask is not None and spawn.ask.hard_to_undo == "money" and spawn.task.startswith("The whole brief\n\n[The directors' thread")
     assert Spawn.model_validate_json(spawn.model_dump_json()).ask == spawn.ask, "kept while it waits in line"
     assert "ask" not in json.loads(Spawn(task="t", cwd="/").model_dump_json()), "an older galaius reads the line"
     spawn._continued(reg.get_run(OWNER), messaging.Delivery(state="queued", text="", run_id=OWNER), keeps_one=True)

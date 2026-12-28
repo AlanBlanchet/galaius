@@ -4,8 +4,9 @@ meeting, and for subjects they may be responsible, they have their word to say �
 
 New work the agent heading a conversation gives a director, by a start or by a message, is an ask that stands there (`Ask.given`, the one way
 in for both). The directors it concerns are asked their word by runs of their own reporting to the one who has the work (`Ask.gather`), which
-starts nobody before each has spoken, or ended without a word, and before it said what it decided (`held`). No clock: what ends a wait is an
-entry of the thread or the end of a run. A server that cannot be reached holds nothing; an ask it did not take is said to who gives the work.
+starts at once and gets each word as a message. Only an ask nobody can take back (`HardToUndo`) waits for them: its owner then starts nobody
+before each has spoken, or ended without a word, and before it said what it decided (`held`). No clock: what ends a wait is an entry of the
+thread or the end of a run. A server that cannot be reached holds nothing; an ask it did not take is said to who gives the work.
 
 Each of them reads what it has not read as a turn of it starts and with each message (`DirectorsThread.said`), kept as read once that turn
 runs (`told`)."""
@@ -14,7 +15,7 @@ import logging
 import time
 import uuid
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 from uuid import UUID
 
 import httpx
@@ -45,6 +46,9 @@ SECONDS = 4.0
 START_SECONDS = 15.0
 #: The longest sentence an ask takes, as its server reads it.
 SENTENCE_MAX = 300
+#: What work does that nobody can take back, the one reason it waits for the word of those it concerns: money is spent, something is published or
+#: sent outside, something is deleted for good, a client's file is changed.
+HardToUndo = Literal["money", "public", "deletion", "client_file"]
 
 
 class Unreached(ValueError):
@@ -77,6 +81,8 @@ class OwnedAsk(BaseModel):
     seq: int
     sentence: str
     project: UUID
+    #: Why its work waits for them; None: it does not.
+    hard_to_undo: str | None = None
     decided: bool = False
     concerned: tuple[Concerned, ...] = ()
 
@@ -190,28 +196,30 @@ class Ask(BaseModel):
     #: What the one who has the work was told, whole.
     brief: str
     concerned: tuple[str, ...] = ()
+    hard_to_undo: HardToUndo | None = None
 
     #: Said to the agent heading a conversation that starts a director without it.
     NEEDED: ClassVar[str] = ("say the ask in one sentence for the thread the directors of this project share, where the person reads it, in the language of his app: "
-                             "ask=\"…\" (in a terminal: --ask \"…\"), and the other directors it touches, if any: concerns=[roles] (--concerns role, repeated). They say their word before the work starts")
+                             "ask=\"…\" (in a terminal: --ask \"…\"), and the other directors it touches, if any: concerns=[roles] (--concerns role, repeated)")
     #: Added to the answer of a message it sends a director without it.
     NEW_WORK: ClassVar[str] = "If this gives new work, send it with ask=\"one sentence\" (--ask) and concerns=[the other directors it touches] (--concerns): the directors' thread keeps it."
 
     @classmethod
-    def given(cls, asker: "Asker", policy: "Policy", role: str | None, task: str, ask: str | None, concerns: Sequence[str], *, project: str | None = None, message: bool = False, elsewhere: bool = False) -> tuple[Self | None, str]:
+    def given(cls, asker: "Asker", policy: "Policy", role: str | None, task: str, ask: str | None, concerns: Sequence[str], hard_to_undo: HardToUndo | None = None, *,
+              project: str | None = None, message: bool = False, elsewhere: bool = False) -> tuple[Self | None, str]:
         """(the ask written for new work `asker` gives an agent of `role`, None when none is; what that agent is told: `task`, and where its ask
         stands). One way in for a start and for a message (`message`: a precision or an answer needs none). `elsewhere`: on another PC, where whom it concerns is asked as that agent first
         starts someone (`held`). ValueError: why it is refused."""
         ask = " ".join((ask or "").split())
         heads = asker.role == asker.COORDINATOR and asker.outside != "person" and asker.run_id is not None
         if not heads or not directs(policy, role, asker.COORDINATOR):
-            if ask or concerns:
-                raise AskRefused("ask and concerns go with the work the agent heading a conversation gives a director: leave them out")
+            if ask or concerns or hard_to_undo:
+                raise AskRefused("ask, concerns and hard_to_undo go with the work the agent heading a conversation gives a director: leave them out")
             return None, task
         if len(ask) > SENTENCE_MAX:
             raise AskRefused(f"the ask is one sentence of {SENTENCE_MAX} characters at most ({len(ask)} here): the task holds the rest")
         if not ask:
-            if concerns:
+            if concerns or hard_to_undo:
                 raise AskRefused(cls.NEEDED)
             if message:
                 return None, task
@@ -222,15 +230,16 @@ class Ask(BaseModel):
                 logger.info("the start of %s goes without an ask: %s", role, error)
             return None, task
         others = tuple(dict.fromkeys(each for each in concerns if each != role))
-        identity = uuid.uuid5(UUID(asker.run_id), "\n".join((role, ask, *sorted(others))))
+        identity = uuid.uuid5(UUID(asker.run_id), "\n".join((role, ask, *sorted(others), *filter(None, (hard_to_undo,)))))
         try:
-            answer = cls._sent(asker.run_id, {"id": str(identity), "owner": role, "concerned": list(others), "sentence": ask, "project": project})
+            answer = cls._sent(asker.run_id, {"id": str(identity), "owner": role, "concerned": list(others), "sentence": ask, "project": project}
+                               | ({"hard_to_undo": hard_to_undo} if hard_to_undo else {}))
         except Unreached as error:   # never given in silence without its ask: who gives it says which
             raise AskRefused(f"{error}: nothing was given. Give it again; if the thread still does not answer, give it without ask and concerns") from error
         said = cls._answer(answer)
         if said is None:   # a conversation in no project, someone else's project, a server without threads
             return None, task
-        found = cls(id=identity, seq=said, by=asker.run_id, owner=role, sentence=ask, brief=task, concerned=others)
+        found = cls(id=identity, seq=said, by=asker.run_id, owner=role, sentence=ask, brief=task, concerned=others, hard_to_undo=hard_to_undo)
         return found, f"{task}\n\n{found._note(elsewhere)}"
 
     @staticmethod
@@ -258,18 +267,23 @@ class Ask(BaseModel):
 
     def _note(self, elsewhere: bool = False) -> str:
         """What the director who has the work reads under its task."""
-        asked = ("asked as you first start one of your people, a start that then waits for them" if elsewhere else "asked before the work starts")
-        first = (f"These directors have their word to say, {asked}: {', '.join(self.concerned)}. Each one's report comes to you by itself: end your turn meanwhile; an objection is "
-                 "yours to answer, by what you decide." if self.concerned else "No other director is concerned.")
-        return (f"[The directors' thread, entry {self.seq}: « {self.sentence} ». The work is yours. {first} Then say what you decided and why, in one sentence: "
-                f"directors_say(kind=\"decided\", about={self.seq}). You start nobody before that.]")
+        others = ", ".join(self.concerned)
+        head, said = f"[The directors' thread, entry {self.seq}: « {self.sentence} ». The work is yours.", f"directors_say(kind=\"decided\", about={self.seq})"
+        if self.concerned and self.hard_to_undo:
+            when = "asked as you first start one of your people, a start that then waits for them" if elsewhere else "asked before the work starts"
+            return (f"{head} It cannot be taken back ({self.hard_to_undo}): these directors have their word to say first, {when}: {others}. Each one's report comes to you by itself: "
+                    f"end your turn meanwhile; an objection is yours to answer, by what you decide. Then say what you decided and why, in one sentence: {said}. You start nobody before that.]")
+        joins = (f"Asked their word meanwhile: {others}. It comes to you by itself, as a message, or as you start someone: wait for none of it; an objection is yours to answer, by what you change or by "
+                 "why you do not." if self.concerned else "No other director is concerned.")
+        return f"{head} Start now. {joins} Say what you decided and why, in one sentence, as soon as you know it: {said}.]"
 
     def word(self, owner: str) -> str:
         """What a director it concerns is asked."""
         language = AppLanguage.default().held()
         said = f", in {NAMES[language]}" if language is not None else ""
         brief = f"\n\nWhat {self.owner} was told:\n{self.brief}" if self.brief else ""
-        return (f"Your word is asked in the directors' thread, before any work starts, on entry {self.seq}: « {self.sentence} ». {self.owner} (run {owner[:8]}) has the work.\n"
+        when = "before any work starts" if self.hard_to_undo else "while the work starts"
+        return (f"Your word is asked in the directors' thread, {when}, on entry {self.seq}: « {self.sentence} ». {self.owner} (run {owner[:8]}) has the work.\n"
                 f"Judge it from what you answer for: read what you need, change nothing, start nobody. Then say your word once: directors_say(about={self.seq}, kind=\"agreed\", or \"objection\" with "
                 f"what is wrong and what would settle it, or \"word\" for anything they should know), one plain sentence{said}. Your report is that same sentence.{brief}")
 
@@ -308,7 +322,8 @@ class Ask(BaseModel):
         run = reg.get_run(owner)
         if run is None:
             raise ValueError(f"run {owner[:8]}, which has the work, has no record yet")
-        spawn = lines.Spawn(task=self.word(owner), cwd=run.cwd or ".", agent=role, parent_run_id=owner, session_id=run.session_id, asker=asker)
+        spawn = lines.Spawn(task=self.word(owner), cwd=run.cwd or ".", agent=role, parent_run_id=owner, session_id=run.session_id, asker=asker,
+                            yields=self.hard_to_undo is None)
         found = spawn.relation()
         return spawn if found is None or found[1] is not None else spawn.model_copy(update={"holder": True, "fresh": True})
 
@@ -337,7 +352,8 @@ def over(run_id: str) -> bool:
 
 
 def held(policy: "Policy", asker: "Asker") -> str | None:
-    """Why the run asking may start nobody yet: an ask whose work it has waits for a director's word, or for its own decision. None: nothing holds it."""
+    """Why the run asking may start nobody yet: an ask nobody can take back, whose work it has, waits for a director's word, or for its own
+    decision. None: nothing holds it. Whoever was asked nothing yet, on any ask of its, is asked now."""
     if asker.run_id is None or asker.role == asker.COORDINATOR or not directs(policy, asker.role, asker.COORDINATOR):
         return None
     try:
@@ -347,9 +363,12 @@ def held(policy: "Policy", asker: "Asker") -> str | None:
         return None
     for ask in asks:
         silent, now = ask.silent(), {}
-        if not ask.decided and any(one.run is None for one in silent):
+        if unasked := not ask.decided and any(one.run is None for one in silent):
             now = Ask(id=ask.id, seq=ask.seq, by=asker.run_id, owner=asker.role or "", sentence=ask.sentence, brief="",
-                      concerned=tuple(one.role for one in silent if one.role)).gather(asker.run_id, asker)
+                      hard_to_undo=ask.hard_to_undo, concerned=tuple(one.role for one in silent if one.role)).gather(asker.run_id, asker)
+        if ask.hard_to_undo is None or not ask.concerned:
+            continue
+        if unasked:
             try:   # who gave the work may have asked them meanwhile
                 silent = next((one.silent() for one in DirectorsThread.read(asker.run_id, seconds=START_SECONDS).asks if one.id == ask.id), silent)
             except Unreached as error:

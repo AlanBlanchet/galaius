@@ -8,8 +8,9 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 - The directors of a project share one thread, kept by the platform. Work given to a director with `ask` (what is wanted) and `concerns` (the other
   directors it touches), at a start (`agent_spawn`, `galaius agents spawn`) or by message to one already open (`agent_send`, `galaius agents send`), is
-  written there; each director concerned is asked for its word, and the one who has the work starts nobody before they have spoken or ended. An objection
-  is read, it does not block by itself; one that could not be asked holds nothing and is said. A director reads what it has not read yet when it starts
+  written there. The work starts at once; each director concerned is asked for its word, which reaches the one who has the work as a message. Only work
+  nobody can take back waits for them (`hard_to_undo`: money spent, something published or sent, a deletion for good, a client's file): its director then
+  starts nobody before they have spoken or ended, and before it said what it decided. One that could not be asked holds nothing and is said. A director reads what it has not read yet when it starts
   and with each message. `directors_say` and `directors_read` stay open to a director started to read only. A platform without the thread changes nothing.
 - An agent held to a list of tools sees the ones its person gave it, on the project he gave them for: a service on his computer, a provider added by its
   address. Its computer listed them, but its CLI (Claude Code, Codex) is held to its role's exact names and hid every one of them. Its list now opens

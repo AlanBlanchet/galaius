@@ -15,7 +15,7 @@ from galaius.account.caller import Caller
 from galaius.agents import agent_queue, messaging
 from galaius.agents import registry as reg
 from galaius.agents.catalog import relations
-from galaius.agents.gateway.directors_thread import Ask, AskRefused, directs
+from galaius.agents.gateway.directors_thread import Ask, AskRefused, HardToUndo, directs
 from galaius.agents.policy import PolicyError
 from galaius.agents.providers import provider_for
 from galaius.agents.run import load_policy, run_agent
@@ -51,21 +51,21 @@ def _said(text: str, code: int = 0) -> Printed:
     return Printed(out=f"{text}\n", code=code)
 
 
-def given_message(run_id: str, message: str, ask: str | None, concerns: Sequence[str], deliver: Callable[[str], messaging.Delivery]) -> messaging.Delivery:
+def given_message(run_id: str, message: str, ask: str | None, concerns: Sequence[str], hard_to_undo: HardToUndo | None, deliver: Callable[[str], messaging.Delivery]) -> messaging.Delivery:
     """`message` sent to run `run_id` by `deliver`, as new work with an `ask` in the directors' thread when it gives any (`Ask.given`, a start's
     own way): those it concerns are asked their word once it has it. ValueError: why the ask is refused, nothing sent."""
     held, asker = reg.resolve_run_id(run_id), messaging.Asker.asking()
     run = reg.get_run(relations.live(held)) if held is not None else None
     role = run.agent if run is not None and run.community is None else None
-    if not ask and not concerns and (asker.role != asker.COORDINATOR or role is None):
+    if not ask and not concerns and not hard_to_undo and (asker.role != asker.COORDINATOR or role is None):
         return deliver(message)
     try:
         policy = load_policy()
     except PolicyError:
-        if ask or concerns:
+        if ask or concerns or hard_to_undo:
             raise AskRefused("the company's agents cannot be read now: the ask is not written, nothing was sent") from None
         return deliver(message)
-    written, said = Ask.given(asker, policy, role, message, ask, concerns, message=True)
+    written, said = Ask.given(asker, policy, role, message, ask, concerns, hard_to_undo, message=True)
     delivery = deliver(said)
     if delivery.state == "error":
         return delivery
@@ -76,7 +76,7 @@ def given_message(run_id: str, message: str, ask: str | None, concerns: Sequence
     return delivery
 
 
-def send(run_id: str, message: str, *, fyi: bool = False, cross_project: bool = False, message_id: str | None = None, ask: str | None = None, concerns: Sequence[str] = (),
+def send(run_id: str, message: str, *, fyi: bool = False, cross_project: bool = False, message_id: str | None = None, ask: str | None = None, concerns: Sequence[str] = (), hard_to_undo: HardToUndo | None = None,
          beside: Callable[[str], Mapping[str, tuple]] | None = None) -> Printed:
     """`galaius agents send`. `beside`: the pictures and files that go with the message (`MessageTurn`'s `media`, `handed`), kept with the run
     it is given (`relations.live`), which opens them; `NotSent` when they cannot be."""
@@ -94,7 +94,7 @@ def send(run_id: str, message: str, *, fyi: bool = False, cross_project: bool = 
         # A person's send waits a bounded time for the run (`messaging.PERSON_PATIENCE`) and watches its turn start without
         # its lock: the web runs this command and gives it 60 s, past which it tells him « send timed out » with no reason
         # (a run's record lock had been wedged for hours).
-        delivery = given_message(run_id, message, ask, concerns,
+        delivery = given_message(run_id, message, ask, concerns, hard_to_undo,
                                  lambda said: messaging.deliver_message(run_id, said, message_id=message_id, turn=agent_queue.MessageTurn(fyi=fyi, **carried)))
         refused = messaging.wait_for_start(delivery)
     except reg.RecordBusy as busy:

@@ -36,7 +36,7 @@ from galaius.agents.catalog.connection import CatalogConnectionError
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.conversations import ConversationAnswers, ConversationScope
 from galaius.agents.gateway import own_chain
-from galaius.agents.gateway.directors_thread import Ask
+from galaius.agents.gateway.directors_thread import Ask, HardToUndo
 from galaius.agents.providers import PROVIDERS, available_providers, provider_caveat_note, provider_for
 from galaius.agents.run import load_policy, run_agent
 from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine, StartNew
@@ -151,6 +151,7 @@ async def agent_spawn(
     project: str | None = None,
     ask: str | None = None,
     concerns: list[str] | None = None,
+    hard_to_undo: HardToUndo | None = None,
 ) -> str:
     """Start an agent to work alongside you and return its run id immediately. The role's relation to yours (its
     `relations`: who may call it, how many of its runs answer) decides: `1-N` (most roles) hands the task
@@ -196,8 +197,11 @@ async def agent_spawn(
     project: with `machine`, the project (name or id) the run works on there.
     ask: for the agent heading a conversation, giving a director work on a project: what is asked, in one plain sentence in the language of the
         person's app. It stands in the thread that project's directors share, where he reads it.
-    concerns: with ask, the roles of the other directors this work touches: each is asked its word first, and the director who has the work
-        starts nobody before they have spoken and it said what it decided. None touched: leave it out.
+    concerns: with ask, the roles of the other directors whose own subject this work changes: each is asked its word as the work starts, and it
+        reaches the director who has it as a message. Most work touches none: leave it out.
+    hard_to_undo: with concerns, only when the work itself spends money ("money"), publishes or sends something outside ("public"), deletes for
+        good ("deletion") or changes a client's own file ("client_file"): that director then starts nobody before the others have spoken and
+        it said what it decided. A draft, a proposal, a page not published yet can be taken back: leave it out, the work starts at once.
     permission_mode: shared intent describing how much the agent may do on its own. galaius
         translates it into each provider's CLI vocabulary; an intent with no exact provider
         equivalent uses the provider's safest useful mapping. Omit to leave the CLI's own
@@ -255,7 +259,7 @@ async def agent_spawn(
         if (kept := await asyncio.to_thread(_kept_here)) is not None:
             return kept
         try:
-            _written, task = await asyncio.to_thread(Ask.given, asker, load_policy(), agent, task, ask, concerns or (), project=project, elsewhere=True)
+            _written, task = await asyncio.to_thread(Ask.given, asker, load_policy(), agent, task, ask, concerns or (), hard_to_undo, project=project, elsewhere=True)
         except (ValueError, RuntimeError) as e:
             return f"ERROR: {e}"
         return await asyncio.to_thread(_peer_spawn, machine, project, task, agent, provider, model, permission_mode, cwd)
@@ -313,7 +317,7 @@ async def agent_spawn(
                 permission_mode=permission_mode, profile=profile, agent_ref=agent_ref, delegate=delegate,
                 image_paths=tuple(Path(path) for path in (image_paths or ())), denied_tools=tuple(denied_tools or ()),
                 session_id=owner, continues=continues, for_run=for_run, helper=helper, community=started_from, fresh=fresh, asker=asker,
-                ask=ask, concerns=concerns or (), project=project,
+                ask=ask, concerns=concerns or (), hard_to_undo=hard_to_undo, project=project,
             )
             if (refused := spawn.naming_refusal()) is not None:
                 return f"ERROR: {refused}."
@@ -539,7 +543,8 @@ def agent_providers() -> str:
     return "Agent providers:\n" + "\n".join(lines)
 
 
-def _deliver(run_id: str, message: str, fyi: bool, files: tuple[str, ...] = (), ask: str | None = None, concerns: tuple[str, ...] = ()) -> "tuple[messaging.Delivery, str | None] | str | own_chain.Route":
+def _deliver(run_id: str, message: str, fyi: bool, files: tuple[str, ...] = (), ask: str | None = None, concerns: tuple[str, ...] = (),
+             hard_to_undo: HardToUndo | None = None) -> "tuple[messaging.Delivery, str | None] | str | own_chain.Route":
     """`agent_send`'s delivery (records and a dispatcher process): the delivery and what its turn waits for, or the refusal. A route: its
     caller, held to one folder, has no conversation of its own with that agent yet, and this ask opens it."""
     if reg.resolve_run_id(run_id) is None and (waiting := SpawnLine.here().describe(run_id)) is not None:
@@ -556,7 +561,7 @@ def _deliver(run_id: str, message: str, fyi: bool, files: tuple[str, ...] = (), 
         run_id = away.to
     # Shared with `galaius agents send`, so both surfaces use one routing and policy lifecycle.
     try:
-        delivery = commands.given_message(run_id, message, ask, concerns, lambda said: messaging.deliver_message(run_id, said, turn=agent_queue.MessageTurn(fyi=fyi, files=files)))
+        delivery = commands.given_message(run_id, message, ask, concerns, hard_to_undo, lambda said: messaging.deliver_message(run_id, said, turn=agent_queue.MessageTurn(fyi=fyi, files=files)))
     except ValueError as error:
         return f"ERROR: {error}"
     return delivery, SpawnLine.here().waits(delivery.run_id) if delivery.state == "queued" else None
@@ -565,7 +570,7 @@ def _deliver(run_id: str, message: str, fyi: bool, files: tuple[str, ...] = (), 
 @mcp.tool(category="agents")
 @instrumented
 async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = False, machine: str | None = None,
-                     files: list[str] | None = None, ask: str | None = None, concerns: list[str] | None = None) -> str:
+                     files: list[str] | None = None, ask: str | None = None, concerns: list[str] | None = None, hard_to_undo: HardToUndo | None = None) -> str:
     """Send a message to another agent — it answers with its full context intact.
 
     Delivery resumes the recipient's own session rather than handing it a cold summary, so it
@@ -583,8 +588,8 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
         a file first). Each is kept for it as it is now — whatever you do to your copy later — with who made it and from what, and it writes one into
         its own folder with open_file, on this PC or (machine=...) on another of the person's PCs, where its bytes cross once and count against
         that PC's hourly link limit. Handing a file never lets it read yours.
-    ask, concerns: new work the agent heading a conversation gives a director this way, exactly as with agent_spawn: one sentence for the thread the
-        project's directors share, and the other directors it touches. Leave both out for a precision or an answer.
+    ask, concerns, hard_to_undo: new work the agent heading a conversation gives a director this way, exactly as with agent_spawn: one sentence for the thread the
+        project's directors share, and the other directors it touches. Leave them out for a precision or an answer.
     machine: the run is on another of the person's PCs (one you placed there with agent_spawn(machine=...)): its PC name or id. The message reaches it
         under a header saying it comes from another agent, never as the person's word. A run placed on a PC cannot write back to the one that placed it:
         the placing agent reads its events.
@@ -592,12 +597,12 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
     if machine is not None:
         if (kept := await asyncio.to_thread(_kept_here)) is not None:
             return kept
-        if ask or concerns:
+        if ask or concerns or hard_to_undo:
             return "ERROR: new work for a director on another PC goes by agent_spawn(machine=..., agent=..., ask=...), never by a message"
         return await asyncio.to_thread(_peer_send, machine, run_id, message, tuple(files or ()))
-    sent = await asyncio.to_thread(_deliver, run_id, message, fyi, tuple(files or ()), ask, tuple(concerns or ()))
+    sent = await asyncio.to_thread(_deliver, run_id, message, fyi, tuple(files or ()), ask, tuple(concerns or ()), hard_to_undo)
     if isinstance(sent, own_chain.Route):
-        opened = await agent_spawn(task=message, agent=sent.role, ask=ask, concerns=concerns)
+        opened = await agent_spawn(task=message, agent=sent.role, ask=ask, concerns=concerns, hard_to_undo=hard_to_undo)
         return opened if opened.startswith("ERROR") else f"{run_id[:8]} works for others too, and you are held to one folder: a conversation of your own with {sent.role} takes your ask.\n{opened}"
     if isinstance(sent, str):
         return sent

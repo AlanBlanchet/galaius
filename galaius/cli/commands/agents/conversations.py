@@ -12,6 +12,7 @@ from galaius.agents import agent_queue
 from galaius.agents.catalog import relations
 from galaius.agents import registry as reg
 from galaius.agents.conversations import ConversationAnswers
+from galaius.agents.gateway.directors_thread import HardToUndo
 from galaius.agents.turns.commands import NotSent, refused_lines, send
 from galaius.cli.commands.agents.app import agents_app
 
@@ -57,7 +58,8 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
                 image_paths: Annotated[list[Path] | None, Parameter(name="--image")] = None,
                 attached: Annotated[list[str] | None, Parameter(name="--attached")] = None,
                 message_id: Annotated[str | None, Parameter(name="--message-id")] = None,
-                ask: str | None = None, concerns: Annotated[list[str] | None, Parameter(name="--concerns")] = None) -> None:
+                ask: str | None = None, concerns: Annotated[list[str] | None, Parameter(name="--concerns")] = None,
+                hard_to_undo: Annotated[HardToUndo | None, Parameter(name="--hard-to-undo")] = None) -> None:
     """Send a message to a running agent — it answers with its full context intact.
 
     How the VS Code panel lets you join the conversation instead of only watching: the agent
@@ -73,7 +75,7 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
     the server by its key and kept with the run, which opens it by that key. MESSAGE may then be "".
     --message-id ID: the one id the message keeps end to end (the sender's own, e.g. a web outbox row): its transcript
     entry is recorded under it, and the same id sent again records and enqueues nothing.
-    --ask, --concerns: new work the agent heading a conversation gives a director this way, as with `agents spawn`.
+    --ask, --concerns, --hard-to-undo: new work the agent heading a conversation gives a director this way, as with `agents spawn`.
     """
     def beside(live: str) -> dict[str, tuple]:
         try:
@@ -85,7 +87,7 @@ def agents_send(run_id: str, message: str, *, fyi: Annotated[bool, Parameter(nam
         except (OSError, ValueError, AgentRefused) as error:
             raise NotSent(f"--attached: {error}") from error
 
-    printed = send(run_id, message, fyi=fyi, cross_project=cross_project, message_id=message_id, beside=beside, ask=ask, concerns=tuple(concerns or ()))
+    printed = send(run_id, message, fyi=fyi, cross_project=cross_project, message_id=message_id, beside=beside, ask=ask, concerns=tuple(concerns or ()), hard_to_undo=hard_to_undo)
     print(printed.out, end="")
     if printed.code:
         raise SystemExit(printed.code)
