@@ -18,7 +18,9 @@ editor window each refreshing on startup spent it, after which `galaius refresh`
 """
 
 import json
+import logging
 import os
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -103,6 +105,8 @@ def _retry_after(value: str | None) -> float | None:
         return None
 
 
+log = logging.getLogger(__name__)
+
 class _Built(BaseModel):
     """A value :meth:`TTLCache.derived` built, and the file version and fetch it was built from."""
 
@@ -180,12 +184,19 @@ class TTLCache:
         re-reading plus re-validating the file each time was most of the pass. Held per ``build``:
         pass a module-level function (a fresh lambda per call never hits). The value is shared by
         every caller until the file's :meth:`version` or freshness moves: never mutate it.
+
+        A file that is there and cannot be read keeps the value last built, until it is written again: a process that
+        has read its list once never falls back to "no list" on one bad read.
         """
         version = self.version()  # before the read: a file replaced in between is built again next call
         held = self._built.get(build)
         if held is not None and held.version == version and held.fresh == self.fresh_since(held.fetched_at):
             return held.fresh, held.value
         raw = self.read()
+        if raw is None and version is not None and held is not None and held.version is not None:
+            log.warning("%s is there and cannot be read: what was last read of it stands until it is written again", self.path)
+            held = self._built[build] = held.model_copy(update={"version": version, "fresh": self.fresh_since(held.fetched_at)})
+            return held.fresh, held.value
         held = self._built[build] = _Built(version=version, fetched_at=self._fetched_at(raw), fresh=self.is_fresh(raw),
                                            value=build(raw))
         return held.fresh, held.value
@@ -260,7 +271,8 @@ class TTLCache:
 
     @staticmethod
     def _write_json(target: Path, payload: dict) -> None:
-        temp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+        # Its thread's too: two threads of one process writing one cache shared a temp, and left half a file.
+        temp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             temp.write_text(json.dumps(payload))

@@ -272,6 +272,17 @@ def test_the_board_is_read_once_per_version_not_once_per_question(tmp_path, monk
     os.utime(board, (0, 0))
     assert mc.live_scores()["one"] == 42.0, "an edited board is re-read"
 
+    # There and unreadable (one bad read): the board last read stands, read once, until it is written again.
+    reads["n"] = 0
+    board.write_text('{"scores": [{"name": "One", "intel')
+    for _ in range(5):
+        assert mc.live_scores()["one"] == 42.0, "one bad read never empties the board"
+    assert reads["n"] == 1
+    board.write_text(json.dumps({"scores": [{"name": "One", "intelligence": 43.0}]}))
+    assert mc.live_scores()["one"] == 43.0
+    board.unlink()
+    assert mc.live_scores() == {}, "no board is still no board"
+
 
 @pytest.mark.parametrize(("asked", "window"), [
     pytest.param("anthropic/claude-haiku-5.5", 200_000, id="the-exact-catalog-id"),

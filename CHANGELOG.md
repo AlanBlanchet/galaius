@@ -22,6 +22,9 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 - An agent asked on another program than its conversation's login is refused when it is asked, with what to do, no longer queued then refused.
 - Looking at a window of your desktop leaves you alone: a screenshot or a recording of an app reads its own picture, even behind other windows,
   and no longer brings it to the front, takes the keyboard or moves the pointer. A minimised window is said to show nothing instead of being opened.
+- An agent written to while Galaius reads its model lists again is resumed. Its resume was refused, « nobody passes; best is » an older model or
+  « nothing in the catalog is runnable », because the model was chosen from a list half read. A list file that cannot be read keeps the last one read.
+
 - `galaius doctor` says which address refuses this computer's login, since when, why, and when it is tried next, where the program that connects
   writes it down (`~/.galaius/refused/<address>.json`).
 - An agent's turn started after the computer's session opened reaches the SSH key agent that session offers. Started at sign-in before the
