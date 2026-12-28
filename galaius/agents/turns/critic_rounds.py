@@ -16,12 +16,15 @@ refused).
 
 A slice is the branch its maker works on (`artifact_of`): a fresh maker on it, handed off to or not, inherits the rounds
 spent on it, and the same maker's next branch starts at none (2026-12-24: a maker whose first slice took three rounds was
-refused a critic on work none had judged). A round is on the branch it judged: the one holding the commit its report names after
-JUDGED, else its maker's (2026-12-27: four branches cut from one unmerged base shared their rounds, three makers were refused a
-critic on work none had judged). A branch holding the judged commit, or one written on the judged branch, while the main line
+refused a critic on work none had judged). The asker's words never choose the count (2026-12-28: a commit named in a message, a
+JUDGED line, an empty commit each bought a capped branch three more rounds): an ask is for the branch its sender works on, a
+coordinator names its maker, `--for` (`CriticRounds.maker_of`), and where it names none the ask counts on the branch its report
+says it judged; a commit an ask names only adds the branch it was written on to those that must be under the cap (`CriticRounds._beside`). A round is on the branch it was asked on, and on each one that wrote a commit
+its report names after JUDGED (2026-12-27: four branches cut from one unmerged base shared their rounds, three makers were refused
+a critic on work none had judged). A branch holding the judged commit, or one written on the judged branch, while the main line
 does not, is that slice under another name (`_placed`): a rename or a new cut never resets the count. A branch another maker cut
-from the judged commit of a branch still there, and wrote on since, stands on that slice and is not it (2026-12-27: three rounds
-on a branch not merged yet refused a critic to the maker of the next slice, cut from it, whose work none had judged). Where the
+from the judged commit of a branch still there, and wrote on since, stands on that slice, and is not it once that one passed
+(2026-12-28: before a pass, one empty commit made a judged branch a new one). Where the
 maker's branch or the round's is unknown, the slice is the maker and the runs it handed off to (`relations.live`).
 
 A round counts once its run reached a verdict (`track.verdict_of`: PASS, FAIL, PARTIAL, GO WITH …) or while it is still on it; one whose run ended with
@@ -35,9 +38,11 @@ from __future__ import annotations
 import json
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Self
+from typing import TYPE_CHECKING, Any, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -62,6 +67,33 @@ TRUNKS = ("refs/heads/main", "refs/heads/master", "refs/remotes/*/main", "refs/r
 #: What a critic's report says it judged (« JUDGED: <commit> on the copy … »), and the commits that line names.
 JUDGED = re.compile(r"\bJUDGED\b(.*)")
 COMMIT = re.compile(r"(?<![0-9a-zA-Z])[0-9a-f]{7,40}(?![0-9a-zA-Z])")
+
+
+#: What git and the critics' records said since a decision began (`_one_look`); None outside one: read each time.
+_LOOK: ContextVar[dict[tuple, object] | None] = ContextVar("critic_rounds_look", default=None)
+
+
+@contextmanager
+def _one_look() -> Iterator[None]:
+    """Each git answer and each critic's report read once for what runs inside: the branches one ask must find under the cap are read off
+    the same ledger, a git command at a time (2026-12-28: an ask naming six commits took 244 of them, 10 s)."""
+    token = _LOOK.set({})
+    try:
+        yield
+    finally:
+        _LOOK.reset(token)
+
+
+def _read(key: tuple, read: Callable[[], Any]) -> Any:
+    if (look := _LOOK.get()) is None:
+        return read()
+    if key not in look:
+        look[key] = read()
+    return look[key]
+
+
+def _git(folder: Path, *arguments: str) -> str:
+    return _read((folder, *arguments), lambda: quiet_git(folder, *arguments))
 
 
 class Round(BaseModel):
@@ -104,25 +136,24 @@ class CriticRounds(BaseModel):
         with reg.shared_state("critic-rounds") as (raw, _write, _keep):
             return _rounds(raw)
 
-    def _asks(self, role: str, maker: str) -> dict[str, list[Round]]:
+    def _asks(self, role: str, maker: str, *, unnamed: bool = False) -> dict[str, list[Round]]:
         """Every ask of critic `role` on the slice `maker` works on, oldest first, its runs' entries by round (`Round.ask`):
         those that judged its branch (`artifact_of`, `_placed`); where its branch or the entry's is unknown, those for any run
-        whose hand-off chain ends where `maker`'s does."""
+        whose hand-off chain ends where `maker`'s does. An ask a coordinator named no maker for is no work of its own, unless `unnamed`: it
+        may ask of four works none had judged, or be the run that queues one, and each counts where its report says it judged."""
         live, ends, artifact = relations.live(maker), {}, artifact_of(maker)
         entries = [entry for entry in self._ledger() if entry.role == role]
 
         def own(entry: Round) -> bool:
             """Whether it was for `maker`, or a run its work was handed to or from."""
+            if not unnamed and entry.artifact is None and entry.maker == entry.asker and _heads(entry.maker):
+                return False
             if entry.maker not in ends:
                 ends[entry.maker] = relations.live(entry.maker)
             return ends[entry.maker] == live
 
         placed = {} if artifact is None else _placed(artifact, entries, own)
-        asks: dict[str, list[Round]] = {}
-        for entry in entries:
-            if placed[entry] if entry in placed else own(entry):
-                asks.setdefault(entry.ask(), []).append(entry)
-        return asks
+        return _by_ask(entries, {entry: placed[entry] if entry in placed else own(entry) for entry in entries})
 
     def asked(self, role: str, maker: str, asks: dict[str, list[Round]] | None = None) -> list[tuple[Round, bool]]:
         """Every ask of critic `role` on `maker`'s work (`asks`, else `_asks`), one per round: its round (the first of its runs
@@ -141,23 +172,38 @@ class CriticRounds(BaseModel):
         """The rounds critic `role` took on `maker`'s work whose runs all ended with no verdict: counted apart."""
         return [entry for entry, judged in self.asked(role, maker) if not judged]
 
-    def maker_of(self, critic: reg.AgentRun, *, for_run: str | None, sender: str | None) -> str | None:
-        """The maker a task message to run `critic` is for: `for_run`, else — when an agent run `sender` writes to a critic
-        already reviewing someone's work — that work's maker: `sender`'s own when it is one, else the newest the critic took
-        (its coordinator or any other run asking again is a round all the same: 2026-11-09, a coordinator's three sends
-        to a critic spawned `--for` a maker were seen as one round); None for the person (`sender` None) or a critic
-        reviewing no maker's work."""
-        if critic.agent not in self.cap.roles:
+    def maker_of(self, role: str | None, *, for_run: str | None, asker: str | None, critic: str | None = None) -> str | None:
+        """The maker whose work an ask of critic `role` by run `asker` is for: the asker itself when it works on a branch of its own,
+        whoever it names, unless it heads the conversation (`agent_turn_reviews.coordinators`: it reads its makers' branches); else
+        `for_run`; else, asked of run `critic` already reviewing someone's work, that work's maker: the asker when it is one, else the
+        newest it took (2026-11-09: a coordinator's three sends to a critic spawned `--for` a maker were seen as one round); else the
+        asker. None for the person naming no one, and for a role that judges nothing."""
+        if role not in self.cap.roles:
             return None
+        if asker is None:
+            return for_run
+        if (for_run is None or not _heads(asker)) and artifact_of(asker) is not None:
+            return asker
         if for_run is not None:
             return for_run
-        if sender is None:
-            return None
-        taken = [entry.maker for entry in self._ledger() if entry.run_id == critic.run_id]
-        if not taken:
-            return None
-        live = relations.live(sender)
-        return sender if any(relations.live(maker) == live for maker in taken) else taken[-1]
+        taken = self._taken(critic)
+        live = relations.live(asker)
+        return taken[-1] if taken and all(relations.live(maker) != live for maker in taken) else asker
+
+    def _taken(self, critic: str | None) -> list[str]:
+        """The makers whose work run `critic` was asked to judge, oldest first."""
+        return [] if critic is None else [entry.maker for entry in self._ledger() if entry.run_id == critic]
+
+    def _beside(self, role: str, maker: str, text: str, critic: str | None) -> Iterator[tuple[str, dict[str, list[Round]]]]:
+        """The branches an ask for `maker` must find under the cap too, each with its asks (`_asks`): those that wrote a commit `text`
+        names, off the main line and not on the maker's branch; where that branch is unknown, the newest one `critic` judged."""
+        entries = [entry for entry in self._ledger() if entry.role == role]
+        mine = artifact_of(maker)
+        found = {entry.artifact for entry in entries if entry.run_id == critic and entry.artifact} if mine is None else set()
+        for repository in {Path(entry.artifact.partition("#")[0]) for entry in entries if entry.artifact}:
+            found |= _wrote_named(repository, text, mine)
+        for artifact in sorted(found - {mine}):
+            yield artifact, _by_ask(entries, _placed(artifact, entries, lambda _: False))
 
     def open_panel(self, role: str | None, maker: str | None, *, asker: str | None, turn: str | None) -> str | None:
         """The round an ask of critic `role` on `maker`'s work by run `asker` in its turn `turn` joins (`Round.panel`): that
@@ -166,23 +212,35 @@ class CriticRounds(BaseModel):
         is given: once given, the critic it goes to is at work on it."""
         if asker is None or turn is None or role is None or maker is None or role not in self.cap.roles:
             return None
-        return _open(self._asks(role, maker), asker, turn)
+        return _open(self._asks(role, maker, unnamed=True), asker, turn)
 
-    def refusal(self, role: str | None, maker: str | None, *, asker: str | None, turn: str | None) -> str | None:
-        """Why agent run `asker` may not ask critic `role` for one more round on `maker`'s work in its turn `turn`; None when
-        it may, when the role judges nothing, when it is for no maker, when the person asks (`asker` None), or when the ask
-        joins a round still open (`open_panel`: another critic of the same panel)."""
+    def refusal(self, role: str | None, maker: str | None, *, asker: str | None, turn: str | None, text: str = "",
+                critic: str | None = None, named: bool = True) -> str | None:
+        """Why agent run `asker` may not ask critic `role` (run `critic`, one already started) for one more round on `maker`'s work, in its
+        turn `turn` and the words `text`, the maker `named` by it or not; None when it may, when the role judges nothing, when it is for no maker or when the person asks
+        (`asker` None). The maker's branch and each one beside it (`_beside`) must be under the cap, or have a round of this turn still
+        open the ask joins (`open_panel`: another critic of the same panel)."""
         if asker is None or role is None or maker is None or role not in self.cap.roles:
             return None
-        asks = self._asks(role, maker)
+        with _one_look():
+            if (capped := self._over(role, maker, self._asks(role, maker), asker, turn)) is not None:
+                return capped + ("" if named or artifact_of(asker) is not None else " An ask for another run's work names it: galaius agents spawn --for.")
+            for artifact, asks in self._beside(role, maker, text, critic):
+                if (capped := self._over(role, maker, asks, asker, turn, beside=artifact)) is not None:
+                    return capped
+        return None
+
+    def _over(self, role: str, maker: str, asks: dict[str, list[Round]], asker: str, turn: str | None, beside: str | None = None) -> str | None:
+        """`refusal` for the one slice whose asks are `asks`: `maker`'s, or the branch `beside` it."""
         if turn is not None and _open(asks, asker, turn) is not None:
             return None
         asked = self.asked(role, maker, asks)
         spent = [entry for entry, judged in asked if judged]
         dead = [entry for entry, judged in asked if not judged]
         unjudged = f"; {len(dead)} more ended with no verdict, not counted (runs {_runs(dead)})" if dead else ""
-        artifact = artifact_of(maker) if len(spent) >= self.cap.rounds or len(dead) >= self.cap.unjudged else None
-        work = f"{maker[:8]}'s work" + (f" on branch {artifact.partition('#')[2]}" if artifact is not None else "")
+        artifact = beside or artifact_of(maker) if len(spent) >= self.cap.rounds or len(dead) >= self.cap.unjudged else None
+        work = "the work" if beside is not None else f"{maker[:8]}'s work"
+        work += (f" on branch {artifact.partition('#')[2]}" if artifact is not None else "")
         if len(spent) >= self.cap.rounds:
             return (f"{role} already took {len(spent)} rounds with a verdict on {work} (runs {_runs(spent)}; cap "
                     f"{self.cap.rounds}{unjudged}): no further {role} round is started for it by an agent. Fix what its last "
@@ -211,6 +269,21 @@ class CriticRounds(BaseModel):
             write(json.dumps([entry.model_dump() for entry in rounds]).encode())
 
 
+def _heads(run_id: str) -> bool:
+    """Whether run `run_id` heads a conversation (`agent_turn_reviews.coordinators`), or has no record here (the person's own session)."""
+    run = reg.get_run(run_id)
+    return run is None or run.agent in Config().agent_turn_reviews.coordinators
+
+
+def _by_ask(entries: list[Round], counted: dict[Round, bool]) -> dict[str, list[Round]]:
+    """Those of `entries` that are `counted`, by round (`Round.ask`)."""
+    asks: dict[str, list[Round]] = {}
+    for entry in entries:
+        if counted.get(entry):
+            asks.setdefault(entry.ask(), []).append(entry)
+    return asks
+
+
 def judged_by(entry: Round) -> bool:
     """Whether the run that took round `entry` is still on it or answered it with a verdict (`verdict_of`, BLOCKED
     none); a run that ended with no verdict — killed, timed out, BLOCKED — judged nothing. One with no record here counts:
@@ -224,8 +297,11 @@ def _answer(entry: Round) -> Report | None:
     # Read here: `handback` reads `messaging`, which reads this module.
     from galaius.agents.turns.handback import Report
 
-    run = reg.get_run(entry.run_id)
-    return None if run is None else Report.of(run) if entry.asker is None else Report.answering(run, entry.asker)
+    def read() -> Report | None:
+        run = reg.get_run(entry.run_id)
+        return None if run is None else Report.of(run) if entry.asker is None else Report.answering(run, entry.asker)
+
+    return _read((entry.run_id, entry.asker), read)
 
 
 def _open(asks: dict[str, list[Round]], asker: str, turn: str) -> str | None:
@@ -294,7 +370,7 @@ def _worktree_branch(folder: Path) -> str | None:
 def _tip(artifact: str) -> str | None:
     """The commit branch `artifact` (`artifact_of`) is at; None when git names none."""
     git, _, branch = artifact.partition("#")
-    return quiet_git(Path(git), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") or None
+    return _git(Path(git), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}") or None
 
 
 def _placed(artifact: str, entries: list[Round], own: Callable[[Round], bool]) -> dict[Round, bool]:
@@ -302,18 +378,17 @@ def _placed(artifact: str, entries: list[Round], own: Callable[[Round], bool]) -
     out. `own`: whether one was for the maker asking, or a run its work was handed to or from. It did when the commit it judged
     (`_named`, else its branch's then) is off the main line (the main checkout's HEAD, `TRUNKS`) and `artifact` holds it, or holds a
     commit written on the branch judged (`_Branch.wrote`): that branch renamed, or cut again. What both only share, the base they
-    were cut from or a branch merged into one, was judged on neither. Three exceptions. A round of its own branch whose report names
-    only commits of others is theirs. A slice that passed is closed (`_closed`). A round not `own`, on a branch still there, whose
-    judged commit `artifact` was cut from and has written on since, judged the slice `artifact` stands on, not it
-    (`_Branch.stands_on`)."""
+    were cut from or a branch merged into one, was judged on neither. Two exceptions. A slice that passed is closed (`_closed`). A round
+    not `own`, on a branch still there, whose judged commit `artifact` was cut from and has written on since, judged the slice
+    `artifact` stands on, not it (`_Branch.stands_on`), once that one passed (`_passed`)."""
     repository = Path(artifact.partition("#")[0])
     placed = {entry: entry.artifact == artifact for entry in entries if entry.artifact is not None}
-    trunks = [*quiet_git(repository, "rev-parse", "--verify", "--quiet", "HEAD").split(),
-              *quiet_git(repository, "for-each-ref", "--format=%(refname)", *TRUNKS).split()]
+    trunks = [*_git(repository, "rev-parse", "--verify", "--quiet", "HEAD").split(),
+              *_git(repository, "for-each-ref", "--format=%(refname)", *TRUNKS).split()]
     if not trunks or (tip := _tip(artifact)) is None:
         return placed
     # Only rounds taken since the first of its commits can have judged one, and a critic's report is the answer to its newest round.
-    since = min(map(int, quiet_git(repository, "log", "--format=%ct", tip, "--not", *trunks).split()), default=time.time())
+    since = min(map(int, _git(repository, "log", "--format=%ct", tip, "--not", *trunks).split()), default=time.time())
     answers = {entry: answer for entry in {entry.run_id: entry for entry in entries}.values()
                if (entry.artifact == artifact or entry.at >= since) and (answer := _answer(entry)) is not None}
     named = _named(repository, {entry: answer.text for entry, answer in answers.items()})
@@ -324,7 +399,7 @@ def _placed(artifact: str, entries: list[Round], own: Callable[[Round], bool]) -
     # A commit git no longer holds is skipped, not an error.
     known = {commit for commits in (*judged.values(), *named.values()) for commit in commits} | {entry.commit for entry in here if entry.commit}
     known |= {commit for branch in branches.values() for commit in branch.tips}
-    lines = quiet_git(repository, "rev-list", "--ignore-missing", "--parents", *known, "--not", *trunks).splitlines()
+    lines = _git(repository, "rev-list", "--ignore-missing", "--parents", *known, "--not", *trunks).splitlines()
     unmerged = {commit: parents for commit, *parents in map(str.split, lines)}
     # What is live is no branch's: a report naming only that says nothing of the branch.
     named = {entry: ahead for entry, commits in named.items() if (ahead := [commit for commit in commits if commit in unmerged])}
@@ -337,16 +412,15 @@ def _placed(artifact: str, entries: list[Round], own: Callable[[Round], bool]) -
     under = branches[artifact].stands_on(unmerged)
 
     def elsewhere(entry: Round) -> bool:
-        """Whether its report names commits of other branches, none of this one nor of one it was judged inside."""
-        commits = named.get(entry, []) if entry not in inside else []
-        return past.isdisjoint(commits) and any(quiet_git(repository, "for-each-ref", "--count=1", f"--contains={commit}", "refs/heads")
+        """Whether its report names commits of other branches and none of this one."""
+        commits = named.get(entry, [])
+        return past.isdisjoint(commits) and any(_git(repository, "for-each-ref", "--count=1", f"--contains={commit}", "refs/heads")
                                                 for commit in commits)
 
     on: dict[str | None, list[tuple[Round, str]]] = {}   # by the branch it judged (None: not its maker's), what each judged
     for entry in entries:
         if entry.artifact == artifact:
-            placed[entry] = not elsewhere(entry)
-            continue
+            continue   # asked here: a round of this branch, whatever else its report says it judged
         for commit in judged.get(entry, []):
             home = entry.artifact if entry in here and branches[entry.artifact].made(commit, unmerged) else None
             if commit in unmerged:
@@ -355,8 +429,9 @@ def _placed(artifact: str, entries: list[Round], own: Callable[[Round], bool]) -
             placed[entry] = False
     for home, rounds in on.items():
         passed, closed = (0.0, set()) if home is None else _closed(branches[artifact], branches[home], rounds, mine, unmerged, answers)
+        base = None if home is None or branches[home].tip is None else _passed(rounds, under, answers)
         for entry, commit in rounds:
-            if commit in under and home is not None and branches[home].tip is not None and not own(entry):
+            if commit in under and base is not None and not own(entry):
                 continue
             wrote = {commit} if home is None else branches[home].wrote(commit, unmerged)
             if entry.at > passed and not mine.isdisjoint(wrote - closed):
@@ -364,18 +439,36 @@ def _placed(artifact: str, entries: list[Round], own: Callable[[Round], bool]) -
     return placed
 
 
+def _wrote_named(repository: Path, text: str, mine: str | None) -> set[str]:
+    """The branches of `repository` (`artifact_of`) that wrote a commit `text` names; none for one of the main line's or one branch `mine`
+    holds (what it stands on, or merged)."""
+    if not (words := set(COMMIT.findall(text))) or not repository.is_dir():
+        return set()
+    lines = _git(repository, "for-each-ref", "--format=%(refname)", *TRUNKS).split()
+    trunks = [*_git(repository, "rev-parse", "--verify", "--quiet", "HEAD").split(), *lines]
+    held = [tip] if mine is not None and mine.startswith(f"{repository}#") and (tip := _tip(mine)) is not None else []
+    found = set()
+    for commit in _git(repository, "rev-list", "--no-walk", "--ignore-missing", *words, "--not", *trunks, *held).split() if trunks else []:
+        for name in _git(repository, "for-each-ref", "--format=%(refname:lstrip=2)", f"--contains={commit}", "refs/heads").splitlines():
+            branch = _Branch.read(artifact := f"{repository}#{name}")
+            lines = _git(repository, "rev-list", "--parents", *branch.tips[:1], "--not", *trunks).splitlines()
+            if branch.tip and commit in branch.wrote(branch.tip, {each: parents for each, *parents in map(str.split, lines)}):
+                found.add(artifact)
+    return found
+
+
 def _named(repository: Path, reports: dict[Round, str]) -> dict[Round, list[str]]:
     """The commits of `repository` each of `reports` says it JUDGED, in full; those naming none left out."""
     said = {entry: COMMIT.findall(" ".join(JUDGED.findall(report))) for entry, report in reports.items()}
     asked = {commit for commits in said.values() for commit in commits}
-    full = quiet_git(repository, "rev-list", "--no-walk", "--ignore-missing", *asked).split() if asked else []
+    full = _git(repository, "rev-list", "--no-walk", "--ignore-missing", *asked).split() if asked else []
     found = {entry: [commit for commit in full if commit.startswith(tuple(commits))] for entry, commits in said.items() if commits}
     return {entry: commits for entry, commits in found.items() if commits}
 
 
 def _same_files(repository: Path, commit: str, others: list[str]) -> bool:
     """Whether one of `others` holds exactly the files `commit` does (its work squashed)."""
-    trees = quiet_git(repository, "rev-parse", *(f"{each}^{{tree}}" for each in (commit, *others))).split()
+    trees = _git(repository, "rev-parse", *(f"{each}^{{tree}}" for each in (commit, *others))).split()
     return trees[:1] != [] and trees[0] in trees[1:]
 
 
@@ -384,13 +477,17 @@ def _closed(mine: _Branch, judged: _Branch, rounds: list[tuple[Round, str]], hel
     """When the slice on branch `judged` passed for branch `mine`, which holds `held`, and what had passed then: every critic of the
     newest of its `rounds` whose commit `mine` holds said PASS, and `mine` is work of its own beside it: `judged` still there, that commit
     merged into `mine`, never made on it (that slice under another name). (0, nothing) when it did not: its rounds are all `mine`'s too."""
-    entry, commit = max(((entry, commit) for entry, commit in rounds if commit in held), key=lambda each: each[0].at, default=(None, ""))
-    if entry is None or judged.tip is None or mine.cut is None or mine.made(commit, unmerged):
+    last = _passed(rounds, held, answers)
+    if last is None or judged.tip is None or mine.cut is None or mine.made(last[1], unmerged):
         return 0.0, set()
-    panel = [answers.get(each) for each, _ in rounds if each.ask() == entry.ask()]
-    if any(answer is None or answer.pending or verdict_of(answer.text) not in PASSING for answer in panel):
-        return 0.0, set()
-    return entry.at, _reached([commit], unmerged)
+    return last[0].at, _reached([last[1]], unmerged)
+
+
+def _passed(rounds: list[tuple[Round, str]], held: set[str], answers: dict[Round, Report]) -> tuple[Round, str] | None:
+    """The newest of `rounds` whose commit is one of `held`, with that commit, when every critic of it said PASS; else None."""
+    last = max(((entry, commit) for entry, commit in rounds if commit in held), key=lambda each: each[0].at, default=None)
+    panel = [] if last is None else [answers.get(each) for each, _ in rounds if each.ask() == last[0].ask()]
+    return None if any(answer is None or answer.pending or verdict_of(answer.text) not in PASSING for answer in panel) else last
 
 
 class _Branch(BaseModel):
@@ -405,7 +502,7 @@ class _Branch(BaseModel):
     def read(cls, artifact: str) -> Self:
         git, _, branch = artifact.partition("#")
         tip = _tip(artifact)
-        lines = "" if tip is None else quiet_git(Path(git), "reflog", "show", "--format=%H %gs", f"refs/heads/{branch}", "--")
+        lines = "" if tip is None else _git(Path(git), "reflog", "show", "--format=%H %gs", f"refs/heads/{branch}", "--")
         return cls(tip=tip, moves=[(commit, said) for commit, _, said in (line.partition(" ") for line in lines.splitlines())])
 
     @property
