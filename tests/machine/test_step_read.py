@@ -224,6 +224,29 @@ def test_an_answer_is_weighed_in_the_bytes_it_is_written_in_whatever_its_letters
     assert sum(carried) + carried[0] > recorded_calls.ANSWER_BYTES, "and no call left out that fitted (each weighs the same here)"
 
 
+def test_an_id_its_program_gives_again_each_turn_reads_its_own_turn_from_its_own_lines_only(base, tmp_path, clock, monkeypatch):  # noqa: F811
+    agents, turns, run_id = _agents(base, tmp_path), 40, str(uuid4())
+    reg.save_run(reg.AgentRun(run_id=run_id, provider="codex", name="r", cwd=str(tmp_path), started_at=1.0, exit_code=0))
+    agents.runs.add(WebRun(run_id=run_id, root="project"))
+    for turn in range(turns):   # Codex counts its items from `item_0` in every turn
+        with reg.raw_events_path(run_id).open("a") as stream:
+            stream.write("".join(json.dumps(line) + "\n" for line in (
+                *([{"type": "thread.started", "thread_id": "s"}] if not turn else []), {"type": "turn.started"},
+                item("started", "item_0", "command_execution", command=f"c{turn}", status="in_progress"),
+                item("completed", "item_0", "command_execution", command=f"c{turn}", aggregated_output=f"turn {turn} " + "z" * 20_000, exit_code=0, status="completed"))))
+        reg.read_events(run_id)
+    program, read = type(recorded_calls.PROVIDERS["codex"]), []
+    monkeypatch.setattr(program, "whole_texts", lambda self, line, kept=None, _whole=program.whole_texts: read.append(1) or _whole(self, line, kept))
+    made = [line for line in lines_of(run_id) if line["kind"] == "tool"]
+    assert len(made) == turns and len({line["at"] for line in made}) == turns
+    for turn, line in enumerate(made):
+        recorded_calls._kept.clear()
+        call, = _answer(agents, _request("step", run_id=run_id, at=line["at"], call="item_0")).calls
+        assert (call.input.text, call.input.whole, call.output.whole, call.output.size) == (f"c{turn}", True, True, len(f"turn {turn} ") + 20_000)
+        assert call.output.text.startswith(f"turn {turn} z")
+    assert len(read) <= 2 * turns, "each read takes its call's own two lines, never the other turns'"
+
+
 def test_a_run_the_web_may_not_read_is_refused_and_a_secret_of_this_pc_never_leaves(base, tmp_path, clock):  # noqa: F811
     agents = _agents(base, tmp_path, run_agents=False)   # agents off: what the web started stays readable
     agents = agents.model_copy(update={"environment": {**agents.environment, "FIXTURE_API_KEY": "fixture-secret-value-0001"}})

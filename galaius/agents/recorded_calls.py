@@ -7,6 +7,7 @@ instant, or answered at it, is returned with the stream lines that say it (a str
 instant: the id then tells them apart). Both files are searched for the bytes that name what is asked, never parsed whole: one
 of 100 MB is common."""
 
+import bisect
 import json
 import mmap
 import threading
@@ -61,6 +62,7 @@ class _Lines:
             self.bytes: mmap.mmap | bytes = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
         except ValueError:   # an empty file maps to nothing
             self.bytes = b""
+        self._counted: list[tuple[int, int]] = []   # (a byte, the lines before it), in order
 
     def close(self) -> None:
         if isinstance(self.bytes, mmap.mmap):
@@ -78,8 +80,8 @@ class _Lines:
         start, end = self.bytes.rfind(b"\n", 0, at) + 1, self.bytes.find(b"\n", at)
         return (start, start) if end < 0 else (start, end)
 
-    def holding(self, needle: bytes, start: int = 0, end: int | None = None, backwards: bool = False):
-        """Each whole line holding `needle` between `start` and `end`, once, as (its start, its value); from the end first when `backwards`."""
+    def starts(self, needle: bytes, start: int = 0, end: int | None = None, backwards: bool = False):
+        """Where each whole line holding `needle` between `start` and `end` starts, once; from the end first when `backwards`."""
         end = len(self.bytes) if end is None else end
         while start < end:
             found = self.bytes.rfind(needle, start, end) if backwards else self.bytes.find(needle, start, end)
@@ -87,27 +89,37 @@ class _Lines:
                 return
             first, last = self.line(found)
             if last > first:
-                try:
-                    value = json.loads(self.bytes[first:last])
-                except ValueError:
-                    value = None
-                if isinstance(value, dict):
-                    yield first, value
+                yield first
             if backwards:
                 end = first
             else:
                 start = max(last, found) + 1
+
+    def holding(self, needle: bytes, start: int = 0, end: int | None = None, backwards: bool = False):
+        """Each whole line holding `needle` between `start` and `end`, once, as (its start, its value); from the end first when `backwards`."""
+        for first in self.starts(needle, start, end, backwards):
+            try:
+                value = json.loads(self.bytes[first:self.line(first)[1]])
+            except ValueError:
+                value = None
+            if isinstance(value, dict):
+                yield first, value
 
     def text(self, start: int) -> str:
         """The line starting at byte `start`, as written."""
         return self.bytes[start:self.line(start)[1]].decode("utf-8", "replace")
 
     def number(self, offset: int) -> int:
-        """How many lines stand before byte `offset`."""
-        count, at = 0, 0
+        """How many lines stand before byte `offset`: counted on from the nearest place already counted, so the lines of one
+        read cost one pass of the file together, whatever their number."""
+        known = bisect.bisect_right(self._counted, (offset, len(self.bytes)))
+        at, count = self._counted[known - 1] if known else (0, 0)
         while at < offset:
-            count += self.bytes[at:min(offset, at + _CHUNK)].count(b"\n")
-            at += _CHUNK
+            upto = min(offset, at + _CHUNK)
+            count += self.bytes[at:upto].count(b"\n")
+            at = upto
+        if not known or self._counted[known - 1][0] != offset:
+            self._counted.insert(known, (offset, count))
         return count
 
 
@@ -187,34 +199,82 @@ class _Stream:
         return None if found is None or self._turned(start, found[0]) else found
 
 
-def _whole(run: reg.AgentRun, call: str, lines: tuple[dict, ...]) -> dict[bool, str]:
-    """What the program's own stream says in full of call `call`, by side (False what it was given, True what it answered): the text
-    of the program line each of `lines` was read from (`raw_index`), else of the only line that says that side."""
-    program = PROVIDERS.get(run.provider)
-    if program is None or not call or (file := reg.raw_stream(run.run_id)) is None:
-        return {}
-    kept = reg.KeptSession(run)
-    wanted = {value.get("raw_index") for value in lines} - {None}
-    said: dict[bool, list[tuple[int, str]]] = {False: [], True: []}
-    try:
-        with _Lines(file) as raw:
-            for start, value in raw.holding(json.dumps(call, ensure_ascii=False).encode()):
-                try:
-                    texts = program.whole_texts(raw.text(start), kept.item)
-                except (ValueError, TypeError, AttributeError, KeyError):
-                    continue
-                for name, side, text in texts:
-                    if name == call:
-                        said[side].append((start, text))
+class _Program:
+    """The program's own stream of one run, for one read of its calls: opened once, and a line read for one call is not read
+    again for the next, however many of the calls asked share an id (Codex counts from `item_0` each turn: forty turns, forty
+    calls of that name, each said by its own two lines among eighty)."""
+
+    #: Lines holding one id that are all read to find who says a call: past it the id is given again and again, and the lines
+    #: the call was read from (`raw_index`) are read first. Also the lines whose texts stay at hand between two looks.
+    _FEW = 4
+
+    def __init__(self, run: reg.AgentRun) -> None:
+        self._run = run
+        self._program = PROVIDERS.get(run.provider)
+        self._raw: _Lines | None = None   # None: no reader for this program, or its stream is not kept
+        self._holding: dict[str, tuple[int, ...]] = {}
+        self._saying: dict[str, tuple[tuple[int, bool], ...]] = {}
+        self._texts: OrderedDict[int, tuple[tuple[str, bool, str], ...]] = OrderedDict()
+
+    def __enter__(self) -> "_Program":
+        if self._program is not None and (file := reg.raw_stream(self._run.run_id)) is not None:
+            try:
+                self._raw = _Lines(file)
+            except OSError:
+                file.close()
+            else:
+                self._kept = reg.KeptSession(self._run)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._raw is not None:
+            self._raw.close()
+
+    def _said(self, start: int, call: str) -> tuple[tuple[bool, str], ...]:
+        """What the line starting at `start` says in full of call `call`, as (the side, the text) in its order; nothing for a
+        line that does not read."""
+        if (texts := self._texts.get(start)) is None:
+            try:
+                texts = self._program.whole_texts(self._raw.text(start), self._kept.item)
+            except (ValueError, TypeError, AttributeError, KeyError):
+                texts = ()
+            self._texts[start] = texts
+            while len(self._texts) > self._FEW:
+                self._texts.popitem(last=False)
+        return tuple((side, text) for name, side, text in texts if name == call)
+
+    def _saying_it(self, call: str) -> tuple[tuple[int, bool], ...]:
+        """Every line that says call `call`, with the side it says: each read once for the whole read, its text not kept."""
+        if (saying := self._saying.get(call)) is None:
+            saying = self._saying[call] = tuple((start, side) for start in self._holding[call] for side, _text in self._said(start, call))
+        return saying
+
+    def whole(self, call: str, lines: tuple[dict, ...]) -> dict[bool, str]:
+        """What the stream says in full of call `call`, by side (False what it was given, True what it answered, when one of
+        `lines` is its answer): the text of the program line each of `lines` was read from (`raw_index`), else of the only line
+        that says that side."""
+        if self._raw is None or not call:
+            return {}
+        try:
+            if (holding := self._holding.get(call)) is None:
+                holding = self._holding[call] = tuple(self._raw.starts(json.dumps(call, ensure_ascii=False).encode()))
+            wanted = {value.get("raw_index") for value in lines} - {None}
+            own = len(holding) > self._FEW   # given again and again: the lines this call was read from, before any other
+            saying = (tuple((start, side) for start in holding if self._raw.number(start) in wanted for side, _text in self._said(start, call))
+                      if own else self._saying_it(call))
             found: dict[bool, str] = {}
-            for side, texts in said.items():
-                if len(texts) > 1:   # an id its program gives again (Codex counts from `item_0` each turn): the line this call was read from
-                    texts = [(start, text) for start, text in texts if raw.number(start) in wanted]
-                if texts:
-                    found[side] = texts[-1][1]   # a call said again as it ends says what it was given whole
+            for asked in (False, True) if any(value.get("kind") == "tool_result" for value in lines) else (False,):
+                starts = [start for start, side in saying if side == asked]
+                if own and not starts:   # none of its own lines says it (a record that names no line): the only line that does
+                    starts = [start for start, side in self._saying_it(call) if side == asked]
+                    starts = starts if len(starts) == 1 else []
+                elif not own and len(starts) > 1:   # an id its program gives again: the line this call was read from
+                    starts = [start for start in starts if self._raw.number(start) in wanted]
+                if starts:   # a call said again as it ends says what it was given whole
+                    found[asked] = [text for side, text in self._said(starts[-1], call) if side == asked][-1]
             return found
-    except OSError:
-        return {}
+        except OSError:
+            return {}
 
 
 _kept: OrderedDict[tuple[str, float, str], tuple[RecordedCall, ...]] = OrderedDict()
@@ -233,7 +293,7 @@ def calls_at(run: reg.AgentRun, instant: float, call: str = "") -> tuple[Recorde
     found: dict[int, RecordedCall] = {}
     settled = True
     try:
-        with _Lines(reg.events_path(run.run_id).open("rb")) as lines:
+        with _Lines(reg.events_path(run.run_id).open("rb")) as lines, _Program(run) as program:
             stream = _Stream(run, lines)
             for start, value in stream.at(instant, call):
                 if value.get("kind") == "message":
@@ -247,7 +307,7 @@ def calls_at(run: reg.AgentRun, instant: float, call: str = "") -> tuple[Recorde
                     continue
                 said = tuple(pair for pair in (call, answer) if pair is not None)
                 name = str(first[1].get("tool_id") or "")
-                whole = _whole(run, name, tuple(value for _start, value in said))
+                whole = program.whole(name, tuple(value for _start, value in said))
                 given = str(first[1].get("tool_input") or "")
                 short = str(answer[1].get("text") or "") if answer is not None else None
                 settled = settled and answer is not None
