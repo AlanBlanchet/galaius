@@ -170,11 +170,53 @@ def test_a_red_part_is_run_once_more_alone_before_it_counts_and_a_cut_push_goes_
         assert "passed alone" in done.stderr, done.stderr
         return
     assert "FAILED tests/test_b.py" in done.stderr, "what failed is shown"
-    assert listed(repo, "main..change") == ["tests/repo/test_folder_size.py", "tests/test_b.py"], "the part that passed is kept"
+    assert listed(repo, "main..change") == ["tests/test_b.py"], "the parts that passed are kept"
     again = push(repo, environment)   # the same push, started again
     assert again.returncode == 0, again.stderr
     assert [line.split()[1] for line in calls(repo)].count("tests/test_a.py") == 1, "not run a second time"
-    assert listed(repo, "main..change") == ["tests/repo/test_folder_size.py"]
+    assert listed(repo, "main..change") == [], "the same files, all passed"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")
+@pytest.mark.parametrize(("after", "rerun"), [
+    ("same", []),
+    ("one-byte", ["tests/repo/test_folder_size.py", "tests/repo/test_history.py", "tests/test_a.py", "tests/test_b.py"]),
+    ("reads-the-commits", ["tests/repo/test_history.py"]),
+    ("tested-with-an-edit-not-committed", ["tests/repo/test_folder_size.py", "tests/repo/test_history.py", "tests/test_a.py", "tests/test_b.py"]),
+])
+def test_the_very_files_that_passed_are_not_run_again_when_main_took_a_part_of_the_change(tmp_path: Path, after: str, rerun: list[str]) -> None:
+    """2026-12-28: 176 test files passed in 48 min, main then took one of the change's commits, and all 176 started over on the same bytes."""
+    repo, environment = pushing(tmp_path)
+    history = 'subprocess.run(["git", "-C", str(REPO), "log"])' if after == "reads-the-commits" else "pass"
+    (repo / "tests" / "repo" / "test_history.py").write_text(f"def test_x(): {history}\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "one more rule")
+    if after == "tested-with-an-edit-not-committed":
+        (repo / "galaius" / "b.py").write_text("x = 3\n")
+    assert push(repo, environment).returncode == 0
+    git(repo, "checkout", "-q", "--", ".")
+    tested = git(repo, "rev-parse", "change^{tree}")
+    git(repo, "checkout", "-q", "main")   # main takes a part of it, as a commit of its own
+    (repo / "galaius" / "a.py").write_text("x = 2\n")
+    git(repo, "commit", "-qam", "a part of the change")
+    git(repo, "checkout", "-q", "change")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    assert git(repo, "rev-parse", "change^{tree}") == tested
+    if after == "one-byte":
+        (repo / "galaius" / "b.py").write_text("x = 4\n")
+        git(repo, "commit", "-qam", "one byte")
+    assert listed(repo, "main..change") == rerun
+    if after == "same":
+        ran = len(calls(repo))
+        again = push(repo, environment)
+        assert again.returncode == 0 and "4 of this push's test file(s)" in again.stderr and len(calls(repo)) == ran, again.stderr
+        git(repo, "checkout", "-q", "main")   # main moves once more before the push lands: the rebased change is still known as passed
+        (repo / "README.md").write_text("moved\n")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "moved")
+        git(repo, "checkout", "-q", "change")
+        git(repo, "merge", "-q", "--no-edit", "main")
+        assert listed(repo, "main..change") == ["tests/repo/test_folder_size.py", "tests/repo/test_history.py"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")

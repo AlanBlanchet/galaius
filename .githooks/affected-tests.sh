@@ -45,10 +45,11 @@ all_files=("${files[@]}")
 # one-hour limit at 11 green parts of 13 started over from none). A push of that change on a newer base reruns only the repository's rules (they judge
 # the whole tree) and any test file new to it, unless the base's move touched one of the change's files, one of those tests, a
 # conftest.py or a dependency (pyproject.toml, uv.lock): then everything runs. A single A..B range only; GitHub still runs every test after.
-records="$(git rev-parse --path-format=absolute --git-common-dir)/prepush-passed" key="" kept="" skipped=""
+records="$(git rev-parse --path-format=absolute --git-common-dir)/prepush-passed" key="" kept="" skipped="" tree=""
 if [ "$#" = 1 ] && case "$1" in *...*|-*) false ;; *..*) true ;; *) false ;; esac; then
   base="${1%%..*}" tip="${1##*..}"
   key="$(git diff --binary "$base" "$tip" | git patch-id --stable | cut -d' ' -f1)"
+  tree="$(git rev-parse --verify --quiet "$tip^{tree}" || true)"
 fi
 if [ -n "$key" ] && [ -f "$records/$key" ]; then
   passed_on="$(head -1 "$records/$key")"
@@ -72,8 +73,28 @@ if [ -n "$key" ] && [ -f "$records/$key" ]; then
     fi
   fi
 fi
+# The very files that passed here, whatever base they stand on: a pass is recorded under the tested tree too, and a push whose tip has that
+# same tree reruns none of its test files, the repository's rules included, for nothing they read moved (2026-12-28: main took one commit of
+# a change whose 176 test files had passed in 48 min; the change's patch-id was another one, and all started over on the same bytes). Only a
+# test that reads this repository's commits runs again: those are not in the tree.
+if [ -n "$tree" ] && [ -f "$records/tree-$tree" ]; then
+  again=() same=""
+  for file in ${files[@]+"${files[@]}"}; do
+    if grep -qFx "$file" "$records/tree-$tree" && ! grep -qE '"git".*REPO.*"(log|rev-list|merge-base|describe)"' "$file"; then same+="$file"$'\n'; else again+=("$file"); fi
+  done
+  if [ -n "$same" ]; then
+    files=(${again[@]+"${again[@]}"})
+    kept="$(printf '%s\n%s' "$kept" "$same" | grep -v '^$')"
+    skipped+="${skipped:+$'\n'}pre-push: $(printf '%s' "$same" | grep -c '') of this push's test file(s) passed here on these very files (tree ${tree:0:8}): not rerun"
+  fi
+fi
+record() {  # the record of this run: the base, then what stays passed from an earlier run; each part adds its files as it passes
+  [ -n "$key" ] && mkdir -p "$records" || return 0
+  find "$records" -type f -mtime +14 -delete 2>/dev/null
+  { git rev-parse "$base"; [ -z "$kept" ] || printf '%s\n' "$kept"; } > "$records/$key.$$" && mv "$records/$key.$$" "$records/$key"
+}
 [ -z "${PREPUSH_LIST_ONLY:-}" ] || { [ "${#files[@]}" = 0 ] || printf '%s\n' "${files[@]}"; exit 0; }   # what a push would run, for tests/repo/test_prepush_scan.py
-[ "${#files[@]}" -gt 0 ] || exit 0
+[ "${#files[@]}" -gt 0 ] || { record; echo "$skipped" >&2; exit 0; }
 parts=$(( (${#files[@]} + BATCH - 1) / BATCH )) beside=$(( parts < JOBS ? parts : JOBS ))
 # How long: the seconds one test file took here last time (each part's own time, over its files), 40 before any (2026-12-20: 104 files
 # in 26 parts, 4 at once, 18 min). Said first, with the way past a time limit: a push dies with the command that started it.
@@ -107,16 +128,16 @@ pytest_batch() {  # files...: one pytest process, as GitHub runs it
 uv run --frozen -q uv build --wheel --quiet --out-dir out/tests/prepush-wheel >/dev/null 2>&1 \
   || echo "pre-push: could not build the wheel (offline?); a wheel test may fail" >&2
 rm -rf out/tests/prepush-wheel
-# The record of this run: the base, then what stays passed from an earlier run; each part adds its files as it passes.
-if [ -n "$key" ] && mkdir -p "$records"; then
-  find "$records" -type f -mtime +14 -delete 2>/dev/null
-  { git rev-parse "$base"; [ -z "$kept" ] || printf '%s\n' "$kept"; } > "$records/$key.$$" && mv "$records/$key.$$" "$records/$key"
-fi
+record
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 passed() {  # index: its files join the record, in one write (parts end side by side)
-  [ -z "$key" ] || printf '%s\n' "${files[@]:$1 * BATCH:BATCH}" >> "$records/$key"
+  [ -n "$key" ] || return 0
+  printf '%s\n' "${files[@]:$1 * BATCH:BATCH}" >> "$records/$key"
+  # The tests read this folder: under the tip's tree only while the folder is that tree, no edit nor new file beside it.
+  [ "$(git rev-parse 'HEAD^{tree}')" = "$tree" ] && [ -z "$(git --no-optional-locks status --porcelain)" ] || return 0
+  printf '%s\n' "${files[@]:$1 * BATCH:BATCH}" >> "$records/tree-$tree"
 }
 
 part() {  # index: one part beside the others; its output is shown whole when it is red, its last line when it passed
