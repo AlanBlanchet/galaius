@@ -6,6 +6,9 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A secret that is JSON itself (a service account's file kept in a variable) no longer shows where a command printed it whole: a step opened from the web left it readable when the output was that JSON and nothing else.
+- A secret that begins with an accented letter is masked where it follows a backslash in a text written for the web; it was left readable there.
+- Opening a step no longer takes seconds when a secret holding a quote or an accent shares a common word with the step's text (100 kB took 4 to over 40 s in made-up cases): the text is read once.
 - A secret of this computer holding a quote, a backslash, a line end or a letter outside ASCII is masked in what a call of a run was
   given and in the lines a run shows, as JSON writes it there, however many times over. It was masked as it is only, and a run's lines
   were masked of the logins' tokens alone, not of the environment's credentials.
