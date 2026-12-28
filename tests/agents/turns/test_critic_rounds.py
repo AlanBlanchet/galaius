@@ -298,9 +298,10 @@ def test_a_fourth_round_after_three_verdicts_is_refused_however_the_maker_asks(m
     ("a-new-branch-once-the-judged-one-is-on-the-remotes-main", False),
 ])
 def test_a_slice_inherits_the_rounds_of_its_own_branch_only(member, inherits, asker, tmp_path):
-    """2026-12-24: a maker whose first slice took three rounds was refused a critic on its next slice, on another branch. The
-    branch alone decides, whoever makes it; one carrying judged commits the main line does not hold yet is the judged slice under
-    another name."""
+    """2026-12-24: a maker whose first slice took three rounds was refused a critic on its next slice, on another branch. One
+    carrying judged commits the main line does not hold yet is the judged slice under another name, but for another maker's own work on
+    a branch still there (2026-12-28)."""
+    inherits = inherits and (member, asker) != ("a-new-branch-on-part-of-the-judged-commits", "another-maker")
     judged = _worktree(tmp_path, "slice")
     _commit(judged, "one", "two")
     _run("lead")
@@ -424,9 +425,9 @@ def test_a_round_on_a_sibling_branch_is_no_round_of_this_one(member, tmp_path):
 
 
 @pytest.mark.parametrize("member, counted", [
-    ("another-maker-s-next-slice", 3),            # what it stands on has not passed
+    ("another-maker-s-next-slice", 0),            # what it stands on passed or not
     ("another-maker-s-the-parent-passed", 0),
-    ("another-maker-s-the-parent-passed-then-failed", 4),
+    ("another-maker-s-the-parent-passed-then-failed", 0),
     ("the-same-maker-s", 3),                    # its own judged work under a new name: a new cut never resets the count
     ("its-hand-off-s", 3),
     ("another-maker-s-nothing-written-yet", 3),   # still exactly what was judged
@@ -434,8 +435,8 @@ def test_a_round_on_a_sibling_branch_is_no_round_of_this_one(member, tmp_path):
 ])
 def test_a_slice_cut_from_a_branch_not_merged_yet_is_not_judged_by_that_branch_s_rounds(member, counted, tmp_path):
     """2026-12-27: three rounds on a branch not merged yet, each naming one of its commits; another maker cut the next slice from
-    it, wrote on it, took the parent's later commits by a rebase and wrote again. It starts at none once the parent passed, and not
-    before (2026-12-28: one empty commit on a cut of the judged branch bought three more rounds). The parent keeps its three; so does
+    it, wrote on it, took the parent's later commits by a rebase and wrote again. It starts at none, the parent passed or not
+    (2026-12-28: two makers on a third's branch were refused a critic on its rounds). The parent keeps its three; so does
     its own work cut again, by its maker or one it was handed to, or by anyone once the parent is gone or while nothing is written on
     the cut."""
     parent = _worktree(tmp_path, "parent")
@@ -788,8 +789,49 @@ def test_work_no_critic_judged_is_read_beside_a_capped_branch(asker, for_run, ho
 
 
 def test_a_commit_the_asking_branch_holds_names_no_other_work(capped, tmp_path):
-    """Said to say what a slice stands on, or what it merged: the branch itself is what is judged."""
+    """Said to say what a slice stands on, or what it merged: the branch itself is what is judged, by its own rounds."""
     first, other = capped
     _git(other, "merge", "-q", "--no-ff", "-m", "take the first", "first")
-    asks = _started(f"Judge {_head(other)[:10]}, which took {_head(first)[:10]}.", "eng2")
-    assert asks is not None and "on branch other" in asks, "merged before it passed: its rounds are both branches'"
+    assert _started(f"Judge {_head(other)[:10]}, which took {_head(first)[:10]}.", "eng2") is None
+    assert "on branch first" in (_started(f"Judge {_head(first)[:10]}.", "eng") or "taken")
+
+
+@pytest.mark.parametrize("maker, how, wrote, counted", [
+    ("eng2", "cut", "a-file", 0),            # another maker's work, on the capped branch, merging it or rebased on it
+    ("eng2", "merged", "a-file", 0),
+    ("eng2", "rebased", "a-file", 0),
+    ("eng2", "cut", "nothing", 3),           # nothing of its own to read: the capped work under another name
+    ("eng2", "merged", "nothing", 3),
+    ("eng2", "cut", "an-empty-commit", 3),
+    ("eng2", "merged", "an-empty-commit", 3),
+    ("eng2", "cut", "a-merge-of-the-main-line", 3),
+    ("eng", "cut", "a-file", 3),             # its own capped work, on a new branch
+    ("eng", "merged", "a-file", 3),
+    ("eng", "rebased", "a-file", 3),
+    ("its-hand-off", "cut", "a-file", 3),
+])
+def test_a_branch_standing_on_a_capped_one_has_the_rounds_of_its_own_maker_s_commits(maker, how, wrote, counted, capped, tmp_path):
+    """2026-12-28: a branch cut from another maker's inherited the three reads of that one's commits. A read of the stacked branch is its
+    own alone, the branch under it taking it back included; no new branch gives the capped maker a round."""
+    first, _ = capped
+    name = "eng" if maker == "eng" else "eng2"
+    assert maker != "its-hand-off" or relations.succeed(IDS["eng"], IDS["eng2"])
+    stacked = _worktree(tmp_path, "stacked", *(("first",) if how == "cut" else ()))
+    if how == "merged":
+        _git(stacked, "merge", "-q", "--no-ff", "-m", "take the first", "first")
+    if wrote == "a-file":
+        _commit(stacked, "own")
+    elif wrote == "an-empty-commit":
+        _git(stacked, "commit", "-q", "--allow-empty", "-m", "start")
+    elif wrote == "a-merge-of-the-main-line":
+        _commit(tmp_path / "repository", "live")
+        _git(stacked, "merge", "-q", "--no-ff", "-m", "take the main line", "line")
+    if how == "rebased":
+        _git(stacked, "rebase", "-q", "first")
+    assert _count(name, stacked) == counted
+    if counted == 0:
+        _next_turn(name)
+        _judging(name, stacked, ("p3", f"FAIL: row 1.\nJUDGED: {_head(stacked)}"))
+        _commit(first, "later")
+        _git(first, "merge", "-q", "--no-ff", "-m", "take the stacked one", "stacked")
+        assert (_count(name, stacked), _count("eng", first)) == (1, 3)

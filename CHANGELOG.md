@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A critic's read counts for the commits its maker wrote: a branch standing on another maker's unmerged branch no longer inherits that one's reads, whether
+  they passed or not, once it holds work of its own (an empty commit or a merge is none). The cap is the same, and a maker's new branch still keeps its count.
 - A computer at rest starts fewer programs. A login's program was started two or three times every two minutes to read its usage, used or not: it is
   now asked once, while something can have moved that usage (a run or a session working on it, a limit close or just reopened, a sign-in changed there);
   every 20 minutes otherwise, and at once when the person opens their usage page (`usage_shown`) or a run starts on a login at rest.
