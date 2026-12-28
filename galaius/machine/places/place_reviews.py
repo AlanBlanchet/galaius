@@ -439,7 +439,10 @@ class PlaceReviews(BaseModel):
                 old = FileText(lines=())
             compared = Compared(old.lines, new.lines, work)
             work -= compared.work
-            lines += map(FileText.shown, _unified(name, old.lines, new.lines, compared))
+            raw = list(_unified(name, old.lines, new.lines, compared))
+            lines += (shown := [FileText.shown(line) for line in raw])
+            if shown != raw:   # the byte 0xFF and the four typed characters « \xff » read the same
+                lines.append(f"Bytes of {name} that are not text are shown as \\x and two characters")
             # Said beside the lines too: they are the same bytes only with the same endings.
             if change == "changed" and old.lines and new.lines and (old.windows, old.closed) != (new.windows, new.closed):
                 lines.append(f"Line endings of {name} changed")

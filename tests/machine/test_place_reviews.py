@@ -276,6 +276,7 @@ def test_no_byte_hides_a_line_of_a_script(folder: Path, reviews: PlaceReviews, b
     (tree / "run.sh").write_bytes(after)
     review, lines, _ = reviews.read(review_id, folder)
     assert set(seen) <= set(lines) and review.whole and not review.files[0].binary
+    assert ("Bytes of run.sh that are not text are shown as \\x and two characters" in lines) is any("\\x" in line for line in seen)
 
 
 @pytest.mark.parametrize(("before", "after", "said"), [
