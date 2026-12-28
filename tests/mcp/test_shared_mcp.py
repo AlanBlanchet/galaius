@@ -16,7 +16,7 @@ import pytest
 
 import galaius
 import galaius.mcp_relay as relay_module
-from galaius.mcp.announcement import McpAnnouncement
+from galaius.mcp.announcement import GatewayServed, McpAnnouncement
 from galaius.mcp.endpoint import SharedEndpoint
 from tests.support.child_site import isolated_module
 
@@ -466,6 +466,28 @@ def test_a_lent_run_s_relay_never_answers_its_tools_ahead(tmp_path, monkeypatch,
         monkeypatch.setenv(relay_module.LENT_RUN, lent)
     relay = relay_module.McpRelay(relay_module.Endpoint(socket=str(tmp_path / "s.sock"), start=["false"], log=str(tmp_path / "log"), ahead=str(announced)))
     assert (relay.ahead is not None) == answered_ahead and not announced.exists()
+
+
+@pytest.mark.parametrize("gifts", [False, True])
+def test_a_run_its_server_may_give_tools_is_listed_them_by_that_server_first(endpoint, tmp_path, monkeypatch, gifts):
+    """2026-12-28: what a run was given stands in no file, and its client kept the list it was told ahead, without them. What
+    the launcher writes for a relay (`Endpoint.for_client`: `as_served`, in the run's own environment) holds no tool list for
+    a run on a PC whose server gives runs tools: its first `tools/list` waits for the server and is the server's own. A run
+    on another PC is told the announced one at once."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("GALAIUS_RUN_ID", "22222222-2222-4222-8222-222222222222")
+    McpAnnouncement.record_gateway(GatewayServed(gifts=gifts))
+    told = announcement()
+    told = told.model_copy(update={"lists": {**told.lists, "tools/list": {"tools": [{"name": "told_ahead", "inputSchema": {"type": "object"}}]}}})
+    ahead = tmp_path / "ahead.json"
+    ahead.write_text(told.as_served().model_dump_json())
+    client = Client({**endpoint, "ahead": str(ahead)}, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
+    try:
+        assert client.start()["result"]["serverInfo"]["name"] == "galaius"
+        first = [tool["name"] for tool in client.call("tools/list")["result"]["tools"]]
+        assert ("told_ahead" in first, "agent_list" in first) == ((False, True) if gifts else (True, False)), first[:5]
+    finally:
+        client.close()
 
 
 @pytest.mark.timeout(300)   # it waits for servers to leave, four times over

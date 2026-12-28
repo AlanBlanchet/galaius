@@ -192,6 +192,23 @@ def test_a_given_call_this_pc_cannot_clean_does_not_leave(linked, tmp_path, monk
     server.server.shutdown()
 
 
+def test_a_given_call_naming_a_bearer_leaves_whole_without_it(linked) -> None:
+    """The word after « bearer » ran to the next blank: ending an input, it took the quote that closes it as JSON writes it
+    (a quoted one, the backslash before it too), the inputs were no JSON any more and the call was refused as one this PC
+    cannot clean."""
+    server = Server({HIS: (TOOL,)})
+    linked(server)
+    word = "-".join(("made", "up", "0123456789abcdef"))   # in parts: no credential of anyone
+    arguments = {"query": f"Authorization: Bearer {word}", "quoted": json.dumps({"header": f"bearer {word}", "then": [f"Bearer  {word}"]}), "after": "stays"}
+    with as_run(HIS).bound():
+        asyncio.run(ServedGateway(listing=AgentToolList()).call_given(TOOL.name, arguments))
+    (_bearer, body), = server.posted
+    posted = json.loads(body)["arguments"]
+    assert word not in body and posted["after"] == "stays"
+    assert posted["query"] == "Authorization: Bearer •••" and json.loads(posted["quoted"]) == {"header": "bearer •••", "then": ["Bearer  •••"]}
+    server.server.shutdown()
+
+
 def test_the_list_per_role_says_this_pc_serves_given_tools(linked, tmp_path, monkeypatch) -> None:
     asked: list[str] = []
 
@@ -200,5 +217,6 @@ def test_the_list_per_role_says_this_pc_serves_given_tools(linked, tmp_path, mon
         return httpx.Response(200, json={"revision": "r", "agents": {}, "tools": []})
     monkeypatch.setattr(CatalogConnection, "connect", lambda self: httpx.Client(base_url="http://server", transport=httpx.MockTransport(answer)))
     gateway = Server({}).gateway(tmp_path)
-    assert gateway.listing().revision == "r" and asked == ["http://server/v1/machines/agent-tools?holders=1&given=1"]
+    assert gateway.listing().revision == "r"
+    assert asked == ["http://server/v1/machines/agent-tools?holders=1&given=1", "http://server/v1/machines/agent-tools/given"], "the list, then whether runs are given tools"
     assert GivenTools().tools == ()

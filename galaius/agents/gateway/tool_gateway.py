@@ -90,6 +90,8 @@ class AgentToolList(BaseModel):
     shape: str = ""
     agents: dict[str, tuple[GatewayToolName, ...]] = Field(default_factory=dict)
     tools: tuple[GatewayTool, ...] = ()
+    #: The server gives each run, on its own pass, the tools its person gave its agent (`ToolGateway.given`): once seen so, kept so.
+    gifts: bool = False
 
     def names(self, role: str) -> tuple[str, ...]:
         """`role`'s gateway tools a run of it lists, as galaius's MCP server serves them (`ext__…`): a member's held ones left out."""
@@ -116,7 +118,7 @@ class AgentToolList(BaseModel):
 
     def served(self) -> GatewayServed:
         """Its tools as galaius's MCP server lists them, per role (`ServedGateway.tools`, `McpAnnouncement.record_gateway`)."""
-        return GatewayServed(agents={role: self.names(role) for role in self.agents},
+        return GatewayServed(agents={role: self.names(role) for role in self.agents}, gifts=self.gifts,
                              tools=tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in self.tools if not tool.held))
 
 
@@ -205,20 +207,35 @@ class ToolGateway(BaseModel):
                 # `given=1`: it also serves, to each run on its own pass, the providers its person gave that run's agent (`given`).
                 response = client.get("/v1/machines/agent-tools?holders=1&given=1", headers={"if-none-match": f'"{cached.revision}"'} if cached.revision and cached.shape == SHAPE else {},
                                       timeout=self.list_timeout)
+                gifts = cached.gifts or response.status_code in (200, 304) and self._gives(client)
         except httpx.HTTPError as error:
             raise CatalogConnectionError(f"the server's tool list could not be read ({type(error).__name__})") from error
         if response.status_code == 304:
             self.connection.confirmed("agent-tools", tag=cached.revision)
+            if gifts != cached.gifts:
+                cached = cached.model_copy(update={"gifts": gifts})
+                PRIVATE_FILES.replace_text(self.cache_path, cached.model_dump_json())
             return cached
         if response.status_code != 200:
             raise CatalogConnectionError(f"the server refused its tool list (HTTP {response.status_code})")
         try:
-            value = AgentToolList.model_validate_json(response.content).model_copy(update={"shape": SHAPE})
+            value = AgentToolList.model_validate_json(response.content).model_copy(update={"shape": SHAPE, "gifts": gifts})
         except ValidationError as error:
             raise CatalogConnectionError("the server's tool list is not one this galaius reads") from error
         PRIVATE_FILES.replace_text(self.cache_path, value.model_dump_json())
         self.connection.confirmed("agent-tools", tag=value.revision)
         return value
+
+    def _gives(self, client: httpx.Client) -> bool:
+        """Whether the server gives runs tools of their own: its list of them, asked on this PC's token, refuses a PC by name
+        (403 `pass_needed`: a run's pass is needed), where a server without them knows no such address. Asked beside the list
+        per role until it says so: the list itself reads the same either way, and a run's first tool list depends on it
+        (`GatewayServed.gifts`)."""
+        try:
+            response = client.get("/v1/machines/agent-tools/given", timeout=self.list_timeout)
+            return response.status_code == 403 and response.json().get("code") == "pass_needed"
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return False
 
     def refreshed(self) -> AgentToolList:
         """`listing`, or the cached one when the server cannot be read now."""

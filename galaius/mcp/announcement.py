@@ -55,11 +55,20 @@ class GatewayServed(BaseModel):
 
     agents: dict[str, tuple[GatewayToolName, ...]] = {}
     tools: tuple[GatewayToolWire, ...] = ()
+    #: This PC's server gives a run, on its own pass, the tools its person gave its agent (`ToolGateway.given`): they stand in
+    #: no file, so a run's tool list is the server's own, never one answered ahead (`McpAnnouncement.as_served`).
+    gifts: bool = False
 
     @classmethod
     def role(cls) -> str | None:
         """The role this process's run plays; None outside a run started by galaius (an editor session)."""
         return Caller.environ().get(cls.ROLE) or None
+
+    @classmethod
+    def run(cls) -> str | None:
+        """The run this process's server is asked by (`ServedGateway._asking`'s rule); None outside a run."""
+        caller = Caller.environ()
+        return caller.get("GALAIUS_RUN_ID") or caller.get("GALAIUS_PARENT_RUN_ID") or None
 
     @classmethod
     def scratch(cls) -> str | None:
@@ -141,15 +150,20 @@ class McpAnnouncement(BaseModel):
         """The announcement as this run's server lists it (`_SessionScopedMCP.list_tools`): a read-only run's
         (`GatewayServed.scratch`) its `fenced` tools alone; another's with the gateway tools of its role (`GatewayServed`)
         after galaius's own, unchanged when there are none or the file is not one this galaius wrote (unreadable, not
-        private, another shape)."""
+        private, another shape). A run whose server may give it tools of its own (`GatewayServed.gifts`): with no tool list at
+        all, so its first one is the server's, which asks them on the run's pass. An agent CLI keeps the first list it
+        reads (28 Dec: two runs given a provider listed 43 tools, none of it, and said they had none)."""
         listed = self.lists.get("tools/list")
         if GatewayServed.scratch() and listed is not None:
             fenced = [tool for tool in listed["tools"] if GatewayServed.fenced(tool.get("_meta"))]
             return self.model_copy(update={"lists": {**self.lists, "tools/list": {**listed, "tools": fenced}}})
         try:
-            tools = GatewayServed.model_validate_json(PRIVATE_FILES.read_text(path or self.gateway_path())).of(GatewayServed.role())
+            served = GatewayServed.model_validate_json(PRIVATE_FILES.read_text(path or self.gateway_path()))
         except (OSError, ValueError):
             return self
+        if served.gifts and GatewayServed.run() is not None:
+            return self.model_copy(update={"lists": {method: answer for method, answer in self.lists.items() if method != "tools/list"}})
+        tools = served.of(GatewayServed.role())
         if not tools or listed is None:
             return self
         return self.model_copy(update={"lists": {**self.lists, "tools/list": {**listed, "tools": [*listed["tools"], *(tool.model_dump(mode="json") for tool in tools)]}}})

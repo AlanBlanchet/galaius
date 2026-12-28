@@ -431,7 +431,8 @@ class McpAhead(RelayAhead):
         return Message.of({"jsonrpc": "2.0", "id": identifier, "method": "tools/list"})
 
     def changed(self, answer: Message) -> list[Message]:
-        if answer.body.get("result") == self.announced.lists.get("tools/list"):
+        told = self.announced.lists.get("tools/list")   # none told: the client's first list is the worker's own
+        if told is None or answer.body.get("result") == told:
             return []
         return [Message.of({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})]
 

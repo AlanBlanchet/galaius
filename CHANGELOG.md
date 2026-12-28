@@ -7,6 +7,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 ## Unreleased
 
 - An agent calls the tools of a server you added by its address and gave it on a project: its run lists them for itself alone, on its own pass, and before a call leaves this computer takes out of its inputs every secret it knows (the run's own secret variables, Galaius's settings, each agent program's sign-in, this computer's token, run passes, and anything shaped like a credential). A call it cannot clean does not leave.
+- An agent given a tool sees it from its first message: its tool list was answered before its server had asked what the run was given, and the agent kept that list, without the tool. On a computer whose server gives agents tools, a run's first tool list now comes from that server.
+- A call to a given tool whose inputs name a « Bearer » value leaves without the value: it was refused as one this computer could not clean, the mask having taken the quote closing the input.
 - After a restart of the computer, Galaius finds its screen again: started at sign-in before the desktop, it never looked twice, so its icon did not
   offer « Screen sharing » and that screen could not be watched until Galaius was started again.
 - Desktop app on Linux: a browser tab hands back to the app again. After an update, the desktop said « No Apps Available » for `galaius://open`;

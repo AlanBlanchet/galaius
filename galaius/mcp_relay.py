@@ -236,7 +236,10 @@ class Ahead:
         return Line.of({"jsonrpc": "2.0", "id": line.body["id"], "result": result})
 
     def changed(self, answer: Line) -> bool:
-        return answer.body.get("result") != self.announced["lists"].get("tools/list")
+        """Whether the server's tool list differs from the one told ahead; none told (a run its server may give tools of its
+        own, `McpAnnouncement.as_served`): the client's first list is the server's, there is nothing to correct."""
+        told = self.announced["lists"].get("tools/list")
+        return told is not None and answer.body.get("result") != told
 
 
 class McpRelay:
