@@ -133,13 +133,22 @@ async def test_a_long_act_stops_under_their_hand(desk: tuple[Desktop, Person], m
     time.sleep(2.2)
     back = threading.Timer(1.0, person.moves)
     back.start()
+    root, stood, run = display.Display(), {}, DesktopWindow._run
+
+    async def noted(*args: str) -> object:
+        """Where the pointer stands as each command starts, by its name."""
+        at = root.screen().root.query_pointer()
+        stood[args[1]] = (at.root_x, at.root_y)
+        return await run(*args)
+
+    monkeypatch.setattr(DesktopWindow, "_run", staticmethod(noted))
     began = time.monotonic()
     with pytest.raises(PersonAtWork):
         await act(window)
     assert time.monotonic() - began < 4
-    root = display.Display()
     assert not root.screen().root.query_pointer().mask & X.Button1Mask, "the button is let go"
     root.close()
+    assert stood.get("mouseup") == stood.get("mousedown"), "let go where it was taken"
 
 
 @pytest.mark.asyncio

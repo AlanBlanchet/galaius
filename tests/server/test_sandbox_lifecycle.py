@@ -381,6 +381,9 @@ def _fake_sandbox(idle: float, recording: bool = False):
         def is_recording_any(self):
             return recording
 
+        def touch(self):
+            pass
+
     return FakeSandbox()
 
 
@@ -407,6 +410,35 @@ def test_active_or_recording_sandbox_survives(monkeypatch):
     monkeypatch.setattr(srv.browser_sandbox, "_sandbox", _fake_sandbox(idle=99999.0, recording=True))
     srv.browser_sandbox._reap_sandbox(ttl=900)                     # mid-recording → NEVER reaped under the agent
     assert closed == []
+
+
+@pytest.mark.parametrize(("held", "refused"), [(0.2, False), (3.0, True)], ids=["a-look", "a-start-or-a-close"])
+def test_an_act_on_the_sandbox_waits_for_a_look_at_it_and_not_for_a_launch(monkeypatch, held, refused):
+    """The idle reaper holds the lock while it looks: an agent acting at that moment was told « a launch is starting it now »."""
+    import threading
+
+    import galaius.server as srv
+
+    sandbox, done, taken = _fake_sandbox(idle=1.0), threading.Event(), threading.Event()
+    monkeypatch.setattr(srv.browser_sandbox, "_sandbox", sandbox)
+
+    def holds():
+        with srv.browser_sandbox._starting:
+            taken.set()
+            done.wait(held)
+
+    other = threading.Thread(target=holds)
+    other.start()
+    taken.wait(5)
+    try:
+        if refused:
+            with pytest.raises(RuntimeError, match="being started or closed right now: try again"):
+                srv.browser_sandbox._get_sandbox(wait=False)
+        else:
+            assert srv.browser_sandbox._get_sandbox(wait=False) is sandbox
+    finally:
+        done.set()
+        other.join()
 
 
 def test_sandbox_touch_marks_use(monkeypatch):
