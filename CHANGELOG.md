@@ -9,6 +9,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 - An agent held to a list of tools sees the ones its person gave it, on the project he gave them for: a service on his computer, a provider added by its
   address. Its computer listed them, but its CLI (Claude Code, Codex) is held to its role's exact names and hid every one of them. Its list now opens
   galaius's server whole and denies by name each tool its role does not have; its command line names nothing he gave, and a run given nothing shows none.
+- What a run was given stays in its tool list on the person's next messages: the program of the next turn is started between two turns, when the server says
+  the run is not at work, and that was read as « given nothing ». A tool taken back still leaves the list, and the server still decides each call.
 - A critic's read counts for the commits its maker wrote: a branch standing on another maker's unmerged branch no longer inherits that one's reads, whether
   they passed or not, once it holds work of its own (an empty commit or a merge is none). The cap is the same, and a maker's new branch still keeps its count.
 - A computer at rest starts fewer programs. A login's program was started two or three times every two minutes to read its usage, used or not: it is

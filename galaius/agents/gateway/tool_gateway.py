@@ -279,11 +279,12 @@ class ToolGateway(BaseModel):
     #: Seconds a run's own list (`given`) is asked again for while the server does not know the run yet: a start never waits longer.
     given_settle: float = 4.0
 
-    def given(self, run_id: str | None) -> GivenTools:
+    def given(self, run_id: str | None) -> GivenTools | None:
         """What run `run_id` may call now of the providers its person gave its agent, asked on that run's own pass and never
         on this PC's token: a caller that is no run of this PC, or has no pass, is given none. A server that does not know
-        the run yet is asked again for `given_settle` seconds. Whatever is not a list (an older server, a refusal, no
-        answer) is none: the list per role is untouched. Kept in this process's memory; on disk only what a run's launcher
+        the run yet is asked again for `given_settle` seconds. A refusal, an older server's included, is none; no answer, or
+        that the run is not at work (between two turns, when the program of the next one is started ahead), says nothing of
+        what it was given: None. The list per role is untouched. Kept in this process's memory; on disk only what a run's launcher
         writes for that run's first tool list (`ahead`: names and schemas, in a private file of its own)."""
         passes = RunPasses(connection=self.connection)
         ends = time.monotonic() + self.given_settle
@@ -298,10 +299,13 @@ class ToolGateway(BaseModel):
                 if renewed or response.status_code != 401 or run_id is None:
                     break
                 passes.forget(run_id)   # a pass the server holds no more: asked anew, once
+            if RunPasses.asleep(response) or response.status_code == 429 or response.status_code >= 500:
+                logger.info("the tools given to run %s are not told now (HTTP %d)", (run_id or "")[:8], response.status_code)
+                return None
             listed = GivenTools.model_validate_json(response.content) if response.status_code == 200 else GivenTools()
         except (PassRefused, httpx.HTTPError, CatalogConnectionError, ValidationError, OSError) as error:
             logger.info("the tools given to run %s were not read (%s)", (run_id or "")[:8], type(error).__name__)
-            return GivenTools()
+            return None
         return listed.model_copy(update={"tools": tuple(tool.model_copy(update={"sends": None, "held": False}) for tool in listed.tools)})
 
     @classmethod
@@ -315,7 +319,7 @@ class ToolGateway(BaseModel):
             run = None if gateway is None else RunPasses._run(run_id)
             if run is None or RunPasses.role(run) not in gateway.cached().given_roles:
                 return
-            tools = gateway.given(run.run_id).tools
+            tools = (gateway.given(run.run_id) or GivenTools()).tools
             McpAnnouncement.record_given(run.run_id, tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in tools))
 
         RunPasses.ahead(run_id, then=given)
@@ -460,12 +464,13 @@ class ServedGateway(BaseModel):
         caller = Caller.environ()
         return caller.get("GALAIUS_RUN_ID") or caller.get("GALAIUS_PARENT_RUN_ID") or None, GatewayServed.role()
 
-    def _given(self, run_id: str | None, *, fresh: bool = False) -> GivenTools:
+    def _given(self, run_id: str | None, *, fresh: bool = False) -> GivenTools | None:
         """Run `run_id`'s own given tools: the list kept for it while younger than `given_interval`, else (or `fresh`) read now.
         None for a run whose role holds no gift (`AgentToolList.given_roles`): the server is not asked, its list does not wait.
         Which roles hold one is read from the list this PC keeps on disk, as a run's launcher reads it (`ToolGateway.ahead`),
         and from this server's own only where none is kept: its own is read again every `interval` seconds, and a run started
-        in between by a launcher that knew of the gift was served none of it."""
+        in between by a launcher that knew of the gift was served none of it. The server not telling now (`ToolGateway.given`)
+        leaves the list as last read, None when it never was."""
         gateway = ToolGateway.linked()
         role = GatewayServed.role()   # None: a member's holder run, whose role its record alone says
         if run_id is None or gateway is None or role is not None and role not in (gateway.kept() or self.listing).given_roles:
@@ -473,7 +478,8 @@ class ServedGateway(BaseModel):
         kept = self.given.get(run_id)
         if kept is not None and not fresh and time.monotonic() - kept[0] < self.given_interval:
             return kept[1]
-        listed = gateway.given(run_id)
+        if (listed := gateway.given(run_id)) is None:
+            return None if kept is None else kept[1]
         self.given.pop(run_id, None)
         self.given[run_id] = (time.monotonic(), listed)
         while len(self.given) > self.given_runs:
@@ -484,13 +490,20 @@ class ServedGateway(BaseModel):
         """What the run listing its tools was given, read on its own pass (`_given`): the tools its role's list does not already name."""
         run_id, _role = await anyio.to_thread.run_sync(self._asking)
         listed = await anyio.to_thread.run_sync(self._given, run_id)
-        return [types.Tool(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in listed.tools if not self.serves(tool.name)]
+        if listed is None and run_id is not None:   # not told now: as its launcher read it, so that this list takes nothing off the first one; each call is the server's to decide
+            wired = await anyio.to_thread.run_sync(McpAnnouncement.given, run_id)
+            return [types.Tool(name=tool.name, description=tool.description, inputSchema=tool.inputSchema) for tool in wired if not self.serves(tool.name)]
+        return [types.Tool(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in (listed or GivenTools()).tools if not self.serves(tool.name)]
 
     async def call_given(self, name: str, arguments: dict[str, Any]) -> list[types.TextContent] | None:
         """One call of a tool the calling run was given; None when `name` is none of its own (another run's is none of its).
         Its inputs leave without any secret this PC knows (`outgoing`), or do not leave; no file goes with them."""
         run_id, role = await anyio.to_thread.run_sync(self._asking)
-        tool = (await anyio.to_thread.run_sync(self._given, run_id)).tool(name) or (await anyio.to_thread.run_sync(lambda: self._given(run_id, fresh=True))).tool(name)
+        told = await anyio.to_thread.run_sync(self._given, run_id)
+        tool = None if told is None else told.tool(name)
+        if tool is None:
+            told = await anyio.to_thread.run_sync(lambda: self._given(run_id, fresh=True))
+            tool = None if told is None else told.tool(name)
         gateway = ToolGateway.linked()
         if tool is None or gateway is None or run_id is None:
             return None

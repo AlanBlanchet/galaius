@@ -401,6 +401,31 @@ def test_a_run_s_first_tool_list_waits_a_bounded_time_for_what_it_was_given_then
     server.server.shutdown()
 
 
+@pytest.mark.parametrize("since", ["between two turns", "between two turns, its server just started", "taken back"])
+def test_the_program_of_the_next_turn_started_ahead_keeps_what_the_run_was_given(linked, tmp_path, monkeypatch, since) -> None:
+    """2026-12-28, the second message to a real model given a service: its program had started as the first turn ended, when the
+    server says of the run that it is not at work; read as « given nothing », the shared server's list took the 38 tools off the first one."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    server = Server({HIS: (TOOL,)}, given_settle=0.1)
+    gateway = linked(server)
+    monkeypatch.setattr(RunPasses, "_run", staticmethod(lambda run_id: SimpleNamespace(run_id=run_id, agent="director", community=None, parent_run_id=None)))
+    PRIVATE_FILES.directory(gateway.cache_path.parent)
+    PRIVATE_FILES.replace_text(gateway.cache_path, GIVING.model_dump_json())
+    McpAnnouncement.record_given(HIS, (GatewayToolWire(name=TOOL.name, description=TOOL.description, inputSchema=TOOL.input_schema),))
+    served = ServedGateway(listing=GIVING)
+    served.given_interval = 0.0
+    with as_run(HIS).bound():
+        if since != "between two turns, its server just started":
+            assert [tool.name for tool in asyncio.run(served.given_tools())] == [TOOL.name]
+        if since == "taken back":
+            server.given.clear()
+        else:
+            server.not_live = 10**6
+        listed = [tool.model_dump(exclude_none=True) for tool in asyncio.run(served.given_tools())]
+    assert listed == ([] if since == "taken back" else [{"name": TOOL.name, "description": TOOL.description, "inputSchema": TOOL.input_schema}])
+    server.server.shutdown()
+
+
 def test_a_run_of_a_role_holding_no_gift_asks_the_server_nothing_as_it_lists_its_tools(linked) -> None:
     server = Server({HIS: (TOOL,)})
     linked(server)
