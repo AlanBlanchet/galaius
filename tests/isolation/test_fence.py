@@ -28,6 +28,9 @@ from galaius_core.wire import fitted
 from mcp.server.fastmcp.exceptions import ToolError
 
 from galaius.isolation import fence
+from galaius.account.caller import Caller
+from galaius.agents.registry import participant_environment
+from galaius.host import person_session
 from galaius.data import PackageData
 from galaius.host.uploads import Sender
 from galaius.mcp.announcement import GatewayServed, McpAnnouncement
@@ -197,6 +200,15 @@ def test_the_desktop_and_session_sockets_are_unset_inside(home: Path, tmp_path: 
     for name in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "XDG_RUNTIME_DIR"):
         assert command[command.index(name) - 1] == "--unsetenv"
     assert command[:5] == [sys.executable, "-I", "-m", "galaius.isolation.fence", "outer"] and "--unshare-net" in command
+
+
+def test_a_fenced_turn_is_given_no_key_agent_whatever_the_session_announces(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(person_session, "announced", lambda: {person_session.KEY_AGENT: "/run/user/7/keyring/ssh"})
+    monkeypatch.setattr(Caller, "_for_no_run", True)   # the process that starts every run's turns
+    outside = participant_environment({"HOME": str(home), "PATH": "/usr/bin:/bin", person_session.KEY_AGENT: "/run/user/7/early/agent"})
+    assert outside[person_session.KEY_AGENT] == "/run/user/7/keyring/ssh", "the turn's own process names the session's"
+    command = _spec(home, tmp_path).build().command(["true"])
+    assert [command[at - 1] for at, part in enumerate(command) if part == person_session.KEY_AGENT] == ["--unsetenv"], "unset inside, set nowhere"
 
 
 @pytest.mark.parametrize("module", ["galaius.isolation.fence", "galaius.vision.relay"])
