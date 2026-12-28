@@ -108,11 +108,13 @@ class Desktop:
 
 
 @contextmanager
-def x_server(size: str = "1280x800x24") -> Iterator[str]:
-    """An Xvfb of its own, on a display number it picks itself."""
+def x_server(size: str = "1280x800x24", *, inside: str | None = None) -> Iterator[str]:
+    """An Xvfb of its own, on a display number it picks itself; `inside` another display: a Xephyr there, whose keyboard and mouse
+    are that display's, as a person's are devices and not simulated ones."""
     read, write = os.pipe()
-    server = subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", size, "-nolisten", "tcp", "-noreset"], pass_fds=(write,),
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    kind = ["Xephyr", "-screen", size.rsplit("x", 1)[0]] if inside else ["Xvfb", "-screen", "0", size]
+    server = subprocess.Popen([*kind, "-displayfd", str(write), "-nolisten", "tcp", "-noreset"], pass_fds=(write,),
+                              env={**os.environ, "DISPLAY": inside or ""}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     os.close(write)
     try:
         with os.fdopen(read) as said:

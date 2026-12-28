@@ -7,6 +7,7 @@ import asyncio
 import atexit
 import logging
 import signal
+import threading
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -20,7 +21,11 @@ _sandbox_generation = 0  # bumped every time `_sandbox` is torn down and replace
 _sandbox_replace_reason: str | None = None  # why the CURRENT _sandbox replaced the previous one
 
 
-def _get_sandbox(size: str | None = None):
+#: One launch at a time starts or replaces the display: a card's takes seconds, off the event loop.
+_starting = threading.RLock()
+
+
+def _get_sandbox(size: str | None = None, card: bool | None = None, *, wait: bool = True):
     """The server-owned isolated display (Xephyr if a display is present, else headless Xvfb).
     Created on first use so a window the user moved/buried — or a GPU app that won't screen-grab on
     the real desktop — can be driven in a clean, occlusion-proof, non-intrusive sandbox.
@@ -34,30 +39,41 @@ def _get_sandbox(size: str | None = None):
     1280x800 default on the first screenshot, so the launched window opened portrait, closed, and
     reopened landscape (empty). None only picks the default when creating a sandbox from cold.
 
+    ``card``: whether the graphics card draws it (`CardScreen`); like ``size``, only an explicit
+    choice that differs from the running one respawns it, None attaches to whichever runs.
+    ``wait=False``: refused, not waited for, while a launch takes its seconds to start one (a caller on the event loop).
+
     A long session can exhaust or kill the nested X server (e.g. dozens of leaked GPU apps); the
     cached backend would then reject every launch until restarted. So a dead sandbox is torn down
     and respawned transparently here — the agent never has to manually reset it (#10)."""
     global _sandbox
-    if _sandbox is not None:
-        if not _sandbox.is_alive():
-            # Capture WHY before tearing it down — is_alive() already polled the exit code / X
-            # socket, so this is the last chance to read it; a caller mid-attach otherwise just
-            # sees an unexplained fresh sandbox with none of its state (#141).
-            health_fn = getattr(_sandbox, "display_health", None)
-            reason = health_fn() if health_fn is not None else "the nested display stopped answering"
-            _close_sandbox(reason)  # dead/hung X server → respawn (size-independent self-heal, #10)
-        elif size is not None and _sandbox.size != size:
-            _close_sandbox(  # an EXPLICIT new size (launch_app) → respawn at it
-                f"another caller's launch_app respawned it at size {size} (was {_sandbox.size})"
-            )
-    if _sandbox is None:
-        from galaius.desktop.nested import NestedBackend
+    if not _starting.acquire(blocking=wait):
+        raise RuntimeError("a launch is starting it now: try again in a few seconds")
+    try:
+        if _sandbox is not None:
+            if not _sandbox.is_alive():
+                # Capture WHY before tearing it down — is_alive() already polled the exit code / X
+                # socket, so this is the last chance to read it; a caller mid-attach otherwise just
+                # sees an unexplained fresh sandbox with none of its state (#141).
+                health_fn = getattr(_sandbox, "display_health", None)
+                reason = health_fn() if health_fn is not None else "the nested display stopped answering"
+                _close_sandbox(reason)  # dead/hung X server → respawn (size-independent self-heal, #10)
+            elif size is not None and _sandbox.size != size:
+                _close_sandbox(  # an EXPLICIT new size (launch_app) → respawn at it
+                    f"another caller's launch_app respawned it at size {size} (was {_sandbox.size})"
+                )
+            elif card is not None and _sandbox.card != card:
+                _close_sandbox(f"another caller's launch_app respawned it {'on' if card else 'off'} the graphics card")
+        if _sandbox is None:
+            from galaius.desktop.nested import NestedBackend
 
-        _sandbox = NestedBackend(
-            config.nested_display, size or config.nested_size, headless=config.nested_headless
-        )
-    _sandbox.touch()  # every attach/launch resets idleness — the reaper only closes ABANDONED ones
-    return _sandbox
+            _sandbox = NestedBackend(
+                config.nested_display, size or config.nested_size, headless=config.nested_headless, card=bool(card)
+            )
+        _sandbox.touch()  # every attach/launch resets idleness — the reaper only closes ABANDONED ones
+        return _sandbox
+    finally:
+        _starting.release()
 
 
 def _close_sandbox(reason: str | None = None) -> None:
@@ -65,13 +81,14 @@ def _close_sandbox(reason: str | None = None) -> None:
     reads `last_replace_reason()`) on the instance being replaced — a caller-triggered close
     (`reset_sandbox`, shutdown) passes none, since there nobody is surprised by it (#141/#159)."""
     global _sandbox, _sandbox_generation, _sandbox_replace_reason
-    if _sandbox is not None:
-        try:
-            _sandbox.close()
-        finally:
-            _sandbox = None
-            _sandbox_generation += 1
-            _sandbox_replace_reason = reason
+    with _starting:
+        if _sandbox is not None:
+            try:
+                _sandbox.close()
+            finally:
+                _sandbox = None
+                _sandbox_generation += 1
+                _sandbox_replace_reason = reason
 
 
 def last_replace_reason() -> str | None:

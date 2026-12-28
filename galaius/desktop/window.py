@@ -15,6 +15,7 @@ from typing import Self
 from PIL import Image, ImageChops
 from pydantic import BaseModel, PrivateAttr, computed_field
 
+from galaius.desktop.screen.at_work import OwnDesk
 from galaius.desktop.coords import CoordTransform
 from galaius.desktop.cursor import Cursor
 from galaius.desktop.pixels import Unreadable, WindowPixels, WindowVideo
@@ -34,6 +35,8 @@ _TYPE_DELAY_MS = 12
 _DRAG_STEPS = 24  # Flutter needs a fine, slow pointer path for a kinetic drag/scroll (#13)
 _DRAG_STEP_DELAY = 0.015
 _LINE_RE = re.compile(r"(0x[0-9a-fA-F]+)\s+\"([^\"]+)\".*?(\d+)x(\d+)\+(-?\d+)\+(-?\d+)")
+#: What `xdotool` does that X counts as somebody's input.
+_PRESSES = {("mousemove",), ("click",), ("mousedown",), ("mouseup",), ("type",), ("key",)}
 _SCROLL_BUTTON = {"down": 5, "up": 4, "left": 6, "right": 7}
 
 _SCREEN_WID = -1  # synthetic wid base for screen targets — a cache key, never a real X window
@@ -153,6 +156,8 @@ class DesktopWindow(BaseModel):
     # DesktopBackend instead of the default real-display xdotool path. Left unset for the
     # ordinary local case, so that path is unchanged.
     _backend: object | None = PrivateAttr(default=None)
+    #: The person asked for this act on their own screen (`target="screen:window:<title>"`): done though they work there.
+    _asked: bool = PrivateAttr(default=False)
 
     @computed_field
     @property
@@ -350,6 +355,10 @@ class DesktopWindow(BaseModel):
         by :meth:`to_screen` instead."""
         return self._to_xdotool(x, y)
 
+    async def _leave_the_person(self) -> None:
+        """Before an act on a window of the person's own desktop: refused while they work there (`OwnDesk`)."""
+        await asyncio.to_thread(OwnDesk.refuse, self.name, asked=self._asked)
+
     async def _mousemove(self, x: int, y: int):
         await self._xdo(self.wid, "mousemove", str(x), str(y))
 
@@ -421,12 +430,14 @@ class DesktopWindow(BaseModel):
                 self._backend.click, sx, sy, self._BUTTON_NAMES.get(button, "left"), count
             )
             return
+        await self._leave_the_person()
         xdo_x, xdo_y = self._input_xy(x, y)
         await self._activate()
         await asyncio.sleep(_FOCUS_DELAY)
         await self._mousemove(xdo_x, xdo_y)
         await asyncio.sleep(_FOCUS_DELAY)
         for few in HeldScreen.rounds(count):
+            await self._leave_the_person()
             repeat = ("--repeat", str(few), "--delay", str(MULTI_CLICK_GAP_MS)) if few > 1 else ()
             await self._run("xdotool", "click", *repeat, str(button))
 
@@ -435,9 +446,11 @@ class DesktopWindow(BaseModel):
             await self._backend_focus()
             await asyncio.to_thread(self._backend.type_text, text)
             return
+        await self._leave_the_person()
         await self._focus()
         await asyncio.sleep(_FOCUS_DELAY)
         for piece in HeldScreen.pieces(text):
+            await self._leave_the_person()
             await self._run("xdotool", "type", "--clearmodifiers", "--delay", str(_TYPE_DELAY_MS), "--", piece)
 
     async def press_key(self, key: str):
@@ -445,6 +458,7 @@ class DesktopWindow(BaseModel):
             await self._backend_focus()
             await asyncio.to_thread(self._backend.key, self.map_key(key))
             return
+        await self._leave_the_person()
         await self._focus()
         await asyncio.sleep(_FOCUS_DELAY)
         await self._run("xdotool", "key", "--clearmodifiers", "--", self.map_key(key))
@@ -467,6 +481,7 @@ class DesktopWindow(BaseModel):
                 return False
             ok = await asyncio.to_thread(resize_window, self.name, w, h)
         else:
+            await self._leave_the_person()
             try:
                 await self._run("xdotool", "windowsize", str(self.wid), str(w), str(h))
                 ok = True
@@ -535,6 +550,7 @@ class DesktopWindow(BaseModel):
             if before is not None and after[2:] != before[2:]:
                 await self.resize(before[2], before[3])
             return
+        await self._leave_the_person()
         xdo_x, xdo_y = self._input_xy(x, y)
         # A wheel event is delivered to the window under the pointer that also holds focus — so
         # raise + focus the window first (clicks worked without this only because they self-focus).
@@ -556,6 +572,7 @@ class DesktopWindow(BaseModel):
             stx, sty = self.to_screen(tx, ty)
             await asyncio.to_thread(self._backend.drag, sfx, sfy, stx, sty, steps)
             return
+        await self._leave_the_person()
         xfx, xfy = self._input_xy(fx, fy)
         xtx, xty = self._input_xy(tx, ty)
         await self._activate()
@@ -584,6 +601,7 @@ class DesktopWindow(BaseModel):
             sx, sy = self.to_screen(x, y)
             await asyncio.to_thread(self._backend.move, sx, sy)
             return
+        await self._leave_the_person()
         xdo_x, xdo_y = self._input_xy(x, y)
         await self._activate()
         await asyncio.sleep(_FOCUS_DELAY)
@@ -614,6 +632,8 @@ class DesktopWindow(BaseModel):
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
         _, stderr = await proc.communicate()
+        if args[1:2] in _PRESSES:
+            OwnDesk.acted()
         if proc.returncode != 0:
             raise RuntimeError(
                 f"{args[0]} failed (rc={proc.returncode}): {stderr.decode().strip()}"

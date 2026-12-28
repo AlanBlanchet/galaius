@@ -154,7 +154,7 @@ class _FakeSandbox:
 
 
 def test_resolve_nested_whole_screen_binds_the_sandbox(monkeypatch):
-    monkeypatch.setattr(srv.browser_sandbox, "_get_sandbox", lambda: _FakeSandbox())
+    monkeypatch.setattr(srv.browser_sandbox, "_get_sandbox", lambda **_: _FakeSandbox())
     win, mgr, err = srv.targets._resolve_target("nested", "default")
     assert err is None and mgr is None
     assert win.name == "sandbox" and (win.w, win.h) == (640, 480)
@@ -163,7 +163,7 @@ def test_resolve_nested_whole_screen_binds_the_sandbox(monkeypatch):
 
 def test_resolve_nested_titled_window(monkeypatch):
     sentinel = DesktopWindow(name="xclock", wid=5, x=0, y=0, w=164, h=164)
-    monkeypatch.setattr(srv.browser_sandbox, "_get_sandbox", lambda: _FakeSandbox())
+    monkeypatch.setattr(srv.browser_sandbox, "_get_sandbox", lambda **_: _FakeSandbox())
     monkeypatch.setattr(
         DesktopWindow, "find_in",
         classmethod(lambda cls, be, title: sentinel if title == "xclock" else None),
@@ -173,7 +173,7 @@ def test_resolve_nested_titled_window(monkeypatch):
 
 
 def test_resolve_nested_unknown_title_lists_sandbox_windows(monkeypatch):
-    monkeypatch.setattr(srv.browser_sandbox, "_get_sandbox", lambda: _FakeSandbox())
+    monkeypatch.setattr(srv.browser_sandbox, "_get_sandbox", lambda **_: _FakeSandbox())
     monkeypatch.setattr(DesktopWindow, "find_in", classmethod(lambda cls, be, title: None))
     win, mgr, err = srv.targets._resolve_target("nested:missing", "default")
     assert win is None and isinstance(err, str) and "xclock" in err

@@ -1,6 +1,7 @@
 """The isolated nested X display (Xephyr visible / Xvfb headless) the agent owns end to end —
 the sandbox backend, split out from the base/local/portable backends it extends."""
 
+import logging
 import os
 import shutil
 import signal
@@ -22,10 +23,13 @@ from galaius.desktop.backend import (
     sandbox_child_env,
     write_sandbox_url_shims,
 )
+from galaius.desktop.screen.graphics_card import CardScreen
 from galaius.desktop.geometry import HostWindow
 from galaius.desktop.video import _VideoSession, _ffmpeg_grab_args
 from galaius.desktop.x11 import X11Display
 from galaius.host.processes import HARD_KILL
+
+_log = logging.getLogger("galaius")
 
 
 class KillReport(BaseModel):
@@ -60,7 +64,8 @@ class NestedBackend(X11Display):
 
     Starts its own X server — **Xephyr** (visible: rendered as one window on the real
     desktop, so you can watch the agent) or **Xvfb** when ``headless`` (background, no
-    window: for CI / servers) — then scopes every action to it with ``DISPLAY=:N``.
+    window: for CI / servers) or, with ``card``, one the graphics card draws (:class:`CardScreen`,
+    no window either) — then scopes every action to it with ``DISPLAY=:N``.
     Input goes to the *nested* pointer (not the user's), capture grabs only the nested
     screen. Use :meth:`spawn` to launch the app under test inside it. This is the
     "VM-like" target: reproducible, non-intrusive, and the basis of the desktop test
@@ -76,12 +81,15 @@ class NestedBackend(X11Display):
     _last_used: float = 0.0  # monotonic timestamp of the last attach/launch (idle reaping)
     _opened_urls: str | None = None  # log of URLs a sandboxed app tried to open (#83)
     _xserver: subprocess.Popen | None = None  # None until _start_server has claimed a display
+    card = False  # whether the graphics card draws this display (`CardScreen`)
+    _card_screen: CardScreen | None = None  # what holds its X server then
     _KILL_GRACE_S = 2.0  # per escalation step (SIGTERM, then SIGKILL)
 
     def __init__(self, display: int = 99, size: str = "1280x800", *,
-                 headless: bool = True, ready_timeout: float = 5.0):
+                 headless: bool = True, ready_timeout: float = 5.0, card: bool = False):
         self.size = size
         self.headless = headless
+        self.card = card
         width, height = size.split("x")
         self.screen_w, self.screen_h = int(width), int(height)
         self._init_pointer()  # `X11Display.__init__` is not called (see the docstring)
@@ -96,8 +104,11 @@ class NestedBackend(X11Display):
         self._repaint_attempts: dict[str, int] = {}  # per-window nudge count before giving up
         self._repaint_delta = 60  # px the repaint nudge resizes by — big enough to rebind a blur layer
         self._video_sessions: dict[str, _VideoSession] = {}  # name -> live record session (#61/#62)
-        self.server_name = "Xvfb" if headless else "Xephyr"
-        if shutil.which(self.server_name) is None:
+        self.server_name = "Xwayland" if card else "Xvfb" if headless else "Xephyr"
+        if card:
+            if (why := CardScreen.missing()) is not None:
+                raise RuntimeError(why)
+        elif shutil.which(self.server_name) is None:
             pkg = "xvfb" if headless else "xserver-xephyr"
             raise RuntimeError(f"{self.server_name} not installed (apt install {pkg})")
         # Start the X server on a FREE display, trying the next free one if a concurrent galaius
@@ -108,15 +119,16 @@ class NestedBackend(X11Display):
         # Never sweep process-global displays from a constructor. This instance owns only the
         # display it starts below and cleanup remains bound to that recorded ownership.
         last_err: Exception | None = None
-        for candidate in self._free_displays(display):
+        # The card's screen takes seconds to come up: one try, never one per number.
+        for candidate in self._free_displays(display)[:1 if card else None]:
             self.display = f":{candidate}"
             # One builder owns every containment guarantee the sandbox makes about its children:
             # the nested DISPLAY + X11 toolkit pins (so a Qt/GTK app can't escape onto the host's
             # Wayland compositor, #85), the contained $BROWSER handler (so xdg-open can't hijack
             # the user's real browser window, #83), and forced software GL.
-            self.env = sandbox_child_env(dict(os.environ), self.display, self._url_shim_dir())
+            self.env = sandbox_child_env(dict(os.environ), self.display, self._url_shim_dir(), card=card)
             try:
-                self._start_server(ready_timeout)
+                self._start_server(max(ready_timeout, CardScreen._READY_SECONDS) if card else ready_timeout)
                 return
             except RuntimeError as exc:
                 last_err = exc  # display raced/unusable → reap the failed server, try the next
@@ -136,11 +148,15 @@ class NestedBackend(X11Display):
         """Spawn the X server on ``self.display`` and wait until it answers. On failure, reap the
         process (so a raced display doesn't leave a Xephyr zombie) and re-raise so __init__ can try
         the next display."""
-        command = nested_server_command(self.display, self.size, self.headless)
         # Log the X server's own output so a death mid-session can be explained, not just "rc=1".
         self._xserver_log_path = self._open_log(f"{self.server_name.lower()}{self.display}")
         with open(self._xserver_log_path, "wb") as f:
-            self._xserver = subprocess.Popen(command, stdout=f, stderr=subprocess.STDOUT)
+            if self.card:
+                self._card_screen = CardScreen(self.size, f)
+                command, env = CardScreen.server_command(self.display, self.size), self._card_screen.env
+            else:
+                command, env = nested_server_command(self.display, self.size, self.headless), None
+            self._xserver = subprocess.Popen(command, env=env, stdout=f, stderr=subprocess.STDOUT)
         try:
             self._await_ready(ready_timeout)
         except RuntimeError:
@@ -150,20 +166,30 @@ class NestedBackend(X11Display):
     def _reap_server(self) -> None:
         """Tear down (and reap) the X server process + its log — for a failed/raced startup so no
         ``<defunct>`` Xephyr lingers."""
-        srv = getattr(self, "_xserver", None)
-        if srv is not None:
-            if srv.poll() is None:
-                srv.terminate()
-                try:
-                    srv.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    srv.kill()
+        self._stop_server()
         path = getattr(self, "_xserver_log_path", None)
         if path:
             try:
                 os.unlink(path)
             except OSError:
                 pass
+
+    def _stop_server(self) -> None:
+        srv = getattr(self, "_xserver", None)
+        if self._card_screen is not None:
+            self._card_screen.close()   # its X server ends with it
+            self._card_screen = None
+            if srv is not None:
+                try:
+                    srv.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    _log.warning("the graphics card's X server %s outlived its screen", self.display)
+        elif srv is not None and srv.poll() is None:
+            srv.terminate()
+            try:
+                srv.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                srv.kill()
 
     def _url_shim_dir(self) -> str:
         """Directory of this sandbox's URL-opener shims — the containment for URL opening (#83),
@@ -884,13 +910,7 @@ class NestedBackend(X11Display):
                            capture_output=True, timeout=5, check=False)
             self._audio_module = self._audio_sink = None
         self.kill_apps()  # one kill path: groups, then display + profile sweeps (#92/#118)
-        owned = self._owns_display()
-        if owned:
-            self._xserver.terminate()
-            try:
-                self._xserver.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self._xserver.kill()
+        self._stop_server()
         for path in (*self._logs.values(), getattr(self, "_xserver_log_path", None)):
             if path:
                 try:

@@ -217,7 +217,7 @@ def _clear_stale_locks(profile: Path) -> None:
             pass  # a lock we cannot remove is the editor's problem to report, not ours to crash on
 
 
-def _editor_isolate(argv: list[str], display: str) -> tuple[list[str], str]:
+def _editor_isolate(argv: list[str], display: str, *, card: bool = False) -> tuple[list[str], str]:
     """Make an Electron editor start a REAL instance inside the sandbox, and render there.
 
     Three flags, each closing a distinct failure:
@@ -225,7 +225,7 @@ def _editor_isolate(argv: list[str], display: str) -> tuple[list[str], str]:
     * ``--user-data-dir`` — its own profile, so it cannot join the running instance and open on
       the host desktop. Keyed per DISPLAY so two sandboxes never fight over one profile lock.
     * ``--disable-gpu`` — a nested X display has no usable hardware GL, so an Electron app that
-      tries it paints a black window.
+      tries it paints a black window (not on the graphics card's own, ``card``).
     * ``--no-sandbox`` — Electron's own sandbox needs user namespaces that a nested/containerised
       session often lacks; without this it refuses to start at all.
 
@@ -247,7 +247,7 @@ def _editor_isolate(argv: list[str], display: str) -> tuple[list[str], str]:
     return (
         [*argv,
          f"--user-data-dir={profile}",
-         "--disable-gpu",
+         *(() if card else ("--disable-gpu",)),
          "--no-sandbox",
          "--skip-welcome",
          "--skip-release-notes",
@@ -260,14 +260,16 @@ def _editor_isolate(argv: list[str], display: str) -> tuple[list[str], str]:
     )
 
 
-def apply_launch_rewrites(argv: list[str], display: str) -> tuple[list[str], str]:
+def apply_launch_rewrites(argv: list[str], display: str, *, card: bool = False) -> tuple[list[str], str]:
     """Run every launch rewriter over a command, threading the argv through each and concatenating
-    their notes. The one place launch_app calls to prepare a command for the sandbox."""
+    their notes. The one place launch_app calls to prepare a command for the sandbox; ``card``: its screen is
+    drawn by the graphics card, so nothing is told to draw without one."""
     note = ""
-    argv, n = _flutter_software_render(argv)
-    note += n
+    if not card:
+        argv, n = _flutter_software_render(argv)
+        note += n
     argv, n = _browser_isolate(argv, display)
     note += n
-    argv, n = _editor_isolate(argv, display)
+    argv, n = _editor_isolate(argv, display, card=card)
     note += n
     return argv, note

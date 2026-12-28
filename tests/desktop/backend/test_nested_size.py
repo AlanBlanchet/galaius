@@ -50,7 +50,7 @@ def _restore_sandbox():
 class _SizedFakeBackend:
     """Records what size the sandbox was constructed at + reports alive/close cleanly."""
 
-    def __init__(self, display, size, headless=False):
+    def __init__(self, display, size, headless=False, card=False):
         self.size = size
         self._alive = True
 
@@ -68,7 +68,7 @@ def test_get_sandbox_respawns_only_on_size_change(monkeypatch, _restore_sandbox)
     created: list[str] = []
 
     class Backend(_SizedFakeBackend):
-        def __init__(self, display, size, headless=False):
+        def __init__(self, display, size, headless=False, card=False):
             super().__init__(display, size, headless)
             created.append(size)
 
@@ -92,7 +92,7 @@ def test_get_sandbox_without_size_never_resizes_a_running_sandbox(monkeypatch, _
     created: list[str] = []
 
     class Backend(_SizedFakeBackend):
-        def __init__(self, display, size, headless=False):
+        def __init__(self, display, size, headless=False, card=False):
             super().__init__(display, size, headless)
             created.append(size)
 
@@ -113,7 +113,7 @@ def test_get_sandbox_without_size_creates_at_default_when_none_running(monkeypat
     created: list[str] = []
 
     class Backend(_SizedFakeBackend):
-        def __init__(self, display, size, headless=False):
+        def __init__(self, display, size, headless=False, card=False):
             super().__init__(display, size, headless)
             created.append(size)
 

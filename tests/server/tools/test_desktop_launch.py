@@ -44,7 +44,7 @@ class _ToolFakeBackend:
 @pytest.fixture
 def fake_backend(monkeypatch):
     fb = _ToolFakeBackend()
-    monkeypatch.setattr(srv.browser_sandbox, "_get_sandbox", lambda size=None: fb)
+    monkeypatch.setattr(srv.browser_sandbox, "_get_sandbox", lambda size=None, card=None: fb)
     return fb
 
 
