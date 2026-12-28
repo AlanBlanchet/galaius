@@ -342,7 +342,7 @@ class Preloaded:
             os.dup2(received, descriptor)
             os.close(received)
         cls._reopen_streams(unbuffered=bool(request.get("unbuffered")))
-        from galaius.cli.root import runs_here
+        from galaius.cli.entry import runs_here
 
         sys.argv = ["galaius", *request["argv"]]
         if not runs_here(tuple(request["argv"])):

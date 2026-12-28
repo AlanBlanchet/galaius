@@ -7,8 +7,6 @@ from itertools import pairwise
 from pathlib import Path, PureWindowsPath
 from typing import ClassVar
 
-from galaius_core import PROJECTS_DIR
-
 
 class UserPaths:
     """This user's galaius folders."""
@@ -63,7 +61,14 @@ class UserPaths:
         """The folder holding the projects put on this PC from the web (`PROJECTS_ROOT` on the wire):
         `PROJECTS_DIR` of the home folder, inside galaius's hidden folder (`~/.galaius/projects`,
         `%USERPROFILE%\\.galaius\\projects` on Windows), never derived from the runner's working directory."""
+        from galaius_core import PROJECTS_DIR  # noqa: PLC0415 - every contract with it, 1.1 s of processor time, and a client's relay needs folders alone
+
         return Path.home().resolve().joinpath(*PROJECTS_DIR.split("/"))
+
+    @staticmethod
+    def settings() -> Path:
+        """The person's settings file (`UserConfig`)."""
+        return Path.home() / ".galaius" / "config.env"
 
     @staticmethod
     def earlier_projects() -> Path:

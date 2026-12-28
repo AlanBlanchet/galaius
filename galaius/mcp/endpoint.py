@@ -12,8 +12,6 @@ from typing import NoReturn
 
 from galaius import mcp_relay
 
-from galaius.agents.limits.ceiling import Ceiling, contained
-from galaius.config.switches import native_here, native_somewhere, switched
 from galaius.host.front import answers, front_beside
 from galaius.mcp.announcement import GatewayServed, McpAnnouncement
 from galaius.mcp_relay import Endpoint
@@ -38,8 +36,28 @@ class SharedEndpoint:
     @staticmethod
     def wanted() -> bool:
         """Whether this process's client is served by the native programs (`native_mcp_relay`, `native_for`)."""
+        if not SharedEndpoint._native_said():
+            return False
+        from galaius.config.switches import native_here  # noqa: PLC0415 - the settings: 1.6 s of processor time a client whose computer never names them does not pay
+
         run_id = os.environ.get("GALAIUS_RUN_ID") or os.environ.get("GALAIUS_PARENT_RUN_ID")
         return native_here("native_mcp_relay", cwd=Path.cwd(), run_id=run_id)
+
+    #: The settings `wanted` reads, as the environment and the settings file name them; off where neither does.
+    NATIVE = ("GALAIUS_NATIVE_MCP_RELAY", "GALAIUS_NATIVE_FOR")
+
+    @classmethod
+    def _native_said(cls) -> bool:
+        """Whether either is named at all, whatever it says. A settings file that cannot be read names them, so the settings say."""
+        if any(name in os.environ for name in cls.NATIVE):
+            return True
+        try:
+            said = UserPaths.settings().read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError):
+            return True
+        return any(name in said for name in cls.NATIVE)
 
     @staticmethod
     def _beside(python: str) -> str:
@@ -51,6 +69,8 @@ class SharedEndpoint:
         """The program `native` serving in front of `python` (`rust/front`, `mcp serve`), in a socket of its own: a client that does not
         use it still finds the Python one. `follow` prints where the active runtime's clients connect (`active_elsewhere`), `browser`
         what a caller's own browser is opened with there, if it may have one (`own_browser`)."""
+        from galaius.agents.limits.ceiling import Ceiling, contained  # noqa: PLC0415 - as in `wanted`
+
         socket = cls._beside(python.socket)
         server = {"socket": socket, "python": python.dumped(), "runtime": str(runtime), "follow": follow, "browser": browser, "score": Ceiling.shared_score()}
         return Endpoint(socket=socket, start=contained([native, "mcp", "serve", json.dumps(server)], shared=True), log=python.log, native=True, behind=python)
@@ -81,12 +101,20 @@ class SharedEndpoint:
 
     @staticmethod
     def python_of(runtime: Runtime) -> Endpoint:
-        """The endpoint of `runtime`'s Python server for this user and agents folder (a probe's own folder gets its own server)."""
+        """The endpoint of `runtime`'s Python server for this user and agents folder (a probe's own folder gets its own server).
+        This runtime's is started through `started`: what holds a server in the agents' ceiling is worked out by whoever starts one,
+        not by each client of a server that already listens. Another runtime may be older than that way of starting."""
         key = hashlib.sha256(f"{runtime.path}\0{UserPaths.agents()}".encode()).hexdigest()[:16]
         runtime_folder = os.environ.get("XDG_RUNTIME_DIR")
         folder = Path(runtime_folder) / "galaius" if runtime_folder else Path.home() / ".galaius" / "run"
         socket = folder / f"mcp-{key}.sock"
-        start = contained([str(runtime.python), "-I", "-m", "galaius.server.shared", str(socket)], shared=True)
+        served = [str(runtime.python), "-I", "-m", "galaius.server.shared", str(socket)]
+        if runtime.path == Runtime.own().path:
+            start = [str(runtime.python), "-I", "-m", "galaius.mcp.endpoint", *served]
+        else:
+            from galaius.agents.limits.ceiling import contained  # noqa: PLC0415 - as in `wanted`
+
+            start = contained(served, shared=True)
         return Endpoint(socket=str(socket), start=start, log=str(RuntimeStore.default().root / "mcp-server.log"))
 
     @classmethod
@@ -135,7 +163,19 @@ class SharedEndpoint:
         os.execv(program[0], [*program, json.dumps(cls.for_client(runtime).dumped()), *carried])
 
 
+def started(server: list[str]) -> NoReturn:
+    """This process become the shared server `server` starts, in the agents' ceiling."""
+    from galaius.agents.limits.ceiling import contained  # noqa: PLC0415 - as in `SharedEndpoint.wanted`
+
+    program = contained(server, shared=True)
+    os.execv(program[0], program)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:]:
+        started(sys.argv[1:])
+    from galaius.config.switches import native_somewhere
+
     try:
         # Asked by a native server for its own clients: native ones for as long as any is wanted.
         found = SharedEndpoint.active_elsewhere(RuntimeStore.default(), 60.0, native_somewhere("native_mcp_relay"))

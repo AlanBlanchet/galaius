@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from galaius.config.schema import SETTINGS, by_key
+from galaius.host.paths import UserPaths
 
 # An already-environment-shaped name: all-caps, digits/underscores, no dots or dashes. A friendly
 # setting key is always dotted (group.field), so this only matches real env vars.
@@ -45,7 +46,7 @@ def _unquote(value: str) -> str:
 class UserConfig:
     """Effective server/local settings, with separate raw local reads and mutations."""
 
-    PATH = Path.home() / ".galaius" / "config.env"
+    PATH = UserPaths.settings()
     _process_galaius_env: dict[str, str] | None = None
 
     @classmethod
