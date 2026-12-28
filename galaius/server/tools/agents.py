@@ -567,7 +567,7 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
         return await asyncio.to_thread(_peer_send, machine, run_id, message, tuple(files or ()))
     sent = await asyncio.to_thread(_deliver, run_id, message, fyi, tuple(files or ()))
     if isinstance(sent, own_chain.Route):
-        opened = await agent_spawn(task=message, agent=sent.role, wait=wait)
+        opened = await agent_spawn(task=message, agent=sent.role)
         return opened if opened.startswith("ERROR") else f"{run_id[:8]} works for others too, and you are held to one folder: a conversation of your own with {sent.role} takes your ask.\n{opened}"
     if isinstance(sent, str):
         return sent

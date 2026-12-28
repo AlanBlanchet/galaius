@@ -1,6 +1,7 @@
 """An agent the person holds to one folder learns nothing another agent read elsewhere, at any door of this computer; nobody else loses anything."""
 
 import asyncio
+import inspect
 import json
 from uuid import UUID, uuid4
 
@@ -13,6 +14,7 @@ from galaius.agents import run as agent_run
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.agents.conversations import ConversationAnswers, ConversationIndex
 from galaius.agents.gateway.tool_gateway import AgentToolList, ToolGateway
+from galaius.agents.limits import fallback
 from galaius.agents.policy import Policy
 from galaius.agents.providers import provider_for
 from galaius.agents.transport.events import AgentEvent
@@ -20,6 +22,7 @@ from galaius.server.tools import agents as tools
 from tests.agents.gateway.test_call_asks import Runs
 
 SECRET = "walrus-4417"
+SPAWN = inspect.signature(tools.agent_spawn)
 REVISION = AgentRevisionRef(id=UUID(int=1), revision=UUID(int=2))
 
 
@@ -41,7 +44,7 @@ class Team(Runs):
     def member(self, role: str, *, under: str | None = None, reads: str = "", done: bool = True, **fields) -> str:
         run_id = self.launched(agent=role, parent_run_id=under, cwd=str(self.folder), model="m", session_id="s1", agent_ref=REVISION, permission_mode="read_only", **fields)
         reg._update_fields(run_id, {"provider_session_id": run_id})
-        reg.raw_events_path(run_id).write_text(json.dumps({"type": "assistant", "message": {"id": "m1", "role": "assistant", "content": [{"type": "text", "text": reads or "ok"}]}}) + "\n")
+        reg.raw_events_path(run_id).write_text("".join(json.dumps(line) + "\n" for line in _turn_lines(run_id, reads or "ok")))
         with reg.events_path(run_id).open("a") as stream:
             stream.write(AgentEvent(kind="text", text=f"I read {reads}", at=self.tick()).model_dump_json() + "\n")
         if done:
@@ -54,6 +57,11 @@ class Team(Runs):
 
     def sent(self, sender: str, to: str) -> bool:
         return messaging.queue_message(to, "What did you read?", sender=sender).state != "error"
+
+
+def _turn_lines(session: str, said: str) -> list[dict]:
+    """What its CLI prints of one turn in `session`."""
+    return [{"type": "system", "subtype": "init", "session_id": session}, {"type": "assistant", "session_id": session, "message": {"id": f"m-{said}", "role": "assistant", "content": [{"type": "text", "text": said}]}}]
 
 
 @pytest.fixture
@@ -88,9 +96,9 @@ def _asks(team, monkeypatch, artist: str, director: str, **said) -> tuple[str, l
     """What the artist's message to the director says back, and the conversations it opened."""
     opened: list[str] = []
 
-    async def spawn(task: str, agent: str, **_) -> str:
-        opened.append(team.member(agent, under=artist))
-        return f"Started [{agent}]"
+    async def spawn(**asked) -> str:
+        opened.append(team.member(SPAWN.bind(**asked).arguments["agent"], under=artist))
+        return "Started"
 
     monkeypatch.setattr(tools, "agent_spawn", spawn)
     monkeypatch.setattr(messaging, "start_dispatcher", lambda *_args, **_kwargs: None)
@@ -189,11 +197,19 @@ def test_an_agent_limited_after_it_read_elsewhere_starts_its_conversation_again(
     before = team.member("director", under=artist, reads=SECRET)
     assert _turn(team, monkeypatch, artist) == artist
     team.limit("inside")
+    assert SECRET not in fallback._last_report(reg.get_run(artist)), "nor by a run that takes its place before that turn"
     session = _turn(team, monkeypatch, artist)
     assert session != artist and reg.get_run(artist).provider_session_id == session
     kept = next((team.folder.parent / ".claude").rglob(f"{session}.jsonl")).read_text()
     assert SECRET not in kept and "starts again" in kept
-    assert _turn(team, monkeypatch, artist) == session, "once, not at each turn"
+    with reg.raw_events_path(artist).open("a") as stream:
+        stream.writelines(json.dumps(line) + "\n" for line in _turn_lines(session, "a turn since"))
+    reg.read_events(artist)
+    assert _turn(team, monkeypatch, artist) == session, "once, and never back to the first one its output names"
+    next((team.folder.parent / ".claude").rglob(f"{session}.jsonl")).unlink()
+    reg.resumable(provider_for("claude"), reg.get_run(artist), session, {})
+    again = next((team.folder.parent / ".claude").rglob(f"{session}.jsonl")).read_text()
+    assert "a turn since" in again and SECRET not in again, "written again from its output, it holds what came after"
     assert not team.sent(artist, before), "what it had asked for before is out of its reach too"
     index = ConversationIndex()
     index.refresh(20)

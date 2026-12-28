@@ -70,6 +70,17 @@ def limits_now(run_id: str | None, *, online: bool = False) -> frozenset[str]:
     return _launched_under(run, listed).union(*(_own(asker, listed) for asker in asking))
 
 
+def _under(run: reg.AgentRun, limits: frozenset[str]) -> bool:
+    """Its session was made held to every one of `limits`."""
+    return run.held_to is not None and limits <= set(run.held_to.limits)
+
+
+def carries_nothing(run: reg.AgentRun) -> bool:
+    """What `run` said last was said before it was held as it is now: a run taking its place is not handed it."""
+    limits = _launched_under(run, listed) if (listed := _listed()) else frozenset()
+    return bool(limits) and not _under(run, limits)
+
+
 def held_at_launch(run: reg.AgentRun) -> reg.HeldTo | None:
     """What a run about to start is held to, kept on its record: its session is made under it from its first word."""
     listed = _listed(online=True)
@@ -90,7 +101,7 @@ def chain(run_id: str, limits: frozenset[str]) -> frozenset[str]:
     tree = {run.run_id: run for run in reg.trees(frozenset({run_id}))}
     if (own := reg.get_run(run_id)) is not None:
         tree[run_id] = own
-    kept = {each for each, run in tree.items() if run.held_to is not None and run.held_to.whole and limits <= set(run.held_to.limits)}
+    kept = {each for each, run in tree.items() if _under(run, limits) and run.held_to.whole}
     while True:
         # Under a run that is out, a run is out too: it was told what that one knew.
         out = {each for each in kept if each != run_id and (tree[each].parent_run_id not in kept | {run_id} or _others_wrote(each, kept | {run_id}))}
@@ -147,8 +158,8 @@ def readable(caller: str | None) -> frozenset[str] | None:
     under what it is held to: one started again keeps what it read before."""
     if caller is None or not (limits := limits_now(caller)):
         return None
-    held = run.held_to if (run := reg.get_run(caller)) is not None else None
-    return chain(caller, limits) - (frozenset() if held is not None and held.whole and limits <= set(held.limits) else {caller})
+    run = reg.get_run(caller)
+    return chain(caller, limits) - (frozenset() if run is not None and _under(run, limits) and run.held_to.whole else {caller})
 
 
 def unread(caller: str | None, run_ids: Iterable[str]) -> frozenset[str]:
@@ -171,17 +182,18 @@ def at_turn(run: reg.AgentRun) -> reg.AgentRun:
 
 def _turn_under(limits: frozenset[str], run: reg.AgentRun, program: AgentProvider) -> reg.AgentRun:
     if (kept := reg.get_run(run.run_id)) is not None:   # another start of this turn may have done it
-        run = run.model_copy(update={"held_to": kept.held_to, "provider_session_id": kept.provider_session_id})
+        run = run.model_copy(update={"held_to": kept.held_to, "went_on_in": kept.went_on_in, "provider_session_id": kept.provider_session_id})
     if not limits:
         reg._update_fields(run.run_id, {"held_to": None})   # a turn made under no limit: a limit set later starts it again
         return run.model_copy(update={"held_to": None})
-    if run.held_to is not None and limits <= set(run.held_to.limits):
+    if _under(run, limits):
         return run
     session = str(uuid.uuid4())
     if not program.start_session(reg.session_home(program, run), Path(run.cwd or "."), session, STARTED_AGAIN):
         raise CannotStartAgain("Ce que cet agent peut ouvrir a été limité depuis son dernier message, et cette conversation contient encore ce qu'il a lu avant. "
                                "Ouvrez une nouvelle conversation avec lui.")
-    held = reg.HeldTo(limits=tuple(sorted(limits)), whole=False)
-    reg._update_fields(run.run_id, {"held_to": held.model_dump(mode="json"), "provider_session_id": session})
+    left = {"held_to": reg.HeldTo(limits=tuple(sorted(limits)), whole=False), "went_on_in": reg.NewSession(session=session, line=reg.raw_line_count(run.run_id)),
+            "provider_session_id": session}
+    reg._update_fields(run.run_id, {name: value if isinstance(value, str) else value.model_dump(mode="json") for name, value in left.items()})
     logger.info("run %s: limited since its last turn, it goes on in a new session", run.run_id[:8])
-    return run.model_copy(update={"held_to": held, "provider_session_id": session})
+    return run.model_copy(update=left)

@@ -386,6 +386,15 @@ class HeldTo(BaseModel):
     whole: bool
 
 
+class NewSession(BaseModel):
+    """The CLI session a run went on in, leaving the one before (`own_chain.at_turn`), and the line of its raw stream it begins at."""
+
+    model_config = ConfigDict(frozen=True)
+
+    session: str
+    line: int
+
+
 class AgentRun(OlderTokens, ContextGauge):
     """One supervised run.
 
@@ -582,6 +591,8 @@ class AgentRun(OlderTokens, ContextGauge):
     launched_for: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     #: What the person holds it to, as its session was made (`own_chain.at_turn`); None: nothing.
     held_to: HeldTo | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: Its session, when it left the first one its stream names; None: that first one.
+    went_on_in: NewSession | None = Field(default=None, exclude_if=lambda value: value is None)
     #: The runs its ended turn's report is still to be handed to (`handback.owed_at_end`), written with that end in one
     #: write (`_merge_record_locked`): every reader of its record knows which runs a turn is coming for from the instant it
     #: reads ended, before the hand-back's look queues that turn. Emptied for a run once its report was handed, read, or
@@ -2312,11 +2323,11 @@ def resumable(program: AgentProvider, run: AgentRun, session: str, environment: 
     if not held:
         # Deleted with its login folder (a sign-out before 2026-11-09 removed it whole): written again from galaius's own
         # record of the run — its CLI's stream and the messages that started its turns.
-        stream = raw_events_path(run.run_id)
-        prompts = [(0, run.task), *((event.raw_index or 0, event.text) for event in read_messages(run.run_id)
-                                    if event.kind == "message" and event.to_run == run.run_id and event.text)]
+        stream, begins = raw_events_path(run.run_id), 0 if run.went_on_in is None else run.went_on_in.line
+        prompts = [*([] if begins else [(0, run.task)]), *((max(0, (event.raw_index or 0) - begins), event.text) for event in read_messages(run.run_id)
+                                                           if event.kind == "message" and event.to_run == run.run_id and event.text and (event.raw_index or 0) >= begins)]
         try:
-            rebuilt = stream.is_file() and program.rebuild_session(home, cwd, session, stream.read_text(encoding="utf-8", errors="replace").splitlines(), prompts)
+            rebuilt = stream.is_file() and program.rebuild_session(home, cwd, session, stream_lines(stream.read_text(encoding="utf-8", errors="replace"))[begins:], prompts)
         except OSError as error:
             log.warning("run %s: its session %s could not be written again from its stream: %s", run.run_id[:8], session[:8], error)
             rebuilt = False
@@ -3280,6 +3291,11 @@ class KeptSession:
         return program.kept_item(self._files, item_id)
 
 
+def _session_said(run: AgentRun, first: str | None) -> str | None:
+    """`run`'s session, `first` the one its stream names first."""
+    return first if run.went_on_in is None else run.went_on_in.session
+
+
 class StreamReader:
     """A run's events as `read_events` returns them — its raw vendor stream through its provider's parser, a corrupt or
     half-written line skipped, the messages recorded on its side placed at the raw line each was sent at (`_interleave`)
@@ -3359,8 +3375,8 @@ def read_events(run_id: str) -> list[AgentEvent]:
     stored = reader.stored
     if stored is not None:
         updates = {}
-        if reader.session_id and stored.provider_session_id != reader.session_id:
-            updates["provider_session_id"] = reader.session_id
+        if (session := _session_said(stored, reader.session_id)) and stored.provider_session_id != session:
+            updates["provider_session_id"] = session
         if reader.turn_id and stored.provider_turn_id != reader.turn_id:
             updates["provider_turn_id"] = reader.turn_id
         # The process watching a run re-reads it whole (a computer's runner every 0.3 s), and may not be the one
@@ -3563,7 +3579,7 @@ class StreamMirror:
         # A last line still being written counts as `read_events` counts it, parsed on a copy of the ledger.
         parsed = self.parsed + self._parse(tail, self.lines, provider, self.ledger.model_copy(deep=True), kept_session) if tail else self.parsed
         if stored is not None:
-            session_id = next((event.session_id for event in parsed if event.session_id), None)
+            session_id = _session_said(stored, next((event.session_id for event in parsed if event.session_id), None))
             turn_id = next((event.turn_id for event in reversed(parsed) if event.turn_id), None)
             # Its gauge on the record as it fills, not only once a read derives it (a run list reads records alone).
             updates = {field: value for field, value in self.gauge.model_dump().items() if getattr(stored, field) != value}
