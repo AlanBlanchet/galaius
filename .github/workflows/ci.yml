@@ -113,7 +113,7 @@ jobs:
   windows-suite:
     name: windows (suite ${{ matrix.shard }}/8)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45  # two attempts of 18 minutes at most, after the installs
     strategy:
       fail-fast: false
       matrix:
@@ -137,29 +137,38 @@ jobs:
           .venv\Scripts\python.exe -m playwright install chromium  # the page tests drive it
       # pytest under a watchdog of our own, well inside the step's limit: on a hang it prints the test
       # in progress and every process (who started what), then ends the tree - the log survives.
+      # A part that hung runs once more (2026-12-28: two parts hung, each passed when run again); a part
+      # whose tests failed never does. Each attempt keeps its own files, so what the hung one wrote
+      # (its log, every thread's stack in its error stream, the processes) is uploaded as it was.
       - name: Tests
-        timeout-minutes: 25
+        timeout-minutes: 40
         run: |
           New-Item -ItemType File -Force empty.txt | Out-Null
-          $pytest = Start-Process -FilePath .venv\Scripts\python.exe -PassThru -NoNewWindow -RedirectStandardInput empty.txt `
-            -RedirectStandardOutput suite.log -RedirectStandardError suite.err `
-            -ArgumentList '-m', 'pytest', '-m', '"not integration"', '-v', '-rfEsR', '-p', 'no:cacheprovider', '@shard.txt'
-          if (-not $pytest.WaitForExit(18 * 60 * 1000)) {
-            "== HUNG: last lines"; Get-Content suite.log -Tail 40; Get-Content suite.err -Tail 600  # every thread's stack, written by tests/conftest.py
-            "== processes"; Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize -Wrap | Out-String -Width 300
+          foreach ($name in 'suite', 'suite-again') {
+            $pytest = Start-Process -FilePath .venv\Scripts\python.exe -PassThru -NoNewWindow -RedirectStandardInput empty.txt `
+              -RedirectStandardOutput "$name.log" -RedirectStandardError "$name.err" `
+              -ArgumentList '-m', 'pytest', '-m', '"not integration"', '-v', '-rfEsR', '-p', 'no:cacheprovider', '@shard.txt'
+            if ($pytest.WaitForExit(18 * 60 * 1000)) {
+              Get-Content "$name.log"; Get-Content "$name.err"
+              exit $pytest.ExitCode
+            }
+            & {
+              "== HUNG ($name): last lines"; Get-Content "$name.log" -Tail 40; Get-Content "$name.err" -Tail 600  # every thread's stack, written by tests/conftest.py
+              "== processes"; Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize -Wrap | Out-String -Width 300
+            } | Tee-Object -FilePath "hung-$name.txt"
             taskkill /T /F /PID $pytest.Id
-            exit 1
+            "::warning title=windows suite ${{ matrix.shard }} hung::$name answered nothing and was ended; what it wrote is in this job's files (hung-$name.txt, $name.log, $name.err)"
           }
-          Get-Content suite.log; Get-Content suite.err
-          exit $pytest.ExitCode
+          exit 1
       - name: Upload the test log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: windows-suite-log-${{ matrix.shard }}
           path: |
-            suite.log
-            suite.err
+            suite*.log
+            suite*.err
+            hung-*.txt
           if-no-files-found: warn
 
   # The extension is TypeScript that nothing else compiles: until now `tsc` ran only inside
