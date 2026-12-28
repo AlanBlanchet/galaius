@@ -1,7 +1,6 @@
 """The root command registry (implementations resolve only when selected) and how a command line runs in this process
 (`run`); the program's entry is `galaius.cli.app.main`."""
 
-import os
 import sys
 
 from cyclopts import App, CycloptsError, CycloptsPanel
@@ -9,17 +8,11 @@ from rich.console import Console, RenderableType
 from rich.text import Text
 
 from galaius import installed_version
-from galaius.host import person_desktop
-from galaius.host.uploads import leave_relay
-from galaius.mcp.endpoint import SharedEndpoint
+from galaius.cli.entry import continued, runs_here
 from galaius.machine.connection.link import first_of_all
 from galaius.upgrade.quiet import UpgradeReady
-from galaius.upgrade.handoff import Handoff
 from galaius.upgrade.release import BuildIdentity
-from galaius.upgrade.store import Addressed, Runtime, RuntimeStore
-from galaius.upgrade.supervisor import Supervisor
-from galaius.versioning import force_utf8_io
-
+from galaius.upgrade.store import Addressed
 
 
 def plain_error(error: CycloptsError) -> RenderableType:
@@ -161,33 +154,12 @@ def version() -> None:
     print(f"{CLIENT} {installed_version()}" + ("" if build is None else f" {build.commit[:7]} ({build.released_at:%Y-%m-%d %H:%M} UTC)"))
 
 
-def runs_here(command: tuple[str, ...]) -> bool:
-    """Whether `run` runs `command` in this process: no other runtime continues it, no supervisor starts it, it is not
-    the MCP relay (`galaius.cli.preloaded` declines the others)."""
-    if Supervisor.member(command) is not None or command == ("mcp",):
-        return False
-    return not Supervisor.eligible() or Handoff(store=RuntimeStore.default()).target(command, False) is None
-
-
-def run() -> None:
-    """Every command continues in the active runtime (`Handoff`). `mcp` then becomes a relay to this
-    computer's shared MCP server (`galaius.mcp_relay`, where a Unix socket exists); another
-    long-lived one (`machine connect`, the TUI) starts as its supervisor, which runs it again as a
-    worker; a worker at its quiet point exits (`UpgradeReady.exit_code`) for the supervisor to start it anew."""
-    force_utf8_io()
-    Addressed.take()
-    leave_relay()
-    command = Supervisor.command(tuple(sys.argv[1:]), sys.stdout is not None and sys.stdout.isatty())  # pythonw: no stdout
-    if command == ("mcp",):  # galaius's MCP server drives the person's screen, a run's own process never does
-        person_desktop.restore(os.environ)
-    if Supervisor.eligible():
-        handoff, long_lived = Handoff(store=RuntimeStore.default()), Supervisor.member(command) is not None
-        if (target := handoff.target(command, long_lived)) is not None:
-            handoff.continue_in(target, command, long_lived)
-        if command == ("mcp",) and SharedEndpoint.supported():
-            SharedEndpoint.relay(Runtime.own())
-        if (supervisor := Supervisor.for_command(command)) is not None:
-            raise SystemExit(supervisor.run())
+def run(command: tuple[str, ...] | None = None) -> None:
+    """Run `command`, what this command line is once `continued` (None: asked here). A worker at its quiet point exits
+    (`UpgradeReady.exit_code`) for its supervisor to start it anew."""
+    if command is None:
+        command = continued()
+    Addressed.take()   # what the modules loaded since name too
     first_of_all(command)
     try:
         app(list(command))

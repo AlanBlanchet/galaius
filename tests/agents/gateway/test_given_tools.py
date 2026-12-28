@@ -32,6 +32,7 @@ from galaius.diagnostics.redaction import redact
 from galaius.data import PackageData
 from galaius.mcp.announcement import GatewayServed, GatewayToolWire, McpAnnouncement
 from galaius.upgrade.supervisor import McpAhead, Message
+from tests.support.agents import claude_definitions
 
 HIS, HERS, OTHER = str(uuid4()), str(uuid4()), str(uuid4())
 #: What this PC is linked with in these tests, written in parts: a made-up value, no credential of anyone.
@@ -293,7 +294,7 @@ def shown(argv: list[str], listed: list[str]) -> set[str]:
     (measured on Claude Code 2.1.358 against a stand-in API: a definition's list takes exact names or a whole server, and what
     `--disallowedTools` names goes whatever the list says; Codex's `enabled_tools` / `disabled_tools` say the same)."""
     if "--agents" in argv:
-        definition, = json.loads(argv[argv.index("--agents") + 1]).values()
+        definition, = claude_definitions(argv).values()
         allowed, denied = set(definition["tools"]), set(argv[argv.index("--disallowedTools") + 1].split(","))
         return {name for name in listed if (f"mcp__galaius__{name}" in allowed or "mcp__galaius" in allowed) and f"mcp__galaius__{name}" not in denied}
     scope = {key.rpartition(".")[2]: json.loads(value) for key, _, value in (word.partition("=") for word in argv if word.startswith("mcp_servers.galaius.")) if key.endswith("_tools")}

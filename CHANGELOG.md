@@ -10,8 +10,12 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   directors it touches), at a start (`agent_spawn`, `galaius agents spawn`) or by message to one already open (`agent_send`, `galaius agents send`), is
   written there. The work starts at once; each director concerned is asked for its word, which reaches the one who has the work as a message. Only work
   nobody can take back waits for them (`hard_to_undo`: money spent, something published or sent, a deletion for good, a client's file): its director then
-  starts nobody before they have spoken or ended, and before it said what it decided. One that could not be asked holds nothing and is said. A director reads what it has not read yet when it starts
+  starts nobody before they have spoken or ended, and before it said what it decided. One that could not be asked holds nothing and is said. With every place of the computer taken, that word goes after the work in the line. A director reads what it has not read yet when it starts
   and with each message. `directors_say` and `directors_read` stay open to a director started to read only. A platform without the thread changes nothing.
+- An agent's first word comes sooner: its program waits for galaius's tool server, and `galaius mcp` loaded the whole client (3.7 s of processor time,
+  6 to 11 s on a busy computer) to become a relay to a server that was already listening. It now loads what finds that server (0.4 s); whoever has to
+  start one works out the limits it starts under. The first client after a computer starts is answered while that server loads, as the
+  native relay did.
 - An agent held to a list of tools sees the ones its person gave it, on the project he gave them for: a service on his computer, a provider added by its
   address. Its computer listed them, but its CLI (Claude Code, Codex) is held to its role's exact names and hid every one of them. Its list now opens
   galaius's server whole and denies by name each tool its role does not have; its command line names nothing he gave, and a run given nothing shows none.

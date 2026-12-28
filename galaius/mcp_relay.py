@@ -254,7 +254,7 @@ class McpRelay:
         self.out = sys.stdout.buffer
         self.conn: socket.socket | None = None
         self.generation = 0
-        self.phase = "handshake"  # handshake | serving | switching
+        self.phase = "opening"  # opening | handshake | serving | switching
         self.initialize: Line | None = None
         self.initialized: Line | None = None
         self.client_initialized = False
@@ -283,11 +283,17 @@ class McpRelay:
 
     def serve(self) -> int:
         threading.Thread(target=self._read_client, daemon=True, name="relay-client").start()
-        if not self.open(self.endpoint):
-            return 1
+        # Beside the client's first lines: a server that has to start takes seconds, and what its launcher wrote ahead answers meanwhile.
+        threading.Thread(target=self._link, daemon=True, name="relay-link").start()
         while True:
             event = self.events.get()
-            if event[0] == "client":
+            if event[0] == "linked":
+                if isinstance(event[1], OSError):
+                    self.say(str(event[1]))
+                    code = self.ended(1)
+                else:
+                    code = self.joined(self.endpoint, event[1])
+            elif event[0] == "client":
                 code = self.from_client(event[1])
             elif event[1] != self.generation:
                 code = None  # a connection already left behind
@@ -297,6 +303,12 @@ class McpRelay:
                 code = self.from_server(event[2])
             if code is not None:
                 return code
+
+    def _link(self) -> None:
+        try:
+            self.events.put(("linked", self.endpoint.connect(self.start_seconds)))
+        except OSError as error:
+            self.events.put(("linked", error))
 
     def _read_client(self) -> None:
         for raw in iter(sys.stdin.buffer.readline, b""):
@@ -334,13 +346,17 @@ class McpRelay:
         except OSError as error:
             self.say(str(error))
             return False
+        self.joined(endpoint, conn)
+        return True
+
+    def joined(self, endpoint: Endpoint, conn: socket.socket) -> None:
+        """`conn`, a connection to `endpoint`, is this relay's: hello, then the client's handshake if it came."""
         self.endpoint, self.conn, self.generation = endpoint, conn, self.generation + 1
         self.phase, self.server_requests = "handshake", set()
         threading.Thread(target=self._read_server, args=(conn, self.generation), daemon=True, name=f"relay-server-{self.generation}").start()
         self.to_server(Line.of({"jsonrpc": "2.0", "method": HELLO, "params": {"environment": dict(os.environ), "cwd": os.getcwd(), "pid": os.getpid(), "runtime": os.path.dirname(os.path.dirname(sys.executable))}}))
         if self.initialize is not None:
             self.send_initialize()
-        return True
 
     def send_initialize(self) -> None:
         """The client's own handshake the first time; afterwards the same under a private id, whose answer the client never sees."""
@@ -352,7 +368,8 @@ class McpRelay:
 
     def from_client(self, line: Line | None) -> int | None:
         if line is None:  # the client hung up
-            self.conn.close()
+            if self.conn is not None:
+                self.conn.close()
             return 0
         if line.method == "initialize" and self.initialize is None:
             self.initialize = line

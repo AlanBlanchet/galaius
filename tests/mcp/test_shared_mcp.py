@@ -371,9 +371,10 @@ def test_a_relay_wakes_the_server_as_its_client_connects_and_answers_it_meanwhil
         assert client.start()["result"]["capabilities"]["tools"]["listChanged"] is True
         listed = client.call("tools/list")["result"]["tools"]
         assert listed == announced.lists["tools/list"]["tools"] and [*listed[0]] == [*announced.lists["tools/list"]["tools"][0]], "in the order it was written"
-        if relay == "native":   # the Python one reads its client again once the server listens
+        if relay != "served":
             assert not Path(endpoint["socket"]).exists(), "answered before a server listens"
             assert client.call("ping")["result"] == {} and not ahead.exists()
+        if relay == "native":
             kept = next(line for line in Path(f"/proc/{client.process.pid}/status").read_text().splitlines() if line.startswith("RssAnon"))
             assert int(kept.split()[1]) < 3 * 1024, kept
         deadline = time.time() + 60
