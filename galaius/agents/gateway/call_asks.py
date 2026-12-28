@@ -5,13 +5,16 @@ record some seconds later, on a loaded computer; here it is written before its a
 dispatcher mark a message started, then hand it over), whatever program the run is. So the call itself says it.
 
 - The run that started this one asks it for as long as it lives.
-- A message asks for the turn it opened or was read in, and for those that carry it on (a report of its own agents), until somebody else
-  asks it something. A report handed back asks nothing.
+- A message asks for the turn it opened or was read in, and for those that go on with it, until somebody else asks it something.
+  What goes on with it (`_goes_on`): a report handed back, a resume after a cut, by this computer or by the person's press, whatever a
+  program wrote, a one-way note.
+- Those it was launched for (`AgentRun.launched_for`) ask as a message its first turn read would.
 - Each asker was itself working for somebody when it asked: climbed the same way, as of then. One this computer does not know is named, and
   climbed no further: the server knows it."""
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Iterator
@@ -73,13 +76,27 @@ def _under(run_id: str, top: str) -> bool:
     return False
 
 
-def _first_turn_over(run: reg.AgentRun) -> bool:
-    """Its stream says a turn ended: read up to that line, never whole."""
+def _first_turn_ended(run: reg.AgentRun) -> float | None:
+    """When its first turn ended, None while it runs: its stream read up to that line, never whole."""
     try:
         with reg.events_path(run.run_id).open("rb") as stream:
-            return any(_TURN_END.search(line) for line in stream)
+            for line in stream:
+                if _TURN_END.search(line):
+                    at = json.loads(line).get("at")
+                    return float(at) if isinstance(at, int | float) else 0.0
     except FileNotFoundError:
+        pass
+    return None
+
+
+def _goes_on(item: QueueItem, event: AgentEvent | None) -> bool:
+    """It asks nothing: the run goes on with what it was doing. Words the person wrote, a picture or a file he sent, ask."""
+    if item.sender in reg.SYSTEM_SENDERS:
+        return True
+    if event is None:
         return False
+    text = event.text.strip()
+    return bool(event.reports) or event.fyi or text in reg.SYSTEM_BRIEFS or bool(text) and event.by == "program"
 
 
 def _read(run_id: str) -> _Said:
@@ -94,26 +111,25 @@ def _read(run_id: str) -> _Said:
 
 def _above(run: reg.AgentRun, moment: float | None, sent: _Said) -> Iterator[Ask]:
     """Who `run` worked for at `moment` (None: now)."""
-
     start = run.started_at or None
     if run.parent_run_id:
         yield Ask(run.parent_run_id, start)
     said = sent.messages
     opened = [item for item in sent.opened if moment is None or item.started_at <= moment]
-    asks = [item for item in opened if not ((event := said.get(item.message_id)) is not None and event.reports)]
-    # Those it was launched for beside the run that launched it, for its first turn. A run that writes to it joins them as it sends
-    # (`registry.note_asker`): that one asks from the turn that reads it.
+    last = max((item.started_at for item in opened if not _goes_on(item, said.get(item.message_id))), default=None)
+    # Those it was launched for beside the run that launched it, and one it said since it works for (`galaius agents work-for`). A run that
+    # writes to it joins `asked_by` as it sends (`registry.note_asker`): that one asks from the turn that reads it.
     wrote = {by for event in said.values() for by in (event.from_run, event.for_run)}
-    if (launched_for := [asker for asker in run.asked_by if asker not in wrote]) and (not asks or moment is None and not _first_turn_over(run)):
+    if (launched_for := [asker for asker in run.asked_by if asker in run.launched_for or asker not in wrote]) \
+            and (last is None or (ended := _first_turn_ended(run)) is None or ended > last):
         yield from (Ask(asker, run.inherited_asks.get(asker, start)) for asker in launched_for)
-    if not asks:
-        return
-    last = asks[-1].started_at
-    for item in asks:
-        over = item.finished_at is not None and (moment is None or item.finished_at <= moment)
-        if over and item.finished_at <= last and item is not asks[-1]:
-            continue   # somebody asked it something else since
+    for item in opened:
         event = said.get(item.message_id)
+        if item.sender in reg.SYSTEM_SENDERS or event is not None and event.reports:
+            continue
+        over = item.finished_at is not None and (moment is None or item.finished_at <= moment)
+        if over and last is not None and item.finished_at <= last and item.started_at != last:
+            continue   # somebody asked it something else since
         for by in (item.sender, None if event is None else event.for_run):
             if by and not (over and _under(by, run.run_id)):
                 yield Ask(by, item.enqueued_at)

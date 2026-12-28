@@ -567,6 +567,8 @@ class AgentRun(OlderTokens, ContextGauge):
     #: The other runs it works for, first asker first (`note_asker_locked`): each run that sent it work, and each run it
     #: said it works for (`galaius agents work-for`). Never itself nor its parent; kept across turns.
     asked_by: tuple[str, ...] = ()
+    #: Those of `asked_by` it was launched for, kept as they were then: one that writes to it later is told from them.
+    launched_for: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     #: The runs its ended turn's report is still to be handed to (`handback.owed_at_end`), written with that end in one
     #: write (`_merge_record_locked`): every reader of its record knows which runs a turn is coming for from the instant it
     #: reads ended, before the hand-back's look queues that turn. Emptied for a run once its report was handed, read, or
@@ -664,7 +666,7 @@ class AgentRun(OlderTokens, ContextGauge):
         check hold, tells how the launcher ended, never this run."""
         return unit if is_run_scope(unit, info.data.get("run_id", "")) else None
 
-    @field_validator("asked_by", mode="before")
+    @field_validator("asked_by", "launched_for", mode="before")
     @classmethod
     def run_ids(cls, value: object) -> object:
         """Only run ids, the first `ASKED_BY_MAX`: a record edited by hand never breaks the PC's run list
@@ -1798,7 +1800,7 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
                    reasoning=reasoning, reasoning_set=reasoning_set,
                    candidates=candidates, skipped=skipped, denied_tools=denied_tools, served_tools=served_tools, fence=fence,
                    provider_session_id=provider_session_id, subscription=subscription, lends=lends, login=login,
-                   asked_by=asked_by, inherited_asks=dict(inherited_asks or {}), community=community,
+                   asked_by=asked_by, launched_for=asked_by, inherited_asks=dict(inherited_asks or {}), community=community,
                    lifecycle_token=secrets.token_hex(16),
                    started_at=time.time())
     _write(run)

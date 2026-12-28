@@ -29,11 +29,18 @@ class Runs:
         reg.save_run(reg.AgentRun(run_id=run_id, kind="process", provider=provider, name=run_id, status="running", started_at=self.tick(), **fields))
         return run_id
 
+    def launched(self, **fields) -> str:
+        """A run as the launcher records it."""
+        run_id = str(uuid4())
+        run = reg.register(run_id=run_id, pid=None, provider="claude", name=run_id, task="t", **fields)
+        reg.save_run(run.model_copy(update={"started_at": self.tick()}))
+        return run_id
+
     def send(self, to: str, sender: str, read: bool = True, **said) -> str:
         """`sender`'s message to `to`; `read`: its turn has it, as the dispatcher and the inbox hook write it first."""
         message = str(uuid4())
         with reg.messages_path(to).open("a") as stream:
-            stream.write(AgentEvent(kind="message", event_id=message, from_run=sender, to_run=to, text="read it", at=self.tick(), **said).model_dump_json() + "\n")
+            stream.write(AgentEvent(kind="message", event_id=message, from_run=sender, to_run=to, at=self.tick(), **{"text": "read it", **said}).model_dump_json() + "\n")
         items = [*agent_queue.items_seen(to), agent_queue.QueueItem(id=str(uuid4()), message_id=message, sender=sender, enqueued_at=self.clock,
                                                                    state="running" if read else "pending", started_at=self.tick() if read else None)]
         self._keep(to, items)
@@ -108,6 +115,61 @@ def test_a_run_launched_for_another_works_for_it_in_its_first_turn(runs):
     runs.end(holder)
     runs.send(holder, reg.PERSON_SENDER)
     assert named(holder) == {head}
+
+
+#: What goes on with a run's work, asking nothing: every sender of galaius's own, a resume whoever pressed it, words a program wrote in his name, a one-way note.
+GOES_ON = [*((sender, {}) for sender in sorted(reg.SYSTEM_SENDERS)), *((reg.PERSON_SENDER, {"text": brief}) for brief in reg.SYSTEM_BRIEFS),
+           (reg.PERSON_SENDER, {"text": "The document is signed: go on.", "by": "program"}), ("another", {"fyi": True}), ("another", {"text": reg.RESUME_BRIEF})]
+
+
+@pytest.mark.parametrize(("sender", "said"), GOES_ON)
+@pytest.mark.parametrize("cut", [False, True])
+def test_what_nobody_asked_leaves_the_ask_it_goes_on_with(runs, sender, said, cut):
+    asker, holder = runs.run(), runs.run()
+    other = runs.run() if sender == "another" else None
+    runs.send(holder, reg.PERSON_SENDER)
+    runs.end(holder)
+    runs.send(holder, asker)
+    if cut:
+        runs.end(holder)
+    runs.send(holder, other or sender, **said)
+    assert named(holder) == {asker, other} - {None}
+    runs.end(holder)
+    runs.send(holder, reg.PERSON_SENDER, text="Something else now.")
+    assert named(holder) == set()
+
+
+@pytest.mark.parametrize("said", [{"text": f"{reg.RESUME_BRIEF}\n\nAnd send it to me."}, {"text": "", "by": "program", "media": ("a.png",)}, {"by": "person"}, {}])
+def test_his_own_words_and_pictures_are_his_ask(runs, said):
+    asker, holder = runs.run(), runs.run()
+    runs.send(holder, asker)
+    runs.end(holder)
+    runs.send(holder, reg.PERSON_SENDER, **said)
+    assert named(holder) == set()
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_the_run_it_was_launched_for_stays_named_when_it_writes_too(runs, read):
+    asker = runs.run()
+    holder = runs.launched(asked_by=(asker,))
+    assert named(holder) == {asker}
+    runs.send(holder, asker, read=read)
+    assert named(holder) == {asker}
+    if not read:
+        runs.end(holder)
+        assert named(holder) == {asker}, "its first turn is over, nobody asked it anything since"
+
+
+def test_a_first_turn_cut_and_gone_on_with_is_still_for_whom_it_was_launched(runs):
+    asker = runs.run()
+    holder = runs.launched(asked_by=(asker,))
+    runs.send(holder, reg.PERSON_SENDER)
+    runs.end(holder)
+    runs.send(holder, "cut-resume")
+    assert named(holder) == {asker}
+    runs.end(holder)
+    runs.send(holder, reg.PERSON_SENDER)
+    assert named(holder) == set()
 
 
 def test_what_cannot_be_told_is_not_said(runs, monkeypatch):
