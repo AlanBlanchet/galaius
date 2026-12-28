@@ -37,7 +37,8 @@ def server(monkeypatch):
 
         def do_GET(self) -> None:
             assert self.headers["authorization"] == f"Bearer {TOKEN}"
-            asked.append(self.path)
+            if self.path.endswith("/team"):   # the card reads the directors' thread too, beside it
+                asked.append(self.path)
             status, body = self.answers.get(self.path, (404, {"code": "not_found"}))
             payload = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(status)
@@ -130,4 +131,4 @@ def test_no_card_says_anyone_may_be_called(server):
 
 def test_no_mid_turn_note_asks_for_it(server):
     register_run(LEAD, agent="main")
-    assert SAID not in server.card(mid_turn=True) and not [path for path in server.asked if "/team" in path]
+    assert SAID not in server.card(mid_turn=True) and server.asked == []
