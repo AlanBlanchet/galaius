@@ -80,7 +80,7 @@ def _watch(node: pytest.Item | pytest.Collector) -> None:
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
     """The limit of a test (pytest-timeout) is a Python thread: it says nothing while native code keeps the interpreter lock, and is dropped as
-    soon as a test raises. 2026-12-28 and 29: Windows runners' test processes answered nothing for 12 to 18 minutes and it said nothing."""
+    soon as a test raises (its teardown and its second try have none)."""
     if fault_handler_stderr_fd_key in config.stash:   # absent under `-p no:faulthandler`
         config.stash[_GUARD] = StuckGuard(config.stash[fault_handler_stderr_fd_key], ends="CI" in os.environ)
         config.stash[_GUARD].install()
