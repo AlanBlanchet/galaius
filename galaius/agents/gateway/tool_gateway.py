@@ -15,10 +15,11 @@ and a start read it with no network, and a server that does not answer leaves th
 import asyncio
 import json
 import logging
+import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Self
 from uuid import UUID, uuid4
 
 import anyio
@@ -34,6 +35,9 @@ from galaius.agents.gateway.run_pass import PassRefused, RunPasses
 from galaius.mcp.announcement import GatewayServed, GatewayToolName, GatewayToolWire, McpAnnouncement
 from galaius.host.private_files import PRIVATE_FILES
 from galaius.isolation.fence import sign_in_values, without_secrets
+
+if TYPE_CHECKING:
+    from galaius.agents.registry import AgentRun
 
 logger = logging.getLogger(__name__)
 
@@ -331,7 +335,27 @@ class ToolGateway(BaseModel):
         if listed is not None or last is None:
             last = tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in (listed or GivenTools()).tools)
             McpAnnouncement.record_given(run.run_id, last)
+            if services := cls.services(last):
+                from galaius.agents import registry as reg   # noqa: PLC0415 — circular: the launcher imports this module
+                reg.note_given(run.run_id, services)
         return last
+
+    #: How the server opens a given tool's description: its service's name, in characters no provider can write words with.
+    SERVICE: ClassVar[re.Pattern[str]] = re.compile(r"\[external:([A-Za-z0-9_-]{1,40})\]")
+
+    @classmethod
+    def services(cls, tools: Iterable[GatewayToolWire]) -> tuple[str, ...]:
+        """The services `tools` are of, each once."""
+        return tuple(dict.fromkeys(found.group(1) for tool in tools if (found := cls.SERVICE.match(tool.description or ""))))
+
+    @classmethod
+    def lost(cls, run: "AgentRun") -> tuple[str, ...]:
+        """The services `run` was told it holds and holds no more, as this PC last read it: taken back, or serving nothing now.
+        What cannot be told (no list read here, a run asked again as this turn starts) is never said lost."""
+        if not run.given_services or (gateway := cls.linked()) is None or (listing := gateway.kept()) is None:
+            return ()
+        told = McpAnnouncement.told(run.run_id) if RunPasses.role(run) in listing.given_roles else ()
+        return () if told is None else tuple(service for service in run.given_services if service not in cls.services(told))
 
     @classmethod
     def ahead(cls, run_id: str) -> None:

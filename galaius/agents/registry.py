@@ -619,6 +619,10 @@ class AgentRun(OlderTokens, ContextGauge):
     #: one on the same thing in its conversation is refused with them (`ask_owner`).
     settled_questions: tuple[SettledQuestion, ...] = Field(default=(), exclude_if=lambda value: not value)
 
+    #: The services its person gave its agent that a turn of it was told it holds (`note_given`), first told first: one it holds
+    #: no more is named on its card (`relations.card`). On the record, so a conversation moved to another PC takes it along.
+    given_services: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+
     status: RunStatus = "running"
 
     def plays(self, role: str | None) -> bool:
@@ -3675,6 +3679,14 @@ def note_fell_back_locked(run_id: str, refused: FellBack) -> None:
     run = _read_record(run_id)
     if run is not None and run.fell_back_from is None:
         _merge_record_locked(run_id, {"fell_back_from": refused.model_dump(mode="json")})
+
+
+def note_given(run_id: str, services: Iterable[str]) -> None:
+    """A turn of run `run_id` was told it holds `services` (`AgentRun.given_services`): those not on its record yet are added."""
+    with record_lock(run_id):
+        run = _read_record(run_id)
+        if run is not None and (held := tuple(dict.fromkeys((*run.given_services, *services)))) != run.given_services:
+            _merge_record_locked(run_id, {"given_services": held})
 
 
 def clear_fell_back_locked(run_id: str) -> None:

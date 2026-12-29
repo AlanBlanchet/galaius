@@ -19,6 +19,8 @@ from mcp.server.fastmcp.exceptions import ToolError
 from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius import mcp_relay
+from galaius.agents import registry as reg
+from galaius.agents.catalog import relations
 from galaius.agents.gateway import outgoing, tool_gateway
 from galaius.agents.gateway.run_pass import RunPasses
 from galaius.agents.gateway.tool_gateway import AgentToolList, GatewayTool, GivenTools, ServedGateway, ToolGateway
@@ -500,3 +502,39 @@ def test_a_call_of_a_service_s_tool_names_itself_and_no_other_call_does(linked) 
             asyncio.run(ServedGateway(listing=GIVING).call_given(name, {"query": "undo"}))
     first, second, plain = (json.loads(body) for _, body in server.posted)
     assert UUID(first["call_id"]) != UUID(second["call_id"]) and "call_id" not in plain
+
+
+def _made(service: str, tool: str = "make") -> GatewayToolWire:
+    return GatewayToolWire(name=f"ext__x_{service}__{tool}", description=f"[external:{service}] Makes it.", inputSchema={"type": "object"})
+
+
+@pytest.mark.parametrize("listed, now, roles, said", [
+    ((_made("shapes"),), (), (), "shapes"),                                       # the role's last gift taken back: nothing is asked for it any more
+    ((_made("shapes"),), (), ("director",), "shapes"),                            # taken back here, kept on another project
+    ((_made("shapes"), _made("maps")), (_made("maps"),), ("director",), "shapes"),   # one of two, or a service that stopped answering
+    ((_made("shapes"),), (_made("shapes"),), ("director",), None),                # held still
+    ((_made("shapes"),), None, ("director",), None),                              # not told now: never said lost on a guess
+    ((), (), (), None),                                                           # never had one
+    ((), (), ("director",), None),                                                # its role holds one on another project alone
+])
+def test_the_card_of_a_run_names_the_service_it_holds_no_more_until_it_is_given_back(linked, monkeypatch, tmp_path, listed, now, roles, said) -> None:
+    """2026-12-29, a real run: its tools taken back between two messages, it wrote a script and announced a file that « will be ready »."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    gifts = {HIS: tuple(GatewayTool(name=tool.name, server_id="s", tool="make", description=tool.description, input_schema=tool.inputSchema) for tool in listed)}
+    server = Server(gifts)
+    linked(server)
+    monkeypatch.setattr(ToolGateway, "kept", lambda self, revision=None: AgentToolList(given_roles=("director",) if listed else roles))
+    reg.register(run_id=HIS, pid=999999, provider="claude", name="w", task="t", agent="director")
+    ToolGateway.tell(HIS)   # the turn that listed them
+    assert "No longer yours" not in relations.card(reg.get_run(HIS))
+
+    monkeypatch.setattr(ToolGateway, "kept", lambda self, revision=None: AgentToolList(given_roles=roles))
+    McpAnnouncement.forget_given(HIS)
+    if now is not None:
+        McpAnnouncement.record_given(HIS, now)
+    card = relations.card(reg.get_run(HIS))
+    assert (f"No longer yours to use: {said} " in card) if said else ("No longer yours" not in card)
+    assert relations.card(reg.get_run(HIS)) == card, "said on every turn that starts without it, a turn started twice included"
+    McpAnnouncement.record_given(HIS, listed)
+    monkeypatch.setattr(ToolGateway, "kept", lambda self, revision=None: AgentToolList(given_roles=("director",)))
+    assert "No longer yours" not in relations.card(reg.get_run(HIS)), "given back"
