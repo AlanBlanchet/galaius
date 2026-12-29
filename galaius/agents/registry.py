@@ -2554,6 +2554,10 @@ class QuestionRefused(ValueError):
     """Why a run may not put a question to the owner now (`ask_owner`)."""
 
 
+class AlreadyPut(QuestionRefused):
+    """The same thing was put to him in this conversation already."""
+
+
 #: How many answered or withdrawn questions one run's record keeps (`AgentRun.settled_questions`).
 SETTLED_QUESTIONS_MAX = 20
 
@@ -2620,11 +2624,12 @@ def already_put(put: OwnerQuestion | SettledQuestion) -> str:
     return f"already asked and answered in this conversation: {put.answer}. Act on that answer"
 
 
-def may_ask(run_id: str, question: OwnerQuestion) -> AgentRun:
+def may_ask(run_id: str, question: OwnerQuestion, *, again_after: float = math.inf) -> AgentRun:
     """The record of run `run_id`, which may put `question` to the owner. Raises QuestionRefused for a run that is not its
     conversation's coordinator (another run launched it: it asks its coordinator instead), for the same thing already put in its
     conversation by any run of it, waiting, answered or withdrawn (owner 2026-12-21: one question put five times in two hours by
-    five runs) unless it is a news bringing a file or an explanation that one did not have, or for one already holding `OPEN_MAX` unanswered questions."""
+    five runs) unless it is a news bringing a file or an explanation that one did not have, or for one already holding `OPEN_MAX` unanswered questions.
+    `again_after`: the same thing put longer ago than that (s) is put again: it happened again (`turns.held_card`)."""
     run = get_run(run_id)
     if run is None:
         raise QuestionRefused(f"no agent run {run_id!r}")
@@ -2633,18 +2638,18 @@ def may_ask(run_id: str, question: OwnerQuestion) -> AgentRun:
                               "and keep working on everything that does not depend on it")
     for _holder, put in reversed(questions_put(run_id)):
         earlier = put.question if isinstance(put, SettledQuestion) else put
-        if question.same_thing(earlier) and not question.brings_more(earlier):
-            raise QuestionRefused(already_put(put))
+        if question.same_thing(earlier) and not question.brings_more(earlier) and question.at - earlier.at < again_after:
+            raise AlreadyPut(already_put(put))
     if not question.news and sum(not item.news for item in run.asking) >= OPEN_MAX:
         raise QuestionRefused(f"{OPEN_MAX} questions already wait for the owner: decide this one yourself, or wait for an answer")
     return run
 
 
-def ask_owner(run_id: str, question: OwnerQuestion) -> AgentRun:
+def ask_owner(run_id: str, question: OwnerQuestion, *, again_after: float = math.inf) -> AgentRun:
     """Post `question` on run `run_id` for the owner, never waiting on it; QuestionRefused when it may not (`may_ask`). A news told
     again with a file or an explanation it did not have takes the place of the one still waiting, whichever run of the conversation holds it."""
     with record_lock(run_id):   # two calls at once never post the same thing twice
-        run = may_ask(run_id, question)
+        run = may_ask(run_id, question, again_after=again_after)
         held = [item for item in run.asking if not question.same_thing(item)]
         if question.news:  # news never blocks a question: past OPEN_MAX news items, the oldest leaves
             news = [item for item in held if item.news]

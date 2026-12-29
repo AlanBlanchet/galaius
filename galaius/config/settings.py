@@ -501,6 +501,9 @@ class Config(BaseSettings):
     # How long a run may wait in the spawn line, held by a pause (memory, usage limit), before the run that asked it is told once,
     # with the holders named (`galaius.agents.spawn_line.SpawnLine.report_slow`).
     agent_pause_notice_minutes: Annotated[float, Field(gt=0)] = 10.0
+    # How long the agents of a conversation may wait there before the person whose conversation it is gets one card about it
+    # (`galaius.agents.turns.held_card`), whether or not an agent of it is at work. 0: never.
+    owner_pause_notice_minutes: Annotated[float, Field(ge=0)] = 30.0
     agent_memory_max_percent: Annotated[int, Field(ge=1, le=100)] = 45
     agent_run_memory_max_percent: Annotated[int, Field(ge=1, le=100)] = 20
     # The agents' kernel soft limit (`MemoryHigh`), a share of RAM: past it their pages are reclaimed and they slow down,

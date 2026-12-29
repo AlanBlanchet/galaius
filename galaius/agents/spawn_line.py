@@ -71,7 +71,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.agents import messaging
 from galaius.agents import agent_queue
-from galaius.agents.turns import parking
+from galaius.agents.turns import held_card, parking
 from galaius.agents.turns.deciding import Host
 from galaius.agents.spawn_wait import POLL_SECONDS, YIELDED, published, verdict
 from galaius.agents.catalog import relations
@@ -1046,6 +1046,8 @@ class Place(Held):
     told: bool = False
     #: Its asker was told it has waited past `Config.agent_pause_notice_minutes` (`SpawnLine.report_slow`), once.
     warned: bool = False
+    #: The person whose conversation it is was told of the wait (`SpawnLine.tell_held`), or had been shortly before.
+    owner_told: bool = Field(default=False, exclude_if=lambda value: not value)
     #: How many times its holder went away and it was put back in line, in its place, for `SpawnLine.revive` to hold again.
     revivals: int = 0
     #: The runs up its asking chain (`lineage`), read once as it takes its place, outside the line's lock: a priority
@@ -1446,6 +1448,54 @@ class SpawnLine(BaseModel):
             with self._places() as places:
                 places[:] = [place.model_copy(update={"warned": True}) if place.run_id in sent else place for place in places]
         return deliveries
+
+    def tell_held(self, *, now: float | None = None) -> list[str]:
+        """Tell the person, once per conversation of theirs, that its agents have waited here past `Config.owner_pause_notice_minutes`, and
+        why (`held_card`): posted by this computer, no agent's turn needed, since a turn would wait in this same line. The runs whose
+        conversation got its card. A wait for a login he must sign in again has its own notice; a word asked beside someone's work
+        (`Place.yields`), or a note of Galaius's own to an agent, holds no work of his."""
+        moment, after = time.time() if now is None else now, Config().owner_pause_notice_minutes * 60
+        late = {place.run_id: (place, cause) for place in self._places_seen()
+                if after and place.state == "waiting" and not place.yields and moment - place.asked_at >= after and (cause := self._held_by(place)) is not None}
+        if all(place.owner_told for place, _cause in late.values()):
+            return []
+        held: dict[str, tuple[reg.AgentRun, list[Place], list[held_card.Cause]]] = {}
+        told, seen = [], set()
+        for place, cause in late.values():
+            spawn = place.spawn
+            if spawn is None and not self._has_work(place.run_id):
+                continue
+            if (top := held_card.carrier(place.run_id if spawn is None else place.parent_run_id, spawn.session_id if spawn is not None else None)) is None:
+                seen.add(place.run_id)   # no conversation of his shows it: never looked up again
+                continue
+            _top, places, causes = held.setdefault(top.run_id, (top, [], []))
+            places.append(place)
+            causes.append(cause)
+        for top, places, causes in held.values():
+            if all(place.owner_told for place in places):
+                continue
+            try:
+                if held_card.tell(top, causes):
+                    told.append(top.run_id)
+            except reg.QuestionRefused:   # its record took nothing: tried again at the next look
+                continue
+            seen |= {place.run_id for place in places}
+        if seen:
+            with self._places() as line:
+                line[:] = [place.model_copy(update={"owner_told": True}) if place.run_id in seen else place for place in line]
+        return told
+
+    @staticmethod
+    def _held_by(place: Place) -> held_card.Cause | None:
+        """What keeps `place` waiting, as the person is told it; None: nothing he is told here."""
+        reasons = {hold.reason for hold in place.holds}
+        return "memory" if "memory" in reasons else "usage_limit" if "usage_limit" in reasons else "place" if place.queued() else None
+
+    @staticmethod
+    def _has_work(run_id: str) -> bool:
+        """Whether what `run_id`'s next turn waits to read is more than Galaius's own notes to it."""
+        return any(item.state == "pending" and item.sender not in (reg.SPAWN_LOST_SENDER, reg.SILENCE_SENDER, reg.UNDELIVERED_SENDER)
+                   for item in agent_queue.items_seen(run_id))
 
     @staticmethod
     def _slow_sentence(place: Place, now: float) -> str:

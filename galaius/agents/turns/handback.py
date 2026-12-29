@@ -883,6 +883,7 @@ class EndWatch(BaseModel):
             overflow.revive()   # a run placed on another PC whose follower went away is followed again
             deliveries.extend(line.report_lost())
             deliveries.extend(line.report_slow())
+            line.tell_held()   # his card, on his conversation: no agent's turn carries it
             self.line_failed = False
         except Exception:  # never stops the look's own hand-backs; tried again at the next look, reported once while it keeps failing
             if not self.line_failed:
