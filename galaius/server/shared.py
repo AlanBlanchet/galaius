@@ -222,13 +222,15 @@ class Connection:
 
     async def move(self, endpoint: Endpoint | None) -> None:
         """Tell the relay to move to `endpoint` (None: to rest) and run nothing more of it here: only while it is still quiet
-        and holds nothing, decided with no await before `moving` (a request read meanwhile would run twice)."""
-        if self.moving or not self.quiet() or self.holds():
+        and holds nothing, decided with no await before `moving` (a request read meanwhile would run twice). One whose hello is not
+        read yet, or that asks a command, has no session to end: it is told at a later look, if it is still here."""
+        if self.moving or self.inbound is None or not self.quiet() or self.holds():
             return
         self.moving = True
         said = {"method": REST} if endpoint is None else {"method": SWITCH, "params": endpoint.dumped()}
         self.writer.write(json.dumps({"jsonrpc": "2.0", **said}).encode() + b"\n")
-        await self.writer.drain()
+        with suppress(OSError):   # its client has just left: `serve` ends it, and the others here never knew
+            await self.writer.drain()
         await self.inbound.aclose()  # its session ends: nothing it sent later runs here
 
 
@@ -266,29 +268,54 @@ class SharedServer:
     async def run(self) -> None:
         mcp._mcp_server.lifespan = _per_connection  # the server's lifespan runs once, around every connection
         async with _lifespan(mcp):
-            Endpoint.private_folder(str(self.socket))
-            self.socket.unlink(missing_ok=True)
-            listener = await asyncio.start_unix_server(self._accept, path=str(self.socket), limit=LINE_MAX)
-            os.chmod(self.socket, 0o600)
-            bound = self.socket.stat().st_ino
+            listener, bound = await self.listen()
             _log.info("galaius MCP server for %s listening on %s", Runtime.own().label(), self.socket)
             listed(self.store, Runtime.own(), os.getpid())  # as every supervised worker: what garbage collection and the « in use » check read where there is no /proc
+            failed: str | None = None
             try:
                 while not self.done():
                     await asyncio.sleep(self.settings.tick_seconds)
-                    self.checker = self.store.check_releases(self.checker, self.settings.check_claim_seconds)
-                    if not self.replaced:
-                        if self.socket.exists() and self.socket.stat().st_ino != bound:
-                            self.replaced = True
-                            listener.close()
-                        elif self.outgrown():
-                            self.renew()
-                    await self.move_quiet()
+                    try:
+                        await self.look(listener, bound)
+                        failed = None
+                    except Exception as error:   # every agent's tools are served here: a look that fails is tried again at the next
+                        if failed != (failed := repr(error)):
+                            _log.exception("a look at the clients and the runtimes failed")
             finally:
                 listener.close()
-                with suppress(OSError):
-                    if self.socket.stat().st_ino == bound:  # never the socket a newer server bound since
+                if self.listening() == bound:  # never the socket a newer server bound since
+                    with suppress(OSError):
                         self.socket.unlink()
+
+    async def listen(self) -> tuple[asyncio.Server, int]:
+        """Listen on the socket; the listener, and the socket's file as `listening` tells it. Bound beside, then named in one step: another
+        server's socket is replaced with no moment when a client finds none, nor two servers starting together each taking the other's."""
+        Endpoint.private_folder(str(self.socket))
+        beside = self.socket.with_name(f".{os.getpid()}")   # shorter than the name it gets: a socket's path has a length limit
+        beside.unlink(missing_ok=True)
+        listener = await asyncio.start_unix_server(self._accept, path=str(beside), limit=LINE_MAX)
+        os.chmod(beside, 0o600)
+        bound = beside.stat().st_ino
+        beside.replace(self.socket)
+        return listener, bound
+
+    def listening(self) -> int | None:
+        """The file of the socket clients find now; None where there is none."""
+        try:
+            return self.socket.stat().st_ino
+        except FileNotFoundError:
+            return None
+
+    async def look(self, listener: asyncio.Server, bound: int) -> None:
+        """What it does every `tick_seconds`: releases, whether another server took its place or should, and the clients to move."""
+        self.checker = self.store.check_releases(self.checker, self.settings.check_claim_seconds)
+        if not self.replaced:
+            if self.listening() not in (None, bound):
+                self.replaced = True
+                listener.close()
+            elif self.outgrown():
+                self.renew()
+        await self.move_quiet()
 
     def outdated(self) -> bool:
         return self.store.active().path != Runtime.own().path

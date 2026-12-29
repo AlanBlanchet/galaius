@@ -1,6 +1,7 @@
 """One galaius MCP server per computer: relays (`galaius.mcp_relay`) of different callers share it,
 each served as its own caller; a relay outlives its server; a server of an older runtime leaves."""
 
+import asyncio
 import json
 import os
 import shutil
@@ -12,12 +13,14 @@ import tempfile
 import time
 from pathlib import Path
 
+import anyio
 import pytest
 
 import galaius
 import galaius.mcp_relay as relay_module
 from galaius.mcp.announcement import GatewayServed, GatewayToolWire, McpAnnouncement
 from galaius.mcp.endpoint import SharedEndpoint
+from galaius.server.shared import Connection, SharedServer, SharedServerSettings
 from tests.support.child_site import isolated_module
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="shared MCP server: Unix sockets")
@@ -86,7 +89,9 @@ class Client:
         return answer
 
     def tool(self, name: str, **arguments) -> str:
-        return self.call("tools/call", {"name": name, "arguments": arguments})["result"]["content"][0]["text"]
+        answer = self.call("tools/call", {"name": name, "arguments": arguments})
+        assert "result" in answer, answer
+        return answer["result"]["content"][0]["text"]
 
     def close(self) -> None:
         self.process.stdin.close()
@@ -112,12 +117,21 @@ def endpoint(tmp_path, monkeypatch, relay):
         yield {**native.dumped(), "start": [str(FRONT), "mcp", "serve", native.start[-1]], "python": python}
     else:
         yield python
-    subprocess.run(["pkill", "-f", f"(galaius.server.shared|mcp serve) .*{socket}"], check=False)
+    ours, deadline = f"(galaius.server.shared|mcp serve) .*{socket}", time.time() + 10
+    subprocess.run(["pkill", "-f", ours], check=False)
+    while subprocess.run(["pgrep", "-f", ours], stdout=subprocess.DEVNULL).returncode == 0:   # one still ending writes in the folder being removed
+        if time.time() > deadline:
+            subprocess.run(["pkill", "-KILL", "-f", ours], check=False)
+            break
+        time.sleep(0.1)
+    if (log := tmp_path / "server.log").exists():
+        print(f"the servers of this scene said:\n{log.read_text(errors='replace')[-6000:]}")   # shown by pytest where the scene failed
 
 
 def serve(endpoint: dict, **environment: str) -> subprocess.Popen:
     """The endpoint's server started here (a relay starts one with the user's environment only), listening."""
-    server = subprocess.Popen(endpoint["start"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={**os.environ, **environment})
+    with open(endpoint["log"], "ab") as log:   # where one a relay starts writes too: why it ended is read there
+        server = subprocess.Popen(endpoint["start"], stdout=log, stderr=log, env={**os.environ, **environment})
     deadline = time.time() + 60
     while not Path(endpoint["socket"]).exists() and time.time() < deadline:
         time.sleep(0.1)
@@ -392,7 +406,9 @@ def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits
     monkeypatch.setenv("HOME", str(tmp_path))
     (tmp_path / ".galaius").mkdir(exist_ok=True)
     (tmp_path / ".galaius" / "config.env").write_text(f"GALAIUS_NATIVE_MCP_RELAY={asked}\n")
+    asked_at = time.time()
     first = serve(endpoint, GALAIUS_SHARED_MCP_RETIRE_MB="1", GALAIUS_SHARED_MCP_START_SECONDS="6", GALAIUS_SHARED_MCP_OUTDATED_SECONDS="1")
+    start = time.time() - asked_at   # what a call would wait for a server to start, on this computer as busy as it is now
     client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
     try:
         client.start()
@@ -406,10 +422,57 @@ def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits
             time.sleep(0.2)
         first.poll()   # collected: a zombie still reads as running
         assert (grown not in servers(endpoint)) is (asked == "true"), "only where the native relay is asked for"
-        assert client.tool("agent_list").startswith("Session conversation-a:") and slowest < 5, slowest
+        assert client.tool("agent_list").startswith("Session conversation-a:") and slowest < max(5, start), (slowest, start)
     finally:
         client.close()
         first.kill()
+
+
+def test_a_client_leaving_or_not_yet_known_as_the_server_hands_over_costs_the_others_nothing(tmp_path, monkeypatch):
+    """The server that every agent's tools come from never ends on one client: 2026-12-29, one that left, then one that had said nothing yet, as the
+    handover reached it, ended it with the calls of all the others in it."""
+    monkeypatch.setenv("GALAIUS_RUNTIMES", str(tmp_path / "runtimes"))
+    server = SharedServer(tmp_path / "mcp.sock", SharedServerSettings())
+    server.replaced = True
+
+    async def scene() -> tuple[list[bytes], list[bool]]:
+        accepted: asyncio.Queue[Connection] = asyncio.Queue()
+        await asyncio.start_unix_server(lambda reader, writer: accepted.put_nowait(Connection(reader, writer, server.store)), path=str(tmp_path / "a.sock"))
+        ends, held = [], []
+        for _ in range(3):
+            ends.append(await asyncio.open_unix_connection(str(tmp_path / "a.sock")))
+            held.append(await accepted.get())
+        left, unknown, quiet = held
+        for known in (left, quiet):
+            known.inbound = anyio.create_memory_object_stream(0)[0]
+        left.writer.transport.abort()   # its client is gone, its session not ended yet
+        await asyncio.sleep(0.05)
+        for first in held:   # whichever comes first: `connections` has no order
+            server.connections = {first}
+            await server.move_quiet()
+        for connection in held:
+            connection.writer.close()
+        return [await end[0].read() for end in ends], [connection.moving for connection in held]
+
+    said, moving = asyncio.run(scene())
+    assert json.loads(said[2])["method"] == relay_module.SWITCH and said[1] == b"", "a client whose hello is not read yet is told at a later look"
+    assert moving == [True, False, True]
+
+
+def test_a_look_that_fails_is_said_and_the_server_goes_on(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("GALAIUS_RUNTIMES", str(tmp_path / "runtimes"))
+    server = SharedServer(tmp_path / "s" / "mcp.sock", SharedServerSettings(tick_seconds=0.01, idle_seconds=0.3))
+    looks = []
+
+    async def failing() -> None:
+        looks.append(1)
+        raise RuntimeError("one look failed")
+
+    monkeypatch.setattr(server, "move_quiet", failing)
+    monkeypatch.setattr(type(server.store), "check_releases", lambda store, checker, claim: checker)
+    asyncio.run(server.run())
+    assert len(looks) > 1 and caplog.text.count("RuntimeError: one look failed") == 1, "said once, not at every look"
+    assert not server.socket.exists() and not list(server.socket.parent.iterdir())
 
 
 def test_a_client_leaving_closes_its_own_browser_session_only(endpoint, tmp_path):
