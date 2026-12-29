@@ -1073,6 +1073,10 @@ class Place(Held):
     #: Of a project that goes last here, as of the last look (`SpawnLine._gives_way`): every place that does not starts before it.
     gives_way: bool = Field(default=False, exclude_if=lambda value: not value)
 
+    #: Its holder knows that a conversation left out goes first (`SpawnLine._left_out`): one held by an older galaius keeps its rank. It
+    #: would wait on another head, which waits on it: 2026-12-29, an update under a full line, no start for six minutes, three places free.
+    knows_turns: bool = Field(default=False, exclude_if=lambda value: not value)
+
     def works_for(self, projects: frozenset[str]) -> bool:
         """Whether its folder has one of these names or is inside a folder that has (a worktree kept under its project's)."""
         return not projects.isdisjoint(Path(self.spawn.cwd if self.spawn is not None else self.folder).parts)
@@ -1453,7 +1457,7 @@ class SpawnLine(BaseModel):
         at_work = self._at_work(places, self._live(_seen(PLACE_RULES.aside_state, Aside)))
         working = {top(run_id) for run_id in at_work.taken} | set(at_work.aside)
         left = sorted((own for run_id, own in asked.items() if run_id not in working), key=lambda own: min(place.asked_at for place in own))
-        return [own[0].run_id for own in left]
+        return [own[0].run_id for own in left if own[0].knows_turns]
 
     def _gives_way(self, place: Place, now: float) -> bool:
         """Whether `place`, waiting, is of a project that goes last here: never past `last_max_minutes`, nor a turn the person's own
@@ -1829,7 +1833,7 @@ class SpawnLine(BaseModel):
         with self._places() as places:
             if (refused := spawn.relation_refusal(places, gone)) is not None:
                 raise RelationRefused(refused)
-            place = Place(run_id=run_id, asked_at=time.time(), state="waiting", holder=me, holder_started=process_started(me),
+            place = Place(run_id=run_id, asked_at=time.time(), state="waiting", knows_turns=True, holder=me, holder_started=process_started(me),
                           parent_run_id=spawn.parent_run_id, spawn=spawn, role=role, lineage=served, yields=spawn.yields)
             place, index = self._put(places, place)
             ahead = sum(other.queued() for other in places[:index])
@@ -1966,7 +1970,7 @@ class SpawnLine(BaseModel):
                 places.remove(place)
             ahead = sum(other.queued() for other in places)
             me = os.getpid()
-            places.append(Place(run_id=run_id, asked_at=place.asked_at if place is not None else time.time(), state="waiting", holder=me,
+            places.append(Place(run_id=run_id, asked_at=place.asked_at if place is not None else time.time(), state="waiting", knows_turns=True, holder=me,
                                 holder_started=process_started(me), parent_run_id=spawn.parent_run_id, spawn=spawn, said=said, holds=holds,
                                 role=place.role if place is not None else spawn._role_name(),
                                 lineage=place.lineage if place is not None else (), yields=spawn.yields))
@@ -2146,7 +2150,7 @@ class SpawnLine(BaseModel):
             if place is None or place.state == "failed":
                 if place is not None:
                     places.remove(place)
-                place = Place(run_id=run.run_id, asked_at=time.time(), state="waiting", holder=me,
+                place = Place(run_id=run.run_id, asked_at=time.time(), state="waiting", knows_turns=True, holder=me,
                               holder_started=process_started(me), parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by), folder=run.cwd,
                               yields=self._beside(agent_queue.items_locked(run.run_id)))
                 place, _ = self._put(places, place)
@@ -2232,7 +2236,7 @@ class SpawnLine(BaseModel):
                 return None if place.state == "starting" else self._said(places, place)
             if (memory := self._memory_hold()) is not None:   # past it no turn starts, whatever the line
                 return memory.line()
-            joining = Place(run_id=run_id, asked_at=time.time(), state="waiting", holder=0, holder_started=None,
+            joining = Place(run_id=run_id, asked_at=time.time(), state="waiting", knows_turns=True, holder=0, holder_started=None,
                             parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by), folder=run.cwd)
             line = list(places)
             joining, index = self._put(line, joining)

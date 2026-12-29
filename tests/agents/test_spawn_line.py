@@ -1503,6 +1503,21 @@ def test_a_conversation_with_nobody_at_work_takes_the_next_place_whatever_the_ra
     assert _queued(line)[:2] == [asked[game, 2], asked[shop, 1]], "the first one's conversation has its run at work now"
 
 
+def test_a_run_an_older_galaius_holds_keeps_its_rank_and_the_line_goes_on(at_work, started):
+    """2026-12-29, an update under a full line: the older holder waited on the ranks' head, that one on the run left out. None started."""
+    line = _last(limit=1)
+    shop, game = _conversation("shop"), _conversation("game")
+    busy = at_work("busy", parent_run_id=shop)
+    first, left_out = line.enter(_of("/dev/shop", parent=shop)).run_id, line.enter(_of("/dev/game", parent=game)).run_id
+    assert _queued(line) == [left_out, first]
+    with line._places() as places:   # as a galaius that does not know the rule wrote it
+        places[:] = sorted((place.model_copy(update={"knows_turns": place.knows_turns and place.run_id != left_out}) for place in places),
+                           key=lambda place: place.run_id == left_out)
+    assert _queued(line) == [first, left_out]
+    _free(busy)
+    assert line._turn(first).state == "starting"
+
+
 def test_his_own_conversation_answering_him_alone_has_none_of_its_agents_at_work(at_work, started, monkeypatch):
     """The conversation he talks to is never counted: it at work serves none of the agents it waits for."""
     monkeypatch.setattr(SpawnLine, "_owners", staticmethod(lambda: frozenset({"game"})))
