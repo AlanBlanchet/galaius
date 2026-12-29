@@ -9,6 +9,12 @@ const TOGETHER: Duration = Duration::from_secs(60);
 const AGAIN: usize = 3;
 /// How many times that card itself may end before the app ends too, rather than stay empty.
 const CARDS: usize = 3;
+/// How long a page that answers nothing more is left to answer again, before its process is ended as one that ended by
+/// itself is: the page comes back.
+pub const HUNG: Duration = Duration::from_secs(20);
+/// How often a page whose web view says nothing of it is asked whether it still answers (Linux), while its window shows.
+#[cfg(target_os = "linux")]
+pub const ASKS: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
@@ -39,6 +45,22 @@ impl Ended {
     /// He pressed to try again: counted from none.
     pub fn forget(&mut self) {
         self.0.clear();
+    }
+}
+
+/// A page that answers nothing more, where the web view only says so again and again for as long as it lasts (WebView2).
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+pub struct Hung(Option<(Instant, Instant)>);
+
+#[cfg(any(windows, test))]
+impl Hung {
+    /// The web view said at `now` that the page does not answer: whether it has not for `HUNG` on end. Said again only
+    /// after `HUNG`, it had answered in between.
+    pub fn said(&mut self, now: Instant) -> bool {
+        let since = self.0.filter(|(_, last)| now.duration_since(*last) < HUNG).map_or(now, |(since, _)| since);
+        self.0 = (now.duration_since(since) < HUNG).then_some((since, now));
+        self.0.is_none()
     }
 }
 
@@ -74,6 +96,17 @@ mod tests {
         assert_eq!(ended.next(at(7)), Next::Page);
         // Hours apart, each one brings the page back.
         assert_eq!([4_000, 8_000, 12_000, 16_000].map(|second| ended.next(at(second))), [Next::Page, Next::Page, Next::Page, Next::Page]);
+    }
+
+    #[test]
+    fn a_page_that_answers_nothing_more_is_ended_once_it_has_lasted_and_one_that_answered_in_between_is_left() {
+        let (mut hung, start) = (Hung::default(), Instant::now());
+        let at = |seconds| start + Duration::from_secs(seconds);
+        // Said every few seconds while it lasts: ended once, at `HUNG`, then counted from none.
+        assert_eq!([0, 5, 10, 15, 20, 25].map(|second| hung.said(at(second))), [false, false, false, false, true, false]);
+        // It answered for longer than `HUNG` in between: each of these is a first word.
+        assert_eq!([100, 200, 300].map(|second| hung.said(at(second))), [false, false, false]);
+        assert_eq!([305, 310, 315, 320].map(|second| hung.said(at(second))), [false, false, false, true]);
     }
 
     #[cfg(target_os = "linux")]
