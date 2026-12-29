@@ -6,6 +6,11 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- An agent's answer always reaches the conversation that asked for it. A conversation could stay silent though the agents it waited on had finished:
+  an answer was held for as long as an agent its writer had asked something earlier still worked, and one whose end was written a few seconds late was
+  never handed at all. An answer to a new question now goes at once, and what its writer concludes later goes too. Every five minutes, any answer
+  still owed to a conversation you talk to is handed to it, however long ago it ended, each one once. One too old to wake an agent is written in the
+  log and said in that agent's conversation.
 - An agent no longer deletes a whole project by a shell command, whichever program it runs on (Claude Code, Codex, a model on your key), in your
   editor's Claude Code sessions too. A command that deletes a project's folder, the home folder or a folder holding projects is refused: the agent asks
   you first, and once you agree it uses the trash, which gives the folder back. It never empties the trash. What is inside a project, build outputs,

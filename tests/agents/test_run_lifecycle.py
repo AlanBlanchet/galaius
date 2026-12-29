@@ -209,7 +209,7 @@ def test_a_report_ending_after_its_askers_hand_back_expired_still_reaches_it_and
     and every later look asked again (29 refusals logged over a week)."""
     queue, clock = _Queue(monkeypatch), [1_000.0]
     monkeypatch.setattr(handback, "time", SimpleNamespace(time=lambda: clock[0]))
-    _ended_run("lead", 1_000.0, agent="main")
+    _ended_run("lead", 1_000.0, agent="tech-lead")   # an agent: a conversation the person talks to is handed however late (`test_owed_reports`)
     _ended_run("critic-1", 1_010.0, said="FAIL: a stray scrollbar.", agent="visual-critic", parent_run_id="lead")
     clock[0] = 1_020.0
     assert [delivery.state for delivery in handback.hand_back("critic-1")] == ["queued"]
@@ -433,6 +433,7 @@ def test_second_report_ends_while_first_pending_then_first_expires(monkeypatch):
 
 def test_expired_handback_asker_resumed_by_a_person_since(monkeypatch):
     queue, clock = _first_hand_back(monkeypatch)
+    reg._merge_record_locked("lead", {"agent": "tech-lead"})   # an agent: a conversation the person talks to is handed however late
     queue.expire()
     clock[0] = 1_010.0 + 3 * 3600
     assert handback.hand_back("critic-1") == []

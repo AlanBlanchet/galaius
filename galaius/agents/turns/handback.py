@@ -281,8 +281,8 @@ class Asked(BaseModel):
         """`run`'s work has not ended for the runs it answers: it is on a turn or has one queued (`_pending`), a cut stopped
         it and it resumes by itself (`registry.self_resuming`), an agent it asked has no record yet (`unstarted_of`), or an
         agent that owes it its report is coming itself, however far below. What it said meanwhile is interim (« dispatched
-        the tester; waiting »); its final report comes once they ended. Each run's own state is read once per look, runs
-        asking each other in a circle included (`_settle`)."""
+        the tester; waiting »); its final report comes once they ended. Never an agent whose work was under way when `run` last
+        reported (`_apart`). Each run's own state is read once per look, runs asking each other in a circle included (`_settle`)."""
         if run.run_id not in self._coming:
             self._settle(run)
         return self._coming[run.run_id]
@@ -306,8 +306,9 @@ class Asked(BaseModel):
                 coming.append(run.run_id)
             elif known is None:
                 for agent in self.answering(run.run_id):
-                    owes.setdefault(agent.run_id, []).append(run.run_id)
-                    todo.append(agent)
+                    if not self._apart(run, agent):
+                        owes.setdefault(agent.run_id, []).append(run.run_id)
+                        todo.append(agent)
         settled = set(coming)
         while coming:
             for asker in owes.get(coming.pop(), ()):
@@ -315,6 +316,34 @@ class Asked(BaseModel):
                     settled.add(asker)
                     coming.append(asker)
         self._coming.update((run_id, run_id in settled) for run_id in reached)
+
+    def _apart(self, run: reg.AgentRun, agent: reg.AgentRun) -> bool:
+        """What `run` is asked now does not wait on `agent`: every run still waiting on `run` was given a report of it since it
+        asked `agent`, then asked it something new. 2026-12-28: a director's answer to its coordinator's new ask was held all day by
+        an agent it had asked the day before, at work for others; the person read « just stopped ». What `run` says once that agent
+        reported reaches them too (`relations._went_on`)."""
+        waiting = relations.open_asks(run)
+        asked = next((at for asker, at in relations.open_asks(agent).items() if live(asker) == run.run_id), None)
+        return bool(waiting) and asked is not None and all(relations._reported(run.run_id, to=asker, since=asked) is not None for asker in waiting)
+
+    def left_owed(self, coordinators: Collection[str], since: float) -> list[str]:
+        """The ended runs whose report, from `since` on, no hand-back carried though the run waiting for it could read it now:
+        a conversation the person talks to (a root run of a role of `coordinators`), or an agent whose own report is still to
+        come to one. The newest one per waiting run, the deepest first: what an agent makes of it goes up after. Nothing below a
+        run on a turn is read: its end hands it."""
+        found: dict[str, tuple[int, str]] = {}
+        todo = [(0, run) for run in self.runs.values() if run.parent_run_id is None and run.agent in coordinators and not _never_resumed(run)]
+        seen: set[str] = set()
+        while todo:
+            depth, asker = todo.pop()
+            if asker.run_id in seen or _never_resumed(asker) or live(asker.run_id) != asker.run_id or (_pending(asker) and not reg.resting(asker)):
+                continue
+            seen.add(asker.run_id)
+            agents = list(self.answering(asker.run_id, among=lambda run: run.finished_at is None or run.finished_at >= since))
+            todo.extend((depth + 1, agent) for agent in agents)
+            if ended := [agent for agent in agents if agent.finished_at is not None and not self.coming(agent)]:
+                found[asker.run_id] = depth, max(ended, key=lambda agent: agent.finished_at or 0.0).run_id
+        return [run_id for _, run_id in sorted(found.values(), reverse=True)]
 
     def below(self, run_id: str, agents: Sequence[reg.AgentRun] | None = None) -> list[overflow.Unstarted]:
         """Every agent with no record yet that run `run_id` waits on: its own, and those of each agent coming for it.
@@ -335,6 +364,27 @@ class Asked(BaseModel):
         of its agents (a coordinator's hundreds, at every turn it starts): only one that some run of `at_work` (the runs
         on a turn, which its caller holds) or an agent with no record yet answers, directly or through others, can be. One
         whose own next turn is only queued is not among them: a card names no queued message as work."""
+        above = self._over(at_work)
+        return [agent for agent in self.answering(run_id, among=lambda agent: agent.run_id in above and agent.run_id not in at_work) if self.coming(agent)]
+
+    def going_on(self, run_id: str) -> list[reg.AgentRun]:
+        """The ended agents of run `run_id` whose last report it was given while an agent they had asked before still worked
+        (`_apart`): what they conclude from it still comes to it (`relations._went_on`), though they owe it nothing yet."""
+        above = self._over([run.run_id for run in self.runs.values() if run.status in PLACE_RULES.at_work and run.process_running()])
+        found = []
+        for alias in (run_id, *self.took_over.get(run_id, ())):
+            for run in (self.runs[agent_id] for agent_id in self.by_asker.get(alias, ()) if agent_id in above and agent_id in self.runs):
+                told = None if _pending(run) else relations._reported(run.run_id, to=run_id, since=0.0)
+                if told is not None and told[1].startswith(relations.GOING_ON) and self.rests(run):
+                    found.append(run)
+        return found
+
+    def rests(self, run: reg.AgentRun) -> bool:
+        """An agent of ended `run` still to come (`coming`) will resume it, whether it holds its report meanwhile or not (`_apart`)."""
+        return any(self.coming(agent) for agent in self.answering(run.run_id))
+
+    def _over(self, at_work: Collection[str]) -> set[str]:
+        """The runs of `at_work`, those an agent with no record yet answers, and every run above them."""
         heirs = {before: heir for heir, taken in self.took_over.items() for before in taken}
         above: set[str] = set()
         todo = [*at_work, *(heirs.get(asker, asker) for asker in self.unstarted)]
@@ -344,7 +394,7 @@ class Asked(BaseModel):
             above.add(current)
             if (run := self.runs.get(current)) is not None:
                 todo.extend(heirs.get(asker, asker) for asker in run.askers)
-        return [agent for agent in self.answering(run_id, among=lambda agent: agent.run_id in above and agent.run_id not in at_work) if self.coming(agent)]
+        return above
 
     @classmethod
     def of(cls, records: Sequence[reg.AgentRun], unstarted: Mapping[str, tuple[overflow.Unstarted, ...]] | None = None) -> Self:
@@ -428,6 +478,7 @@ def reporting(run_id: str) -> Reporting:
     with one_read(asked.runs.values()):
         since = relations.handback_since()
         runs = tuple(_agents_answering(run_id, asked, among=lambda run: (run.finished_at or 0.0) >= since or asked.coming(run)))
+        runs = tuple({run.run_id: run for run in (*runs, *asked.going_on(run_id))}.values())
         return Reporting(runs=runs, unstarted=tuple(asked.below(run_id, runs)))
 
 
@@ -440,12 +491,12 @@ def _unstarted(asker: reg.AgentRun) -> agent_queue.QueueItem | None:
                  if item.state == "pending" and item.started_at is None and item.message_id.startswith(HAND_BACK_ID)), None)
 
 
-def _resume(asker_id: str, *, overdue: bool = False, since: float | None = None) -> messaging.Delivery | Later | None:
+def _resume(asker_id: str, *, overdue: bool = False) -> messaging.Delivery | Later | None:
     """Resume run `asker_id` with the reports of the agents that owe it one (`owed`) and have ended: the reports
     alone, its turn opening on where it stands (`relations.card`) and on whose reports they are (`relations.heading`).
 
     Only a run whose own turn ended (`_ENDED_ITS_TURN`, or resting on its answer, `registry.resting`); every report not carried yet (`owed`), whenever its agent
-    ended (`relations.handback_since` on, or `since`): one that ended while it worked was never handed to it. A report
+    ended (`relations.handback_since` on): one that ended while it worked was never handed to it. A report
     goes as soon as it is ready; while other agents of `asker_id` still work it waits for theirs up to `GROUPED_SECONDS`
     (`Later`), never for the last of them. One message per ended turn and newest report (its `message_id`), so every reader
     of the same ending queues it once. An agent still waiting on agents of its own, started or not, is not ended yet
@@ -453,7 +504,7 @@ def _resume(asker_id: str, *, overdue: bool = False, since: float | None = None)
     `asker_id` a turn, its final report comes once they end. 2026-12-27: a director's two agents were in line, with no
     record; its « RUNNING » was handed as its report, and its final one reached nobody.
     A hand-back queued earlier whose dispatcher never started is handed to one again (`_unstarted`), the refusal told when
-    it still cannot start. `overdue`: never dropped as too old (`hand_back`)."""
+    it still cannot start. `overdue`: never dropped as too old (`hand_back`), as one the person waits on (`_awaited`)."""
     asker = reg.get_run(asker_id)
     if asker is None:
         return None
@@ -481,7 +532,7 @@ def _resume(asker_id: str, *, overdue: bool = False, since: float | None = None)
             return Later(at=turn_end + GROUPED_SECONDS)
         agents = list(_agents_answering(asker_id, asked))
         awaited = {run.run_id for run in agents if coming(run)}
-    floor = max(relations.handback_since(), since or 0.0)
+    floor = relations.handback_since()
     ended = [run for run in agents if run.run_id not in awaited and run.finished_at is not None and run.finished_at >= floor]
     if not ended:
         return None
@@ -489,8 +540,17 @@ def _resume(asker_id: str, *, overdue: bool = False, since: float | None = None)
     # Nothing new for longer than a queued message waits (`Config.agent_message_expiry_hours`): an ended run is not woken for an
     # old message (`agent_queue.EXPIRED_ERROR`). 2026-12-01..07: 04e207c3's hand-back of 11-27 had expired, and each later look
     # asked it again, 29 refusals (136 for 33 runs).
-    if not overdue and now - max(turn_end, ended[-1].finished_at or 0.0) > Config().agent_message_expiry_hours * 3600:
-        return None
+    # What the person waits on is handed however late (`owed_since`): 2026-12-28, two directors' reports were still owed to his
+    # conversation the next day. One dropped is written in the log and said to the run it was for, once.
+    newest = ended[-1]
+    if not overdue and now - max(turn_end, newest.finished_at or 0.0) > Config().agent_message_expiry_hours * 3600:
+        recent = [run for run in ended if (run.finished_at or 0.0) >= owed_since()]   # an older one was dropped before this computer said so
+        if not recent or not _awaited(asker):
+            if recent and say_undelivered(newest.run_id, [asker.run_id]):
+                log.warning("the reports of %s are not handed to run %s: the newest ended %.1f h ago, an ended run is not woken for it",
+                            ", ".join(run.run_id[:8] for run in ended), asker.run_id[:8], (now - (newest.finished_at or 0.0)) / 3600)
+            return None
+        ended = recent
     ready = max(turn_end, ended[0].finished_at or 0.0)
     if awaited and now < ready + GROUPED_SECONDS:
         return Later(at=ready + GROUPED_SECONDS)
@@ -498,9 +558,17 @@ def _resume(asker_id: str, *, overdue: bool = False, since: float | None = None)
     # One message per ended turn and newest report's ending: every reader of the same ending queues it once, and a report that ends
     # after that turn's hand-back expired is a message of its own, the same child ending again too (11-27: 8b35f2f3's verdict met
     # 04e207c3's expired one and was refused).
+    with one_read(asked.runs.values()):   # one carried while an agent of its run still works says so: what it concludes then comes too
+        opens = relations.GOING_ON if any(asked.rests(run) for run in ended) else HAND_BACK_ID
+    message_id = f"{opens}{turn_end:.6f}-{newest.run_id}-{newest.finished_at:.6f}"
+    # One that waited in the queue past its hours (this computer off, its login shut) is queued anew for what the person waits on.
+    lost = sum(item.message_id.startswith(message_id) and item.state == "failed" and item.started_at is None and (item.error or "").startswith("expired")
+               for item in agent_queue.items_seen(asker.run_id))
+    if 0 < lost < HAND_BACK_TRIES and _awaited(asker):
+        message_id += f"-{lost}"
     delivery = messaging.deliver_message(
-        asker.run_id, "\n\n".join(report.section() for report in reports), sender=reports[-1].run_id,
-        message_id=f"{HAND_BACK_ID}{turn_end:.6f}-{reports[-1].run_id}-{ended[-1].finished_at:.6f}", only_if_idle=not resting,
+        asker.run_id, "\n\n".join(report.section() for report in reports), sender=newest.run_id,
+        message_id=message_id, only_if_idle=not resting,
         turn=agent_queue.MessageTurn(reports=tuple(report.run_id for report in reports)),
         # Its recipient is the run these reports are owed (`owed`: an ask it made, checked when it asked), never an id the
         # sender names: not held to the newest reporter's conversation. 2026-12-20: that reporter was a role's one run,
@@ -512,7 +580,7 @@ def _resume(asker_id: str, *, overdue: bool = False, since: float | None = None)
     if delivery.repeated and delivery.state == "error":
         # Queued at an earlier look and ended before any turn took it (expired, cancelled): its id answers so for good and no
         # look sends it again, so its reader's conversation says it, once (`say_undelivered`).
-        say_undelivered(reports[-1].run_id, [asker.run_id])
+        say_undelivered(newest.run_id, [asker.run_id])
     if delivery.state != "error":
         # Handed: its asker's own queue says its turn is coming from here on (`registry.AgentRun.report_owed_to`).
         _settled(ended, {asker.run_id} | asked.took_over.get(asker.run_id, frozenset()))
@@ -674,54 +742,47 @@ class _Waiting(BaseModel):
             return cls()
 
 
-#: Where this computer keeps that it handed the reports still owed to the person's own conversations once (`hand_owed_once`).
-_OWED_HANDED = "handback-owed-handed"
-#: How far back that one hand-back reads the reports owed.
+#: From when this computer hands every report still owed to a conversation the person talks to (`owed_since`). Its name is that of
+#: the one hand-back of owed reports earlier versions made: what ended before that one was its own to hand.
+_OWED_SINCE = "handback-owed-handed"
+#: How far back a computer that never kept one starts.
 OWED_HOURS = 24.0
 
 
-def hand_owed_once(*, now: float | None = None) -> list[messaging.Delivery]:
-    """Once per computer (`_OWED_HANDED`): each conversation the person talks to (a root run of a coordinator role,
-    `TurnReviews.coordinators`) whose turn ended gets the reports its agents ended with in the last `OWED_HOURS` and no
-    hand-back carried (`_resume`), however old; no other run does. Marked done only once a pass went through whole: none
-    raised, refused or still gathering its reports; until then the next pass tries again (a look replayed queues nothing
-    twice). 2026-12-18..20: 44 of 89 hand-backs were refused and dropped, among them a critic's verdict its conversation
-    had promised the person."""
-    if reg.shared_state_seen(_OWED_HANDED):
-        return []
-    moment = time.time() if now is None else now
-    since, coordinators = moment - OWED_HOURS * 3600, Config().agent_turn_reviews.coordinators
-    asked = {live(asker) for run in reg._stored_records() if run.finished_at is not None and run.finished_at >= since for asker in run.askers}
-    deliveries: list[messaging.Delivery] = []
-    whole = True
-    for asker_id in sorted(asked):
-        asker = reg.get_run(asker_id)
-        if asker is None or asker.parent_run_id is not None or asker.agent not in coordinators:
-            continue
-        try:
-            handed = _resume(asker_id, overdue=True, since=since)
-        except Exception:  # one unreadable conversation never stops the others
-            log.exception("handing run %s the reports it is still owed failed", asker_id[:8])
-            whole = False
-            continue
-        if isinstance(handed, Later):
-            whole = False
-        elif handed is not None and not handed.repeated:   # one that answers `repeated` is settled: queued, or said undelivered
-            deliveries.append(handed)
-            whole = whole and handed.state != "error"
-    if whole:
-        with reg.shared_state(_OWED_HANDED) as (_raw, write, _keep):
-            write(repr(moment).encode())
-    return deliveries
+def owed_since() -> float:
+    """From when a report still owed to a conversation the person talks to is handed however late (`EndWatch.left_owed`, `_resume`),
+    written once: `OWED_HOURS` before this computer's first look, so taking this up never hands weeks of old reports."""
+    raw = reg.shared_state_seen(_OWED_SINCE)
+    if not raw:
+        with reg.shared_state(_OWED_SINCE) as (raw, write, _keep):
+            if not raw:
+                raw = repr(time.time() - OWED_HOURS * 3600).encode()
+                write(raw)
+    return max(float(raw), relations.handback_since())
 
 
-def say_undelivered(child_id: str, asker_ids: Sequence[str]) -> None:
+def _awaited(run: reg.AgentRun) -> bool:
+    """The person waits on what `run` reads next: it is a conversation they talk to (a root run of a coordinator role,
+    `TurnReviews.coordinators`), or it still owes its report to one, itself or through the runs above it."""
+    coordinators, seen, todo = Config().agent_turn_reviews.coordinators, set[str](), [run]
+    while todo:
+        if (current := todo.pop()).run_id in seen:
+            continue
+        seen.add(current.run_id)
+        if current.parent_run_id is None and current.agent in coordinators:
+            return True
+        todo.extend(above for asker in owed(current) if (above := reg.get_run(live(asker))) is not None)
+    return False
+
+
+def say_undelivered(child_id: str, asker_ids: Sequence[str]) -> list[str]:
     """One line in the conversation of each run of `asker_ids`, said once per ending of run `child_id`: its report could not
     be handed to it, and what brings it (the person's next word there ends a turn, whose end hands every report still owed).
-    No turn of that run is started for it: a line of its transcript alone (`registry.UNDELIVERED_SENDER`)."""
-    child = reg.get_run(child_id)
+    No turn of that run is started for it: a line of its transcript alone (`registry.UNDELIVERED_SENDER`). The runs it was said
+    to, those told before left out."""
+    child, told = reg.get_run(child_id), list[str]()
     if child is None:
-        return
+        return told
     who = named(child.agent, child.community, child.name)
     for asker_id in dict.fromkeys(asker_ids):
         event_id = f"{HAND_BACK_ID}undelivered-{child_id}-{child.finished_at or 0.0:.6f}"
@@ -729,6 +790,8 @@ def say_undelivered(child_id: str, asker_ids: Sequence[str]) -> None:
             continue
         reg.record_message_event(from_run=reg.UNDELIVERED_SENDER, to_run=asker_id, event_id=event_id, fyi=True,
                                  text=f"Le rapport de {who} n'a pas pu être remis à cette conversation. Votre prochain message ici le fera remettre.")
+        told.append(asker_id)
+    return told
 
 
 class EndWatch(BaseModel):
@@ -750,8 +813,8 @@ class EndWatch(BaseModel):
     #: Ended runs whose hand-back gathers the reports arriving with its first one (`Later`), each with when it goes; kept
     #: with the look too.
     grouping: dict[str, float] = Field(default_factory=lambda: _Waiting.kept().grouping)
-    #: When the reports still owed to the person's own conversations were last looked at (`hand_owed_once`: nothing once
-    #: its pass went through): at this watcher's first look, then every `QUEUES_SWEPT_SECONDS` until it did.
+    #: When the reports still owed to the person's own conversations were last looked for (`left_owed`): at this watcher's first
+    #: look, then every `QUEUES_SWEPT_SECONDS`.
     owed_tried: float = 0.0
     #: The spawn line's own look (`SpawnLine.revive`, `report_lost`) raised at the last look: said once, not at every look.
     line_failed: bool = False
@@ -790,17 +853,38 @@ class EndWatch(BaseModel):
         live = frozenset(run.run_id for run in reg.running_runs())
         self.released = frozenset(asker for spawn, asker in self.unstarted.items() if spawn not in unstarted and reg.get_run(spawn) is None) - live
         self.unstarted = unstarted
-        self.owing = {run.run_id: (run.finished_at, run.report_owed_to) for run in records if run.report_owed_to and run.finished_at is not None}
+        named, self.owing = self.owing, {run.run_id: (run.finished_at, run.report_owed_to) for run in records if run.report_owed_to and run.finished_at is not None}
+        # An ending the last look did not read as owed, whatever its time: another process may write it seconds after the moment it
+        # gives. A look falling between the two missed it, and the next one dropped its names untried: the report reached nobody.
+        late = {run_id for run_id, (ended_at, _) in self.owing.items() if named.get(run_id, (None,))[0] != ended_at} - self.failed.keys() - self.grouping.keys()
         recorded = {run.run_id for run in records
                     if run.finished_at is not None and self.looked <= run.finished_at <= now and run.askers}
         again = self.closing & self.owing.keys()   # one whose record names no one any more was handed or works again
         self.closing = frozenset(run_id for run_id in self.owing if run_id not in live
                                  and any(item.state == "running" for item in agent_queue.items_seen(run_id)))
-        fresh = (self.live - live) | (recorded - live) | (again - live) | self.released
+        fresh = (self.live - live) | (recorded - live) | ((again | late) - live) | self.released
         cut = frozenset(run_id for run_id in (self.held | fresh) - live if (run := reg.get_run(run_id)) is not None and reg.self_resuming(run, now=now))
         ended = sorted(fresh | (self.held - live - cut))
         self.live, self.looked, self.held = live, now, cut
         return ended
+
+    def left_owed(self, now: float) -> list[str]:
+        """Every `QUEUES_SWEPT_SECONDS`, whatever a look missed: the runs whose report the person still waits on (`Asked.left_owed`,
+        from `owed_since` on), but for those waiting for their next try or gathering their reports already. Owner 2026-12-29:
+        « Check why the Alan project stoped working like that. It said it had things to do, and just stopped »: his conversation had
+        been owed two directors' reports since the day before, and nothing looked again. One handed is owed no more, so
+        nothing is said twice."""
+        if now - self.owed_tried < QUEUES_SWEPT_SECONDS:
+            return []
+        self.owed_tried = now
+        try:
+            asked = Asked.now()
+            with one_read(asked.runs.values()):
+                left = asked.left_owed(Config().agent_turn_reviews.coordinators, owed_since())
+        except Exception:  # never stops the look's own hand-backs
+            log.exception("reading the reports still owed to the person's conversations failed")
+            return []
+        return [run_id for run_id in left if run_id not in self.failed and run_id not in self.grouping]
 
     def _try_again(self, run_id: str, now: float, *, why: str, raised: BaseException | None = None, askers: Sequence[str] = ()) -> None:
         """Run `run_id`'s hand-back raised or was refused (`why`; to the runs `askers`): tried again after a growing pause
@@ -852,14 +936,9 @@ class EndWatch(BaseModel):
         two. A look replayed queues nothing twice (one message per ended turn, `_resume`)."""
         deliveries: list[messaging.Delivery] = []
         now = time.time()
-        if now - self.owed_tried >= QUEUES_SWEPT_SECONDS:
-            self.owed_tried = now
-            try:
-                deliveries.extend(hand_owed_once(now=now))
-            except Exception:  # never stops the look's own hand-backs
-                log.exception("handing the reports still owed to the person's conversations failed")
+        left = self.left_owed(now)
         due = {run_id for run_id, failure in self.failed.items() if failure.next_at <= now} | {run_id for run_id, at in self.grouping.items() if at <= now}
-        for run_id in sorted(set(self.ended()) | due):
+        for run_id in dict.fromkeys((*left, *sorted(set(self.ended()) | due))):
             self.grouping.pop(run_id, None)
             try:
                 handed = hand_back(run_id, overdue=run_id in self.failed or run_id in self.released)
