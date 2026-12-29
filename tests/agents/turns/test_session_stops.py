@@ -15,7 +15,7 @@ import pytest
 from galaius_core import StopActor
 
 from galaius.hooks import session_stop as session_stop_hook
-from galaius.agents.turns.session_stops import HOOK_MARK, SessionStops
+from galaius.agents.turns.session_stops import HOOK_MARK, SETTINGS_OK, SessionStops
 
 SESSION_ID = uuid4()
 SESSION = str(SESSION_ID)
@@ -190,6 +190,33 @@ def test_settings_that_moved_lose_the_hook_the_new_ones_get(stops, tmp_path):
     assert moved.install() == "written" and moved.installed() and not stops.installed()
     assert HOOK_MARK not in old.read_text()
     assert moved.uninstall() == "written" and not moved.installed()
+
+
+def test_two_links_of_one_computer_each_keep_the_hook_in_their_own_settings(stops, tmp_path, monkeypatch):
+    """Two accounts' links here (one configuration folder each) share the stops' folder: neither's start nor sign-out takes the other's hook
+    out, whichever starts last, also when the only record is the one earlier releases kept for all."""
+    other = SessionStops(folder=stops.folder, settings=tmp_path / "other" / "settings.json", python=stops.python)
+    stops.folder.mkdir()
+    (stops.folder / "installed.record").write_text(json.dumps({"at": 1.0, "settings": str(other.settings)}))
+
+    def start(link: SessionStops) -> None:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(link.settings.parent / "config"))
+        assert link.install() in SETTINGS_OK
+
+    def held(link: SessionStops) -> bool:
+        return HOOK_MARK in link.settings.read_text()
+
+    for link in (stops, other, stops, other, other):
+        start(link)
+        assert link.installed() and held(stops)
+    since = stops.installed_at()
+    start(stops)
+    assert held(other) and stops.installed_at() == since and len(list(stops.folder.glob("*.record"))) == 2
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(other.settings.parent / "config"))
+    assert SessionStops(folder=stops.folder, settings=tmp_path / "any.json").uninstall() == "written"
+    assert not held(other) and held(stops) and stops.script.is_file() and stops.folders_script.is_file(), "the scripts stay for the link still here"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(stops.settings.parent / "config"))
+    assert stops.uninstall() == "written" and list(stops.folder.iterdir()) == []
 
 
 def test_sign_out_edits_the_settings_the_install_edited_whatever_its_shell_says(stops, tmp_path, monkeypatch):
