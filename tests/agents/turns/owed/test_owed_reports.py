@@ -1,5 +1,5 @@
-"""A report still owed to a conversation the person talks to reaches it (`handback.EndWatch`, `handback.Asked`). Owner 2026-12-29:
-« Check why the Alan project stoped working like that. It said it had things to do, and just stopped »: his conversation ended its
+"""A report still owed to a conversation the person talks to reaches it (`handback.EndWatch`, `handback.Asked`). 2026-12-29: a
+person's conversation said it had things to do, then just stopped: it ended its
 turn waiting on two directors; both answered that day, neither answer was handed to it, and nothing looked again."""
 
 import json

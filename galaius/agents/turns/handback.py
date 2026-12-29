@@ -870,8 +870,8 @@ class EndWatch(BaseModel):
 
     def left_owed(self, now: float) -> list[str]:
         """Every `QUEUES_SWEPT_SECONDS`, whatever a look missed: the runs whose report the person still waits on (`Asked.left_owed`,
-        from `owed_since` on), but for those waiting for their next try or gathering their reports already. Owner 2026-12-29:
-        « Check why the Alan project stoped working like that. It said it had things to do, and just stopped »: his conversation had
+        from `owed_since` on), but for those waiting for their next try or gathering their reports already. 2026-12-29:
+        a person's conversation said it had things to do, then just stopped: it had
         been owed two directors' reports since the day before, and nothing looked again. One handed is owed no more, so
         nothing is said twice."""
         if now - self.owed_tried < QUEUES_SWEPT_SECONDS:
