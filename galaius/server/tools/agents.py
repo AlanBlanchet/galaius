@@ -197,8 +197,8 @@ async def agent_spawn(
     project: with `machine`, the project (name or id) the run works on there.
     ask: for the agent heading a conversation, giving a director work on a project: what is asked, in one plain sentence in the language of the
         person's app. It stands in the thread that project's directors share, where he reads it.
-    concerns: with ask, the role of each other director whose own subject this work changes (your card says what each answers for): each is asked
-        its word as the work starts, and it reaches the director who has it as a message. Name none, and the answer lists them.
+    concerns: with ask, the role of each other director in whose subject this work sets or changes something (your card says what each answers for): each is
+        asked its word as the work starts, and it reaches the director who has it as a message. Ordinary work has none: leave it out.
     hard_to_undo: with concerns, only when the work itself spends money ("money"), publishes or sends something outside ("public"), deletes for
         good ("deletion") or changes a client's own file ("client_file"): that director then starts nobody before the others have spoken and
         it said what it decided. A draft, a proposal, a page not published yet can be taken back: leave it out, the work starts at once. It is an order of work and
@@ -590,7 +590,7 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
         its own folder with open_file, on this PC or (machine=...) on another of the person's PCs, where its bytes cross once and count against
         that PC's hourly link limit. Handing a file never lets it read yours.
     ask, concerns, hard_to_undo: new work the agent heading a conversation gives a director this way, exactly as with agent_spawn: one sentence for the thread the
-        project's directors share, and each other director whose own subject it changes. concerns alone: directors you had not named are asked their word on the work this one already
+        project's directors share, and each other director in whose subject it sets or changes something. concerns alone: directors you had not named are asked their word on the work this one already
         has. Leave them out for a precision or an answer.
     machine: the run is on another of the person's PCs (one you placed there with agent_spawn(machine=...)): its PC name or id. The message reaches it
         under a header saying it comes from another agent, never as the person's word. A run placed on a PC cannot write back to the one that placed it:

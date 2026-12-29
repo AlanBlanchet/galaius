@@ -208,9 +208,9 @@ class Ask(BaseModel):
 
     #: Said to the agent heading a conversation that starts a director without it.
     NEEDED: ClassVar[str] = ("say the ask in one sentence for the thread the directors of this project share, where the person reads it, in the language of his app: "
-                             "ask=\"…\" (in a terminal: --ask \"…\"), and each other director whose own subject it changes: concerns=[roles] (--concerns role, repeated)")
+                             "ask=\"…\" (in a terminal: --ask \"…\"), and each other director in whose subject it sets or changes something: concerns=[roles] (--concerns role, repeated)")
     #: Added to the answer of a message it sends a director without it.
-    NEW_WORK: ClassVar[str] = "If this gives new work, send it with ask=\"one sentence\" (--ask) and concerns=[each other director whose own subject it changes] (--concerns): the directors' thread keeps it."
+    NEW_WORK: ClassVar[str] = "If this gives new work, send it with ask=\"one sentence\" (--ask) and concerns=[each other director in whose subject it sets or changes something] (--concerns): the directors' thread keeps it."
 
     @classmethod
     def given(cls, asker: "Asker", policy: "Policy", role: str | None, task: str, ask: str | None, concerns: Sequence[str], hard_to_undo: HardToUndo | None = None, *,
@@ -270,8 +270,8 @@ class Ask(BaseModel):
                    concerned=tuple(dict.fromkeys(each for each in concerns if each not in known)), hard_to_undo=ask.hard_to_undo)
 
     def left_out(self, run_id: str, *, started: bool = True) -> str:
-        """Under the answer of a start or a message that named no other director: who they are, what each answers for, and how one is still asked its
-        word. "" when it named one, or when there is nobody else. `started`: False while run `run_id` waits for its place."""
+        """Under the answer of a start or a message that named no other director: who they are and how one is still asked its word; the card says what
+        each answers for. "" when it named one, or when there is nobody else. `started`: False while run `run_id` waits for its place."""
         if self.concerned:
             return ""
         from galaius.agents.run import load_policy   # noqa: PLC0415 — circular: the launcher starts what carries an ask
@@ -282,9 +282,9 @@ class Ask(BaseModel):
             teams = ()
         if not (others := direction.subjects(load_policy(), HEAD, teams, but=(self.owner,))):
             return ""
-        return (f"\nYou named no other director for entry {self.seq}. What each one answers for:\n{others}\nIf this work changes the subject of one of them, ask its word "
-                f"{'now, the work goes on meanwhile' if started else 'once that run has started'}: agent_send(run_id=\"{run_id}\", message=\"why\", concerns=[\"role\"], fyi=true) "
-                f"(in a terminal: galaius agents send {run_id} \"why\" --concerns role --fyi).")
+        return (f"\nYou named no other director for entry {self.seq}, as for most ordinary work. Should its result set or change something one of them answers for "
+                f"({', '.join(others)}), ask its word {'now, the work goes on meanwhile' if started else 'once that run has started'}: "
+                f"agent_send(run_id=\"{run_id}\", message=\"why\", concerns=[\"role\"], fyi=true) (in a terminal: galaius agents send {run_id} \"why\" --concerns role --fyi).")
 
     @staticmethod
     def _sent(run_id: str, body: dict[str, Any]) -> httpx.Response | None:

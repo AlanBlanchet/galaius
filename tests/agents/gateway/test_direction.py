@@ -335,7 +335,6 @@ def test_every_entry_asks_the_same_rule(asks, monkeypatch, capsys, entry):
 ], ids=["those drawn in the project", "none drawn: the company's", "no team read"])
 def test_what_each_director_answers_for_is_its_own_first_sentence(projects, but, roles):
     """The main agent, 2026-12-29: « never a list written by hand ». One `head` may not start (the legal director here) is not offered."""
-    lines = direction.subjects(_policy(), "main", [ProjectTeam.model_validate(each) for each in projects], but=but).splitlines()
-    assert [line.split(":")[0] for line in lines] == [f"- {role}" for role in roles]
+    subjects = direction.subjects(_policy(), "main", [ProjectTeam.model_validate(each) for each in projects], but=but)
     said = {"finance-director": "MONEY is the ask, e.g. an invoice (v1.2)", "marketing-director": "a page is SHOWN outside"}
-    assert all(line == f"- {role}: {said.get(role, f'Does the {role} work')}" for role, line in zip(roles, lines, strict=True))
+    assert list(subjects.items()) == [(role, said.get(role, f"Does the {role} work")) for role in roles]

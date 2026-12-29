@@ -76,14 +76,14 @@ class Drawing(BaseModel):
             yield tuple(reversed(above.values()))
 
 
-def subjects(policy: Policy, head: str, teams: Sequence[ProjectTeam], but: Iterable[str] = ()) -> str:
-    """What each director role `head` can start answers for, one line each: those drawn in `teams`, else every one of the company; `but` left out.
+def subjects(policy: Policy, head: str, teams: Sequence[ProjectTeam], but: Iterable[str] = ()) -> dict[str, str]:
+    """What each director role `head` can start answers for, by role: those drawn in `teams`, else every one of the company; `but` left out.
     In its own words, the first sentence of its description (its « Use when »): read there, so a director added or rewritten is right here too."""
     chart, drawn = Drawing.chart(policy, head), {agent.role_key for project in teams for agent in project.agents}
     found = {agent.role_key: _subject(agent) for agent in (policy.catalog.snapshot.agents if policy.catalog is not None else ())
              if agent.role_key and agent.role_key != head and (policy.directs(agent.role_key) or chart.leads(agent.role_key)) and policy.answers(agent.role_key, head)}
     here = {role: said for role, said in found.items() if role in drawn} or found
-    return "\n".join(f"- {role}: {said}" for role, said in here.items() if role not in set(but))
+    return {role: said for role, said in here.items() if role not in set(but)}
 
 
 #: The longest line `subjects` gives one director.

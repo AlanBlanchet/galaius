@@ -287,22 +287,22 @@ def test_who_was_left_out_is_said_and_added_in_one_call_while_the_work_runs(thre
         return commands.send(OWNER, message, **more).out
     assert "ERROR" in send("Money too", concerns=("finance-director",)) and not said, "no ask to add it to"
     answer = send("The whole brief", ask=SENTENCE)
-    assert "- finance-director: MONEY is the ask" in answer and "- production-manager" not in answer and f'agent_send(run_id="{OWNER}"' in answer and not thread.started
+    assert "something one of them answers for (" in answer and "finance-director" in answer and "production-manager" not in answer and f'agent_send(run_id="{OWNER}"' in answer and not thread.started
     for wrong in ("production-manager", "backend-engineer"):
         assert "ERROR" in send("Him too", concerns=(wrong,)) and len(said) == 1
     answer = send("Money too", concerns=("finance-director",))
-    assert "finance-director" in answer and "What each one answers for" not in answer and said[-1] == (OWNER, "Money too") and len(thread.server.asks) == 1, "the same ask"
+    assert "finance-director" in answer and "You named no other director" not in answer and said[-1] == (OWNER, "Money too") and len(thread.server.asks) == 1, "the same ask"
     (asked,) = thread.started
     assert (asked.agent, asked.parent_run_id) == ("finance-director", OWNER) and SENTENCE in asked.task
     assert [call[3]["role"] for call in thread.server.calls if call[2].endswith("/concerned")] == ["finance-director"]
     assert "already" in send("Money too", concerns=("finance-director",)) and len(thread.started) == 1
-    assert "What each one answers for" not in send("Another page", ask="Une autre page", concerns=("legal-director",)), "one was named"
+    assert "You named no other director" not in send("Another page", ask="Une autre page", concerns=("legal-director",)), "one was named"
 
 
 def test_the_card_of_the_main_agent_alone_says_what_each_director_answers_for(monkeypatch):
     monkeypatch.setattr(run_module, "load_policy", _policy)
     teams = ProjectTeams.model_validate({"projects": [_team(finance_director=None, tester=None)]})
-    assert relations._team(teams, None) == f"{teams.said(None)}\nWhat each director answers for (name in concerns each other one whose subject the work changes):\n- finance-director: MONEY is the ask, e.g. an invoice (v1.2)"
+    assert relations._team(teams, None) == f"{teams.said(None)}\n{relations.CONCERNED}\n- finance-director: MONEY is the ask, e.g. an invoice (v1.2)"
     assert relations._team(teams, "finance-director") == teams.said("finance-director") and relations._team(ProjectTeams(), None) == ""
 
 

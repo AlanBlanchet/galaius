@@ -806,6 +806,13 @@ def no_longer(run: reg.AgentRun) -> str:
     return f"No longer yours to use: {', '.join(lost)} (taken back, or not answering now). If what is asked needs it, say so first, in plain words, and announce nothing it would have made." if lost else ""
 
 
+#: What stands on a coordinator's card before what each director answers for. Each named runs for its word and fills the thread the person reads, so
+#: ordinary work names nobody (2026-12-29: asked only « whose subject the work changes », one was named for most ordinary asks).
+CONCERNED = ("What each director answers for. Ask of each other one: will the result of this work set or change something it answers for (a price or a cost, a contract, "
+             "what the public reads or sees, a date promised to a client)? Yes: name it in concerns. Only near the work, or good for making, checking or following a part of it: "
+             "leave it out. A repair, a test, a small change, a picture to redo, a question to answer: nobody:")
+
+
 def _team(teams: ProjectTeams, role: str | None) -> str:
     """What a card says of the project's team; to a coordinator (`role` None), what each director answers for too: whom an ask concerns is
     read there, not guessed from a name (2026-12-29: a price under the cost was given with nobody named)."""
@@ -815,10 +822,10 @@ def _team(teams: ProjectTeams, role: str | None) -> str:
     if role is not None or not teams.projects:
         return said
     try:
-        lines = direction.subjects(load_policy(), "main", teams.projects)
+        subjects = direction.subjects(load_policy(), "main", teams.projects)
     except PolicyError:
         return said
-    return "\n".join(filter(None, (said, lines and f"What each director answers for (name in concerns each other one whose subject the work changes):\n{lines}")))
+    return "\n".join(filter(None, (said, subjects and CONCERNED, *(f"- {role}: {line}" for role, line in subjects.items()))))
 
 
 def _directs(role: str) -> bool:
