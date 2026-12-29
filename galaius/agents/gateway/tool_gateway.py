@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.account.caller import Caller
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
+from galaius.agents.gateway.directors_thread import DirectorsThread
 from galaius.agents.gateway.outgoing import Unremoved, leaving_secrets, without_secrets as without_known_secrets
 from galaius.agents.gateway.run_pass import PassRefused, RunPasses
 from galaius.mcp.announcement import GatewayServed, GatewayToolName, GatewayToolWire, McpAnnouncement
@@ -82,6 +83,12 @@ class GatewayTool(BaseModel):
     #: The service installed on a PC it is a tool of (`lib.` and 32 hex digits); None: a tool of anything else. Such a tool
     #: keeps what it did, so each call of it carries an id of its own (`ToolGateway.call`, `call_id`).
     service: str | None = None
+    #: It writes in galaius's own records alone (a word in the directors' thread): a read-only run calls it, as galaius's own tools marked so.
+    read_only: bool = False
+
+    def wire(self) -> GatewayToolWire:
+        """As an MCP client lists it."""
+        return GatewayToolWire(name=self.name, description=self.description, inputSchema=self.input_schema, annotations={"readOnlyHint": True} if self.read_only else None)
 
 
 class AgentLimit(BaseModel):
@@ -148,7 +155,7 @@ class AgentToolList(BaseModel):
     def served(self) -> GatewayServed:
         """Its tools as galaius's MCP server lists them, per role (`ServedGateway.tools`, `McpAnnouncement.record_gateway`)."""
         return GatewayServed(agents={role: self.names(role) for role in self.agents}, given_roles=self.given_roles,
-                             tools=tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in self.tools if not tool.held))
+                             tools=tuple(tool.wire() for tool in self.tools if not tool.held))
 
 
 class GivenTools(BaseModel):
@@ -333,7 +340,7 @@ class ToolGateway(BaseModel):
             return ()
         listed, last = gateway.given(run.run_id), McpAnnouncement.told(run.run_id)
         if listed is not None or last is None:
-            last = tuple(GatewayToolWire(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in (listed or GivenTools()).tools)
+            last = tuple(tool.wire() for tool in (listed or GivenTools()).tools)
             McpAnnouncement.record_given(run.run_id, last)
             if services := cls.services(last):
                 from galaius.agents import registry as reg   # noqa: PLC0415 — circular: the launcher imports this module
@@ -360,8 +367,13 @@ class ToolGateway(BaseModel):
     @classmethod
     def ahead(cls, run_id: str) -> None:
         """Beside a run's start, nothing waiting for it: its pass asked (`RunPasses.ahead`), then what the run was given told to
-        its own first tool list (`tell`: an agent CLI keeps the first list it reads)."""
-        RunPasses.ahead(run_id, then=lambda: cls.tell(run_id))
+        its own first tool list (`tell`: an agent CLI keeps the first list it reads), and what its card said of the directors' thread
+        kept as read."""
+        def then() -> None:
+            cls.tell(run_id)
+            DirectorsThread.told(run_id)
+
+        RunPasses.ahead(run_id, then=then)
 
     def call(self, name: str, arguments: dict[str, Any], *, role: str | None, run_id: str | None, budget: float | None = None, holder: bool = False,
              given: bool = False, call_id: UUID | None = None) -> str:
@@ -533,8 +545,8 @@ class ServedGateway(BaseModel):
         listed = await anyio.to_thread.run_sync(self._given, run_id)
         if listed is None and run_id is not None:   # not told now: as its launcher read it, so that this list takes nothing off the first one; each call is the server's to decide
             wired = await anyio.to_thread.run_sync(McpAnnouncement.given, run_id)
-            return [types.Tool(name=tool.name, description=tool.description, inputSchema=tool.inputSchema) for tool in wired if not self.serves(tool.name)]
-        return [types.Tool(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in (listed or GivenTools()).tools if not self.serves(tool.name)]
+            return [types.Tool.model_validate(tool.model_dump()) for tool in wired if not self.serves(tool.name)]
+        return [types.Tool.model_validate(tool.wire().model_dump()) for tool in (listed or GivenTools()).tools if not self.serves(tool.name)]
 
     async def call_given(self, name: str, arguments: dict[str, Any]) -> list[types.TextContent] | None:
         """One call of a tool the calling run was given; None when `name` is none of its own (another run's is none of its).
@@ -579,7 +591,7 @@ class ServedGateway(BaseModel):
         return [tool for tool in listing.tools if tool.name in names]
 
     def held_tools(self, run) -> list[types.Tool]:
-        return [types.Tool(name=tool.name, description=tool.description, inputSchema=tool.input_schema) for tool in self.held(run)]
+        return [types.Tool.model_validate(tool.wire().model_dump()) for tool in self.held(run)]
 
     async def call_held(self, run, name: str, arguments: dict[str, Any]) -> list[types.TextContent]:
         """One call of a member's holder run: only its member's tools, as its holding role, named its own run; ToolError for any other."""

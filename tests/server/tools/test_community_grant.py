@@ -114,17 +114,17 @@ def asking(monkeypatch: pytest.MonkeyPatch):
 
 
 _ref = namedtuple("_ref", ("id", "revision"), defaults=("head",))
-CRITIC = SimpleNamespace(agent="critic", community=None, agent_ref=None)
+CRITIC = SimpleNamespace(run_id="r1", parent_run_id=None, agent="critic", community=None, agent_ref=None)
 #: Another run of the asking run's conversation, the coordinator's: a start may name it as its parent (`--parent-run-id lead`).
-LEAD = SimpleNamespace(agent="main", community=None, agent_ref=_ref("main"))
+LEAD = SimpleNamespace(run_id="lead", parent_run_id=None, agent="main", community=None, agent_ref=_ref("main"))
 
 
 @pytest.mark.parametrize(("entry", "record", "kwargs", "said"), _through_each_entry([
     (CRITIC, dict(agent="backend-engineer"), "community agents and skills only"),
     (CRITIC, dict(agent="backend-engineer", machine="auto", project="p"), "community agents and skills only"),
     (CRITIC, dict(agent="backend-engineer", machine="auto", project="p", community="anything"), "on this PC only"),
-    (SimpleNamespace(agent="lead", community=None, agent_ref=None), dict(machine="auto", project="p", community="x"), "on this PC only"),
-    (SimpleNamespace(agent="lead", community=object(), agent_ref=None), dict(agent="backend-engineer"), "community agents and skills only"),
+    (SimpleNamespace(run_id="r1", parent_run_id=None, agent="lead", community=None, agent_ref=None), dict(machine="auto", project="p", community="x"), "on this PC only"),
+    (SimpleNamespace(run_id="r1", parent_run_id=None, agent="lead", community=object(), agent_ref=None), dict(agent="backend-engineer"), "community agents and skills only"),
     (None, dict(agent="backend-engineer"), "has no record"),
     (CRITIC, dict(community="anything", parent_run_id="lead"), "as your own child"),
 ], ["local", "another PC", "another PC as a community id", "community on another PC for anyone", "a community run", "no record",
@@ -190,7 +190,7 @@ def _company() -> SimpleNamespace:
 
 
 def _run(role: str, revision: str | None = "head", community: object | None = None) -> SimpleNamespace:
-    return SimpleNamespace(agent=role, community=community, agent_ref=_ref(role, revision) if revision else None)
+    return SimpleNamespace(run_id="r1", parent_run_id=None, agent=role, community=community, agent_ref=_ref(role, revision) if revision else None)
 
 
 @pytest.fixture

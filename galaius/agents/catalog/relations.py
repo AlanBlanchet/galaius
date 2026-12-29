@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 from uuid import UUID
 
 from galaius.account.app_language import NAMES, AppLanguage
+from galaius.agents.gateway.directors_thread import DirectorsThread, directs
 from galaius.agents.gateway.project_team import ProjectTeams
 from galaius.agents.gateway.tool_gateway import ToolGateway
 from galaius.agents.turns import record_recall
@@ -780,8 +781,10 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None =
         if words and (recalled := _recalled(run, words)):
             lines.append(recalled)
         # Read once, as the turn starts. The team is asked of the conversation's top run: the one the server knows first.
-        if not mid_turn and (facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id, his=bool(words),
-                                                       team=lambda: ProjectTeams.read(top, project_id).said(None if coordinates else run.agent))):
+        # What it has not read of the directors' thread, with a message as well: it is read before it goes on.
+        thread = (lambda: DirectorsThread.said(run, project_id)) if coordinates or _directs(run.agent) else None
+        if facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id, his=bool(words) and not mid_turn, thread=thread,
+                                     team=None if mid_turn else lambda: ProjectTeams.read(top, project_id).said(None if coordinates else run.agent)):
             lines.append(facts)
     if gone := no_longer(run):
         lines.append(gone)
@@ -799,6 +802,16 @@ def no_longer(run: reg.AgentRun) -> str:
     « will be ready » and nothing could make it."""
     lost = ToolGateway.lost(run)
     return f"No longer yours to use: {', '.join(lost)} (taken back, or not answering now). If what is asked needs it, say so first, in plain words, and announce nothing it would have made." if lost else ""
+
+
+def _directs(role: str) -> bool:
+    """Whether `role` is a director (`directors_thread.directs`); not told when the company's agents cannot be read."""
+    from galaius.agents.policy import PolicyError   # noqa: PLC0415 — circular: the policy reads this module's records
+    from galaius.agents.run import load_policy   # noqa: PLC0415 — circular: the launcher draws this card
+    try:
+        return directs(load_policy(), role, "main")
+    except PolicyError:
+        return False
 
 
 def report_section(report: str, name: str) -> str:

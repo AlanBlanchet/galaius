@@ -37,7 +37,8 @@ def server(monkeypatch):
 
         def do_GET(self) -> None:
             assert self.headers["authorization"] == f"Bearer {TOKEN}"
-            asked.append(self.path)
+            if self.path.endswith("/team"):   # the card reads the directors' thread too, beside it
+                asked.append(self.path)
             status, body = self.answers.get(self.path, (404, {"code": "not_found"}))
             payload = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(status)
