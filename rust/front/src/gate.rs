@@ -21,11 +21,13 @@ impl fmt::Display for Hold {
     }
 }
 
-/// The run asking to start: its parent, and whether it is first in line.
+/// The run asking to start: its parent, whether it is first in line, and whether it gives way to one waiting there (it then
+/// takes no place its parent gave back).
 #[derive(Debug, Clone, Copy)]
 pub struct Subject<'line> {
     pub parent: Option<&'line str>,
     pub first: bool,
+    pub behind: bool,
 }
 
 pub trait Gate {
@@ -68,7 +70,7 @@ mod tests {
 
     #[test]
     fn the_first_gate_that_holds_answers_and_the_next_is_not_asked() {
-        let who = Subject { parent: None, first: true };
+        let who = Subject { parent: None, first: true, behind: false };
         let (mut memory, mut places) = (Says(Some(Hold::Memory), 0), Says(Some(Hold::Places), 0));
         assert_eq!((&mut memory, &mut places).check(&who), Some(Hold::Memory));
         assert_eq!((memory.1, places.1), (1, 0));

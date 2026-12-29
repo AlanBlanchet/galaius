@@ -478,6 +478,12 @@ class Config(BaseSettings):
     # working from their brief alone, needing neither this PC's unpushed work nor its test venue. Empty: every spawn waits here.
     agent_runs_elsewhere_roles: tuple[str, ...] = ("web-researcher", "research-scientist", "research-engineer", "bs-detector", "devils-advocate",
                                                    "advocate", "generalizer", "teacher", "threat-modeler")
+    # Projects whose runs go last in the line of this computer, comma-separated folder names (a run works for one when its folder has
+    # that name or is inside one that has): every other project's waiting run starts first, for a free place and when memory frees
+    # (`galaius.agents.spawn_line.SpawnLine._ordered`). A turn the person's own message opens never goes last. Empty: one line for all.
+    agent_runs_last_projects: Annotated[tuple[str, ...], NoDecode] = ()
+    # How long a run of those projects may wait before it takes back the rank it would have had without them.
+    agent_runs_last_max_minutes: Annotated[float, Field(gt=0)] = 120.0
     # Minutes a run's only activity may be waiting on other runs (`galaius agents wait`) before the run list flags it
     # (« attend 83da9bab depuis 14 min »): waiting on another agent, a run ends its turn and the reply resumes it.
     agent_waiting_flag_minutes: Annotated[float, Field(gt=0)] = PLACE_RULES.waiting_flag_minutes
@@ -563,6 +569,11 @@ class Config(BaseSettings):
             return value.expanduser()
         except RuntimeError as exc:  # "~nosuchuser/out" — pydantic only wraps ValueError
             raise ValueError(f"cannot expand '~' in {value}: {exc}") from exc
+
+    @field_validator("agent_runs_last_projects", mode="before")
+    @classmethod
+    def _parse_names(cls, value: object) -> object:
+        return tuple(name.strip() for name in value.split(",") if name.strip()) if isinstance(value, str) else value
 
     @field_validator(
         "media_provider_order", "media_session_no_extra_usage_confirmed_for", mode="before"

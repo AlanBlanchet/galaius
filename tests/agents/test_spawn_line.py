@@ -1314,6 +1314,178 @@ def test_a_run_serving_his_most_raised_ask_starts_first_whatever_conversation_qu
     assert next(place.run_id for place in line._places_seen() if place.queued()) == his_new.run_id
 
 
+# Every other project's waiting run goes before one of a project named to go last. 2026-12-27: runs of other projects waited up to
+# two hours while the places that freed went to the one project most agents were building.
+
+
+def _of(folder: str, parent: str | None = None, session: str | None = None) -> Spawn:
+    return Spawn(task="t", cwd=folder, agent="code-reviewer", parent_run_id=parent, session_id=session or folder)
+
+
+def _last(limit: int = 1, projects: tuple[str, ...] = ("platform",), **rest) -> SpawnLine:
+    return SpawnLine(limit=limit, waiting_flag_minutes=5, waiting_gap_seconds=60, last_projects=frozenset(projects), **rest)
+
+
+def _older(line: SpawnLine, run_id: str, minutes: float) -> None:
+    with line._places() as places:
+        places[:] = [place.model_copy(update={"asked_at": place.asked_at - minutes * 60}) if place.run_id == run_id else place for place in places]
+
+
+@pytest.mark.parametrize("projects", [(), ("platform",)], ids=["none named", "one named"])
+def test_the_other_projects_runs_start_before_one_of_a_project_that_goes_last(at_work, started, projects):
+    """Whatever the rank of a run it named; inside each group the priorities, then the order asked. Named none, one line for all."""
+    line = _last(projects=projects)
+    busy = at_work("busy", cwd="/dev/platform")
+    build, shop = line.enter(_of("/dev/platform")).run_id, line.enter(_of("/dev/shop", parent="ended")).run_id
+    wanted = line.enter(_of("/dev/platform/.worktrees/slice", parent="ended")).run_id
+    site, resumed = line.enter(_of("/dev/site", parent="ended")).run_id, register_run(run_id="resumed", pid=None, cwd="/dev/platform")
+    near = line.enter(_of("/dev/platform-notes", parent="ended")).run_id
+    with line.resuming(resumed) as admitted:
+        assert not admitted
+    reg.shared_state_path(spawn_line.PRIORITY_STATE).write_text(json.dumps({"runs": {wanted: {"rank": [9]}, site: {"rank": [2]}}}))
+    first = [site, shop, near, wanted, build, "resumed"] if projects else [wanted, site, build, shop, near, "resumed"]
+    assert _queued(line) == first
+    assert busy.poll() is None, "a run at work goes on"
+    _free(busy)
+    others = [run_id for run_id in first[1:] if run_id != "resumed"]
+    assert [line._turn(run_id) for run_id in others] == ["wait"] * len(others)
+    with line.resuming(resumed) as admitted:
+        assert not admitted
+    assert line._turn(first[0]).state == "starting"
+
+
+def test_a_run_joining_the_line_is_told_its_place_among_its_own_group(at_work, started):
+    line = _last()
+    at_work("busy")
+    build = line.enter(_of("/dev/platform"))
+    assert line.enter(_of("/dev/shop", parent="ended")).ahead == 0 and line.enter(_of("/dev/site", parent="ended")).ahead == 1
+    register_run(run_id="resumed", pid=None, cwd="/dev/shop")
+    assert line.waits("resumed").startswith("en file : 2 avant elle"), "the two before it, none of the project that goes last"
+    register_run(run_id="rebuild", pid=None, cwd="/dev/platform")
+    assert line.waits("rebuild").startswith("en file : 3 avant elle"), "every one of them, and its own project's asked before"
+    assert line.describe(build.run_id).startswith("en file : 2 avant elle")
+
+
+def test_a_run_that_goes_last_in_line_changes_no_rank_among_the_others(at_work, started):
+    at_work("busy")
+    orders = []
+    for builds in (False, True):
+        line = _last()
+        asked = [line.enter(_of("/dev/shop", session=session)).run_id for session in ("s1", "s1")]
+        build = line.enter(_of("/dev/platform", parent="ended")).run_id if builds else None
+        asked += [line.enter(_of("/dev/shop", session=session)).run_id for session in ("s2", "s1")]
+        orders.append([asked.index(run_id) for run_id in _queued(line) if run_id != build])
+        for run_id in (*asked, *([build] if build else [])):
+            line.leave(run_id)
+    assert orders[0] == orders[1] and orders[0] != [0, 1, 2, 3], "the other conversation's new ask passes, the same way"
+
+
+@pytest.mark.parametrize("folder, first", [("/dev/shop", True), ("/dev/platform", False)])
+def test_a_place_a_run_gave_back_goes_to_the_other_projects_first(at_work, started, folder, first):
+    """The child of a run waiting on its agents takes the place it gave back ahead of the line, but not ahead of what it gives way to."""
+    line, me = _last(), os.getpid()
+    at_work("lead", cwd=folder)
+    busy = at_work("busy")
+    with line._asides() as asides:
+        asides.append(spawn_line.Aside(run_id="lead", since=time.time(), holder=me, holder_started=process_started(me)))
+    shop, child = line.enter(_of("/dev/shop", parent="ended")).run_id, line.enter(_of(folder, parent="lead")).run_id
+    assert _queued(line) == [shop, child]
+    _free(busy)
+    with line._places() as places:
+        line._publish(places, line._at_work(places))
+    assert json.loads(reg.shared_state_path(READY_STATE).read_text())["ids"] == ([child] if first else [])
+    assert (line._turn(child) != "wait") is first
+    if not first:
+        assert line._turn(shop).state == "starting"
+
+
+def test_the_memory_free_again_the_other_projects_runs_start_first(at_work, started, monkeypatch):
+    """Each held run reads the memory by itself: the one of the project that goes last looked first and took what had freed."""
+    line = _last(limit=1)
+    build, shop = (register_run(run_id=name, pid=None, cwd=f"/dev/{name}") for name in ("platform", "shop"))
+    waiting = line._memory_hold
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: MEMORY_HELD)
+    monkeypatch.setattr(spawn_line, "turn_hold", lambda *_: MEMORY_HELD)
+    for run in (build, shop):
+        with line.resuming(run) as admitted:
+            assert not admitted
+    assert _queued(line) == [], "both held"
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: waiting())
+    monkeypatch.setattr(spawn_line, "turn_hold", lambda *_: None)
+    with line.resuming(build) as admitted:
+        assert not admitted, "it looks first, and gives way"
+    assert line.waits("platform").startswith("en file : 1 avant elle")
+    with line.resuming(shop) as admitted:
+        assert admitted
+        at_work("shop-turn")
+    with line.resuming(build) as admitted:
+        assert not admitted, "the place is taken"
+
+
+@pytest.mark.parametrize("resumed", [False, True], ids=["a spawn", "a resumed turn"])
+def test_a_run_let_go_by_its_hold_gives_way_at_that_same_look(at_work, started, monkeypatch, resumed):
+    """It stands where it was held, ahead of another project's run a refused start put back at the end (`_defer`)."""
+    line = _last()
+    busy, build = at_work("busy"), register_run(run_id="build", pid=None, cwd="/dev/platform")
+    if resumed:
+        monkeypatch.setattr(spawn_line, "turn_hold", lambda *_: MEMORY_HELD)
+        with line.resuming(build) as admitted:
+            assert not admitted
+        monkeypatch.setattr(spawn_line, "turn_hold", lambda *_: None)
+    else:
+        held = line.enter(_of("/dev/platform", parent="ended")).run_id
+        with line._places() as places:
+            places[0] = places[0].model_copy(update={"said": MEMORY_HELD.line(), "holds": (MEMORY_HELD,)})
+    shop = line.enter(_of("/dev/shop", parent="ended")).run_id
+    with line._places() as places:
+        places.sort(key=lambda place: place.run_id == shop)
+    _free(busy)
+    if resumed:
+        with line.resuming(build) as admitted:
+            assert not admitted
+    else:
+        assert line._turn(held) == "wait"
+    assert line._turn(shop).state == "starting"
+
+
+def test_a_turn_his_own_message_opens_never_goes_last(at_work, started, monkeypatch):
+    """Written to a run at rest, or to one already in line: it goes back to where its asking puts it."""
+    line, items = _last(), {}
+    monkeypatch.setattr(spawn_line.agent_queue, "items_seen", lambda run_id: items.get(run_id, []))
+    his = [SimpleNamespace(state="pending", sender="lead", message_id="m1"), SimpleNamespace(state="pending", sender=reg.PERSON_SENDER, message_id="m2")]
+    busy = at_work("busy")
+    items["asked"], items["never"] = his, his[:1]
+    for name in ("asked", "told-later", "never"):
+        with line.resuming(register_run(run_id=name, pid=None, cwd="/dev/platform")) as admitted:
+            assert not admitted
+    shop = line.enter(_of("/dev/shop", parent="ended")).run_id
+    assert _queued(line) == ["asked", shop, "told-later", "never"]
+    items["told-later"] = his
+    assert _queued(line) == ["asked", "told-later", shop, "never"]
+    _free(busy)
+    with line.resuming(reg.get_run("asked")) as admitted:
+        assert admitted
+
+
+def test_a_run_that_waited_past_the_bound_takes_its_rank_back(at_work, started):
+    line = _last(last_max_minutes=30)
+    at_work("busy")
+    build, later = line.enter(_of("/dev/platform", parent="ended")).run_id, line.enter(_of("/dev/platform", parent="ended")).run_id
+    shop = line.enter(_of("/dev/shop", parent="ended")).run_id
+    _older(line, build, 29)
+    assert _queued(line) == [shop, build, later]
+    _older(line, build, 2)
+    assert _queued(line) == [build, shop, later], "ahead of what was asked after it"
+    assert line.enter(_of("/dev/site", parent="ended")).ahead == 2 and _queued(line)[0] == build
+
+
+def test_no_project_named_any_more_puts_every_run_back_at_its_rank(at_work, started):
+    line = _last()
+    at_work("busy")
+    build, shop = line.enter(_of("/dev/platform", parent="ended")).run_id, line.enter(_of("/dev/shop", parent="ended")).run_id
+    assert _queued(line) == [shop, build] and _queued(_last(projects=())) == [build, shop]
+
+
 def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp_path):
     """Raised in `config.env`, the places count at the next look of every waiter, whatever its process was launched with."""
     from galaius.config.user import UserConfig
@@ -1322,7 +1494,11 @@ def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp
     monkeypatch.setattr(UserConfig, "PATH", tmp_path / "config.env")
     assert SpawnLine.here().limit == 6
     (tmp_path / "config.env").write_text("GALAIUS_AGENT_RUNS_MAX=10\n")
-    assert SpawnLine.here().limit == 10
+    assert SpawnLine.here().limit == 10 and SpawnLine.here().last_projects == frozenset()
+    (tmp_path / "config.env").write_text("GALAIUS_AGENT_RUNS_LAST_PROJECTS=platform, tools\nGALAIUS_AGENT_RUNS_LAST_MAX_MINUTES=45\n")
+    assert SpawnLine.here().last_projects == {"platform", "tools"} and SpawnLine.here().last_max_minutes == 45
+    (tmp_path / "config.env").write_text("GALAIUS_AGENT_RUNS_LAST_PROJECTS=\n")
+    assert SpawnLine.here().last_projects == frozenset()
     for unread in (b"GALAIUS_AGENT_RUNS_MAX=ten\n", b"GALAIUS_AGENT_MEMORY_SOFT_PERCENT=41\n", b"\xff\xfe\x00binary"):
         (tmp_path / "config.env").write_bytes(unread)  # a hand edit the line refuses: the launch values, never a dead waiter
         assert SpawnLine.here().limit == 6

@@ -862,7 +862,7 @@ async def test_a_model_below_the_rule_is_refused_at_the_call_with_every_place_ta
     use_policy(monkeypatch, run_module, spawn_line, agents={"tester": rule})
     parent = register_run("parent-run", agent="main", cwd=str(tmp_path), session_id="s1")
     monkeypatch.setenv("GALAIUS_PARENT_RUN_ID", parent.run_id)
-    monkeypatch.setattr(spawn_line.SpawnLine, "_admits", lambda self, places, parent, first: False)
+    monkeypatch.setattr(spawn_line.SpawnLine, "_admits", lambda self, places, parent, first, behind: False)
     monkeypatch.setattr(spawn_line.SpawnLine, "_hold", lambda self, run_id, spawn, asker: None)
     monkeypatch.setattr(overflow, "take", lambda line, admission, spawn: (admission, None))
     monkeypatch.setattr(_Alpha, "valid_definition", lambda self, agent: True)

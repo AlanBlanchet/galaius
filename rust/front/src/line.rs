@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::{json, Map, Value};
 
+use crate::gate::Subject;
 use crate::process;
 use crate::rules::RULES;
 
@@ -47,6 +48,16 @@ impl Place {
     /// The run whose place it may share, or take back (`Place.shared_with`): none for a word asked beside its caller's work.
     pub fn shared_with(&self) -> Option<&str> {
         if truthy(self.0.get("yields")) { None } else { self.parent() }
+    }
+
+    /// Of a project that goes last here, as the line's last look said (`Place.gives_way`).
+    fn gives_way(&self) -> bool {
+        truthy(self.0.get("gives_way"))
+    }
+
+    /// It, as the gates ask it: `first` in `line`, or giving way to a run waiting there (`Place.behind`).
+    pub fn subject(&self, line: &[Self], first: bool) -> Subject<'_> {
+        Subject { parent: self.shared_with(), first, behind: self.gives_way() && line.iter().any(|other| other.queued() && !other.gives_way()) }
     }
 
     fn waiting(&self) -> bool {
@@ -195,6 +206,18 @@ mod tests {
         let line = |extra: Value| Place::line(Some(json!([place("a", extra)]).to_string().as_bytes())).unwrap();
         assert_eq!(line(json!({"parent_run_id": "lead"}))[0].shared_with(), Some("lead"));
         assert_eq!(line(json!({"parent_run_id": "lead", "yields": true}))[0].shared_with(), None);
+    }
+
+    #[test]
+    fn a_run_that_gives_way_is_behind_while_another_that_does_not_waits_for_a_place() {
+        let behind = |others: Vec<Value>| {
+            let mut listed = vec![place("a", json!({"gives_way": true}))];
+            listed.extend(others);
+            let line = Place::line(Some(&serde_json::to_vec(&listed).unwrap())).unwrap();
+            line[0].subject(&line, false).behind
+        };
+        assert!(behind(vec![place("b", json!({}))]));
+        assert!(!behind(vec![]) && !behind(vec![place("b", json!({"gives_way": true}))]) && !behind(vec![place("b", json!({"said": "en pause"}))]));
     }
 
     /// The cases of `test_a_lean_waiter_wakes_only_for_the_head_a_published_run_or_a_stale_line`, one for one.
