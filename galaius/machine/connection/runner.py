@@ -1,7 +1,6 @@
 """The machine's link to the server: connect, serve, receive."""
 
 import asyncio
-import faulthandler
 import getpass
 import hmac
 import json
@@ -60,6 +59,7 @@ from galaius.machine.connection.faults import EnrollmentChanged, Paused, TokenSw
 from galaius.machine.connection.logs import JsonLines
 
 from galaius.machine.connection.script import ScriptRuntime
+from galaius.machine.connection.stalls import StallWatch
 from galaius.machine.connection.upkeep import Upkeep
 from galaius.machine.connection.watches import Watches
 
@@ -83,7 +83,7 @@ def stall_file():
         # The files of earlier links (one per process): the newest STALL_FILES_KEPT stay.
         for old in sorted(path.parent.glob("machine-*.txt"), key=lambda each: each.stat().st_mtime)[:-STALL_FILES_KEPT]:
             old.unlink(missing_ok=True)
-        stalls = open(path, "w" if path.exists() and path.stat().st_size > STALL_FILE_BYTES else "a", encoding="utf-8")
+        stalls = open(path, "w" if path.exists() and path.stat().st_size > STALL_FILE_BYTES else "a", encoding="utf-8", errors="backslashreplace")
         stalls.write(f"\n=== {time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()}: each block below is every thread's stack, written once the loop "
                      f"answered nothing for {STALL_DUMP_SECONDS:.0f} s\n")
         stalls.flush()
@@ -328,29 +328,25 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
         """Says when this loop answered nothing for `LOOP_LAG_SECONDS`: the server drops a link whose pings go unanswered for 20 s (code 1011,
         « keepalive ping timeout »), and its log was silent 7 min before one on 2026-11-23 10:36 UTC: a blocked loop (a synchronous call, a
         loaded PC) and a stalled uplink read alike from the server's side, and only this line tells them apart."""
-        # What stalled it is written while it stalls: faulthandler's own C thread, re-armed at every beat of this loop, writes every thread's stack
-        # once the loop misses STALL_DUMP_SECONDS, and needs neither this loop nor the GIL (2026-12-07: 112 stalls of 5-163 s, 26 links dropped,
-        # and no profiler could attach to say which call held them).
+        # What stalled it is written while it stalls, by a thread of its own (2026-12-07: 112 stalls of 5-163 s, 26 links dropped, and no profiler
+        # could attach to say which call held them).
         stalls = stall_file()
+        watch = None if stalls is None else StallWatch(stalls, STALL_DUMP_SECONDS, STALL_FILE_BYTES)
         try:
             while True:
-                if stalls is not None:
-                    faulthandler.dump_traceback_later(STALL_DUMP_SECONDS, repeat=False, file=stalls)
+                if watch is not None:
+                    watch.beat()
                 before = time.monotonic()
                 await asyncio.sleep(1.0)
                 late = time.monotonic() - before - 1.0
                 if late >= LOOP_LAG_SECONDS:
                     load = os.getloadavg()[0] if hasattr(os, "getloadavg") else None
                     where = f"; every thread's stack in {stalls.name}" if stalls is not None and late >= STALL_DUMP_SECONDS else ""
-                    if stalls is not None and stalls.tell() > STALL_FILE_BYTES:   # a long-lived link stays under the cap: it starts over
-                        stalls.seek(0)
-                        stalls.truncate()
                     logger.warning("this PC's loop answered nothing for %.0f s (load average %s): the link's pings wait on it%s", late,
                                    f"{load:.0f}" if load is not None else "unknown", where)
         finally:
-            if stalls is not None:
-                faulthandler.cancel_dump_traceback_later()
-                stalls.close()
+            if watch is not None:
+                watch.close()
 
     async def _connect(self, config: MachineConfig) -> None:
         delay_index, restarting_since = 0, None
