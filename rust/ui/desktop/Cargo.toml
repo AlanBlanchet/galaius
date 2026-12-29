@@ -34,6 +34,8 @@ lzma-rs = "0.3"
 # The web view's own switches wry leaves off: microphone, camera, calls.
 webkit2gtk = { version = "2.0", features = ["v2_38"] }
 gtk = "0.18"
+# How many files the web view's processes may hold open (`src/ended.rs`), the version already built.
+libc = "0.2"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 # The system's own windows to choose a file's place or a folder (on Linux: GTK's, which the web view brings).

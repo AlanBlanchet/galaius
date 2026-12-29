@@ -13,6 +13,8 @@ galaius_ui_core::words! {
         by_password: "Se connecter avec un mot de passe", "Sign in with a password";
         failed_title: "Connexion impossible", "Sign-in failed";
         retry: "Réessayer", "Try again";
+        ended_title: "Cette page s’est arrêtée", "This page stopped";
+        ended_words: "Elle s’est arrêtée plusieurs fois de suite. Vos projets et vos agents continuent.", "It stopped several times in a row. Your projects and agents go on.";
         no_answer_title: "Galaius ne répond pas", "Galaius is not answering";
         no_answer_words: "Vérifiez votre connexion à Internet. Un nouvel essai se fait tout seul dans quelques secondes.", "Check your Internet connection. Another try starts by itself in a few seconds.";
         no_browser: "Le navigateur n’a pas répondu, ou Galaius n’est pas joignable. Vérifiez votre connexion puis réessayez.", "The browser did not answer, or Galaius cannot be reached. Check your connection, then try again.";

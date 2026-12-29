@@ -141,6 +141,16 @@ pub fn no_answer(theme: Theme, language: Language) -> String {
     )
 }
 
+/// The page's process ended again and again (`ended`): said with a press, never an empty window.
+pub fn ended(theme: Theme, language: Language) -> String {
+    let presses = [Press { words: language.retry(), says: "retry", strong: true }];
+    card(
+        theme,
+        language,
+        Card { title: language.ended_title(), words: language.ended_words(), presses: &presses, quiet: None, copied: "", retry_seconds: None },
+    )
+}
+
 /// A sentence of the app's own over the platform's page, until he closes it: the script that puts it there.
 pub fn said_over(theme: Theme, language: Language, words: &str) -> String {
     let tokens = Tokens::built_in();

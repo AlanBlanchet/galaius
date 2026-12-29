@@ -33,6 +33,7 @@ use wry::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, 
 
 #[cfg(target_os = "linux")]
 use crate::dropped;
+use crate::ended::{Ended, Next};
 use crate::pc::{self, Line, Pc, State};
 use crate::remembered::{data_folder, Remembered, Screens};
 use crate::rules::{self, Act, Goes, Said};
@@ -71,6 +72,8 @@ enum Told {
     SignInPage(String),
     SignedIn(Session),
     SignInFailed(u64, String),
+    /// The page's own process ended, as the web view says why.
+    Ended(String),
     /// The server did not answer the start's question.
     Unreached,
     /// The web view ended on the entry address itself: this server has no door for the app.
@@ -196,6 +199,8 @@ struct App {
     pressed: Pressed,
     /// The files he is still to be asked about.
     to_ask: std::collections::VecDeque<u64>,
+    /// When the page's own process ended lately.
+    ended: Ended,
     proxy: EventLoopProxy<Told>,
 }
 
@@ -821,6 +826,7 @@ impl App {
             }
             Told::Page(Said::Retry) => {
                 if self.showing == Showing::NoAnswer {
+                    self.ended.forget();
                     self.enter(view);
                 }
             }
@@ -841,6 +847,24 @@ impl App {
                 if round == self.sign_in && self.showing == Showing::SigningIn {
                     self.sign_in_page = None;
                     let _ = view.load_html(&pages::sign_in_failed(self.theme, self.language, &why));
+                }
+            }
+            Told::Ended(why) => {
+                let next = self.ended.next(std::time::Instant::now());
+                eprintln!("galaius-desktop: the page's process ended ({why}); next: {next:?}");
+                // Where he was: the next page drawn opens it.
+                if self.opened.is_none() {
+                    self.place =
+                        self.place.take().or_else(|| rules::place(kept_place(&self.server).and_then(|path| std::fs::read_to_string(path).ok()).as_deref()));
+                }
+                match (next, self.showing, self.sign_in_page.as_deref()) {
+                    (Next::Page, Showing::SigningIn, Some(page)) => drop(view.load_html(&pages::signing_in(self.theme, self.language, page))),
+                    (Next::Page, ..) => self.enter(view),
+                    (Next::Card, ..) => {
+                        self.showing = Showing::NoAnswer;
+                        let _ = view.load_html(&pages::ended(self.theme, self.language));
+                    }
+                    (Next::Quit, ..) => return ControlFlow::Exit,
                 }
             }
             Told::Unreached | Told::NoDoor => {
@@ -1561,6 +1585,11 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
                 });
             });
         }
+        // The page's process ended: the view stays empty until something is asked of it again.
+        view.webview().connect_web_process_terminated({
+            let proxy = proxy.clone();
+            move |_, why| drop(proxy.send_event(Told::Ended(format!("{why:?}"))))
+        });
         // What wry leaves off: the microphone and camera (voice, meetings), calls, streamed media.
         if let Some(settings) = view.webview().settings() {
             settings.set_enable_media_stream(true);
@@ -1611,6 +1640,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         saving,
         pressed,
         to_ask: std::collections::VecDeque::new(),
+        ended: Ended::default(),
         proxy: proxy.clone(),
     };
     app.front(place, &window, &view);

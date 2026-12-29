@@ -9,6 +9,7 @@
 mod asked;
 #[cfg(target_os = "linux")]
 mod dropped;
+mod ended;
 mod instance;
 mod pages;
 mod pc;
@@ -32,6 +33,8 @@ fn main() -> std::process::ExitCode {
         return galaius_window::run();
     }
     let started = std::time::Instant::now();
+    #[cfg(target_os = "linux")]
+    ended::more_files();
     let word = std::env::args().nth(1).unwrap_or_default();
     if word == "--version" {
         println!("galaius-desktop {}", update::VERSION);

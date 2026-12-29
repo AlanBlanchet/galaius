@@ -2376,6 +2376,7 @@ dependencies = [
  "galaius-ui-core",
  "galaius-window",
  "gtk",
+ "libc",
  "lzma-rs",
  "notify-rust",
  "objc2 0.6.5",

@@ -26,6 +26,9 @@ from galaius.agents import registry as reg
 #: What stopped them: no memory left for one more agent, his subscription's usage spent, every place taken (each starts again by itself);
 #: no model this computer can run for the agent (nothing starts it again but a press).
 Cause = Literal["memory", "usage_limit", "place", "no_model"]
+#: The waits he is told of: those he can end himself (another subscription). For a place or for memory the work starts again by itself and
+#: his agents' list says who waits: a card about it, « you have nothing to do », asked him to read for nothing (2026-12-29).
+TOLD: frozenset[Cause] = frozenset({"usage_limit"})
 #: The same conversation held again in the line, its card gone, is told again after this long, never sooner. A refused turn has no such silence: nothing starts it.
 AGAIN_SECONDS = 12 * 3600.0
 STATE = "held-cards"
@@ -205,7 +208,7 @@ def leave(waits: Callable[[str], bool]) -> list[str]:
     some went on from speaks of the others. One no longer put to him is forgotten. The conversations a card left."""
     kept, gone = _read(reg.shared_state_seen(STATE)), []
     for one in kept.standing:
-        still = tuple(run for run in one.runs if (run in kept.refused if one.refused else waits(run)))
+        still = tuple(run for run in one.runs if (run in kept.refused if one.refused else one.cause in TOLD and waits(run)))
         if (there := _standing(kept, one)) and still:
             if still != one.runs:
                 _speaks_of(one, still)

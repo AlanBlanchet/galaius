@@ -55,8 +55,9 @@ def _cards(run_id: str) -> list[str]:
 
 
 @pytest.mark.parametrize(("holds", "minutes", "why"), [
-    ((MEMORY,), LATE, "memory"), ((SPENT,), LATE, "usage limit"), ((), LATE, "as many agents at work"),   # said to him
-    ((MEMORY,), SOON, None), ((SIGNED_OUT,), LATE, None),   # not long yet; its sign-in has its own notice
+    ((SPENT,), LATE, "usage limit"),   # he can choose another subscription
+    ((MEMORY,), LATE, None), ((), LATE, None),   # nothing he can do: his agents' list says it
+    ((SPENT,), SOON, None), ((SIGNED_OUT,), LATE, None),   # not long yet; its sign-in has its own notice
 ])
 def test_a_conversation_held_long_says_so_once_with_nobody_of_it_at_work(line, holds, minutes, why):
     """2026-12-27: sixteen waits in one project, up to three hours; its person asked whether nothing had been done all that time."""
@@ -76,7 +77,7 @@ def test_only_work_of_his_own_that_waits_is_told(line, monkeypatch, case):
     held = top if case == "itself" else _ended("one", top)
     if case == "never told":
         monkeypatch.setenv("GALAIUS_OWNER_PAUSE_NOTICE_MINUTES", "0")
-    _waits(line, held, LATE, MEMORY, sender=reg.SPAWN_LOST_SENDER if case == "a note of Galaius's own" else "operator", yields=case == "a word beside the work")
+    _waits(line, held, LATE, SPENT, sender=reg.SPAWN_LOST_SENDER if case == "a note of Galaius's own" else "operator", yields=case == "a word beside the work")
     assert line.tell_held() == ([top] if case == "itself" else [])
 
 
@@ -84,7 +85,7 @@ def test_a_start_an_editors_thread_asked_is_told_on_that_threads_newest_run(line
     session = str(uuid.uuid4())
     for name in ("before", "newest"):
         newest = _ended(name, session_id=session)
-    _waits(line, str(uuid.uuid4()), LATE, MEMORY, spawn=Spawn(task="review", cwd=".", agent="code-reviewer", session_id=session))
+    _waits(line, str(uuid.uuid4()), LATE, SPENT, spawn=Spawn(task="review", cwd=".", agent="code-reviewer", session_id=session))
     assert line.tell_held() == [newest] and len(_cards(newest)) == 1
 
 
@@ -102,10 +103,10 @@ def test_the_card_leaves_once_every_agent_it_speaks_of_went_on_and_stays_till_th
     AppLanguage.default().keep("en")
     top = _ended("top")
     one, two = _ended("one", top), _ended("two", top)
-    _waits(line, one, LATE, MEMORY)
+    _waits(line, one, LATE, SPENT)
     assert line.tell_held() == [top] and "An agent" in _cards(top)[0]
     card = reg.get_run(top).asking[0].id
-    _waits(line, two, LATE, MEMORY)
+    _waits(line, two, LATE, SPENT)
     assert line.tell_held() == [] and "2 agents" in _cards(top)[0]   # joined: the same card, which rings no more
     _goes_on(line, one)
     line.tell_held()
@@ -120,15 +121,24 @@ def test_the_card_leaves_once_every_agent_it_speaks_of_went_on_and_stays_till_th
     assert settled.asking == () and [(item.question.id, item.answer) for item in settled.settled_questions] == [(card, None)]
 
 
-def test_a_conversation_held_again_is_told_again_only_after_half_a_day(line, monkeypatch):
+def test_a_card_of_an_earlier_version_about_a_wait_he_can_do_nothing_about_leaves(line):
     top = _ended("top")
     one = _ended("one", top)
     _waits(line, one, LATE, MEMORY)
+    assert held_card.tell(reg.get_run(top), {one: "place"}) and len(_cards(top)) == 1
+    line.tell_held()
+    assert _cards(top) == []
+
+
+def test_a_conversation_held_again_is_told_again_only_after_half_a_day(line, monkeypatch):
+    top = _ended("top")
+    one = _ended("one", top)
+    _waits(line, one, LATE, SPENT)
     assert line.tell_held() == [top]
     _goes_on(line, one)
-    _waits(line, _ended("two", top), LATE, MEMORY)
+    _waits(line, _ended("two", top), LATE, SPENT)
     assert line.tell_held() == [] and _cards(top) == [] and all(place.owner_told for place in line._places_seen())
-    _waits(line, _ended("three", top), LATE, MEMORY)
+    _waits(line, _ended("three", top), LATE, SPENT)
     monkeypatch.setattr(held_card, "AGAIN_SECONDS", 0.0)   # half a day later
     assert line.tell_held() == [top] and len(_cards(top)) == 1
 
@@ -178,7 +188,7 @@ def test_a_turn_no_model_could_start_is_told_at_once_until_the_run_works_again(l
 
 def test_a_refused_turn_has_its_own_card_beside_the_one_of_a_wait(line):
     top = _ended("top")
-    _waits(line, _ended("one", top), LATE, MEMORY)
+    _waits(line, _ended("one", top), LATE, SPENT)
     _refused(_ended("two", top))
     assert line.tell_held() == [top] and held_card.tell_refused() == [top] and len(_cards(top)) == 2
 
@@ -193,7 +203,7 @@ def test_a_computers_name_never_makes_two_cards_one(node, language):
 
 def test_a_card_its_record_did_not_take_is_tried_again(line, monkeypatch):
     top = _ended("top")
-    _waits(line, _ended("one", top), LATE, MEMORY)
+    _waits(line, _ended("one", top), LATE, SPENT)
     with monkeypatch.context() as broken:
         broken.setattr(reg, "_merge_record_locked", lambda *_args, **_rest: None)
         assert line.tell_held() == []
@@ -202,7 +212,7 @@ def test_a_card_its_record_did_not_take_is_tried_again(line, monkeypatch):
 
 def test_the_watch_on_this_computers_runs_posts_it(line, monkeypatch):
     top = _ended("top")
-    _waits(line, _ended("one", top), LATE, MEMORY)
+    _waits(line, _ended("one", top), LATE, SPENT)
     monkeypatch.setattr(SpawnLine, "here", classmethod(lambda cls: line))
     monkeypatch.setattr(SpawnLine, "revive", lambda self: None)
     monkeypatch.setattr(SpawnLine, "let_through", lambda self: None)

@@ -1510,13 +1510,13 @@ class SpawnLine(BaseModel):
     def tell_held(self, *, now: float | None = None) -> list[str]:
         """Tell the person, once per conversation of theirs, that its agents have waited here past `Config.owner_pause_notice_minutes`, and
         why (`held_card`): posted by this computer, no agent's turn needed, since a turn would wait in this same line. A card whose agents
-        all went on leaves first. The runs whose conversation got its card. A wait for a login he must sign in again has its own notice; a
+        all went on leaves first. A wait he can do nothing about gets none (`held_card.TOLD`). The runs whose conversation got its card. A wait for a login he must sign in again has its own notice; a
         word asked beside someone's work (`Place.yields`), or a note of Galaius's own to an agent, holds no work of his."""
         moment, after = time.time() if now is None else now, Config().owner_pause_notice_minutes * 60
         waiting = {place.run_id: place for place in self._places_seen() if place.state == "waiting"}
         held_card.leave(lambda run_id: run_id in waiting or self._still_owed(run_id))
         late = {run_id: (place, cause) for run_id, place in waiting.items()
-                if after and not place.yields and (cause := self._held_by(place)) is not None and self._held_long(place, cause, moment, after)}
+                if after and not place.yields and (cause := self._held_by(place)) in held_card.TOLD and self._held_long(place, cause, moment, after)}
         if all(place.owner_told for place, _cause in late.values()):
             return []
         held: dict[str, tuple[reg.AgentRun, dict[str, held_card.Cause]]] = {}
