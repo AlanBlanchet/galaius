@@ -557,14 +557,16 @@ def _undelivered_line(entry: agent_queue.Undelivered, told: str) -> str:
         after = f"The report itself stays readable: `galaius run {entry.sender[:8]}`."
     else:
         said = reg.message_for(entry.run_id, entry.message_id)
-        what = f"{whose} message to {recipient}, {sent}: « {gist(said.text if said is not None else '', UNDELIVERED_QUOTE)} »"
+        what = f"{whose} message to {recipient}, {sent}: « {gist(relations.content(said.text) if said is not None else '', UNDELIVERED_QUOTE)} »"
         after = "Send it again if it still holds."
+    if not entry.error.startswith("expired"):
+        return f"Not delivered: {what}. No turn of that run could read it: {entry.error}. {after}"
     return (f"Not delivered, dropped after {(entry.expired_at - entry.enqueued_at) / 3600:.1f} h: {what}. That run had ended and nothing "
             f"started a turn of it to read it ({entry.error.split(';')[0] or 'expired'}). {after}")
 
 
 def tell_undelivered() -> list[messaging.Delivery]:
-    """Tell, for each message of a run that expired unread (`agent_queue.UNDELIVERED`), the run `_told_of` names: one message
+    """Tell, for each message of a run that ended unread (`agent_queue.UNDELIVERED`: expired, refused, given up), the run `_told_of` names: one message
     per run told, one line per message (`_undelivered_line`). Called at the look that expired them (`EndWatch.tick`); one that
     could not be delivered stays written and is tried again at the next sweep, one with no run to tell is dropped (its expiry
     is in the log). One message id per first message told makes a look replayed tell nothing twice."""

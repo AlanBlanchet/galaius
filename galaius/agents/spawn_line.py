@@ -1435,15 +1435,13 @@ class SpawnLine(BaseModel):
         for place in self._places_seen():
             if place.state != "waiting" or not place.said or place.warned or moment - place.asked_at < minutes * 60:
                 continue
-            recipient = self._asker_of(place, only_working=True)
-            if recipient is None:
-                continue
-            delivery = messaging.deliver_message(
-                recipient, self._slow_sentence(place, moment), sender=reg.SPAWN_LOST_SENDER, message_id=f"spawn-slow-{place.run_id}",
-                turn=agent_queue.MessageTurn(fyi=True))
-            deliveries.append(delivery)
-            if delivery.state != "error":
-                sent.append(place.run_id)
+            for recipient in self._waiting_on(place):
+                delivery = messaging.deliver_message(   # one id is one message: a later wait of the same run is told too
+                    recipient, self._slow_sentence(place, moment), sender=reg.SPAWN_LOST_SENDER, message_id=f"spawn-slow-{place.run_id}-{place.asked_at:.0f}",
+                    turn=agent_queue.MessageTurn(fyi=True))
+                deliveries.append(delivery)
+                if delivery.state != "error":
+                    sent.append(place.run_id)
         if sent:
             with self._places() as places:
                 places[:] = [place.model_copy(update={"warned": True}) if place.run_id in sent else place for place in places]
@@ -1455,6 +1453,13 @@ class SpawnLine(BaseModel):
                 if place.spawn is not None else "a resumed turn")
         return (f"Run {place.run_id[:8]} ({what}) has waited {(now - place.asked_at) / 60:.0f} min to start: {place.said}. "
                 "It starts by itself once that clears; whoever holds the memory named there can free it sooner.")
+
+    @classmethod
+    def _waiting_on(cls, place: Place) -> list[str]:
+        """The runs at work told that `place` waits: those whose message its resumed turn would read, else the run it is for (`_asker_of`)."""
+        senders = dict.fromkeys(item.sender for item in agent_queue.items_seen(place.run_id) if item.state == "pending") if place.spawn is None else ()
+        working = [sender for sender in senders if sender != place.run_id and (run := reg.get_run(sender)) is not None and run.working()]
+        return working or [asker for asker in (cls._asker_of(place, only_working=True),) if asker is not None]
 
     @staticmethod
     def _asker_of(place: Place, *, only_working: bool = False) -> str | None:
@@ -1878,6 +1883,10 @@ class SpawnLine(BaseModel):
             head = next(other for other in places if other.queued())
             return not self._judged(places, place.shared_with(), first=head is place)
 
+    def waits_in_line(self, run_id: str) -> bool:
+        """Whether `run_id`'s resumed turn waits here, for a place or held (`Place.said`): it starts by itself once that clears."""
+        return any(place.run_id == run_id and place.spawn is None and place.state == "waiting" for place in self._places_seen())
+
     def waits_only_for_a_place(self, run_id: str) -> bool:
         """Whether `run_id`'s resumed turn waits in line for a place and nothing else: the line's gates alone decide it."""
         place = next((place for place in self._places_seen() if place.run_id == run_id), None)
@@ -2048,6 +2057,8 @@ class SpawnLine(BaseModel):
         with self._places() as places:
             if (place := next((place for place in places if place.run_id == run_id), None)) is not None:
                 return None if place.state == "starting" else self._said(places, place)
+            if (memory := self._memory_hold()) is not None:   # past it no turn starts, whatever the line
+                return memory.line()
             joining = Place(run_id=run_id, asked_at=time.time(), state="waiting", holder=0, holder_started=None,
                             parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by))
             line = list(places)
