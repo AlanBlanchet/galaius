@@ -6,7 +6,7 @@ A guard against a mistake, read from the command's own text, never run. What is 
 Git worktrees, temporary folders and anything under a hidden folder (galaius's scratch, caches) pass. A command that
 starts a script file is not read further; a path only the shell can compute names none here; what it cannot read passes.
 
-Run as `python -I -S folder_guard.py MACHINE_JSON PROJECTS_DIR` (`script_argv`), the event on stdin (Claude Code, Codex and Vibe name the same
+Run as `python -I -S folder_guard.py MACHINE_JSON PROJECTS_DIR` (`guard_argv`), the event on stdin (Claude Code, Codex and Vibe name the same
 fields: `tool_input.command`, `cwd`), standard library only like `galaius.hooks.session_stop`. The person's own terminal never runs it."""
 
 import ast
@@ -24,8 +24,12 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
-#: A command with none of these deletes nothing this hook reads: answered without parsing it.
-MENTIONS = re.compile(r"\brm\b|\bfind\b|\bmv\b|trash|rmtree|rmSync|rm_rf|remove_tree|rmdirSync|removedirs", re.I)
+#: A command with none of these, a whole word or any part of one, deletes nothing this hook reads: answered without parsing it.
+WHOLE, PARTS = "rm|find|mv", "trash|rmtree|rmSync|rm_rf|remove_tree|rmdirSync|removedirs"
+MENTIONS = re.compile(rf"\b(?:{WHOLE})\b|{PARTS}", re.I)
+#: The same for `grep -iE`, read in the event's own JSON (`guard_argv`): there a line break or an `&` before a word may be written `\n`, `\u0026`.
+#: It may start Python for nothing (another field holds one of the words), never pass over a command `MENTIONS` finds.
+GREPPED = rf"(^|[^a-z0-9_]|\\[bfnrt]|\\u[0-9a-f]{{4}})({WHOLE})([^a-z0-9_]|$)|{PARTS}"
 REFUSAL = ("Refused, nothing was deleted: this command deletes {} of the person you work for ({}). Ask them first, in plain words: which folder, why, and what "
            "would be lost. {} No other way (a script, a move elsewhere), and never hand them the deletion to do. What is inside a project, build outputs and your own "
            "work folders need no question: name those paths.")
