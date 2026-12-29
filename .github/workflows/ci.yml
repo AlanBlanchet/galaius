@@ -148,16 +148,30 @@ jobs:
             $pytest = Start-Process -FilePath .venv\Scripts\python.exe -PassThru -NoNewWindow -RedirectStandardInput empty.txt `
               -RedirectStandardOutput "$name.log" -RedirectStandardError "$name.err" `
               -ArgumentList '-m', 'pytest', '-m', '"not integration"', '-v', '-rfEsR', '-p', 'no:cacheprovider', '@shard.txt'
-            if ($pytest.WaitForExit(18 * 60 * 1000)) {
+            $ended = $pytest.WaitForExit(18 * 60 * 1000)
+            # A test past its 300 s ends the process with every thread's stack (tests/support/stuck.py): that part froze, it did not fail.
+            if ($ended -and -not (Select-String -Path "$name.err" -Pattern '^Timeout \(' -Quiet)) {
               Get-Content "$name.log"; Get-Content "$name.err"
               exit $pytest.ExitCode
             }
             & {
-              "== HUNG ($name): last lines"; Get-Content "$name.log" -Tail 40; Get-Content "$name.err" -Tail 600  # every thread's stack, written by tests/conftest.py
+              "== HUNG ($name): last lines"; Get-Content "$name.log" -Tail 40; Get-Content "$name.err" -Tail 600  # every thread's stack, written by tests/support/stuck.py
               "== processes"; Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize -Wrap | Out-String -Width 300
             } | Tee-Object -FilePath "hung-$name.txt"
+            # Read from outside, native calls and the holder of the interpreter lock included: what a frozen process cannot say itself.
+            try {
+              foreach ($python in Get-CimInstance Win32_Process | Where-Object { -not $ended -and $_.Name -eq 'python.exe' -and $_.CommandLine -like '*-m pytest*' }) {
+                $reader = Start-Process -FilePath uvx -PassThru -NoNewWindow -RedirectStandardOutput "stacks-$name-$($python.ProcessId).txt" -RedirectStandardError "stacks-$name-$($python.ProcessId).err" `
+                  -ArgumentList '--from', 'py-spy==0.4.1', 'py-spy', 'dump', '--native', '--pid', $python.ProcessId
+                if (-not $reader.WaitForExit(3 * 60 * 1000)) { taskkill /T /F /PID $reader.Id }
+              }
+              # What a machine link's own watch wrote while its test was frozen (galaius/machine/connection/runner.py `stall_file`).
+              Get-ChildItem -Path $env:TEMP -Recurse -File -Filter 'machine-*.txt' -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq 'loop-stalls' } |
+                Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 300 } | Out-File "stacks-$name-link.txt"
+            } catch { "the frozen part could not be read from outside: $_" | Out-File "stacks-$name-link.txt" -Append }
+            Get-Content "stacks-$name-*"
             taskkill /T /F /PID $pytest.Id
-            "::warning title=windows suite ${{ matrix.shard }} hung::$name answered nothing and was ended; what it wrote is in this job's files (hung-$name.txt, $name.log, $name.err)"
+            "::warning title=windows suite ${{ matrix.shard }} hung::$name froze and was ended; what it wrote and where it stood are in this job's files (hung-$name.txt, stacks-$name-*, $name.log, $name.err)"
           }
           exit 1
       - name: Upload the test log
@@ -169,6 +183,7 @@ jobs:
             suite*.log
             suite*.err
             hung-*.txt
+            stacks-*
           if-no-files-found: warn
 
   # The extension is TypeScript that nothing else compiles: until now `tsc` ran only inside

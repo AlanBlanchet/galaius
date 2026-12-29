@@ -1,4 +1,3 @@
-import faulthandler
 import os
 from pathlib import Path
 import shutil
@@ -49,6 +48,7 @@ from galaius.config.dotenv import load_dotenv_for_cli
 from galaius.agents.providers import AgentProvider, ClaudeCodeProvider
 from galaius.models.registry import Model
 from tests.support.models import catalog_of
+from tests.support.stuck import StuckGuard
 from galaius.host.pinned_directory import PinnedDirectory
 from galaius.host.paths import UserPaths
 
@@ -68,33 +68,44 @@ PLAYWRIGHT_BROWSERS = os.environ.get("PLAYWRIGHT_BROWSERS_PATH") or str(
 UserConfig.PATH = Path(__file__).resolve().parents[1] / "out" / "tests" / "no-user-config" / "config.env"
 
 
-#: Seconds after which a test still running has every thread's stack written to the run's error stream: past every unit
-#: test's own limit (`timeout` in pyproject.toml, 240 s for the longest mark), so a test that only is slow writes nothing.
-STUCK_SECONDS = 300
+_GUARD = pytest.StashKey[StuckGuard]()
 
 
-def _says_where_it_is_stuck(config: pytest.Config) -> None:
-    """Arms faulthandler's own thread, which needs neither the interpreter lock nor the limit of a test (pytest-timeout).
-    2026-12-28, twice: a Windows runner's test process answered nothing for 12 minutes and that limit said nothing: it
-    is dropped as soon as a test raises (so are pytest's own `faulthandler_timeout` dumps), a thread holding the
-    interpreter lock keeps its timer from running, and with a second try allowed nothing is printed before the teardown ends."""
+def _watch(node: pytest.Item | pytest.Collector) -> None:
+    if guard := node.config.stash.get(_GUARD, None):
+        mark = node.get_closest_marker("timeout")
+        guard.arm(at_least=mark.args[0] + 60 if mark and mark.args else 0)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """The limit of a test (pytest-timeout) is a Python thread: it says nothing while native code keeps the interpreter lock, and is dropped as
+    soon as a test raises. 2026-12-28 and 29: Windows runners' test processes answered nothing for 12 to 18 minutes and it said nothing."""
     if fault_handler_stderr_fd_key in config.stash:   # absent under `-p no:faulthandler`
-        faulthandler.dump_traceback_later(STUCK_SECONDS, file=config.stash[fault_handler_stderr_fd_key])
+        config.stash[_GUARD] = StuckGuard(config.stash[fault_handler_stderr_fd_key], ends="CI" in os.environ)
+        config.stash[_GUARD].install()
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item: pytest.Item) -> None:
-    _says_where_it_is_stuck(item.config)
+    _watch(item)
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_exception_interact(node: pytest.Item | pytest.Collector) -> None:
-    _says_where_it_is_stuck(node.config)   # after the plugins that dropped theirs: the teardown and the second try stay watched
+    _watch(node)   # its teardown and its second try have a whole limit of their own
 
 
 @pytest.hookimpl(trylast=True)
-def pytest_sessionfinish() -> None:
-    faulthandler.cancel_dump_traceback_later()   # the stream it writes to closes with the session
+def pytest_enter_pdb(config: pytest.Config) -> None:
+    if guard := config.stash.get(_GUARD, None):
+        guard.off()   # a person reads this test: it is not stuck
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_unconfigure(config: pytest.Config) -> None:
+    if guard := config.stash.get(_GUARD, None):
+        guard.remove()   # the stream it writes to closes next
 
 
 @pytest.fixture(autouse=True)
