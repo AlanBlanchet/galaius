@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A thing you asked for that is finished (a document, designs, a video, a report) reaches you as a card with its files, in every conversation, even while
+  a colleague still checks it. Agents were told that the chat was enough, and that « finished » was no news.
 - The installed app never stays an empty window: when the page's own process ends, the page comes back by itself where you were (Linux). One that keeps
   ending is said, with a press to try again. The files its processes may hold open are raised, which a page left open for days had used up.
 - A card about agents that wait comes only when you can do something about it: a usage limit reached, or no model to run them. Agents waiting for a

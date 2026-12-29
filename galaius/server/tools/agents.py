@@ -723,7 +723,7 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
 NEWS_REASONS = {
     "only_he_can": "an act or a decision nobody else can give",
     "risk": "he may lose or has lost money, data, privacy, or something he uses broke",
-    "asked_for": "the document or the answer he asked to receive",
+    "asked_for": "the finished thing or the answer he asked to receive",
 }
 #: Its three names in the tool's schema; any text reaches the tool, which refuses in its own words.
 NewsReason = Annotated[str, WithJsonSchema({"type": "string", "enum": list(NEWS_REASONS), "title": "Reason", "description": "Required: a call without it is refused."})]
@@ -734,10 +734,13 @@ NewsReason = Annotated[str, WithJsonSchema({"type": "string", "enum": list(NEWS_
 async def tell_owner(subject: str, news: str, why: str, reason: NewsReason = "", link: str | None = None, files: list[str] | None = None, explanation: str | None = None) -> str:
     """Tell the owner ONE important thing without asking him anything, and only for one of three reasons (`reason`): an act or a
     decision only he can give, a real risk or loss for him, a result he asked to receive. Anything else is no news, whoever made
-    it: something is live, fixed, finished or under way, what is left to do, an idea, a finding that changes nothing for him.
+    it: something of ours is live, fixed or under way, what is left to do, an idea, a finding that changes nothing for him.
+    A thing he asked for that is finished (a document, designs, a video, a report) ALWAYS comes here, its files with it, the turn it is
+    finished, in every conversation: he does not look for it in the chat nor in the agents' own conversations. Still being checked: sent
+    all the same, saying so. Stopped by him: what was made until then is sent once.
     It shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he wants, from any of
-    them, and his words reach you later as a message from him. In a Galaius conversation the answer is already there: no card for
-    it; in an editor conversation, which he does not read, a result he asked for is told here too. No time estimate, day nor hour
+    them, and his words reach you later as a message from him. A question he just asked in a Galaius
+    conversation, answered in words alone, needs no card; in an editor conversation, which he does not read, it does. No time estimate, day nor hour
     (his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with
     agent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.
 
@@ -745,7 +748,7 @@ async def tell_owner(subject: str, news: str, why: str, reason: NewsReason = "",
     news: one line, the news itself.
     why: one line, what it changes for him, and what he has to do or that he has nothing to do.
     reason: only_he_can (an act or a decision nobody else can give), risk (he may lose or has lost money, data, privacy, or something
-        he uses broke), asked_for (the document or the answer he asked to receive). None fits: do not tell him.
+        he uses broke), asked_for (the finished thing or the answer he asked to receive). None fits: do not tell him.
     link: an https address to open, if any: the page itself, never the app's bare address (refused).
     explanation: the same news for someone who saw nothing of your work, read on its page under the line (his devices ring with the line
         alone): what it is about, what it changes for him, what he has to do (or that he has nothing to do). Short paragraphs, everyday
@@ -773,7 +776,7 @@ def _tell(subject: str, news: str, why: str, reason: str, link: str | None, file
         problems = said_wrong(error, "news")
     if reason not in NEWS_REASONS:
         problems = (f"reason: he is told a thing for one of three reasons only: {'; '.join(f'{name}, {what}' for name, what in NEWS_REASONS.items())}. "
-                    "Something live, fixed, finished or under way is none of them: say what he has to do, may lose or asked to receive, or do not tell him", *problems)
+                    "Our own work live, fixed or under way is none of them; a thing he asked for, finished, is asked_for: say what he has to do, may lose or asked to receive, or do not tell him", *problems)
     problems += page_problems(link, files, "news")
     if problems:
         return f"ERROR: not told: {'; '.join(problems)}."
