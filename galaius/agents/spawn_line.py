@@ -22,6 +22,12 @@ them on this computer): the places waiting for a place whose lineage (`Place.lin
 highest first, whatever conversation asked them, at every look of the line. 2026-12-01: the fix for his open complaint
 sat 12th-13th in line (~3.5 h) behind other conversations' queued runs.
 
+Above both, the projects `Config.agent_runs_last_projects` names give way (`SpawnLine._ordered`): a run of any other project waiting here
+goes first, for a free place, for the one a run gave back while it waits, and when memory frees. Inside each group the order
+above stands. A turn the person's own message opens never gives way, nor does a run past `Config.agent_runs_last_max_minutes`,
+back at the rank its asking gave it. An order only: no run at work is stopped. No project named: one group. 2026-12-27: runs of
+other projects waited up to two hours while places that freed went to runs of the one project everyone was building.
+
 Never counted nor held: the owner's own conversations — his editor sessions (no galaius process),
 the runs he starts from the web (capped there: `WebLimited`). Every other run counts, whatever its
 role: measured that day, a browser-driving critic held ~0.75 GB, a code reviewer ~0.37 GB, a builder
@@ -151,7 +157,8 @@ BESIDE = "beside-"
 #: process was launched with: the places raised 6 -> 10 there on 2026-12-01, every run already started, and each waiter
 #: it had put in line, kept the 6 of its launch.
 LIVE_SETTINGS = ("agent_runs_max", "agent_memory_soft_percent", "agent_memory_release_percent", "agent_pc_available_min_percent",
-                 "agent_pc_available_release_percent", "agent_pc_memory_stall_percent", "agent_pc_memory_stall_release_percent")
+                 "agent_pc_available_release_percent", "agent_pc_memory_stall_percent", "agent_pc_memory_stall_release_percent",
+                 "agent_runs_last_projects", "agent_runs_last_max_minutes")
 
 logger = logging.getLogger(__name__)
 
@@ -1057,6 +1064,22 @@ class Place(Held):
     #: else goes ahead of it for `OVERTAKE_SECONDS`, and it leaves that work the place its caller shares. Read again at every look: work given
     #: meanwhile ends it.
     yields: bool = Field(default=False, exclude_if=lambda value: not value)
+    #: A resumed turn's folder (a spawn's is its own): which project it works for (`works_for`).
+    folder: str = Field(default="", exclude_if=lambda value: not value)
+    #: Of a project that goes last here, as of the last look (`SpawnLine._gives_way`): every place that does not starts before it.
+    gives_way: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    def works_for(self, projects: frozenset[str]) -> bool:
+        """Whether its folder has one of these names or is inside a folder that has (a worktree kept under its project's)."""
+        return not projects.isdisjoint(Path(self.spawn.cwd if self.spawn is not None else self.folder).parts)
+
+    def held_for_memory(self) -> bool:
+        """Held by the agents' memory alone."""
+        return self.state == "waiting" and bool(self.holds) and all(hold.reason == "memory" for hold in self.holds)
+
+    def behind(self, places: Sequence[Place]) -> bool:
+        """Whether it gives way to a place of `places` waiting for a place."""
+        return self.gives_way and any(other.queued() and not other.gives_way for other in places)
 
     def shared_with(self) -> str | None:
         """The run whose place it may share, or take back while that run waits; None: a free one, at its turn."""
@@ -1096,7 +1119,9 @@ class Place(Held):
     def overtakes(self, other: Place, now: float) -> bool:
         """Whether this place goes in ahead of `other`, queued (`SpawnLine._rank`): only a new ask ahead of another
         conversation's new ask, and anything ahead of a word that `yields`; never ahead of one waiting past `OVERTAKE_SECONDS`. Work under way (a resumed turn, a
-        run's child) passes nothing queued before it, nor is it passed."""
+        run's child) passes nothing queued before it, nor is it passed. Between one that gives way and one that does not, that alone decides."""
+        if self.gives_way != other.gives_way:
+            return other.gives_way
         if now - other.asked_at >= OVERTAKE_SECONDS or self.yields:
             return False
         if other.yields:
@@ -1166,16 +1191,16 @@ class RunPriorities(BaseModel):
         return max((priority for priority in given if priority is not None), key=lambda priority: priority.rank, default=None)
 
     def order(self, places: list[Place]) -> list[Place]:
-        """`places`, those waiting for a place (`Place.queued`) re-sorted among their own slots: a prioritized one first,
-        highest rank first; equal ranks, and the places no priority names, keep their stored order. Every other place
-        stays where it stands."""
-        if not self.runs:
+        """`places`, those waiting for a place (`Place.queued`) re-sorted among their own slots: the ones that give way last, and
+        among each a prioritized one first, highest rank first; equal ranks, and the places no priority names, keep their stored
+        order. Every other place stays where it stands."""
+        if not self.runs and not any(place.gives_way for place in places):
             return places
         slots = [index for index, place in enumerate(places) if place.queued()]
 
-        def key(place: Place) -> tuple[int, tuple[float, ...]]:
+        def key(place: Place) -> tuple[bool, int, tuple[float, ...]]:
             priority = self.of(place)
-            return (1, ()) if priority is None else (0, tuple(-number for number in priority.rank))
+            return (place.gives_way, 1, ()) if priority is None else (place.gives_way, 0, tuple(-number for number in priority.rank))
 
         ordered = list(places)
         for slot, place in zip(slots, sorted((places[slot] for slot in slots), key=key), strict=True):
@@ -1323,6 +1348,9 @@ class SpawnLine(BaseModel):
     #: shipping what makers wait on, so it starts ahead of every place in line (2026-12-09: a deployer spawn waited in line
     #: behind 10 taken places and the memory pause while 3 ready slices said « no drain runs »).
     unqueued_roles: frozenset[str] = frozenset()
+    #: The projects whose runs go last (`Config.agent_runs_last_projects`), and how long one waits before it takes its rank back.
+    last_projects: frozenset[str] = frozenset()
+    last_max_minutes: float = Field(default=120.0, gt=0)
     #: Built from this computer's settings (`here`): a waiter reads them again at each look (`wait`).
     live: bool = False
 
@@ -1341,7 +1369,8 @@ class SpawnLine(BaseModel):
     def _of(cls, config: Config) -> SpawnLine:
         return cls(limit=config.agent_runs_max, waiting_flag_minutes=config.agent_waiting_flag_minutes,
                    waiting_gap_seconds=config.agent_waiting_gap_seconds, memory=SoftMemory.here(config),
-                   unqueued_roles=frozenset(config.agent_runs_unqueued_roles), live=True)
+                   unqueued_roles=frozenset(config.agent_runs_unqueued_roles), last_projects=frozenset(config.agent_runs_last_projects),
+                   last_max_minutes=config.agent_runs_last_max_minutes, live=True)
 
     def _memory_hold(self) -> Hold | None:
         return self.memory.hold() if self.memory is not None else None
@@ -1364,8 +1393,37 @@ class SpawnLine(BaseModel):
     def _places(self) -> Iterator[list[Place]]:
         """The line, pruned (`_listed`). Taken before `_asides` whenever both are."""
         with _listed(LINE_STATE, Place) as places:
-            places[:] = RunPriorities.seen().order(self._prune(places))
+            places[:] = self._ordered(self._prune(places))
             yield places
+
+    def _ordered(self, places: list[Place]) -> list[Place]:
+        """`places` as they start: those of a project that goes last (`_gives_way`) after every other one, the person's priorities
+        (`RunPriorities`) and the stored order inside each group. One that no longer gives way goes back among the others where its
+        asking puts it. The memory free again, the others it alone held wait for their place from now on, ahead of those: each reads
+        the memory by itself, every half minute, and a run giving way that looked first took what had freed."""
+        if self.last_projects or any(place.gives_way for place in places):
+            now, line, back = time.time(), [], []
+            for place in places:
+                gives_way = self._gives_way(place, now)
+                (back if place.gives_way and not gives_way and place.state == "waiting" else line).append(
+                    place if place.gives_way == gives_way else place.model_copy(update={"gives_way": gives_way}))
+            for place in sorted(back, key=lambda place: place.asked_at):
+                line.insert(next((index for index, other in enumerate(line) if other.state == "waiting" and not other.gives_way
+                                  and other.asked_at > place.asked_at), len(line)), place)
+            held = [index for index, place in enumerate(line) if place.held_for_memory() and not place.gives_way]
+            if held and any(place.gives_way for place in line) and self._memory_hold() is None:
+                for index in held:
+                    line[index] = line[index].model_copy(update={"said": "", "holds": ()})
+            places = line
+        return RunPriorities.seen().order(places)
+
+    def _gives_way(self, place: Place, now: float) -> bool:
+        """Whether `place`, waiting, is of a project that goes last here: never past `last_max_minutes`, nor a turn the person's own
+        message opens (read at each look: he may write to a run already in line)."""
+        if place.state != "waiting" or not place.works_for(self.last_projects) or now - place.asked_at >= self.last_max_minutes * 60:
+            return False
+        return place.spawn is not None or not any(item.state == "pending" and item.sender == reg.PERSON_SENDER
+                                                  for item in agent_queue.items_seen(place.run_id))
 
     def revive(self) -> list[str]:
         """Hold again every spawn in line whose holder went away (`_prune` keeps it waiting, in its place: a reboot, the machine
@@ -1561,7 +1619,7 @@ class SpawnLine(BaseModel):
     def _places_seen(self) -> list[Place]:
         """The line as `_places` gives it, read without its lock and never written back (`_seen`): what a reader shows
         (`agents list`, `agents events`) never waits behind a spawn holding the line (2026-11-16)."""
-        return RunPriorities.seen().order(self._prune(_seen(LINE_STATE, Place)))
+        return self._ordered(self._prune(_seen(LINE_STATE, Place)))
 
     def standing(self) -> tuple[Load, list[Place]]:
         """What works here against the limit now, and the spawns still waiting (a run held, or only for a place), read without
@@ -1652,21 +1710,22 @@ class SpawnLine(BaseModel):
             run_id: entry.said(now) if entry.waited(now) >= flag else ASIDE
             for run_id, entry in at_work.entries.items() if run_id in giving or entry.waited(now) >= flag}
 
-    def _admits(self, places: list[Place], parent: str | None, *, first: bool) -> bool:
+    def _admits(self, places: list[Place], parent: str | None, *, first: bool, behind: bool = False) -> bool:
         """Whether a run of `parent` starts now: it shares its parent's place, or a place is free and it is `first` in line
-        or its parent is set aside, its place given back (`AtWork.giving`): the child takes it ahead of the line."""
+        or its parent is set aside, its place given back (`AtWork.giving`): the child takes it ahead of the line, unless it
+        gives way to one waiting there (`Place.behind`)."""
         if self._memory_hold() is not None:   # past the soft memory limit: no turn starts, a shared place's neither
             return False
-        return self._fits(self._at_work(places), parent, first=first)
+        return self._fits(self._at_work(places), parent, first=first, behind=behind)
 
-    def _fits(self, at_work: AtWork, parent: str | None, *, first: bool) -> bool:
-        return at_work.shares(parent) or ((first or parent in at_work.giving()) and not at_work.load(self.limit).full)
+    def _fits(self, at_work: AtWork, parent: str | None, *, first: bool, behind: bool) -> bool:
+        return at_work.shares(parent) or ((first or not behind and parent in at_work.giving()) and not at_work.load(self.limit).full)
 
-    def _judged(self, places: list[Place], parent: str | None, *, first: bool) -> bool:
-        """`_admits`, for the run whose place this is: at the head and not starting, it says from the same look which of the
+    def _judged(self, places: list[Place], place: Place, *, first: bool) -> bool:
+        """`_admits`, for the run whose `place` this is: at the head and not starting, it says from the same look which of the
         runs behind it may (`_publish`)."""
         at_work = None if self._memory_hold() is not None else self._at_work(places)
-        if at_work is not None and self._fits(at_work, parent, first=first):
+        if at_work is not None and self._fits(at_work, place.shared_with(), first=first, behind=place.behind(places)):
             return True
         if first:
             self._publish(places, at_work)
@@ -1677,7 +1736,7 @@ class SpawnLine(BaseModel):
         of the runs behind it: which of them start ahead of the line (`_admits` with `first` False). Written when it changes,
         and every few seconds while it does not (their `READY_TTL`)."""
         ids = [] if at_work is None else [
-            place.run_id for place in places if place.queued() and self._fits(at_work, place.shared_with(), first=False)]
+            place.run_id for place in places if place.queued() and self._fits(at_work, place.shared_with(), first=False, behind=place.behind(places))]
         now = time.time()
         with reg.shared_state(READY_STATE) as (raw, replace, _):
             at, before = published(raw)
@@ -1734,13 +1793,12 @@ class SpawnLine(BaseModel):
                 raise RelationRefused(refused)
             place = Place(run_id=run_id, asked_at=time.time(), state="waiting", holder=me, holder_started=process_started(me),
                           parent_run_id=spawn.parent_run_id, spawn=spawn, role=role, lineage=served, yields=spawn.yields)
-            places.insert(self._rank(places, place), place)
-            places[:] = RunPriorities.seen().order(places)
-            index = places.index(place)
+            place, index = self._put(places, place)
             ahead = sum(other.queued() for other in places[:index])
-            load = self.load([other for other in places if other is not place])
+            others = [other for other in places if other is not place]
+            load = self.load(others)
             starts = (True if role in self.unqueued_roles else self._memory_hold() is None if spawn.light(resolved)
-                      else self._admits([other for other in places if other is not place], place.shared_with(), first=ahead == 0))
+                      else self._admits(others, place.shared_with(), first=ahead == 0, behind=place.behind(others)))
             if starts:
                 places[index] = place.model_copy(update={"state": "starting"})
         if not starts:
@@ -1835,16 +1893,30 @@ class SpawnLine(BaseModel):
                     return True
         return False
 
-    @classmethod
-    def _yielding(cls, places: list[Place], place: Place, yields: bool) -> Place:
+    def _put(self, places: list[Place], place: Place) -> tuple[Place, int]:
+        """`place` put in `places` at its rank (`_rank`), and the line in order (`_ordered`): it as it stands there, and where."""
+        place = place.model_copy(update={"gives_way": self._gives_way(place, time.time())})
+        places.insert(self._rank(places, place), place)
+        places[:] = self._ordered(places)
+        return self._standing(places, place.run_id)
+
+    @staticmethod
+    def _standing(places: list[Place], run_id: str) -> tuple[Place, int]:
+        return next((place, index) for index, place in enumerate(places) if place.run_id == run_id)
+
+    def _again(self, places: list[Place], run_id: str) -> tuple[Place, int]:
+        """`run_id`'s place, just held or let go by its hold, and where it stands: one no longer held stands where it waited, ahead
+        of what it gives way to or behind what gives way to it, until the line is put in order again."""
+        if any(place.gives_way for place in places):
+            places[:] = self._ordered(places)
+        return self._standing(places, run_id)
+
+    def _yielding(self, places: list[Place], place: Place, yields: bool) -> Place:
         """`place`, waiting in `places`, as one that `yields` or no more: ranked again when that changed."""
         if place.yields == yields:
             return place
         places.remove(place)
-        place = place.model_copy(update={"yields": yields})
-        places.insert(cls._rank(places, place), place)
-        places[:] = RunPriorities.seen().order(places)
-        return place
+        return self._put(places, place.model_copy(update={"yields": yields}))[0]
 
     def _defer(self, run_id: str, spawn: Spawn, holds: tuple[Hold, ...], *, asker: int | None) -> Admission:
         """`run_id`'s place back to `waiting`, behind every spawn waiting, until one of `holds` lifts (`_turn`; none: until its turn comes); its
@@ -1943,7 +2015,7 @@ class SpawnLine(BaseModel):
             if place.yields and not self._beside(agent_queue.items_seen(run_id)):
                 return False
             head = next(other for other in places if other.queued())
-            return not self._judged(places, place.shared_with(), first=head is place)
+            return not self._judged(places, place, first=head is place)
 
     def waits_in_line(self, run_id: str) -> bool:
         """Whether `run_id`'s resumed turn waits here, for a place or held (`Place.said`): it starts by itself once that clears."""
@@ -2037,21 +2109,22 @@ class SpawnLine(BaseModel):
                 if place is not None:
                     places.remove(place)
                 place = Place(run_id=run.run_id, asked_at=time.time(), state="waiting", holder=me,
-                              holder_started=process_started(me), parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by), yields=self._beside(agent_queue.items_locked(run.run_id)))
-                places.insert(self._rank(places, place), place)
-                places[:] = RunPriorities.seen().order(places)
+                              holder_started=process_started(me), parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by), folder=run.cwd,
+                              yields=self._beside(agent_queue.items_locked(run.run_id)))
+                place, _ = self._put(places, place)
             elif place.state == "waiting":
                 place = self._yielding(places, place, self._beside(agent_queue.items_locked(run.run_id)))
             index = places.index(place)
             holds = self._every_login(run, hold) if hold is not None else ()   # what the native dispatcher waits on (`rust/front`, `Place::recheck`)
             said = Hold.said(holds) if holds else ""
             if place.state == "waiting" and (place.said, place.holds) != (said, holds):
-                places[index] = place = place.model_copy(update={"said": said, "holds": holds})
+                places[index] = place.model_copy(update={"said": said, "holds": holds})
+                place, index = self._again(places, run.run_id)
             head = next((other for other in places if other.queued()), None)
             # At the head, it publishes as a full waiter does: with a resumed turn first in line and silent, every lean
             # waiter read the line as headless and started its 300 MB full waiter every 30 s (2026-11-26, ten of them
             # held two cores).
-            admitted = hold is None and place.state == "waiting" and (exempt or self._judged(places, place.shared_with(), first=head is place))
+            admitted = hold is None and place.state == "waiting" and (exempt or self._judged(places, place, first=head is place))
             if admitted:
                 starter = os.getpid()   # gone before the turn is on record, its place goes with it
                 places[index] = place.model_copy(update={"state": "starting", "holder": starter, "holder_started": process_started(starter)})
@@ -2122,12 +2195,11 @@ class SpawnLine(BaseModel):
             if (memory := self._memory_hold()) is not None:   # past it no turn starts, whatever the line
                 return memory.line()
             joining = Place(run_id=run_id, asked_at=time.time(), state="waiting", holder=0, holder_started=None,
-                            parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by))
+                            parent_run_id=run.parent_run_id, lineage=lineage(run.parent_run_id, *run.asked_by), folder=run.cwd)
             line = list(places)
-            line.insert(self._rank(line, joining), joining)
-            line = RunPriorities.seen().order(line)
-            ahead = sum(other.queued() for other in line[:line.index(joining)])
-            if self._admits(places, run.parent_run_id, first=ahead == 0):
+            joining, index = self._put(line, joining)
+            ahead = sum(other.queued() for other in line[:index])
+            if self._admits(places, run.parent_run_id, first=ahead == 0, behind=joining.behind(places)):
                 return None
             return Admission(run_id=run_id, ahead=ahead, load=self.load(places)).sentence()
 
@@ -2226,9 +2298,10 @@ class SpawnLine(BaseModel):
             if place.holds:   # held at launch: tried again once one of its logins may take a turn
                 if all(hold.holding(self.memory) for hold in place.holds):
                     return "wait"
-                places[index] = place = place.model_copy(update={"holds": (), "said": ""})
+                places[index] = place.model_copy(update={"holds": (), "said": ""})
+                place, index = self._again(places, run_id)
             head = next(other for other in places if other.queued())
-            if place.role not in self.unqueued_roles and not self._judged(places, place.shared_with(), first=head.run_id == run_id):
+            if place.role not in self.unqueued_roles and not self._judged(places, place, first=head.run_id == run_id):
                 return "wait"
             # Its relation asked again as it starts: a run of a role keeping one may have started meanwhile.
             if (refused := place.spawn.relation_refusal([other for other in places if other.run_id != run_id], gone)) is not None:

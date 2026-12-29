@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use rustix::process::{waitid, Pid, WaitId, WaitIdOptions};
 use serde::Deserialize;
 
-use crate::gate::{Gate, Subject};
+use crate::gate::Gate;
 use crate::line;
 use crate::resident::{json, Resident};
 use crate::rules::RULES;
@@ -56,7 +56,7 @@ impl Kept {
             if line::orphan_ahead(&places, run_id) {
                 return true;
             }
-            let who = Subject { parent: mine.shared_with(), first: head == Some(run_id.as_str()) };
+            let who = mine.subject(&places, head == Some(run_id.as_str()));
             watch.gates_on(&places, now).check(&who).is_none()
         })
     }

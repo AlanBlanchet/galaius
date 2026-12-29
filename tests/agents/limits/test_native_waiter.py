@@ -118,6 +118,25 @@ def test_a_run_set_aside_frees_its_place_for_both(workers):
 
 
 @native
+@pytest.mark.parametrize("gives_way, other, says", [(False, "waiting", "starts"), (True, "waiting", "places"), (True, None, "starts")])
+def test_a_place_given_back_goes_to_no_child_that_gives_way_for_both(workers, gives_way, other, says):
+    line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60, last_projects=frozenset({"platform"} if gives_way else ()))
+    workers("lead")
+    with line._asides() as asides:
+        me = os.getpid()
+        asides.append(spawn_line.Aside(run_id="lead", since=time.time(), holder=me, holder_started=process_started(me)))
+    child = waiting("child", "lead")
+    with line._places() as places:
+        places.extend([waiting("held").model_copy(update={"said": "en pause"}), *([waiting("other")] if other else []),
+                       child.model_copy(update={"spawn": child.spawn.model_copy(update={"cwd": "/dev/platform"})})])
+    with line._places() as places:
+        child = next(place for place in places if place.run_id == "child")
+        assert line._admits(places, "lead", first=False, behind=child.behind(places)) is (says == "starts")
+    if other:   # alone, it is the head: the native program finds the head itself
+        assert native_verdict(line, "child") == says
+
+
+@native
 @pytest.mark.parametrize("current, held", [(950, True), (500, False)])
 def test_the_native_memory_gate_holds_as_the_line_s(tmp_path, workers, current, held):
     cgroup = tmp_path / "slice"

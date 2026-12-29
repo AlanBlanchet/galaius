@@ -141,10 +141,10 @@ impl AtWork {
     }
 
     /// `SpawnLine._fits`: it shares its parent's place, or a place is free and it is first in line or its parent gave
-    /// its own back.
+    /// its own back and it gives way to none.
     pub fn fits(&self, who: &Subject<'_>, limit: usize) -> bool {
         who.parent.is_some_and(|parent| self.shares(parent))
-            || ((who.first || who.parent.is_some_and(|parent| self.giving(parent))) && taken_places(&self.taken) < limit)
+            || ((who.first || !who.behind && who.parent.is_some_and(|parent| self.giving(parent))) && taken_places(&self.taken) < limit)
     }
 }
 
@@ -187,7 +187,7 @@ mod tests {
     }
 
     fn fits(taken: &[(&str, Option<&str>)], aside: &[(&str, Option<&str>)], limit: usize, parent: Option<&str>, first: bool) -> bool {
-        AtWork { taken: runs(taken), aside: runs(aside), entries: HashMap::new() }.fits(&Subject { parent, first }, limit)
+        AtWork { taken: runs(taken), aside: runs(aside), entries: HashMap::new() }.fits(&Subject { parent, first, behind: false }, limit)
     }
 
     #[test]
