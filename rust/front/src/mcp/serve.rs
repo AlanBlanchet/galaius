@@ -167,13 +167,22 @@ impl McpServe {
         serde_json::from_slice(&said.stdout).ok()
     }
 
+    /// The listener, and its socket's file. Bound beside, then named in one step (as `SharedServer.listen`): another server's socket is
+    /// replaced with no moment when a client finds none, nor two servers starting together each taking the other's.
+    fn bound(&self) -> std::io::Result<(UnixListener, u64)> {
+        self.python.private_folder()?;
+        let beside = Path::new(&self.socket).with_file_name(format!(".{}", std::process::id())); // shorter than its name: a path has a length limit
+        let _ = std::fs::remove_file(&beside);
+        let listener = UnixListener::bind(&beside)?;
+        std::fs::set_permissions(&beside, Permissions::from_mode(0o600))?;
+        let bound = std::fs::metadata(&beside)?.ino();
+        std::fs::rename(&beside, &self.socket)?;
+        Ok((listener, bound))
+    }
+
     fn listen(self: Arc<Self>) -> std::io::Result<()> {
         let (waits, shared) = (Waits::read(), Arc::new(Shared::default()));
-        self.python.private_folder()?;
-        let _ = std::fs::remove_file(&self.socket);
-        let listener = UnixListener::bind(&self.socket)?;
-        std::fs::set_permissions(&self.socket, Permissions::from_mode(0o600))?;
-        let bound = std::fs::metadata(&self.socket)?.ino();
+        let (listener, bound) = self.bound()?;
         say(&format!("native MCP server listening on {}", self.socket));
         let (server, clients) = (self.clone(), shared.clone());
         std::thread::spawn(move || {
