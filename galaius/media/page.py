@@ -68,6 +68,27 @@ def without_context(explanation: str | None, words: str, link: str | None, files
     return problems
 
 
+_PICTURE = re.compile(r"(?i)\.(?:png|jpe?g|webp|gif|svg|avif)$")
+#: A news that asks him to say which one he prefers.
+_PICKS = re.compile(r"(?i)\b(?:lequel|laquelle|lesquel(?:le)?s)\b.{0,30}\b(?:pr[ée]f[èe]re|veux|voulez|choisi|pla[iî]t|garde)|"
+                    r"\b(?:dis|dites|donne|donnez|indique|r[ée]ponds?|r[ée]pondez|[ée]cris)\b.{0,30}\b(?:num[ée]ro|lequel|laquelle|celui|celle)\b|\bchoisis(?:sez)?\b|"
+                    r"\b(?:tell me|say|answer with|reply with|write)\b.{0,25}\b(?:which|number|the one)\b|\b(?:you |to )?(?:pick|choose)\b.{0,20}\b(?:one|which|number)\b|"
+                    r"\bwhich (?:one )?(?:do|would|did) you (?:prefer|want|like)\b")
+
+
+def is_picture(path: str) -> bool:
+    return _PICTURE.search(path) is not None
+
+
+def picks_by_hand(words: str, files: Iterable[str]) -> tuple[str, ...]:
+    """Why a news is the question it asks: shown pictures, he would have to write which one he prefers (owner 2026-12-29: « s'il y a un choix à
+    faire à partir d'une image, je dois manuellement écrire laquelle je préfère »)."""
+    if not any(map(is_picture, files)) or not (asked := _PICKS.search(words)):
+        return ()
+    return (f"« {asked.group()} »: he would have to write his choice: use ask_owner, criticality « taste », one option per picture with its own `picture`, "
+            "so he presses the one he prefers",)
+
+
 def page_problems(link: str | None, files: Iterable[str], thing: str) -> tuple[str, ...]:
     """Why he could not open the page of `thing` (« news », « step »), before any file is read."""
     count, problems = len(tuple(files)), ()

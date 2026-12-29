@@ -23,8 +23,8 @@ from galaius.machine.peer.words import pick, place
 from galaius.machine.projects.workspace_copy import WorkspaceTransfers
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
-from galaius_core import CRITICALITIES, NEWS, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
-from pydantic import ValidationError, WithJsonSchema
+from galaius_core import CRITICALITIES, NEWS, WORDED_MAX, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
+from pydantic import BaseModel, ValidationError, WithJsonSchema
 
 from galaius.agents import lending, messaging, registry as reg
 from galaius.machine.peer import overflow
@@ -41,7 +41,7 @@ from galaius.agents.providers import PROVIDERS, available_providers, provider_ca
 from galaius.agents.run import load_policy, run_agent
 from galaius.agents.spawn_line import Admission, Continued, Spawn, SpawnLine, StartNew
 from galaius.media.files import NewsFiles
-from galaius.media.page import page_problems, said_wrong, telling_run, without_context
+from galaius.media.page import is_picture, page_problems, picks_by_hand, said_wrong, telling_run, without_context
 from galaius.server.core import instrumented, mcp, offloaded, shown_sites
 
 logger = logging.getLogger(__name__)
@@ -649,7 +649,28 @@ UNANSWERED = ("A card he does not answer decides nothing, its act stays not done
               "money, accounts, prod or anything public.")
 
 
-def _ask(subject: str, question: str, options: list[QuestionOption], recommended: int, criticality: Criticality, reason: str, explanation: str | None = None,
+class AskedOption(BaseModel):
+    """One answer as its agent gives it: a `QuestionOption`, its picture still a path. `ask_owner` says what each is."""
+
+    label: str
+    consequence: str
+    #: None: refused by `OwnerQuestion.unclear`, unless he only picks a picture.
+    cost: str | None = None
+    picture: str | None = None
+
+
+#: Why a question may reach him: a critical act, or what he likes, which nobody else can say.
+Reason = Criticality | Literal["taste"]
+
+
+def _put(read: NewsFiles, options: list[AskedOption], criticality: Reason, **said: object) -> OwnerQuestion:
+    """The question as its card shows it, each answer's picture one of the files `read`."""
+    answers = tuple(QuestionOption(label=option.label, consequence=option.consequence, cost=option.cost or ("rien" if option.picture else None), picture=read.keys[option.picture] if option.picture else None) for option in options)
+    taste = criticality == "taste"
+    return OwnerQuestion(**said, options=answers[:WORDED_MAX], more_options=answers[WORDED_MAX:], criticality="public" if taste else criticality, his_taste=taste, files=read.files)
+
+
+def _ask(subject: str, question: str, options: list[AskedOption], recommended: int, criticality: Reason, reason: str, explanation: str | None = None,
          link: str | None = None, files: tuple[str, ...] = ()) -> str:
     """`ask_owner`'s posting (a record write): what the asking agent reads back, a refusal included. The asker is the run
     whose process scope the caller lives in (`messaging.asking_run`): no environment variable it could clear moves it."""
@@ -657,34 +678,38 @@ def _ask(subject: str, question: str, options: list[QuestionOption], recommended
         return f"ERROR: {no_one}"
     if (run_id := messaging.asking_run()) is None:
         return "ERROR: this is the owner's own conversation: he reads you here, ask him in your answer."
+    drawn = tuple(option.picture for option in options if option.picture)
+    files = tuple(dict.fromkeys((*drawn, *files)))
+    problems = (*page_problems(link, files, "question"),
+                *without_context(explanation, " ".join([subject, question, *(f"{option.label} {option.consequence}" for option in options)]), link, files))
+    if criticality == "taste" and files and not drawn and any(map(is_picture, files)):
+        problems += ("options: give each its own `picture`, so he presses the one he prefers: a board of all of them makes him read numbers",)
     try:
-        posted = OwnerQuestion(subject=subject, question=question, options=tuple(options), recommended=recommended, criticality=criticality,
-                               reason=reason, explanation=explanation, link=link)
-        problems = (*posted.unclear(), *page_problems(link, files, "question"),
-                    *without_context(explanation, " ".join([subject, question, *(f"{option.label} {option.consequence}" for option in posted.options)]), link, files))
-        his = relations.his_language(run_id)
-        if his is not None and posted.language is not None and posted.language != his:
-            problems += (f"language: he writes to you in {'French' if his == 'fr' else 'English'}, the whole card is in it",)
+        with NewsFiles.read(run_id, () if problems else files) as read:
+            posted = _put(read, options if not problems else [option.model_copy(update={"picture": None}) for option in options][:WORDED_MAX], criticality, subject=subject,
+                          question=question, recommended=recommended, reason=reason, explanation=explanation, link=link)
+            problems = (*posted.unclear(), *problems)
+            his = relations.his_language(run_id)
+            if his is not None and posted.language is not None and posted.language != his:
+                problems += (f"language: he writes to you in {'French' if his == 'fr' else 'English'}, the whole card is in it",)
+            if not problems:
+                reg.may_ask(run_id, posted)   # what code can refuse, before a model reads it
+                if fault := _read_cold(run_id, posted):
+                    return f"ERROR: not asked: {fault}."
+                read.keep()
+                read.send()
+                reg.ask_owner(run_id, posted)
     except ValidationError as error:
-        problems = tuple(f"{'.'.join(map(str, problem['loc'])) or 'question'}: {problem['msg']}" for problem in error.errors())
+        problems = (*(f"{'.'.join(map(str, problem['loc'])) or 'question'}: {problem['msg']}" for problem in error.errors()), *problems)
+    except (reg.QuestionRefused, ValueError, OSError) as refused:
+        return f"ERROR: not asked: {refused}."
     if problems:
         said = "; ".join(problems)
         if NOT_HIS in said:
             return f"ERROR: not asked: {said}."
         return (f"ERROR: not asked: {said}. He must understand it cold, from his phone: name the thing it acts on, what each answer does "
-                f"for him and what it costs, in plain words, no internal ids. Only these reasons reach him: {', '.join(CRITICALITIES)}; "
+                f"for him and what it costs, in plain words, no internal ids. Only these reasons reach him: {', '.join(CRITICALITIES)}, taste; "
                 "anything else you decide yourself: take the reversible, conventional option, say it in one line, keep working.")
-    try:
-        with NewsFiles.read(run_id, files) as read:
-            posted = posted.model_copy(update={"files": read.files})
-            reg.may_ask(run_id, posted)   # what code can refuse, before a model reads it
-            if fault := _read_cold(run_id, posted):
-                return f"ERROR: not asked: {fault}."
-            read.keep()
-            read.send()
-            reg.ask_owner(run_id, posted)
-    except (reg.QuestionRefused, ValueError, OSError) as refused:
-        return f"ERROR: not asked: {refused}."
     return (f"Asked the owner: question {posted.short}, a card in his conversation with your options and a notification on his "
             "devices. Do not wait for it: keep working on everything that does not depend on it, and end your turn when that is "
             f"done. His answer arrives later as a message from him opening « [question {posted.short}] »; act on it then. A tapped option is his choice; his own words (« Autre ») "
@@ -693,7 +718,7 @@ def _ask(subject: str, question: str, options: list[QuestionOption], recommended
 
 @mcp.tool(category="agents")
 @instrumented
-async def ask_owner(subject: str, question: str, options: list[QuestionOption], recommended: int, criticality: Criticality,
+async def ask_owner(subject: str, question: str, options: list[AskedOption], recommended: int, criticality: Reason,
                     reason: str, explanation: str = "", link: str | None = None, files: list[str] | None = None) -> str:
     """Put ONE critical question to the owner without waiting: it shows as a card in his conversation with one-tap
     answers and notifies his devices; you keep working, and his pick reaches you later as a message from him.
@@ -701,7 +726,8 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
     Only a conversation's coordinator may ask (a sub-agent sends its question to its coordinator with agent_send and keeps
     working), and only when the fork is critical — `criticality` one of: destructive (cannot be taken back), prod
     (touches production), public (publishes to an audience he does not control), credential (needs one he holds),
-    new_access (opens an access that does not exist yet), spend_past_cap (spends past his cap). Every other fork you
+    new_access (opens an access that does not exist yet), spend_past_cap (spends past his cap), taste (which look, drawing, name or text HE
+    prefers of what he asked you to make: nobody else can say). Every other fork you
     decide yourself: the reversible, conventional option, said in one line. Never about your own work (a test, a guard, a copy,
     a check, a tool): that is yours, and no test ever writes in his files or accounts. Never what this conversation already
     asked him, answered or not: you get his answer, or his silence, back.
@@ -716,9 +742,11 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
 
     subject: what it is about, named as he knows it: the file, screen, server, account or amount it acts on.
     question: one line ending with « ? ».
-    options: 2 to 4, each {label, consequence: what happens for him if he picks it (shown under the label, one short line), cost: money, or
-        what he has to do, « rien » when nothing}; shown A, B, C, D. His own words (« Autre ») always follow them.
-    recommended: the option you would take, 0-based.
+    options: 2 to 4 (up to 8 when each has a picture), each {label, consequence: what happens for him if he picks it (shown under the label, one
+        short line), cost: money, or what he has to do, « rien » when nothing, picture: the image that IS this choice, its path in your working
+        folder}. A choice among images: one option per image, each with its own picture, never one board of all: he presses the image he prefers
+        and writes nothing. His own words (« Autre ») always follow them.
+    recommended: the option you would take, 0-based, among the first four.
     reason: one line, why this cannot be decided without him.
     explanation: required, the context, read on the card under the question: which request of his this comes from, what the thing is, what he
         needs to know to choose. Everyday words, short paragraphs; a call without it is refused.
@@ -788,7 +816,7 @@ def _tell(subject: str, news: str, why: str, reason: str, link: str | None, file
     if reason not in NEWS_REASONS:
         problems = (f"reason: he is told a thing for one of three reasons only: {'; '.join(f'{name}, {what}' for name, what in NEWS_REASONS.items())}. "
                     "Our own work live, fixed or under way is none of them; a thing he asked for, finished, is asked_for: say what he has to do, may lose or asked to receive, or do not tell him", *problems)
-    problems += (*page_problems(link, files, "news"), *without_context(explanation, f"{subject} {news}", link, files))
+    problems += (*picks_by_hand(f"{news} {why} {explanation or ''}", files), *page_problems(link, files, "news"), *without_context(explanation, f"{subject} {news}", link, files))
     if problems:
         return f"ERROR: not told: {'; '.join(problems)}."
     try:

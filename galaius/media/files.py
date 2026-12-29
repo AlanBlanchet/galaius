@@ -662,8 +662,10 @@ class NewsFiles:
     """The files a news comes with, copied out of its agent's folder (`_screened`) for run `run_id`, which carries it, and kept nowhere yet:
     what is wrong with one stops the news with nothing of it kept."""
 
-    def __init__(self, run_id: str, copies: tuple[tuple[Path, HandedFile], ...]) -> None:
+    def __init__(self, run_id: str, copies: tuple[tuple[Path, HandedFile], ...], keys: dict[str, str]) -> None:
         self.run_id = run_id
+        #: Each path as it was given -> the key its file is kept under.
+        self.keys = keys
         self._copies = copies
         self.files = tuple(NewsFile(key=file.key, name=file.name, size=file.story.size) for _copied, file in copies)
 
@@ -674,17 +676,19 @@ class NewsFiles:
         ValueError: every one refused, and why."""
         with _scratch() as scratch:
             found: dict[str, tuple[Path, HandedFile]] = {}
+            keys: dict[str, str] = {}
             refused = []
             for number, given in enumerate(paths):
                 try:
                     path, copied = _in_folder(given), scratch / str(number)
                     key, size = _screened(path, copied, ATTACHED_FILE_MAX)
+                    keys[given] = key
                     found.setdefault(key, (copied, _handed(path, key, FileStory(maker=run_id, at=time.time(), size=size))))
                 except (ValueError, OSError) as error:
                     refused.append(str(error) if given in str(error) else f"{given!a}: {error}")
             if refused:
                 raise ValueError("; ".join(refused))
-            yield cls(run_id, tuple(found.values()))
+            yield cls(run_id, tuple(found.values()), keys)
 
     def keep(self) -> None:
         """Kept by the run, and handed to the web (`RunFiles.hand_to_web`), whatever started that run."""

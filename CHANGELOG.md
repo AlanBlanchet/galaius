@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A choice among pictures is made by pressing one: an agent that shows you drawings to choose from puts each one as an answer (`ask_owner(criticality="taste")`,
+  up to eight, each option with its `picture`), and a message that would make you write a number is refused.
 - A thing you asked for that is finished (a document, designs, a video, a report) reaches you as a card with its files, in every conversation, even while
   a colleague still checks it. Agents were told that the chat was enough, and that « finished » was no news.
 - The installed app never stays an empty window: when the page's own process ends, the page comes back by itself where you were (Linux). One that keeps

@@ -70,7 +70,7 @@ def _asking(monkeypatch, run_id: str | None) -> None:
 
 
 async def _ask(criticality: str = "destructive", subject: str = SUBJECT, question: str = "Supprimer la base preprod ?", options=OPTIONS, explanation: str = CONTEXT, **shown) -> str:
-    return await tools_agents.ask_owner(subject, question, options, 1, criticality, "irréversible", explanation, **shown)
+    return await tools_agents.ask_owner(subject, question, [tools_agents.AskedOption(**option) for option in options], 1, criticality, "irréversible", explanation, **shown)
 
 
 async def _tell(*said: str, explanation: str = TOLD, **shown) -> str:
@@ -246,7 +246,8 @@ def _kept() -> list[str]:
     pytest.param(["shot.png"], id="one-picture"),
     pytest.param(["budget.xlsx"], id="one-spreadsheet"),
 ])
-async def test_a_news_comes_with_its_files_kept_for_the_web(folder, names):
+async def test_a_news_comes_with_its_files_kept_for_the_web(folder, names, monkeypatch):
+    monkeypatch.setitem(globals(), "CHARTS", (*CHARTS[:2], "They are yours to read.", CHARTS[3]))   # to read, nothing to choose
     for name in names:
         (folder / name).parent.mkdir(exist_ok=True)
         (folder / name).write_bytes(name.encode())
@@ -639,3 +640,52 @@ def test_only_a_file_needs_a_run_to_keep_it(folder, capsys, monkeypatch):
     monkeypatch.setattr(reg, "resolve_session_id", lambda *_args, **_named: None)
     assert _paged(capsys, **STEP)[0] == {"explanation": STEP["explain"], "link": STEP["link"], "files": [], "run": None, "late": {}}
     assert "no agent run to keep them" in _paged(capsys, file=["app.aab"])[1]
+
+
+#: Owner 2026-12-29, six drawings on one board, « dis-moi le numéro que tu préfères »: « s'il y a un choix à faire à partir d'une image, je
+#: dois manuellement écrire laquelle je préfère... ».
+def _styles(folder: Path, count: int) -> list[dict]:
+    for number in range(1, count + 1):
+        (folder / f"style-{number}.png").write_bytes(f"drawing {number}".encode())
+    return [{"label": f"Style {number}", "consequence": "Ton site prend ce dessin.", "picture": f"style-{number}.png"} for number in range(1, count + 1)]
+
+
+async def _called(tool: str, **given) -> str:
+    """As an agent calls it, through the tool's schema."""
+    return str(await core.mcp._tool_manager.call_tool(tool, given))
+
+
+TASTE = {"subject": DRAWN["subject"], "question": "Quel personnage veux-tu pour ton site ?", "recommended": 2, "criticality": "taste", "reason": "C'est ton image devant tes clients.",
+         "explanation": DRAWN["explanation"]}
+
+
+@pytest.mark.asyncio
+async def test_each_of_six_drawings_is_an_answer_he_presses(folder):
+    said = await _called("ask_owner", **TASTE, options=_styles(folder, 6))
+    (asked,) = reg.get_run("main-1").asking
+    assert "Asked the owner" in said and len(asked.answers) == 6 and asked.his_taste
+    assert [option.picture for option in asked.answers] == [file.key for file in asked.files]
+    assert all(reg.RunFiles.handed_over("main-1", option.picture, MACHINE) for option in asked.answers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("given", "why"), [
+    pytest.param(lambda folder: {"options": [{key: value for key, value in style.items() if key != "picture"} for style in _styles(folder, 3)], "files": ["style-1.png"]}, "its own `picture`", id="one board"),
+    pytest.param(lambda folder: {"options": [{**style, "picture": None} if at == 5 else style for at, style in enumerate(_styles(folder, 6))]}, "each has its picture", id="a fifth answer without one"),
+    pytest.param(lambda folder: {"options": [*_styles(folder, 2), {"label": "Style 9", "consequence": "Ton site prend ce dessin.", "picture": "none.png"}]}, "none.png", id="a picture that is not there"),
+])
+async def test_a_choice_by_eye_he_could_not_press_is_refused(folder, given, why):
+    said = await _called("ask_owner", **TASTE, **given(folder))
+    assert "ERROR: not asked" in said and why in said and reg.get_run("main-1").asking == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("news", "told"), [
+    ("Six personnages sont prêts en images : dis-moi le numéro que tu préfères.", False),
+    ("Six drawings are ready: tell me which one you prefer.", False),
+    ("Six personnages sont prêts en images, celui du site est le 3.", True),
+])
+async def test_a_news_never_makes_him_write_which_picture_he_prefers(folder, news, told):
+    _styles(folder, 1)
+    said = await _tell("Personnage de ton site" if "sont" in news else "Drawings of your site", news, "OK", "asked_for", explanation=DRAWN["explanation"].replace(" ; tu en choisis un", "") if "sont" in news else TOLD, files=["style-1.png"])
+    assert said.startswith("Told the owner") is told and ("use ask_owner" in said) is not told, said
