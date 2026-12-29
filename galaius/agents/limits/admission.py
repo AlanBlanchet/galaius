@@ -239,12 +239,16 @@ class Paused(PermissionError):
         self.holds = holds
 
 
+#: A PC whose free memory is this many times the share its turns start again at is not short of any, whatever its tasks wait for.
+ROOMY_SHARES = 2
+
+
 class SoftMemory(BaseModel):
     """The agents' soft memory limits: past `soft_percent` of the slice's cap (`Config.agent_memory_soft_percent`), or
     with the PC's free memory under `pc_min_percent` of its RAM (`Config.agent_pc_available_min_percent`), no turn
     starts, until the slice is back under `release_percent` and the PC's free memory over `pc_release_percent`; nor while
     every task of the PC stalls on memory `stall_percent` of the time (`Config.agent_pc_memory_stall_percent`, PSI
-    full avg10), until its last minute is under `stall_release_percent`.
+    full avg10), until its last minute is under `stall_release_percent`, unless `ROOMY_SHARES` times `pc_release_percent` is free.
 
     The slice is measured as the kernel's working set — `memory.current` less the file cache it would drop first
     (`inactive_file`): the slice sits at its cap on page cache alone (15.0 of 15.0 GB, 8.7 GB of it in use, 2026-10-20).
@@ -368,7 +372,10 @@ class SoftMemory(BaseModel):
         pc_short = pc_percent is not None and pc_percent < self.pc_min_percent
         slice_clear = used is None or used < self.release_percent
         pc_clear = pc_percent is None or pc_percent >= self.pc_release_percent
-        stall = self.pc_stall() if self.stall_percent else None
+        # A stall with this much free is no shortage: one program asking for huge pages waits for the kernel to join small ones
+        # (2026-12-29: a picture program did, 0.8 GB of it, and every agent of a PC with 14.8 of 31.9 GB free was paused).
+        roomy = pc_percent is not None and pc_percent >= ROOMY_SHARES * self.pc_release_percent
+        stall = self.pc_stall() if self.stall_percent and not roomy else None
         own = self.group_stall() if stall is not None else None
         # The slice's own stall is the PC's too, and only freeing the slice ends it: it holds through `used` above, never here.
         ours = own is not None and own >= self.stall_percent

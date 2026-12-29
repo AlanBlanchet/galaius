@@ -225,7 +225,7 @@ def _pressure(tmp_path, avg10: float, avg60: float):
     (((12.0, 4.0), (0.0, 2.0)), True),     # the last 10 s calm, the last minute still over the 1 % it waits under
     (((12.0, 4.0), (0.0, 0.6)), False),    # released
 ])
-def test_the_pc_stalling_on_memory_holds_every_turn_whatever_its_free_memory(tmp_path, steps, held):
+def test_the_pc_stalling_on_memory_holds_every_turn_with_free_memory_past_its_own_limit(tmp_path, steps, held):
     _meminfo(tmp_path, 10.0)
     memory = SoftMemory(soft_percent=85, release_percent=80, cgroup=_cgroup(tmp_path, 2.0), pc_min_percent=15,
                         pc_release_percent=20, meminfo=tmp_path / "meminfo", stall_percent=5, stall_release_percent=1,
@@ -236,6 +236,14 @@ def test_the_pc_stalling_on_memory_holds_every_turn_whatever_its_free_memory(tmp
     assert (hold is not None) is held
     if held:
         assert hold.line() == f"en pause : le PC attend sa mémoire {max(steps[-1]):.0f} % du temps, reprise sous 1 %"
+
+
+def test_a_stall_with_plenty_of_memory_free_holds_no_turn(tmp_path):
+    """2026-12-29: one program asked for huge pages; fourteen agents were paused on a PC with 14.8 of its 31.9 GB free."""
+    _meminfo(tmp_path, 14.8)
+    _pressure(tmp_path, 32.0, 23.7)
+    assert SoftMemory(soft_percent=85, release_percent=80, cgroup=_cgroup(tmp_path, 2.0), pc_min_percent=10, pc_release_percent=13,
+                      meminfo=tmp_path / "meminfo", stall_percent=5, stall_release_percent=1, pressure=tmp_path / "pressure").hold() is None
 
 
 def test_no_pressure_file_or_a_stall_limit_of_zero_holds_nothing(tmp_path):
