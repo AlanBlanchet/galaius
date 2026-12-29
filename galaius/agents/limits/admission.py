@@ -251,7 +251,8 @@ class SoftMemory(BaseModel):
     full avg10), until its last minute is under `stall_release_percent`, unless `ROOMY_SHARES` times `pc_release_percent` is free.
 
     The slice is measured as the kernel's working set — `memory.current` less the file cache it would drop first
-    (`inactive_file`): the slice sits at its cap on page cache alone (15.0 of 15.0 GB, 8.7 GB of it in use, 2026-10-20).
+    (`inactive_file`): the slice sits at its cap on page cache alone (15.0 of 15.0 GB, 8.7 GB of it in use, 2026-10-20); and
+    `slab_reclaimable`: 2.2 GB of it counted as used paused fifteen agents, their programs at 62 % of the cap, 2026-12-29).
     The PC as `MemAvailable`: on 2026-11-09 the slice stood at 10 of its 18.4 GB while a container stack held 8.4 GB and
     the full swap, and the kernel's OOM killer took the person's own browser. The stall: on 2026-11-16 his browser froze
     (full avg300 17 %) while `MemAvailable` still read ~3 GB, the compressed swap full. No cgroup (no user manager), one
@@ -401,13 +402,14 @@ class SoftMemory(BaseModel):
 
 
 def _working_set(cgroup: Path) -> int | None:
-    """`cgroup`'s working set in bytes: `memory.current` less the file cache the kernel drops first (`inactive_file`)."""
+    """`cgroup`'s working set in bytes: `memory.current` less what the kernel takes back first: the file cache not lately read
+    (`inactive_file`) and its own notes on files (`slab_reclaimable`)."""
     try:
         current = int((cgroup / "memory.current").read_text())
         stat = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines() if line.count(" ") == 1)
     except (OSError, ValueError):
         return None
-    return max(0, current - int(stat.get("inactive_file", 0)))
+    return max(0, current - int(stat.get("inactive_file", 0)) - int(stat.get("slab_reclaimable", 0)))
 
 
 def _since(raw: bytes | None) -> float | None:
