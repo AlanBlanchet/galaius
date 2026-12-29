@@ -32,7 +32,7 @@ jobs:
         # The whole suite took 17 min on Linux and over 20 on macOS (2026-11-01): a third each.
         shard: [0, 1, 2]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20  # backstop: bound any real hang (pytest-timeout catches most first, at 90s)
+    timeout-minutes: 35  # backstop: bound any real hang (pytest-timeout catches most first, at 90s); macOS parts take 10 to 20
     steps:
       - uses: actions/checkout@v4
 
