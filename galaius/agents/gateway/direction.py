@@ -3,12 +3,14 @@
 the project, they're the ones who decide ». Asked where a run starts (`spawn_line.Spawn.reach`): said on a card alone, it held nobody."""
 
 import logging
-from collections.abc import Iterable, Iterator
+import re
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from typing import ClassVar, Self
 from uuid import UUID
 
+from galaius_core import AgentRevision
 from pydantic import BaseModel, ConfigDict
 
 from galaius.agents.gateway.project_team import ProjectTeam, ProjectTeams
@@ -72,6 +74,25 @@ class Drawing(BaseModel):
             while (leader := by_key.get(member.under or "")) is not None and leader.key not in above and leader.role != role:
                 above[leader.key] = member = leader
             yield tuple(reversed(above.values()))
+
+
+def subjects(policy: Policy, head: str, teams: Sequence[ProjectTeam], but: Iterable[str] = ()) -> str:
+    """What each director role `head` can start answers for, one line each: those drawn in `teams`, else every one of the company; `but` left out.
+    In its own words, the first sentence of its description (its « Use when »): read there, so a director added or rewritten is right here too."""
+    chart, drawn = Drawing.chart(policy, head), {agent.role_key for project in teams for agent in project.agents}
+    found = {agent.role_key: _subject(agent) for agent in (policy.catalog.snapshot.agents if policy.catalog is not None else ())
+             if agent.role_key and agent.role_key != head and (policy.directs(agent.role_key) or chart.leads(agent.role_key)) and policy.answers(agent.role_key, head)}
+    here = {role: said for role, said in found.items() if role in drawn} or found
+    return "\n".join(f"- {role}: {said}" for role, said in here.items() if role not in set(but))
+
+
+#: The longest line `subjects` gives one director.
+SUBJECT_MAX = 240
+
+
+def _subject(agent: AgentRevision) -> str:
+    said = re.sub(r"^use when\b[\s:]*", "", " ".join((agent.description or agent.summary or agent.name).split()), flags=re.I)
+    return re.split(r"(?<=\w[\w)»])\.\s", said, maxsplit=1)[0].rstrip(".")[:SUBJECT_MAX]
 
 
 @dataclass(frozen=True)

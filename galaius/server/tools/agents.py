@@ -197,8 +197,8 @@ async def agent_spawn(
     project: with `machine`, the project (name or id) the run works on there.
     ask: for the agent heading a conversation, giving a director work on a project: what is asked, in one plain sentence in the language of the
         person's app. It stands in the thread that project's directors share, where he reads it.
-    concerns: with ask, the roles of the other directors whose own subject this work changes: each is asked its word as the work starts, and it
-        reaches the director who has it as a message. Most work touches none: leave it out.
+    concerns: with ask, the role of each other director whose own subject this work changes (your card says what each answers for): each is asked
+        its word as the work starts, and it reaches the director who has it as a message. Name none, and the answer lists them.
     hard_to_undo: with concerns, only when the work itself spends money ("money"), publishes or sends something outside ("public"), deletes for
         good ("deletion") or changes a client's own file ("client_file"): that director then starts nobody before the others have spoken and
         it said what it decided. A draft, a proposal, a page not published yet can be taken back: leave it out, the work starts at once. It is an order of work and
@@ -324,7 +324,7 @@ async def agent_spawn(
                 return f"ERROR: {refused}."
             handover = await asyncio.to_thread(spawn.hand_over)
             if isinstance(handover, Continued):
-                return handover.sentence()
+                return f"{handover.sentence()}{await asyncio.to_thread(spawn.left_out, handover.run.run_id)}"
             line = SpawnLine.here()
             spawn = spawn.model_copy(update={"beside": handover.why})
             admission = line.enter(spawn)
@@ -337,13 +337,13 @@ async def agent_spawn(
             if admission.ahead is not None:
                 return (f"Queued [{label}]{said} — run_id={admission.run_id}, {admission.sentence()}.{handover.note()}\n"
                         f"It starts by itself once a place frees; agent_events(run_id=\"{admission.run_id}\") says where it stands, "
-                        "agent_stop takes it out of the line.")
+                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, admission.run_id, started=False)}")
             predecessor = await asyncio.to_thread(spawn.taking_over)
             launched = await line.launch(admission, spawn, run_agent)
             if isinstance(launched, Admission):   # held at launch: it waits in line, said why
                 return (f"Queued [{label}] — run_id={launched.run_id}, {launched.sentence()}.{handover.note()}\n"
                         f"It starts by itself once that clears; agent_events(run_id=\"{launched.run_id}\") says where it stands, "
-                        "agent_stop takes it out of the line.")
+                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, launched.run_id, started=False)}")
             handle = launched
             takeover = await asyncio.to_thread(spawn.takeover_sentence, predecessor, handle.run_id)
             takeover = f"{takeover}\n" if takeover else ""
@@ -371,7 +371,7 @@ async def agent_spawn(
             f"reasoning={getattr(handle, 'reasoning', None)}; "
             f"criterion={getattr(handle, 'criterion', None)}{walked}{handover.note()}\n"
             f"{takeover}"
-            f"Watch it with agent_list, or agent_events(run_id=\"{handle.run_id}\").{caveat}")
+            f"Watch it with agent_list, or agent_events(run_id=\"{handle.run_id}\").{caveat}{await asyncio.to_thread(spawn.left_out, handle.run_id)}")
 
 
 @mcp.tool(category="agents")
@@ -590,7 +590,8 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
         its own folder with open_file, on this PC or (machine=...) on another of the person's PCs, where its bytes cross once and count against
         that PC's hourly link limit. Handing a file never lets it read yours.
     ask, concerns, hard_to_undo: new work the agent heading a conversation gives a director this way, exactly as with agent_spawn: one sentence for the thread the
-        project's directors share, and the other directors it touches. Leave them out for a precision or an answer.
+        project's directors share, and each other director whose own subject it changes. concerns alone: directors you had not named are asked their word on the work this one already
+        has. Leave them out for a precision or an answer.
     machine: the run is on another of the person's PCs (one you placed there with agent_spawn(machine=...)): its PC name or id. The message reaches it
         under a header saying it comes from another agent, never as the person's word. A run placed on a PC cannot write back to the one that placed it:
         the placing agent reads its events.

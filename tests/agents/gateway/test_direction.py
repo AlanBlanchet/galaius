@@ -14,7 +14,8 @@ from galaius.agents import messaging, registry as reg, spawn_line
 from galaius.agents.catalog import relations
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.connection import RoleAbsent
-from galaius.agents.gateway.project_team import ProjectTeams
+from galaius.agents.gateway import direction
+from galaius.agents.gateway.project_team import ProjectTeam, ProjectTeams
 from galaius.agents.messaging import Asker
 from galaius.agents.policy import Policy
 from galaius.agents.spawn_line import Spawn
@@ -36,6 +37,8 @@ CHART = {
     "proofreader": ("librarian", "records"), "greeter": ("main", None), "loner": (None, None),
     "desk-lead": ("production-manager", "engineering"), "desk-hand": ("desk-lead", "engineering"),
 }
+#: What a role says of itself; the others have a summary alone.
+DESCRIBED = {"finance-director": "Use when: MONEY is the ask, e.g. an invoice (v1.2). Leads the accountant. Skip offers.", "marketing-director": "use when a page is\nSHOWN outside"}
 #: The roles only these may call; every other one answers anyone.
 NAMED_CALLERS = {"production-manager": ("main", "marketing-director"), "legal-director": ("marketing-director",)}
 
@@ -46,6 +49,7 @@ def _agent(role: str) -> SimpleNamespace:
     led = [each for each, (over, _) in CHART.items() if over == role]
     return SimpleNamespace(
         id=identity(role), revision=HEAD, role_key=role, name=role.replace("-", " ").capitalize(), department=department, reports_to=identity(boss) if boss else None,
+        description=DESCRIBED.get(role, ""), summary=f"Does the {role} work.",
         harness_tools=None if role == "main" else ("Read",), relations=tuple(AgentRelation(caller=each) for each in NAMED_CALLERS.get(role, ("*",))),
         capabilities=[SimpleNamespace(kind="delegate", name=f"ask_{each.replace('-', '_')}", agent=AgentRevisionRef(id=identity(each), revision=HEAD)) for each in led])
 
@@ -322,3 +326,16 @@ def test_every_entry_asks_the_same_rule(asks, monkeypatch, capsys, entry):
             (terminal.agents_spawn if entry == "spawn" else terminal.agents_run)("t", agent="backend-engineer")
         said = capsys.readouterr().err
     assert MANAGER in said and "ERROR" in said
+
+
+@pytest.mark.parametrize(("projects", "but", "roles"), [
+    ([_team(finance_director=None, marketing_director=None, tester=None)], ("marketing-director",), ["finance-director"]),
+    ([_team(tester=None)], (), ["production-manager", "marketing-director", "finance-director", "librarian", "desk-lead"]),
+    ([], ("finance-director",), ["production-manager", "marketing-director", "librarian", "desk-lead"]),
+], ids=["those drawn in the project", "none drawn: the company's", "no team read"])
+def test_what_each_director_answers_for_is_its_own_first_sentence(projects, but, roles):
+    """The main agent, 2026-12-29: « never a list written by hand ». One `head` may not start (the legal director here) is not offered."""
+    lines = direction.subjects(_policy(), "main", [ProjectTeam.model_validate(each) for each in projects], but=but).splitlines()
+    assert [line.split(":")[0] for line in lines] == [f"- {role}" for role in roles]
+    said = {"finance-director": "MONEY is the ask, e.g. an invoice (v1.2)", "marketing-director": "a page is SHOWN outside"}
+    assert all(line == f"- {role}: {said.get(role, f'Does the {role} work')}" for role, line in zip(roles, lines, strict=True))

@@ -303,6 +303,10 @@ class Spawn(BaseModel):
         written, task = Ask.given(self.asker, found[0], found[1], self.task, ask, concerns, hard_to_undo, project=project)
         return self if written is None else self.model_copy(update={"ask": written, "task": task})
 
+    def left_out(self, run_id: str, *, started: bool = True) -> str:
+        """What the answer of a start that gave a director new work says when it named no other (`Ask.left_out`)."""
+        return self.ask.left_out(run_id, started=started) if self.ask is not None else ""
+
     @staticmethod
     def named_run(argument: str, named: str | None) -> str | None:
         """The full id of the run of this computer a start names by `argument` (`for_run`, `continues`; the terminal's

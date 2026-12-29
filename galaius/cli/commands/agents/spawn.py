@@ -104,8 +104,8 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
     read-only into its own folder as it starts.
 
     --ask "<one sentence>" (the agent heading a conversation, starting a director on a project): what is asked, in the language of the
-    person's app; it stands in the thread that project's directors share. --concerns <role> (repeatable) names each other director it
-    touches: they are asked their word as the work starts, and it reaches the one who has it as a message. --hard-to-undo
+    person's app; it stands in the thread that project's directors share. --concerns <role> (repeatable) names each other director whose own
+    subject it changes: they are asked their word as the work starts, and it reaches the one who has it as a message. --hard-to-undo
     money|public|deletion|client_file, only when the work itself spends money, publishes or sends something outside, deletes for good or
     changes a client's file: that director then starts nobody before they spoke and it said what it decided. It gives no permission.
 

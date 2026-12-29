@@ -29,9 +29,11 @@ from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
 from galaius_core import spoken
 from galaius.host.file_stamp import FileStamp
+from galaius.lazy import deferred
 from galaius.agents.transport.events import AgentEvent, Relation
 from galaius.inbox_hook import HEADING, OPERATOR
 
+direction = deferred("galaius.agents.gateway.direction")
 if TYPE_CHECKING:
     from galaius.agents.agent_queue import QueueItem
 
@@ -784,7 +786,7 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None =
         # What it has not read of the directors' thread, with a message as well: it is read before it goes on.
         thread = (lambda: DirectorsThread.said(run, project_id)) if coordinates or _directs(run.agent) else None
         if facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id, his=bool(words) and not mid_turn, thread=thread,
-                                     team=None if mid_turn else lambda: ProjectTeams.read(top, project_id).said(None if coordinates else run.agent)):
+                                     team=None if mid_turn else lambda: _team(ProjectTeams.read(top, project_id), None if coordinates else run.agent)):
             lines.append(facts)
     if gone := no_longer(run):
         lines.append(gone)
@@ -802,6 +804,21 @@ def no_longer(run: reg.AgentRun) -> str:
     « will be ready » and nothing could make it."""
     lost = ToolGateway.lost(run)
     return f"No longer yours to use: {', '.join(lost)} (taken back, or not answering now). If what is asked needs it, say so first, in plain words, and announce nothing it would have made." if lost else ""
+
+
+def _team(teams: ProjectTeams, role: str | None) -> str:
+    """What a card says of the project's team; to a coordinator (`role` None), what each director answers for too: whom an ask concerns is
+    read there, not guessed from a name (2026-12-29: a price under the cost was given with nobody named)."""
+    from galaius.agents.policy import PolicyError   # noqa: PLC0415 — circular: the policy reads this module's records
+    from galaius.agents.run import load_policy   # noqa: PLC0415 — circular: the launcher draws this card
+    said = teams.said(role)
+    if role is not None or not teams.projects:
+        return said
+    try:
+        lines = direction.subjects(load_policy(), "main", teams.projects)
+    except PolicyError:
+        return said
+    return "\n".join(filter(None, (said, lines and f"What each director answers for (name in concerns each other one whose subject the work changes):\n{lines}")))
 
 
 def _directs(role: str) -> bool:

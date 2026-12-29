@@ -13,6 +13,7 @@ import pytest
 from galaius.account.app_language import AppLanguage
 from galaius.agents import messaging, spawn_line
 from galaius.agents import registry as reg
+from galaius.agents import run as run_module
 from galaius.agents.catalog import relations
 from galaius.agents.catalog.entries import AgentCatalog
 from galaius.agents.gateway import directors_thread
@@ -22,7 +23,7 @@ from galaius.agents.messaging import Asker
 from galaius.agents.spawn_line import Spawn, SpawnLine, StartNew
 from galaius.agents.turns import commands
 from galaius.server.tools import agents as tool
-from tests.agents.gateway.test_direction import _policy
+from tests.agents.gateway.test_direction import _policy, _team
 from tests.support import register_run
 
 HEAD, OWNER = (str(uuid.UUID(int=n << 96)) for n in (1, 2))
@@ -61,7 +62,11 @@ class Server:
                                                     "concerned": [{"role": role, "name": role.capitalize(), "run": None, "spoke": False} for role in body["concerned"]]})
             return httpx.Response(201, json={"id": ask["id"], "seq": ask["seq"]})
         if path.endswith("/concerned"):
-            next(one for one in self.asks[path.split("/")[2]]["concerned"] if one["role"] == body["role"])["run"] = body["run"]
+            held = self.asks[path.split("/")[2]]["concerned"]
+            if not any(one["role"] == body["role"] for one in held):   # the main agent that asked adds one it had not named
+                assert run_id == HEAD
+                held.append({"role": body["role"], "name": body["role"].capitalize(), "run": None, "spoke": False})
+            next(one for one in held if one["role"] == body["role"])["run"] = body["run"]
         return httpx.Response(204)
 
     @property
@@ -260,6 +265,45 @@ def test_new_work_given_by_message_to_a_director_already_open_is_the_same_ask(th
     assert "Finance-director" in thread.reach(OWNER, "backend-engineer"), "held as for a start"
     refused = send("The whole brief", ask=SENTENCE, concerns=("nobody",))
     assert "ERROR" in refused and "nobody" in refused and len(said) == 2, "nothing is sent on an ask that is refused"
+
+
+@pytest.mark.parametrize("way", ["tool", "terminal"])
+def test_who_was_left_out_is_said_and_added_in_one_call_while_the_work_runs(thread, monkeypatch, way):
+    """2026-12-29: a price under the cost was given with nobody named, in silence. The answer says who there is; one more call, no new start of the work."""
+    said: list[tuple[str, str]] = []
+
+    def deliver(run_id, message, **_more):
+        said.append((run_id, message))
+        return messaging.Delivery(state="queued", text="Sent.", run_id=run_id)
+    monkeypatch.setattr(messaging, "deliver_message", deliver)
+    monkeypatch.setattr(messaging, "wait_for_start", lambda delivery: None)
+    monkeypatch.setattr(messaging, "send_refusal", lambda *_a, **_k: None)
+    monkeypatch.setattr(Asker, "asking", classmethod(lambda cls: thread.main))
+    monkeypatch.setattr(run_module, "load_policy", _policy)
+
+    def send(message: str, **more) -> str:
+        if way == "tool":
+            return asyncio.run(tool.agent_send(OWNER, message, **{key: list(value) if key == "concerns" else value for key, value in more.items()}))
+        return commands.send(OWNER, message, **more).out
+    assert "ERROR" in send("Money too", concerns=("finance-director",)) and not said, "no ask to add it to"
+    answer = send("The whole brief", ask=SENTENCE)
+    assert "- finance-director: MONEY is the ask" in answer and "- production-manager" not in answer and f'agent_send(run_id="{OWNER}"' in answer and not thread.started
+    for wrong in ("production-manager", "backend-engineer"):
+        assert "ERROR" in send("Him too", concerns=(wrong,)) and len(said) == 1
+    answer = send("Money too", concerns=("finance-director",))
+    assert "finance-director" in answer and "What each one answers for" not in answer and said[-1] == (OWNER, "Money too") and len(thread.server.asks) == 1, "the same ask"
+    (asked,) = thread.started
+    assert (asked.agent, asked.parent_run_id) == ("finance-director", OWNER) and SENTENCE in asked.task
+    assert [call[3]["role"] for call in thread.server.calls if call[2].endswith("/concerned")] == ["finance-director"]
+    assert "already" in send("Money too", concerns=("finance-director",)) and len(thread.started) == 1
+    assert "What each one answers for" not in send("Another page", ask="Une autre page", concerns=("legal-director",)), "one was named"
+
+
+def test_the_card_of_the_main_agent_alone_says_what_each_director_answers_for(monkeypatch):
+    monkeypatch.setattr(run_module, "load_policy", _policy)
+    teams = ProjectTeams.model_validate({"projects": [_team(finance_director=None, tester=None)]})
+    assert relations._team(teams, None) == f"{teams.said(None)}\nWhat each director answers for (name in concerns each other one whose subject the work changes):\n- finance-director: MONEY is the ask, e.g. an invoice (v1.2)"
+    assert relations._team(teams, "finance-director") == teams.said("finance-director") and relations._team(ProjectTeams(), None) == ""
 
 
 def test_a_start_carries_its_ask_to_whichever_run_takes_it(thread, monkeypatch):

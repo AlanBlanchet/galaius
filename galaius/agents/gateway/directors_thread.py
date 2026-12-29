@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from galaius.account.app_language import NAMES, AppLanguage
 from galaius.agents.catalog.connection import CatalogConnection, CatalogConnectionError
 from galaius.agents.gateway.run_pass import PassRefused, RunPasses
+from galaius.agents.gateway.project_team import ProjectTeams
 from galaius.lazy import deferred
 
 if TYPE_CHECKING:
@@ -47,6 +48,10 @@ SECONDS = 4.0
 START_SECONDS = 15.0
 #: The longest sentence an ask takes, as its server reads it.
 SENTENCE_MAX = 300
+#: What opens, under its task, the lines about its ask of the director who has the work.
+NOTE = "\n\n[The directors' thread"
+#: The role heading a conversation (`messaging.Asker.COORDINATOR`).
+HEAD = "main"
 #: What stands before an ask's sentence in the title of a run asked its word.
 ASKED = {Locale.EN: "Opinion asked: ", Locale.FR: "Avis demandé : "}
 #: What work does that nobody can take back, the one reason it waits for the word of those it concerns: money is spent, something is published or
@@ -203,9 +208,9 @@ class Ask(BaseModel):
 
     #: Said to the agent heading a conversation that starts a director without it.
     NEEDED: ClassVar[str] = ("say the ask in one sentence for the thread the directors of this project share, where the person reads it, in the language of his app: "
-                             "ask=\"…\" (in a terminal: --ask \"…\"), and the other directors it touches, if any: concerns=[roles] (--concerns role, repeated)")
+                             "ask=\"…\" (in a terminal: --ask \"…\"), and each other director whose own subject it changes: concerns=[roles] (--concerns role, repeated)")
     #: Added to the answer of a message it sends a director without it.
-    NEW_WORK: ClassVar[str] = "If this gives new work, send it with ask=\"one sentence\" (--ask) and concerns=[the other directors it touches] (--concerns): the directors' thread keeps it."
+    NEW_WORK: ClassVar[str] = "If this gives new work, send it with ask=\"one sentence\" (--ask) and concerns=[each other director whose own subject it changes] (--concerns): the directors' thread keeps it."
 
     @classmethod
     def given(cls, asker: "Asker", policy: "Policy", role: str | None, task: str, ask: str | None, concerns: Sequence[str], hard_to_undo: HardToUndo | None = None, *,
@@ -243,7 +248,43 @@ class Ask(BaseModel):
         if said is None:   # a conversation in no project, someone else's project, a server without threads
             return None, task
         found = cls(id=identity, seq=said, by=asker.run_id, owner=role, sentence=ask, brief=task, concerned=others, hard_to_undo=hard_to_undo)
-        return found, f"{task}\n\n{found._note(elsewhere)}"
+        return found, f"{task}{found._note(elsewhere)}"
+
+    @classmethod
+    def joined(cls, asker: "Asker", policy: "Policy", role: str | None, run_id: str, concerns: Sequence[str]) -> Self:
+        """The latest ask whose work run `run_id` has, for the directors `asker`, who gave it, had not named: `gather` asks them their word while the
+        work goes on. ValueError: why none is asked."""
+        if asker.role != asker.COORDINATOR or asker.outside == "person" or asker.run_id is None or not directs(policy, role, asker.COORDINATOR):
+            raise AskRefused("concerns goes with the work the agent heading a conversation gives a director: leave it out")
+        if wrong := [each for each in concerns if each == role or not directs(policy, each, asker.COORDINATOR)]:
+            raise AskRefused(f"no other director of the company: {', '.join(wrong)}. concerns takes their roles")
+        try:
+            asks = DirectorsThread.read(run_id, seconds=START_SECONDS).asks
+        except Unreached as error:
+            raise AskRefused(f"{error}: nothing was sent. Send it again") from error
+        if not asks:
+            raise AskRefused(cls.NEEDED)
+        ask, run = max(asks, key=lambda one: one.seq), reg.get_run(run_id)
+        known = {one.role for one in ask.concerned}
+        return cls(id=ask.id, seq=ask.seq, by=asker.run_id, owner=role or "", sentence=ask.sentence, brief=(run.task if run is not None else "").partition(NOTE)[0],
+                   concerned=tuple(dict.fromkeys(each for each in concerns if each not in known)), hard_to_undo=ask.hard_to_undo)
+
+    def left_out(self, run_id: str, *, started: bool = True) -> str:
+        """Under the answer of a start or a message that named no other director: who they are, what each answers for, and how one is still asked its
+        word. "" when it named one, or when there is nobody else. `started`: False while run `run_id` waits for its place."""
+        if self.concerned:
+            return ""
+        from galaius.agents.run import load_policy   # noqa: PLC0415 — circular: the launcher starts what carries an ask
+        try:
+            teams = ProjectTeams.read(reg.conversation_of(self.by)).projects
+        except ValueError as error:
+            logger.info("ask %s: the company's directors are said, the project's team was not read: %s", self.seq, error)
+            teams = ()
+        if not (others := direction.subjects(load_policy(), HEAD, teams, but=(self.owner,))):
+            return ""
+        return (f"\nYou named no other director for entry {self.seq}. What each one answers for:\n{others}\nIf this work changes the subject of one of them, ask its word "
+                f"{'now, the work goes on meanwhile' if started else 'once that run has started'}: agent_send(run_id=\"{run_id}\", message=\"why\", concerns=[\"role\"], fyi=true) "
+                f"(in a terminal: galaius agents send {run_id} \"why\" --concerns role --fyi).")
 
     @staticmethod
     def _sent(run_id: str, body: dict[str, Any]) -> httpx.Response | None:
@@ -271,7 +312,7 @@ class Ask(BaseModel):
     def _note(self, elsewhere: bool = False) -> str:
         """What the director who has the work reads under its task."""
         others = ", ".join(self.concerned)
-        head, said = f"[The directors' thread, entry {self.seq}: « {self.sentence} ». The work is yours.", f"directors_say(kind=\"decided\", about={self.seq})"
+        head, said = f"{NOTE}, entry {self.seq}: « {self.sentence} ». The work is yours.", f"directors_say(kind=\"decided\", about={self.seq})"
         if self.concerned and self.hard_to_undo:
             when = "asked as you first start one of your people, a start that then waits for them" if elsewhere else "asked before the work starts"
             return (f"{head} It cannot be taken back ({self.hard_to_undo}): these directors have their word to say first, {when}: {others}. Each one's report comes to you by itself: "

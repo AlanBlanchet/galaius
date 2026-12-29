@@ -6,6 +6,9 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- The agent heading a conversation reads what each director of the project answers for, in that director's own words, and names those whose subject the
+  work changes. It guessed from their names, and mostly named nobody. When it names none, the answer lists them, and one message
+  (`agent_send` with `concerns` alone) asks one its word on work already under way. Needs a platform that takes a director added to an ask.
 - A director asked for its word on a colleague's work is listed under « Opinion asked: » and what was asked, in the app's language. Its line read
   « Your word is asked in the directors' thread », on a French page too.
 - An agent telling you a thing for none of the three reasons it may (something only you can do, a risk or a loss for you, a result you asked for) is

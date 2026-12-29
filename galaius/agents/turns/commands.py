@@ -65,12 +65,20 @@ def given_message(run_id: str, message: str, ask: str | None, concerns: Sequence
         if ask or concerns or hard_to_undo:
             raise AskRefused("the company's agents cannot be read now: the ask is not written, nothing was sent") from None
         return deliver(message)
+    if concerns and not ask and not hard_to_undo:   # directors it had not named, for the work that run already has
+        added = Ask.joined(asker, policy, role, run.run_id if run is not None else run_id, concerns)
+        delivery = deliver(message)
+        if delivery.state == "error":
+            return delivery
+        asked = added.gather(delivery.run_id, asker)
+        return delivery.model_copy(update={"text": f"{delivery.text} Asked for a word on entry {added.seq}: {', '.join(asked) or 'nobody new, each was asked already'}."})
     written, said = Ask.given(asker, policy, role, message, ask, concerns, hard_to_undo, message=True)
     delivery = deliver(said)
     if delivery.state == "error":
         return delivery
     if written is not None:
         written.gather(delivery.run_id, asker)
+        return delivery.model_copy(update={"text": f"{delivery.text}{written.left_out(delivery.run_id)}"})
     elif asker.run_id is not None and directs(policy, role, asker.COORDINATOR):
         return delivery.model_copy(update={"text": f"{delivery.text} {Ask.NEW_WORK}"})
     return delivery
@@ -140,7 +148,7 @@ def start(said: Said, *, session_id: str | None, parent_run_id: str | None, **as
 
         # The hand-over's sentence on stdout too: a caller capturing only stdout sees why it was (not) continued.
         if isinstance(handover, Continued):
-            said.out(handover.sentence())
+            said.out(f"{handover.sentence()}{spawn.left_out(handover.run.run_id)}")
             forget_others(handover.run.run_id)
             said.out(handover.run.run_id)
             return None
@@ -160,7 +168,7 @@ def start(said: Said, *, session_id: str | None, parent_run_id: str | None, **as
                 said.out(why)
             admission = taken
         if admission.ahead is not None:   # its peers stay until it starts: the next --single spawn forgets them
-            said.out(admission.sentence())
+            said.out(f"{admission.sentence()}{spawn.left_out(admission.run_id, started=False)}")
             said.out(admission.run_id)
             return None
         predecessor = spawn.taking_over()
@@ -171,6 +179,8 @@ def start(said: Said, *, session_id: str | None, parent_run_id: str | None, **as
             said.out(record.community.started())
         if sentence := spawn.takeover_sentence(predecessor, run_id):
             said.out(sentence)
+        if left := spawn.left_out(run_id).strip():
+            said.out(left)
         said.out(run_id)
 
     async def starts(runner: Callable[..., Awaitable], registered: Callable[[str], None]) -> None:
