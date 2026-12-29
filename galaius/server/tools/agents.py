@@ -10,7 +10,7 @@ connected.
 import asyncio
 import logging
 import time
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 from pathlib import Path
 
@@ -24,7 +24,7 @@ from galaius.machine.projects.workspace_copy import WorkspaceTransfers
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
 from galaius_core import CRITICALITIES, NEWS, NOT_HIS, AgentRevisionRef, Criticality, CommunityKind, FileStory, HandedFile, OwnerQuestion, QuestionOption, QuestionRead, SettledQuestion
-from pydantic import ValidationError
+from pydantic import ValidationError, WithJsonSchema
 
 from galaius.agents import lending, messaging, registry as reg
 from galaius.machine.peer import overflow
@@ -712,14 +712,20 @@ async def ask_owner(subject: str, question: str, options: list[QuestionOption], 
     return await asyncio.to_thread(_ask, subject, question, options, recommended, criticality, reason)
 
 
-#: The three reasons a news may reach the owner for (owner 2026-12-24: « Make sure to only communicate important things »): the
-#: tool refuses a call naming none, and carries no other.
-NewsReason = Literal["only_he_can", "risk", "asked_for"]
+#: The three reasons a news may reach the owner for (owner 2026-12-24: « Make sure to only communicate important things »), and what each
+#: one is: a call naming none is refused with these words, so its agent rewrites it or says nothing.
+NEWS_REASONS = {
+    "only_he_can": "an act or a decision nobody else can give",
+    "risk": "he may lose or has lost money, data, privacy, or something he uses broke",
+    "asked_for": "the document or the answer he asked to receive",
+}
+#: Its three names in the tool's schema; any text reaches the tool, which refuses in its own words.
+NewsReason = Annotated[str, WithJsonSchema({"type": "string", "enum": list(NEWS_REASONS), "title": "Reason", "description": "Required: a call without it is refused."})]
 
 
 @mcp.tool(category="agents")
 @instrumented
-async def tell_owner(subject: str, news: str, why: str, reason: NewsReason, link: str | None = None, files: list[str] | None = None, explanation: str | None = None) -> str:
+async def tell_owner(subject: str, news: str, why: str, reason: NewsReason = "", link: str | None = None, files: list[str] | None = None, explanation: str | None = None) -> str:
     """Tell the owner ONE important thing without asking him anything, and only for one of three reasons (`reason`): an act or a
     decision only he can give, a real risk or loss for him, a result he asked to receive. Anything else is no news, whoever made
     it: something is live, fixed, finished or under way, what is left to do, an idea, a finding that changes nothing for him.
@@ -743,10 +749,10 @@ async def tell_owner(subject: str, news: str, why: str, reason: NewsReason, link
         naming or holding a secret: one refused, nothing is told. The same news again passes only with a file or an explanation it
         did not have, and takes the place of the first.
     """
-    return await asyncio.to_thread(_tell, subject, news, why, link, tuple(files or ()), explanation)
+    return await asyncio.to_thread(_tell, subject, news, why, reason, link, tuple(files or ()), explanation)
 
 
-def _tell(subject: str, news: str, why: str, link: str | None, files: tuple[str, ...] = (), explanation: str | None = None) -> str:
+def _tell(subject: str, news: str, why: str, reason: str, link: str | None, files: tuple[str, ...] = (), explanation: str | None = None) -> str:
     """`tell_owner`'s posting: a news item (`OwnerQuestion`, kind `news`) on the asking run's record, beside its questions, its files kept
     by that run (`NewsFiles`) once nothing refuses it."""
     if (no_one := messaging.no_one()) is not None:
@@ -759,6 +765,9 @@ def _tell(subject: str, news: str, why: str, link: str | None, files: tuple[str,
         problems = posted.unclear()
     except ValidationError as error:
         problems = said_wrong(error, "news")
+    if reason not in NEWS_REASONS:
+        problems = (f"reason: he is told a thing for one of three reasons only: {'; '.join(f'{name}, {what}' for name, what in NEWS_REASONS.items())}. "
+                    "Something live, fixed, finished or under way is none of them: say what he has to do, may lose or asked to receive, or do not tell him", *problems)
     problems += page_problems(link, files, "news")
     if problems:
         return f"ERROR: not told: {'; '.join(problems)}."

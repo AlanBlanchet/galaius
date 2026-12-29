@@ -902,6 +902,8 @@
         "type": "string"
        },
        "reason": {
+        "default": "",
+        "description": "Required: a call without it is refused.",
         "enum": [
          "only_he_can",
          "risk",
@@ -953,8 +955,7 @@
       "required": [
        "subject",
        "news",
-       "why",
-       "reason"
+       "why"
       ],
       "title": "tell_ownerArguments",
       "type": "object"

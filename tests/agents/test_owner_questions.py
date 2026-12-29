@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
 from galaius_core import OPEN_MAX, OwnerQuestion, QuestionAnswer, QuestionVerdict
 
 import galaius.server.tools.agents as tools_agents
@@ -375,15 +374,13 @@ async def test_a_link_to_the_bare_app_is_refused(folder, link, told):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("reason", "told"), [
-    ({"reason": "only_he_can"}, True), ({"reason": "risk"}, True), ({"reason": "asked_for"}, True), ({"reason": "it is live"}, False), ({}, False)])
+    ({"reason": "only_he_can"}, True), ({"reason": "risk"}, True), ({"reason": "asked_for"}, True), ({"reason": "it is live"}, False), ({"reason": ""}, False), ({}, False)])
 async def test_a_news_reaches_him_for_one_of_three_reasons_only(folder, reason, told):
-    """Owner 2026-12-24 « Make sure to only communicate important things » (a news saying a fix was live), called as an agent calls it."""
-    asked = core.mcp._tool_manager.call_tool("tell_owner", dict(zip(("subject", "news", "why"), CHARTS)) | reason)
-    if told:
-        assert str(await asked).startswith("Told the owner")
-    else:
-        with pytest.raises(ToolError, match="reason"):
-            await asked
+    """Owner 2026-12-24 « Make sure to only communicate important things » (a news saying a fix was live), called as an agent calls it.
+    One with no reason is refused in words its agent can rewrite it by (it read « Field required » and a link to pydantic's site)."""
+    said = str(await core.mcp._tool_manager.call_tool("tell_owner", dict(zip(("subject", "news", "why"), CHARTS)) | reason))
+    assert said.startswith("Told the owner" if told else "ERROR: not told: reason: ")
+    assert told or all(word in said for word in (*tools_agents.NEWS_REASONS, *tools_agents.NEWS_REASONS.values(), "live", "do not tell him"))
     assert len(reg.get_run("main-1").asking) == told
 
 

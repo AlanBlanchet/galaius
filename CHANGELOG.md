@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- An agent telling you a thing for none of the three reasons it may (something only you can do, a risk or a loss for you, a result you asked for) is
+  refused in words that name them and say what to do: rewrite it around one, or say nothing. It read « Field required ».
 - The directors of a project share one thread, kept by the platform. Work given to a director with `ask` (what is wanted) and `concerns` (the other
   directors it touches), at a start (`agent_spawn`, `galaius agents spawn`) or by message to one already open (`agent_send`, `galaius agents send`), is
   written there. The work starts at once; each director concerned is asked for its word, which reaches the one who has the work as a message. Only work
