@@ -1059,8 +1059,9 @@ def test_a_message_to_a_continued_editor_conversation_in_a_long_turn_is_read_aft
     settings = json.loads(argv[argv.index("--settings") + 1])
     bare = ClaudeTurnSettings().arguments()
     assert {name: value for name, value in settings.items() if name != "hooks"} == json.loads(bare[bare.index("--settings") + 1]), "what every turn has: no vendor connector"
-    assert list(settings["hooks"]) == ["PostToolUse"] and "-n" not in argv
+    assert list(settings["hooks"]) == ["PreToolUse", "PostToolUse"] and "-n" not in argv
     assert settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"] == agent_queue.inbox_hook("r1")
+    assert settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == agent_run.folder_hook(), "no turn of his conversation deletes a whole project either"
     assert argv[argv.index("--append-system-prompt") + 1] == inbox_hook.NOTE
 
 
