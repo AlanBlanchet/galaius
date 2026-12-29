@@ -9,6 +9,16 @@ const TOGETHER: Duration = Duration::from_secs(60);
 const AGAIN: usize = 3;
 /// How many times that card itself may end before the app ends too, rather than stay empty.
 const CARDS: usize = 3;
+/// How long a page has to answer nothing before its process is ended as one that ended by itself is, and the page comes
+/// back. A busy computer makes a page many seconds late without it being stuck (2026-12-29: a load of 46 on 12 processors).
+pub const HUNG: Duration = Duration::from_secs(60);
+/// How often a page whose web view says nothing of it is asked whether it still answers (Linux), while its window shows.
+#[cfg(any(target_os = "linux", test))]
+pub const ASKS: Duration = Duration::from_secs(5);
+/// How late a look may come and still count: later, this program's own loop was not served either, and its look says
+/// nothing of the page.
+#[cfg(any(target_os = "linux", test))]
+const LATE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
@@ -39,6 +49,119 @@ impl Ended {
     /// He pressed to try again: counted from none.
     pub fn forget(&mut self) {
         self.0.clear();
+    }
+}
+
+/// What a look at the page finds (`Stuck::look`).
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Look {
+    /// The page is asked whether it answers.
+    Ask,
+    Wait,
+    /// It is stuck: its process is ended.
+    End,
+}
+
+/// The question the page was asked and has not answered yet: when it was last looked at, how long each of its
+/// processes had been at work by then (`worked`), and for how long it has counted as stuck.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug)]
+struct Asked {
+    looked: Instant,
+    worked: Vec<(u32, Duration)>,
+    stuck: Duration,
+}
+
+/// A page stuck in a script of its own, told from one that is only slow. The time between two looks counts as stuck
+/// only when the look came on time (this program's loop was served: the computer was not the one late) and the page's
+/// main thread was at work for three quarters of it: running, or waiting for a processor, which on a busy computer is
+/// most of a stuck script's time. A page waiting for the disk, the network or another program is not at work; one that
+/// is only late answers between two looks, and is counted from none.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Default)]
+pub struct Stuck(Option<Asked>);
+
+#[cfg(any(target_os = "linux", test))]
+impl Stuck {
+    /// One look, every `ASKS`. `shows`: its window is on screen; `held`: ending it now would lose something of his (a
+    /// text he is writing that the page does not keep, a window of the page's own waiting on him); `worked`: how long
+    /// each page process has been at work so far, read only while a question is left without answer.
+    pub fn look(&mut self, now: Instant, shows: bool, held: bool, worked: impl FnOnce() -> Vec<(u32, Duration)>) -> Look {
+        let Some(asked) = &mut self.0 else {
+            if shows {
+                self.0 = Some(Asked { looked: now, worked: Vec::new(), stuck: Duration::ZERO });
+                return Look::Ask;
+            }
+            return Look::Wait;
+        };
+        let (since, before) = (now.duration_since(asked.looked), std::mem::replace(&mut asked.worked, worked()));
+        asked.looked = now;
+        let at_work = asked.worked.iter().filter_map(|(page, now)| Some(now.saturating_sub(before.iter().find(|(was, _)| was == page)?.1))).max().unwrap_or_default();
+        if since <= ASKS + LATE && at_work * 4 >= since * 3 {
+            asked.stuck += since;
+        }
+        if asked.stuck >= HUNG && !held {
+            self.0 = None;
+            return Look::End;
+        }
+        Look::Wait
+    }
+
+    /// The page answered: it is asked again at the next look.
+    pub fn answered(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// How long the main thread (where a page's scripts run) of each of this program's page processes has been at work: on a
+/// processor, or waiting for one. A system that does not say it gives none, and no page is ended there.
+#[cfg(target_os = "linux")]
+pub fn worked() -> Vec<(u32, Duration)> {
+    // Its name and its parent.
+    let stat = |pid: u32| {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let (name, rest) = stat.split_once('(')?.1.rsplit_once(')')?;
+        Some((name.starts_with("WebKitWebProces"), rest.split_whitespace().nth(1)?.parse::<u32>().ok()?))
+    };
+    // Started by this program, straight or through the web view's own sandbox.
+    let ours = |mut pid: u32| {
+        for _ in 0..8 {
+            match stat(pid) {
+                Some((_, parent)) if parent == std::process::id() => return true,
+                Some((_, parent)) if parent > 1 => pid = parent,
+                _ => return false,
+            }
+        }
+        false
+    };
+    // The system's own count for one thread: nanoseconds on a processor, then nanoseconds waiting for one.
+    let at_work = |pid: u32| {
+        let said = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/schedstat")).ok()?;
+        let mut said = said.split_whitespace().map(|count| count.parse::<u64>().ok());
+        Some(Duration::from_nanos(said.next()?? + said.next()??))
+    };
+    let Ok(running) = std::fs::read_dir("/proc") else { return Vec::new() };
+    running
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| stat(*pid).is_some_and(|(page, _)| page) && ours(*pid))
+        .filter_map(|pid| Some((pid, at_work(pid)?)))
+        .collect()
+}
+
+/// A page that answers nothing more, where the web view only says so again and again for as long as it lasts (WebView2).
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+pub struct Hung(Option<(Instant, Instant)>);
+
+#[cfg(any(windows, test))]
+impl Hung {
+    /// The web view said at `now` that the page does not answer: whether it has not for `HUNG` on end. Said again only
+    /// after `HUNG`, it had answered in between.
+    pub fn said(&mut self, now: Instant) -> bool {
+        let since = self.0.filter(|(_, last)| now.duration_since(*last) < HUNG).map_or(now, |(since, _)| since);
+        self.0 = (now.duration_since(since) < HUNG).then_some((since, now));
+        self.0.is_none()
     }
 }
 
@@ -74,6 +197,54 @@ mod tests {
         assert_eq!(ended.next(at(7)), Next::Page);
         // Hours apart, each one brings the page back.
         assert_eq!([4_000, 8_000, 12_000, 16_000].map(|second| ended.next(at(second))), [Next::Page, Next::Page, Next::Page, Next::Page]);
+    }
+
+    #[test]
+    fn a_page_that_answers_nothing_more_is_ended_once_it_has_lasted_and_one_that_answered_in_between_is_left() {
+        let (mut hung, start) = (Hung::default(), Instant::now());
+        let at = |seconds| start + Duration::from_secs(seconds);
+        // Said every few seconds while it lasts: ended once, at `HUNG`, then counted from none.
+        let said: Vec<u64> = (0..=14).map(|look| look * 5).filter(|second| hung.said(at(*second))).collect();
+        assert_eq!(said, [60]);
+        // It answered for longer than `HUNG` in between: each of these is a first word.
+        assert_eq!([200, 300, 400].map(|second| hung.said(at(second))), [false, false, false]);
+        let said: Vec<u64> = (0..=12).map(|look| 400 + look * 5).filter(|second| hung.said(at(*second))).collect();
+        assert_eq!(said, [460]);
+    }
+
+    /// Looks every `every` seconds from `from`, `looks` times, the page's process having been at work for `at_work` of
+    /// each second: the seconds at which the page was ended.
+    fn ends(stuck: &mut Stuck, start: Instant, from: u64, every: u64, looks: u64, at_work: f64, held: bool) -> Vec<u64> {
+        (1..=looks)
+            .map(|look| from + look * every)
+            .filter(|second| stuck.look(start + Duration::from_secs(*second), true, held, || vec![(7, Duration::from_secs_f64(*second as f64 * at_work))]) == Look::End)
+            .collect()
+    }
+
+    #[test]
+    fn a_page_slowed_but_not_stuck_is_left_alone_and_one_stuck_in_a_script_is_ended() {
+        let (mut stuck, start) = (Stuck::default(), Instant::now());
+        // Asked only while its window shows; answered, it is asked again.
+        assert_eq!(stuck.look(start, false, false, Vec::new), Look::Wait);
+        assert_eq!(stuck.look(start, true, false, Vec::new), Look::Ask);
+        // Slowed, on a busy computer: at work all the time, and each answer comes 45 s late, for ten minutes.
+        for late in 0..12 {
+            assert!(ends(&mut stuck, start, late * 50, 5, 9, 1.0, false).is_empty());
+            stuck.answered();
+            assert_eq!(stuck.look(start + Duration::from_secs(late * 50 + 50), true, false, Vec::new), Look::Ask);
+        }
+        // Ten minutes without an answer, waiting on something else than a processor (the disk, the network): left alone.
+        assert!(ends(&mut stuck, start, 600, 5, 120, 0.25, false).is_empty());
+        // At work, but this program's own looks come late: the computer is the one late.
+        assert!(ends(&mut stuck, start, 1200, 9, 60, 1.0, false).is_empty());
+        stuck.answered();
+        // Stuck in a script: the first look after the question only reads how long it had worked, twelve more count 60 s.
+        assert_eq!(stuck.look(start + Duration::from_secs(2000), true, false, Vec::new), Look::Ask);
+        assert_eq!(ends(&mut stuck, start, 2000, 5, 13, 1.0, false), [2065]);
+        // A text he is writing that the page does not keep: never ended while it is, ended once it is not.
+        assert_eq!(stuck.look(start + Duration::from_secs(3000), true, true, Vec::new), Look::Ask);
+        assert!(ends(&mut stuck, start, 3000, 5, 60, 1.0, true).is_empty());
+        assert_eq!(ends(&mut stuck, start, 3300, 5, 1, 1.0, false), [3305]);
     }
 
     #[cfg(target_os = "linux")]

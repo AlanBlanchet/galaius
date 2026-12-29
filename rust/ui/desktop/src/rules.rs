@@ -97,6 +97,8 @@ pub enum Said {
     Folder,
     /// Whether he is asked where each time.
     Ask { on: bool },
+    /// Whether a box of the page holds words he typed that the page does not keep (`first_script`).
+    Writing { on: bool },
     /// This computer's own connection is started again, its pause ended (`pc::press`): a message of his waits for it.
     Startpc,
     /// The app's own page: open the sign-in page again.
@@ -136,7 +138,7 @@ pub fn said(server: &str, key: &str, from: &str, message: &str) -> Option<Said> 
     let platform = origin(from).is_some_and(|found| found == server.to_ascii_lowercase());
     match said {
         Said::Notify { ref ask, .. } if ask.as_ref().is_some_and(|ask| ask.len() > 64) => None,
-        Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed | Said::File { .. } | Said::Saving | Said::Folder | Said::Ask { .. } | Said::Startpc => (platform && !key.is_empty() && shown == key).then_some(said),
+        Said::Page { .. } | Said::Notify { .. } | Said::Place { .. } | Said::Renewed | Said::File { .. } | Said::Saving | Said::Folder | Said::Ask { .. } | Said::Writing { .. } | Said::Startpc => (platform && !key.is_empty() && shown == key).then_some(said),
         Said::Port { ref ask } | Said::Shut { ref ask } => (platform && !key.is_empty() && shown == key && ask.len() <= 64).then_some(said),
         Said::Reopen | Said::Password | Said::Retry => from.starts_with("about:").then_some(said),
     }

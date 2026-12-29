@@ -33,7 +33,7 @@ use wry::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse, 
 
 #[cfg(target_os = "linux")]
 use crate::dropped;
-use crate::ended::{Ended, Next};
+use crate::ended::{self, Ended, Next};
 use crate::pc::{self, Line, Pc, State};
 use crate::remembered::{data_folder, Remembered, Screens};
 use crate::rules::{self, Act, Goes, Said};
@@ -74,6 +74,9 @@ enum Told {
     SignInFailed(u64, String),
     /// The page's own process ended, as the web view says why.
     Ended(String),
+    /// The web view's every process ended (WebView2's own browser): nothing is drawn in this window any more.
+    #[cfg(windows)]
+    Gone,
     /// The server did not answer the start's question.
     Unreached,
     /// The web view ended on the entry address itself: this server has no door for the app.
@@ -201,6 +204,12 @@ struct App {
     to_ask: std::collections::VecDeque<u64>,
     /// When the page's own process ended lately.
     ended: Ended,
+    /// A box of the page holds words he typed that the page does not keep, as the page last said: a page that answers
+    /// nothing more is not ended over them.
+    writing: Rc<std::cell::Cell<bool>>,
+    /// When this start began.
+    #[cfg(windows)]
+    began: std::time::Instant,
     proxy: EventLoopProxy<Told>,
 }
 
@@ -323,7 +332,9 @@ location.reload();
 /// `notify` for what the platform would otherwise push (`front`: shown over its own window too; answered with whether the system showed it), `port`, where a service's sign-in comes back to, and `saving`, the files he saves: `draw` takes their lines, the rest carries his press on one, which the app takes for his only on the system's word: `Pressed`), and the page's own word once it is drawn (with its theme
 /// and the language it drew in, which the platform writes on the page; said again when either changes). A platform
 /// page also reloads on F5 / Ctrl+R (the web view has no key of its own for it), and says each place it moves to
-/// (by a link, by the platform's own history calls, by going back).
+/// (by a link, by the platform's own history calls, by going back). It also says whether a box he typed in (a text
+/// area, an editable part) holds words the page does not keep: words found nowhere in the page's own storage a second
+/// after his last key, looked at again after each of his presses. A page that answers nothing more is not ended over them.
 /// `key`: this start's word, held inside the script alone (the page it runs in, never a frame): the app takes a
 /// platform page's message only with it (`rules::said`). One press waits at a port at a time: another tells the one before it is replaced.
 fn first_script(key: &str) -> String {
@@ -353,6 +364,12 @@ let place=location.hash;
 const moved=()=>{{if(location.hash!==place){{place=location.hash;post({{kind:"place",place}})}}}};
 for(const name of["pushState","replaceState"]){{const own=history[name];history[name]=function(...said){{const done=own.apply(this,said);moved();return done}}}}
 addEventListener("hashchange",moved);addEventListener("popstate",moved);
+const boxes=new Set();let writing=false,looks=0;
+const kept=text=>{{try{{const inside=stringify(text).slice(1,-1);for(const store of[localStorage,sessionStorage])for(let at=0;at<store.length;at++){{const held=store.getItem(store.key(at))??"";if(held.includes(text)||held.includes(inside))return true}}}}catch{{}}return false}};
+const look=()=>{{let now=false;for(const box of boxes){{const text=box.isConnected?String(box.value??box.textContent??"").trim():"";if(!text)boxes.delete(box);else if(!kept(text))now=true}}if(now!==writing){{writing=now;post({{kind:"writing",on:now}})}}if(now)soon(5000)}};
+const soon=after=>{{clearTimeout(looks);looks=setTimeout(look,after)}};
+addEventListener("input",event=>{{const box=event.target;if(event.isTrusted&&box instanceof HTMLElement&&(box instanceof HTMLTextAreaElement||box.isContentEditable)){{boxes.add(box);soon(1000)}}}},true);
+for(const name of["click","keyup","focusout"])addEventListener(name,()=>{{if(boxes.size)soon(1000)}},true);
 new PerformanceObserver(asked=>{{if(asked.getEntries().some(entry=>entry.name.endsWith("/auth/session/renew")))post({{kind:"renewed"}})}}).observe({{type:"resource"}});
 const tell=()=>{{
   const gate=Boolean(document.querySelector('a[href*="/auth/google/start"],form[action$="/auth/password"]'));
@@ -805,7 +822,11 @@ impl App {
                 }
             }
             Told::Page(Said::Shut { ask }) => self.port = self.port.take().filter(|(asked, _)| *asked != ask),
-            Told::Turned => self.port = None,
+            Told::Turned => {
+                self.port = None;
+                self.writing.set(false);
+            }
+            Told::Page(Said::Writing { on }) => self.writing.set(on),
             Told::Answered(ask, answer) => {
                 if self.port.take_if(|(asked, _)| *asked == ask).is_some() && self.platform_page(view).is_some() {
                     let _ = view.evaluate_script(&press_script(&ask, answered(answer)));
@@ -866,6 +887,15 @@ impl App {
                     }
                     (Next::Quit, ..) => return ControlFlow::Exit,
                 }
+            }
+            // No page can be asked of a web view that is gone: the app starts again, where he was (the place it kept),
+            // unless it had only just started, which would start it without end.
+            #[cfg(windows)]
+            Told::Gone => {
+                let again = self.began.elapsed() > ended::HUNG;
+                eprintln!("galaius-desktop: the web view's processes ended; the app {}", if again { "starts again" } else { "ends" });
+                self.next = again.then(|| rules::place_word(None));
+                return ControlFlow::Exit;
             }
             Told::Unreached | Told::NoDoor => {
                 if self.showing == Showing::Loading {
@@ -1303,6 +1333,42 @@ impl Tray {
     }
 }
 
+/// WebView2 says which of its processes failed. The page's own ended (it draws an error page of its own) or answers
+/// nothing more: the page again. Its browser process ended: the whole web view is gone. Any other it starts again itself.
+#[cfg(windows)]
+fn says_ended(view: &WebView, proxy: EventLoopProxy<Told>, writing: Rc<std::cell::Cell<bool>>) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+    };
+    use wry::WebViewExtWindows as _;
+    let mut hung = ended::Hung::default();
+    let heard = webview2_com::ProcessFailedEventHandler::create(Box::new(move |_, failed| {
+        let Some(failed) = failed else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        // SAFETY: `kind` outlives the call, which writes it alone.
+        unsafe { failed.ProcessFailedKind(&mut kind)? };
+        let told = match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => Some(Told::Gone),
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => Some(Told::Ended("the render process exited".to_owned())),
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                // Never over words he typed that the page does not keep.
+                (hung.said(std::time::Instant::now()) && !writing.get()).then(|| Told::Ended("the render process answers nothing more".to_owned()))
+            }
+            _ => None,
+        };
+        if let Some(told) = told {
+            let _ = proxy.send_event(told);
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: the web view lives as long as `view`, borrowed here; `token` outlives the call, which writes it alone.
+    if let Err(error) = unsafe { view.webview().add_ProcessFailed(&heard, &mut token) } {
+        eprintln!("galaius-desktop: the web view does not say when its processes end ({error})");
+    }
+}
+
 /// Opens the app on `server` and runs until he quits. `held`: this start's place as the one app; `place`: where the
 /// start's word asked to open, if anywhere.
 pub fn run(server: Server, held: instance::Held, place: Option<String>, started: std::time::Instant) -> Result<(), String> {
@@ -1365,6 +1431,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     // The page drawn is the platform's (the server's own address): only then are its asks his own.
     let at_server = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let key = signin::random(24);
+    let writing = Rc::new(std::cell::Cell::new(false));
     let saving = Rc::new(RefCell::new(Saving::new(Choice::recalled(), data_folder().unwrap_or_else(std::env::temp_dir).join("coming"))));
     let pressed = Pressed::default();
     let builder = WebViewBuilder::new_with_web_context(&mut context)
@@ -1590,6 +1657,31 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
             let proxy = proxy.clone();
             move |_, why| drop(proxy.send_event(Told::Ended(format!("{why:?}"))))
         });
+        // A page stuck in a script of its own: the web view says nothing of it (tried on WebKitGTK 2.52: neither on his
+        // presses nor on a question), so the app asks the page itself while its window shows, and `Stuck` tells a stuck
+        // page from a slow one. Its process ended is taken by the lines above as any other end. Never while a window of
+        // the page's own waits on him (its question, a file to choose), nor over words he typed that the page does not
+        // keep.
+        gtk::glib::timeout_add_local(ended::ASKS, {
+            let (page, stuck, writing) = (gtk::glib::ObjectExt::downgrade(&view.webview()), Rc::new(RefCell::new(ended::Stuck::default())), writing.clone());
+            move || {
+                let Some(page) = page.upgrade() else { return gtk::glib::ControlFlow::Break };
+                let held = writing.get() || gtk::grab_get_current().is_some();
+                let look = stuck.borrow_mut().look(std::time::Instant::now(), gtk::prelude::WidgetExt::is_mapped(&page), held, ended::worked);
+                match look {
+                    ended::Look::Ask => {
+                        let stuck = stuck.clone();
+                        page.run_javascript("1", gtk::gio::Cancellable::NONE, move |_| stuck.borrow_mut().answered());
+                    }
+                    ended::Look::End => {
+                        eprintln!("galaius-desktop: the page is stuck in a script of its own; its process is ended");
+                        page.terminate_web_process();
+                    }
+                    ended::Look::Wait => {}
+                }
+                gtk::glib::ControlFlow::Continue
+            }
+        });
         // What wry leaves off: the microphone and camera (voice, meetings), calls, streamed media.
         if let Some(settings) = view.webview().settings() {
             settings.set_enable_media_stream(true);
@@ -1600,8 +1692,16 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         view
     };
     // Elsewhere the web view says nothing of who asked: every address is taken as asked by him.
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use wry::WebViewBuilderExtDarwin as _;
+        let proxy = proxy.clone();
+        builder.with_on_web_content_process_terminate_handler(move || drop(proxy.send_event(Told::Ended("the web content process ended".to_owned()))))
+    };
     #[cfg(not(target_os = "linux"))]
     let view = builder.with_navigation_handler(move |url| goes(&url, true)).build(&window).map_err(|error| format!("no web view ({error})"))?;
+    #[cfg(windows)]
+    says_ended(&view, proxy.clone(), writing.clone());
 
     pressed.watch(&view, &window);
     mark("the web view stands");
@@ -1641,6 +1741,9 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         pressed,
         to_ask: std::collections::VecDeque::new(),
         ended: Ended::default(),
+        writing,
+        #[cfg(windows)]
+        began: started,
         proxy: proxy.clone(),
     };
     app.front(place, &window, &view);
