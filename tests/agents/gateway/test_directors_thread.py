@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from galaius.account.app_language import AppLanguage
 from galaius.agents import messaging, spawn_line
 from galaius.agents import registry as reg
 from galaius.agents.catalog import relations
@@ -116,6 +117,16 @@ def test_work_that_can_be_taken_back_starts_while_those_it_touches_are_asked(thr
     assert thread.reach(OWNER, "backend-engineer") is None and len(thread.started) == 2
     thread.given("marketing-director", ask="Une autre page")   # cut before anyone was asked
     assert thread.reach(OWNER, "backend-engineer") is None and thread.started[-1].agent == "marketing-director", "asked then, waited for by nothing"
+
+
+@pytest.mark.parametrize(("language", "title"), [("fr", "Avis demandé : "), ("en", "Opinion asked: "), (None, "Opinion asked: ")])
+def test_the_title_of_a_run_asked_its_word_is_in_his_language(thread, monkeypatch, tmp_path, language, title):
+    """A list names a run by its task's first line: an English sentence stood on a French page (0.91.0)."""
+    held = AppLanguage(path=tmp_path / "app-language")
+    held.keep(language)
+    monkeypatch.setattr(AppLanguage, "default", classmethod(lambda cls: held))
+    thread.given("finance-director")[0].gather(OWNER, thread.main)
+    assert thread.started[0].task.splitlines()[0] == title + SENTENCE
 
 
 def test_those_it_touches_speak_before_the_owner_starts_anyone(thread, monkeypatch):

@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 from uuid import UUID
 
 import httpx
+from galaius_core.locale import Locale
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.account.app_language import NAMES, AppLanguage
@@ -46,6 +47,8 @@ SECONDS = 4.0
 START_SECONDS = 15.0
 #: The longest sentence an ask takes, as its server reads it.
 SENTENCE_MAX = 300
+#: What stands before an ask's sentence in the title of a run asked its word.
+ASKED = {Locale.EN: "Opinion asked: ", Locale.FR: "Avis demandé : "}
 #: What work does that nobody can take back, the one reason it waits for the word of those it concerns: money is spent, something is published or
 #: sent outside, something is deleted for good, a client's file is changed.
 HardToUndo = Literal["money", "public", "deletion", "client_file"]
@@ -278,12 +281,13 @@ class Ask(BaseModel):
         return f"{head} Start now. {joins} Say what you decided and why, in one sentence, as soon as you know it: {said}.]"
 
     def word(self, owner: str) -> str:
-        """What a director it concerns is asked."""
+        """What a director it concerns is asked. Its first line is this work's title on the person's pages: in his language, and
+        said as a question, never as an order to do it."""
         language = AppLanguage.default().held()
         said = f", in {NAMES[language]}" if language is not None else ""
         brief = f"\n\nWhat {self.owner} was told:\n{self.brief}" if self.brief else ""
         when = "before any work starts" if self.hard_to_undo else "while the work starts"
-        return (f"Your word is asked in the directors' thread, {when}, on entry {self.seq}: « {self.sentence} ». {self.owner} (run {owner[:8]}) has the work.\n"
+        return (f"{ASKED[language or Locale.EN]}{self.sentence}\n\nYour word is asked on this in the directors' thread (entry {self.seq}), {when}. {self.owner} (run {owner[:8]}) has the work.\n"
                 f"Judge it from what you answer for: read what you need, change nothing, start nobody. Then say your word once: directors_say(about={self.seq}, kind=\"agreed\", or \"objection\" with "
                 f"what is wrong and what would settle it, or \"word\" for anything they should know), one plain sentence{said}. Your report is that same sentence.{brief}")
 
