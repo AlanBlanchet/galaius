@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -426,6 +427,39 @@ def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits
     finally:
         client.close()
         first.kill()
+
+
+def test_a_server_taking_its_address_leaves_no_moment_without_one(endpoint, tmp_path, relay):
+    """A client that finds none there starts one more server; two that start together must not take each other's address either."""
+    if relay != "served":
+        pytest.skip("the native server alone: forty start in a moment")
+    first = serve(endpoint)
+    refused, answered, stop = [], [0], threading.Event()
+
+    def look() -> None:
+        while not stop.is_set():
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                try:
+                    conn.connect(endpoint["socket"])
+                    answered[0] += 1
+                except OSError as error:
+                    refused.append(repr(error))
+
+    looking = threading.Thread(target=look)
+    looking.start()
+    others = [subprocess.Popen(endpoint["start"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(40)]
+    try:
+        time.sleep(2)
+        ended = [server.poll() for server in (first, *others)]
+    finally:
+        stop.set()
+        looking.join()
+        for server in (first, *others):
+            server.kill()
+            server.wait()
+    assert not any(ended), f"some could not listen, their address taken meanwhile: {ended}"   # 0: replaced, and left as no client came
+    assert answered[0] and not refused, f"{len(refused)} of {answered[0] + len(refused)} looks found none: {set(refused)}"
+    assert [found.name for found in Path(endpoint["socket"]).parent.iterdir()] == [Path(endpoint["socket"]).name], "nothing left beside it"
 
 
 def test_a_client_leaving_or_not_yet_known_as_the_server_hands_over_costs_the_others_nothing(tmp_path, monkeypatch):
