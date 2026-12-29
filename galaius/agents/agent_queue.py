@@ -1163,7 +1163,7 @@ def _serve_once(token: str, working: dict[str, threading.Thread], idle_since: fl
     return time.monotonic() if handed or working else idle_since
 
 
-EXPIRED_ERROR = "expired: not delivered within {hours:g} h, its run's dispatcher was gone; an ended run is not woken for an old message, send it again if it still holds"
+EXPIRED_ERROR = "expired: not delivered within {hours:g} h, nothing was about to start a turn of its run; an ended run is not woken for an old message, send it again if it still holds"
 #: What an in-flight message reads past `reg.CUT_RESUME_WINDOW` once its turn is found to have begun: its run's own resume no longer comes.
 TOO_OLD_TO_RESUME = "its turn was cut after it began, and it is too old for its run to resume by itself: « Continuer » continues it"
 
@@ -1205,12 +1205,28 @@ def undelivered(raw: bytes | None) -> list[Undelivered]:
 
 
 def _note_undelivered(run_id: str, item: QueueItem, now: float, error: str) -> None:
-    """Write down that `item`, a run's message to `run_id`, expired unread: the next look tells who sent it. Called under
+    """Write down that `item`, a run's message to `run_id`, ended unread (expired, refused, given up): the next look tells who sent it. Called under
     `run_id`'s lock, as `CriticRounds.note` writes its own state under one."""
     with reg.shared_state(UNDELIVERED) as (raw, write, _keep):
         kept = [entry for entry in undelivered(raw) if now - entry.expired_at <= UNDELIVERED_KEPT_SECONDS and entry.message_id != item.message_id]
         kept.append(Undelivered(run_id=run_id, message_id=item.message_id, sender=item.sender, enqueued_at=item.enqueued_at, expired_at=now, error=error))
         write(json.dumps([entry.model_dump() for entry in kept[-UNDELIVERED_KEPT:]]).encode())
+
+
+def heard(message_id: str) -> None:
+    """Its sender, still waiting on it, was just answered why message `message_id` ended unread: no look tells it a second time."""
+    if any(entry.message_id == message_id for entry in undelivered(reg.shared_state_seen(UNDELIVERED))):
+        with reg.shared_state(UNDELIVERED) as (raw, write, _keep):
+            write(json.dumps([entry.model_dump() for entry in undelivered(raw) if entry.message_id != message_id]).encode())
+
+
+def _unread_locked(run_id: str, item: QueueItem, error: str) -> None:
+    """`item`, which no turn will read, is `failed` with `error`, and the run that sent it told so (`handback.tell_undelivered`), while the
+    caller owns the run lock."""
+    now = time.time()
+    _replace_item_locked(run_id, item.id, state="failed", finished_at=now, error=error, waiting=None, waiting_since=None)
+    if reg.get_run(item.sender) is not None:
+        _note_undelivered(run_id, item, now, error)
 
 
 def _expire_old_locked(run_id: str, now: float, bound: float) -> bool:
@@ -1363,9 +1379,10 @@ def revive_orphans(*, expired: set[str] | None = None) -> list[str]:
                     # Alive, yet it never brought the run's gone process back within the bound: its message expires all the same, or
                     # the run reads « coming back » (`resuming`) for as long as that dispatcher lives, never settled, resumed nor
                     # reported (2026-12-05: 03173abd's maker's message, a dispatcher alive 18 h that never started its turn).
-                    # One whose turn waits in line for a place is no such message: it starts when its place comes, however long the line
-                    # (2026-12-24: two reports and a message dropped after 2 h in a full line, told « its dispatcher was gone »).
-                    if not run.process_running() and not line.waits_only_for_a_place(run_id) and _expire_old_locked(run_id, time.time(), bound) and expired is not None:
+                    # One whose turn waits in line, for a place or held (memory, a usage limit), is no such message: it starts when that
+                    # clears, however long, and its sender is told (`report_slow`). 2026-12-24: messages dropped after
+                    # 2 h, told « its dispatcher was gone », their turns waiting in a full line or held.
+                    if not run.process_running() and not line.waits_in_line(run_id) and _expire_old_locked(run_id, time.time(), bound) and expired is not None:
                         expired.add(run_id)
                     continue
                 if _expire_old_locked(run_id, time.time(), bound) and expired is not None:
@@ -1439,7 +1456,7 @@ def inject(run_id: str) -> list[str]:
                 break  # a turn of its own once this one ends; what was sent after it waits behind it
             text = item.turn.prompt(run, item.message_id, mid_turn=True)
             if text is None:
-                _replace_item_locked(run_id, item.id, state="failed", finished_at=time.time(), error="message transcript entry is missing")
+                _unread_locked(run_id, item, "message transcript entry is missing")
                 continue
             _replace_item_locked(run_id, item.id, state="running", started_at=time.time(), raw_index=anchor, attempt_token=uuid.uuid4().hex, error="", not_before=None)
             said.append((item, text))
@@ -1724,13 +1741,10 @@ def _give_up_locked(run_id: str, item: QueueItem, error: str) -> None:
     """`item`, whose tries are spent, is `failed` with `error` and somebody hears it, while the caller owns the run lock: the run
     that sent it (`handback.tell_undelivered`), and whoever reads this one, which failed too unless its work is another run's now
     (2026-12-22 to 24: six messages to a run ended so, told to nobody)."""
-    now = time.time()
-    _replace_item_locked(run_id, item.id, state="failed", finished_at=now, error=error)
-    if reg.get_run(item.sender) is not None:
-        _note_undelivered(run_id, item, now, error)
+    _unread_locked(run_id, item, error)
     run = reg.get_run(run_id)
     if run is not None and not run.process_running() and (item.sender == reg.PERSON_SENDER or run.taken_by is None):
-        reg.fail_turn_locked(run_id, error, now=now)
+        reg.fail_turn_locked(run_id, error)
 
 
 def settle(run_id: str, item: QueueItem, code: int) -> None:
@@ -1989,10 +2003,7 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                                 _FREED.discard(run_id)
                                 prompt = f"{FREED_NOTE}\n\n{prompt}"
                             if prompt is None:
-                                _replace_item_locked(
-                                    run_id, item.id, state="failed", finished_at=time.time(),
-                                    error="message transcript entry is missing",
-                                )
+                                _unread_locked(run_id, item, "message transcript entry is missing")
                                 reg.end_resume_locked(run_id)
                                 item = None
                             elif known is not None and known.refused is not None:
@@ -2023,8 +2034,7 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                                     since = item.waiting_since or time.time()
                                     if time.time() - since >= SERVICE_WAIT_SECONDS:
                                         detail = _safe_process_detail(str(offline))
-                                        _replace_item_locked(run_id, item.id, state="failed", finished_at=time.time(), error=detail,
-                                                             waiting=None, waiting_since=None)
+                                        _unread_locked(run_id, item, detail)
                                         reg.fail_turn_locked(run_id, f"resume refused: {detail}")
                                         item = None
                                     else:
@@ -2046,10 +2056,7 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                                     # run whose resume cannot start otherwise leaves it "done" and its sender watching a
                                     # message "delivered" forever.
                                     elif _permanent(error) or not _again_locked(run_id, item, f"resume refused: {detail}"):
-                                        _replace_item_locked(
-                                            run_id, item.id, state="failed", finished_at=time.time(),
-                                            error=detail, waiting=None, waiting_since=None,
-                                        )
+                                        _unread_locked(run_id, item, detail)
                                         reg.fail_turn_locked(run_id, f"resume refused: {detail}")
                                     item = None
             if ask is not None:
@@ -2090,7 +2097,7 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                                              error=f"carried by run {successor[:8]}: its resume raised {type(fault).__name__}")
                     else:   # no fresh run could start either: the run reads failed with the reason, its sender told
                         detail = _safe_process_detail(str(fault))
-                        _replace_item_locked(run_id, stuck.id, state="failed", finished_at=time.time(), error=detail, waiting=None, waiting_since=None)
+                        _unread_locked(run_id, stuck, detail)
                         reg.fail_turn_locked(run_id, f"resume refused: {detail}")
                     reg.end_resume_locked(run_id)
                 continue
@@ -2166,68 +2173,61 @@ def decide(ask: Ask) -> Answer:
 _CARRIED = ((_HANDOFF_REFUSED, "handoff_refused"), (_FREED, "freed"))
 
 
+def _start_again(run_id: str, item_id: str) -> QueueItem | None:
+    """A dispatcher started for `run_id`, whose own is gone; when none can, item `item_id` settled with the reason, else None."""
+    try:
+        ensure_dispatcher(run_id)
+    except (reg.RecordBusy, CorruptQueueStateError):
+        raise
+    except (OSError, RuntimeError, ValueError) as error:
+        return _not_taken(run_id, item_id, f"dispatcher recovery failed: {str(error)[:400]}", "dispatcher recovery failed; resend explicitly")
+    return None
+
+
+def _not_taken(run_id: str, item_id: str, unread: str, cut: str) -> QueueItem | None:
+    """Item `item_id` settled where no dispatcher takes it: `failed` as `unread` while pending, `uncertain` as `cut` once in flight."""
+    with reg.record_lock(run_id):
+        found = item_locked(run_id, item_id)
+        if found is None or found.state not in ACTIVE:
+            return found
+        state, error = ("failed", unread) if found.state == "pending" else ("uncertain", cut)
+        return mark_locked(run_id, item_id, state, error=error)
+
+
+async def _with_its_lock(write: Callable[[str, str], QueueItem | None], run_id: str, item_id: str) -> QueueItem | None:
+    """`write` on a worker thread, its waits for the run's record lock bounded (`reg.RecordBusy`)."""
+    with reg.lock_patience(_DISPATCHER_RECOVERY_TIMEOUT):
+        return await asyncio.to_thread(write, run_id, item_id)
+
+
 async def wait_for_item(run_id: str, item_id: str) -> QueueItem | None:
-    dispatcher_lost_at: float | None = None
-    recovery_attempted = False
+    """Item `item_id` once nothing more comes of it (None: it is gone). It only watches (`items_seen`): the tool server waits here in the
+    one loop that serves every agent of this computer, and a record lock another process holds stopped them all (2026-12-24, 62 s); what
+    takes the lock, a dispatcher started again, does on a thread."""
+    lost_at: float | None = None
+    asked = False
     while True:
-        current = item(run_id, item_id)
+        current = next((found for found in items_seen(run_id) if found.id == item_id), None)
         if current is not None and _still_asks(current) and (run := reg.get_run(run_id)) is not None and (
                 run.status in ("starting", "running", "waiting") or reg.self_resuming(run)):
             await asyncio.sleep(1.0)   # the model did not respond, and this computer asks it again: no answer to give yet
             continue
-        if current is None or current.state in {"handed", "replied", "failed", "cancelled", "uncertain"}:
+        if current is None or current.state not in ACTIVE:
             return current
         try:
-            with reg.record_lock(run_id):
-                alive = _dispatcher_matches(_state(run_id))
-            if alive:
-                dispatcher_lost_at = None
-                recovery_attempted = False
+            if _dispatcher_matches(_state(run_id)):
+                lost_at, asked = None, False
             else:
-                if dispatcher_lost_at is None:
-                    dispatcher_lost_at = time.monotonic()
-                    recovery_attempted = False
-                if not recovery_attempted:
-                    recovery_attempted = True
-                    if not alive:
-                        ensure_dispatcher(run_id)
-        except CorruptQueueStateError:
-            raise
-        except (OSError, RuntimeError, ValueError) as error:
-            with reg.record_lock(run_id):
-                replacement = next(
-                    (item for item in _items(_state(run_id)) if item.id == item_id), None,
-                )
-                if replacement is not None and replacement.state == "pending":
-                    return mark_locked(
-                        run_id, item_id, "failed",
-                        error=f"dispatcher recovery failed: {str(error)[:400]}",
-                    )
-                if replacement is not None and replacement.state == "running":
-                    return mark_locked(
-                        run_id, item_id, "uncertain",
-                        error="dispatcher recovery failed; resend explicitly",
-                    )
-                return replacement
-        if (
-            dispatcher_lost_at is not None
-            and time.monotonic() - dispatcher_lost_at >= _DISPATCHER_RECOVERY_TIMEOUT
-        ):
-            with reg.record_lock(run_id):
-                replacement = next(
-                    (item for item in _items(_state(run_id)) if item.id == item_id), None,
-                )
-                if replacement is not None and replacement.state == "pending":
-                    return mark_locked(
-                        run_id, item_id, "failed",
-                        error="dispatcher did not claim delivery; resend explicitly",
-                    )
-                if replacement is not None and replacement.state == "running":
-                    return mark_locked(
-                        run_id, item_id, "uncertain",
-                        error="dispatcher did not finish delivery; resend explicitly",
-                    )
-                return replacement
+                lost_at = time.monotonic() if lost_at is None else lost_at
+                if not asked:
+                    if (settled := await _with_its_lock(_start_again, run_id, item_id)) is not None:
+                        return settled
+                    asked = True
+                elif time.monotonic() - lost_at >= _DISPATCHER_RECOVERY_TIMEOUT:
+                    return await _with_its_lock(lambda *of: _not_taken(*of, "dispatcher did not claim delivery; resend explicitly",
+                                                                       "dispatcher did not finish delivery; resend explicitly"), run_id, item_id)
+        except reg.RecordBusy:   # whoever holds the record may be starting its turn: looked at again
+            log.info("agent queue %s: its record is held, its dispatcher asked again at the next look", path(run_id))
         await asyncio.sleep(_POLL_SECONDS)
 
 

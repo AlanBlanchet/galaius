@@ -123,7 +123,6 @@ def endpoint(tmp_path, monkeypatch, relay):
     while subprocess.run(["pgrep", "-f", ours], stdout=subprocess.DEVNULL).returncode == 0:   # one still ending writes in the folder being removed
         if time.time() > deadline:
             subprocess.run(["pkill", "-KILL", "-f", ours], check=False)
-            break
         time.sleep(0.1)
     if (log := tmp_path / "server.log").exists():
         print(f"the servers of this scene said:\n{log.read_text(errors='replace')[-6000:]}")   # shown by pytest where the scene failed
@@ -495,7 +494,7 @@ def test_a_client_leaving_or_not_yet_known_as_the_server_hands_over_costs_the_ot
 
 def test_a_look_that_fails_is_said_and_the_server_goes_on(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("GALAIUS_RUNTIMES", str(tmp_path / "runtimes"))
-    server = SharedServer(tmp_path / "s" / "mcp.sock", SharedServerSettings(tick_seconds=0.01, idle_seconds=0.3))
+    server = SharedServer(tmp_path / "s" / "mcp.sock", SharedServerSettings(tick_seconds=0.01))
     looks = []
 
     async def failing() -> None:
@@ -503,6 +502,7 @@ def test_a_look_that_fails_is_said_and_the_server_goes_on(tmp_path, monkeypatch,
         raise RuntimeError("one look failed")
 
     monkeypatch.setattr(server, "move_quiet", failing)
+    monkeypatch.setattr(server, "done", lambda: len(looks) > 2)
     monkeypatch.setattr(type(server.store), "check_releases", lambda store, checker, claim: checker)
     asyncio.run(server.run())
     assert len(looks) > 1 and caplog.text.count("RuntimeError: one look failed") == 1, "said once, not at every look"

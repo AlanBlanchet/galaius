@@ -518,6 +518,7 @@ def test_a_continued_maker_is_resumed_by_its_critics_verdicts_while_its_coordina
     pytest.param("agents-wait", True, id="agents-wait"),
     pytest.param("replied", True, id="send-waiting-on-its-reply"),
     pytest.param("error", False, id="send-whose-item-was-cancelled-stays-owed"),
+    pytest.param("queued", False, id="send-told-its-message-waits-stays-owed"),
 ])
 def test_a_report_read_inline_is_answered_and_never_handed_back_again(sent, monkeypatch, read_through, answered):
     """2026-10-17: a reviewer's verdict read through `agents wait` left its reader owed: when another run reused the

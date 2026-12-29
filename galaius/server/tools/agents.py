@@ -583,7 +583,8 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
 
     run_id: the agent to address (agent_list shows the ids).
     message: what to say — write it as a complete request; it cannot ask you a follow-up.
-    wait: block until it has replied, instead of returning as soon as the message is delivered.
+    wait: block until it has replied, instead of returning as soon as the message is delivered. Not read within a minute (its turn waits for a
+        place, memory or a usage limit), or not answered within 25: you are told so and why, and its answer comes to you by itself.
     fyi: a one-way note (a report, an ack, a heads-up): it reads it, and its turns never report back to you for it.
     files: the keys of kept files to hand it (up to 10; keys you made with create_file / keep_file or were handed, never paths: keep_file
         a file first). Each is kept for it as it is now — whatever you do to your copy later — with who made it and from what, and it writes one into
@@ -602,7 +603,11 @@ async def agent_send(run_id: str, message: str, wait: bool = False, fyi: bool = 
         if ask or concerns or hard_to_undo:
             return "ERROR: new work for a director on another PC goes by agent_spawn(machine=..., agent=..., ask=...), never by a message"
         return await asyncio.to_thread(_peer_send, machine, run_id, message, tuple(files or ()))
-    sent = await asyncio.to_thread(_deliver, run_id, message, fyi, tuple(files or ()), ask, tuple(concerns or ()), hard_to_undo)
+    try:
+        with reg.lock_patience(messaging.AGENT_PATIENCE):
+            sent = await asyncio.to_thread(_deliver, run_id, message, fyi, tuple(files or ()), ask, tuple(concerns or ()), hard_to_undo)
+    except reg.RecordBusy as busy:
+        return f"ERROR: not sent: {busy}; send it again."
     if isinstance(sent, own_chain.Route):
         opened = await agent_spawn(task=message, agent=sent.role, ask=ask, concerns=concerns, hard_to_undo=hard_to_undo)
         return opened if opened.startswith("ERROR") else f"{run_id[:8]} works for others too, and you are held to one folder: a conversation of your own with {sent.role} takes your ask.\n{opened}"

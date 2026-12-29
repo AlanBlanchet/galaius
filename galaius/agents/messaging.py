@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
 import time
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
+from datetime import datetime
 from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -228,8 +230,10 @@ def start_dispatcher(run_id: str, environment: Mapping[str, str]) -> str | None:
 
 #: The longest a PERSON's message waits for its run's record lock before `registry.RecordBusy` says what holds it: he
 #: waits on the answer (the web gives a send 60 s), and a run wedged by something else must never hold his words without
-#: a word (2026-10-26 09:39: never recorded, cut off at 60 s as « send timed out »). An agent's message keeps no bound.
+#: a word (2026-10-26 09:39: never recorded, cut off at 60 s as « send timed out »). An agent's message keeps its caller's own bound.
 PERSON_PATIENCE = 20.0
+#: The same for an agent's own send (`agent_send`), which would else wait with no word as long as its CLI lets a tool call.
+AGENT_PATIENCE = 60.0
 
 
 def queue_message(
@@ -252,7 +256,7 @@ def queue_message(
     environment = dict(Caller.environ(environment))
     speaker = sender or sender_id(environment)
     try:
-        with reg.lock_patience(PERSON_PATIENCE if reg.get_run(speaker) is None else None):
+        with reg.lock_patience(PERSON_PATIENCE) if reg.get_run(speaker) is None else nullcontext():
             return _queue_message(run_id, message, speaker=speaker, environment=environment, message_id=message_id, turn=turn,
                                   only_if_idle=only_if_idle, for_run=for_run, across_conversations=across_conversations)
     except Exception as error:
@@ -472,6 +476,7 @@ def wait_for_start(delivery: Delivery, *, timeout: float = 10.0, interval: float
         if item is None:
             return "queued delivery disappeared"
         if item.state in ("failed", "cancelled", "uncertain"):
+            agent_queue.heard(item.message_id)
             return item.error or f"queued delivery {item.state}"
         if item.state in ("handed", "replied"):
             return None
@@ -494,19 +499,59 @@ def read_by_agent(delivery: Delivery) -> bool:
     return item is not None and item.state in agent_queue.READ
 
 
+#: How long a sender waits for its message to be read, then (in all) for the answer, before it is told where they stand (`_stands`): an
+#: agent CLI cuts a tool call with no word for 30 min, and calls it makes one after the other each wait for the one before.
+READ_WITHIN = 60.0
+ANSWERED_WITHIN = 1500.0
+
+
+async def _settled(delivery: Delivery) -> agent_queue.QueueItem | None:
+    """The item of `delivery` once nothing more comes of it, or as it stands when its sender has waited long enough."""
+    waiting = asyncio.ensure_future(agent_queue.wait_for_item(delivery.run_id, delivery.queue_id))
+    try:
+        await asyncio.wait({waiting}, timeout=READ_WITHIN)
+        if not waiting.done() and any(item.id == delivery.queue_id and item.state == "running" for item in agent_queue.items_seen(delivery.run_id)):
+            await asyncio.wait({waiting}, timeout=ANSWERED_WITHIN - READ_WITHIN)
+        if waiting.done():
+            return waiting.result()
+        return next((item for item in agent_queue.items_seen(delivery.run_id) if item.id == delivery.queue_id), None)
+    finally:
+        waiting.cancel()
+
+
+def _stands(delivery: Delivery, item: agent_queue.QueueItem) -> str:
+    """Where a message its recipient has not answered stands, and how its sender gets the answer without waiting here."""
+    from galaius.agents.spawn_line import SpawnLine   # noqa: PLC0415 - circular: the line imports this module
+
+    run, to = reg.get_run(delivery.run_id), delivery.run_id[:8]
+    brought = reg.get_run(item.sender) is not None and not (isinstance(item.turn, agent_queue.MessageTurn) and item.turn.fyi)
+    answer = "Its answer comes to you by itself as a message: go on without it, or end your turn." if brought else f"Read its answer with agent_events({to})."
+    if item.state == "running":
+        since = f" at {datetime.fromtimestamp(item.started_at):%H:%M}" if item.started_at is not None else ""
+        return f"Delivered: {to} read it{since} and is still at work. {answer}"
+    if run is not None and run.working():
+        why = "it is at work, and reads it at its next step or once its turn ends"
+    else:
+        why = SpawnLine.here().waits(delivery.run_id) or "its turn is about to start"
+    return f"Waiting, not read yet: {why}. The message is kept and its turn starts by itself: never send it again. {answer}"
+
+
 async def wait_for_reply(delivery: Delivery) -> str:
-    """Wait for one durable item and return only the reply after its message anchor."""
+    """Wait for one durable item and return only the reply after its message anchor; past `READ_WITHIN` unread or `ANSWERED_WITHIN`
+    unanswered, where it stands (`_stands`), the delivery still `queued`."""
     if delivery.queue_id is None:
         delivery.state = "error"
         return "ERROR: queued delivery has no persisted queue id."
     try:
-        item = await agent_queue.wait_for_item(delivery.run_id, delivery.queue_id)
+        item = await _settled(delivery)
     except agent_queue.CorruptQueueStateError as error:
         delivery.state = "error"
         return f"ERROR: {error}"
     if item is None:
         delivery.state = "error"
         return "ERROR: queued delivery disappeared."
+    if item.state in agent_queue.ACTIVE:
+        return f"{delivery.text}\n{await asyncio.to_thread(_stands, delivery, item)}"
     if item.state == "cancelled":
         delivery.state = "error"
         return "ERROR: queued delivery was cancelled."
@@ -514,6 +559,7 @@ async def wait_for_reply(delivery: Delivery) -> str:
         delivery.state = "error"
         return f"ERROR: no reply here: the message is {item.error}; its reply comes from that run."
     if item.state == "failed":
+        await asyncio.to_thread(agent_queue.heard, item.message_id)
         delivery.state = "error"
         return f"ERROR: queued delivery failed. {item.error}".strip()
     if item.state == "uncertain":

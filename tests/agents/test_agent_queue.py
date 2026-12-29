@@ -23,10 +23,13 @@ from galaius import inbox_hook
 from galaius.agents import messaging
 from galaius.agents import agent_queue
 from galaius.agents import run as agent_run
+from galaius.agents import spawn_line
 from galaius.agents import registry as reg
 from galaius.agents.catalog.connection import CatalogAuthenticationError, CatalogConnectionError
 from galaius.agents.policy import Policy
 from galaius.agents.providers import PROJECT_SETTINGS_OFF, ClaudeCodeProvider, ClaudeTurnSettings
+from galaius.agents.spawn_line import SpawnLine
+from galaius.agents.turns import handback
 from galaius.cli.commands.agents.runs import agents_work_for
 from galaius.isolation.fence import FenceSpec
 from galaius.machine.connection.runner import MachineRunner
@@ -1581,6 +1584,26 @@ def test_a_message_given_up_on_is_told(monkeypatch, sender, handed_on):
     assert told == (["maker"] if sender == "maker" else [])
 
 
+@pytest.mark.parametrize("waits", [False, True])
+def test_a_sender_is_told_once_why_its_message_was_refused_before_any_turn(monkeypatch, waits):
+    """2026-12-25 to 27: « no model can run this role »: the turn never started, the run read failed, and the agent that had written heard
+    nothing. One still waiting on it reads the reason there, and no second time."""
+    setup_queue(monkeypatch)
+    reg.register(run_id="maker", pid=os.getpid(), provider="queue-fake", name="maker", task="t", agent="tester")
+    delivery = messaging.deliver_message("r1", "is the contract right?", sender="maker")
+    monkeypatch.setattr(agent_queue.MessageTurn, "launch", lambda *_, **__: (_ for _ in ()).throw(messaging.ModelUnavailable(sentence="No model for 'tester'")))
+    agent_queue.dispatch("r1")
+    if waits:
+        assert "No model for 'tester'" in asyncio.run(messaging.wait_for_reply(delivery))
+    told: list[tuple[str, str]] = []
+    monkeypatch.setattr(messaging, "deliver_message", lambda run_id, message, **rest: (
+        told.append((run_id, message)), messaging.Delivery(state="queued", text="q", run_id=run_id))[1])
+    for _ in range(2):
+        handback.tell_undelivered()
+    assert [run_id for run_id, _ in told] == ([] if waits else ["maker"])
+    assert waits or ("No model for 'tester'" in told[0][1] and "is the contract right?" in told[0][1] and "expired" not in told[0][1])
+
+
 def test_a_successor_that_cannot_be_given_the_message_ends_no_thread(monkeypatch):
     setup_queue(monkeypatch)
     taker = str(uuid.uuid4())
@@ -1596,14 +1619,29 @@ def test_a_successor_that_cannot_be_given_the_message_ends_no_thread(monkeypatch
     assert item.state == "failed" and item.error.endswith("could not be reached: TypeError: a bug of its own")
 
 
-@pytest.mark.parametrize(("in_line", "state"), [(True, "pending"), (False, "failed")])
-def test_a_message_in_line_for_a_place_never_expires(monkeypatch, in_line, state):
-    """2026-12-24: two reports and a message waited 2 h for a place in a full line and were dropped, « its dispatcher was gone »."""
-    from galaius.agents.spawn_line import SpawnLine
+def _in_line(run_id: str, said: str = "", *, waited: float = 0.0) -> None:
+    """`run_id`'s resumed turn waits in line, held by this process: for a place alone, or held for the reason `said`."""
+    me = os.getpid()
+    with SpawnLine.here()._places() as places:
+        places[:] = [place for place in places if place.run_id != run_id]
+        places.append(spawn_line.Place(run_id=run_id, asked_at=time.time() - waited, state="waiting", holder=me, holder_started=spawn_line.process_started(me), said=said))
 
+
+PAUSED = "en pause : limite d'usage claude jusqu'à 27/12 20:01, reprise sans clic"
+
+
+@pytest.mark.parametrize(("said", "state"), [
+    pytest.param("", "pending", id="for-a-place"),
+    pytest.param(PAUSED, "pending", id="held"),
+    pytest.param(None, "failed", id="nothing-holds-its-turn"),
+])
+def test_a_message_whose_turn_waits_in_line_never_expires(monkeypatch, said, state):
+    """2026-12-24: two reports and a message waited 2 h for a place in a full line and were dropped, « its dispatcher was gone »; so were
+    messages whose turns the memory or a usage limit held."""
     setup_queue(monkeypatch)
     monkeypatch.setattr(agent_queue, "_dispatcher_matches", lambda state: True)
-    monkeypatch.setattr(SpawnLine, "waits_only_for_a_place", lambda self, run_id: in_line)
+    if in_line := said is not None:
+        _in_line("r1", said)
     message_id = reg.record_message_event(from_run="operator", to_run="r1", text="go on")
     assert message_id and agent_queue.enqueue("r1", message_id=message_id, sender="operator")
     with reg.record_lock("r1"):
@@ -1613,6 +1651,107 @@ def test_a_message_in_line_for_a_place_never_expires(monkeypatch, in_line, state
     assert agent_queue.items("r1")[0].state == state
     if not in_line:
         assert reg.get_run("r1").status == "failed" and "not delivered" in reg.get_run("r1").last, "his own words lost: the conversation reads failed"
+
+
+@pytest.mark.parametrize(("sender", "item", "said", "expected"), [
+    pytest.param("maker", "pending", PAUSED, ("not read yet", PAUSED, "by itself", "comes to you"), id="held"),
+    pytest.param("maker", "pending", None, ("not read yet", "comes to you"), id="about-to-start"),
+    pytest.param("maker", "running", None, ("read it", "still at work", "comes to you"), id="read-not-answered"),
+    pytest.param("operator", "pending", PAUSED, ("not read yet", PAUSED, "agent_events"), id="no-run-to-bring-the-reply-to"),
+])
+def test_a_sender_that_waits_is_always_told_where_its_message_stands(monkeypatch, sender, item, said, expected):
+    """2026-12-24: two messages to agents held by the memory and a usage limit: their sender waited 30 min, then 17, with no word, while the
+    person waited on it."""
+    setup_queue(monkeypatch)
+    reg.register(run_id="maker", pid=os.getpid(), provider="queue-fake", name="maker", task="t", agent="tester")
+    monkeypatch.setattr(agent_queue, "_dispatcher_matches", lambda state: True)
+    monkeypatch.setattr(messaging, "READ_WITHIN", 0.3)
+    monkeypatch.setattr(messaging, "ANSWERED_WITHIN", 0.6)
+    delivery = messaging.deliver_message("r1", "is the contract right?", sender=sender)
+    if said is not None:
+        _in_line("r1", said)
+    if item == "running":
+        with reg.record_lock("r1"):
+            agent_queue._replace_item_locked("r1", delivery.queue_id, state="running", started_at=time.time(), raw_index=0)
+    reply = asyncio.run(asyncio.wait_for(messaging.wait_for_reply(delivery), 10))
+    assert all(words in reply for words in expected) and not reply.startswith("ERROR"), reply
+    assert delivery.state == "queued" and agent_queue.items("r1")[0].state == item, "told, and its message goes on"
+
+
+def test_a_record_held_by_another_process_never_stops_the_server_a_sender_waits_in(monkeypatch):
+    """2026-12-24 18:32: a sender waiting for its reply took a held record's lock on the tool server's one loop: no agent of the PC had a tool
+    for 62 s."""
+    setup_queue(monkeypatch)
+    delivery = messaging.deliver_message("r1", "is the contract right?", sender="operator")
+    held, let_go = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with reg.record_lock("r1"):
+            held.set()
+            let_go.wait(20)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(10)
+
+    async def others() -> float:
+        waiter, slowest = asyncio.create_task(messaging.wait_for_reply(delivery)), 0.0
+        for _ in range(20):
+            asked = time.monotonic()
+            await asyncio.sleep(0.05)
+            slowest = max(slowest, time.monotonic() - asked)
+        waiter.cancel()
+        return slowest
+
+    threading.Timer(5, let_go.set).start()
+    slowest = asyncio.run(others())
+    let_go.set()
+    holder.join()
+    assert slowest < 2, f"another agent's call waited {slowest:.1f} s"
+
+
+def test_a_message_to_a_run_whose_record_stays_held_is_refused_with_the_reason(monkeypatch):
+    from galaius.server.tools import agents as tools
+
+    setup_queue(monkeypatch)
+    monkeypatch.setattr(messaging, "send_refusal", lambda run_id: None)
+    monkeypatch.setattr(messaging, "AGENT_PATIENCE", 0.3)
+    reg.register(run_id="maker", pid=os.getpid(), provider="queue-fake", name="maker", task="t", agent="tester")
+    monkeypatch.setenv("GALAIUS_RUN_ID", "maker")
+    held, let_go = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with reg.record_lock("r1"):
+            held.set()
+            let_go.wait(20)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(10)
+    threading.Timer(6, let_go.set).start()
+    said = asyncio.run(tools.agent_send("r1", "is the contract right?"))
+    let_go.set()
+    holder.join()
+    assert said.startswith("ERROR") and "not sent" in said and "held by" in said, said
+    assert agent_queue.items("r1") == []
+
+
+def test_each_agent_whose_message_waits_past_the_notice_is_told_why_at_each_wait(monkeypatch):
+    """A turn held in line was told to the run's parent alone, once for good: an agent that had written to it heard nothing."""
+    setup_queue(monkeypatch)
+    for run_id in ("maker", "critic"):
+        reg.register(run_id=run_id, pid=os.getpid(), provider="queue-fake", name=run_id, task="t", agent="tester")
+        messaging.deliver_message("r1", f"from {run_id}", sender=run_id)
+    told: list[tuple[str, str]] = []
+    monkeypatch.setattr(messaging, "deliver_message", lambda run_id, message, **rest: (
+        told.append((run_id, rest["message_id"])), messaging.Delivery(state="queued", text="q", run_id=run_id))[1])
+    line = SpawnLine.here()
+    for waited in (3600, 1800):   # a second wait, later: told again
+        _in_line("r1", PAUSED, waited=waited)
+        line.report_slow()
+        line.report_slow()
+    assert [run_id for run_id, _ in told] == ["maker", "critic"] * 2
+    assert len({message_id for run_id, message_id in told if run_id == "maker"}) == 2, "one id is one message: the second wait has its own"
 
 
 def test_a_message_sent_on_down_a_line_is_read_only_once_the_run_holding_it_read_it(monkeypatch):
