@@ -6,6 +6,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- The installed app brings back a page stuck in a script of its own (Linux), after a minute without an answer; a page that is only slow is left alone, and so is
+  one holding words you typed that it does not keep.
+- The guard against deleting a whole project stays in every Claude settings file it was put in: a second link on the same computer took it out of the first.
+  A shell command that names no deletion no longer waits for it.
 - A choice among pictures is made by pressing one: an agent that shows you drawings to choose from puts each one as an answer (`ask_owner(criticality="taste")`,
   up to eight, each option with its `picture`), and a message that would make you write a number is refused.
 - A thing you asked for that is finished (a document, designs, a video, a report) reaches you as a card with its files, in every conversation, even while
