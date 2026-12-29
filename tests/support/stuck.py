@@ -12,14 +12,14 @@ STUCK_SECONDS = 300
 
 class StuckGuard:
     """Holds faulthandler's timer for the suite. A process has ONE such timer, its last caller's, and the machine link takes it too
-    (`MachineRunner._watch_loop_lag`: armed anew every second, cancelled as the link ends): 2026-12-29 a Windows part froze twice in tests that open a
-    link and wrote nothing, the suite's own timer gone since that link's first second. Here whoever cancels it gives it back to the suite.
+    (`MachineRunner._watch_loop_lag`: armed anew every second, cancelled as the link ends), so a test that opened a link had lost the suite's own
+    from that link's first second. Here whoever cancels it gives it back to the suite.
 
     While a link holds it, that link's own dump (10 s) is what is written, in its `loop-stalls` file; past the suite's limit a link still
-    beating is said at its next beat. What freezes inside faulthandler itself no timer of this process says: CI reads the process from outside."""
+    beating is said at its next beat. What freezes inside faulthandler itself no timer of this process says: `scripts/ci_watch.py` ends a silent run from outside."""
 
     def __init__(self, stream: int, seconds: float | None = None, ends: bool = False) -> None:
-        #: `ends`: the process ends once its stacks are written (CI: a frozen part fails there and then).
+        #: `ends`: the process ends once its stacks are written (CI: a part that hangs fails there and then).
         self.stream, self._seconds, self.ends = stream, seconds, ends
         self._limit = self.seconds
         self._later, self._cancel, self._until = faulthandler.dump_traceback_later, faulthandler.cancel_dump_traceback_later, None

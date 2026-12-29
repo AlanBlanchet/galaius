@@ -175,15 +175,14 @@ def test_every_program_galaius_starts_goes_through_popen_where_windows_hides_its
 
 @pytest.mark.timeout(240)
 def test_a_test_that_waits_after_it_failed_has_every_threads_stack_written(tmp_path):
-    """`tests/support/stuck.py`, `STUCK_SECONDS`. 2026-12-28, twice: a Windows runner's test process answered nothing for 12 minutes
-    and the 90 s limit of a test said nothing. That limit is dropped as soon as a test raises, so what runs next (its teardown, its
+    """`tests/support/stuck.py`, `STUCK_SECONDS`. The 90 s limit of a test is dropped as soon as a test raises, so what runs next (its teardown, its
     second try) has none, and with a second try allowed nothing is printed before the teardown ends. Here: a test that fails, then a
     teardown that waits past `STUCK_SECONDS`; where it waits is written to the run's error stream."""
     (tmp_path / "pytest.ini").write_text("[pytest]\ntimeout = 60\ntimeout_method = thread\n", encoding="utf-8")
-    (tmp_path / "conftest.py").write_text("import tests.support.stuck as shared\nshared.STUCK_SECONDS = 1\n", encoding="utf-8")
     (tmp_path / "test_stuck.py").write_text(
-        "import time\nimport pytest\n\n@pytest.fixture\ndef held():\n    yield\n    time.sleep(3)\n\n"
-        "def test_fails_then_its_teardown_waits(held):\n    raise AssertionError('the call fails')\n", encoding="utf-8")
+        "import time\nimport pytest\nfrom tests.support import stuck\n\n@pytest.fixture\ndef held():\n    yield\n    time.sleep(3)\n\n"
+        "def test_fails_then_its_teardown_waits(held):\n    stuck.STUCK_SECONDS = 1\n    raise AssertionError('the call fails')\n", encoding="utf-8")
+    # The short limit begins here, not in the setup: a dump taken of a thread that runs, not waits, can crash the interpreter (seen once, 3.12.8).
     ended = subprocess.run([sys.executable, "-m", "pytest", str(tmp_path / "test_stuck.py"), "--rootdir", str(tmp_path), "-c", str(tmp_path / "pytest.ini"),
                             "-p", "tests.conftest", "-p", "no:cacheprovider", "-q"],
                            capture_output=True, text=True, cwd=Path(__file__).resolve().parents[2], timeout=200,
