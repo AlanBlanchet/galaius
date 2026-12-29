@@ -55,7 +55,7 @@ from galaius.isolation.fence import TOOLS_PIPE, TOOLS_SOCKET, FenceSpec, availab
 from galaius.host.processes import process_group_options, spawnable
 from galaius.agents.policy import TOOL_PREFIX, Policy
 from galaius.agents.catalog.profiles import overlay_for, profiles_from
-from galaius.agents.providers import EVERY_OWN_TOOL, PROJECT_SETTINGS_OFF, PROVIDERS, AgentProvider, program_providers, ClaudeTurnSettings, UnsupportedToolPolicy, fits_argv, validate_denied_tools, _safe_process_detail
+from galaius.agents.providers import EVERY_OWN_TOOL, PROJECT_SETTINGS_OFF, PROVIDERS, AgentProvider, program_providers, ClaudeTurnSettings, folder_hook, UnsupportedToolPolicy, fits_argv, validate_denied_tools, _safe_process_detail
 from galaius.agents.catalog.vocabulary import TouchScope
 from galaius.agents.model_family import listed_as
 from galaius.agents.limits.subscriptions import RunSubscription, Subscription, SubscriptionCapped, SubscriptionRefused
@@ -1183,7 +1183,7 @@ class AheadLaunch(BaseModel):
         name peers message it by, its role then the id `galaius agents list` prints (`app-engineer-2b3c4d5e`: unique on the
         machine; a peer naming only the role gets each running one back to pick from) and its Bash output (its conversation compacts where Claude Code's own default puts it); the messages sent to it while it works where it reads them
         (`agent_queue.inbox_hook`); its launch task once a compaction replaced its conversation (`reg.brief_hook`); a RUNNING
-        close no run reports back to refused (`reg.close_hook`),
+        close no run reports back to refused (`reg.close_hook`); a command deleting a whole project refused (`folder_hook`),
         except inside a `fence`, where the run's record and galaius's interpreter are out of reach (its home is empty). `isolated`:
         a community agent's (`ClaudeTurnSettings.isolated`), named `community-<short id>` so no peer takes it for its caller's role.
         `unloaded`: the rules files it must not load (`ClaudeTurnSettings.unloaded`, `unloaded_rules`). A `bare` fence's
@@ -1193,7 +1193,7 @@ class AheadLaunch(BaseModel):
         return {"turn": ClaudeTurnSettings(bash_output_chars=config.claude_bash_output_chars,
                                      inbox_hook=agent_queue.inbox_hook(run_id) if provider.reads_mid_turn else None,
                                      brief_hook=None if fence else reg.brief_hook(run_id),
-                                     close_hook=None if fence else reg.close_hook(run_id), isolated=isolated, unloaded=unloaded,
+                                     close_hook=None if fence else reg.close_hook(run_id), folder_hook=None if fence else folder_hook(), isolated=isolated, unloaded=unloaded,
                                      refused=() if fence is None else fence.refused(),
                                      name=f"{'community' if isolated else role or 'agent'}-{reg.short_id(run_id)}")}
 
@@ -1630,7 +1630,7 @@ def launch_editor_turn(
     decides = fence_decides(provider, run.fence, run.permission_mode)
     reads = provider.takes_turn_settings and agent_queue.reads_next_step(run)
     options = {"permission_mode": run.permission_mode, "fence_decides": decides,
-               **({"turn": ClaudeTurnSettings(inbox_hook=agent_queue.inbox_hook(run.run_id))} if reads else {}),
+               **({"turn": ClaudeTurnSettings(inbox_hook=agent_queue.inbox_hook(run.run_id), folder_hook=None if run.fence else folder_hook())} if reads else {}),
                # Inside its fence the editor's own galaius entry cannot start: the run's own, alone.
                **({"mcp_config": mesh_config(run_id=run.run_id, role=run.agent, fence=run.fence)} if decides and run.mesh_enabled else {})}
     argv, stdin = carried(provider, message, lambda text: provider.resume_command(session, text, **options), lambda: provider.resume_ahead_command(session, **options))

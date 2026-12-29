@@ -21,7 +21,7 @@ from uuid import UUID
 from galaius_core import StopActor
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from galaius.hooks import session_stop as session_stop_hook
+from galaius.hooks import folder_guard, folder_places, script_argv, session_stop as session_stop_hook
 from galaius.agents.providers import PROVIDERS
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
@@ -69,6 +69,11 @@ class SessionStops:
         return self.folder / f"{HOOK_MARK}.py"
 
     @property
+    def folders_script(self) -> Path:
+        """The other hook installed with it, its own copy too: no session of his deletes a whole project (`galaius.hooks.folder_guard`)."""
+        return self.folder / f"{HOOK_MARK}_folders.py"
+
+    @property
     def trace(self) -> Path:
         """The hook's trace: one line per turn it ended or stop his prompt cleared (`session_stop_hook.trace`)."""
         return self.folder / session_stop_hook.LOG
@@ -87,14 +92,9 @@ class SessionStops:
         PRIVATE_FILES.replace_text(self.folder / f"{session}.json", json.dumps(
             {"at": time.time(), "by": None if by is None else by.model_dump(mode="json")}))
 
-    # The script run only when it is there: Python finding none exits 2, which Claude Code reads as « refuse this
-    # tool call, erase this prompt », in every session, while no galaius is left to take the hook out (the folder
-    # deleted by hand, a session still open after sign-out).
-    GUARD = "import os, runpy, sys; sys.argv = sys.argv[1:]; os.path.isfile(sys.argv[0]) and runpy.run_path(sys.argv[0], run_name='__main__')"
-
     def argv(self) -> list[str]:
-        """What the hook runs: a bare interpreter (`-I -S`) running the script copy when there is one."""
-        return [str(self.python), "-I", "-S", "-c", self.GUARD, str(self.script), str(self.folder)]
+        """What the hook runs: a bare interpreter (`-I -S`) running the script copy when there is one (`script_argv`)."""
+        return script_argv(str(self.python), str(self.script), str(self.folder))
 
     def hook(self) -> dict[str, object]:
         """The hook as his settings hold it. Where a POSIX shell runs it, the shell looks for a waiting stop and
@@ -106,9 +106,17 @@ class SessionStops:
             return {"type": "command", "command": line[0], "args": line[1:]}
         return {"type": "command", "command": f"for f in {shlex.quote(str(self.folder))}/*.json; do [ -e \"$f\" ] && exec {shlex.join(line)}; break; done; true"}
 
+    def folders_hook(self) -> dict[str, object]:
+        """The hook run before a session's own shell command (never what he types in a terminal)."""
+        line = script_argv(str(self.python), str(self.folders_script), *folder_places())
+        said = {"command": line[0], "args": line[1:]} if sys.platform == "win32" else {"command": shlex.join(line)}
+        return {"type": "command", **said, "timeout": folder_guard.SECONDS}
+
     def _groups(self) -> dict[str, list[dict[str, object]]]:
         hook = self.hook()
-        return {event: [{"matcher": "", "hooks": [hook]} if event != "UserPromptSubmit" else {"hooks": [hook]}] for event in self.EVENTS}
+        groups: dict[str, list[dict[str, object]]] = {event: [{"matcher": "", "hooks": [hook]} if event != "UserPromptSubmit" else {"hooks": [hook]}] for event in self.EVENTS}
+        groups["PreToolUse"].insert(0, {"matcher": folder_guard.CLAUDE_TOOLS, "hooks": [self.folders_hook()]})
+        return groups
 
     @staticmethod
     def _ours(group: object) -> bool:
@@ -148,19 +156,19 @@ class SessionStops:
         return "busy"
 
     def _held(self, hooks: object, exact: bool) -> bool:
-        """Whether every event of `hooks` holds a group of ours — this computer's very one when `exact`."""
+        """Whether every event of `hooks` holds a group of ours — this computer's very ones, all of them, when `exact`."""
         wanted = self._groups()
-        return isinstance(hooks, dict) and all(any(self._ours(group) and (not exact or group in wanted[event]) for group in hooks.get(event, ()) or ())
-                                               for event in wanted)
+        held = {event: [group for group in hooks.get(event, ()) or () if self._ours(group)] for event in wanted} if isinstance(hooks, dict) else {}
+        return bool(held) and all(all(group in held[event] for group in groups) if exact else held[event] for event, groups in wanted.items())
 
     def installed(self) -> bool:
-        """Whether every event of the hook is in the settings with this computer's command, its script in place,
+        """Whether every event of the hook is in the settings with this computer's command, its scripts in place,
         and his settings do not turn every hook off."""
         try:
             current = self._read()
         except OSError:
             return False
-        return bool(current) and not current.get("disableAllHooks") and self.script.is_file() and self._held(current.get("hooks"), exact=True)
+        return bool(current) and not current.get("disableAllHooks") and self.script.is_file() and self.folders_script.is_file() and self._held(current.get("hooks"), exact=True)
 
     def _record(self) -> HookInstall | None:
         try:
@@ -178,7 +186,8 @@ class SessionStops:
         one). Settings that are not JSON are never overwritten."""
         try:
             PRIVATE_FILES.directory(self.folder)
-            PRIVATE_FILES.replace_text(self.script, Path(session_stop_hook.__file__).read_text(encoding="utf-8"))
+            for copy, module in ((self.script, session_stop_hook), (self.folders_script, folder_guard)):
+                PRIVATE_FILES.replace_text(copy, Path(module.__file__).read_text(encoding="utf-8"))
             # A session started before a hook of ours was there has none; one started under an earlier command of ours keeps it.
             had = self._held((self._read() or {}).get("hooks"), exact=False)
 
@@ -222,7 +231,7 @@ class SessionStops:
         record = self._record()
         try:
             done = (self if record is None else self._at(record.settings))._rewrite(self._drop)
-            for path in [*self.folder.glob("*.json"), self._installed, self.script, self.trace] if self.folder.is_dir() else ():
+            for path in [*self.folder.glob("*.json"), self._installed, self.script, self.folders_script, self.trace] if self.folder.is_dir() else ():
                 path.unlink(missing_ok=True)
         except OSError:
             return "unwritable"

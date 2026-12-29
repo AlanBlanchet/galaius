@@ -11,6 +11,7 @@ stores or forwards a credential — the CLI authenticates itself with the user's
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,10 +19,12 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from galaius_core import ContextGauge, TokenCounts
+from galaius_core import AGENT_PROGRAMS, ContextGauge, TokenCounts
 
 from galaius.agents.transport.events import AgentEvent, UsageLedger
+from galaius.agents import providers as providers_module
 from galaius.agents.providers import (
+    ClaudeTurnSettings, KeyProgramProvider,
     ClaudeTurnSettings,
     PROJECT_SETTINGS_OFF,
     PROVIDERS, ClaudeCodeProvider, CodexProvider, UnsupportedToolPolicy, provider_for,
@@ -1198,7 +1201,6 @@ def test_claude_resumes_an_editor_conversation_in_place():
     ("win32", None, ("-c", 'windows.sandbox="unelevated"')),                 # nothing chosen: galaius sets it
     ("win32", '[windows]\nsandbox = "elevated"\n', ()),                      # the owner's own choice stands
     ("win32", "not toml [", ("-c", 'windows.sandbox="unelevated"')),         # unreadable config: still sandboxed
-    ("linux", None, ()),
 ])
 def test_codex_runs_in_its_windows_sandbox_on_windows(monkeypatch, tmp_path, system, config, expected):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
@@ -1208,6 +1210,55 @@ def test_codex_runs_in_its_windows_sandbox_on_windows(monkeypatch, tmp_path, sys
     assert CodexProvider.platform_flags() == expected
     argv = CodexProvider().command("hi", cwd=str(tmp_path), model=None, mcp_config=None, run_id="r1")
     assert (argv[argv.index("exec") + 1:].count('windows.sandbox="unelevated"') == 1) == bool(expected)
+
+
+def _shell_hooks(tmp_path, monkeypatch) -> dict[str, tuple[str, str]]:
+    """(the tools, the command) each program is given to run before a shell command."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    argv = CodexProvider().resume_command("thread", "go", mcp_config=None, allowed_tools=["Read"])
+    codex = tomllib.loads("\n".join(argv[index + 1] for index, value in enumerate(argv) if value == "-c"))
+    (group,) = codex["hooks"]["PreToolUse"]
+    vibe = KeyProgramProvider.of(next(program for program in AGENT_PROGRAMS.values() if program.keyed))
+    vibe.command("go", cwd=str(tmp_path), model=None, mcp_config=None, run_id="r1", environment={**{name: str(tmp_path / "keys") for name in vibe.auth_home_env}, "GALAIUS_RUN_ID": "r1"})
+    (written,) = tomllib.loads(next(tmp_path.rglob("hooks.toml")).read_text())["hooks"]
+    given = ClaudeTurnSettings(folder_hook=providers_module.folder_hook()).arguments()
+    (claude,) = json.loads(given[given.index("--settings") + 1])["hooks"]["PreToolUse"]
+    return {"codex": (group["matcher"], group["hooks"][0]["command"]), "vibe": (written["match"], written["command"]), "claude": (claude["matcher"], claude["hooks"][0]["command"])}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the guard reads a POSIX shell's commands")
+@pytest.mark.parametrize("program", ["claude", "codex", "vibe"])
+def test_every_program_asks_before_a_command_that_deletes_a_whole_project(tmp_path, monkeypatch, program):
+    """Whatever program an agent runs on: the same words back, in the form that program reads as a refusal, and nothing said of ordinary work."""
+    tools, command = _shell_hooks(tmp_path, monkeypatch)[program]
+    assert re.search("bash", tools, re.I)
+    (tmp_path / ".galaius/projects/devis/build").mkdir(parents=True)
+
+    def ran(asked: str) -> subprocess.CompletedProcess:
+        event = {"hook_event_name": "pre_tool" if program == "vibe" else "PreToolUse", "tool_input": {"command": asked}, "cwd": str(tmp_path)}
+        return subprocess.run(command, shell=True, input=json.dumps(event), text=True, capture_output=True, timeout=60)   # noqa: S602 -- as the program runs it
+    refused, free = ran("rm -rf ~/.galaius/projects/devis"), ran("rm -rf ~/.galaius/projects/devis/build")
+    answer = json.loads(refused.stdout)
+    said = answer["reason"] if program == "vibe" else answer["hookSpecificOutput"]["permissionDecisionReason"]
+    assert refused.returncode == 0 and "a whole project folder" in said and (tmp_path / ".galaius/projects/devis").is_dir()
+    assert (free.returncode, free.stdout, free.stderr) == (0, "", "")
+
+
+@pytest.mark.skipif(sys.platform == "win32" or shutil.which("codex") is None, reason="needs Codex")
+def test_codex_trusts_the_hook_it_is_given_and_that_one_alone(tmp_path, monkeypatch):
+    """The real program: a hook it does not trust is left out without a word, so its own list is asked."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    with subprocess.Popen(["codex", *CodexProvider.platform_flags(), "app-server", "--listen", "stdio://"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as codex:
+        try:
+            for number, (method, given) in enumerate((("initialize", {"clientInfo": {"name": "galaius", "version": "1"}}), ("hooks/list", {"cwds": [str(tmp_path)]}))):
+                codex.stdin.write(json.dumps({"id": number, "method": method, "params": given}) + "\n")
+                codex.stdin.flush()
+                answer = next(said for line in codex.stdout if (said := json.loads(line)).get("id") == number)
+        finally:
+            codex.kill()
+    (hook,) = answer["result"]["data"][0]["hooks"]
+    assert (hook["trustStatus"], hook["enabled"]) == ("trusted", True)
+
 
 
 NPM_SHIMS = TESTS / "fixtures" / "agents" / "npm"

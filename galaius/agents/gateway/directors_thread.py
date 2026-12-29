@@ -50,6 +50,8 @@ START_SECONDS = 15.0
 SENTENCE_MAX = 300
 #: What opens, under its task, the lines about its ask of the director who has the work.
 NOTE = "\n\n[The directors' thread"
+#: What every director is told of the numbers it reads here: the person is shown none.
+UNNUMBERED = "In what the person reads, there or in a message, name the thing asked in their words, never by its number."
 #: The role heading a conversation (`messaging.Asker.COORDINATOR`).
 HEAD = "main"
 #: What stands before an ask's sentence in the title of a run asked its word.
@@ -312,7 +314,7 @@ class Ask(BaseModel):
     def _note(self, elsewhere: bool = False) -> str:
         """What the director who has the work reads under its task."""
         others = ", ".join(self.concerned)
-        head, said = f"{NOTE}, entry {self.seq}: « {self.sentence} ». The work is yours.", f"directors_say(kind=\"decided\", about={self.seq})"
+        head, said = f"{NOTE}, entry {self.seq}: « {self.sentence} ». {UNNUMBERED} The work is yours.", f"directors_say(kind=\"decided\", about={self.seq})"
         if self.concerned and self.hard_to_undo:
             when = "asked as you first start one of your people, a start that then waits for them" if elsewhere else "asked before the work starts"
             return (f"{head} It cannot be taken back ({self.hard_to_undo}): these directors have their word to say first, {when}: {others}. Each one's report comes to you by itself: "
@@ -330,7 +332,7 @@ class Ask(BaseModel):
         when = "before any work starts" if self.hard_to_undo else "while the work starts"
         return (f"{ASKED[language or Locale.EN]}{self.sentence}\n\nYour word is asked on this in the directors' thread (entry {self.seq}), {when}. {self.owner} (run {owner[:8]}) has the work.\n"
                 f"Judge it from what you answer for: read what you need, change nothing, start nobody. Then say your word once: directors_say(about={self.seq}, kind=\"agreed\", or \"objection\" with "
-                f"what is wrong and what would settle it, or \"word\" for anything they should know), one plain sentence{said}. Your report is that same sentence.{brief}")
+                f"what is wrong and what would settle it, or \"word\" for anything they should know), one plain sentence{said}. {UNNUMBERED} Your report is that same sentence.{brief}")
 
     def gather(self, owner: str, asker: "Asker") -> dict[str, str]:
         """Each director it concerns that nobody asked yet, asked its word for run `owner`, which has the work: by its idle run of the conversation, else by one of its own

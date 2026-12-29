@@ -53,6 +53,7 @@ from galaius.agents.catalog.vocabulary import CLAUDE_VOCABULARY, CODEX_VOCABULAR
 from galaius.brief_hook import NOTE as BRIEF_NOTE
 from galaius.close_hook import TIMEOUT as CLOSE_TIMEOUT
 from galaius.isolation.fence import BROWSERS, COMPAT_KEY, EGL_VENDOR, RELAY, FencedCli, RELAY_PORT, Confinement, RelayedServer, SignIn, confinement_refusal, userns_refusal
+from galaius.hooks import folder_guard, folder_places, script_argv
 from galaius.inbox_hook import NOTE as INBOX_NOTE
 from galaius.host.processes import ask_process, run_isolated_process, shell_entries
 from galaius.host.windowless import console_python
@@ -1252,6 +1253,13 @@ CLAUDE_CONNECTORS_OFF: Mapping[str, str] = MappingProxyType({"ENABLE_CLAUDEAI_MC
 CLAUDE_CHANNEL_PLUGINS: tuple[str, ...] = tuple(f"{name}@claude-plugins-official" for name in ("telegram", "discord", "imessage", "fakechat"))
 
 
+def folder_hook() -> str:
+    """The command every agent program here runs before a shell command, so none deletes a whole project (`galaius.hooks.folder_guard`)."""
+    from galaius.upgrade.store import active_interpreter  # noqa: PLC0415 -- the runtimes' store stays out of every CLI start
+    argv = script_argv(active_interpreter(), folder_guard.__file__, *folder_places())
+    return subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
+
+
 class ClaudeTurnSettings(BaseModel):
     """What galaius sets in each agent turn of Claude Code it launches, as `--settings`: on 2.1.288 they win over the
     user's own settings files, whatever `--setting-sources` loads. Value: `Config.claude_bash_output_chars`. No compaction
@@ -1270,6 +1278,8 @@ class ClaudeTurnSettings(BaseModel):
     brief_hook: str | None = None
     #: Run as the turn ends (`Stop`): a close saying RUNNING with no run reporting back to it is refused (`galaius.close_hook`).
     close_hook: str | None = None
+    #: Run before each shell command: one deleting a whole project is refused (`folder_hook`). Not in a fence: galaius's interpreter is out of reach.
+    folder_hook: str | None = None
     #: The name a peer session's SendMessage addresses it by (`-n`): `<role>-<short run id>`. Unnamed, the CLI names a session
     #: after its folder (`<folder>-<2 hex>`) and a resume without `-n` drops the name: no peer finds a run by its role.
     #: None: the session keeps the name it has (his editor conversation's own).
@@ -1286,6 +1296,7 @@ class ClaudeTurnSettings(BaseModel):
 
     def arguments(self) -> list[str]:
         hooks = {
+            **({"PreToolUse": [{"matcher": folder_guard.CLAUDE_TOOLS, "hooks": [{"type": "command", "command": self.folder_hook, "timeout": folder_guard.SECONDS}]}]} if self.folder_hook else {}),
             **({"PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": self.inbox_hook}]}]} if self.inbox_hook else {}),
             **({"SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": self.brief_hook}]}]} if self.brief_hook else {}),
             **({"Stop": [{"hooks": [{"type": "command", "command": self.close_hook, "timeout": CLOSE_TIMEOUT + 15}]}]} if self.close_hook else {}),
@@ -2722,10 +2733,21 @@ class CodexProvider(AgentProvider):
         return argv if confinement is None else confinement.command([self.executable(), *argv[1:]])
 
     @classmethod
+    def folder_flags(cls) -> tuple[str, ...]:
+        """The hook before each shell command (`folder_hook`), with the trust Codex asks of a hook given on its command line: the hash of its
+        definition (0.155.1, `hooks/list`'s `currentHash`). Trusting this one alone, never `--dangerously-bypass-hook-trust`, which would run
+        the hooks of a cloned repository too. A Codex hashing it another way leaves it out and runs."""
+        hook = {"type": "command", "command": folder_hook(), "timeout": folder_guard.SECONDS}
+        known = {"event_name": "pre_tool_use", "matcher": folder_guard.CODEX_TOOLS, "hooks": [{**hook, "async": False}]}
+        digest = hashlib.sha256(json.dumps(known, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        return ("-c", "hooks.PreToolUse=" + _toml([{"matcher": folder_guard.CODEX_TOOLS, "hooks": [hook]}]),
+                "-c", "hooks.state=" + _toml({"/<session-flags>/config.toml:pre_tool_use:0:0": {"trusted_hash": f"sha256:{digest}"}}))
+
+    @classmethod
     def platform_flags(cls) -> tuple[str, ...]:
-        """What every Codex start on this system adds: on Windows, the sandbox it runs in."""
+        """What every Codex start on this system adds: the hook that keeps his projects (`folder_flags`); on Windows, the sandbox it runs in."""
         if sys.platform != "win32":
-            return ()
+            return cls.folder_flags()
         config = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
         try:
             chosen = tomllib.loads(config.read_text(encoding="utf-8")).get("windows", {}).get("sandbox")
@@ -3427,6 +3449,8 @@ class KeyProgramProvider(AgentProvider):
         home.mkdir(parents=True, exist_ok=True)
         PRIVATE_FILES.write_text(home / "config.toml", self.config(model=self.model_name(model), mcp_config=mcp_config,
                                                                    refused=self.refused_tools(allowed_tools, denied_tools, permission_mode), reasoning=reasoning))
+        PRIVATE_FILES.write_text(home / "hooks.toml", "\n".join(("[[hooks]]", 'name = "galaius-folders"', 'type = "pre_tool"', f"match = {_toml(folder_guard.VIBE_TOOLS)}",
+                                                                 f"command = {_toml(folder_hook())}", f"timeout = {folder_guard.SECONDS}.0", "")))
         return self._turn(["--workdir", cwd], f"{agent_prompt}\n\n{task}" if agent_prompt else task)
 
     def resume_command(self, session_id: str, message: str, **_options) -> list[str]:

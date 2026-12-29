@@ -104,7 +104,7 @@ def test_the_hook_goes_in_beside_his_own_settings_once(stops):
     assert stops.install() == "unchanged" and stops.settings.read_text() == written
     hooks = json.loads(written)["hooks"]
     assert json.loads(written)["model"] == "opus" and hooks["PreToolUse"][0] == his["hooks"]["PreToolUse"][0]
-    assert all(sum(HOOK_MARK in json.dumps(group) for group in hooks[event]) == 1 for event in SessionStops.EVENTS)
+    assert all(sum(HOOK_MARK in json.dumps(group) for group in hooks[event]) == (2 if event == "PreToolUse" else 1) for event in SessionStops.EVENTS), "the stop, and before a command the folder guard"
     assert "/gone" not in written
 
 
@@ -252,3 +252,20 @@ def test_on_windows_the_hook_runs_without_a_shell(stops, monkeypatch):
     hook = stops.hook()
     assert hook["command"] == str(stops.python) and [hook["command"], *hook["args"]] == stops.argv()
     assert SessionStops._ours({"hooks": [hook]})
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the guard reads a POSIX shell's commands")
+def test_no_session_deletes_a_whole_project_and_one_open_after_he_leaves_runs_on(stops, tmp_path, monkeypatch):
+    """The other hook of the same install (`folder_guard`): refused before the shell, free inside a project, silent once its script is gone."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    project = tmp_path / ".galaius/projects/devis"
+    (project / "build").mkdir(parents=True)
+    assert stops.install() == "written" and stops.installed()
+    group = next(group for group in json.loads(stops.settings.read_text())["hooks"]["PreToolUse"] if group["matcher"])
+    assert {"Bash", "Monitor"} <= set(group["matcher"].split("|"))
+
+    def denied(command: str) -> bool:
+        return subprocess.run(group["hooks"][0]["command"], shell=True, input=json.dumps(_event("PreToolUse", tool_input={"command": command}, cwd=str(tmp_path))), text=True, capture_output=True, timeout=60, check=True).stdout != ""  # noqa: S602
+    assert [denied(f"rm -rf {folder}") for folder in (project, project / "build")] == [True, False]
+    stops.uninstall()
+    assert not denied(f"rm -rf {project}") and "hooks" not in json.loads(stops.settings.read_text())

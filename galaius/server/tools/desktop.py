@@ -28,6 +28,7 @@ from galaius.desktop.nested import KillReport
 from galaius.desktop.launch import (
     _resolve_nested_size, apply_launch_rewrites, needs_shell, split_env_assignments,
 )
+from galaius.hooks import folder_guard, folder_places
 from galaius.models.capability import supports_native_video_inline
 from galaius.host.processes import run_isolated_process
 from galaius.server import core, targets, vlm
@@ -370,6 +371,8 @@ async def launch_app(
         if not cwd_path.is_dir():
             return f"ERROR: cwd {cwd!r} is not a directory"
         cwd = str(cwd_path)
+    if refused := folder_guard.checked(command, cwd or os.getcwd(), *folder_places()):
+        return f"ERROR: {refused}"
     try:
         backend = await asyncio.to_thread(browser_sandbox._get_sandbox, resolved_size, None if graphics is None else graphics == "card")
     except RuntimeError as e:  # Xephyr/Xvfb not installed
