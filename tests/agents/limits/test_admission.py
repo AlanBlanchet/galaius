@@ -375,3 +375,16 @@ def test_a_folder_signed_into_another_account_is_named_by_the_account_it_holds_n
     login_accounts.note("claude", own, "bbbb000000000002", "other@example.com")
     said = Hold.said((_held(),), promise=False)
     assert "(ce PC : other@example.com)" in said and "; cold@example.com n'est plus connecté sur ce PC" in said, said
+
+
+def test_what_the_kernel_keeps_on_files_and_gives_back_is_not_used_memory(tmp_path):
+    """2026-12-29: 2.2 GB of it paused fifteen agents whose programs held 62 % of the cap."""
+    folder = _cgroup(tmp_path, 8.0)
+    def held() -> bool:
+        return SoftMemory(soft_percent=85, release_percent=80, cgroup=folder).hold() is not None
+    cap, stat = int((folder / "memory.max").read_text()), (folder / "memory.stat").read_text()
+    (folder / "memory.current").write_text(str(int(cap * 0.9)))
+    (folder / "memory.stat").write_text(stat.replace("inactive_file", "was") + f"inactive_file 0\nslab_reclaimable {int(cap * 0.15)}\n")
+    assert not held()
+    (folder / "memory.stat").write_text(stat.replace("inactive_file", "was") + "inactive_file 0\nslab_reclaimable 0\n")
+    assert held()

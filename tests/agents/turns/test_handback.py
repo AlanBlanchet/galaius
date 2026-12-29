@@ -1210,8 +1210,9 @@ def test_a_reporter_of_another_conversation_with_no_turn_kept_for_the_ask_hands_
         assert "the other conversation's rule" not in report.text and f"galaius run {kept[:8]}" in report.text
 
 
-def test_the_one_hand_back_of_owed_reports_is_marked_only_once_it_went_through(monkeypatch):
-    """Code read 5504d3eb: its mark was written before it delivered; a pass refused or cut short handed nothing, ever."""
+def test_a_refused_hand_back_of_an_owed_report_is_tried_again_and_goes_once(monkeypatch):
+    """Code read 5504d3eb: the pass handing the reports still owed was marked done before it delivered; one refused handed
+    nothing, ever. Refused, it is tried again after its pause, also by the watcher started after this one, then nothing twice."""
     refusing = _Refusing(monkeypatch, refusals=1)
     now = time.time()
     lead, critic = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
@@ -1219,10 +1220,11 @@ def test_the_one_hand_back_of_owed_reports_is_marked_only_once_it_went_through(m
     _ended(critic, now - 4 * 3600, agent="visual-critic", parent_run_id=lead)
     _answered(critic, "FAIL: 2 of 5 pages.")
 
-    assert [delivery.state for delivery in handback.EndWatch(queues_swept=now).tick()] == ["error"]
-    assert not reg.shared_state_seen(handback._OWED_HANDED) and refusing.sent == []
-    assert [delivery.state for delivery in handback.EndWatch(queues_swept=now).tick()] == ["queued"]
-    assert reg.shared_state_seen(handback._OWED_HANDED) and [run_id for run_id, _ in refusing.sent] == [lead]
+    assert [delivery.state for delivery in handback.EndWatch(queues_swept=now).tick()] == ["error"] and refusing.sent == []
+    after = handback.EndWatch(queues_swept=now)
+    assert after.tick() == [] and critic in after.failed       # its pause is not over
+    after.failed[critic].next_at = 0.0
+    assert [delivery.state for delivery in after.tick()] == ["queued"] and [run_id for run_id, _ in refusing.sent] == [lead]
     assert handback.EndWatch(queues_swept=now).tick() == []
 
 

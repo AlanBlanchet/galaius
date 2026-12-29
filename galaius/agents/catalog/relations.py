@@ -575,7 +575,7 @@ def _open(run: reg.AgentRun) -> dict[str, float | None]:
     their sender."""
     since = handback_since()
     return {asker: at for asker, (at, message) in _ask_marks(run).items()
-            if live(asker) != run.run_id and (at is None or not _reported(run.run_id, to=asker, since=at))
+            if live(asker) != run.run_id and (at is None or (told := _reported(run.run_id, to=asker, since=at)) is None or _went_on(run, told))
             and not (at is not None and _asked_by_runtime(run, at))
             and not (at is not None and at < since and _answered_before(run, message, since))}
 
@@ -670,13 +670,39 @@ def _asked_by_runtime(run: reg.AgentRun, at: float) -> bool:
     return asked is not None and (at <= asked or at == run.started_at)
 
 
-def _reported(run_id: str, *, to: str, since: float) -> bool:
-    """A hand-back to run `to`, or to a run that ever took over from it (`handled_by`), carried `run_id`'s report at or after `since`. One
-    that ended undelivered (`_undelivered`: expired, cancelled) carried nothing: 2026-11-27, 04e207c3's hand-back expired unread and
-    the critics it held counted as reported."""
+#: What the message id of a hand-back opens on when it carries the report of a run one of whose agents still works
+#: (`handback._resume`): not its last word on what it was asked (`_went_on`).
+GOING_ON = "handback-going-"
+
+
+def _reported(run_id: str, *, to: str, since: float) -> tuple[float, str] | None:
+    """When a hand-back to run `to`, or to a run that ever took over from it (`handled_by`), last carried `run_id`'s report, at or
+    after `since`, and that message's id; None: none did. One that ended undelivered (`_undelivered`: expired, cancelled) carried
+    nothing: 2026-11-27, 04e207c3's hand-back expired unread and the critics it held counted as reported."""
+    told: list[tuple[float, str]] = []
     for target in handled_by(to):
-        carried = {event.event_id for event in _messages(target) if event.to_run == target and run_id in event.reports and (event.at or 0.0) >= since}
-        if carried and not carried <= _undelivered(target):
+        carried = [(event.at or 0.0, event.event_id or "") for event in _messages(target)
+                   if event.to_run == target and run_id in event.reports and (event.at or 0.0) >= since]
+        lost = _undelivered(target) if carried else frozenset()
+        told.extend((at, event_id) for at, event_id in carried if event_id not in lost)
+    return max(told, default=None)
+
+
+def _went_on(run: reg.AgentRun, told: tuple[float, str]) -> bool:
+    """The report of `run` handed by `told` (`_reported`) was not its last word on that ask: it went while an agent `run` had asked
+    before still worked (`GOING_ON`), and that agent reported since. The turn that read that answer ends the same ask; without this,
+    what `run` concludes from it would reach nobody."""
+    handed, message_id = told
+    if not message_id.startswith(GOING_ON) or (run.finished_at is not None and run.finished_at <= handed):
+        return False
+    said = _messages(run.run_id)
+    given = [event for event in said if event.to_run == run.run_id and event.reports]
+    for agent_id in {agent_id for event in given if (event.at or 0.0) > handed for agent_id in event.reports}:
+        asks = [event.at or 0.0 for event in said if event.to_run == agent_id and not event.fyi and not event.reports and (event.for_run or event.from_run) == run.run_id]
+        if (agent := _get(agent_id)) is not None and run.run_id in agent.askers:
+            asks.append(agent.started_at)
+        asked = max((at for at in asks if at <= handed), default=None)
+        if asked is not None and not any(agent_id in event.reports and asked <= (event.at or 0.0) <= handed for event in given):
             return True
     return False
 

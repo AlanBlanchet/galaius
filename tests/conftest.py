@@ -83,7 +83,6 @@ def pytest_configure(config: pytest.Config) -> None:
     soon as a test raises (its teardown and its second try have none)."""
     if fault_handler_stderr_fd_key in config.stash:   # absent under `-p no:faulthandler`
         config.stash[_GUARD] = StuckGuard(config.stash[fault_handler_stderr_fd_key], ends="CI" in os.environ)
-        config.stash[_GUARD].install()
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -105,7 +104,7 @@ def pytest_enter_pdb(config: pytest.Config) -> None:
 @pytest.hookimpl(tryfirst=True)
 def pytest_unconfigure(config: pytest.Config) -> None:
     if guard := config.stash.get(_GUARD, None):
-        guard.remove()   # the stream it writes to closes next
+        guard.off()   # the stream it writes to closes next
 
 
 @pytest.fixture(autouse=True)
