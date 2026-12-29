@@ -95,9 +95,9 @@ def test_credentials_are_masked_in_lines_titles_and_snippets(world: dict) -> Non
     for talk in (hit.conversation for hit in index.search("invoice", EVERYWHERE)):
         shown += [talk.title, *(line.text for line in index.read(talk, None, 200))]
     assert not [text for text in shown if SECRET in text or ENV_SECRET in text]
-    started = time.monotonic()
+    started = time.thread_time()  # its own work, not how busy the computer is
     redact("a." * 20000)  # a long run of name characters: linear, never a stalled refresh
-    assert time.monotonic() - started < 1.0
+    assert time.thread_time() - started < 1.0
 
 
 def test_a_scope_holds_reads_and_lookups(world: dict) -> None:
