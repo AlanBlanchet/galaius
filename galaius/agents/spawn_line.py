@@ -1451,15 +1451,17 @@ class SpawnLine(BaseModel):
 
     def tell_held(self, *, now: float | None = None) -> list[str]:
         """Tell the person, once per conversation of theirs, that its agents have waited here past `Config.owner_pause_notice_minutes`, and
-        why (`held_card`): posted by this computer, no agent's turn needed, since a turn would wait in this same line. The runs whose
-        conversation got its card. A wait for a login he must sign in again has its own notice; a word asked beside someone's work
-        (`Place.yields`), or a note of Galaius's own to an agent, holds no work of his."""
+        why (`held_card`): posted by this computer, no agent's turn needed, since a turn would wait in this same line. A card whose agents
+        all went on leaves first. The runs whose conversation got its card. A wait for a login he must sign in again has its own notice; a
+        word asked beside someone's work (`Place.yields`), or a note of Galaius's own to an agent, holds no work of his."""
         moment, after = time.time() if now is None else now, Config().owner_pause_notice_minutes * 60
-        late = {place.run_id: (place, cause) for place in self._places_seen()
-                if after and place.state == "waiting" and not place.yields and moment - place.asked_at >= after and (cause := self._held_by(place)) is not None}
+        waiting = {place.run_id: place for place in self._places_seen() if place.state == "waiting"}
+        held_card.leave(lambda run_id: run_id in waiting or self._still_owed(run_id))
+        late = {run_id: (place, cause) for run_id, place in waiting.items()
+                if after and not place.yields and (cause := self._held_by(place)) is not None and self._held_long(place, cause, moment, after)}
         if all(place.owner_told for place, _cause in late.values()):
             return []
-        held: dict[str, tuple[reg.AgentRun, list[Place], list[held_card.Cause]]] = {}
+        held: dict[str, tuple[reg.AgentRun, dict[str, held_card.Cause]]] = {}
         told, seen = [], set()
         for place, cause in late.values():
             spawn = place.spawn
@@ -1468,22 +1470,32 @@ class SpawnLine(BaseModel):
             if (top := held_card.carrier(place.run_id if spawn is None else place.parent_run_id, spawn.session_id if spawn is not None else None)) is None:
                 seen.add(place.run_id)   # no conversation of his shows it: never looked up again
                 continue
-            _top, places, causes = held.setdefault(top.run_id, (top, [], []))
-            places.append(place)
-            causes.append(cause)
-        for top, places, causes in held.values():
-            if all(place.owner_told for place in places):
+            held.setdefault(top.run_id, (top, {}))[1][place.run_id] = cause
+        for top, causes in held.values():
+            if all(waiting[run_id].owner_told for run_id in causes):
                 continue
             try:
                 if held_card.tell(top, causes):
                     told.append(top.run_id)
             except reg.QuestionRefused:   # its record took nothing: tried again at the next look
                 continue
-            seen |= {place.run_id for place in places}
+            seen |= causes.keys()
         if seen:
             with self._places() as line:
                 line[:] = [place.model_copy(update={"owner_told": True}) if place.run_id in seen else place for place in line]
         return told
+
+    @staticmethod
+    def _held_long(place: Place, cause: held_card.Cause, now: float, after: float) -> bool:
+        """Whether `place` waited `after` seconds, or his usage limit is known to hold it at least that long from `now`: said at once."""
+        reopen = [hold.cause.until for hold in place.holds if hold.reason == "usage_limit"] if cause == "usage_limit" else []
+        return now - place.asked_at >= after or bool(reopen) and all(until is not None and until - now >= after for until in reopen)
+
+    @classmethod
+    def _still_owed(cls, run_id: str) -> bool:
+        """Whether run `run_id`, in no line just now, still has work to go on with and no turn: its dispatcher starting again, or trying again."""
+        run = reg.get_run(run_id)
+        return run is not None and not run.working() and cls._has_work(run_id)
 
     @staticmethod
     def _held_by(place: Place) -> held_card.Cause | None:

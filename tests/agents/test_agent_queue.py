@@ -29,7 +29,7 @@ from galaius.agents.catalog.connection import CatalogAuthenticationError, Catalo
 from galaius.agents.policy import Policy
 from galaius.agents.providers import PROJECT_SETTINGS_OFF, ClaudeCodeProvider, ClaudeTurnSettings
 from galaius.agents.spawn_line import SpawnLine
-from galaius.agents.turns import handback
+from galaius.agents.turns import handback, held_card
 from galaius.cli.commands.agents.runs import agents_work_for
 from galaius.isolation.fence import FenceSpec
 from galaius.machine.connection.runner import MachineRunner
@@ -360,8 +360,9 @@ def _dispatched_here(run_id: str) -> None:
 
 @pytest.mark.parametrize(("error", "tries"), [
     (RuntimeError("the provider CLI could not be started: Resource temporarily unavailable"), 3),  # passing: tried 3 times
+    (agent_run.NoModel(sentence="no model the claude CLIs can run clears it"), 1),   # its person is told
     (agent_run.ModelUnavailable(sentence="catalog access refused (HTTP 401); cached access is disabled"), 1),  # waiting changes nothing
-], ids=["passing", "permanent"])
+], ids=["passing", "no model", "permanent"])
 def test_a_resume_the_dispatcher_cannot_start_fails_the_run_once_after_its_last_try(monkeypatch, error, tries):
     """A message to an ENDED run used to be accepted while the dispatcher's policy / catalog / provider step failed in
     silence (the run stayed done), then failed the run at the FIRST refusal (owner 2026-10-26: « i should have no buttons
@@ -384,6 +385,7 @@ def test_a_resume_the_dispatcher_cannot_start_fails_the_run_once_after_its_last_
     run = reg.get_run("r1")
     assert run is not None and run.status == "failed" and run.exit_code == 1
     assert run.last == f"resume refused: {error}"
+    assert ("r1" in held_card._read(reg.shared_state_seen(held_card.STATE)).refused) == isinstance(error, agent_run.NoModel)
     assert [event.text for event in reg.read_events("r1") if event.kind == "error"] == [run.last]
     assert agent_queue.items("r1")[0].state == "failed"
     assert str(error) in (messaging.wait_for_start(delivery, timeout=1) or "")

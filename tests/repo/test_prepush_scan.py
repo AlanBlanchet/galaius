@@ -41,6 +41,21 @@ def listed(folder: Path, push_range: str) -> list[str]:
     return done.stdout.split()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the pre-push scan is a POSIX shell script: the owner pushes from Linux, Windows has no `bash` it can rely on")
+@pytest.mark.parametrize(("changed", "runs"), [("galaius/server/tools/agents.py", True), ("galaius/server/shared.py", False)])
+def test_a_push_that_changes_a_tool_checks_the_lists_kept_of_every_tool(tmp_path: Path, changed: str, runs: bool) -> None:
+    """2026-12-29: a tool's words changed and its kept list did not; no test names that tool's module, so GitHub was first to say it."""
+    for file in (changed, "tests/server/test_tool_catalog.py"):
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).write_text("one\n")
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "one")
+    (tmp_path / changed).write_text("two\n")
+    git(tmp_path, "commit", "-qam", "two")
+    assert listed(tmp_path, "HEAD~1..HEAD") == (["tests/server/test_tool_catalog.py"] if runs else [])
+
+
 RELEASE = {"pyproject.toml": ('version = "1.0"', 'version = "1.1"'), "uv.lock": ('version = "1.0"', 'version = "1.1"')}
 
 

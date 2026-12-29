@@ -358,7 +358,7 @@ def _ranked_candidates(
         try:
             named = [Model.named(catalog_id) for catalog_id in (server.ranked(model, weights) if server is not None else ())]
         except ServerRankingUnavailable as error:
-            raise ModelUnavailable(sentence=f"no model the {', '.join(sorted(allowed)) or 'none'} CLIs can run clears {criteria} here: this PC has no "
+            raise NoModel(sentence=f"no model the {', '.join(sorted(allowed)) or 'none'} CLIs can run clears {criteria} here: this PC has no "
                                    f"benchmark board of its own, and {error}") from error
         served = tuple(
             reg.LaunchCandidate(provider=p.name, model=launched(p, row), catalog_id=row.catalog_id, rank=rank)
@@ -374,7 +374,7 @@ def _ranked_candidates(
     )
     if not candidates:
         names = ", ".join(sorted(allowed)) or "none"
-        raise ModelUnavailable(
+        raise NoModel(
             sentence=f"no model the {names} CLIs can run clears {criteria}:\n{criteria.explain(True, pool)}"
         )
     return _apply_provider_constraint(criteria, _without_withdrawn(candidates)), tuple(valued)
@@ -606,12 +606,12 @@ def _apply_provider_constraint(
     if not filtered:
         available = ", ".join(sorted({c.provider for c in candidates})) or "none"
         if require is not None:
-            raise ModelUnavailable(
-                sentence=f"{criteria} REQUIRE provider {require!r}, but no model clearing it runs there "
+            raise NoModel(
+                sentence=f"no model: {criteria} REQUIRE provider {require!r}, but no model clearing it runs there "
                 f"— only {available} does"
             )
-        raise ModelUnavailable(
-            sentence=f"{criteria} excludes {', '.join(sorted(exclude))}, leaving no candidate "
+        raise NoModel(
+            sentence=f"no model: {criteria} excludes {', '.join(sorted(exclude))}, leaving no candidate "
             f"(only {available} cleared the criterion)"
         )
     if prefer is None:
@@ -673,7 +673,7 @@ def resume_model(run: reg.AgentRun, policy: Policy, env: dict[str, str], *, prov
     size goes behind every one that fits."""
     step = walk.of_run(run, policy, env, across=False, context_tokens=run.context_tokens or None, own=provider)
     if step is None:
-        raise ModelUnavailable(sentence=f"no model {provider.name!r} can run for {run.agent!r}")
+        raise NoModel(sentence=f"no model {provider.name!r} can run for {run.agent!r}")
     return resolve_model(step.unit.model, env, provider=provider, weights=policy.weights_for(run.agent))
 
 
@@ -793,6 +793,10 @@ class ModelUnavailable(Coded[AgentRefusals], RuntimeError, reason="model_unavail
     """An agent this PC cannot run as asked: a criterion nothing currently clears (`model_unavailable`), or no candidate
     of the ranked list could start (`no_candidate`, each one's reason in `NoCandidate.skips`). Raised rather than falling
     back: silently resolving to some other model is worse than none — it looks like it worked."""
+
+
+class NoModel(ModelUnavailable, reason="model_unavailable"):
+    """No model this PC can run now is one the agent's rule or its program takes: its turn cannot start, whatever is asked of it."""
 
 
 #: Raw stream lines in which the VENDOR speaks about the request itself. Everything else — the
@@ -982,7 +986,7 @@ def _resolve_criteria(
     chosen = criteria.choose(available_only=available_only, runnable=runnable, weights=weights)
     if chosen is None:
         who = f"model the {provider.name} CLI can run" if provider is not None else "configured model"
-        raise ModelUnavailable(
+        raise NoModel(
             sentence=f"no {who} clears {criteria}:\n{criteria.explain(available_only, runnable)}"
         )
     return provider.model_id_for(chosen) if provider is not None else chosen.id

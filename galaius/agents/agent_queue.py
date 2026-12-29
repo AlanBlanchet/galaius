@@ -35,7 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from galaius.agents.limits import walk
 from galaius.agents.limits import fallback, quota, usage_asks
 from galaius.agents.limits.ceiling import Ceiling
-from galaius.agents.turns import deciding, parking
+from galaius.agents.turns import deciding, held_card, parking
 from galaius.agents.turns.deciding import Answer, Ask, Host, Rest, Turn
 from galaius.agents.catalog.connection import CatalogAuthenticationError, CatalogConnectionError, CatalogOffline
 from galaius.agents import registry as reg
@@ -1661,6 +1661,13 @@ def _permanent(error: Exception) -> bool:
     return isinstance(error, (ModelUnavailable, Refused, FolderUnrecoverable, CannotStartAgain))
 
 
+def _no_model(error: Exception) -> bool:
+    """A resume refused because no model could run it: its person is told (`held_card.note_refused`), for nothing starts it again."""
+    # Circular layers, as above.
+    from galaius.agents.run import NoModel
+    return isinstance(error, NoModel)
+
+
 def _again_locked(run_id: str, item: QueueItem, why: str) -> bool:
     """Put `item` back in the queue for another try once its pause (`RESUME_BACKOFF`) is over, while the caller owns the
     run lock; the run keeps reading at work (`registry.begin_resume_locked`). False once its tries are spent."""
@@ -2058,6 +2065,8 @@ def look(run_id: str, dispatcher_token: str | None = None) -> Rest:
                                     elif _permanent(error) or not _again_locked(run_id, item, f"resume refused: {detail}"):
                                         _unread_locked(run_id, item, detail)
                                         reg.fail_turn_locked(run_id, f"resume refused: {detail}")
+                                        if _no_model(error):
+                                            held_card.note_refused(run_id)
                                     item = None
             if ask is not None:
                 held = _ask_held(*ask)

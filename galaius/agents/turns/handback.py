@@ -29,6 +29,7 @@ from galaius.agents.catalog.community import CommunityAgent, gist, named, quote,
 from galaius.agents.catalog.relations import live, one_read, owed
 from galaius.agents.limits import quota
 from galaius.agents.spawn_line import SpawnLine
+from galaius.agents.turns import held_card
 from galaius.machine.peer import overflow
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
@@ -883,7 +884,8 @@ class EndWatch(BaseModel):
             overflow.revive()   # a run placed on another PC whose follower went away is followed again
             deliveries.extend(line.report_lost())
             deliveries.extend(line.report_slow())
-            line.tell_held()   # his card, on his conversation: no agent's turn carries it
+            line.tell_held()   # his cards, on his conversations: no agent's turn carries them
+            held_card.tell_refused()
             self.line_failed = False
         except Exception:  # never stops the look's own hand-backs; tried again at the next look, reported once while it keeps failing
             if not self.line_failed:

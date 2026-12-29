@@ -1,8 +1,9 @@
-"""A person whose conversation's agents are held a long while gets one card on it, whoever is at work, and no second one for the same wait."""
+"""A person whose conversation's agents stopped gets one card on it, whoever is at work, no second one for the same stop, and none left once it is over."""
 
 import os
 import time
 import uuid
+from typing import get_args
 
 import pytest
 from galaius_core.locale import Locale
@@ -21,7 +22,8 @@ MEMORY = Hold(cause=MemoryReading(at=0.0, used_percent=91.0, release_percent=80)
 SPENT = Hold(cause=Pause(reason="usage_limit", at=0.0, until=None, said="limit"), provider="claude")
 SIGNED_OUT = Hold(cause=Pause(reason="login_lost", at=0.0, until=None, said="sign in"), provider="claude")
 LENT = CommunityAgent(entry=uuid.uuid4(), kind="agent", title="Reviewer", author="someone/agents", instructions="Review.", digest="0" * 64, nonce="n0nce")
-LATE, SOON = 31, 29
+LATE, SOON = 46, 44
+HOUR = 3600.0
 
 
 @pytest.fixture
@@ -65,7 +67,7 @@ def test_a_conversation_held_long_says_so_once_with_nobody_of_it_at_work(line, h
     assert line.tell_held() == ([top] if why else [])
     assert line.tell_held() == []   # the next look
     assert len(_cards(top)) == (1 if why else 0) and all(why in question for question in _cards(top))
-    assert why is None or "2 agents" in reg.get_run(top).asking[0].explanation
+    assert why is None or "2 agents" in _cards(top)[0]
 
 
 @pytest.mark.parametrize("case", ["a note of Galaius's own", "a word beside the work", "lent to someone", "never told", "itself"])
@@ -86,15 +88,99 @@ def test_a_start_an_editors_thread_asked_is_told_on_that_threads_newest_run(line
     assert line.tell_held() == [newest] and len(_cards(newest)) == 1
 
 
+def _goes_on(line: SpawnLine, run_id: str) -> None:
+    """`run_id` got its place and its turn read what waited."""
+    with line._places() as places:
+        places[:] = [place for place in places if place.run_id != run_id]
+    with reg.record_lock(run_id):
+        for item in agent_queue.items_seen(run_id):
+            agent_queue._replace_item_locked(run_id, item.id, state="replied")
+
+
+def test_the_card_leaves_once_every_agent_it_speaks_of_went_on_and_stays_till_then(line):
+    """Read hours later, « nothing to do » about something over is noise."""
+    AppLanguage.default().keep("en")
+    top = _ended("top")
+    one, two = _ended("one", top), _ended("two", top)
+    _waits(line, one, LATE, MEMORY)
+    assert line.tell_held() == [top] and "An agent" in _cards(top)[0]
+    card = reg.get_run(top).asking[0].id
+    _waits(line, two, LATE, MEMORY)
+    assert line.tell_held() == [] and "2 agents" in _cards(top)[0]   # joined: the same card, which rings no more
+    _goes_on(line, one)
+    line.tell_held()
+    assert [(held.id, "An agent" in held.question) for held in reg.get_run(top).asking] == [(card, True)]
+    with line._places() as places:   # its dispatcher starts again: no place, its message still to read
+        places.clear()
+    line.tell_held()
+    assert len(_cards(top)) == 1
+    _goes_on(line, two)
+    line.tell_held()
+    settled = reg.get_run(top)
+    assert settled.asking == () and [(item.question.id, item.answer) for item in settled.settled_questions] == [(card, None)]
+
+
 def test_a_conversation_held_again_is_told_again_only_after_half_a_day(line, monkeypatch):
     top = _ended("top")
-    _waits(line, _ended("one", top), LATE, MEMORY)
+    one = _ended("one", top)
+    _waits(line, one, LATE, MEMORY)
     assert line.tell_held() == [top]
+    _goes_on(line, one)
     _waits(line, _ended("two", top), LATE, MEMORY)
-    assert line.tell_held() == [] and all(place.owner_told for place in line._places_seen())
+    assert line.tell_held() == [] and _cards(top) == [] and all(place.owner_told for place in line._places_seen())
     _waits(line, _ended("three", top), LATE, MEMORY)
     monkeypatch.setattr(held_card, "AGAIN_SECONDS", 0.0)   # half a day later
-    assert line.tell_held() == [top] and len(_cards(top)) == 1   # in the first one's place
+    assert line.tell_held() == [top] and len(_cards(top)) == 1
+
+
+@pytest.mark.parametrize(("reopens", "told"), [((2 * HOUR,), True), ((HOUR / 6,), False), ((2 * HOUR, HOUR / 6), False), ((None,), False)])
+def test_a_usage_limit_known_to_last_is_told_at_once(line, reopens, told):
+    """Nothing there starts again before the limit ends; one of his logins back sooner starts it."""
+    top = _ended("top")
+    _waits(line, _ended("one", top), 0, *(Hold(cause=Pause(reason="usage_limit", at=0.0, until=in_ and time.time() + in_, said="limit"), provider="claude") for in_ in reopens))
+    assert line.tell_held() == ([top] if told else [])
+
+
+def _refused(run_id: str) -> None:
+    """No model could start `run_id`'s turn."""
+    with reg.record_lock(run_id):
+        reg.fail_turn_locked(run_id, "resume refused: no model the claude CLIs can run clears it")
+        held_card.note_refused(run_id)
+
+
+@pytest.mark.parametrize("then", ["works", "ended otherwise", "taken over", "refused again"])
+def test_a_turn_no_model_could_start_is_told_at_once_until_the_run_works_again(line, then):
+    """2026-12-23 to 28: twelve such refusals, none told; each of those runs stood still until someone looked."""
+    AppLanguage.default().keep("en")
+    top = _ended("top")
+    one = _ended("one", top)
+    _refused(one)
+    assert held_card.tell_refused() == [top] and held_card.tell_refused() == []
+    assert "no model it can use" in _cards(top)[0] and "press" in reg.get_run(top).asking[0].explanation
+    line.tell_held()
+    assert len(_cards(top)) == 1
+    if then == "refused again":
+        _refused(one)
+    elif then == "works":
+        reg.begin_turn(one, pid=os.getpid())
+    elif then == "ended otherwise":
+        reg.finish(one, exit_code=0, first=0)
+    else:
+        with reg.record_lock(one):
+            reg._merge_record_locked(one, {"successor": str(uuid.uuid4())})
+    assert held_card.tell_refused() == []
+    line.tell_held()
+    assert len(_cards(top)) == (1 if then == "refused again" else 0)
+    if then == "ended otherwise":   # it went on, then no model could start it once more: told again, whenever that is
+        _refused(one)
+        assert held_card.tell_refused() == [top] and len(_cards(top)) == 1
+
+
+def test_a_refused_turn_has_its_own_card_beside_the_one_of_a_wait(line):
+    top = _ended("top")
+    _waits(line, _ended("one", top), LATE, MEMORY)
+    _refused(_ended("two", top))
+    assert line.tell_held() == [top] and held_card.tell_refused() == [top] and len(_cards(top)) == 2
 
 
 def test_a_card_its_record_did_not_take_is_tried_again(line, monkeypatch):
@@ -112,12 +198,13 @@ def test_the_watch_on_this_computers_runs_posts_it(line, monkeypatch):
     monkeypatch.setattr(SpawnLine, "here", classmethod(lambda cls: line))
     monkeypatch.setattr(SpawnLine, "revive", lambda self: None)
     monkeypatch.setattr(SpawnLine, "let_through", lambda self: None)
+    _refused(_ended("two", top))
     EndWatch().tick()
-    assert len(_cards(top)) == 1
+    assert len(_cards(top)) == 2   # the wait's, the refusal's
 
 
 @pytest.mark.parametrize("language", list(Locale))
-@pytest.mark.parametrize("cause", ["memory", "usage_limit", "place"])
+@pytest.mark.parametrize("cause", list(get_args(held_card.Cause)))
 @pytest.mark.parametrize("held", [1, 3])
 def test_its_words_pass_what_every_card_is_held_to(language, cause, held):
     assert held_card.card(cause, held, language, pc="my-pc").unclear() == ()

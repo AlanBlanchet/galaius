@@ -2682,6 +2682,24 @@ def settle_question_locked(run_id: str, question: OwnerQuestion, answer: str | N
                                   "settled_questions": [item.model_dump(mode="json") for item in settled]})
 
 
+def withdraw_question(run_id: str, question_id: str) -> None:
+    """Take the one question `question_id` run `run_id` still holds off his screen, unanswered: what it said is over."""
+    with record_lock(run_id):
+        run = get_run(run_id)
+        for question in run.asking if run is not None else ():
+            if question.id == question_id:
+                settle_question_locked(run_id, question, None)
+
+
+def reword_question(run_id: str, question_id: str, words: OwnerQuestion) -> None:
+    """The question `question_id` run `run_id` still holds, said in `words` from now on: the same card, asked when it was, that rings no more."""
+    with record_lock(run_id):
+        run = get_run(run_id)
+        if run is not None and any(question.id == question_id for question in run.asking):
+            _merge_record_locked(run_id, {"asking": [
+                (words.model_copy(update={"id": held.id, "at": held.at}) if held.id == question_id else held).model_dump(mode="json") for held in run.asking]})
+
+
 def withdraw_questions(run_id: str) -> tuple[OwnerQuestion, ...]:
     """Take every question run `run_id` still holds off his screen, unanswered; those withdrawn."""
     with record_lock(run_id):

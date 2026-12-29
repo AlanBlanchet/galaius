@@ -27,6 +27,9 @@ changed="$(git log --name-only --diff-filter=d --format= $@ -- '*.py' | sort -u)
 repo_rules="$(ls tests/repo/test_*.py 2>/dev/null | grep -v '/test_workplace_motion\.py$' || true)"
 picked="$(printf '%s\n' "$changed" | grep -E '^tests/.*test_[^/]*\.py$' || true)"
 picked+=$'\n'"$repo_rules"
+# What an agent is told of each tool is kept in two generated lists, read by a test that names no tool's module: a tool's words changed without
+# them went red on GitHub (2026-12-29).
+if printf '%s\n' "$changed" | grep '^galaius/server/tools/' >/dev/null; then picked+=$'\n'"tests/server/test_tool_catalog.py"; fi
 for path in $(printf '%s\n' "$changed" | grep -E '^galaius/.*\.py$'); do
   module="${path%.py}"; module="${module%/__init__}"; module="${module//\//.}"
   parent="${module%.*}" leaf="${module##*.}"
