@@ -1479,6 +1479,40 @@ def test_a_run_that_waited_past_the_bound_takes_its_rank_back(at_work, started):
     assert line.enter(_of("/dev/site", parent="ended")).ahead == 2 and _queued(line)[0] == build
 
 
+def _conversation(name: str) -> str:
+    register_run(run_id=name, pid=None, cwd=f"/dev/{name}")
+    return name
+
+
+def test_a_conversation_with_nobody_at_work_takes_the_next_place_whatever_the_ranks(at_work, started):
+    """2026-12-29: five runs of one conversation waited close to three hours, none at work, behind another's higher ranked asks. One
+    place each, the longest waiting first; then the ranks again."""
+    line = _last(limit=1)
+    shop, game, site = (_conversation(name) for name in ("shop", "game", "site"))
+    busy = at_work("busy", parent_run_id=shop)
+    asked = {(top, n): line.enter(_of(f"/dev/{top}", parent=top)).run_id for n in (1, 2) for top in (shop, game, site)}
+    build = line.enter(_of("/dev/platform", parent=_conversation("platform"))).run_id
+    for top, minutes in ((site, 50), (game, 40)):
+        _older(line, asked[top, 1], minutes)
+    ranks = {asked[shop, 1]: {"rank": [9]}, asked[shop, 2]: {"rank": [8]}, asked[game, 2]: {"rank": [2]}}
+    reg.shared_state_path(spawn_line.PRIORITY_STATE).write_text(json.dumps({"runs": ranks}))
+    assert _queued(line)[:4] == [asked[site, 1], asked[game, 2], asked[shop, 1], asked[shop, 2]]
+    assert set(_queued(line)[4:6]) == {asked[game, 1], asked[site, 2]} and _queued(line)[6:] == [build]
+    _free(busy)
+    assert line._turn(asked[shop, 1]) == "wait" and line._turn(asked[site, 1]).state == "starting"
+    assert _queued(line)[:2] == [asked[game, 2], asked[shop, 1]], "the first one's conversation has its run at work now"
+
+
+def test_his_own_conversation_answering_him_alone_has_none_of_its_agents_at_work(at_work, started, monkeypatch):
+    """The conversation he talks to is never counted: it at work serves none of the agents it waits for."""
+    monkeypatch.setattr(SpawnLine, "_owners", staticmethod(lambda: frozenset({"game"})))
+    line = _last(limit=1)
+    shop, _ = _conversation("shop"), at_work("game")
+    at_work("busy", parent_run_id=shop)
+    first, child = line.enter(_of("/dev/shop", parent=shop)).run_id, line.enter(_of("/dev/game", parent="game")).run_id
+    assert _queued(line) == [child, first]
+
+
 def test_no_project_named_any_more_puts_every_run_back_at_its_rank(at_work, started):
     line = _last()
     at_work("busy")

@@ -28,6 +28,10 @@ above stands. A turn the person's own message opens never gives way, nor does a 
 back at the rank its asking gave it. An order only: no run at work is stopped. No project named: one group. 2026-12-27: runs of
 other projects waited up to two hours while places that freed went to runs of the one project everyone was building.
 
+Ahead of the priorities, a conversation with no run at work and one of its runs waiting has that run start first (`SpawnLine._left_out`), one
+place each, the longest waiting first; a project that goes last has no such turn. 2026-12-29: five runs of one conversation waited
+close to three hours, none at work, while every place that freed went to two others whose asks ranked higher.
+
 Never counted nor held: the owner's own conversations — his editor sessions (no galaius process),
 the runs he starts from the web (capped there: `WebLimited`). Every other run counts, whatever its
 role: measured that day, a browser-driving critic held ~0.75 GB, a code reviewer ~0.37 GB, a builder
@@ -1190,17 +1194,18 @@ class RunPriorities(BaseModel):
         given = (self.runs.get(run) or self.runs.get(run[:8]) for run in place.served())
         return max((priority for priority in given if priority is not None), key=lambda priority: priority.rank, default=None)
 
-    def order(self, places: list[Place]) -> list[Place]:
-        """`places`, those waiting for a place (`Place.queued`) re-sorted among their own slots: the ones that give way last, and
-        among each a prioritized one first, highest rank first; equal ranks, and the places no priority names, keep their stored
-        order. Every other place stays where it stands."""
-        if not self.runs and not any(place.gives_way for place in places):
+    def order(self, places: list[Place], first: Sequence[str] = ()) -> list[Place]:
+        """`places`, those waiting for a place (`Place.queued`) re-sorted among their own slots: the runs `first` names, in its order,
+        the ones that give way last, and among each a prioritized one first, highest rank first; equal ranks, and the places no
+        priority names, keep their stored order. Every other place stays where it stands."""
+        if not first and not self.runs and not any(place.gives_way for place in places):
             return places
         slots = [index for index, place in enumerate(places) if place.queued()]
 
-        def key(place: Place) -> tuple[bool, int, tuple[float, ...]]:
+        def key(place: Place) -> tuple[bool, int, int, tuple[float, ...]]:
+            turn = first.index(place.run_id) if place.run_id in first else len(first)
             priority = self.of(place)
-            return (place.gives_way, 1, ()) if priority is None else (place.gives_way, 0, tuple(-number for number in priority.rank))
+            return (place.gives_way, turn, 1, ()) if priority is None else (place.gives_way, turn, 0, tuple(-number for number in priority.rank))
 
         ordered = list(places)
         for slot, place in zip(slots, sorted((places[slot] for slot in slots), key=key), strict=True):
@@ -1415,7 +1420,40 @@ class SpawnLine(BaseModel):
                 for index in held:
                     line[index] = line[index].model_copy(update={"said": "", "holds": ()})
             places = line
-        return RunPriorities.seen().order(places)
+        priorities = RunPriorities.seen()
+        places = priorities.order(places)
+        return priorities.order(places, left_out) if (left_out := self._left_out(places)) else places
+
+    def _left_out(self, places: list[Place]) -> list[str]:
+        """The next run of each conversation that has none at work here, the longest waiting first: a run waiting for a place, asked by
+        another, no word that `yields`, of no project that goes last. A top run counted here (never the person's own, `_owners`) is one at
+        work, waiting on its agents or not. Read without the asides' lock: a reader orders the line too."""
+        waiting = [place for place in places
+                   if place.queued() and place.parent_run_id is not None and not place.yields and not place.works_for(self.last_projects)]
+        if not waiting:
+            return []
+        tops: dict[str, str] = {}
+
+        def top(run_id: str) -> str:
+            chain = [run_id]
+            while chain[-1] not in tops and (run := reg.get_run(chain[-1])) is not None:
+                if (up := run.parent_run_id or run.root_run_id) is None or up in chain:
+                    break
+                chain.append(up)
+            found = tops.get(chain[-1], chain[-1])
+            tops.update(dict.fromkeys(chain, found))
+            return found
+
+        asked: dict[str, list[Place]] = {}
+        for place in waiting:
+            if reg.get_run(top(place.parent_run_id)) is not None:   # else whose conversation it is, nobody knows
+                asked.setdefault(top(place.parent_run_id), []).append(place)
+        if not asked:
+            return []
+        at_work = self._at_work(places, self._live(_seen(PLACE_RULES.aside_state, Aside)))
+        working = {top(run_id) for run_id in at_work.taken} | set(at_work.aside)
+        left = sorted((own for run_id, own in asked.items() if run_id not in working), key=lambda own: min(place.asked_at for place in own))
+        return [own[0].run_id for own in left]
 
     def _gives_way(self, place: Place, now: float) -> bool:
         """Whether `place`, waiting, is of a project that goes last here: never past `last_max_minutes`, nor a turn the person's own
