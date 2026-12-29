@@ -1,6 +1,7 @@
 """`FolderChanges`: what moved in a folder, as the kernel says, so a poller reads only that."""
 
 import shutil
+import subprocess
 import sys
 
 import pytest
@@ -64,3 +65,11 @@ def test_a_queue_that_overflowed_says_anything_may_have_moved_once(tmp_path):
         (tmp_path / f"{number}.json").write_text("1")
     assert changes.take() is None
     assert changes.take() == set() and changes.usable
+
+
+def test_a_watch_still_held_as_the_process_ends_says_nothing(tmp_path):
+    """Its modules' names may be cleared before it: the error it then printed was read as a command's own."""
+    said = subprocess.run([sys.executable, "-c", "import sys; from pathlib import Path; from galaius.host import folder_changes as module; "
+                           "held = module.FolderChanges.watch((Path(sys.argv[1]),)); assert held is not None; module.os = None; del held", str(tmp_path)],
+                          capture_output=True, text=True, check=True)
+    assert said.stderr == ""

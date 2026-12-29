@@ -120,4 +120,5 @@ class FolderChanges:
         self._folders.clear()
 
     def __del__(self) -> None:
-        self.close()
+        if os is not None:   # a process ending clears its modules first: the kernel closes the watch itself
+            self.close()
