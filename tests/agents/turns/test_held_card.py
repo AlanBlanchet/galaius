@@ -183,6 +183,14 @@ def test_a_refused_turn_has_its_own_card_beside_the_one_of_a_wait(line):
     assert line.tell_held() == [top] and held_card.tell_refused() == [top] and len(_cards(top)) == 2
 
 
+@pytest.mark.parametrize("node", ["sat12-bq159-5778dcd2-edd6-4ae8-a64e-d6ba7430411d-92E54EEC26B8.local", "alan-pc", "DESKTOP-4F2K9QX"])
+@pytest.mark.parametrize("language", [Locale.FR, Locale.EN])
+def test_a_computers_name_never_makes_two_cards_one(node, language):
+    """A long name was most of the words of both: the refusal's card erased the wait's."""
+    refused = held_card.card("no_model", 1, language, pc=node)
+    assert not any(refused.same_thing(held_card.card(cause, 1, language, pc=node)) for cause in get_args(held_card.Cause) if cause != "no_model")
+
+
 def test_a_card_its_record_did_not_take_is_tried_again(line, monkeypatch):
     top = _ended("top")
     _waits(line, _ended("one", top), LATE, MEMORY)

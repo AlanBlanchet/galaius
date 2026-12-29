@@ -83,9 +83,15 @@ def _change(change: Callable[[Kept], Kept]) -> None:
             write(after.model_dump_json().encode())
 
 
+def _short_name(node: str) -> str:
+    """This computer's name as a card says it: its network's end and what follows its second word cut off. Whole, a long one is most of a
+    card's words, and two news about different things then read as the same thing (`OwnerQuestion.same_thing`): the second erased the first."""
+    return "-".join(node.split(".")[0].split("-")[:2])
+
+
 def card(cause: Cause, held: int, language: Locale, *, pc: str = "") -> OwnerQuestion:
     """The news of `held` agents of one conversation stopped by `cause`, in `language`."""
-    why, many, french = _WHY[language][cause].format(pc=pc or platform.node()), held > 1, language == Locale.FR
+    why, many, french = _WHY[language][cause].format(pc=_short_name(pc or platform.node())), held > 1, language == Locale.FR
     if cause == "no_model":
         if french:
             who = f"{held} agents de ce projet se sont arrêtés" if many else "Un agent de ce projet s’est arrêté"
