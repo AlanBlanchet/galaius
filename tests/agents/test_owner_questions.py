@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from galaius_core import OPEN_MAX, OwnerQuestion, QuestionAnswer, QuestionVerdict
+from galaius_core import OPEN_MAX, OwnerQuestion, QuestionAnswer, QuestionVerdict, spoken
 
 import galaius.server.tools.agents as tools_agents
 from galaius.server import core
@@ -29,6 +29,8 @@ from tests.support import ScriptedProvider, install_provider, register_run, use_
 SUBJECT = "base de données preprod (serveur galaius)"
 OPTIONS = [{"label": "Supprimer", "consequence": "la base preprod repart vide", "cost": "tu te reconnectes"},
            {"label": "Garder", "consequence": "rien ne change, la migration attend", "cost": "rien"}]
+CONTEXT = "Tu as demandé un serveur plus léger. Cette base ne sert qu'aux essais, personne d'autre ne la lit, et rien de ton site n'en dépend."
+TOLD = "You asked for this. It says what was made, what it changes for you, and what you can do now."
 PLAIN = [{"label": "Oui", "consequence": "c'est fait", "cost": "rien"}, {"label": "Non", "consequence": "rien ne change", "cost": "rien"}]
 #: Owner 2026-12-21 « these quetions just make no sens for a user »: one card of five in two hours (names changed).
 OURS = {"subject": "Dossier Martin dans ton Drive pro", "question": "Je fais un test d'écriture dans ton Drive pro et j'archive le devis MARTIN-01 ?",
@@ -67,8 +69,12 @@ def _asking(monkeypatch, run_id: str | None) -> None:
     monkeypatch.setattr(messaging, "asking_run", lambda: run_id)
 
 
-async def _ask(criticality: str = "destructive", subject: str = SUBJECT, question: str = "Supprimer la base preprod ?", options=OPTIONS) -> str:
-    return await tools_agents.ask_owner(subject, question, options, 1, criticality, "irréversible")
+async def _ask(criticality: str = "destructive", subject: str = SUBJECT, question: str = "Supprimer la base preprod ?", options=OPTIONS, explanation: str = CONTEXT, **shown) -> str:
+    return await tools_agents.ask_owner(subject, question, options, 1, criticality, "irréversible", explanation, **shown)
+
+
+async def _tell(*said: str, explanation: str = TOLD, **shown) -> str:
+    return await tools_agents.tell_owner(*said, explanation=explanation, **shown)
 
 
 @pytest.mark.asyncio
@@ -170,13 +176,13 @@ async def test_his_editor_coordinators_news_rides_on_its_sessions_newest_root(mo
     _asking(monkeypatch, None)
     editor = Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=Path("/"), pid=os.getpid())  # as his editor's relay says it
     with editor.bound():
-        assert "no agent run to carry it" in await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.", "risk")
+        assert "no agent run to carry it" in await _tell("coût des critiques", "Il double.", "Ton budget.", "risk", explanation=CONTEXT)
     register_run("root-old", session_id=session)
     register_run("root-new", session_id=session)
     register_run("child", session_id=session, parent_run_id="root-new")
 
     with editor.bound():
-        said = await tools_agents.tell_owner("coût des critiques", "Il double.", "Ton budget.", "risk")
+        said = await _tell("coût des critiques", "Il double.", "Ton budget.", "risk", explanation=CONTEXT)
 
     assert said.startswith("Told the owner")
     assert [item.question for item in reg.get_run("root-new").asking] == ["Il double."] and not reg.get_run("root-old").asking
@@ -198,7 +204,7 @@ async def test_news_telling_a_time_is_refused_with_its_words(monkeypatch, news, 
     register_run("main-1", name="main")
     _asking(monkeypatch, "main-1")
 
-    said = await tools_agents.tell_owner("agenda pro" if refused is None else "popup windows", news, "OK", "risk")
+    said = await _tell("agenda pro" if refused is None else "popup windows", news, "OK", "risk", explanation=TOLD if spoken(news) == "en" else CONTEXT)
 
     assert said.startswith("Told the owner") if refused is None else said.startswith("ERROR: not told") and refused in said
     assert len(reg.get_run("main-1").asking) == (refused is None)
@@ -245,7 +251,7 @@ async def test_a_news_comes_with_its_files_kept_for_the_web(folder, names):
         (folder / name).parent.mkdir(exist_ok=True)
         (folder / name).write_bytes(name.encode())
 
-    said = await tools_agents.tell_owner(*CHARTS, files=[str(folder / name) for name in names[1:]] + [names[0], str(folder / names[0])])
+    said = await _tell(*CHARTS, files=[str(folder / name) for name in names[1:]] + [names[0], str(folder / names[0])])
 
     (news,) = reg.get_run("main-1").asking
     assert said.startswith("Told the owner") and [file.name for file in news.files] == [Path(name).name for name in (*names[1:], names[0])]
@@ -268,7 +274,7 @@ async def test_a_file_still_on_its_way_arrives_by_itself_and_its_agent_has_nothi
     monkeypatch.setattr(WorkspaceTransfers, "push_file", lambda _self, _key, _source, _run: sent())
     monkeypatch.setattr(NewsFiles, "SENT_WITHIN", 0.2)
     (folder / "deck.pdf").write_bytes(b"%PDF deck")
-    said = await tools_agents.tell_owner(*CHARTS, files=["deck.pdf"])
+    said = await _tell(*CHARTS, files=["deck.pdf"])
     assert said.startswith("Told the owner") and "arrives by itself" in said and "nothing to tell him" in said
     assert why not in said and not re.search(r"computer|\bPC\b|\bon and\b", said), said
     assert why == "still being sent" or why in caplog.text, "its reason is this computer's log's"
@@ -281,7 +287,7 @@ async def test_a_file_there_is_no_room_for_is_named_never_said_to_arrive(folder,
         raise WorkspaceRefused("transfer_failed", WorkspaceTransfers.NO_ROOM)
     monkeypatch.setattr(WorkspaceTransfers, "push_file", full)
     (folder / "deck.pdf").write_bytes(b"%PDF deck")
-    said = await tools_agents.tell_owner(*CHARTS, files=["deck.pdf"])
+    said = await _tell(*CHARTS, files=["deck.pdf"])
     assert said.startswith("Told the owner") and "no room left for deck.pdf" in said and "arrives by itself" not in said
 
 
@@ -294,14 +300,14 @@ async def test_an_editor_coordinators_files_ride_with_its_news(tmp_path, monkeyp
     (project := tmp_path / "project").mkdir()
     (project / "chart.pdf").write_bytes(b"%PDF chart")
     with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=project, pid=os.getpid()).bound():
-        said = await tools_agents.tell_owner(*CHARTS, files=[str(project / "chart.pdf")])
+        said = await _tell(*CHARTS, files=[str(project / "chart.pdf")])
     assert said.startswith("Told the owner") and reg.RunFiles.holds("root", reg.get_run("root").asking[0].files[0].key)
     with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=Path("/"), pid=os.getpid()).bound():
-        said = await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", "risk", files=[str(project / "chart.pdf")])
+        said = await _tell("another subject here", "Another thing entirely.", "OK", "risk", files=[str(project / "chart.pdf")])
     assert said.startswith("ERROR: not told") and "working folder" in said, "a session with no folder of its own sends none"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     with Caller(environment={"CLAUDE_CODE_SESSION_ID": session}, cwd=tmp_path, pid=os.getpid()).bound():
-        assert "working folder" in await tools_agents.tell_owner("another subject here", "Another thing entirely.", "OK", "risk", files=["project/chart.pdf"]), "nor one opened on the whole home"
+        assert "working folder" in await _tell("another subject here", "Another thing entirely.", "OK", "risk", files=["project/chart.pdf"]), "nor one opened on the whole home"
 
 
 @pytest.mark.asyncio
@@ -334,7 +340,7 @@ async def test_a_file_it_may_not_send_stops_the_whole_news(folder, path, why):
     with open(folder / "heavy.pdf", "wb") as heavy:
         heavy.truncate(100 * 1024 * 1024 + 1)
 
-    said = await tools_agents.tell_owner(*CHARTS, files=["good.pdf", path.format(outside=outside)])
+    said = await _tell(*CHARTS, files=["good.pdf", path.format(outside=outside)])
 
     assert said.startswith("ERROR: not told") and why in said and "good.pdf" not in said
     assert not reg.get_run("main-1").asking and not _kept()
@@ -357,7 +363,7 @@ def test_a_file_that_grows_as_it_is_copied_never_passes_the_limit(folder, monkey
 @pytest.mark.asyncio
 async def test_a_long_name_keeps_the_ending_that_says_how_it_opens(folder):
     (folder / (name := "a" * 240 + ".pdf")).write_text("%PDF")
-    assert (await tools_agents.tell_owner(*CHARTS, files=[name])).startswith("Told the owner")
+    assert (await _tell(*CHARTS, files=[name])).startswith("Told the owner")
     (file,) = reg.get_run("main-1").asking[0].files
     assert len(file.name) == 200 and file.name.endswith("a.pdf") and reg.RunFiles.entry("main-1", file.key).name == file.name
 
@@ -368,7 +374,7 @@ async def test_a_long_name_keeps_the_ending_that_says_how_it_opens(folder):
     ("https://app.example/plateform/#chat?run=1", True), ("https://app.example/da/", True), ("https://other.example/", True)])
 async def test_a_link_to_the_bare_app_is_refused(folder, link, told):
     """Owner 2026-12-24 « I don't know why it's showing an HTML file for this news »: the link was the app itself."""
-    said = await tools_agents.tell_owner(*CHARTS, link=link)
+    said = await _tell(*CHARTS, link=link)
     assert said.startswith("Told the owner") if told else said.startswith("ERROR: not told: link")
 
 
@@ -378,7 +384,7 @@ async def test_a_link_to_the_bare_app_is_refused(folder, link, told):
 async def test_a_news_reaches_him_for_one_of_three_reasons_only(folder, reason, told):
     """Owner 2026-12-24 « Make sure to only communicate important things » (a news saying a fix was live), called as an agent calls it.
     One with no reason is refused in words its agent can rewrite it by (it read « Field required » and a link to pydantic's site)."""
-    said = str(await core.mcp._tool_manager.call_tool("tell_owner", dict(zip(("subject", "news", "why"), CHARTS)) | reason))
+    said = str(await core.mcp._tool_manager.call_tool("tell_owner", dict(zip(("subject", "news", "why"), CHARTS)) | {"explanation": TOLD} | reason))
     assert said.startswith("Told the owner" if told else "ERROR: not told: reason: ")
     assert told or all(word in said for word in (*tools_agents.NEWS_REASONS, *tools_agents.NEWS_REASONS.values(), "live", "do not tell him"))
     assert len(reg.get_run("main-1").asking) == told
@@ -386,16 +392,65 @@ async def test_a_news_reaches_him_for_one_of_three_reasons_only(folder, reason, 
 
 @pytest.mark.asyncio
 async def test_a_news_is_explained_at_length_beside_its_line(folder):
-    await tools_agents.tell_owner(*CHARTS)
-    said = await tools_agents.tell_owner(*CHARTS, explanation="Ten looks for your site.\n\nYou open them and answer with one number.")
+    said = await _tell(*CHARTS, explanation="Ten looks for your site, as you asked.\n\nYou open them and answer with one number.")
     (news,) = reg.get_run("main-1").asking
     assert said.startswith("Told the owner") and news.explanation.count("\n\n") == 1 and news.question == CHARTS[1]
-    assert "already told" in await tools_agents.tell_owner(*CHARTS, explanation="The same, in other words.")
+    assert "already told" in await _tell(*CHARTS)
+
+
+#: Owner 2026-12-29, a card asking which of six drawings he wanted and showing none: « Pour les notifications, on a toujours pas compris
+#: qu'il faut un contexte », « Tu m'as envoyé aucune image donc je peux pas savoir ».
+DRAWN = {"criticality": "public", "subject": "Personnage de la page d'accueil", "question": "Sur la planche « six-personnages », quel personnage veux-tu pour ton site ?",
+         "options": [{"label": "Le 3, bande dessinée", "consequence": "Style sérieux et vivant.", "cost": "rien"}, {"label": "Le 4, affiche", "consequence": "Style doux et sobre.", "cost": "rien"}],
+         "explanation": "Tu as demandé un personnage qui te ressemble en haut de ton site. Voici six styles dessinés, numérotés ; tu en choisis un."}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("card", "missing"), [
+    pytest.param(DRAWN, "files: it speaks of", id="a choice among drawings he is not shown"),
+    pytest.param({"question": "Garder le document devis.pdf en ligne ?"}, "files: it speaks of", id="a document he is not shown"),
+    pytest.param({"explanation": ""}, "explanation: the context", id="no context"),
+    pytest.param({"explanation": "Voir la question."}, "explanation: the context", id="a context that says nothing"),
+])
+async def test_a_question_without_what_he_needs_to_choose_is_refused(folder, card, missing):
+    said = await _ask(**card)
+    assert said.startswith("ERROR: not asked") and missing in said and reg.get_run("main-1").asking == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("news", "missing"), [
+    pytest.param({"explanation": ""}, "explanation: the context", id="no context"),
+    pytest.param({"said": ("Personnage de ton site", "Les six personnages sont dessinés.", "Tu en choisis un.", "asked_for")}, "files: it speaks of", id="drawings he is not shown"),
+])
+async def test_a_news_without_its_context_is_refused(folder, news, missing):
+    said = await _tell(*news.pop("said", CHARTS), **news)
+    assert said.startswith("ERROR: not told") and missing in said and reg.get_run("main-1").asking == ()
+
+
+@pytest.mark.asyncio
+async def test_a_question_shows_its_pictures_and_comes_back_only_with_one_he_did_not_have(folder):
+    (folder / "six.png").write_bytes(b"six")
+    (folder / "one.png").write_bytes(b"one")
+    assert (await _ask(**DRAWN, files=["six.png"])).startswith("Asked the owner")
+    (asked,) = reg.get_run("main-1").asking
+    assert [file.name for file in asked.files] == ["six.png"] and asked.explanation == DRAWN["explanation"] and reg.RunFiles.handed_over("main-1", asked.files[0].key, MACHINE)
+    assert "already asked" in await _ask(**DRAWN, files=["six.png"])
+
+    def answered(answer: QuestionAnswer) -> None:
+        (waiting,) = reg.get_run("main-1").asking
+        with reg.record_lock("main-1"):
+            reg.settle_question_locked("main-1", waiting, waiting.answer_text(answer))
+
+    answered(QuestionAnswer(text="Je ne vois pas les personnages"))
+    assert (await _ask(**DRAWN, files=["one.png"])).startswith("Asked the owner")
+    answered(QuestionAnswer(option=0))
+    (folder / "more.png").write_bytes(b"more")
+    assert "already asked and answered" in await _ask(**DRAWN, files=["more.png"]), "he picked: it is over"
 
 
 @pytest.mark.asyncio
 async def test_more_files_than_a_news_holds_is_refused(folder):
-    said = await tools_agents.tell_owner(*CHARTS, files=[f"{number}.pdf" for number in range(21)])
+    said = await _tell(*CHARTS, files=[f"{number}.pdf" for number in range(21)])
     assert said.startswith("ERROR: not told") and "20 at most" in said and not _kept()
 
 
@@ -403,14 +458,14 @@ async def test_more_files_than_a_news_holds_is_refused(folder):
 async def test_the_same_news_is_told_again_only_with_a_file_it_did_not_have(folder):
     for name in ("one.pdf", "two.pdf"):
         (folder / name).write_text(name)
-    assert (await tools_agents.tell_owner(*CHARTS)).startswith("Told the owner")
-    assert (await tools_agents.tell_owner(*CHARTS, files=["one.pdf"])).startswith("Told the owner")
+    assert (await _tell(*CHARTS)).startswith("Told the owner")
+    assert (await _tell(*CHARTS, files=["one.pdf"])).startswith("Told the owner")
     (news,) = reg.get_run("main-1").asking
     assert [file.name for file in news.files] == ["one.pdf"], "one card, the one that carries the file"
 
     for again in ({"files": ["one.pdf"]}, {}):
-        assert "already told" in await tools_agents.tell_owner(*CHARTS, **again)
-    assert (await tools_agents.tell_owner(*CHARTS, files=["two.pdf"])).startswith("Told the owner")
+        assert "already told" in await _tell(*CHARTS, **again)
+    assert (await _tell(*CHARTS, files=["two.pdf"])).startswith("Told the owner")
     assert [[file.name for file in item.files] for item in reg.get_run("main-1").asking] == [["two.pdf"]]
 
 

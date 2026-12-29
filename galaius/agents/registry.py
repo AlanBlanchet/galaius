@@ -43,7 +43,7 @@ from pydantic import ConfigDict, BaseModel, Field, PrivateAttr, TypeAdapter, Val
 from galaius.agents.limits import walk
 from galaius.agents.limits import quota
 from galaius.usage_dialects import CountedTokens, OlderTokens
-from galaius_core import LentPlaces, SubscriptionLimits, OPEN_MAX, OwnerQuestion, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts, UsageWindow
+from galaius_core import LentPlaces, SubscriptionLimits, OPEN_MAX, OwnerQuestion, QuestionAnswer, SettledQuestion, ASKED_BY_MAX, LaunchSkipReason, ReasoningLevel, RecordedReasoning, FILE_KEY, KEPT_FILE_MAX, MACHINE_AGENT_MEDIA, MEDIA_KEY, file_key, MODEL_ID_MAX, OWNER_MAKER, AttachedFile, FileStory, HandedFile, AgentMedia, AgentRevisionRef, ContextGauge, PromptExecutionRef, RunReplacement, StopActor, TokenCounts, UsageWindow
 
 from galaius.agents.transport.codex_items import WEB_TOOLS
 from galaius.agents.transport.events import (
@@ -2624,11 +2624,18 @@ def already_put(put: OwnerQuestion | SettledQuestion) -> str:
     return f"already asked and answered in this conversation: {put.answer}. Act on that answer"
 
 
+def _shows_more(question: OwnerQuestion, put: OwnerQuestion | SettledQuestion) -> bool:
+    """Whether `question` shows him a file `put` did not, and he picked none of `put`'s answers."""
+    earlier = put.question if isinstance(put, SettledQuestion) else put
+    picked = isinstance(put, SettledQuestion) and put.answer in {earlier.answer_text(QuestionAnswer(option=at)) for at in range(len(earlier.options))}
+    return not picked and not {file.key for file in question.files} <= {file.key for file in earlier.files}
+
+
 def may_ask(run_id: str, question: OwnerQuestion, *, again_after: float = math.inf) -> AgentRun:
     """The record of run `run_id`, which may put `question` to the owner. Raises QuestionRefused for a run that is not its
     conversation's coordinator (another run launched it: it asks its coordinator instead), for the same thing already put in its
     conversation by any run of it, waiting, answered or withdrawn (owner 2026-12-21: one question put five times in two hours by
-    five runs) unless it is a news bringing a file or an explanation that one did not have, or for one already holding `OPEN_MAX` unanswered questions.
+    five runs) unless it is a news bringing a file or an explanation that one did not have, or a question showing what that one did not (`_shows_more`), or for one already holding `OPEN_MAX` unanswered questions.
     `again_after`: the same thing put longer ago than that (s) is put again: it happened again (`turns.held_card`)."""
     run = get_run(run_id)
     if run is None:
@@ -2638,7 +2645,9 @@ def may_ask(run_id: str, question: OwnerQuestion, *, again_after: float = math.i
                               "and keep working on everything that does not depend on it")
     for _holder, put in reversed(questions_put(run_id)):
         earlier = put.question if isinstance(put, SettledQuestion) else put
-        if question.same_thing(earlier) and not question.brings_more(earlier) and question.at - earlier.at < again_after:
+        # A question he answered by picking is over; one waiting, or answered in his own words, comes back only with a file he did not have.
+        more = question.brings_more(earlier) if question.news else _shows_more(question, put)
+        if question.same_thing(earlier) and not more and question.at - earlier.at < again_after:
             raise AlreadyPut(already_put(put))
     if not question.news and sum(not item.news for item in run.asking) >= OPEN_MAX:
         raise QuestionRefused(f"{OPEN_MAX} questions already wait for the owner: decide this one yourself, or wait for an answer")
