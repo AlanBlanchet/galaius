@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from galaius.agents import agent_queue
 from galaius.agents import registry as reg
 from galaius.agents.transport.events import stream_lines
+from galaius.agents.catalog import relations
 from galaius.agents.gateway import own_chain
 from galaius.agents.gateway.run_pass import PassRefused
 from galaius.agents.gateway.tool_gateway import ToolGateway
@@ -277,7 +278,7 @@ class FollowUps(BaseModel):
         try:
             if launch.given and not await self._lists_what_it_holds(run_id):
                 raise RuntimeError("what it was given changed since its program started")
-            await launch.hand(process, claimed.text, claimed.images)
+            await launch.hand(process, await asyncio.to_thread(self._saying_what_is_gone, run_id, claimed.text), claimed.images)
         except BaseException:  # it never got the message whole: ended, and the message back in the queue
             end_waiting(process)
             await asyncio.to_thread(self._release, run_id, claimed.item.id)
@@ -288,12 +289,26 @@ class FollowUps(BaseModel):
     #: Seconds a message waits at most for what its run, now at work, holds: past them it goes with the list last told.
     TELLS_WITHIN: ClassVar[float] = 4.0
 
+    @staticmethod
+    def _saying_what_is_gone(run_id: str, text: str) -> str:
+        """`text`, a turn of run `run_id` about to be handed, opened by what it holds no more (`relations.no_longer`) when its card,
+        written before the run was at work, could not say it yet."""
+        run = reg.get_run(run_id)
+        gone = relations.no_longer(run) if run is not None else ""
+        return f"[Galaius: {gone}]\n\n{text}" if gone and gone not in text else text
+
     async def _lists_what_it_holds(self, run_id: str) -> bool:
         """Whether the program about to read run `run_id`'s message lists what the run holds now (`ToolGateway.tell`). One started
         with the message was told nothing yet: read beside its start, its first list waits for it. One started ahead lists what
         was last told; a call of a tool taken back since is the server's to refuse whatever it lists."""
         if (told := await asyncio.to_thread(McpAnnouncement.told, run_id)) is None:
             ToolGateway.ahead(run_id)
+            if (run := await asyncio.to_thread(reg.get_run, run_id)) is None or not run.given_services:
+                return True
+            # It held one before: its message waits for that same read, as its program's first list does, to say what it lost.
+            ends = time.monotonic() + self.TELLS_WITHIN
+            while await asyncio.to_thread(McpAnnouncement.told, run_id) is None and time.monotonic() < ends:
+                await asyncio.sleep(0.05)
             return True
         try:
             return await asyncio.wait_for(asyncio.to_thread(ToolGateway.tell, run_id), self.TELLS_WITHIN) == told

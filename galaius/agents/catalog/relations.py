@@ -20,6 +20,7 @@ from uuid import UUID
 from galaius.account.app_language import NAMES, AppLanguage
 from galaius.agents.gateway.directors_thread import DirectorsThread, directs
 from galaius.agents.gateway.project_team import ProjectTeams
+from galaius.agents.gateway.tool_gateway import ToolGateway
 from galaius.agents.turns import record_recall
 from galaius.agents.turns import facts as turn_facts
 from galaius.agents.turns import review_marks as turn_review_marks
@@ -785,12 +786,22 @@ def card(run: reg.AgentRun, *, mid_turn: bool = False, project_id: UUID | None =
         if facts := turn_facts.lines(Config().agent_turn_facts, run_id=run.run_id, his=bool(words) and not mid_turn, thread=thread,
                                      team=None if mid_turn else lambda: ProjectTeams.read(top, project_id).said(None if coordinates else run.agent)):
             lines.append(facts)
+    if gone := no_longer(run):
+        lines.append(gone)
     if (language := AppLanguage.default().held()) is not None:
         lines.append(f"App language: {NAMES[language]}.")
     goes_to = report_to(run, placed)
     lines.append(f"When this turn ends your final message goes to {goes_to} by itself: never send it, never ack a report." if goes_to
                  else "Every ask of you is answered: when this turn ends your final message goes to nobody; never ack a report.")
     return "\n".join(lines)
+
+
+def no_longer(run: reg.AgentRun) -> str:
+    """The line naming the services `run` was given and holds no more (`ToolGateway.lost`); "" when there is none. A standing line,
+    on every turn that starts without them. 2026-12-29: its tools taken back between two messages, a run announced a file that
+    « will be ready » and nothing could make it."""
+    lost = ToolGateway.lost(run)
+    return f"No longer yours to use: {', '.join(lost)} (taken back, or not answering now). If what is asked needs it, say so first, in plain words, and announce nothing it would have made." if lost else ""
 
 
 def _directs(role: str) -> bool:

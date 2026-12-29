@@ -114,7 +114,7 @@ async def test_a_follow_up_goes_to_the_child_started_when_the_turn_ended(provide
 
 
 def _shape(name: str) -> GatewayToolWire:
-    return GatewayToolWire(name=f"ext__x_shapes_ab12cd__{name}", inputSchema={"type": "object"})
+    return GatewayToolWire(name=f"ext__x_shapes_ab12cd__{name}", description="[external:shapes] Makes it.", inputSchema={"type": "object"})
 
 
 @pytest.mark.asyncio
@@ -160,6 +160,36 @@ async def test_the_next_turn_of_a_run_given_a_tool_is_started_ahead_and_never_on
             await _until(lambda: agent_queue.items(RUN)[-1].state == "replied", "the turn was not settled")
             assert _replies(RUN) == ["got hello"] and provider.dispatchers == []
         assert asked == [(RUN, True)], "asked once, of the run at work"
+    finally:
+        followups.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now, said", [((), True), (("make",), False)])
+async def test_a_message_long_after_the_last_turn_says_what_was_taken_back_since(provider, tmp_path, monkeypatch, now, said):
+    """No child waits by then, and what the run holds is read once it is at work: after its card was written, before its message is handed."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    load, giving = run_module.load_policy, AgentToolList(given_roles=("tester",))   # its agent holds it on another project still
+    monkeypatch.setattr(run_module, "load_policy", lambda *args, **options: dataclasses.replace(load(*args, **options), gateway=giving))
+    monkeypatch.setattr(ToolGateway, "linked", classmethod(lambda cls: ToolGateway.model_construct()))
+    monkeypatch.setattr(ToolGateway, "kept", lambda self, revision=None: giving)
+    monkeypatch.setattr(ToolGateway, "told", classmethod(lambda cls, *, online: giving))
+
+    def tell(cls, run_id):
+        McpAnnouncement.record_given(run_id, tuple(map(_shape, now)))
+        return McpAnnouncement.told(run_id)
+    monkeypatch.setattr(ToolGateway, "tell", classmethod(tell))
+    monkeypatch.setattr(ToolGateway, "ahead", classmethod(lambda cls, run_id: tell(cls, run_id)))
+    reg.register(run_id=RUN, pid=999999, provider=provider.name, name="worker", task="t", agent="tester", provider_session_id="vendor")
+    reg.note_given(RUN, ("shapes",))
+    handed = []
+    hand = run_module.ResumeLaunch.hand
+    monkeypatch.setattr(run_module.ResumeLaunch, "hand", lambda self, process, text, images=(): handed.append(text) or hand(self, process, "hello", images))
+    followups = FollowUps(warm=WarmStart(capacity=0))
+    try:
+        assert (await followups.send(RUN, "hello", environment=dict(os.environ))).state == "queued"
+        await _until(lambda: agent_queue.items(RUN)[-1].state == "replied", "the turn was not settled")
+        assert [text.count("No longer yours to use: shapes ") for text in handed] == [int(said)] and handed[0].rstrip().endswith("hello") and provider.dispatchers == []
     finally:
         followups.close()
 
