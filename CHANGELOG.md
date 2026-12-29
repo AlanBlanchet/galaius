@@ -6,10 +6,11 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
-- An agent no longer deletes a whole project by a shell command. Before a command that deletes a project's folder, the home folder or a folder holding
-  projects, it is refused and told to ask you first, whichever program it runs on (Claude Code, Codex, a model on your key), in your editor's Claude
-  Code sessions too. What is inside a project, build outputs, linked worktrees and temporary folders stay free, and so does all you type yourself. It reads the
-  command's own text: a script file, a path only the shell can compute, a fenced run and Windows are not covered.
+- An agent no longer deletes a whole project by a shell command, whichever program it runs on (Claude Code, Codex, a model on your key), in your
+  editor's Claude Code sessions too. A command that deletes a project's folder, the home folder or a folder holding projects is refused: the agent asks
+  you first, and once you agree it uses the trash, which gives the folder back. It never empties the trash. What is inside a project, build outputs,
+  linked worktrees and temporary folders stay free, and so does all you type yourself. It reads the command's own text: a script file, a path only the
+  shell can compute, a fenced run and Windows are not covered.
 - The agent heading a conversation reads what each director of the project answers for, in that director's own words, and names those in whose subject
   the work sets or changes something. It guessed from their names, and mostly named nobody. Ordinary work (a repair, a test, a small change) names
   nobody. The answer then says who they are, and one message (`agent_send` with `concerns` alone) asks one its word on work already under way. Needs a

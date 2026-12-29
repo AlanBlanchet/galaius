@@ -21,9 +21,11 @@ def home(tmp_path, monkeypatch) -> Path:
     """A home with a working folder of repositories and plain folders, the projects put here from the web, agents' own places."""
     home = tmp_path / "home"
     for folder in ("dev/shop/.git", "dev/shop/dist/js", "dev/shop/node_modules", "dev/shop/vendor/lib/.git", "dev/shop/src", "dev/shop/.worktrees/fix", "dev/notes/old", "dev/group/one/.git", "dev/group/two/.git",
-                   "dev/slice", "perso/site/.git", "perso/blog/.git", "alone/.git", "Documents/taxes", ".galaius/projects/devis/build", ".galaius/out/run/clone/.git", ".cache/pip", ".config/galaius", ".local/share/Trash"):
+                   "dev/slice", "perso/site/.git", "perso/blog/.git", "alone/.git", "Documents/taxes", ".galaius/projects/devis/build", ".galaius/out/run/clone/.git", ".cache/pip", ".config/galaius", ".local/share/Trash/files/shop", "disk/.Trash-1000/files"):
         (home / folder).mkdir(parents=True)
     (home / "dev/slice/.git").write_text("gitdir: ../shop/.git/worktrees/slice\n")
+    (home / ".local/share/Trash/files/a.pdf").touch()
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     (home / "link").symlink_to(home / "dev/shop")
     (home / ".config/galaius/machine.json").write_text(json.dumps({"working_directory": str(home / "dev"), "agent_roots": ["shop"], "token": "x"}))
     monkeypatch.setenv("HOME", str(home))
@@ -51,14 +53,34 @@ def _said(command: str, home: Path, here: str = "dev/shop") -> str | None:
     "# clean up\nrm -rf ~/dev/shop", "echo $(rm -rf ~/dev/shop)", "cat > a.txt <<EOF\nhello\nEOF\nrm -rf ~/dev/shop", "ls 2>/dev/null; rm -rf ~/dev/shop 2>&1 | tail -1", "clean() { rm -rf ~/dev/shop; }; clean",
     # other ways to delete a folder
     "find ~/dev/shop -delete", "find . -mindepth 1 -delete", "find ~/dev/shop -type f -delete", "find ~/dev/shop -exec rm -rf {} +", "find ~/dev -maxdepth 1 -name 'sh*' -exec rm -rf {} \\;", "find ~/dev -maxdepth 1 -mtime +300 | xargs rm -rf",
-    "echo ~/dev/shop | xargs rm -rf", "ls -d ~/dev/shop | xargs -I {} rm -rf {}", "gio trash ~/dev/shop", "trash-put ~/dev/shop", "mv ~/dev/shop TMP/", "mv ~/dev/shop ~/.local/share/Trash/", "mv -t TMP ~/dev/shop",
+    "echo ~/dev/shop | xargs rm -rf", "ls -d ~/dev/shop | xargs -I {} rm -rf {}", "mv ~/dev/shop TMP/", "mv ~/dev/shop ~/.local/share/Trash/", "mv -t TMP ~/dev/shop",
     "python3 -c \"import shutil; shutil.rmtree('dist'); shutil.rmtree('.')\"", "python3 - <<'EOF'\nimport shutil, pathlib\nroot = pathlib.Path.home() / 'dev'\nshutil.rmtree(root / 'shop')\nEOF",
     "node -e \"require('fs').rmSync('../shop', {recursive: true})\"",
 ])
 def test_a_whole_project_the_home_or_a_folder_of_projects_is_refused(home, command):
     said = _said(command, home)
     assert said is not None, "it may run"
-    assert "nothing was deleted" in said and "Ask them first" in said
+    assert "nothing was deleted" in said and "Ask them first" in said and "Once they say yes" in said
+
+
+@pytest.mark.parametrize("command", [
+    "gio trash --empty", "gio trash -f --empty", "trash-empty", "trash-empty 30", "trash-rm '*.pdf'", "gio remove trash:///shop", "rm -rf ~/.local/share/Trash", "rm -rf ~/.local/share/Trash/*", "rm -rf ~/.local/share/Trash/files/shop",
+    "rm ~/.local/share/Trash/files/a.pdf", "cd ~/.local/share/Trash/files && rm -rf *", "find ~/.local/share/Trash -mtime +30 -delete", "rm -rf ~/.local/share", "rm -rf ~/disk/.Trash-1000/files", "mv ~/.local/share/Trash/files/shop TMP/",
+    "python3 -c \"import shutil, os; shutil.rmtree(os.path.expanduser('~/.local/share/Trash/files'))\"",
+])
+def test_nobody_but_the_person_empties_their_trash(home, command):
+    said = _said(command, home)
+    assert said is not None and "Only they empty it" in said
+
+
+@pytest.mark.parametrize("here, offered", [(("gio", "trash-put"), "`gio trash {}`"), (("trash-put",), "`trash-put {}`"), ((), "no trash command")])
+def test_a_refusal_never_outlives_the_persons_yes(home, monkeypatch, here, offered):
+    """Main agent, 2026-12-29: the way through is the trash, which gives the folder back; what the refusal offers is itself free."""
+    monkeypatch.setattr(folder_guard.shutil, "which", lambda name: f"/usr/bin/{name}" if name in here else None)
+    said = _said("rm -rf ~/dev/shop", home)
+    assert offered.format(home / "dev/shop") in said
+    if here:
+        assert _said(offered.format(home / "dev/shop").strip("`"), home) is None
 
 
 @pytest.mark.parametrize("command", [
@@ -68,6 +90,8 @@ def test_a_whole_project_the_home_or_a_folder_of_projects_is_refused(home, comma
     "rm -rf ~/Documents/taxes", "read D; rm -rf $D/*", "source env.sh; rm -rf $BUILD/*", "rm -rf ${BUILD:-dist}/*", "git worktree remove ../slice",
     # nothing recursive, or a link alone
     "rm ~/dev/shop/a.txt", "rm -f *", "rmdir ~/dev/shop", "rm -rf ~/link", "mv ~/dev/shop ~/dev/store", "mv dist TMP/", "mv ~/dev/notes/old ~/dev/shop/",
+    # the trash gives it back, and what comes back from it
+    "gio trash ~/dev/shop", "trash-put ~/dev/shop", "trash ~/dev/shop", "gio trash dist", "gio trash --list", "trash-list", "trash-restore", "mv ~/.local/share/Trash/files/shop ~/dev/back", "gio trash --restore trash:///shop",
     # a clean-up by name, by age
     "find . -name '*.pyc' -delete", "find ~/dev -name node_modules -prune -exec rm -rf {} +", "find ~/dev -name __pycache__ | xargs rm -rf", "find . -type f -mtime +30 -delete", "find dist -delete", "find ~/dev/shop -name dist",
     # words, not a command

@@ -1,5 +1,6 @@
 """The hook every coding agent on this computer runs before a shell command: one that deletes a whole project folder, the
-home folder or a folder holding projects is refused, and the agent told to ask the person first.
+home folder or a folder holding projects is refused, and the agent told to ask the person first, then to use the trash, which gives it back.
+Emptying the trash is refused too: only the person does it.
 
 A guard against a mistake, read from the command's own text, never run. What is inside a project, build outputs, linked
 Git worktrees, temporary folders and anything under a hidden folder (galaius's scratch, caches) pass. A command that
@@ -15,6 +16,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 import tempfile
 import warnings
@@ -25,8 +27,14 @@ from typing import NamedTuple
 #: A command with none of these deletes nothing this hook reads: answered without parsing it.
 MENTIONS = re.compile(r"\brm\b|\bfind\b|\bmv\b|trash|rmtree|rmSync|rm_rf|remove_tree|rmdirSync|removedirs", re.I)
 REFUSAL = ("Refused, nothing was deleted: this command deletes {} of the person you work for ({}). Ask them first, in plain words: which folder, why, and what "
-           "would be lost. Do not reach the same result another way (a script, a move to the trash). What is inside a project, build outputs and your own work "
-           "folders need no question: name those paths.")
+           "would be lost. {} No other way (a script, a move elsewhere), and never hand them the deletion to do. What is inside a project, build outputs and your own "
+           "work folders need no question: name those paths.")
+#: How the deletion is done once the person agreed: by this computer's own trash, which gives it back.
+AGREED = "Once they say yes: `{}`, and tell them it can be brought back from the trash; if it answers that it cannot (some disks have none), nothing is deleted: tell them so."
+TRASHLESS = "Once they say yes, tell them this computer has no trash command (gio, trash-put), so you cannot delete it in a way that can be undone."
+#: Emptying the trash, or taking anything out of it for good.
+EMPTYING = "Refused, nothing was deleted: this deletes for good what is in the trash of the person you work for ({}), where they can still bring it back. Only they empty it: leave it as it is."
+IN_TRASH = "the trash"
 #: Where every program leaves what may go at any time.
 TEMPORARY = ("/tmp", "/var/tmp", "/dev/shm", tempfile.gettempdir())  # noqa: S108 -- read, never written
 #: Folders of one parent a glob or a look at its projects reads at most.
@@ -37,7 +45,10 @@ SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
 PREFIXES = {"sudo": {"-u", "-g", "-h", "-p", "-C", "-T", "-U"}, "doas": {"-u", "-C"}, "env": {"-u", "-C", "-S"}, "nice": {"-n"}, "ionice": {"-c", "-n", "-p"}, "stdbuf": {"-i", "-o", "-e"},
             "timeout": {"-s", "-k", "--signal", "--kill-after"}, "nohup": set(), "setsid": set(), "exec": {"-a"}, "time": {"-f", "-o"}, "command": set(), "builtin": set(), "busybox": set()}
 KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "!", "{"}
-TRASH = {"trash", "trash-put", "gvfs-trash"}
+#: What moves a folder to the trash (free: it can be brought back), in the order it is offered; `gio` takes `trash` first.
+TRASH = ("gio", "trash-put", "trash", "gvfs-trash")
+#: What empties the trash, whole or in part.
+EMPTIES = {"trash-empty", "trash-rm"}
 #: `find`'s tests that keep most of a folder: a deletion behind one of them clears files out of a project, not the project.
 NARROWS = re.compile(r"-(?:i?name|i?path|i?wholename|i?regex|i?lname|[acm](?:time|min)|[acm]?newer.*|size|empty|perm|user|group|links|samefile|inum)$")
 #: What removes a tree in one line of another language, its path read when it is written out.
@@ -212,6 +223,9 @@ class Projects:
         self.home = Path(os.path.realpath(os.path.expanduser("~")))
         self.projects = None if projects is None else Path(os.path.realpath(projects))
         self.temporary = {Path(os.path.realpath(folder)) for folder in TEMPORARY}
+        kept = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+        #: The person's trash in their home; a disk beside it keeps its own (`_trashed`).
+        self.trash = tuple(Path(os.path.realpath(folder)) for folder in (os.path.join(kept, "Trash"), os.path.expanduser("~/.Trash")))
         named: list[Path] = []
         self.working: Path | None = None
         try:
@@ -264,8 +278,15 @@ class Projects:
             if holder is not None:
                 yield from (child for child in self._children(holder) if self.said(child) is not None)
 
+    def trashed(self, path: Path) -> bool:
+        """`path` (a file or a folder) is the trash, in it, or, below the home, a folder holding it: `~/.local/share/Trash`, `/media/disk/.Trash-1000`."""
+        return any(path == trash or trash in path.parents or path in trash.parents and self.home in path.parents and trash.is_dir() for trash in self.trash) \
+            or any(re.fullmatch(r"\.Trash(-\d+)?", part) for part in path.parts)
+
     def said(self, folder: Path) -> str | None:
         """What deleting `folder` (as it resolves) would take from the person, None when it is free to delete."""
+        if self.trashed(folder):
+            return IN_TRASH
         if folder == self.home or folder in self.home.parents:
             return "the home folder"
         if folder in self.named or folder.parent == self.projects:
@@ -365,7 +386,7 @@ class Reader:
         return Path(os.path.realpath(path))
 
     def folders(self, words: Iterable[Word]) -> Iterator[Path]:
-        """Every folder `words` name as what a recursive deletion takes; `folder/*` is the folder."""
+        """Every folder `words` name as what a recursive deletion takes, `folder/*` being the folder, and every file they name in the trash."""
         for word in words:
             for plain, pattern in self.expanded(word):
                 whole = re.fullmatch(r"(.*?)/*\*", pattern, re.S)
@@ -377,7 +398,7 @@ class Reader:
                 else:
                     names = [plain]
                 for name in names:
-                    if (folder := self._at(name)) is not None and folder.is_dir():
+                    if (folder := self._at(name)) is not None and (folder.is_dir() or folder.exists() and self.projects.trashed(folder)):
                         yield folder
 
     # -- commands ------------------------------------------------------------------------------------------------------
@@ -456,8 +477,9 @@ class Reader:
             return self._found(words, said)
         elif program == "xargs":
             return self._piped(words, before)
-        elif program in TRASH or program == "gio" and said[:1] == ["trash"]:
-            return self._first(words if program in TRASH else words[1:])
+        elif program in EMPTIES or program in TRASH and (program != "gio" or "trash" in said) and any(re.fullmatch(r"--empty|-e", text) for text in said) \
+                or program == "gio" and said[:1] == ["remove"] and any(text.startswith("trash:") for text in said):
+            return IN_TRASH, self.projects.trash[0]
         elif program == "mv":
             return self._moved(words, said)
         elif re.fullmatch(r"python[\d.]*|node|perl|ruby|bun|deno", program):
@@ -492,15 +514,16 @@ class Reader:
 
     def _removed(self, words: list[Word], said: list[str]) -> tuple[str, Path] | None:
         operands, options = self._operands(words, said)
-        return self._first(operands) if self._recursive(options) else None
+        found = self._first(operands)   # a file alone is nobody's project, but it may be in the trash
+        return found if self._recursive(options) or found is not None and found[0] == IN_TRASH else None
 
     def _moved(self, words: list[Word], said: list[str]) -> tuple[str, Path] | None:
-        """A move into the trash or a temporary folder: gone at the next clean-up."""
+        """A move by hand into the trash, which does not know where it came from, or into a temporary folder: gone at the next clean-up."""
         operands, _options = self._operands(words, said)
         into = next((words[index + 1] for index, text in enumerate(said[:-1]) if text in ("-t", "--target-directory")), None)
         target, moved = (into, [word for word in operands if word is not into]) if into is not None else (operands[-1], operands[:-1]) if len(operands) > 1 else (None, [])
         place = None if target is None else self._at(self.text(target))
-        if place is None or not ("trash" in str(place).lower() or any(folder == place or folder in place.parents for folder in self.projects.temporary)):
+        if place is None or not (self.projects.trashed(place) or "trash" in str(place).lower() or any(folder == place or folder in place.parents for folder in self.projects.temporary)):
             return None
         return self._first(moved)
 
@@ -516,7 +539,7 @@ class Reader:
         tests = tests if acts is None else tests[:acts]
         names = [tests[index + 1] for index, text in enumerate(tests[:-1]) if text in ("-name", "-iname")]
         for folder in self.folders([word for word, text in zip(words[:start], said) if text not in ("-H", "-L", "-P")] or [(Piece(".", "bare"),)]):
-            if not any(map(NARROWS.match, tests)) and (whole := self.projects.said(folder)) is not None:
+            if (whole := self.projects.said(folder)) is not None and (whole == IN_TRASH or not any(map(NARROWS.match, tests))):
                 return whole, folder
             if trees and (each := self.projects.under(folder, names)) is not None:
                 return "a whole project folder", each
@@ -580,7 +603,13 @@ def _python(code: str) -> list[str]:
 def refusal(command: str, here: str | None, projects: Projects) -> str | None:
     """Why `command`, started in `here`, is refused, as its agent reads it; None when it may run."""
     found = Reader(projects, Path(here) if here else None).refused(command)
-    return None if found is None else REFUSAL.format(*found)
+    if found is None:
+        return None
+    what, folder = found
+    if what == IN_TRASH:
+        return EMPTYING.format(folder)
+    program = next(filter(shutil.which, TRASH), None)
+    return REFUSAL.format(what, folder, TRASHLESS if program is None else AGREED.format(shlex.join([program, *(["trash"] if program == "gio" else []), str(folder)])))
 
 
 def checked(command: str, here: str | None, machine: str, projects: str) -> str | None:
