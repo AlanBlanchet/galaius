@@ -1345,12 +1345,14 @@ _CLAUDE_LINES = [
 ]
 
 
-def test_the_live_mirror_built_from_appended_lines_equals_a_whole_rebuild():
+@pytest.mark.parametrize("piece", [reg.StreamMirror.PIECE, 1, 300], ids=["taken-whole", "a-line-at-a-time", "some-lines-at-a-time"])
+def test_the_live_mirror_built_from_appended_lines_equals_a_whole_rebuild(piece, monkeypatch):
     """The one process mirroring every live run reads only what each raw stream appended
     (`StreamMirror`); a whole re-parse per append was 0.8 s on an 8.7 MB stream. Pieces cut inside a
     line and inside a UTF-8 character, a message arriving mid-run: the mirror must read as `read_events`
     writes it, every step; the record carries the gauge its whole lines fold to as they arrive (Claude's
     window answered before its first turn: a real reply), as a whole read derives it."""
+    monkeypatch.setattr(reg.StreamMirror, "PIECE", piece)
     for run_id in ("lead", "inc", "full"):
         register_run(run_id=run_id, name=run_id, provider="claude", task="t")
     window = (TESTS / "fixtures" / "agents" / "claude_context.jsonl").read_text().splitlines()[0]

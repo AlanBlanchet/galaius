@@ -69,6 +69,9 @@ class SharedServerSettings(BaseModel):
     #: runtime's): about 180 after its imports; two that had served a day of agents held 750 each, and one 1.07 GB after three hours, of the memory
     #: every agent of the computer shares.
     retire_mb: int = 450
+    #: Seconds a server lives at least before it is replaced for its size: what it grew to within minutes of its start its successor grows to as
+    #: well (2026-12-30: 2 GB in half a minute, and a server replaced every minute).
+    renew_seconds: float = 3600.0
     #: Seconds between two looks at the runtime pointer, the clients and the release schedule.
     tick_seconds: float = 1.0
     #: Seconds a connection from the native server stays with nothing asked and nothing held (`REST`), and how long this server then
@@ -363,9 +366,9 @@ class SharedServer:
         return Endpoint(socket=str(self.socket), start=contained(list(sys.orig_argv), shared=True), log=SharedEndpoint.python_of(Runtime.own()).log)
 
     def outgrown(self) -> bool:
-        """Past `retire_mb`, for longer than one takes to start, with nothing here a new client would ask a fresh server for: no
+        """Past `retire_mb`, `renew_seconds` after it started (or last tried), with nothing here a new client would ask a fresh server for: no
         browser session open but the clients' own, no sandbox display."""
-        if time.monotonic() - self.renewed_at < self.settings.start_seconds:
+        if time.monotonic() - self.renewed_at < self.settings.renew_seconds:
             return False
         try:
             pages = int(Path("/proc/self/statm").read_text().split()[1])
@@ -376,7 +379,7 @@ class SharedServer:
 
     def renew(self) -> None:
         """Start a fresh server beside this one, which serves until that one has taken its socket (`replaced`): no client ever
-        waits for it to start. One that never does is tried again after `start_seconds`."""
+        waits for it to start. One that never does is tried again after `renew_seconds`."""
         self.renewed_at = time.monotonic()
         try:
             self.own_endpoint().started()

@@ -3620,7 +3620,12 @@ class StreamMirror:
     mirror bytes — for the one process keeping every live run current (`sole_holder("run-mirror")`).
     `read_events` re-parses and re-dumps the whole transcript on each call: 0.8 s on an 8.7 MB stream,
     paid on every append of every live run. The mirror is appended to only while it still holds what
-    this object last wrote and the new events extend it; anything else rewrites it as `read_events`."""
+    this object last wrote and the new events extend it; anything else rewrites it as `read_events`.
+
+    A stream not read yet is read `PIECE` bytes at a time: taken whole, the logs of the runs at work (353 MB the longest, 2026-12-30)
+    grew the server that mirrors them to 2 GB within half a minute of each of its starts."""
+
+    PIECE: ClassVar[int] = 4 << 20
 
     def __init__(self, run_id: str) -> None:
         self.run_id = run_id
@@ -3635,8 +3640,9 @@ class StreamMirror:
         self.written_stamp: FileStamp | None = None
         self.gauge = ContextGauge()  # what its whole lines' events fold to (`StreamDigest.context`)
 
-    def _appended(self) -> bytes | None:
-        """The raw bytes past `offset`; None when the stream is gone or shorter (rewritten: start over)."""
+    def _appended(self) -> tuple[bytes, bool] | None:
+        """The raw bytes past `offset`, whole lines of about `PIECE` when more follow them (said second), else to the end; None when the
+        stream is gone or shorter (rewritten: start over)."""
         try:
             descriptor = _open_private(raw_events_path(self.run_id), os.O_RDONLY, create=False)
         except OSError:
@@ -3645,7 +3651,21 @@ class StreamMirror:
             if os.fstat(stream.fileno()).st_size < self.offset:
                 return None
             stream.seek(self.offset)
-            return stream.read()
+            data = stream.read(self.PIECE)
+            if len(data) < self.PIECE:
+                return data, False
+            data += stream.readline()   # the line the piece ends in, whole
+            return data, data.endswith(b"\n")
+
+    def _keep(self, complete: bytes, provider, kept: "KeptSession") -> None:
+        """Take in `complete`, the whole lines that follow `offset`."""
+        text = complete.decode(errors="replace")
+        fresh = self._parse(text, self.lines, provider, self.ledger, kept)
+        for event in fresh:
+            self.gauge = self.gauge.model_copy(update=event.gauge_onto(self.gauge))
+        self.parsed += fresh
+        self.offset += len(complete)
+        self.lines += len(stream_lines(text))
 
     def _parse(self, text: str, first: int, provider, ledger: UsageLedger, kept: "KeptSession") -> list[AgentEvent]:
         out = []
@@ -3662,7 +3682,12 @@ class StreamMirror:
     def refresh(self) -> None:
         stored = _read_record(self.run_id)
         provider = PROVIDERS.get(stored.provider) if stored else None
-        data = self._appended() if provider is not None else None
+        kept_session = KeptSession(stored)
+        appended = self._appended() if provider is not None else None
+        while appended is not None and appended[1]:
+            self._keep(appended[0], provider, kept_session)
+            appended = self._appended()
+        data = None if appended is None else appended[0]
         if data is None or (self.offset == 0 and not data.strip()):
             self._reset()
             read_events(self.run_id)  # no raw stream (or a rewritten one): the whole read decides
@@ -3670,14 +3695,8 @@ class StreamMirror:
         # Whole lines only are kept; a newline byte never sits inside a UTF-8 sequence, so decoding up
         # to it splits exactly as decoding the whole file does.
         cut = data.rfind(b"\n") + 1
-        complete, tail = data[:cut].decode(errors="replace"), data[cut:].decode(errors="replace")
-        kept_session = KeptSession(stored)
-        fresh = self._parse(complete, self.lines, provider, self.ledger, kept_session)
-        for event in fresh:
-            self.gauge = self.gauge.model_copy(update=event.gauge_onto(self.gauge))
-        self.parsed += fresh
-        self.offset += cut
-        self.lines += len(stream_lines(complete))
+        self._keep(data[:cut], provider, kept_session)
+        tail = data[cut:].decode(errors="replace")
         # A last line still being written counts as `read_events` counts it, parsed on a copy of the ledger.
         parsed = self.parsed + self._parse(tail, self.lines, provider, self.ledger.model_copy(deep=True), kept_session) if tail else self.parsed
         if stored is not None:

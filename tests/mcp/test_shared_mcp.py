@@ -406,7 +406,7 @@ def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits
     memory its agents were waiting for."""
     monkeypatch.setenv("HOME", str(tmp_path))
     asked_at = time.time()
-    first = serve(endpoint, GALAIUS_SHARED_MCP_RETIRE_MB="1", GALAIUS_SHARED_MCP_START_SECONDS="6", GALAIUS_SHARED_MCP_OUTDATED_SECONDS="1")
+    first = serve(endpoint, GALAIUS_SHARED_MCP_RETIRE_MB="1", GALAIUS_SHARED_MCP_RENEW_SECONDS="6", GALAIUS_SHARED_MCP_OUTDATED_SECONDS="1")
     start = time.time() - asked_at   # what a call would wait for a server to start, on this computer as busy as it is now
     client = Client(endpoint, {"GALAIUS_SESSION_ID": "conversation-a"}, tmp_path)
     try:
