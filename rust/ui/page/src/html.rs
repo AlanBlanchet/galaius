@@ -1,0 +1,158 @@
+//! A description written as HTML.
+
+use galaius_screen::look::Look;
+use galaius_screen::node::{Block, Node, Role, Run};
+use galaius_screen::sign::Sign;
+
+/// `text` where words stand, or inside a quoted attribute.
+pub(crate) fn escape(out: &mut String, text: &str) {
+    for letter in text.chars() {
+        match letter {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(letter),
+        }
+    }
+}
+
+fn attribute(out: &mut String, name: &str, value: &str) {
+    out.push(' ');
+    out.push_str(name);
+    out.push_str("=\"");
+    escape(out, value);
+    out.push('"');
+}
+
+/// The class of `look`, its place in the table (`sheet`).
+fn class(out: &mut String, look: Look) {
+    if look != Look::Plain {
+        out.push_str(" class=l");
+        number(out, look as usize);
+    }
+}
+
+fn number(out: &mut String, number: usize) {
+    if number > 9 {
+        self::number(out, number / 10);
+    }
+    out.push(char::from(b'0' + (number % 10) as u8));
+}
+
+fn element(block: &Block) -> &'static str {
+    match block.role {
+        _ if block.press.is_some() => "button",
+        Role::Plain => "div",
+        Role::Paragraph => "p",
+        Role::Heading(0..=2) => "h2",
+        Role::Heading(3) => "h3",
+        Role::Heading(_) => "h4",
+        Role::List => "ul",
+        Role::Numbered => "ol",
+        Role::Item => "li",
+        Role::Quote => "blockquote",
+        Role::Code => "pre",
+        Role::Table => "table",
+        Role::Line => "tr",
+        Role::HeadCell => "th",
+        Role::Cell => "td",
+    }
+}
+
+fn run(out: &mut String, run: &Run) {
+    let marks = [(run.bold, "b"), (run.slanted, "i"), (run.struck, "s"), (run.code, "code")];
+    if let Some(link) = &run.link {
+        out.push_str("<a target=_blank rel=noopener");
+        attribute(out, "href", link);
+        out.push('>');
+    }
+    for (_, mark) in marks.iter().filter(|(on, _)| *on) {
+        out.extend(["<", mark, ">"]);
+    }
+    escape(out, &run.text);
+    for (_, mark) in marks.iter().rev().filter(|(on, _)| *on) {
+        out.extend(["</", mark, ">"]);
+    }
+    if run.link.is_some() {
+        out.push_str("</a>");
+    }
+}
+
+fn sign(out: &mut String, sign: Sign, look: Look) {
+    out.push_str("<svg viewBox=\"0 0 24 24\" aria-hidden=true");
+    class(out, look);
+    out.push('>');
+    for (path, opaque) in sign.paths() {
+        out.push_str("<path");
+        if *opaque < 100 {
+            out.push_str(" opacity=.");
+            number(out, usize::from(*opaque));
+        }
+        attribute(out, "d", path);
+        out.push_str("/>");
+    }
+    out.push_str("</svg>");
+}
+
+pub fn write(out: &mut String, node: &Node) {
+    match node {
+        Node::Block(block) => write_block(out, block, false),
+        Node::Words(runs) => {
+            out.push_str("<span>");
+            runs.iter().for_each(|one| run(out, one));
+            out.push_str("</span>");
+        }
+        Node::Sign(what, look) => sign(out, *what, *look),
+        Node::Field(field) => {
+            out.push_str("<textarea rows=1");
+            class(out, field.look);
+            attribute(out, "placeholder", &field.hint);
+            attribute(out, "aria-label", &field.hint);
+            out.push_str("></textarea>");
+        }
+    }
+}
+
+/// `marked`: with the number of what it shows, for the page to know it again.
+pub fn write_block(out: &mut String, block: &Block, marked: bool) {
+    let name = element(block);
+    out.extend(["<", name]);
+    class(out, block.look);
+    if let Some(key) = &block.key {
+        attribute(out, "id", key);
+    }
+    if marked {
+        attribute(out, "data-v", &shown(block));
+    }
+    if let Some(press) = &block.press {
+        attribute(out, "data-p", &press.word());
+    }
+    if let Some(called) = block.name {
+        attribute(out, "aria-label", called);
+    }
+    out.push('>');
+    block.kids.iter().for_each(|kid| write(out, kid));
+    out.extend(["</", name, ">"]);
+}
+
+/// What `block` shows, in a few letters.
+pub fn shown(block: &Block) -> String {
+    let (mut mark, mut word) = (block.mark(), String::new());
+    while mark > 0 {
+        word.push(char::from(b"0123456789abcdefghijklmnopqrstuv"[(mark & 31) as usize]));
+        mark >>= 5;
+    }
+    word
+}
+
+/// Rows, each marked.
+pub fn rows(rows: &[Block]) -> String {
+    let mut out = String::new();
+    rows.iter().for_each(|row| write_block(&mut out, row, true));
+    out
+}
+
+#[cfg(test)]
+#[path = "html_test.rs"]
+mod tests;

@@ -1,0 +1,15 @@
+[package]
+name = "galaius-screen"
+version = "0.1.0"
+description = "Each galaius screen described once: what is shown, in which order, how it looks and what a press does. No painter's type in it."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+galaius-ui-core = { path = "../core" }
+pulldown-cmark = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde_json = "1"

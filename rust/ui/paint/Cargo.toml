@@ -1,0 +1,17 @@
+[package]
+name = "galaius-paint"
+version = "0.1.0"
+description = "Paints a described screen (`galaius-screen`) with GPUI, for the installed app."
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "galaius-paint"
+path = "src/main.rs"
+
+[dependencies]
+galaius-screen = { path = "../screen" }
+galaius-ui-core = { path = "../core" }
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+serde_json = "1"

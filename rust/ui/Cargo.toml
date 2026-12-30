@@ -2,7 +2,7 @@
 # release build pinned to its own compiler) never changes with it. Compiler: `rust-toolchain.toml` (GPUI needs 1.100).
 [workspace]
 resolver = "2"
-members = ["core", "pages", "window", "desktop"]
+members = ["core", "page", "pages", "paint", "screen", "window", "desktop"]
 
 [workspace.package]
 edition = "2021"
@@ -20,6 +20,15 @@ strip = true
 inherits = "release"
 opt-level = "s"
 # `trunk` shrinks what it is given and drops the names itself: with them, what fills the download can be read.
+strip = false
+
+# A screen as page elements, in a browser: sent to a phone, so the smallest it can be.
+[profile.page]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 strip = false
 
 # A dependency's debug information made one compiler of the kit take gigabytes: none, for the crates that are not ours.

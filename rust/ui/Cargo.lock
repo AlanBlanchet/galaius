@@ -2398,6 +2398,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "galaius-page"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "galaius-screen",
+ "galaius-ui-core",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "galaius-pages"
 version = "0.1.0"
 dependencies = [
@@ -2406,6 +2421,26 @@ dependencies = [
  "js-sys",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "galaius-paint"
+version = "0.1.0"
+dependencies = [
+ "galaius-screen",
+ "galaius-ui-core",
+ "gpui-kit",
+ "serde_json",
+]
+
+[[package]]
+name = "galaius-screen"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "galaius-ui-core",
+ "pulldown-cmark",
+ "serde_json",
 ]
 
 [[package]]
@@ -6625,6 +6660,17 @@ checksum = "4488a4a36b9a4ba6b9334a32a39971f77c1436ec82c38707bce707699cc3bbcb"
 dependencies = [
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]
