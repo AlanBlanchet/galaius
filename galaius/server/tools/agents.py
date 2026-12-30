@@ -30,7 +30,7 @@ from pydantic import BaseModel, ValidationError, WithJsonSchema
 from galaius.agents import lending, messaging, registry as reg
 from galaius.machine.peer import overflow
 from galaius.agents import agent_queue
-from galaius.agents import call_title
+from galaius.agents.turns import call_title
 from galaius.agents.turns import commands, handback
 from galaius.agents.catalog import community as community_agents
 from galaius.agents.catalog import relations

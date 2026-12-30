@@ -15,7 +15,8 @@ from galaius.agents.catalog import relations
 from galaius.agents.limits.ceiling import leave_for_own_scope
 from galaius.host.processes import Detached
 from galaius.upgrade.store import Runtime, RuntimeStore
-from galaius.agents import call_title, messaging
+from galaius.agents import messaging
+from galaius.agents.turns import call_title
 from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.entries import AgentCatalog

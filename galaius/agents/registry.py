@@ -50,7 +50,7 @@ from galaius.agents.transport.events import (
     CONTEXT_FIELDS, PERSON_SENDER, AgentEvent, SESSION_SENDER_PREFIX, is_session_sender, session_sender, MessageFields, RunCut, TurnOutput, UsageLedger, WakeReply, answered_line, its_work, model_spoke,
     received, stream_lines,
 )
-from galaius.agents.call_title import CallTitle, kept as titles_kept
+from galaius.agents.turns.call_title import CallTitle, kept as titles_kept
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.account.caller import Caller
 from galaius.account.holdings import AccountHoldings

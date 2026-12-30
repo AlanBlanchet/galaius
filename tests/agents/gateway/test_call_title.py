@@ -8,7 +8,8 @@ from galaius_core import AgentRelation, AgentRevisionRef
 from galaius_core.locale import Locale
 
 from galaius.account.app_language import AppLanguage
-from galaius.agents import call_title, messaging, registry as reg, spawn_line
+from galaius.agents import messaging, registry as reg, spawn_line
+from galaius.agents.turns import call_title
 from galaius.agents.policy import Policy
 from galaius.agents.spawn_line import Continued, Spawn
 from galaius.server.tools import agents as tools
