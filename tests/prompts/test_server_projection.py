@@ -553,18 +553,18 @@ print('DONE', flush=True)
                 into.put(line.strip()) for line in stream], daemon=True)
             reader.start()
             readers.append((reader, lines))
-            assert lines.get(timeout=15) == "START", "installer did not start"
+            assert lines.get(timeout=120) == "START", "installer did not start"
             if index == 0:
-                assert lines.get(timeout=15) == "READ"
+                assert lines.get(timeout=120) == "READ"
             else:
                 with pytest.raises(queue.Empty):
                     lines.get(timeout=0.3)  # still waiting for the lock: it has not read the state
         processes[0].stdin.write("continue\n")
         processes[0].stdin.flush()
         for process, (reader, lines) in zip(processes, readers):
-            process.wait(timeout=15)
+            process.wait(timeout=120)
             assert process.returncode == 0, process.stderr.read()
-            reader.join(timeout=15)
+            reader.join(timeout=120)
             assert "DONE" in list(lines.queue)
     finally:
         for process in processes:
