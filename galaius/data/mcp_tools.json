@@ -73,6 +73,12 @@
  },
  {
   "server": "galaius",
+  "name": "decide_for_owner",
+  "category": "agents",
+  "description": "Close a question of taste you asked the owner (`ask_owner`, criticality taste) by taking one of its answers yourself, when the work went on without his answer. His card then says what was decided and lets him change it, instead of still asking him."
+ },
+ {
+  "server": "galaius",
   "name": "download_asset",
   "category": "browser",
   "description": "Download a URL to a local file. Uses the browser session's cookies for authenticated downloads."

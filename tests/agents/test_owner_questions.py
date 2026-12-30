@@ -697,6 +697,62 @@ async def test_a_news_never_makes_him_write_which_picture_he_prefers(folder, new
     assert said.startswith("Told the owner") is told and ("use ask_owner" in said) is not told, said
 
 
+# Owner 2026-12-29: an answer said « Le personnage 2 est choisi » beside a card that still asked him which one he preferred.
+@pytest.mark.asyncio
+async def test_a_choice_its_agent_took_in_his_place_is_written_on_the_question_and_never_asked_again(folder):
+    await _called("ask_owner", **TASTE, options=_styles(folder, 6))
+    (asked,) = reg.get_run("main-1").asking
+
+    said = await _called("decide_for_owner", question=f"question {asked.short}", option=1)
+    again = await _called("ask_owner", **TASTE, options=_styles(folder, 6))
+    twice = await _called("decide_for_owner", question=asked.short, option=2)
+
+    (closed,) = reg.get_run("main-1").settled_questions
+    assert "Decided in his place: « Style 2 »" in said and reg.get_run("main-1").asking == ()
+    assert closed.question == asked and closed.decided == 1 and closed.answer is None
+    assert again.startswith("ERROR: not asked: already asked") and "decided in his place: Style 2" in again, again
+    assert twice.startswith("ERROR: not decided") and "holds no open question" in twice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("asked", "named", "option", "why"), [
+    pytest.param("destructive", None, 0, "is his alone", id="not-his-taste"),
+    pytest.param("taste", None, 6, "has 6 answers", id="no-such-answer"),
+    pytest.param("taste", "0000aaaa", 0, "holds no open question", id="no-such-question"),
+    pytest.param("news", None, 0, "holds no open question", id="a-news"),
+])
+async def test_only_an_open_question_of_his_taste_is_decided_in_his_place(folder, asked, named, option, why):
+    if asked == "taste":
+        await _called("ask_owner", **TASTE, options=_styles(folder, 6))
+    elif asked == "news":
+        assert (await _tell(*CHARTS)).startswith("Told")
+    else:
+        assert (await _ask(asked)).startswith("Asked")
+    (held,) = before = reg.get_run("main-1").asking
+
+    said = await _called("decide_for_owner", question=named or held.short, option=option)
+
+    assert said.startswith("ERROR: not decided") and why in said, said
+    assert reg.get_run("main-1").asking == before and reg.get_run("main-1").settled_questions == ()
+
+
+def test_his_change_of_what_was_decided_reaches_the_run_once(monkeypatch):
+    install_provider(monkeypatch, _Resumable())
+    use_policy(monkeypatch, messaging, agents={"main": "fresh-model"}, reasoning={"main": "high"}, providers={"fake": True})
+    monkeypatch.setattr(agent_queue, "ensure_dispatcher_locked", lambda *args, **kwargs: 1)
+    register_run("main-1", name="main", provider="fake", agent="main", provider_session_id="vendor-main")
+    question = OwnerQuestion(subject="site galaius.ai", question="Quel bleu pour le site ?", options=OPTIONS, recommended=0, criticality="public", reason="ton image", his_taste=True)
+    reg.ask_owner("main-1", question)
+    assert reg.decide_question("main-1", question.short, 0) == question
+    text = question.answer_text(QuestionAnswer(option=1))
+
+    first = messaging.deliver_message("main-1", text, sender=reg.PERSON_SENDER, message_id=question.answer_id)
+    again = messaging.deliver_message("main-1", text, sender=reg.PERSON_SENDER, message_id=question.answer_id)
+
+    assert first.state == "queued" and again.repeated and len(agent_queue.items("main-1")) == 1
+    assert [item.decided for item in reg.get_run("main-1").settled_questions] == [0]   # what its agent took stays on record: his change is his message
+
+
 # A close that makes the work wait for him, in prose only. Owner 2026-12-27, an answer ending « Es-tu d'accord ? » with no card:
 # « je regarde pas toujours le chat. Là ya une question important que je pourrais ne pas voir »; 2026-12-29, a conversation
 # reading « finished » on an answer ending « ton feu vert pour corriger »: « where a user, on a page would think "oh, what do i do now ?" ».

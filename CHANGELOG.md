@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A question of taste an agent went on without no longer keeps asking you beside an answer that says it is chosen: the agent records the answer it took
+  (`decide_for_owner`), so your card can say what was decided and let you change it. Any other question stays yours alone.
 - An answer that ends on a question to you, in its text only, no longer leaves its conversation reading « finished »: as the turn of the agent you talk
   to ends (Claude), its closing message is read once by its own small model; when the work waits for you, the agent is sent back to ask it as a question
   with its context and answers to press, or to go on by itself. Conversations already ended are not read again.
