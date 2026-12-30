@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- An agent whose conversation loaded its tools before a call carried a title starts other agents again: its call goes on, the agent called shows its role
+  alone, and the answer says how to give a title next time. A title given is still checked.
 - An agent that calls another says what that call is for, in six words at most and in the language of your app (`title`, on `agent_spawn`, `galaius
   agents spawn --title`, and a message that gives new work, `galaius agents send --title` included). The name of that work is no longer read off the
   first line of a task written for the agent: a title in another language, with a file's path, an id or code in it, is refused with what to change,

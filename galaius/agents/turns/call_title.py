@@ -55,9 +55,21 @@ def refusal(title: str, language: Locale | None) -> str | None:
     return None
 
 
+def _wanted(language: Locale | None) -> str:
+    """What a title is, as the agent that gave none is told."""
+    return f"{WORDS_MAX} words at most{f', in {NAMES[language]}' if language is not None else ''}, saying what this call is for (no path, id or code)"
+
+
+def next_time() -> str:
+    """What the answer to an agent's call through the tool says when it gave no title: the call went on without one. A CLI keeps a tool as
+    the conversation first loaded it, releases later: an agent's list may show no `title` at all, so its call is never refused for that."""
+    return (f"No title given: the person reads its role's name alone. Next time add title=..., {_wanted(AppLanguage.default().held())}; "
+            "if your tool shows no title field, `galaius agents spawn --title` takes one.")
+
+
 def asked(title: str | None, *, of_agent: bool) -> str:
     """`title` as a call gives it, checked (`refusal`: `ValueError`, its words what to change); "" when the call gives none.
-    `of_agent`: an agent calls, which owes one: left out (None), it is refused. A person at his terminal may leave it out; a
+    `of_agent`: an agent calls at a terminal, which owes one: left out (None), it is refused; through the tool it is told instead (`next_time`). A person at his terminal may leave it out; a
     program starting an agent for a run says it gives none (an empty one), and the role's name stands alone."""
     language = AppLanguage.default().held()
     if title is not None and not title.strip():
@@ -65,8 +77,7 @@ def asked(title: str | None, *, of_agent: bool) -> str:
     if title is None:
         if not of_agent:
             return ""
-        raise ValueError(f"title missing: add one (title=..., --title at a terminal), {WORDS_MAX} words at most{f', in {NAMES[language]}' if language is not None else ''}, "
-                         "saying what this call is for (no path, id or code). The person reads it beside the agent called")
+        raise ValueError(f"title missing: add one (title=..., --title at a terminal), {_wanted(language)}. The person reads it beside the agent called")
     title = " ".join(title.split()) if "\n" not in title.strip() else title.strip()
     if (refused := refusal(title, language)) is not None:
         raise ValueError(refused)
