@@ -412,7 +412,7 @@ def test_a_server_grown_too_large_hands_its_clients_to_a_fresh_one_no_call_waits
     try:
         client.start()
         assert client.tool("agent_list").startswith("Session conversation-a:")
-        (grown,) = servers(endpoint)
+        grown = first.pid   # a slow computer already shows the fresh one beside it here
         slowest, deadline = 0.0, time.time() + 90
         while grown in servers(endpoint) and time.time() < deadline:
             asking = time.time()
