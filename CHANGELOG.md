@@ -10,6 +10,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   a name for you. One you could not read (an address, code, an id, another language, a file with no name) is refused with why.
 - A question says what its pictures ask of you (`ask_owner`, `kind`): pick one, keep several, or accept one thing or have it changed; a news only shows them.
   Pictures that belong to no answer are refused. You can also answer « none of them », or pick one and say what to change, in one answer.
+- An agent whose conversation loaded its tools before a call carried a title starts other agents again: its call goes on, the agent called shows its role
+  alone, and the answer says how to give a title next time. A title given is still checked.
 - An agent that calls another says what that call is for, in six words at most and in the language of your app (`title`, on `agent_spawn`, `galaius
   agents spawn --title`, and a message that gives new work, `galaius agents send --title` included). The name of that work is no longer read off the
   first line of a task written for the agent: a title in another language, with a file's path, an id or code in it, is refused with what to change,

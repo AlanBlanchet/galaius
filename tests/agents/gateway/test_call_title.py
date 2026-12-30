@@ -2,6 +2,7 @@
 guessed from the task. Owner 2026-12-29: « A user still needs to know what is happening, what agents have been called by who for what »."""
 
 import asyncio
+import json
 import uuid
 
 import pytest
@@ -13,6 +14,7 @@ from galaius.agents import messaging, registry as reg, spawn_line
 from galaius.agents.turns import call_title, commands
 from galaius.agents.policy import Policy
 from galaius.agents.spawn_line import Continued, Spawn
+from galaius.data import PackageData
 from galaius.server.tools import agents as tools
 from tests.support import register_run
 
@@ -190,3 +192,40 @@ def test_the_send_command_names_new_work_once_however_often_its_message_is_sent_
         printed = commands.send(MAKER, "more", title=title, **more)
         assert printed.code == 1 and printed.out.startswith("ERROR: ") and words in printed.out
     assert len(sent) == count   # a refused title sends nothing
+
+
+@pytest.mark.parametrize("answer", ["started", "queued", "handed over"])
+def test_an_agent_whose_tool_list_is_older_than_titles_starts_agents_all_the_same(app, idle, tmp_path, monkeypatch, answer):
+    """2026-12-30: a CLI keeps a tool as its conversation first loaded it, so one resumed since the day before had an `agent_spawn` with no
+    `title` and each of its starts was refused for lacking one."""
+    app("fr")
+    schema = next(tool for tool in json.loads(PackageData.read(PackageData.MCP_ANNOUNCEMENT))["lists"]["tools/list"]["tools"] if tool["name"] == "agent_spawn")["inputSchema"]
+    old = {**schema, "properties": {name: kind for name, kind in schema["properties"].items() if name != "title"}}
+    asked = {"task": "Do the next thing", "agent": "maker", "cwd": str(tmp_path), "session_id": "s1"}
+    assert len(old["properties"]) == len(schema["properties"]) - 1 and set(old["required"]) <= asked.keys() <= old["properties"].keys()
+
+    async def launch(provider, task, **fields):
+        return register_run(run_id=OTHER, agent="maker", title=fields.get("title", ""))
+
+    monkeypatch.setattr(tools, "run_agent", launch)
+    monkeypatch.setattr(messaging.Asker, "asking", classmethod(lambda cls: AGENT))
+    monkeypatch.setattr(Spawn, "reach", classmethod(lambda cls, *_, **__: (None, None)))
+    monkeypatch.setattr(Spawn, "naming_refusal", lambda self: None)
+    if answer != "handed over":
+        monkeypatch.setattr(Spawn, "hand_over", lambda self: spawn_line.StartNew())
+        ahead = 2 if answer == "queued" else None
+        monkeypatch.setattr(spawn_line.SpawnLine, "enter", lambda self, spawn: spawn_line.Admission(run_id=OTHER, ahead=ahead, load=spawn_line.Load.model_construct(runs=1, places=1, limit=1, aside=0)))
+        monkeypatch.setattr(tools.overflow, "take", lambda line, admission, spawn: (admission, None))
+        monkeypatch.setattr(spawn_line.SpawnLine, "launch", lambda self, admission, spawn, runner: runner(None, spawn.task, title=spawn.title))
+
+    def call(**more) -> str:
+        content = asyncio.run(tools.mcp.call_tool("agent_spawn", asked | more))
+        return json.dumps(content, default=lambda each: each.model_dump(mode="json"), ensure_ascii=False)
+
+    said = call()
+    assert "ERROR" not in said and {"started": "Started [maker]", "queued": "Queued [maker]", "handed over": MAKER[:8]}[answer] in said, said
+    assert "No title given" in said and "6 words at most, in French" in said and "galaius agents spawn --title" in said
+    if answer != "queued":
+        assert reg.get_run(MAKER if answer == "handed over" else OTHER).title == ""   # its role's name alone
+    assert "No title given" not in call(title="Corriger la page")
+    assert "reads as English" in call(title="Fix the login page")   # one given is still held to the rule

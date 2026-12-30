@@ -310,7 +310,8 @@ class Spawn(BaseModel):
     def titled(title: str | None, asker: messaging.Asker, continues: str | None = None) -> str:
         """The title a call of `asker` gives its task (`call_title.asked`: one that breaks its rule is refused, `ValueError`, with
         what to change). An agent owes one (a run, an agent's own conversation); the person at his terminal, and a program that is
-        neither, may leave it out; a program starting one for a run gives an empty one (`reviews.Ask`). A run taking over from
+        neither, may leave it out; an empty one is none, and never refused: a program starting an agent for a run gives it
+        (`reviews.Ask`), and the tool for a call with none, its caller's list of tools perhaps older than titles. A run taking over from
         `continues` with none given keeps that run's."""
         if not (title or "").strip() and continues is not None and (taken := reg.get_run(continues)) is not None:
             return taken.title

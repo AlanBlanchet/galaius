@@ -326,13 +326,14 @@ async def agent_spawn(
                 permission_mode=permission_mode, profile=profile, agent_ref=agent_ref, delegate=delegate,
                 image_paths=tuple(Path(path) for path in (image_paths or ())), denied_tools=tuple(denied_tools or ()),
                 session_id=owner, continues=continues, for_run=for_run, helper=helper, community=started_from, fresh=fresh, asker=asker,
-                ask=ask, concerns=concerns or (), hard_to_undo=hard_to_undo, project=project, title=(title or "").strip() or None,   # an agent's own call: an empty one is none given
+                ask=ask, concerns=concerns or (), hard_to_undo=hard_to_undo, project=project, title=(title or "").strip(),   # none: the call goes on, told so (`next_time`)
             )
             if (refused := spawn.naming_refusal()) is not None:
                 return f"ERROR: {refused}."
+            untitled = "" if spawn.title or asker.kind not in ("run", "session") else f"\n{await asyncio.to_thread(call_title.next_time)}"
             handover = await asyncio.to_thread(spawn.hand_over)
             if isinstance(handover, Continued):
-                return f"{handover.sentence()}{await asyncio.to_thread(spawn.left_out, handover.run.run_id)}"
+                return f"{handover.sentence()}{await asyncio.to_thread(spawn.left_out, handover.run.run_id)}{untitled}"
             line = SpawnLine.here()
             spawn = spawn.model_copy(update={"beside": handover.why})
             admission = line.enter(spawn)
@@ -345,13 +346,13 @@ async def agent_spawn(
             if admission.ahead is not None:
                 return (f"Queued [{label}]{said} — run_id={admission.run_id}, {admission.sentence()}.{handover.note()}\n"
                         f"It starts by itself once a place frees; agent_events(run_id=\"{admission.run_id}\") says where it stands, "
-                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, admission.run_id, started=False)}")
+                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, admission.run_id, started=False)}{untitled}")
             predecessor = await asyncio.to_thread(spawn.taking_over)
             launched = await line.launch(admission, spawn, run_agent)
             if isinstance(launched, Admission):   # held at launch: it waits in line, said why
                 return (f"Queued [{label}] — run_id={launched.run_id}, {launched.sentence()}.{handover.note()}\n"
                         f"It starts by itself once that clears; agent_events(run_id=\"{launched.run_id}\") says where it stands, "
-                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, launched.run_id, started=False)}")
+                        f"agent_stop takes it out of the line.{await asyncio.to_thread(spawn.left_out, launched.run_id, started=False)}{untitled}")
             handle = launched
             takeover = await asyncio.to_thread(spawn.takeover_sentence, predecessor, handle.run_id)
             takeover = f"{takeover}\n" if takeover else ""
@@ -379,7 +380,7 @@ async def agent_spawn(
             f"reasoning={getattr(handle, 'reasoning', None)}; "
             f"criterion={getattr(handle, 'criterion', None)}{walked}{handover.note()}\n"
             f"{takeover}"
-            f"Watch it with agent_list, or agent_events(run_id=\"{handle.run_id}\").{caveat}{await asyncio.to_thread(spawn.left_out, handle.run_id)}")
+            f"Watch it with agent_list, or agent_events(run_id=\"{handle.run_id}\").{caveat}{await asyncio.to_thread(spawn.left_out, handle.run_id)}{untitled}")
 
 
 @mcp.tool(category="agents")
