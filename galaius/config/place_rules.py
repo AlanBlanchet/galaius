@@ -76,6 +76,9 @@ class PlaceRules(BaseModel):
     light_own_prefixes: tuple[str, ...]
     #: Roles that never wait for a place (`Config.agent_runs_unqueued_roles`' default).
     unqueued_roles: tuple[str, ...]
+    #: Roles that give work out and read what comes back: their runs take no place, whatever their tools (`spawn_line.takes_place`); the memory
+    #: holds them as it holds every run. One waiting behind builders keeps every maker it would start from being asked at all.
+    direction_roles: tuple[str, ...]
     #: `Config.agent_waiting_gap_seconds`' default.
     waiting_gap_seconds: float
     #: How often `agents wait` looks, and how long it waits unless told.

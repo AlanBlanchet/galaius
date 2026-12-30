@@ -74,6 +74,11 @@ impl Place {
         self.text("role").is_some_and(|role| RULES.unqueued_roles.iter().any(|unqueued| unqueued == role))
     }
 
+    /// Of a role that gives work out (`PlaceRules.direction_roles`): the memory alone holds it.
+    pub fn directs(&self) -> bool {
+        self.text("role").is_some_and(|role| RULES.direction_roles.iter().any(|directs| directs == role))
+    }
+
     /// Waiting for a place only (`Place.queued`).
     pub fn queued(&self) -> bool {
         self.waiting() && !self.held()
@@ -176,7 +181,7 @@ pub fn verdict(line: Option<&[Place]>, ready: &Ready, run_id: &str, spawn: bool,
     let its_own = |place: &&Place| place.waiting() && place.0.get("spawn").is_some_and(Value::is_object) == spawn;
     let Some(mine) = line.iter().find(|place| place.run_id() == Some(run_id)).filter(its_own) else { return Verdict::Gone };
     let wake = |wakes: bool| if wakes { Verdict::Wake } else { Verdict::Sleep };
-    if mine.unqueued() && mine.0.get("holds").and_then(Value::as_array).is_none_or(Vec::is_empty) {
+    if (mine.unqueued() || mine.directs()) && mine.0.get("holds").and_then(Value::as_array).is_none_or(Vec::is_empty) {
         return Verdict::Wake;
     }
     if mine.held() {

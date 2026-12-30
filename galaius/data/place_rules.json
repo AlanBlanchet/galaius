@@ -7,6 +7,7 @@
   "light_own_tools": ["conversation_search", "conversation_read"],
   "light_own_prefixes": ["ext__"],
   "unqueued_roles": ["deployer"],
+  "direction_roles": ["production-manager", "commercial-director", "marketing-director", "legal-director"],
   "waiting_gap_seconds": 60.0,
   "wait_interval_seconds": 2.0,
   "wait_default_timeout": 600.0,

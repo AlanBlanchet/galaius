@@ -76,6 +76,9 @@ impl Watch {
         if line::orphan_ahead(line, run_id) {
             return None;
         }
+        if mine.directs() {
+            return gates.0.check(&who);
+        }
         let hold = gates.check(&who)?;
         if first {
             let ids: Vec<&str> = match (hold, gates.1.at_work()) {

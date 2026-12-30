@@ -51,6 +51,7 @@ pub struct PlaceRules {
     pub light_own_tools: Vec<String>,
     pub light_own_prefixes: Vec<String>,
     pub unqueued_roles: Vec<String>,
+    pub direction_roles: Vec<String>,
     pub waiting_gap_seconds: f64,
     pub wait_interval_seconds: f64,
     pub wait_default_timeout: f64,

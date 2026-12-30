@@ -168,8 +168,9 @@ def light(tools: Sequence[str] | None, denied: Sequence[str] = ()) -> bool:
 
 
 def takes_place(run: reg.AgentRun) -> bool:
-    """Whether `run`, at work here, takes a place: every run but a light one (`light`, from the tools its CLI serves it: `AgentRun.served_tools`)."""
-    return not light(run.served_tools, run.denied_tools)
+    """Whether `run`, at work here, takes a place: every run but a light one (`light`, from the tools its CLI serves it: `AgentRun.served_tools`) and
+    one of a role that only gives work out (`PLACE_RULES.direction_roles`)."""
+    return run.agent not in PLACE_RULES.direction_roles and not light(run.served_tools, run.denied_tools)
 
 
 class Spawn(BaseModel):
@@ -749,6 +750,8 @@ class Spawn(BaseModel):
         ranked at start: one not serving exactly its tools records none (`AgentRun.served_tools`) and takes a place from then."""
         if resolved is None:
             return False
+        if resolved[1] in PLACE_RULES.direction_roles:
+            return True
         try:
             return light(tools_of(resolved[0], resolved[1], self.community is not None), self.denied_tools)
         except ModelUnavailable:
@@ -2358,7 +2361,8 @@ class SpawnLine(BaseModel):
                 places[index] = place.model_copy(update={"holds": (), "said": ""})
                 place, index = self._again(places, run_id)
             head = next(other for other in places if other.queued())
-            if place.role not in self.unqueued_roles and not self._judged(places, place, first=head.run_id == run_id):
+            free = place.role in self.unqueued_roles or place.role in PLACE_RULES.direction_roles and self._memory_hold() is None
+            if not free and not self._judged(places, place, first=head.run_id == run_id):
                 return "wait"
             # Its relation asked again as it starts: a run of a role keeping one may have started meanwhile.
             if (refused := place.spawn.relation_refusal([other for other in places if other.run_id != run_id], gone)) is not None:

@@ -117,7 +117,7 @@ pub fn takes_place(run: &RunRecord) -> bool {
     let denied = |tool: &String| run.denied_tools.as_ref().is_some_and(|denied| denied.contains(tool));
     let own = |name: &str| RULES.light_own_tools.iter().any(|light| light == name) || RULES.light_own_prefixes.iter().any(|start| name.starts_with(start));
     let light = |tool: &String| RULES.light_tools.contains(tool) || tool.strip_prefix(&RULES.tool_prefix).is_some_and(own) || denied(tool);
-    !run.served_tools.as_ref().is_some_and(|served| served.iter().all(light))
+    !run.agent.as_ref().is_some_and(|agent| RULES.direction_roles.contains(agent)) && !run.served_tools.as_ref().is_some_and(|served| served.iter().all(light))
 }
 
 /// `SpawnLine._exempt`: never held, so never set aside.
@@ -204,6 +204,7 @@ mod tests {
         assert!(!takes_place(&run(json!({"served_tools": ["Read", "mcp__galaius__ext__a__b"]}))));
         assert!(!takes_place(&run(json!({"served_tools": ["Read", "Bash"], "denied_tools": ["Bash"]}))));
         assert!(!takes_place(&run(json!({"served_tools": []}))), "nothing served");
+        assert!(!takes_place(&run(json!({"agent": "production-manager", "served_tools": null}))), "gives work out, starts none here itself");
         assert!(takes_place(&run(json!({"served_tools": null, "denied_tools": null}))));
     }
 

@@ -403,6 +403,27 @@ def test_an_unqueued_role_never_waits_for_a_place_behind_builders(at_work, start
     owner.wait()
 
 
+def test_a_director_takes_no_place_and_waits_for_none_but_for_memory(at_work, started, monkeypatch):
+    """« I have many agents marked as waiting »: six of fifteen waiting for one of ten places were directors, up to 99 minutes behind builds, and
+    nobody they would have started was even asked."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("directs", agent="production-manager", served_tools=None)
+    first = line.enter(_spawn())
+    assert first.ahead is None                                                               # its place is a maker's
+    at_work("builder", served_tools=None)
+    line.leave(first.run_id)
+    with line.resuming(reg.get_run("directs")) as may:
+        assert may is True
+    monkeypatch.setattr(Spawn, "_role", lambda self: (Policy(), "marketing-director", None))
+    assert line.enter(_spawn()).ahead is None
+    full = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: Hold(cause=MemoryReading(at=1.0, used_percent=90.0, release_percent=80)))
+    held = full.enter(_spawn())
+    assert held.ahead is not None and full._turn(held.run_id) == "wait"
+    monkeypatch.setattr(SpawnLine, "_memory_hold", lambda self: None)
+    assert full._turn(held.run_id) not in ("wait", "gone")                                   # the memory back, the one place still taken
+
+
 READING = ("Read", "Grep", "Glob", "SendMessage", "mcp__galaius__conversation_read", "mcp__galaius__ext__galaius__note_save")
 #: (tools its CLI serves it, None: not limited; denied; takes a place). 2026-11-18: 6 places of 6 taken while 12-15 runs
 #: waited, read-only thinkers among the holders. A place holds back memory; a run that can start no process holds its CLI's.
