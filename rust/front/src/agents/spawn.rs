@@ -7,9 +7,10 @@ use super::ask::{asked, Lost};
 use super::{Computer, Options, Printed, Short, Sure};
 
 /// Each option taken with a value, and the field of `turns.commands.Start` it says.
-const VALUES: [(&str, &str); 11] = [
+const VALUES: [(&str, &str); 12] = [
     ("--task", "task"), ("--provider", "provider"), ("--agent", "agent"), ("--name", "name"), ("--model", "model"), ("--cwd", "cwd"),
     ("--permission-mode", "permission_mode"), ("--delegate", "delegate"), ("--parent-run-id", "parent_run_id"), ("--session-id", "session_id"), ("--for", "for_run"),
+    ("--title", "title"),
 ];
 const CONTINUES: &str = "--continues";
 const SWITCHES: [&str; 3] = ["--fresh", "--single", "--helper"];
@@ -52,9 +53,9 @@ mod tests {
 
     #[test]
     fn the_forms_agents_type_are_taken_and_the_others_left() {
-        let said = Spawn::parse(&["spawn", "--delegate", "ask_tester", "--fresh", "--task", "two words", "--for=abc"]).unwrap();
-        assert_eq!(said.0, json!({"command": "agents spawn", "delegate": "ask_tester", "task": "two words", "for_run": "abc", "fresh": true, "single": false, "helper": false}));
-        assert_eq!(Spawn::parse(&["spawn", "two words", "--delegate=ask_tester", "--fresh", "--for", "abc"]), Some(said));
+        let said = Spawn::parse(&["spawn", "--delegate", "ask_tester", "--fresh", "--task", "two words", "--for=abc", "--title", "its title"]).unwrap();
+        assert_eq!(said.0, json!({"command": "agents spawn", "delegate": "ask_tester", "task": "two words", "for_run": "abc", "title": "its title", "fresh": true, "single": false, "helper": false}));
+        assert_eq!(Spawn::parse(&["spawn", "two words", "--delegate=ask_tester", "--fresh", "--for", "abc", "--title=its title"]), Some(said));
         for left in [&["spawn"][..], &["spawn", "a", "b"], &["spawn", "a", "--task", "b"], &["spawn", "a", "--machine", "auto"], &["spawn", "a", "--cwd", "."], &["spawn", "a", "--no-fresh"], &["spawn", "--task", "- a"], &["spawn", "--help"]] {
             assert_eq!(Spawn::parse(left), None, "{left:?}");
         }

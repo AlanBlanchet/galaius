@@ -852,7 +852,7 @@ def test_a_spawn_from_a_runs_process_never_leaves_its_tree(monkeypatch, capsys, 
             agents_spawn("review it", agent="code-reviewer", parent_run_id="")
         assert refused.value.code == 2 and "caller" in capsys.readouterr().err
     else:
-        assert Spawn.asked(task="review it", cwd=".", agent="code-reviewer", parent_run_id="").parent_run_id is None
+        assert Spawn.asked(task="review it", cwd=".", agent="code-reviewer", parent_run_id="", title="Title").parent_run_id is None
 
 
 def test_the_run_that_takes_a_spawns_task_records_THAT_task(at_work, monkeypatch, tmp_path):
@@ -1710,7 +1710,7 @@ def test_a_run_starts_the_agent_its_server_named_as_having_what_it_lacks(at_work
     free, refused = Spawn.reach(asker, None, None, agent="writer")
     assert (free, refused is None) == (False, starts) and asked == [lead]
     assert Spawn.reach(asker, None, "another-pc", agent="writer")[1] is not None and Spawn.reach(asker, None, None, agent="writer", parent_run_id="other")[1] is not None
-    spawn = Spawn.asked(task="read his notes", cwd=str(tmp_path), agent="writer", session_id="s1", asker=asker)
+    spawn = Spawn.asked(task="read his notes", cwd=str(tmp_path), agent="writer", session_id="s1", asker=asker, title="His notes")
     line = SpawnLine(limit=8, waiting_flag_minutes=5, waiting_gap_seconds=60)
     _no_record_lock_under_the_line(monkeypatch)
     assert spawn.holder == starts and Spawn.model_validate_json(spawn.model_dump_json()).holder == starts, "kept while it waits"

@@ -81,6 +81,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from galaius.agents import messaging
 from galaius.agents import agent_queue
+from galaius.agents.turns import call_title
 from galaius.agents.turns import held_card, parking
 from galaius.agents.turns.deciding import Host
 from galaius.agents.spawn_wait import POLL_SECONDS, YIELDED, published, verdict
@@ -224,6 +225,9 @@ class Spawn(BaseModel):
     fresh: bool = False
     #: Why no agent of its role already in the conversation took it (`StartNew.why`), kept on the record of the run it starts (`AgentRun.beside`).
     beside: str = ""
+    #: What its caller called this work, for the person (`call_title.asked`), kept on the record of the run that takes it, started
+    #: or continued (`AgentRun.title`); "": it gave none.
+    title: str = ""
     #: The person at a terminal hands off across projects on purpose (`galaius agents spawn --cross-project`):
     #: `relations.foreign_project` is not asked.
     cross_project: bool = False
@@ -266,7 +270,7 @@ class Spawn(BaseModel):
                    parent_run_id=run.parent_run_id, session_id=run.session_id, denied_tools=tuple(run.denied_tools), fence=run.fence,
                    continues=run.run_id, relaunches=reg.Relaunch.of(run), community=run.community, asker=cls._parent_asker(run),
                    origin=run.origin, subscription=run.subscription if run.subscription is not None and run.subscription.lent else None,
-                   asked_on=(run.provider, run.subscription_id), own_task=run.own_task)
+                   asked_on=(run.provider, run.subscription_id), own_task=run.own_task, title=run.title)
 
     @staticmethod
     def _parent_asker(run: reg.AgentRun) -> messaging.Asker:
@@ -278,7 +282,7 @@ class Spawn(BaseModel):
 
     @classmethod
     def asked(cls, *, parent_run_id: str | None = None, asker: messaging.Asker | None = None, ask: str | None = None, concerns: Sequence[str] = (),
-              hard_to_undo: HardToUndo | None = None, project: str | None = None, **fields) -> Spawn:
+              hard_to_undo: HardToUndo | None = None, project: str | None = None, title: str | None = None, **fields) -> Spawn:
         """A spawn as its caller asks it: its parent the run asking (`_parent`) unless one is named, its `asker` the one its
         entry read and `reach` judged (`messaging.Asker.asking`, read here when none is handed: a unit `systemd-run`
         started is refused, `ValueError`). A process of a run at work (`reg.ancestor_run`) never starts a run outside its
@@ -286,7 +290,8 @@ class Spawn(BaseModel):
         spawns in 68 transcripts started runs nobody's report reached). The person's terminal, and a queue's process its
         run let go of, descend from no run. A community spawn names no role, no run to take over and no helper: it runs
         as its caller's child (`run.run_agent`). `ask`, `concerns`, `hard_to_undo`: what the directors' thread keeps of the work given to a director, and
-        the others it touches (`Ask.given`), on `project` when the conversation is in several."""
+        the others it touches (`Ask.given`), on `project` when the conversation is in several. `title`: what this call is for, in
+        the person's words (`titled`)."""
         if fields.get("community") is not None and any(fields.get(name) for name in ("agent", "agent_ref", "delegate", "continues", "helper")):
             raise ValueError("a community spawn starts its entry as your child: name no agent, agent_ref, delegate, continues or helper with it")
         asker = asker if asker is not None else messaging.Asker.asking()
@@ -295,11 +300,21 @@ class Spawn(BaseModel):
             raise ValueError(f"run {calling.run_id} asks this spawn: an empty --parent-run-id or a cleared GALAIUS_PARENT_RUN_ID "
                              "would start a run outside its tree, its report reaching no one. Spawn it plainly: it reports "
                              f"to {calling.run_id[:8]}.")
-        spawn = cls(parent_run_id=parent, asker=asker, **fields)._given(ask, concerns, hard_to_undo, project)
+        spawn = cls(parent_run_id=parent, asker=asker, title=cls.titled(title, asker, fields.get("continues")), **fields)._given(ask, concerns, hard_to_undo, project)
         if parent is None or parent != asker.run_id or (found := spawn.relation()) is None or found[1] is not None:
             return spawn
         told = HolderAsks.told(parent, found[0])   # read here once: never under the line's lock
         return spawn.model_copy(update={"holder": told, "fresh": spawn.fresh or told})   # the server knows it by the run that asked: its parent
+
+    @staticmethod
+    def titled(title: str | None, asker: messaging.Asker, continues: str | None = None) -> str:
+        """The title a call of `asker` gives its task (`call_title.asked`: one that breaks its rule is refused, `ValueError`, with
+        what to change). An agent owes one (a run, an agent's own conversation); the person at his terminal, and a program that is
+        neither, may leave it out; a program starting one for a run gives an empty one (`reviews.Ask`). A run taking over from
+        `continues` with none given keeps that run's."""
+        if not (title or "").strip() and continues is not None and (taken := reg.get_run(continues)) is not None:
+            return taken.title
+        return call_title.asked(title, of_agent=asker.kind in ("run", "session"))
 
     def _given(self, ask: str | None, concerns: Sequence[str], hard_to_undo: HardToUndo | None, project: str | None) -> Spawn:
         """This start, its ask written in the directors' thread when it gives a director new work. One handing work on, a community entry's, or
@@ -864,12 +879,13 @@ class Spawn(BaseModel):
             return f"has not read this work ({named or 'none named'}): a first look is another agent's", ""
         return (f"worked on other files than this task's ({named})", "") if about else (None, "the task names no other work")
 
-    def _continued(self, run: reg.AgentRun, delivery: messaging.Delivery, doubt: str = "", *, keeps_one: bool, not_fresh: str = "") -> "Continued":
-        """`run` took this spawn's task as its next turn: its record says THAT task from now on
-        (`registry.task_taken`) — a reader must never be shown the task it was first launched with."""
+    def _continued(self, run: reg.AgentRun, delivery: messaging.Delivery, doubt: str = "", *, keeps_one: bool, not_fresh: str = "", word: str = "") -> "Continued":
+        """`run` took this spawn's task as its next turn: its record says THAT task from now on, under this call's title
+        (`registry.task_taken`) — a reader must never be shown the task it was first launched with. `word`: the id of the
+        message that handed it."""
         if self.ask is not None:
             self.ask.gather(run.run_id, self.asker)
-        return Continued(run=reg.task_taken(run.run_id, self.task) or run, delivery=delivery, doubt=doubt, keeps_one=keeps_one, not_fresh=not_fresh)
+        return Continued(run=reg.task_taken(run.run_id, self.task, self.title, word) or run, delivery=delivery, doubt=doubt, keeps_one=keeps_one, not_fresh=not_fresh)
 
     def hand_over(self, *, sender: str | None = None) -> Continued | StartNew:
         """Where its task goes, by the relation its call runs under (`Policy.relation`; owner 2026-11-03 « we should be able
@@ -911,13 +927,14 @@ class Spawn(BaseModel):
                 misfits[run.run_id], known[run.run_id] = self._fresh_for(run, about, first_look)
         why = [f"{run_id[:8]} {said}" for run_id, said in misfits.items() if said]
         fit = [run for run in peers if misfits[run.run_id] is None]
-        turn, word = agent_queue.MessageTurn(agent_ref=revision), f"{BESIDE}{uuid.uuid4().hex}" if self.yields else None
+        # A titled call names its message: its record keeps the title for it (`AgentRun.titles`).
+        turn, word = agent_queue.MessageTurn(agent_ref=revision), f"{BESIDE}{uuid.uuid4().hex}" if self.yields else uuid.uuid4().hex if self.title else None
         # A fit one at work takes it as its next turn, never another started beside it.
         for run in sorted((run for run in fit if self._busy(run)), key=lambda run: run.started_at or 0, reverse=True):
             delivery = messaging.deliver_message(run.run_id, self._brief(run), only_if_idle=False, turn=turn, sender=sender, message_id=word,
                                                  for_run=self.for_run, across_conversations=across)
             if delivery.state != "error":
-                return self._continued(run, delivery, keeps_one=relation.keeps_one)
+                return self._continued(run, delivery, keeps_one=relation.keeps_one, word=word or "")
             why.append(f"{run.run_id[:8]} {delivery.text.removeprefix('ERROR: ')}")
         fit = [run for run in fit if not self._busy(run)]
         for run in sorted(fit, key=lambda run: (run.parent_run_id == self.parent_run_id, run.finished_at or run.started_at), reverse=True):
@@ -926,7 +943,7 @@ class Spawn(BaseModel):
             refused = delivery.text if delivery.state == "error" else messaging.wait_for_start(delivery)
             if refused is None or messaging.read_by_agent(delivery):
                 reg.take_over_refused(run, parent=self.parent_run_id, at=time.time())  # the launch of its role refused before it
-                return self._continued(run, delivery, doubt=refused or "", keeps_one=relation.keeps_one, not_fresh=known.get(run.run_id, "") if self.fresh else "")
+                return self._continued(run, delivery, doubt=refused or "", keeps_one=relation.keeps_one, not_fresh=known.get(run.run_id, "") if self.fresh else "", word=word or "")
             why.append(f"{run.run_id[:8]} {refused.removeprefix('ERROR: ')}")
         return StartNew(why=f"{role} already here, not continued: {'; '.join(why)}" if peers else "")
 

@@ -295,3 +295,4 @@ def test_an_ask_carries_its_task_as_words_whatever_it_begins_with(task: str) -> 
     argv = turn_reviews.Ask(role="tester", parent="p", cwd="/w", task=task).argv()
     _command, bound, *_ = agents_app.parse_args(argv[argv.index("agents") + 1:], exit_on_error=False, print_error=False)
     assert bound.arguments["task"] == task
+    assert bound.arguments["title"] == ""   # the runtime's own ask says it gives no title: never refused for a missing one

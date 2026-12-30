@@ -309,14 +309,15 @@ def test_the_card_of_the_main_agent_alone_says_what_each_director_answers_for(mo
 def test_a_start_carries_its_ask_to_whichever_run_takes_it(thread, monkeypatch):
     monkeypatch.setattr(Spawn, "naming_refusal", lambda self: None)
     monkeypatch.setattr(Spawn, "_role", lambda self: (_policy(), self.agent, None))
-    spawn = Spawn.asked(task="The whole brief", cwd="/", agent="production-manager", parent_run_id=HEAD, asker=thread.main, ask=SENTENCE, concerns=["finance-director"], hard_to_undo="money")
+    spawn = Spawn.asked(task="The whole brief", cwd="/", agent="production-manager", parent_run_id=HEAD, asker=thread.main, ask=SENTENCE, concerns=["finance-director"], hard_to_undo="money",
+                        title="The quote")
     assert spawn.ask is not None and spawn.ask.hard_to_undo == "money" and spawn.task.startswith("The whole brief\n\n[The directors' thread")
     assert Spawn.model_validate_json(spawn.model_dump_json()).ask == spawn.ask, "kept while it waits in line"
     assert "ask" not in json.loads(Spawn(task="t", cwd="/").model_dump_json()), "an older galaius reads the line"
     spawn._continued(reg.get_run(OWNER), messaging.Delivery(state="queued", text="", run_id=OWNER), keeps_one=True)
     assert [each.parent_run_id for each in thread.started] == [OWNER], "the run already there takes it: those it concerns are asked too"
     with pytest.raises(ValueError, match="ask="):
-        Spawn.asked(task="The whole brief", cwd="/", agent="production-manager", parent_run_id=HEAD, asker=thread.main)
+        Spawn.asked(task="The whole brief", cwd="/", agent="production-manager", parent_run_id=HEAD, asker=thread.main, title="The quote")
 
 
 @pytest.mark.parametrize("mid_turn", [False, True])

@@ -16,6 +16,7 @@ from galaius.agents.limits.ceiling import leave_for_own_scope
 from galaius.host.processes import Detached
 from galaius.upgrade.store import Runtime, RuntimeStore
 from galaius.agents import messaging
+from galaius.agents.turns import call_title
 from galaius.agents import registry as reg
 from galaius.agents.catalog.community import CommunityAgent
 from galaius.agents.catalog.entries import AgentCatalog
@@ -95,8 +96,12 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
                  community: str | None = None,
                  read: Annotated[list[Path] | None, Parameter(name="--read")] = None,
                  ask: str | None = None, concerns: Annotated[list[str] | None, Parameter(name="--concerns")] = None,
-                 hard_to_undo: Annotated[HardToUndo | None, Parameter(name="--hard-to-undo")] = None) -> None:
+                 hard_to_undo: Annotated[HardToUndo | None, Parameter(name="--hard-to-undo")] = None,
+                 title: str | None = None) -> None:
     """Start an agent and print its id as soon as it is on record with its process up, without waiting for it.
+
+    --title "<6 words at most>": what this call is for, as the person reads it beside the agent called, in the language of the person's
+    app, no path, id or code. An agent always gives it (refused otherwise, with what to change); a person at his terminal may leave it out.
 
     --community <entry id> starts the community library's entry (`galaius agents community "<need>"` lists them) as the
     child of the agent run asking, under its control: its role, tools, folder and permission mode, no MCP server.
@@ -183,6 +188,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
         _refuse(error)
     if machine is not None:
         try:
+            call_title.asked(title, of_agent=False)   # a start on another PC carries none yet: checked when given, never owed
             _written, task = Ask.given(asker, load_policy(), agent, task, ask, concerns or (), hard_to_undo, project=project)
         except (ValueError, RuntimeError) as error:
             _refuse(error)
@@ -212,7 +218,7 @@ def agents_spawn(task: str, provider: str | None = None, agent: str | None = Non
             quota_window=quota_window,
             fence=FenceSpec.model_validate_json(fence.read_text()) if fence is not None else None,
             for_run=for_run, single=single, continues=continues, helper=helper, cross_project=cross_project,
-            community=started_from, fresh=fresh, ask=ask, concerns=tuple(concerns or ()), hard_to_undo=hard_to_undo, project=project,
+            community=started_from, fresh=fresh, ask=ask, concerns=tuple(concerns or ()), hard_to_undo=hard_to_undo, project=project, title=title,
         )
         if starts is None:
             return
