@@ -51,12 +51,12 @@ def test_a_process_acts_as_the_run_whose_scope_holds_it_or_an_ancestor(monkeypat
             with pytest.raises(ValueError, match="systemd-run"):
                 messaging.sender_id()
             with pytest.raises(ValueError, match="systemd-run"):
-                Spawn.asked(task="review it", cwd=".", agent="code-reviewer")
+                Spawn.asked(task="review it", cwd=".", agent="code-reviewer", title="Title")
             return
         assert messaging.sender_id() == sender
         if sender == RUN:
             assert asking.environment["GALAIUS_PARENT_RUN_ID"] == RUN
-            assert Spawn.asked(task="review it", cwd=".", agent="code-reviewer").parent_run_id == RUN   # never outside its tree
+            assert Spawn.asked(task="review it", cwd=".", agent="code-reviewer", title="Title").parent_run_id == RUN   # never outside its tree
 
 
 OWN = str(uuid.UUID(int=12 << 96))
@@ -290,7 +290,7 @@ def test_a_process_outside_every_run_asks_as_the_recorded_run_its_variable_names
     with Caller(environment=environment, cwd=".", pid=ASKING).bound():
         asker = messaging.Asker.asking()
         free, refused = Spawn.reach(asker, None, None, agent="backend-engineer")
-        spawn = Spawn.asked(task="build it", cwd=".", agent="backend-engineer", asker=asker)
+        spawn = Spawn.asked(task="build it", cwd=".", agent="backend-engineer", asker=asker, title="Title")
     assert (asker.run_id, asker.role) == asks_as == (spawn.asker.run_id, spawn.asker.role)
     assert (free, refused is None) == (asks_as[0] is None,) * 2 and (free or "your role (critic)" in refused)
     assert {role: _gate(ASKING, role, environment) for role in passes} == passes
