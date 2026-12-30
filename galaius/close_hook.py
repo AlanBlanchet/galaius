@@ -15,6 +15,34 @@ import sys
 from pathlib import Path
 
 CAP = 2
+#: What the CLI's own small model may take to read a coordinator's closing message (`WAITS_CHECK`).
+WAITS_SECONDS = 30
+#: Put to the CLI's small model as a coordinator's turn ends (a `prompt` hook of `Stop`, `$ARGUMENTS` the hook's event): does the
+#: closing message make the work wait for the person? Owner 2026-12-27, on an answer ending « Es-tu d'accord ? »: « je regarde pas
+#: toujours le chat. Là ya une question important que je pourrais ne pas voir »; 2026-12-29, a conversation that read « Terminée » on
+#: « ton feu vert pour corriger »: « where a user, on a page would think "oh, what do i do now ?" ». A turn sent back files its
+#: question itself (`ask_owner`): what the app shows as waiting is always a question an agent asked, never words read in its answer.
+#: Sent back once a turn at most (`stop_hook_active`); a model that does not answer lets the close stand.
+WAITS_CHECK = """You check how one turn of an AI agent ends, in a conversation with the person it works for. The JSON below is the \
+event of that ending; `last_assistant_message` is the agent's closing message, in any language.
+
+$ARGUMENTS
+
+Once this turn ends nothing happens until the person writes again, and the app shows them this conversation as finished, with nothing \
+waiting for them. Only a question card the agent opens with its `ask_owner` tool shows there as waiting for their answer.
+
+Answer {"ok": true} when `stop_hook_active` is true, when there is no closing message, when it is « [no reply] », or when it leaves the \
+person nothing they must do for the work to go on: it gives a result, answers them, says a card or a file was sent, or offers things \
+they may take or leave.
+
+Answer {"ok": false, "reason": "<the reason below, word for word>"} only when the closing message makes the work wait for the person \
+(it asks for an answer, a choice, a go-ahead or an approval before going on) or promises work for later while nothing is said to be at work.
+
+The reason: TURN END CHECK (galaius runtime): your closing message leaves the person something to answer, or work promised that \
+nothing is doing, in prose only. The app shows them this conversation as finished, nothing waiting for them: they may never see it. \
+Do one of these now. What only they can decide: call `ask_owner` with the question, its context in `explanation` and the answers they \
+can press, then end with exactly « [no reply] ». Anything else: decide it yourself, the reversible, conventional option, and do the \
+work now, or dispatch it. If an open card already asks it, or nothing waits on them, end with exactly « [no reply] »."""
 #: What the records' read may take; past it the close stands (the CLI's own limit for this hook is `TIMEOUT` + 15).
 TIMEOUT = 45
 #: A status cell or stamp line saying RUNNING, after a list mark or one label (« 1. », « Stamp: »), never the word inside

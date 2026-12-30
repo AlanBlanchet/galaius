@@ -51,7 +51,7 @@ from galaius.agents.limits.quota import OVERLOADED as _OVERLOADED, POOLS, REFUSA
 from galaius.agents.catalog.profiles import overlay_for
 from galaius.agents.catalog.vocabulary import CLAUDE_VOCABULARY, CODEX_VOCABULARY, VIBE_VOCABULARY, ApprovalIntent, HarnessVocabulary, TouchScope, ThinkingLevel
 from galaius.brief_hook import NOTE as BRIEF_NOTE
-from galaius.close_hook import TIMEOUT as CLOSE_TIMEOUT
+from galaius.close_hook import TIMEOUT as CLOSE_TIMEOUT, WAITS_CHECK, WAITS_SECONDS
 from galaius.isolation.fence import BROWSERS, COMPAT_KEY, EGL_VENDOR, RELAY, FencedCli, RELAY_PORT, Confinement, RelayedServer, SignIn, confinement_refusal, userns_refusal
 from galaius.hooks import folder_guard, guard_argv
 from galaius.inbox_hook import NOTE as INBOX_NOTE
@@ -1278,6 +1278,9 @@ class ClaudeTurnSettings(BaseModel):
     brief_hook: str | None = None
     #: Run as the turn ends (`Stop`): a close saying RUNNING with no run reporting back to it is refused (`galaius.close_hook`).
     close_hook: str | None = None
+    #: Its closing message is read as the turn ends (`Stop`, by the CLI's own small model: `close_hook.WAITS_CHECK`): one that makes
+    #: the work wait for the person is sent back, so its agent files the question (`ask_owner`) or goes on. A coordinator's turns only.
+    waits_check: bool = False
     #: Run before each shell command: one deleting a whole project is refused (`folder_hook`). Not in a fence: galaius's interpreter is out of reach.
     folder_hook: str | None = None
     #: The name a peer session's SendMessage addresses it by (`-n`): `<role>-<short run id>`. Unnamed, the CLI names a session
@@ -1299,7 +1302,9 @@ class ClaudeTurnSettings(BaseModel):
             **({"PreToolUse": [{"matcher": folder_guard.CLAUDE_TOOLS, "hooks": [{"type": "command", "command": self.folder_hook, "timeout": folder_guard.SECONDS}]}]} if self.folder_hook else {}),
             **({"PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": self.inbox_hook}]}]} if self.inbox_hook else {}),
             **({"SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": self.brief_hook}]}]} if self.brief_hook else {}),
-            **({"Stop": [{"hooks": [{"type": "command", "command": self.close_hook, "timeout": CLOSE_TIMEOUT + 15}]}]} if self.close_hook else {}),
+            **({"Stop": [{"hooks": [*([{"type": "command", "command": self.close_hook, "timeout": CLOSE_TIMEOUT + 15}] if self.close_hook else ()),
+                                    *([{"type": "prompt", "prompt": WAITS_CHECK, "timeout": WAITS_SECONDS}] if self.waits_check else ())]}]}
+               if self.close_hook or self.waits_check else {}),
         }
         # Here and not in the environment alone: settings carry an `env` too, and any run may write a settings file. On 2.1.351
         # an `env` given by `--settings` beat the process's. These win over every file, their `env` merged key by key.

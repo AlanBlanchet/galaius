@@ -5,6 +5,7 @@ and closes on the one message of his that carries its answer id (owner 2026-11-0
 import json
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,8 +16,13 @@ from galaius_core import OPEN_MAX, OwnerQuestion, QuestionAnswer, QuestionVerdic
 
 import galaius.server.tools.agents as tools_agents
 from galaius.server import core
+from galaius import close_hook
 from galaius.account.caller import Caller
 from galaius.agents import agent_queue, messaging
+from galaius.agents import run as agent_run
+from galaius.agents.providers import ClaudeCodeProvider, ClaudeTurnSettings
+from galaius.agents.transport.events import NO_REPLY
+from galaius.isolation.fence import FenceSpec
 from galaius.agents import registry as reg
 from galaius.agents.catalog import relations
 from galaius.agents.catalog.connection import CatalogConnectionError
@@ -689,3 +695,58 @@ async def test_a_news_never_makes_him_write_which_picture_he_prefers(folder, new
     _styles(folder, 1)
     said = await _tell("Personnage de ton site" if "sont" in news else "Drawings of your site", news, "OK", "asked_for", explanation=DRAWN["explanation"].replace(" ; tu en choisis un", "") if "sont" in news else TOLD, files=["style-1.png"])
     assert said.startswith("Told the owner") is told and ("use ask_owner" in said) is not told, said
+
+
+# A close that makes the work wait for him, in prose only. Owner 2026-12-27, an answer ending « Es-tu d'accord ? » with no card:
+# « je regarde pas toujours le chat. Là ya une question important que je pourrais ne pas voir »; 2026-12-29, a conversation
+# reading « finished » on an answer ending « ton feu vert pour corriger »: « where a user, on a page would think "oh, what do i do now ?" ».
+
+def _stop_hooks(turn: ClaudeTurnSettings) -> list[dict]:
+    arguments = turn.arguments()
+    return [hook for group in json.loads(arguments[arguments.index("--settings") + 1]).get("hooks", {}).get("Stop", []) for hook in group["hooks"]]
+
+
+@pytest.mark.parametrize(("coordinator", "isolated", "fenced", "read"), [
+    pytest.param(True, False, False, True, id="heads-its-conversation"),
+    pytest.param(True, False, True, True, id="heads-it-in-a-fence"),
+    pytest.param(False, False, False, False, id="launched-by-another-run"),
+    pytest.param(True, True, False, False, id="community-agent"),
+])
+def test_a_close_that_waits_for_him_is_read_as_the_turn_ends_for_the_run_that_may_ask(monkeypatch, tmp_path, coordinator, isolated, fenced, read):
+    """The one run that may ask him (`reg.may_ask`: no run launched it) has its closing message read as each turn ends, by its CLI's
+    own small model, and sent back once when the work waits for him: its agent then files the question. No other run's close is."""
+    monkeypatch.setattr(reg, "active_interpreter", lambda: sys.executable)
+    fence = FenceSpec(working_directory=tmp_path, levels={"work": "write"}, start=tmp_path, state=tmp_path / "state") if fenced else None
+    turn = agent_run.AheadLaunch.turn_arguments(ClaudeCodeProvider(), FIRST, fence, role="main", isolated=isolated, coordinator=coordinator)["turn"]
+    checks = [hook for hook in _stop_hooks(turn) if hook["type"] == "prompt"]
+    assert len(checks) == read
+    assert any(hook["type"] == "command" for hook in _stop_hooks(turn)) is not fenced   # the runtime's own check needs its interpreter
+    for check in checks:
+        assert check["prompt"] == close_hook.WAITS_CHECK and check["timeout"] == close_hook.WAITS_SECONDS
+
+
+def test_a_turn_sent_back_is_told_to_file_the_question_itself_once():
+    """What the reader is asked, and what it sends back: the event of the ending is what it reads, a turn already sent back stands,
+    a silent close stands, and the agent is told to ask with the context and the answers he presses, or to go on by itself."""
+    asked, _, told = close_hook.WAITS_CHECK.partition("The reason: ")
+    assert "$ARGUMENTS" in asked and "last_assistant_message" in asked and "stop_hook_active" in asked and NO_REPLY in asked
+    assert '{"ok": true}' in asked and '{"ok": false, "reason":' in asked
+    for word in ("`ask_owner`", "`explanation`", "answers they can press", "decide it yourself", NO_REPLY):
+        assert word in told, word
+
+
+def test_a_first_turn_and_a_resumed_one_both_know_whether_their_run_heads_its_conversation(monkeypatch, tmp_path):
+    monkeypatch.setattr(reg, "active_interpreter", lambda: sys.executable)
+    for coordinator in (True, False):
+        launch = agent_run.ChildLaunch(provider=ClaudeCodeProvider(), cwd=str(tmp_path), environment={}, arguments={}, meshed=False, role="main", coordinator=coordinator)
+        assert launch.command_arguments(FIRST, FIRST)["turn"].waits_check is coordinator
+
+
+@pytest.mark.parametrize("last", ["J'attends ton feu vert pour corriger, d'abord en preprod.", "Es-tu d'accord ?", "Shall I publish the site?"])
+def test_words_alone_never_make_a_question(last):
+    """A question is one an agent asked (`reg.ask_owner`): nothing reads an ended run's answer to make one, so a version that
+    arrives on a computer full of old conversations raises none, and reading the records again raises none."""
+    register_run(FIRST, name="main", agent="main")
+    reg.save_run(reg.get_run(FIRST).model_copy(update={"last": last, "status": "done", "finished_at": time.time() - 60, "exit_code": 0, "pid": None}))
+    assert [run.asking for run in reg.list_runs() if run.run_id == FIRST] == [()]
+    assert reg.get_run(FIRST).asking == () and not reg.questions_put(FIRST)

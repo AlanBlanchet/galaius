@@ -6,6 +6,9 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- An answer that ends on a question to you, in its text only, no longer leaves its conversation reading « finished »: as the turn of the agent you talk
+  to ends (Claude), its closing message is read once by its own small model; when the work waits for you, the agent is sent back to ask it as a question
+  with its context and answers to press, or to go on by itself. Conversations already ended are not read again.
 - The installed app brings back a page stuck in a script of its own (Linux), after a minute without an answer; a page that is only slow is left alone, and so is
   one holding words you typed that it does not keep.
 - The guard against deleting a whole project stays in every Claude settings file it was put in: a second link on the same computer took it out of the first.
