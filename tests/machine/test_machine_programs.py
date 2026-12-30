@@ -253,13 +253,15 @@ def test_a_subscription_signed_out_while_its_program_installs_waits_for_the_inst
     claude = stand_in_claude(tmp_path, opens=False, prints=True)
     monkeypatch.setattr(AgentPrograms, "_status", lambda self, provider, environment: LoginStatus(signed_in=False))
     monkeypatch.setattr(AgentPrograms, "poll_seconds", 0.1)
-    monkeypatch.setattr(AgentPrograms, "_install", lambda self, provider, key: (self._update(key, step="installing"), time.sleep(0.5)))
+    seen = threading.Event()  # the install lasts until it was read installing: a loaded PC's first state read outlasts any fixed pause
+    monkeypatch.setattr(AgentPrograms, "_install", lambda self, provider, key: (self._update(key, step="installing"), seen.wait(30), time.sleep(0.5)))
     monkeypatch.setattr(type(PROVIDERS["claude"]), "available", lambda self: False)
     monkeypatch.setattr(type(PROVIDERS["claude"]), "executable", lambda self: str(claude))
     jobs = AgentPrograms(environment={"PATH": "/usr/bin:/bin"}, log_path=tmp_path / "agent-programs.log")
     subscription = UUID(int=43)
     jobs.install("claude", subscription)
     signing(jobs, lambda state: any(item.subscription_id == subscription and item.step == "installing" for item in jobs.states()))
+    seen.set()
     assert jobs.sign_out("claude", subscription).step == "signed_out"
     assert not any(item.subscription_id == subscription for item in jobs.states())
 

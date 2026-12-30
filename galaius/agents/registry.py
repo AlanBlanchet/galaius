@@ -2638,10 +2638,18 @@ def already_put(put: OwnerQuestion | SettledQuestion) -> str:
     if not isinstance(put, SettledQuestion):
         return (f"already asked in this conversation and still waiting for him: « {question.question} ». Never ask it again, and do not "
                 "do what it asks before he answers: keep working on the rest; his answer reaches you as his message")
+    if put.decided is not None:
+        return (f"already asked in this conversation and decided in his place: {earlier_label(put)}. His card says so and lets him change it: "
+                "never ask it again; a change of his reaches you as his message")
     if put.answer is None:
         return (f"already asked in this conversation and withdrawn, he did not answer: « {question.question} ». Never ask it again, and do not "
                 "do what it asked: decide without him, on a path that needs none")
     return f"already asked and answered in this conversation: {put.answer}. Act on that answer"
+
+
+def earlier_label(put: SettledQuestion) -> str:
+    """The answer the agent took for `put` in his place, as its card words it."""
+    return put.question.answers[put.decided].label if put.decided is not None else ""
 
 
 def _shows_more(question: OwnerQuestion, put: OwnerQuestion | SettledQuestion) -> bool:
@@ -2709,6 +2717,27 @@ def settle_question_locked(run_id: str, question: OwnerQuestion, answer: str | N
     settled = [*run.settled_questions, SettledQuestion(question=question, answer=answer)][-SETTLED_QUESTIONS_MAX:]
     _merge_record_locked(run_id, {"asking": [held.model_dump(mode="json") for held in run.asking if held != question],
                                   "settled_questions": [item.model_dump(mode="json") for item in settled]})
+
+
+def decide_question(run_id: str, question_id: str, option: int) -> OwnerQuestion:
+    """Close the question `question_id` (its id, or its short name) run `run_id` still holds on the answer `option` its agent takes in his
+    place: its record says which (`SettledQuestion.decided`), so his card says what was decided and lets him change it, instead of
+    asking on. Only a question of his taste: any other is his alone, and stays open. Owner 2026-12-29: an agent wrote « Le personnage 2 est
+    choisi » beside a card that still asked him which one he preferred. Raises QuestionRefused; the question as it was asked."""
+    with record_lock(run_id):
+        run = get_run(run_id)
+        held = next((question for question in run.asking if not question.news and question_id in (question.id, question.short)), None) if run is not None else None
+        if held is None:
+            raise QuestionRefused(f"run {run_id!r} holds no open question {question_id!r}: he answered it, or it was closed already")
+        if not held.his_taste:
+            raise QuestionRefused(f"« {held.question} » is his alone ({held.criticality}): its act stays not done until he answers. Keep working on what does not depend on it")
+        if not 0 <= option < len(held.answers):
+            raise QuestionRefused(f"this question has {len(held.answers)} answers: option is the place of the one you took, from 0")
+        settled = [*run.settled_questions, SettledQuestion(question=held, decided=option)][-SETTLED_QUESTIONS_MAX:]
+        if _merge_record_locked(run_id, {"asking": [other.model_dump(mode="json") for other in run.asking if other != held],
+                                         "settled_questions": [item.model_dump(mode="json") for item in settled]}) is None:
+            raise QuestionRefused(f"run {run_id!r}'s record could not be written")
+    return held
 
 
 def withdraw_question(run_id: str, question_id: str) -> None:

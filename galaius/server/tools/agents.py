@@ -777,6 +777,35 @@ async def ask_owner(subject: str, question: str, options: list[AskedOption], rec
     return await asyncio.to_thread(_ask, subject, question, options, recommended, criticality, reason, explanation or None, link, tuple(files or ()))
 
 
+def _decide(question: str, option: int) -> str:
+    """`decide_for_owner`'s record write: what the agent reads back, a refusal included (`_ask`'s asker)."""
+    if (run_id := messaging.asking_run()) is None:
+        return "ERROR: this is the owner's own conversation: no card of yours waits on him."
+    try:
+        closed = reg.decide_question(run_id, question.strip().removeprefix("question").strip(), option)
+    except reg.QuestionRefused as refused:
+        return f"ERROR: not decided: {refused}."
+    return (f"Decided in his place: « {closed.answers[option].label} » for « {closed.question} ». His card now says so and lets him change it; "
+            "a change of his reaches you as his message opening « [question " + closed.short + "] ». Go on with that answer.")
+
+
+@mcp.tool(category="agents")
+@instrumented
+async def decide_for_owner(question: str, option: int) -> str:
+    """Close a question of taste you asked the owner (`ask_owner`, criticality taste) by taking one of its answers yourself, when the work
+    went on without his answer. His card then says what was decided and lets him change it, instead of still asking him.
+
+    Call it BEFORE you write that something he was asked is chosen: words in your answer change no card, and he would be left with a
+    question that looks open beside an answer that says it is settled. Only a question of what he prefers (a look, a drawing, a name, a
+    text): any other question is his alone, its act stays not done until he answers, and this is refused. If he changes it, his answer
+    reaches you later as a message from him; act on it then.
+
+    question: the short id `ask_owner` gave you (« question ab12cd34 »).
+    option: the answer you took, 0-based, among the question's own.
+    """
+    return await asyncio.to_thread(_decide, question, option)
+
+
 #: The three reasons a news may reach the owner for (owner 2026-12-24: « Make sure to only communicate important things »), and what each
 #: one is: a call naming none is refused with these words, so its agent rewrites it or says nothing.
 NEWS_REASONS = {

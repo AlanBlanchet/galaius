@@ -10,6 +10,11 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   `galaius agents spawn --title` and a message that gives new work). The name of that work is no longer read off the first line of a task written
   for the agent: a title in another language, with a file's path, an id or code in it, is refused with what to change, and a call with none
   shows the agent's role alone. Each call keeps its own title when the same agent is called again.
+- A question of taste an agent went on without no longer keeps asking you beside an answer that says it is chosen: the agent records the answer it took
+  (`decide_for_owner`), so your card can say what was decided and let you change it. Any other question stays yours alone.
+- An answer that ends on a question to you, in its text only, no longer leaves its conversation reading « finished »: as the turn of the agent you talk
+  to ends (Claude), its closing message is read once by its own small model; when the work waits for you, the agent is sent back to ask it as a question
+  with its context and answers to press, or to go on by itself. Conversations already ended are not read again.
 - The installed app brings back a page stuck in a script of its own (Linux), after a minute without an answer; a page that is only slow is left alone, and so is
   one holding words you typed that it does not keep.
 - The guard against deleting a whole project stays in every Claude settings file it was put in: a second link on the same computer took it out of the first.

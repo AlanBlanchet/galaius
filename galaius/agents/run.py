@@ -1182,7 +1182,7 @@ class AheadLaunch(BaseModel):
 
     @staticmethod
     def turn_arguments(provider: AgentProvider, run_id: str, fence: FenceSpec | None, *, role: str | None,
-                       isolated: bool = False, unloaded: tuple[str, ...] = ()) -> dict[str, ClaudeTurnSettings]:
+                       isolated: bool = False, unloaded: tuple[str, ...] = (), coordinator: bool = False) -> dict[str, ClaudeTurnSettings]:
         """What each turn of agent run `run_id` playing `role` runs under where `provider` takes it (`takes_turn_settings`): the
         name peers message it by, its role then the id `galaius agents list` prints (`app-engineer-2b3c4d5e`: unique on the
         machine; a peer naming only the role gets each running one back to pick from) and its Bash output (its conversation compacts where Claude Code's own default puts it); the messages sent to it while it works where it reads them
@@ -1191,13 +1191,15 @@ class AheadLaunch(BaseModel):
         except inside a `fence`, where the run's record and galaius's interpreter are out of reach (its home is empty). `isolated`:
         a community agent's (`ClaudeTurnSettings.isolated`), named `community-<short id>` so no peer takes it for its caller's role.
         `unloaded`: the rules files it must not load (`ClaudeTurnSettings.unloaded`, `unloaded_rules`). A `bare` fence's
-        folders its file tools are refused (`FenceSpec.refused`)."""
+        folders its file tools are refused (`FenceSpec.refused`). `coordinator`: no run launched it, so it is the one that may ask the
+        person (`registry.may_ask`): a close that makes the work wait for them is sent back (`ClaudeTurnSettings.waits_check`), in a fence too."""
         if not provider.takes_turn_settings:
             return {}
         return {"turn": ClaudeTurnSettings(bash_output_chars=config.claude_bash_output_chars,
                                      inbox_hook=agent_queue.inbox_hook(run_id) if provider.reads_mid_turn else None,
                                      brief_hook=None if fence else reg.brief_hook(run_id),
                                      close_hook=None if fence else reg.close_hook(run_id), folder_hook=None if fence else folder_hook(), isolated=isolated, unloaded=unloaded,
+                                     waits_check=coordinator and not isolated,
                                      refused=() if fence is None else fence.refused(),
                                      name=f"{'community' if isolated else role or 'agent'}-{reg.short_id(run_id)}")}
 
@@ -1277,6 +1279,8 @@ class ChildLaunch(AheadLaunch):
     isolated: bool = False
     #: The rules files it must not load (`ClaudeTurnSettings.unloaded`).
     unloaded: tuple[str, ...] = ()
+    #: No run launched it (`ClaudeTurnSettings.waits_check`).
+    coordinator: bool = False
 
     #: The run id launches are compared under (`key`).
     _ANY_RUN: ClassVar[str] = str(uuid.UUID(int=0))
@@ -1289,7 +1293,7 @@ class ChildLaunch(AheadLaunch):
     def command_arguments(self, run_id: str, session: str) -> dict[str, object]:
         arguments = {**self.arguments, "run_id": session, "environment": self.env(run_id),
                      "mcp_config": mesh_config(run_id=run_id, role=self.role, fence=self.fence) if self.meshed else None}
-        return arguments | self.turn_arguments(self.provider, run_id, self.fence, role=self.role, isolated=self.isolated, unloaded=self.unloaded)
+        return arguments | self.turn_arguments(self.provider, run_id, self.fence, role=self.role, isolated=self.isolated, unloaded=self.unloaded, coordinator=self.coordinator)
 
     async def launch(self, run_id: str, session: str, task: str) -> asyncio.subprocess.Process:
         """Run `run_id`'s child doing `task` (as vendor session `session`): handed on its stdin as to a child started
@@ -1383,7 +1387,7 @@ class ResumeLaunch(AheadLaunch):
             if mesh_handed(provider, environment, mesh=run.mesh_enabled or grants_galaius(tools), alone=decides or run.community is not None) else None,
             coarse_accepted=coarse_accepted, base_url=routed.get("OPENAI_BASE_URL"),
             **AheadLaunch.turn_arguments(provider, run.run_id, run.fence, role=run.agent,
-                                         isolated=run.community is not None,
+                                         isolated=run.community is not None, coordinator=run.parent_run_id is None,
                                          unloaded=_unloaded_rules(catalog, None if run.community else run.agent, provider, env)),
         )
         env.update(provider.effort_environment(reasoning))
@@ -2499,7 +2503,7 @@ async def run_agent(
             provider=candidate_provider, cwd=cwd, environment=env, arguments=command_kwargs, meshed=handed, fence=candidate_fence,
             role=None if community else agent,
             given=not community and agent in policy.gateway.given_roles,
-            isolated=community is not None,
+            isolated=community is not None, coordinator=parent is None,
             unloaded=_unloaded_rules(policy.catalog, None if community else agent, candidate_provider, env),
             sender=reg.AgentRun(run_id="", provider=candidate_provider.name, name=label, cwd=cwd, parent_run_id=parent, community=community, origin=origin,
                                 session_id=reg.resolve_session_id(parent_run_id=parent)).sender,
