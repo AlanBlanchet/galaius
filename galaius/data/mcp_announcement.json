@@ -775,32 +775,23 @@
     },
     {
      "name": "ask_owner",
-     "description": "Put ONE critical question to the owner without waiting: it shows as a card in his conversation with one-tap\nanswers and notifies his devices; you keep working, and his pick reaches you later as a message from him.\n\nOnly a conversation's coordinator may ask (a sub-agent sends its question to its coordinator with agent_send and keeps\nworking), and only when the fork is critical — `criticality` one of: destructive (cannot be taken back), prod\n(touches production), public (publishes to an audience he does not control), credential (needs one he holds),\nnew_access (opens an access that does not exist yet), spend_past_cap (spends past his cap). Every other fork you\ndecide yourself: the reversible, conventional option, said in one line. Never about your own work (a test, a guard, a copy,\na check, a tool): that is yours, and no test ever writes in his files or accounts. Never what this conversation already\nasked him, answered or not: you get his answer, or his silence, back.\n\nA card he does not answer decides nothing, its act stays not done: never run the recommended option on his files, mail,\nmoney, accounts, prod or anything public.\n\nHe reads it cold, maybe on his phone, with none of your context: write in the language he writes to you (French when\nhe writes French), plain words, no internal ids (run, commit, question ids), no agent or role names he did not choose.\nA question missing its subject or an option's cost, not ending with « ? », longer than 30 words, in two languages,\ncarrying an id, or telling a time estimate, a day (« tomorrow », « by Monday ») or an hour (his own meeting's aside), is refused; then it is read cold, and refused with what to change when he could not answer it.\n\nsubject: what it is about, named as he knows it: the file, screen, server, account or amount it acts on.\nquestion: one line ending with « ? ».\noptions: 2 to 4, each {label, consequence: what happens for him if he picks it (shown under the label, one short line), cost: money, or\n    what he has to do, « rien » when nothing}; shown A, B, C, D. His own words (« Autre ») always follow them.\nrecommended: the option you would take, 0-based.\nreason: one line, why this cannot be decided without him.",
+     "description": "Put ONE critical question to the owner without waiting: it shows as a card in his conversation with one-tap\nanswers and notifies his devices; you keep working, and his pick reaches you later as a message from him.\n\nOnly a conversation's coordinator may ask (a sub-agent sends its question to its coordinator with agent_send and keeps\nworking), and only when the fork is critical — `criticality` one of: destructive (cannot be taken back), prod\n(touches production), public (publishes to an audience he does not control), credential (needs one he holds),\nnew_access (opens an access that does not exist yet), spend_past_cap (spends past his cap), taste (which look, drawing, name or text HE\nprefers of what he asked you to make: nobody else can say). Every other fork you\ndecide yourself: the reversible, conventional option, said in one line. Never about your own work (a test, a guard, a copy,\na check, a tool): that is yours, and no test ever writes in his files or accounts. Never what this conversation already\nasked him, answered or not: you get his answer, or his silence, back.\n\nA card he does not answer decides nothing, its act stays not done: never run the recommended option on his files, mail,\nmoney, accounts, prod or anything public.\n\nHe reads it cold, maybe on his phone, with none of your context: write in the language he writes to you (French when\nhe writes French), plain words, no internal ids (run, commit, question ids), no agent or role names he did not choose.\nA question missing its subject or an option's cost, not ending with « ? », longer than 30 words, in two languages,\ncarrying an id, or telling a time estimate, a day (« tomorrow », « by Monday ») or an hour (his own meeting's aside), is refused; then it is read cold, and refused with what to change when he could not answer it.\n\nsubject: what it is about, named as he knows it: the file, screen, server, account or amount it acts on.\nquestion: one line ending with « ? ».\noptions: 2 to 4 (up to 8 when each has a picture), each {label, consequence: what happens for him if he picks it (shown under the label, one\n    short line), cost: money, or what he has to do, « rien » when nothing, picture: the image that IS this choice, its path in your working\n    folder}. A choice among images: one option per image, each with its own picture, never one board of all: he presses the image he prefers\n    and writes nothing. His own words (« Autre ») always follow them.\nrecommended: the option you would take, 0-based, among the first four.\nreason: one line, why this cannot be decided without him.\nexplanation: required, the context, read on the card under the question: which request of his this comes from, what the thing is, what he\n    needs to know to choose. Everyday words, short paragraphs; a call without it is refused.\nfiles: what he must SEE to choose, shown on the card: the pictures, the drawings, the document, the table of prices (up to 20, by path in your\n    working folder). A question that speaks of a picture, a design, a video or a document and shows none is refused.\nlink: the https page that shows it, instead of files or beside them.",
      "inputSchema": {
       "$defs": {
-       "QuestionOption": {
-        "description": "One answer he can tap: what it is, what happens for him when he picks it, and what that costs him.",
+       "AskedOption": {
+        "description": "One answer as its agent gives it: a `QuestionOption`, its picture still a path. `ask_owner` says what each is.",
         "properties": {
          "label": {
-          "maxLength": 60,
-          "minLength": 1,
-          "pattern": "^[^\\r\\n]*$",
           "title": "Label",
           "type": "string"
          },
          "consequence": {
-          "maxLength": 160,
-          "minLength": 1,
-          "pattern": "^[^\\r\\n]*$",
           "title": "Consequence",
           "type": "string"
          },
          "cost": {
           "anyOf": [
            {
-            "maxLength": 80,
-            "minLength": 1,
-            "pattern": "^[^\\r\\n]*$",
             "type": "string"
            },
            {
@@ -809,13 +800,25 @@
           ],
           "default": null,
           "title": "Cost"
+         },
+         "picture": {
+          "anyOf": [
+           {
+            "type": "string"
+           },
+           {
+            "type": "null"
+           }
+          ],
+          "default": null,
+          "title": "Picture"
          }
         },
         "required": [
          "label",
          "consequence"
         ],
-        "title": "QuestionOption",
+        "title": "AskedOption",
         "type": "object"
        }
       },
@@ -830,7 +833,7 @@
        },
        "options": {
         "items": {
-         "$ref": "#/$defs/QuestionOption"
+         "$ref": "#/$defs/AskedOption"
         },
         "title": "Options",
         "type": "array"
@@ -840,20 +843,60 @@
         "type": "integer"
        },
        "criticality": {
-        "enum": [
-         "destructive",
-         "prod",
-         "public",
-         "credential",
-         "new_access",
-         "spend_past_cap"
+        "anyOf": [
+         {
+          "enum": [
+           "destructive",
+           "prod",
+           "public",
+           "credential",
+           "new_access",
+           "spend_past_cap"
+          ],
+          "type": "string"
+         },
+         {
+          "const": "taste",
+          "type": "string"
+         }
         ],
-        "title": "Criticality",
-        "type": "string"
+        "title": "Criticality"
        },
        "reason": {
         "title": "Reason",
         "type": "string"
+       },
+       "explanation": {
+        "default": "",
+        "title": "Explanation",
+        "type": "string"
+       },
+       "link": {
+        "anyOf": [
+         {
+          "type": "string"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Link"
+       },
+       "files": {
+        "anyOf": [
+         {
+          "items": {
+           "type": "string"
+          },
+          "type": "array"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "default": null,
+        "title": "Files"
        }
       },
       "required": [
@@ -886,7 +929,7 @@
     },
     {
      "name": "tell_owner",
-     "description": "Tell the owner ONE important thing without asking him anything, and only for one of three reasons (`reason`): an act or a\ndecision only he can give, a real risk or loss for him, a result he asked to receive. Anything else is no news, whoever made\nit: something is live, fixed, finished or under way, what is left to do, an idea, a finding that changes nothing for him.\nIt shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he wants, from any of\nthem, and his words reach you later as a message from him. In a Galaius conversation the answer is already there: no card for\nit; in an editor conversation, which he does not read, a result he asked for is told here too. No time estimate, day nor hour\n(his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with\nagent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.\n\nsubject: what it is about, a few words he knows (« coût des critiques visuels »).\nnews: one line, the news itself.\nwhy: one line, what it changes for him, and what he has to do or that he has nothing to do.\nreason: only_he_can (an act or a decision nobody else can give), risk (he may lose or has lost money, data, privacy, or something\n    he uses broke), asked_for (the document or the answer he asked to receive). None fits: do not tell him.\nlink: an https address to open, if any: the page itself, never the app's bare address (refused).\nexplanation: the same news for someone who saw nothing of your work, read on its page under the line (his devices ring with the line\n    alone): what it is about, what it changes for him, what he has to do (or that he has nothing to do). Short paragraphs, everyday\n    words, each thing named and explained the first time. Give one unless the line says it all.\nfiles: what he reads with it, opened beside your words: a PDF, a picture, a sheet (up to 20, 100 MiB each), each by its path in your\n    working folder, whole or relative. He gets each as it is now. Never a hidden file, a credential store, a link, nor a file\n    naming or holding a secret: one refused, nothing is told. The same news again passes only with a file or an explanation it\n    did not have, and takes the place of the first.",
+     "description": "Tell the owner ONE important thing without asking him anything, and only for one of three reasons (`reason`): an act or a\ndecision only he can give, a real risk or loss for him, a result he asked to receive. Anything else is no news, whoever made\nit: something of ours is live, fixed or under way, what is left to do, an idea, a finding that changes nothing for him.\nA thing he asked for that is finished (a document, designs, a video, a report) ALWAYS comes here, its files with it, the turn it is\nfinished, in every conversation: he does not look for it in the chat nor in the agents' own conversations. Still being checked: sent\nall the same, saying so. Stopped by him: what was made until then is sent once.\nIt shows as a card in his conversation, rings his bell, his phone and his chats; he may answer whenever he wants, from any of\nthem, and his words reach you later as a message from him. A question he just asked in a Galaius\nconversation, answered in words alone, needs no card; in an editor conversation, which he does not read, it does. No time estimate, day nor hour\n(his own meeting's aside): refused. Only a conversation's coordinator tells him (a sub-agent sends it to its coordinator with\nagent_send). Same words as ask_owner: his language, plain, no internal ids, no agent or role names.\n\nsubject: what it is about, a few words he knows (« coût des critiques visuels »).\nnews: one line, the news itself.\nwhy: one line, what it changes for him, and what he has to do or that he has nothing to do.\nreason: only_he_can (an act or a decision nobody else can give), risk (he may lose or has lost money, data, privacy, or something\n    he uses broke), asked_for (the finished thing or the answer he asked to receive). None fits: do not tell him.\nlink: an https address to open, if any: the page itself, never the app's bare address (refused).\nexplanation: the same news for someone who saw nothing of your work, read on its page under the line (his devices ring with the line\n    alone): what it is about, what it changes for him, what he has to do (or that he has nothing to do). Short paragraphs, everyday\n    words, each thing named and explained the first time. Required: a news without its context is refused.\nfiles: what he reads with it, opened beside your words: a PDF, a picture, a sheet (up to 20, 100 MiB each), each by its path in your\n    working folder, whole or relative. He gets each as it is now. Never a hidden file, a credential store, a link, nor a file\n    naming or holding a secret: one refused, nothing is told. The same news again passes only with a file or an explanation it\n    did not have, and takes the place of the first.",
      "inputSchema": {
       "properties": {
        "subject": {

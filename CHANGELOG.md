@@ -6,10 +6,27 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- The installed app brings back a page stuck in a script of its own (Linux), after a minute without an answer; a page that is only slow is left alone, and so is
+  one holding words you typed that it does not keep.
+- The guard against deleting a whole project stays in every Claude settings file it was put in: a second link on the same computer took it out of the first.
+  A shell command that names no deletion no longer waits for it.
+- A choice among pictures is made by pressing one: an agent that shows you drawings to choose from puts each one as an answer (`ask_owner(criticality="taste")`,
+  up to eight, each option with its `picture`), and a message that would make you write a number is refused.
+- A thing you asked for that is finished (a document, designs, a video, a report) reaches you as a card with its files, in every conversation, even while
+  a colleague still checks it. Agents were told that the chat was enough, and that « finished » was no news.
 - The installed app never stays an empty window: when the page's own process ends, the page comes back by itself where you were (Linux). One that keeps
   ending is said, with a press to try again. The files its processes may hold open are raised, which a page left open for days had used up.
 - A card about agents that wait comes only when you can do something about it: a usage limit reached, or no model to run them. Agents waiting for a
   place or for memory start again by themselves, and your agents' list says who waits.
+- An agent's answer always reaches the conversation that asked for it. A conversation could stay silent though the agents it waited on had finished:
+  an answer was held for as long as an agent its writer had asked something earlier still worked, and one whose end was written a few seconds late was
+  never handed at all. An answer to a new question now goes at once, and what its writer concludes later goes too. Every five minutes, any answer
+  still owed to a conversation you talk to is handed to it, however long ago it ended, each one once. One too old to wake an agent is written in the
+  log and said in that agent's conversation.
+- A computer's link no longer risks ending when it writes what held it. After 10 s without an answer it writes every thread's stack to a file; the
+  Python tool that wrote them reads threads while they run, and could end the program there with a memory fault: the computer then read as offline
+  until its service started again. A thread of galaius's own writes the same stacks now, safely, with the date of each stall. One held by a program
+  part that lets no thread run is written as that part ends.
 - An agent no longer deletes a whole project by a shell command, whichever program it runs on (Claude Code, Codex, a model on your key), in your
   editor's Claude Code sessions too. A command that deletes a project's folder, the home folder or a folder holding projects is refused: the agent asks
   you first, and once you agree it uses the trash, which gives the folder back. It never empties the trash. What is inside a project, build outputs,

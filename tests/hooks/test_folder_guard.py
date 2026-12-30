@@ -4,6 +4,7 @@ here on a made-up home; nothing is ever run."""
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from galaius import server as srv
-from galaius.hooks import folder_guard
+from galaius.hooks import folder_guard, guard_argv
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the guard reads a POSIX shell's commands")
 
@@ -119,6 +120,32 @@ def test_the_hook_answers_as_its_agent_reads_it(home, event, refused):
     done = subprocess.run([sys.executable, "-I", "-S", folder_guard.__file__, str(home / ".config/galaius/machine.json"), str(home / ".galaius/projects")], input=json.dumps(event), capture_output=True, text=True, env=dict(os.environ), timeout=30)
     assert (done.returncode, done.stderr, bool(done.stdout)) == (0, "", refused)
     assert not refused or "a whole project folder" in json.loads(done.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows runs the guard itself each time")
+@pytest.mark.parametrize("command, started", [
+    ("rm -rf x", True), ("ls\nrm -rf x", True), ("ls\t&&rm x", True), ("a&&rm\nb", True), ("RM x", True), ("(find . -delete)", True), ("mv a b", True), ("python -c 'shutil.rmtree(x)'", True), ("gio Trash x", True), ("/bin/rm", True),
+    ("ls -la", False), ("git commit -m 'form, terms, finding, mvn'", False), ("npm run confirm", False), ("", False),
+])
+@pytest.mark.parametrize("written", [json.dumps, lambda event: json.dumps(event).replace("&", "\\u0026")], ids=["plain", "html-safe"])
+def test_python_starts_only_for_a_command_naming_a_deletion(tmp_path, command, started, written):
+    """Every command of every agent runs this hook: Python's start is paid by those naming a deletion alone, and none of these is passed over."""
+    script = tmp_path / "guard.py"
+    script.write_text("import sys; print(sys.stdin.read())")
+    event = written({"permission_mode": "bypassPermissions", "transcript_path": "/srv/x/confirm.jsonl", "tool_input": {"command": command}})
+    done = subprocess.run(guard_argv(sys.executable, str(script)), input=event, capture_output=True, text=True, timeout=30)
+    assert (done.returncode, done.stderr, done.stdout.strip()) == (0, "", event if started else "")
+    assert started or not folder_guard.MENTIONS.search(command)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows runs the guard itself each time")
+def test_a_computer_without_grep_still_has_the_guard(tmp_path, monkeypatch):
+    for name in ("sh", "cat"):
+        (tmp_path / name).symlink_to(shutil.which(name))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    script = tmp_path / "guard.py"
+    script.write_text("print('asked')")
+    assert subprocess.run(guard_argv(sys.executable, str(script)), input="{}", capture_output=True, text=True, timeout=30).stdout == "asked\n"
 
 
 @pytest.mark.parametrize("command", ["rm -rf {}", "cd {} && rm -rf ."])

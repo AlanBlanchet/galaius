@@ -16,12 +16,12 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from galaius_core import StopActor
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from galaius.hooks import folder_guard, folder_places, script_argv, session_stop as session_stop_hook
+from galaius.hooks import folder_guard, folder_places, guard_argv, script_argv, session_stop as session_stop_hook
 from galaius.agents.providers import PROVIDERS
 from galaius.host.paths import UserPaths
 from galaius.host.private_files import PRIVATE_FILES
@@ -37,12 +37,15 @@ SETTINGS_OK: tuple[Rewrite, ...] = ("written", "unchanged")
 
 
 class HookInstall(BaseModel):
-    """When our hook went into which settings file: a session started before `at` runs without it, and leaving the
-    account edits `settings` — the file the install edited, whatever `CLAUDE_CONFIG_DIR` the leaving shell has."""
+    """When our hook went into which settings file, by which link of this computer: a session started before `at` runs
+    without it, and leaving the account edits `settings` — the file the install edited, whatever `CLAUDE_CONFIG_DIR` the
+    leaving shell has. One file each: two links here (one per account's configuration folder) each keep their own."""
 
     model_config = ConfigDict(frozen=True)
     at: float
     settings: Path
+    #: The configuration folder of the link that installed it; None in the one record earlier releases kept for all.
+    link: Path | None = None
 
 
 class SessionStops:
@@ -80,8 +83,16 @@ class SessionStops:
 
     @property
     def _installed(self) -> Path:
-        """Never `*.json`: every `*.json` beside it is a stop (the shell pre-check, `session_stop_hook.sweep`)."""
-        return self.folder / "installed.record"
+        """This settings file's own record. Never `*.json`: every `*.json` beside it is a stop (the shell pre-check, `session_stop_hook.sweep`)."""
+        return self.folder / f"installed-{uuid5(NAMESPACE_URL, str(self.settings))}.record"
+
+    def _records(self) -> dict[Path, HookInstall]:
+        """Every install recorded here, by its file (`installed.record`: the only one, before each settings file had its own)."""
+        found: dict[Path, HookInstall] = {}
+        for path in sorted(self.folder.glob("installed*.record")):
+            with contextlib.suppress(OSError, ValidationError):
+                found[path] = HookInstall.model_validate_json(path.read_bytes())
+        return found
 
     def ask(self, session: UUID, by: StopActor | None) -> None:
         """Stop `session` at its next tool call, and any turn it starts by itself after that, until he
@@ -108,7 +119,7 @@ class SessionStops:
 
     def folders_hook(self) -> dict[str, object]:
         """The hook run before a session's own shell command (never what he types in a terminal)."""
-        line = script_argv(str(self.python), str(self.folders_script), *folder_places())
+        line = guard_argv(str(self.python), str(self.folders_script))
         said = {"command": line[0], "args": line[1:]} if sys.platform == "win32" else {"command": shlex.join(line)}
         return {"type": "command", **said, "timeout": folder_guard.SECONDS}
 
@@ -171,10 +182,8 @@ class SessionStops:
         return bool(current) and not current.get("disableAllHooks") and self.script.is_file() and self.folders_script.is_file() and self._held(current.get("hooks"), exact=True)
 
     def _record(self) -> HookInstall | None:
-        try:
-            return HookInstall.model_validate_json(self._installed.read_bytes())
-        except (OSError, ValidationError):
-            return None
+        records = self._records()
+        return records.get(self._installed) or next((record for record in records.values() if record.settings == self.settings), None)
 
     def installed_at(self) -> float | None:
         """When this hook went into the settings: a session started before then runs without it."""
@@ -201,13 +210,17 @@ class SessionStops:
 
             if (done := self._rewrite(add)) not in SETTINGS_OK:
                 return done
-            if (record := self._record()) is not None and record.settings != self.settings:
-                # Settings moved (CLAUDE_CONFIG_DIR changed): the hook leaves the ones it was in. Ones it cannot edit
-                # keep a hook running this folder's script, so no stop is lost there.
-                with contextlib.suppress(OSError):
-                    self._at(record.settings)._rewrite(self._drop)
-            if record is None or not had or record.settings != self.settings:
-                PRIVATE_FILES.replace_text(self._installed, HookInstall(at=time.time(), settings=self.settings).model_dump_json())
+            record, link = self._record(), UserPaths.config()
+            kept = HookInstall(at=time.time() if record is None or not had else record.at, settings=self.settings, link=link)
+            PRIVATE_FILES.replace_text(self._installed, kept.model_dump_json())
+            for path, other in self._records().items():
+                # This link's settings moved (its CLAUDE_CONFIG_DIR changed): the hook leaves the ones it was in. Ones it cannot
+                # edit keep a hook running this folder's script, so no stop is lost there. Another link's are never touched.
+                if path != self._installed and other.settings != self.settings and other.link == link:
+                    with contextlib.suppress(OSError):
+                        self._at(other.settings)._rewrite(self._drop)
+                if path != self._installed and (other.settings == self.settings or other.link == link):
+                    path.unlink(missing_ok=True)
             return done
         except OSError:
             return "unwritable"
@@ -226,13 +239,15 @@ class SessionStops:
         return SessionStops(folder=self.folder, settings=settings, python=self.python)
 
     def uninstall(self) -> Rewrite:
-        """Our hook out of the settings it went into (every other hook and setting kept), the stops and the script
-        gone. A session open now keeps the hook it started with until he reopens it: finding no script, it exits 0."""
-        record = self._record()
+        """Our hook out of the settings this link put it in (every other hook and setting kept); the stops and the scripts gone
+        with the last link here. A session open now keeps the hook it started with until he reopens it: finding no script, it exits 0."""
+        link, records = UserPaths.config(), self._records()
+        mine = {path: record for path, record in records.items() if record.link in (link, None)}
         try:
-            done = (self if record is None else self._at(record.settings))._rewrite(self._drop)
-            for path in [*self.folder.glob("*.json"), self._installed, self.script, self.folders_script, self.trace] if self.folder.is_dir() else ():
+            outcomes = [self._at(settings)._rewrite(self._drop) for settings in {record.settings: None for record in mine.values()} or ({} if records else {self.settings: None})]
+            last = len(mine) == len(records) and self.folder.is_dir()
+            for path in [*mine, *([*self.folder.glob("*.json"), self.script, self.folders_script, self.trace] if last else ())]:
                 path.unlink(missing_ok=True)
         except OSError:
             return "unwritable"
-        return done
+        return next((done for done in outcomes if done not in SETTINGS_OK), "written" if "written" in outcomes else "unchanged")

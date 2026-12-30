@@ -1,6 +1,7 @@
 """What the person opens of a thing an agent puts to him, besides its one line: an explanation, a link, files. Checked and kept by the one
 code here, whatever the thing is: a news (`tell_owner`), a step only he can do (`galaius agents page`)."""
 
+import re
 from collections.abc import Iterable
 from typing import Self
 from urllib.parse import urlsplit
@@ -44,6 +45,48 @@ def _bare(link: str) -> bool:
 def said_wrong(error: ValidationError, whole: str) -> tuple[str, ...]:
     """What is wrong with each field, by its name (`whole`: with none in particular)."""
     return tuple(f"{'.'.join(map(str, problem['loc'])) or whole}: {problem['msg']}" for problem in error.errors())
+
+
+#: Fewer words than this explain nothing to someone who saw none of the work.
+CONTEXT_WORDS = 12
+#: What is judged by looking at it: a card that speaks of one shows it.
+_LOOKED_AT = re.compile(r"(?i)\b(?:images?(?! (?:docker|disque|système|disk|iso)\b)|pictures?|photos?|planches?|maquettes?|mock-?ups?|visuels?|dessins?|drawings?|"
+                        r"croquis|sketch(?:es)?|illustrations?|affiches?|posters?|logos?|ic[oô]nes?|icons?|personnages?|characters?|captures? d['’]écran|screenshots?|"
+                        r"vid[ée]os?|animations?|th[èe]mes?|palettes?|polices? de caract[èe]res?|fonts?|chartes? graphiques?|bandes? dessin[ée]es?)\b|"
+                        r"\b[\w-]+\.(?:png|jpe?g|webp|gif|svg|pdf|mp4|mov|webm|glb|pptx?|docx?|xlsx?)\b")
+
+
+def without_context(explanation: str | None, words: str, link: str | None, files: Iterable[str]) -> tuple[str, ...]:
+    """Why he could not understand a card from the card alone (owner 2026-12-29, asked to pick among six drawings the card did not show: « il
+    faut un contexte », « aucune image donc je peux pas savoir »). `words`: what its line and its answers say."""
+    problems = ()
+    if len((explanation or "").split()) < CONTEXT_WORDS:
+        problems += (f"explanation: the context, {CONTEXT_WORDS} words at least, for someone who saw nothing of your work: which request of his this comes from, what the thing is, "
+                     "what each answer or this result changes for him",)
+    if link is None and not tuple(files) and (seen := _LOOKED_AT.search(words)):
+        problems += (f"files: it speaks of « {seen.group()} » and he sees none on it: attach it (each choice as he will tell them apart), or give the https page that shows it",)
+    return problems
+
+
+_PICTURE = re.compile(r"(?i)\.(?:png|jpe?g|webp|gif|svg|avif)$")
+#: A news that asks him to say which one he prefers.
+_PICKS = re.compile(r"(?i)\b(?:lequel|laquelle|lesquel(?:le)?s)\b.{0,30}\b(?:pr[ée]f[èe]re|veux|voulez|choisi|pla[iî]t|garde)|"
+                    r"\b(?:dis|dites|donne|donnez|indique|r[ée]ponds?|r[ée]pondez|[ée]cris)\b.{0,30}\b(?:num[ée]ro|lequel|laquelle|celui|celle)\b|\bchoisis(?:sez)?\b|"
+                    r"\b(?:tell me|say|answer with|reply with|write)\b.{0,25}\b(?:which|number|the one)\b|\b(?:you |to )?(?:pick|choose)\b.{0,20}\b(?:one|which|number)\b|"
+                    r"\bwhich (?:one )?(?:do|would|did) you (?:prefer|want|like)\b")
+
+
+def is_picture(path: str) -> bool:
+    return _PICTURE.search(path) is not None
+
+
+def picks_by_hand(words: str, files: Iterable[str]) -> tuple[str, ...]:
+    """Why a news is the question it asks: shown pictures, he would have to write which one he prefers (owner 2026-12-29: « s'il y a un choix à
+    faire à partir d'une image, je dois manuellement écrire laquelle je préfère »)."""
+    if not any(map(is_picture, files)) or not (asked := _PICKS.search(words)):
+        return ()
+    return (f"« {asked.group()} »: he would have to write his choice: use ask_owner, criticality « taste », one option per picture with its own `picture`, "
+            "so he presses the one he prefers",)
 
 
 def page_problems(link: str | None, files: Iterable[str], thing: str) -> tuple[str, ...]:

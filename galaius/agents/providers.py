@@ -53,7 +53,7 @@ from galaius.agents.catalog.vocabulary import CLAUDE_VOCABULARY, CODEX_VOCABULAR
 from galaius.brief_hook import NOTE as BRIEF_NOTE
 from galaius.close_hook import TIMEOUT as CLOSE_TIMEOUT
 from galaius.isolation.fence import BROWSERS, COMPAT_KEY, EGL_VENDOR, RELAY, FencedCli, RELAY_PORT, Confinement, RelayedServer, SignIn, confinement_refusal, userns_refusal
-from galaius.hooks import folder_guard, folder_places, script_argv
+from galaius.hooks import folder_guard, guard_argv
 from galaius.inbox_hook import NOTE as INBOX_NOTE
 from galaius.host.processes import ask_process, run_isolated_process, shell_entries
 from galaius.host.windowless import console_python
@@ -1256,7 +1256,7 @@ CLAUDE_CHANNEL_PLUGINS: tuple[str, ...] = tuple(f"{name}@claude-plugins-official
 def folder_hook() -> str:
     """The command every agent program here runs before a shell command, so none deletes a whole project (`galaius.hooks.folder_guard`)."""
     from galaius.upgrade.store import active_interpreter  # noqa: PLC0415 -- the runtimes' store stays out of every CLI start
-    argv = script_argv(active_interpreter(), folder_guard.__file__, *folder_places())
+    argv = guard_argv(active_interpreter(), folder_guard.__file__)
     return subprocess.list2cmdline(argv) if sys.platform == "win32" else shlex.join(argv)
 
 
