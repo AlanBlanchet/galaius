@@ -29,6 +29,8 @@ import { agentLabel, conversationTitle, roleOf } from "../team/roster";
 import { voiceOf } from "../view/statusLanguage";
 import { lastObservedAt } from "../team/teamState";
 import { describeScope, projectFor } from "../workspace/workspaceScope";
+import { pageAgain } from "../view/pageAgain";
+import { saysAlive } from "../view/pageAlive";
 
 export class WorkplacePanel {
   private static current: WorkplacePanel | undefined;
@@ -56,6 +58,8 @@ export class WorkplacePanel {
     private readonly store?: vscode.Memento,
   ) {
     this.panel.onDidDispose(() => this.dispose());
+    // Its page stopped (pageAlive.ts): this panel is closed and another opened in its place.
+    pageAgain(this.panel, () => this.panel.dispose(), () => WorkplacePanel.show(this.log, this.store), this.log);
     // One column for galaius's surfaces: a new one joins the group its siblings already
     // hold rather than opening yet another beside your code.
     claimColumn("workplace", this.panel.viewColumn);
@@ -450,9 +454,9 @@ export class WorkplacePanel {
     const rows = this.railOf(frame);
     if (!await turn()) return;
     try {
-      this.panel.webview.html = renderWorkplace(state, nonce(), this.log, {
+      this.panel.webview.html = saysAlive(renderWorkplace(state, nonce(), this.log, {
         style: railStyle(), body: this.rosterHtml(rows), script: railScript(),
-      });
+      }));
       this.mounted = true;
       // Straight after a rebuild, or the engine sits on the shell's snapshot until the next
       // registry write — which on a quiet team is minutes of a still picture.

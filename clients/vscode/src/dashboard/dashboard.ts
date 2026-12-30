@@ -39,6 +39,8 @@ import { bareModelName, shortCompetence } from "../competence/competence";
 import { CompetenceStore } from "../competence/competenceStore";
 import { billingPresentation } from "../billing/billingPresentation";
 import { refreshToolSettings, saveToolSetting, type ToolSettingsView } from "../workspace/toolSettings.ts";
+import { pageAgain } from "../view/pageAgain";
+import { saysAlive } from "../view/pageAlive";
 import { serverWorkspaceConfigured } from "../workspace/workspaceState.ts";
 import {
   readUsageLog,
@@ -181,7 +183,11 @@ export class DashboardPanel {
       releaseColumn("dashboard");
       DashboardPanel.instance = undefined;
     });
-    panel.webview.html = this.getHtml();
+    // Its page stopped (pageAlive.ts): this panel is closed and another opened in its place.
+    pageAgain(panel, () => panel.dispose(), () => {
+      DashboardPanel.createOrShow(extensionUri, keyManager, modelsData, benchmarksData, emitter, conversationCatalog);
+    });
+    panel.webview.html = saysAlive(this.getHtml());
     setTimeout(() => this.refresh(), 500);
     this.startWatching();
   }
@@ -1243,7 +1249,7 @@ export class DashboardPanel {
    *  (dashboard.ts, extension.ts) still need a window reload. */
   reload(): void {
     if (this.disposed) return;
-    this.panel.webview.html = this.getHtml(); // re-fetch assets; the webview's "ready" → refresh()
+    this.panel.webview.html = saysAlive(this.getHtml()); // re-fetch assets; the webview's "ready" → refresh()
   }
 
   private getHtml(): string {
