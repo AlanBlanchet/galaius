@@ -6,7 +6,7 @@ use galaius_ui_core::api::FILE_BYTES;
 use galaius_ui_core::platform::{Here, Pending, Platform};
 use gpui_kit::prelude::*;
 use gpui_kit::{canvas, px, AnyElement, App, Pixels, ScrollHandle};
-use wasm_bindgen::prelude::Closure;
+use wasm_bindgen::prelude::{wasm_bindgen, Closure};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, ClipboardEvent, DragEvent, File, FileList, HtmlCanvasElement, HtmlInputElement, HtmlMediaElement, Url};
@@ -75,6 +75,43 @@ impl Playing {
 
 pub struct Tab;
 
+#[wasm_bindgen(inline_js = "export function onCardLost(lost) {
+  const asked = globalThis.GPUAdapter?.prototype, ask = asked?.requestDevice;
+  if (ask) asked.requestDevice = async function (...said) {
+    const device = await ask.apply(this, said);
+    device.lost.then(({ reason }) => { if (reason !== 'destroyed') lost(); });
+    return device;
+  };
+  addEventListener('webglcontextlost', () => lost(), true);
+}")]
+extern "C" {
+    #[wasm_bindgen(js_name = onCardLost)]
+    fn on_card_lost(lost: &Closure<dyn Fn()>);
+}
+
+/// When the page last began again because its graphics card was gone (ms since the epoch).
+const LOST: &str = "galaius:card-lost";
+/// Lost again sooner than this, the card does not hold: the page says so instead of beginning again.
+const HOLDS: f64 = 60_000.0;
+
+/// The browser takes the graphics card back (its memory full, its driver begun again): nothing is drawn from then on, so the
+/// page begins again.
+fn watch() {
+    let lost = Closure::<dyn Fn()>::new(|| {
+        let Some(window) = web_sys::window() else { return };
+        let (now, kept) = (js_sys::Date::now(), window.session_storage().ok().flatten());
+        let last = kept.as_ref().and_then(|kept| kept.get_item(LOST).ok().flatten()).and_then(|at| at.parse::<f64>().ok());
+        if last.is_some_and(|last| now - last < HOLDS) {
+            return Tab::undrawn();
+        }
+        let _ = kept.map(|kept| kept.set_item(LOST, &now.to_string()));
+        let _ = window.location().reload();
+    });
+    on_card_lost(&lost);
+    // It listens as long as the page lives.
+    lost.forget();
+}
+
 /// A file, its bytes as its page reads them.
 fn coming(file: File) -> Coming {
     // Asked now: a page reads a file it was given only while the event lasts.
@@ -110,21 +147,24 @@ impl Shell for Tab {
         if let Some(root) = page().and_then(|page| page.document_element()) {
             let _ = root.set_attribute("lang", Here::default().language().tag());
         }
-        if webgl() {
-            return true;
-        }
+        watch();
+        // WebGPU is asked first: a WebGL surface made only to know whether there is one held the page 3.5 s before its first
+        // picture (2026-12-30).
         let Some(gpu) = gpu() else {
-            Self::undrawn();
-            return false;
+            let drawn = webgl();
+            if !drawn {
+                Self::undrawn();
+            }
+            return drawn;
         };
-        // WebGPU alone, which a browser may name and still give no graphics card for: it says so when asked.
+        // A browser may name WebGPU and still give no graphics card for it: it says so when asked.
         wasm_bindgen_futures::spawn_local(async move {
             let asked = js_sys::Reflect::get(&gpu, &"requestAdapter".into()).and_then(|ask| ask.dyn_into::<js_sys::Function>()).and_then(|ask| ask.call0(&gpu));
             let given = match asked {
                 Ok(asked) => JsFuture::from(js_sys::Promise::resolve(&asked)).await.is_ok_and(|card| card.is_truthy()),
                 Err(_) => false,
             };
-            if !given {
+            if !given && !webgl() {
                 Self::undrawn();
             }
         });

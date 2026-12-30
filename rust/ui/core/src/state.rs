@@ -481,17 +481,27 @@ impl State {
         }
     }
 
-    /// He reads near the top of the open conversation (or asks again after a failure): its older page, when there is one
-    /// and none is read now.
+    /// He reads near the top of the open conversation: its older page, when there is one and none is read now. A page that
+    /// failed is not read again by his scrolling, which asks on every turn of the wheel: only by his press.
     pub fn want_older(&mut self) -> Effect {
-        let (Some(run), Some(channel)) = (self.selected.clone(), self.channel.clone()) else { return Effect::None };
         match self.history {
-            History::From(before) | History::Failed(before, _) => {
-                self.history = History::Reading(before);
-                Effect::Older { run, channel, before }
-            }
-            History::Whole | History::Reading(_) => Effect::None,
+            History::From(before) => self.read_older(before),
+            History::Whole | History::Reading(_) | History::Failed(..) => Effect::None,
         }
+    }
+
+    /// He asks again for the older page that failed.
+    pub fn ask_older_again(&mut self) -> Effect {
+        match self.history {
+            History::Failed(before, _) => self.read_older(before),
+            History::Whole | History::Reading(_) | History::From(_) => Effect::None,
+        }
+    }
+
+    fn read_older(&mut self, before: i64) -> Effect {
+        let (Some(run), Some(channel)) = (self.selected.clone(), self.channel.clone()) else { return Effect::None };
+        self.history = History::Reading(before);
+        Effect::Older { run, channel, before }
     }
 
     /// He reads near the end of the list, or of what a search found: its next page, when there is one and none is read now.
@@ -963,7 +973,8 @@ mod tests {
         state.want_older();
         state.apply(Event::Older { run: "a".into(), page: Err(Error::Network("reset".into())) });
         assert!(matches!(state.history, History::Failed(100, _)));
-        assert!(matches!(state.want_older(), Effect::Older { before: 100, .. })); // asked again
+        assert_eq!(state.want_older(), Effect::None); // his scrolling does not ask for it again
+        assert!(matches!(state.ask_older_again(), Effect::Older { before: 100, .. })); // his press does
         state.apply(Event::Older { run: "a".into(), page: Ok(TranscriptPage { items: vec![line("1")], before: None }) });
         assert_eq!((state.lines.len(), state.history.clone(), state.want_older()), (5, History::Whole, Effect::None));
         // A page of a conversation he left is dropped.

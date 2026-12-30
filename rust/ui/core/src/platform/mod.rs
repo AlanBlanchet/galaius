@@ -21,9 +21,11 @@ pub mod saved;
 mod web;
 
 #[cfg(not(target_family = "wasm"))]
+pub use crate::host::app as opener;
+#[cfg(not(target_family = "wasm"))]
 pub use native::{send_now, Native as Here};
 #[cfg(target_family = "wasm")]
-pub use web::Web as Here;
+pub use web::{opener, Web as Here};
 
 /// What a platform answers later, awaited on the drawing thread.
 pub type Pending<T> = LocalBoxFuture<'static, T>;

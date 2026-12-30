@@ -19,6 +19,8 @@ strip = true
 [profile.web]
 inherits = "release"
 opt-level = "s"
+# `trunk` shrinks what it is given and drops the names itself: with them, what fills the download can be read.
+strip = false
 
 # A dependency's debug information made one compiler of the kit take gigabytes: none, for the crates that are not ours.
 [profile.dev.package."*"]

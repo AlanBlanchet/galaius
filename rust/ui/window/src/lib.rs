@@ -12,7 +12,6 @@ mod files;
 mod launch;
 mod look;
 mod opened;
-#[cfg(not(target_family = "wasm"))]
 mod place;
 mod places;
 mod project;

@@ -513,7 +513,6 @@ impl Galaius {
             view.connectors.update(cx, |board, cx| board.mail_waits(mail, cx));
         })
         .detach();
-        #[cfg(not(target_family = "wasm"))]
         view.attend(window, cx);
         view.sign_in(false, cx);
         Self::hear_files(cx);
@@ -718,7 +717,6 @@ impl Galaius {
     }
 
     /// He comes back to this window.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn comes_back(&mut self, cx: &mut Context<Self>) {
         if self.checking.is_none() && self.changed(self.reads.as_ref().and_then(HisReads::mark)) {
             self.lanes.clear();
@@ -1752,7 +1750,7 @@ impl Galaius {
                 pane.child(
                     div().absolute().top(theme.size.s8).w_full().flex().justify_center().child(
                         self.pill(self.language.older_unread()).id("older-again").on_press(cx.listener(|view, _: &ClickEvent, _, cx| {
-                            let older = view.state.want_older();
+                            let older = view.state.ask_older_again();
                             view.run(older, cx);
                             cx.notify();
                         })),

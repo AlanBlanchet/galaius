@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use galaius_ui_core::platform::Pending;
-use gpui_kit::App;
+use gpui_kit::{App, Context, Window};
 
 #[cfg(not(target_family = "wasm"))]
 mod native;
@@ -44,6 +44,9 @@ pub trait Shell {
     /// Before anything is drawn: where the program's words and failures go. False: this place cannot draw the window, and
     /// its person was told.
     fn begin() -> bool;
+
+    /// Each place the window comes to rest on, told to the app that opened it.
+    fn stands<T: 'static>(_: &mut Window, _: &mut Context<T>) {}
 
     /// The window did not open: its person told, where nothing else would say it.
     fn undrawn() {}

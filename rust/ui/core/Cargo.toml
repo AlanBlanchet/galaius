@@ -11,6 +11,7 @@ name = "galaius-tokens"
 path = "src/bin/tokens.rs"
 
 [dependencies]
+futures-channel = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
@@ -29,7 +30,6 @@ regex = { version = "1", default-features = false, features = ["std", "unicode-c
 # One connection for every read (HTTP/2), its answers compressed; the certificates and the cipher library `ureq` has in the desktop crate.
 reqwest = { version = "0.12", default-features = false, features = ["gzip", "http2", "rustls-tls-webpki-roots", "system-proxy"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
-futures-channel = "0.3"
 
 # Windows: a file opened by its very path (`src/saved.rs`).
 [target.'cfg(windows)'.dependencies]
@@ -40,4 +40,4 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["AbortSignal", "Blob", "Document", "Element", "Headers", "HtmlAnchorElement", "HtmlElement", "Location", "Navigator", "Performance", "RequestCredentials", "RequestInit", "Response", "Storage", "Url", "Window"] }
+web-sys = { version = "0.3", features = ["AbortSignal", "Blob", "Document", "Element", "Headers", "History", "HtmlAnchorElement", "HtmlElement", "Location", "Navigator", "Performance", "RequestCredentials", "RequestInit", "Response", "Storage", "Url", "Window"] }

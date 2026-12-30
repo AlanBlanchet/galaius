@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use galaius_ui_core::host::{App as Opener, Said, Stand};
+use galaius_ui_core::host::{self, Opener as _, Said, Stand};
 use gpui_kit::*;
 
 /// How long the window rests before where it stands is said: a drag, or a window growing to the whole screen, passes by
@@ -82,7 +82,7 @@ fn corner(_: &Window) -> Option<(i32, i32)> {
 }
 
 /// Each place the window comes to rest on, told to the app.
-pub fn say<T: 'static>(app: &'static Opener, window: &mut Window, cx: &mut Context<T>) {
+pub fn say<T: 'static>(app: &'static host::App, window: &mut Window, cx: &mut Context<T>) {
     // Another move drops the one that rested.
     let mut _resting = Task::ready(());
     cx.observe_window_bounds(window, move |_, window, cx| {

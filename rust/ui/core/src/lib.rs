@@ -6,7 +6,6 @@ pub mod api;
 pub mod client;
 #[cfg(not(target_family = "wasm"))]
 pub mod comeback;
-#[cfg(not(target_family = "wasm"))]
 pub mod host;
 pub mod identity;
 pub mod lists;

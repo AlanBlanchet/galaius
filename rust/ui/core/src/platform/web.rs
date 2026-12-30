@@ -5,12 +5,14 @@ use std::io;
 use std::time::Duration;
 
 use futures_util::FutureExt;
+use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{AbortSignal, Headers, RequestCredentials, RequestInit, Response, Window};
 
 use super::{Call, Pending, Platform, Reply, Store, Transport};
 use crate::client::{Error, Server, Session, CALL_LIMIT};
+use crate::host::{Asked, Opener, Said};
 use crate::tokens::Theme;
 use crate::words::Language;
 
@@ -149,5 +151,49 @@ impl Platform for Web {
 
     fn open(&self, url: &str) {
         let _ = window().open_with_url_and_target(url, "_blank");
+    }
+}
+
+/// The tab's address bar: it names the place he is on after its `#`, and he goes to another by a link, back or forward.
+#[derive(Debug)]
+pub struct Bar;
+
+/// The tab the window stands in.
+pub fn opener() -> Option<&'static Bar> {
+    Some(&Bar)
+}
+
+impl Bar {
+    /// The page's own mark of its first frame.
+    const DRAWN: &'static str = "galaius:drawn";
+
+    fn place(&self) -> Option<String> {
+        window().location().hash().ok().map(|hash| hash.trim_start_matches('#').to_owned()).filter(|place| !place.is_empty())
+    }
+}
+
+impl Opener for Bar {
+    fn say(&self, said: &Said) {
+        match said {
+            Said::Drawn => drop(window().performance().map(|clock| clock.mark(Self::DRAWN))),
+            // The first place is the page's own: going back leaves the page, not the window.
+            Said::At { place } if self.place().as_deref() != Some(place) => {
+                let (history, address) = (window().history(), format!("#{place}"));
+                let _ = history.map(|history| match self.place() {
+                    Some(_) => history.push_state_with_url(&JsValue::NULL, "", Some(&address)),
+                    None => history.replace_state_with_url(&JsValue::NULL, "", Some(&address)),
+                });
+            }
+            Said::Elsewhere { place } => drop(window().location().assign(&Server::from(window().location().origin().unwrap_or_default()).page(&format!("#{place}")))),
+            _ => {}
+        }
+    }
+
+    fn attend(&'static self, opened: impl Fn(Option<Asked>) + Send + 'static) {
+        opened(Some(Asked::Open { place: self.place() }));
+        let moved = Closure::<dyn Fn()>::new(move || opened(Some(Asked::Open { place: self.place() })));
+        let _ = window().add_event_listener_with_callback("hashchange", moved.as_ref().unchecked_ref());
+        // It listens as long as the page lives.
+        moved.forget();
     }
 }

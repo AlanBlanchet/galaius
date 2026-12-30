@@ -1,3 +1,5 @@
+//! What the window stands in (`Opener`): the installed app, or a browser's tab (`platform::web::Bar`).
+//!
 //! The installed app and the window it opens: the same program started a second time, drawing its own screens. The app
 //! keeps the tray, the notifications, the updates and the one session; the window draws. Each tells the other one JSON
 //! line at a time (`Asked`: the app to the window, on its standard input; `Said`: the window to the app, on its standard
@@ -109,6 +111,14 @@ pub fn listen<T: DeserializeOwned>(from: impl Read, mut heard: impl FnMut(T)) {
     }
 }
 
+/// What the window stands in: it says which place he is on, and asks for others.
+pub trait Opener {
+    fn say(&self, said: &Said);
+
+    /// Each `Open` it asks, from the first; None once it is gone: the window closes.
+    fn attend(&'static self, opened: impl Fn(Option<Asked>) + Send + 'static);
+}
+
 /// The app, as its window reaches it.
 #[derive(Default)]
 pub struct App {
@@ -125,12 +135,26 @@ impl App {
     /// How long a window whose app is gone may take to close by itself.
     const LAST: Duration = Duration::from_secs(2);
 
-    pub fn say(&self, said: &Said) {
+    fn signing(&self) -> std::sync::MutexGuard<'_, Vec<oneshot::Sender<()>>> {
+        self.signing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The app asked to sign him in, awaited until it has.
+    pub fn sign_in(&self) -> Pending<Result<(), Error>> {
+        let (done, signed) = oneshot::channel();
+        self.signing().push(done);
+        self.say(&Said::SignIn);
+        async move { signed.await.map_err(|_| Error::SignedOut) }.boxed_local()
+    }
+}
+
+impl Opener for App {
+    fn say(&self, said: &Said) {
         let _ = tell(&mut io::stdout().lock(), said);
     }
 
-    /// Each `Open` the app asks, on a thread of its own; None once the app is gone: the window closes.
-    pub fn attend(&'static self, opened: impl Fn(Option<Asked>) + Send + 'static) {
+    /// On a thread of its own.
+    fn attend(&'static self, opened: impl Fn(Option<Asked>) + Send + 'static) {
         std::thread::spawn(move || {
             listen(io::stdin().lock(), |asked| match asked {
                 Asked::SignedIn => {
@@ -144,18 +168,6 @@ impl App {
             std::thread::sleep(Self::LAST);
             std::process::exit(0);
         });
-    }
-
-    fn signing(&self) -> std::sync::MutexGuard<'_, Vec<oneshot::Sender<()>>> {
-        self.signing.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// The app asked to sign him in, awaited until it has.
-    pub fn sign_in(&self) -> Pending<Result<(), Error>> {
-        let (done, signed) = oneshot::channel();
-        self.signing().push(done);
-        self.say(&Said::SignIn);
-        async move { signed.await.map_err(|_| Error::SignedOut) }.boxed_local()
     }
 }
 

@@ -5,8 +5,9 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 
 use galaius_ui_core::api::FILE_BYTES;
+use galaius_ui_core::host;
 use galaius_ui_core::platform::{Here, Pending, Platform};
-use gpui_kit::{App, BackgroundExecutor, PathPromptOptions};
+use gpui_kit::{App, BackgroundExecutor, Context, PathPromptOptions, Window};
 
 use super::{Coming, Left, Shell};
 
@@ -88,6 +89,10 @@ impl Shell for Desktop {
             log::set_max_level(log::LevelFilter::Info);
         }
         true
+    }
+
+    fn stands<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
+        host::app().into_iter().for_each(|app| super::stand::say(app, window, cx));
     }
 
     fn pick(cx: &App) -> Pending<Vec<Coming>> {

@@ -226,7 +226,7 @@ impl Platform for Native {
     fn open(&self, url: &str) {
         // The platform's own page: the app has it, signed in.
         if let Some((app, place)) = host::app().zip(host::place_at(&self.server(), url)) {
-            return app.say(&host::Said::Elsewhere { place });
+            return host::Opener::say(app, &host::Said::Elsewhere { place });
         }
         let _ = signin::open_browser(url);
     }
