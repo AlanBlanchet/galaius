@@ -61,6 +61,18 @@ pub enum Look {
     Wait,
     /// It is stuck: its process is ended.
     End,
+    /// It is stuck over words he typed that the page does not keep: he is asked, and it is never ended by itself.
+    Question,
+}
+
+/// Why a stuck page is not ended.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    /// A window of the page's own waits on him (its question, a file to choose): the page waits with it.
+    Window,
+    /// A box of the page holds words he typed that the page does not keep.
+    Words,
 }
 
 /// The question the page was asked and has not answered yet: when it was last looked at, how long each of its
@@ -84,10 +96,10 @@ pub struct Stuck(Option<Asked>);
 
 #[cfg(any(target_os = "linux", test))]
 impl Stuck {
-    /// One look, every `ASKS`. `shows`: its window is on screen; `held`: ending it now would lose something of his (a
-    /// text he is writing that the page does not keep, a window of the page's own waiting on him); `worked`: how long
-    /// each page process has been at work so far, read only while a question is left without answer.
-    pub fn look(&mut self, now: Instant, shows: bool, held: bool, worked: impl FnOnce() -> Vec<(u32, Duration)>) -> Look {
+    /// One look, every `ASKS`. `shows`: its window is on screen; `held`: why it would not be ended now; `worked`: how
+    /// long each page process has been at work so far, read only while a question is left without answer. Stuck over
+    /// his words, he is asked, and again only after as long of the same.
+    pub fn look(&mut self, now: Instant, shows: bool, held: Option<Held>, worked: impl FnOnce() -> Vec<(u32, Duration)>) -> Look {
         let Some(asked) = &mut self.0 else {
             if shows {
                 self.0 = Some(Asked { looked: now, worked: Vec::new(), stuck: Duration::ZERO });
@@ -101,11 +113,26 @@ impl Stuck {
         if since <= ASKS + LATE && at_work * 4 >= since * 3 {
             asked.stuck += since;
         }
-        if asked.stuck >= HUNG && !held {
-            self.0 = None;
-            return Look::End;
+        match held {
+            _ if asked.stuck < HUNG => Look::Wait,
+            Some(Held::Window) => Look::Wait,
+            Some(Held::Words) => {
+                asked.stuck = Duration::ZERO;
+                Look::Question
+            }
+            None => {
+                self.0 = None;
+                Look::End
+            }
         }
-        Look::Wait
+    }
+
+    /// He is being asked about it: nothing counts until he has answered, and it is counted from none after.
+    pub fn asking(&mut self, now: Instant) {
+        if let Some(asked) = &mut self.0 {
+            (asked.looked, asked.stuck) = (now, Duration::ZERO);
+            asked.worked.clear();
+        }
     }
 
     /// The page answered: it is asked again at the next look.
@@ -213,11 +240,12 @@ mod tests {
     }
 
     /// Looks every `every` seconds from `from`, `looks` times, the page's process having been at work for `at_work` of
-    /// each second: the seconds at which the page was ended.
-    fn ends(stuck: &mut Stuck, start: Instant, from: u64, every: u64, looks: u64, at_work: f64, held: bool) -> Vec<u64> {
+    /// each second: the seconds at which something was done about the page, and what.
+    fn ends(stuck: &mut Stuck, start: Instant, from: u64, every: u64, looks: u64, at_work: f64, held: Option<Held>) -> Vec<(u64, Look)> {
         (1..=looks)
             .map(|look| from + look * every)
-            .filter(|second| stuck.look(start + Duration::from_secs(*second), true, held, || vec![(7, Duration::from_secs_f64(*second as f64 * at_work))]) == Look::End)
+            .map(|second| (second, stuck.look(start + Duration::from_secs(second), true, held, || vec![(7, Duration::from_secs_f64(second as f64 * at_work))])))
+            .filter(|(_, look)| *look != Look::Wait)
             .collect()
     }
 
@@ -225,26 +253,39 @@ mod tests {
     fn a_page_slowed_but_not_stuck_is_left_alone_and_one_stuck_in_a_script_is_ended() {
         let (mut stuck, start) = (Stuck::default(), Instant::now());
         // Asked only while its window shows; answered, it is asked again.
-        assert_eq!(stuck.look(start, false, false, Vec::new), Look::Wait);
-        assert_eq!(stuck.look(start, true, false, Vec::new), Look::Ask);
+        assert_eq!(stuck.look(start, false, None, Vec::new), Look::Wait);
+        assert_eq!(stuck.look(start, true, None, Vec::new), Look::Ask);
         // Slowed, on a busy computer: at work all the time, and each answer comes 45 s late, for ten minutes.
         for late in 0..12 {
-            assert!(ends(&mut stuck, start, late * 50, 5, 9, 1.0, false).is_empty());
+            assert!(ends(&mut stuck, start, late * 50, 5, 9, 1.0, None).is_empty());
             stuck.answered();
-            assert_eq!(stuck.look(start + Duration::from_secs(late * 50 + 50), true, false, Vec::new), Look::Ask);
+            assert_eq!(stuck.look(start + Duration::from_secs(late * 50 + 50), true, None, Vec::new), Look::Ask);
         }
         // Ten minutes without an answer, waiting on something else than a processor (the disk, the network): left alone.
-        assert!(ends(&mut stuck, start, 600, 5, 120, 0.25, false).is_empty());
+        assert!(ends(&mut stuck, start, 600, 5, 120, 0.25, None).is_empty());
         // At work, but this program's own looks come late: the computer is the one late.
-        assert!(ends(&mut stuck, start, 1200, 9, 60, 1.0, false).is_empty());
+        assert!(ends(&mut stuck, start, 1200, 9, 60, 1.0, None).is_empty());
         stuck.answered();
         // Stuck in a script: the first look after the question only reads how long it had worked, twelve more count 60 s.
-        assert_eq!(stuck.look(start + Duration::from_secs(2000), true, false, Vec::new), Look::Ask);
-        assert_eq!(ends(&mut stuck, start, 2000, 5, 13, 1.0, false), [2065]);
-        // A text he is writing that the page does not keep: never ended while it is, ended once it is not.
-        assert_eq!(stuck.look(start + Duration::from_secs(3000), true, true, Vec::new), Look::Ask);
-        assert!(ends(&mut stuck, start, 3000, 5, 60, 1.0, true).is_empty());
-        assert_eq!(ends(&mut stuck, start, 3300, 5, 1, 1.0, false), [3305]);
+        assert_eq!(stuck.look(start + Duration::from_secs(2000), true, None, Vec::new), Look::Ask);
+        assert_eq!(ends(&mut stuck, start, 2000, 5, 13, 1.0, None), [(2065, Look::End)]);
+        // A window of the page's own waits on him: the page waits with it, and is ended once it has closed.
+        assert_eq!(stuck.look(start + Duration::from_secs(3000), true, None, Vec::new), Look::Ask);
+        assert!(ends(&mut stuck, start, 3000, 5, 60, 1.0, Some(Held::Window)).is_empty());
+        assert_eq!(ends(&mut stuck, start, 3300, 5, 1, 1.0, None), [(3305, Look::End)]);
+    }
+
+    #[test]
+    fn a_page_stuck_over_words_it_does_not_keep_is_never_ended_by_itself_and_he_is_asked() {
+        let (mut stuck, start) = (Stuck::default(), Instant::now());
+        assert_eq!(stuck.look(start, true, Some(Held::Words), Vec::new), Look::Ask);
+        // Asked after the same 60 s, then only after another 60 s of the same, for as long as it lasts: never ended.
+        assert_eq!(ends(&mut stuck, start, 0, 5, 40, 1.0, Some(Held::Words)), [(65, Look::Question), (125, Look::Question), (185, Look::Question)]);
+        // While the question is open nothing counts, however long he takes; « wait » answered, 60 s more ask again.
+        (201..=500).for_each(|second| stuck.asking(start + Duration::from_secs(second)));
+        assert_eq!(ends(&mut stuck, start, 500, 5, 13, 1.0, Some(Held::Words)), [(565, Look::Question)]);
+        // The words are gone (sent, or kept since): the page is ended as any stuck one.
+        assert_eq!(ends(&mut stuck, start, 565, 5, 12, 1.0, None), [(625, Look::End)]);
     }
 
     #[cfg(target_os = "linux")]

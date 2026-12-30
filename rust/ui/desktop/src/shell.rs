@@ -74,6 +74,10 @@ enum Told {
     SignInFailed(u64, String),
     /// The page's own process ended, as the web view says why.
     Ended(String),
+    /// The page is stuck over words he typed that it does not keep: he is asked whether it starts again.
+    Stuck,
+    /// What he answered: true, the page again.
+    Again(bool),
     /// The web view's every process ended (WebView2's own browser): nothing is drawn in this window any more.
     #[cfg(windows)]
     Gone,
@@ -207,6 +211,8 @@ struct App {
     /// A box of the page holds words he typed that the page does not keep, as the page last said: a page that answers
     /// nothing more is not ended over them.
     writing: Rc<std::cell::Cell<bool>>,
+    /// He is being asked whether a page stuck over such words starts again: one question at a time.
+    asking: Rc<std::cell::Cell<bool>>,
     /// When this start began.
     #[cfg(windows)]
     began: std::time::Instant,
@@ -827,6 +833,32 @@ impl App {
                 self.writing.set(false);
             }
             Told::Page(Said::Writing { on }) => self.writing.set(on),
+            // Never a dead window, never his words lost without his say: the system's own question, which a stuck page
+            // cannot hold back. « Wait » leaves the page as it is; it is asked again after as long of the same.
+            Told::Stuck => {
+                if !self.asking.replace(true) {
+                    self.pressed.opens();
+                    let proxy = self.proxy.clone();
+                    let words = self.language;
+                    crate::asked::choice(window, words.stuck_words(), words.again(), words.wait(), move |again| drop(proxy.send_event(Told::Again(again))));
+                }
+            }
+            Told::Again(again) => {
+                self.pressed.closes();
+                self.asking.set(false);
+                if again {
+                    self.writing.set(false);
+                    // Linux: the page's process is ended, which comes back as any other end.
+                    #[cfg(target_os = "linux")]
+                    {
+                        use webkit2gtk::WebViewExt as _;
+                        use wry::WebViewExtUnix as _;
+                        view.webview().terminate_web_process();
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    return self.told(Told::Ended("he asked for the page again".to_owned()), window, view, tray);
+                }
+            }
             Told::Answered(ask, answer) => {
                 if self.port.take_if(|(asked, _)| *asked == ask).is_some() && self.platform_page(view).is_some() {
                     let _ = view.evaluate_script(&press_script(&ask, answered(answer)));
@@ -1336,7 +1368,7 @@ impl Tray {
 /// WebView2 says which of its processes failed. The page's own ended (it draws an error page of its own) or answers
 /// nothing more: the page again. Its browser process ended: the whole web view is gone. Any other it starts again itself.
 #[cfg(windows)]
-fn says_ended(view: &WebView, proxy: EventLoopProxy<Told>, writing: Rc<std::cell::Cell<bool>>) {
+fn says_ended(view: &WebView, proxy: EventLoopProxy<Told>, writing: Rc<std::cell::Cell<bool>>, asking: Rc<std::cell::Cell<bool>>) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
@@ -1352,8 +1384,17 @@ fn says_ended(view: &WebView, proxy: EventLoopProxy<Told>, writing: Rc<std::cell
             COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => Some(Told::Gone),
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => Some(Told::Ended("the render process exited".to_owned())),
             COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
-                // Never over words he typed that the page does not keep.
-                (hung.said(std::time::Instant::now()) && !writing.get()).then(|| Told::Ended("the render process answers nothing more".to_owned()))
+                // Over words he typed that the page does not keep, he is asked instead; while he is, nothing counts.
+                if asking.get() {
+                    hung = ended::Hung::default();
+                    None
+                } else if !hung.said(std::time::Instant::now()) {
+                    None
+                } else if writing.get() {
+                    Some(Told::Stuck)
+                } else {
+                    Some(Told::Ended("the render process answers nothing more".to_owned()))
+                }
             }
             _ => None,
         };
@@ -1431,7 +1472,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     // The page drawn is the platform's (the server's own address): only then are its asks his own.
     let at_server = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let key = signin::random(24);
-    let writing = Rc::new(std::cell::Cell::new(false));
+    let (writing, asking) = (Rc::new(std::cell::Cell::new(false)), Rc::new(std::cell::Cell::new(false)));
     let saving = Rc::new(RefCell::new(Saving::new(Choice::recalled(), data_folder().unwrap_or_else(std::env::temp_dir).join("coming"))));
     let pressed = Pressed::default();
     let builder = WebViewBuilder::new_with_web_context(&mut context)
@@ -1660,14 +1701,24 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         // A page stuck in a script of its own: the web view says nothing of it (tried on WebKitGTK 2.52: neither on his
         // presses nor on a question), so the app asks the page itself while its window shows, and `Stuck` tells a stuck
         // page from a slow one. Its process ended is taken by the lines above as any other end. Never while a window of
-        // the page's own waits on him (its question, a file to choose), nor over words he typed that the page does not
-        // keep.
+        // the page's own waits on him (its question, a file to choose); over words he typed that the page does not
+        // keep, he is asked (`Told::Stuck`).
         gtk::glib::timeout_add_local(ended::ASKS, {
-            let (page, stuck, writing) = (gtk::glib::ObjectExt::downgrade(&view.webview()), Rc::new(RefCell::new(ended::Stuck::default())), writing.clone());
+            let (page, stuck) = (gtk::glib::ObjectExt::downgrade(&view.webview()), Rc::new(RefCell::new(ended::Stuck::default())));
+            let (writing, asking, proxy) = (writing.clone(), asking.clone(), proxy.clone());
             move || {
                 let Some(page) = page.upgrade() else { return gtk::glib::ControlFlow::Break };
-                let held = writing.get() || gtk::grab_get_current().is_some();
-                let look = stuck.borrow_mut().look(std::time::Instant::now(), gtk::prelude::WidgetExt::is_mapped(&page), held, ended::worked);
+                let now = std::time::Instant::now();
+                if asking.get() {
+                    stuck.borrow_mut().asking(now);
+                    return gtk::glib::ControlFlow::Continue;
+                }
+                let held = if gtk::grab_get_current().is_some() {
+                    Some(ended::Held::Window)
+                } else {
+                    writing.get().then_some(ended::Held::Words)
+                };
+                let look = stuck.borrow_mut().look(now, gtk::prelude::WidgetExt::is_mapped(&page), held, ended::worked);
                 match look {
                     ended::Look::Ask => {
                         let stuck = stuck.clone();
@@ -1676,6 +1727,10 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
                     ended::Look::End => {
                         eprintln!("galaius-desktop: the page is stuck in a script of its own; its process is ended");
                         page.terminate_web_process();
+                    }
+                    ended::Look::Question => {
+                        eprintln!("galaius-desktop: the page is stuck over words it does not keep; he is asked");
+                        let _ = proxy.send_event(Told::Stuck);
                     }
                     ended::Look::Wait => {}
                 }
@@ -1701,7 +1756,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
     #[cfg(not(target_os = "linux"))]
     let view = builder.with_navigation_handler(move |url| goes(&url, true)).build(&window).map_err(|error| format!("no web view ({error})"))?;
     #[cfg(windows)]
-    says_ended(&view, proxy.clone(), writing.clone());
+    says_ended(&view, proxy.clone(), writing.clone(), asking.clone());
 
     pressed.watch(&view, &window);
     mark("the web view stands");
@@ -1742,6 +1797,7 @@ pub fn run(server: Server, held: instance::Held, place: Option<String>, started:
         to_ask: std::collections::VecDeque::new(),
         ended: Ended::default(),
         writing,
+        asking,
         #[cfg(windows)]
         began: started,
         proxy: proxy.clone(),

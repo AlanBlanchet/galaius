@@ -13,6 +13,9 @@ galaius_ui_core::words! {
         by_password: "Se connecter avec un mot de passe", "Sign in with a password";
         failed_title: "Connexion impossible", "Sign-in failed";
         retry: "Réessayer", "Try again";
+        stuck_words: "La page ne répond plus. La relancer ? Le texte non enregistré sera perdu.", "The page no longer responds. Start it again? Unsaved text will be lost.";
+        again: "Relancer", "Start again";
+        wait: "Attendre", "Wait";
         ended_title: "Cette page s’est arrêtée", "This page stopped";
         ended_words: "Elle s’est arrêtée plusieurs fois de suite. Vos projets et vos agents continuent.", "It stopped several times in a row. Your projects and agents go on.";
         no_answer_title: "Galaius ne répond pas", "Galaius is not answering";
