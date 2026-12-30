@@ -84,7 +84,7 @@ from galaius.agents import agent_queue
 from galaius.agents.turns import call_title
 from galaius.agents.turns import held_card, parking
 from galaius.agents.turns.deciding import Host
-from galaius.agents.spawn_wait import POLL_SECONDS, YIELDED, published, verdict
+from galaius.agents.spawn_wait import POLL_SECONDS, READY_TTL, YIELDED, published, verdict
 from galaius.agents.catalog import relations
 from galaius.agents.turns.critic_rounds import CriticRounds, turn_of
 from galaius.agents.turns.subject import subject
@@ -2068,7 +2068,14 @@ class SpawnLine(BaseModel):
     def still_waits(self, run_id: str) -> bool:
         """Whether `run_id`'s resumed turn, found waiting only for a place (`waits_only_for_a_place`), waits for one still: the
         line's own look, without what the turn would run on (`agent_queue.dispatch` asks that whole again before any start).
-        False as well when its place is no longer that: the whole look says what it is. At the head it publishes, as `resuming`."""
+        False as well when its place is no longer that: the whole look says what it is. At the head it publishes, as `resuming`; behind it,
+        what the head just published answers, as for a spawn's waiter: each one judging the line by itself, twelve of them held three quarters
+        of a core (2026-12-30)."""
+        seen = [place for place in _seen(LINE_STATE, Place) if place.queued()]
+        if any(place.run_id == run_id and place.spawn is None and not place.yields for place in seen[1:]):
+            at, ready = published(reg.shared_state_seen(READY_STATE))
+            if run_id not in ready and time.time() - at <= READY_TTL:
+                return True
         with reg.pinned_registry(), self._places() as places:
             place = next((place for place in places if place.run_id == run_id), None)
             if place is None or place.spawn is not None or not place.queued():

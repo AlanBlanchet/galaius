@@ -1667,7 +1667,7 @@ def test_the_memory_pause_holds_a_resumed_turn_as_it_holds_a_spawn(at_work, star
         assert admitted
 
 
-def test_a_turn_waiting_for_a_place_alone_is_looked_at_by_the_line_alone(at_work, started):
+def test_a_turn_waiting_for_a_place_alone_is_looked_at_by_the_line_alone(at_work, started, monkeypatch):
     """Between two whole looks (`agent_queue.dispatch`) the line says whether its place came, and at the head it still tells
     the runs behind which of them start; out of the line, or held by something else, the whole look decides."""
     line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
@@ -1680,6 +1680,14 @@ def test_a_turn_waiting_for_a_place_alone_is_looked_at_by_the_line_alone(at_work
     assert line.still_waits("stopped") and json.loads(reg.shared_state_path(READY_STATE).read_text())["ids"] == []
     behind = line.enter(_urgent())
     assert not line.still_waits(behind.run_id), "a spawn has its own waiter"
+    with line.resuming(register_run(run_id="later", pid=None)) as admitted:
+        assert not admitted
+    assert line.still_waits("stopped")                                          # the head looks, and says so
+    with monkeypatch.context() as patched:
+        patched.setattr(SpawnLine, "_judged", lambda *_, **__: pytest.fail("a turn behind the head reads what the head said"))
+        assert line.still_waits("later")
+    reg.shared_state_path(READY_STATE).write_text(json.dumps({"at": time.time() - 60, "ids": []}))
+    assert line.still_waits("later")                                            # a head gone quiet: it judges by itself
     _free(busy)
     assert not line.still_waits("stopped")
     with line.resuming(stopped) as admitted:
