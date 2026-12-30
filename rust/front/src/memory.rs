@@ -17,6 +17,9 @@ use crate::rules::RULES;
 pub struct SoftMemory {
     soft_percent: f64,
     release_percent: f64,
+    /// Where a small turn waits instead of at `soft_percent`; None: there like any other.
+    #[serde(default)]
+    small_percent: Option<f64>,
     /// The agents' slice; None where it does not exist.
     cgroup: Option<PathBuf>,
     pc_min_percent: f64,
@@ -49,22 +52,38 @@ impl SoftMemory {
         Readings { used, available, stall, own_stall }
     }
 
+    /// The computer's stall holds nothing with this much of its memory free, nor when it is the slice's own, which only freeing the slice ends.
+    fn stalls(&self, now: &Readings) -> Option<(f64, f64)> {
+        let roomy = now.available.is_some_and(|free| free >= RULES.line.roomy_shares * self.pc_release_percent);
+        let ours = now.own_stall.is_some_and(|own| own >= self.stall_percent);
+        now.stall.filter(|_| !roomy && !ours)
+    }
+
+    /// Whether a small turn (one that takes no place) waits: `small_percent` for the slice, the rest as it reads at this moment.
+    fn holds_small(&self, now: &Readings, small_percent: f64) -> bool {
+        now.used.is_some_and(|used| used >= small_percent)
+            || now.available.is_some_and(|free| free < self.pc_min_percent)
+            || self.stalls(now).is_some_and(|(short, _)| short >= self.stall_percent)
+    }
+
     /// Whether the hold stands, `begun` saying whether one already does.
     fn holds(&self, now: &Readings, begun: bool) -> bool {
-        // The slice's own stall is the computer's too, and only freeing the slice ends it: it holds through `used` alone.
-        let ours = now.own_stall.is_some_and(|own| own >= self.stall_percent);
+        let stall = self.stalls(now);
         let over = now.used.is_some_and(|used| used >= self.soft_percent)
             || now.available.is_some_and(|free| free < self.pc_min_percent)
-            || now.stall.is_some_and(|(short, _)| short >= self.stall_percent && !ours);
+            || stall.is_some_and(|(short, _)| short >= self.stall_percent);
         let clear = now.used.is_none_or(|used| used < self.release_percent)
             && now.available.is_none_or(|free| free >= self.pc_release_percent)
-            && (ours || now.stall.is_none_or(|(_, long)| long < self.stall_release_percent));
+            && stall.is_none_or(|(_, long)| long < self.stall_release_percent);
         !clear && (begun || over)
     }
 
-    /// The hold now, its beginning kept in (or cleared from) the shared state.
-    fn hold(&self, folder: &AgentsFolder, now: f64) -> io::Result<bool> {
+    /// The hold now, its beginning kept in (or cleared from) the shared state; `small` as `holds_small`, which leaves that state as it is.
+    fn hold(&self, folder: &AgentsFolder, now: f64, small: bool) -> io::Result<bool> {
         let readings = self.read();
+        if small && self.small_percent.is_some_and(|percent| !self.holds_small(&readings, percent)) {
+            return Ok(false);
+        }
         folder.shared_state(&RULES.line.memory_state, |raw| {
             let since = raw.as_deref().and_then(|bytes| std::str::from_utf8(bytes).ok()?.trim().parse::<f64>().ok());
             let held = self.holds(&readings, since.is_some());
@@ -82,12 +101,14 @@ pub struct MemoryGate<'a> {
     pub limits: &'a SoftMemory,
     pub folder: &'a AgentsFolder,
     pub now: f64,
+    /// The run asking takes no place (`Place::directs`).
+    pub small: bool,
 }
 
 impl Gate for MemoryGate<'_> {
     /// A state that cannot be read or written holds nothing here: the full waiter then judges.
     fn check(&mut self, _: &Subject<'_>) -> Option<Hold> {
-        self.limits.hold(self.folder, self.now).unwrap_or(false).then_some(Hold::Memory)
+        self.limits.hold(self.folder, self.now, self.small).unwrap_or(false).then_some(Hold::Memory)
     }
 }
 
@@ -100,12 +121,14 @@ fn cap(group: &Path) -> Option<u64> {
     ["memory.max", "memory.high"].iter().filter_map(|name| read_number(&group.join(name)).filter(|cap| *cap > 0)).min()
 }
 
-/// `memory.current` less the file cache the kernel drops first (`inactive_file`).
+/// `memory.current` less what the kernel gives back on demand: the file cache it drops first (`inactive_file`), the slab it reclaims.
 fn working_set(group: &Path) -> Option<u64> {
     let current = read_number(&group.join("memory.current"))?;
     let stat = std::fs::read_to_string(group.join("memory.stat")).ok()?;
-    let inactive = stat.lines().find_map(|line| line.strip_prefix("inactive_file ")).map_or(Some(0), |value| value.trim().parse().ok())?;
-    Some(current.saturating_sub(inactive))
+    let field = |name: &str| -> Option<u64> {
+        stat.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(' ')).map_or(Some(0), |value| value.trim().parse().ok())
+    };
+    Some(current.saturating_sub(field("inactive_file")? + field("slab_reclaimable")?))
 }
 
 /// `MemAvailable` in percent of `MemTotal`.
@@ -165,6 +188,23 @@ mod tests {
     }
 
     #[test]
+    fn a_small_turn_waits_only_past_its_own_share_or_with_the_computer_short() {
+        let limits = limits();
+        assert!(!limits.holds_small(&used(91.9), 92.0) && limits.holds_small(&used(92.0), 92.0));
+        let free = |free: f64| Readings { available: Some(free), ..Readings::default() };
+        assert!(limits.holds_small(&free(14.9), 92.0) && !limits.holds_small(&free(15.0), 92.0), "short now, not until its release share");
+        let stall = |own: Option<f64>| Readings { stall: Some((9.0, 9.0)), own_stall: own, ..Readings::default() };
+        assert!(limits.holds_small(&stall(None), 92.0) && !limits.holds_small(&stall(Some(9.0)), 92.0));
+    }
+
+    #[test]
+    fn a_stall_with_plenty_of_memory_free_holds_nothing() {
+        let limits = limits();
+        let stall = |free: f64| Readings { available: Some(free), stall: Some((32.0, 23.7)), ..Readings::default() };
+        assert!(limits.holds(&stall(39.9), false) && !limits.holds(&stall(40.0), false) && !limits.holds(&stall(40.0), true));
+    }
+
+    #[test]
     fn the_figures_are_read_as_the_kernel_writes_them() {
         let folder = tempfile::tempdir().unwrap();
         let put = |name: &str, body: &str| {
@@ -174,7 +214,7 @@ mod tests {
         put("memory.max", "2000\n");
         put("memory.high", "max\n");
         put("memory.current", "1500\n");
-        put("memory.stat", "anon 1\ninactive_file 500\nworkingset_refault 2\n");
+        put("memory.stat", "anon 1\ninactive_file 300\nslab_reclaimable 200\nworkingset_refault 2\n");
         assert_eq!((cap(folder.path()), working_set(folder.path())), (Some(2000), Some(1000)));
         put("memory.high", "800\n");
         assert_eq!(cap(folder.path()), Some(800), "the lower cap");

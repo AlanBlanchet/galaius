@@ -12,6 +12,8 @@ pub struct LineRules {
     pub state: String,
     pub ready_state: String,
     pub memory_state: String,
+    /// How many times the free memory a hold waits for makes a stall of the computer no shortage.
+    pub roomy_shares: f64,
     pub poll_seconds: f64,
     pub ready_ttl_seconds: f64,
     pub ready_refresh_seconds: f64,

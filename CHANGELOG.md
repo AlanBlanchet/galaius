@@ -18,7 +18,9 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   stand free.
 - An agent's work handed to another model because its own had reached its limit keeps its turn in line: it no longer waits behind everything asked since.
 - An agent that only gives work out (a director, a production manager) takes no place on your computer and waits for none: it used to queue behind builds
-  while nobody it would have started had been asked yet. Memory still holds it back like any other.
+  while nobody it would have started had been asked yet.
+- Memory pauses the agents that use it: past 85 % of the agents' share, a turn that starts no build and no browser (a director, an agent with no shell) goes
+  on until 92 % (`GALAIUS_AGENT_MEMORY_SMALL_PERCENT`), as long as your computer itself is not short.
 - The server your agents and editors share for galaius's tools gives way to a fresh one once it has grown past 450 MB, whichever way its clients reach it: it
   used to do so only with `native_mcp_relay` on, and could hold over 1 GB of the memory your agents wait for.
 - An agent that calls another says what that call is for, in six words at most and in the language of your app (`title`, on `agent_spawn`, `galaius

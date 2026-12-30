@@ -52,7 +52,7 @@ impl Watch {
 
     /// The gates a run waiting for a place passes, memory then places, for one look at `line`.
     pub fn gates_on<'a>(&'a mut self, line: &'a [Place], now: f64) -> (Option<MemoryGate<'a>>, Places<'a>) {
-        let memory = self.gates.memory.as_ref().map(|limits| MemoryGate { limits, folder: &self.folder, now });
+        let memory = self.gates.memory.as_ref().map(|limits| MemoryGate { limits, folder: &self.folder, now, small: false });
         let places =
             Places { folder: &self.folder, records: &mut self.records, line, limit: self.gates.limit, web_runs: &self.gates.web_runs, now, at_work: None };
         (memory, places)
@@ -69,6 +69,9 @@ impl Watch {
         let who = mine.subject(line, first);
         let limit = self.gates.limit;
         let mut gates = self.gates_on(line, now);
+        if let Some(memory) = &mut gates.0 {
+            memory.small = mine.directs();
+        }
         if !mine.queued() {
             // Held at launch: only a hold of the memory alone is asked here, every other cause by the full waiter.
             return if mine.held_for_memory() { gates.0.check(&who) } else { None };

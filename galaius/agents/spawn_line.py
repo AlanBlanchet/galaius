@@ -1396,8 +1396,9 @@ class SpawnLine(BaseModel):
                    unqueued_roles=frozenset(config.agent_runs_unqueued_roles), last_projects=frozenset(config.agent_runs_last_projects),
                    last_max_minutes=config.agent_runs_last_max_minutes, live=True)
 
-    def _memory_hold(self) -> Hold | None:
-        return self.memory.hold() if self.memory is not None else None
+    def _memory_hold(self, *, small: bool = False) -> Hold | None:
+        """The agents' memory hold, for a turn that takes no place when `small` (`SoftMemory.hold`)."""
+        return self.memory.hold(small=small) if self.memory is not None else None
 
     @staticmethod
     def waiting() -> dict[str, list[Place]]:
@@ -1854,14 +1855,14 @@ class SpawnLine(BaseModel):
             place, index = self._put(places, place, keeps_turn=since is not None)
             ahead = sum(other.queued() for other in places[:index])
             others = [other for other in places if other is not place]
-            load = self.load(others)
-            starts = (True if role in self.unqueued_roles else self._memory_hold() is None if spawn.light(resolved)
+            load, small = self.load(others), spawn.light(resolved)
+            starts = (True if role in self.unqueued_roles else self._memory_hold(small=True) is None if small
                       else self._admits(others, place.shared_with(), first=ahead == 0, behind=place.behind(others)))
             if starts:
                 places[index] = place.model_copy(update={"state": "starting"})
         if not starts:
             self._hold(run_id, spawn, me)
-        held = self._memory_hold() if not starts else None
+        held = self._memory_hold(small=small) if not starts else None
         return Admission(run_id=run_id, ahead=None if starts else ahead, load=load, held=held.line() if held is not None else "")
 
     @staticmethod
@@ -2155,7 +2156,7 @@ class SpawnLine(BaseModel):
         for a place, is held by the agents' memory as its spawns are (`enter`): 2026-12-08, the memory pause held a queued
         spawn while such resumed turns started. A run of an unqueued role is held by neither (`_unheld`)."""
         exempt = self._exempt(run)
-        if exempt and self._rule_hold(run) is None and (self._unheld(run) or self._memory_hold() is None):
+        if exempt and self._rule_hold(run) is None and (self._unheld(run) or self._memory_hold(small=True) is None):
             yield True
             return
         me = Host.holder()
@@ -2163,7 +2164,7 @@ class SpawnLine(BaseModel):
             # One never held for a place still never spends a login at his share (his own turn asks all the same), nor starts
             # past the memory's soft limit.
             hold = (self._turn_hold(run, places) if not exempt else self._rule_hold(run) if not self._probe(run, places) else None) \
-                or (self._memory_hold() if exempt and not self._unheld(run) else None)
+                or (self._memory_hold(small=True) if exempt and not self._unheld(run) else None)
             place = next((place for place in places if place.run_id == run.run_id), None)
             if place is None or place.state == "failed":
                 if place is not None:
@@ -2248,7 +2249,7 @@ class SpawnLine(BaseModel):
         if run is None or self._unheld(run) or run.working():
             return None
         if self._exempt(run):
-            return memory.line() if (memory := self._memory_hold()) is not None else None
+            return memory.line() if (memory := self._memory_hold(small=True)) is not None else None
         with self._places() as places:
             if (place := next((place for place in places if place.run_id == run_id), None)) is not None:
                 return None if place.state == "starting" else self._said(places, place)
@@ -2276,7 +2277,7 @@ class SpawnLine(BaseModel):
             return "starting"
         if place.said:
             return place.said
-        if (memory := self._memory_hold()) is not None:
+        if (memory := self._memory_hold(small=place.role in PLACE_RULES.direction_roles)) is not None:
             return memory.line()
         ahead = [other.run_id for other in places if other.queued()].index(place.run_id)
         said = Admission(run_id=place.run_id, ahead=ahead, load=self.load(places)).sentence()
@@ -2355,13 +2356,14 @@ class SpawnLine(BaseModel):
             index = places.index(place)
             if place.holder != me:
                 places[index] = place = place.model_copy(update={"holder": me, "holder_started": process_started(me)})
+            directs = place.role in PLACE_RULES.direction_roles
             if place.holds:   # held at launch: tried again once one of its logins may take a turn
-                if all(hold.holding(self.memory) for hold in place.holds):
+                if all(hold.holding(self.memory, small=directs) for hold in place.holds):
                     return "wait"
                 places[index] = place.model_copy(update={"holds": (), "said": ""})
                 place, index = self._again(places, run_id)
             head = next(other for other in places if other.queued())
-            free = place.role in self.unqueued_roles or place.role in PLACE_RULES.direction_roles and self._memory_hold() is None
+            free = place.role in self.unqueued_roles or directs and self._memory_hold(small=True) is None
             if not free and not self._judged(places, place, first=head.run_id == run_id):
                 return "wait"
             # Its relation asked again as it starts: a run of a role keeping one may have started meanwhile.

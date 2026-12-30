@@ -16,6 +16,8 @@ class LineRules(BaseModel):
     state: str
     ready_state: str
     memory_state: str
+    #: A PC whose free memory is this many times the share its turns start again at is short of none, whatever its tasks wait for.
+    roomy_shares: float
     #: How often a waiter (lean, native or full) looks whether its turn came.
     poll_seconds: float
     #: A publication older than this names nobody: its head is gone.

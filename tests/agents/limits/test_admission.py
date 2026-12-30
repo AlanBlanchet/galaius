@@ -246,6 +246,22 @@ def test_a_stall_with_plenty_of_memory_free_holds_no_turn(tmp_path):
                       meminfo=tmp_path / "meminfo", stall_percent=5, stall_release_percent=1, pressure=tmp_path / "pressure").hold() is None
 
 
+@pytest.mark.parametrize(("used_gb", "free_gb", "stall", "every", "small"), [
+    (13.0, 7.4, 0.8, True, False),    # 2026-12-30: 87 % of the cap, 7.4 GB of the PC free: a director waited three hours
+    (14.0, 7.4, 0.8, True, True),     # 93 %: nothing starts
+    (13.0, 3.0, 0.8, True, True),     # the PC itself short
+    (13.0, 7.4, 30.0, True, True),    # or stalled
+    (6.0, 7.4, 0.8, False, False),
+])
+def test_a_small_turn_waits_for_real_memory_alone(tmp_path, used_gb, free_gb, stall, every, small):
+    _meminfo(tmp_path, free_gb)
+    _pressure(tmp_path, stall, stall)
+    memory = SoftMemory(soft_percent=85, release_percent=84, small_percent=92, cgroup=_cgroup(tmp_path, used_gb), pc_min_percent=10, pc_release_percent=13,
+                        meminfo=tmp_path / "meminfo", stall_percent=5, stall_release_percent=3, pressure=tmp_path / "pressure")
+    assert [memory.hold(small=False) is not None, memory.hold(small=True) is not None] == [every, small]
+    assert (memory.hold() is not None) is every, "the small turn's look leaves the others' hold as it is"
+
+
 def test_no_pressure_file_or_a_stall_limit_of_zero_holds_nothing(tmp_path):
     _pressure(tmp_path, 90.0, 90.0)
     assert SoftMemory(soft_percent=85, release_percent=80, cgroup=_cgroup(tmp_path, 2.0), stall_percent=5,

@@ -25,6 +25,7 @@
     "state": "spawn-line",
     "ready_state": "spawn-ready",
     "memory_state": "memory-hold",
+    "roomy_shares": 2.0,
     "poll_seconds": 3.0,
     "ready_ttl_seconds": 15.0,
     "ready_refresh_seconds": 5.0,
