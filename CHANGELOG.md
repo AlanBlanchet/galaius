@@ -6,6 +6,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- An agent hands you what it made as its last act (`result_write`): a summary of 60 words at most in your app's language, and its files, each under
+  a name for you. One you could not read (an address, code, an id, another language, a file with no name) is refused with why.
+- A question says what its pictures ask of you (`ask_owner`, `kind`): pick one, keep several, or accept one thing or have it changed; a news only shows them.
+  Pictures that belong to no answer are refused. You can also answer « none of them », or pick one and say what to change, in one answer.
 - A question of taste an agent went on without no longer keeps asking you beside an answer that says it is chosen: the agent records the answer it took
   (`decide_for_owner`), so your card can say what was decided and let you change it. Any other question stays yours alone.
 - An answer that ends on a question to you, in its text only, no longer leaves its conversation reading « finished »: as the turn of the agent you talk

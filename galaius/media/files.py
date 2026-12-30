@@ -699,6 +699,12 @@ class NewsFiles:
         except (OSError, ValueError) as error:
             logger.warning("run %s: its news' files are not recorded as handed to the web: %s", self.run_id[:8], error)
 
+    def keep_made(self) -> None:
+        """Kept by the run that made them, and sent to Galaius as any file it makes (`_to_the_web`): nobody waits for them."""
+        self.keep()
+        for file in self.files:
+            _to_the_web(self.run_id, file.key, file.size or 0)
+
     #: How long a news waits for its files to reach Galaius, under the minute an agent CLI gives a tool; what is left goes on after it is told.
     SENT_WITHIN: ClassVar[float] = 45.0
 

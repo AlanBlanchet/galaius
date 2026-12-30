@@ -438,10 +438,11 @@ async def test_a_news_without_its_context_is_refused(folder, news, missing):
 async def test_a_question_shows_its_pictures_and_comes_back_only_with_one_he_did_not_have(folder):
     (folder / "six.png").write_bytes(b"six")
     (folder / "one.png").write_bytes(b"one")
-    assert (await _ask(**DRAWN, files=["six.png"])).startswith("Asked the owner")
+    drawn = {**DRAWN, "options": DRAWN["options"][:1], "kind": "approve"}
+    assert (await _ask(**drawn, files=["six.png"])).startswith("Asked the owner")
     (asked,) = reg.get_run("main-1").asking
     assert [file.name for file in asked.files] == ["six.png"] and asked.explanation == DRAWN["explanation"] and reg.RunFiles.handed_over("main-1", asked.files[0].key, MACHINE)
-    assert "already asked" in await _ask(**DRAWN, files=["six.png"])
+    assert "already asked" in await _ask(**drawn, files=["six.png"])
 
     def answered(answer: QuestionAnswer) -> None:
         (waiting,) = reg.get_run("main-1").asking
@@ -449,10 +450,10 @@ async def test_a_question_shows_its_pictures_and_comes_back_only_with_one_he_did
             reg.settle_question_locked("main-1", waiting, waiting.answer_text(answer))
 
     answered(QuestionAnswer(text="Je ne vois pas les personnages"))
-    assert (await _ask(**DRAWN, files=["one.png"])).startswith("Asked the owner")
+    assert (await _ask(**drawn, files=["one.png"])).startswith("Asked the owner")
     answered(QuestionAnswer(option=0))
     (folder / "more.png").write_bytes(b"more")
-    assert "already asked and answered" in await _ask(**DRAWN, files=["more.png"]), "he picked: it is over"
+    assert "already asked and answered" in await _ask(**drawn, files=["more.png"]), "he picked: it is over"
 
 
 @pytest.mark.asyncio
@@ -667,7 +668,7 @@ TASTE = {"subject": DRAWN["subject"], "question": "Quel personnage veux-tu pour 
 
 @pytest.mark.asyncio
 async def test_each_of_six_drawings_is_an_answer_he_presses(folder):
-    said = await _called("ask_owner", **TASTE, options=_styles(folder, 6))
+    said = await _called("ask_owner", **TASTE, options=_styles(folder, 6), kind="one")
     (asked,) = reg.get_run("main-1").asking
     assert "Asked the owner" in said and len(asked.answers) == 6 and asked.his_taste
     assert [option.picture for option in asked.answers] == [file.key for file in asked.files]
@@ -679,10 +680,30 @@ async def test_each_of_six_drawings_is_an_answer_he_presses(folder):
     pytest.param(lambda folder: {"options": [{key: value for key, value in style.items() if key != "picture"} for style in _styles(folder, 3)], "files": ["style-1.png"]}, "its own `picture`", id="one board"),
     pytest.param(lambda folder: {"options": [{**style, "picture": None} if at == 5 else style for at, style in enumerate(_styles(folder, 6))]}, "each has its picture", id="a fifth answer without one"),
     pytest.param(lambda folder: {"options": [*_styles(folder, 2), {"label": "Style 9", "consequence": "Ton site prend ce dessin.", "picture": "none.png"}]}, "none.png", id="a picture that is not there"),
+    pytest.param(lambda folder: {"options": _styles(folder, 3), "kind": ""}, "kind: it shows pictures", id="pictures and no kind"),
+    pytest.param(lambda folder: {"options": _styles(folder, 2), "kind": "shown"}, "tell_owner", id="a kind that is no question"),
+    pytest.param(lambda folder: {"options": _styles(folder, 2), "kind": "approve"}, "an approval takes one", id="an approval of two"),
+    pytest.param(lambda folder: {"options": [{key: value for key, value in style.items() if key != "picture"} for style in _styles(folder, 3)], "files": ["style-1.png"], "kind": "several"}, "its own picture", id="several without pictures"),
 ])
 async def test_a_choice_by_eye_he_could_not_press_is_refused(folder, given, why):
-    said = await _called("ask_owner", **TASTE, **given(folder))
+    said = await _called("ask_owner", **TASTE, **{"kind": "one", **given(folder)})
     assert "ERROR: not asked" in said and why in said and reg.get_run("main-1").asking == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("given", "kind", "labels", "files"), [
+    pytest.param(lambda folder: {"options": _styles(folder, 3), "kind": "several"}, "several", ["Style 1", "Style 2", "Style 3"], 3, id="several"),
+    pytest.param(lambda folder: {"options": [{"consequence": "Il part sur ton site.", "cost": "rien"}], "files": [_styles(folder, 1)[0]["picture"]], "kind": "approve", "recommended": 0}, "approve",
+                 ["Ça me va", "À changer"], 1, id="approve"),
+    pytest.param(lambda folder: {"options": [{"label": "Sombre", "consequence": "Ton site est sombre.", "cost": "rien"}, {"label": "Clair", "consequence": "Ton site est clair.", "cost": "rien"}],
+                                 "question": "Quelle couleur pour ton site ?", "subject": "Couleur de ton site", "recommended": 0, "explanation": "Tu as demandé une couleur pour ton site. Elle se voit sur toutes ses pages et se change plus tard."},
+                 "one", ["Sombre", "Clair"], 0, id="words alone"),
+])
+async def test_a_question_says_what_it_asks_of_him(folder, given, kind, labels, files):
+    said = await _called("ask_owner", **{**TASTE, **given(folder)})
+    assert "Asked the owner" in said, said
+    (asked,) = reg.get_run("main-1").asking
+    assert (asked.kind, [option.label for option in asked.answers], len(asked.files)) == (kind, labels, files)
 
 
 @pytest.mark.asyncio
@@ -695,16 +716,17 @@ async def test_a_news_never_makes_him_write_which_picture_he_prefers(folder, new
     _styles(folder, 1)
     said = await _tell("Personnage de ton site" if "sont" in news else "Drawings of your site", news, "OK", "asked_for", explanation=DRAWN["explanation"].replace(" ; tu en choisis un", "") if "sont" in news else TOLD, files=["style-1.png"])
     assert said.startswith("Told the owner") is told and ("use ask_owner" in said) is not told, said
+    assert not told or reg.get_run("main-1").asking[0].kind == "shown"
 
 
 # Owner 2026-12-29: an answer said « Le personnage 2 est choisi » beside a card that still asked him which one he preferred.
 @pytest.mark.asyncio
 async def test_a_choice_its_agent_took_in_his_place_is_written_on_the_question_and_never_asked_again(folder):
-    await _called("ask_owner", **TASTE, options=_styles(folder, 6))
+    await _called("ask_owner", **TASTE, options=_styles(folder, 6), kind="one")
     (asked,) = reg.get_run("main-1").asking
 
     said = await _called("decide_for_owner", question=f"question {asked.short}", option=1)
-    again = await _called("ask_owner", **TASTE, options=_styles(folder, 6))
+    again = await _called("ask_owner", **TASTE, options=_styles(folder, 6), kind="one")
     twice = await _called("decide_for_owner", question=asked.short, option=2)
 
     (closed,) = reg.get_run("main-1").settled_questions
@@ -723,7 +745,7 @@ async def test_a_choice_its_agent_took_in_his_place_is_written_on_the_question_a
 ])
 async def test_only_an_open_question_of_his_taste_is_decided_in_his_place(folder, asked, named, option, why):
     if asked == "taste":
-        await _called("ask_owner", **TASTE, options=_styles(folder, 6))
+        await _called("ask_owner", **TASTE, options=_styles(folder, 6), kind="one")
     elif asked == "news":
         assert (await _tell(*CHARTS)).startswith("Told")
     else:

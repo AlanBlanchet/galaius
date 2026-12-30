@@ -50,10 +50,10 @@ CONVERSATION_TOOLS: tuple[str, ...] = ("conversation_search", "conversation_read
 #: galaius's own tool writing a file a message hands over (`agent_queue.handed_lines`) into the run's folder: every role with a tool
 #: list that reads files gets it. Without it the message names a file its agent has no way to open; it opens only what the run holds.
 HANDED_TOOLS: tuple[str, ...] = ("open_file",)
-#: galaius's own tool writing a run's report (`report_write`): every role with a tool list gets it, as it gets its gateway tools,
+#: galaius's own tools writing a run's report (`report_write`) and what it hands its person (`result_write`): every role with a tool list gets it, as it gets its gateway tools,
 #: so a role whose list names no write tool and no shell (three `generalizer` audits ended « no write tool and no shell ») still
-#: leaves its report; what it may write is its own ledger file and nothing else.
-REPORT_TOOLS: tuple[str, ...] = ("report_write",)
+#: leaves its report; what they may write is its own ledger file and its own record, and nothing else.
+REPORT_TOOLS: tuple[str, ...] = ("report_write", "result_write")
 #: galaius's own tools finding and starting what the community library holds (agents, skills, MCP members): every role with a
 #: tool list gets them, as decisions.md has galaius's tools allowed by default (2026-12-09: no role but the unrestricted ones
 #: could search it, so agents never used a skill or a server). `agent_spawn` granted so starts community agents and skills, and

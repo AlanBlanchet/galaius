@@ -211,6 +211,12 @@
  },
  {
   "server": "galaius",
+  "name": "result_write",
+  "category": "agents",
+  "description": "Hand the person your work is for what you made: your LAST act, after `report_write`, just before your final message. It is all he reads of you on your page: a short summary, then your files, seen and played there. Your report stays the other agents'. Called again in the same turn, it replaces the first; resumed later, hand over again."
+ },
+ {
+  "server": "galaius",
   "name": "review_ui",
   "category": "vision",
   "description": "Capture the UI and return a STRUCTURED critique of what's WRONG with it \u2014 low-contrast or unreadable text, overflow/clipping, truncation, misalignment, broken/empty/error states, black or occluded regions, tiny tap targets, off-theme colors \u2014 so you can JUDGE a UI's quality without hand-writing a vision prompt. Use it after a change to confirm the result looks right, or to hunt defects on any screen."
