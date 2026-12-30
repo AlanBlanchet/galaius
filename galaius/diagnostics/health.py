@@ -9,6 +9,7 @@ machine file is read for its server address only, a journal line is masked (`red
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -42,6 +43,10 @@ LOOP_RESTARTS = 3
 PLACE_WAIT = 900.0
 #: Shown as « agents memory » when the agents' slice holds this share of its maximum.
 MEMORY_SHARE = 0.9
+#: Seconds the agents' processor share is watched, the part of its periods held back that is a finding, and the free cores it takes to be one.
+SHARE_WATCHED = 2.0
+SHARE_HELD = 0.5
+SHARE_FREE_CORES = 1.0
 
 
 class Unavailable(Exception):
@@ -328,7 +333,38 @@ def agents(now: float, folder: Path | None = None, limit: int | None = None) -> 
         check.facts |= {"memory_gib": round(used / 2**30, 1) if used is not None else None, "memory_max_gib": round(cap / 2**30, 1) if cap else None}
     if used is not None and cap and used >= cap * MEMORY_SHARE:
         check.findings.append(f"the agents' memory slice holds {used / 2**30:.1f} of {cap / 2**30:.1f} GiB: no turn starts past its soft limit")
+    if cgroup is not None:
+        processor_share(check, cgroup)
     return check
+
+
+def processor_share(check: Check, cgroup: Path, proc: Path = Path("/proc/stat"), pause: Callable[[float], None] = time.sleep) -> None:
+    """The agents' share of the processor: another than the person's settings say (a launch put an older one back), and
+    whether it holds their work back while cores stand free."""
+    from galaius.agents.limits.ceiling import settled_config
+
+    def seen() -> tuple[int, int, int, int]:
+        fields = dict(line.split() for line in (cgroup / "cpu.stat").read_text().splitlines())
+        ticks = [int(number) for number in proc.read_text().split("\n", 1)[0].split()[1:9]]
+        return int(fields["nr_periods"]), int(fields["nr_throttled"]), ticks[3] + ticks[4], sum(ticks)
+
+    try:
+        quota, period = (cgroup / "cpu.max").read_text().split()
+        if quota == "max":
+            return
+        cores, all_cores = int(quota) / int(period), os.cpu_count() or 1
+        before = seen()
+        pause(SHARE_WATCHED)
+        periods, held, idle, ticks = (after - start for start, after in zip(before, seen(), strict=True))
+    except (OSError, ValueError, KeyError, IndexError):
+        return
+    asked = all_cores * settled_config().agent_cpu_percent / 100
+    free = all_cores * idle / ticks if ticks else 0.0
+    check.facts |= {"processor_cores": round(cores, 1), "processor_held_back": f"{held / periods:.0%}" if periods else "0%"}
+    if abs(cores - asked) >= 0.1:
+        check.findings.append(f"the agents' processor share is {cores:g} cores, the settings say {asked:g}: a launch put an older value back")
+    if periods and held >= periods * SHARE_HELD and free >= SHARE_FREE_CORES:
+        check.findings.append(f"the agents' processor share ({cores:g} of {all_cores} cores) held their work back {held} times out of {periods} while {free:.1f} cores stood free")
 
 
 def _whole(path: Path) -> int | None:

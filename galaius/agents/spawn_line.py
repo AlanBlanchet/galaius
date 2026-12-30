@@ -90,6 +90,7 @@ from galaius.agents.turns.critic_rounds import CriticRounds, turn_of
 from galaius.agents.turns.subject import subject
 from galaius.agents.limits import usage_asks, walk
 from galaius.agents.limits.admission import Hold, Paused, SoftMemory, turn_hold
+from galaius.agents.limits.ceiling import settled_config
 from galaius.agents.limits.subscriptions import RunSubscription
 from galaius.agents.limits.switch_policy import SwitchPolicy
 from galaius.agents import registry as reg
@@ -106,7 +107,6 @@ from galaius.agents.gateway.holder_asks import HolderAsks
 from galaius.agents.run import ModelUnavailable, RunHandle, effective_permission_mode, launch_pin, load_policy, login_asked, refuse_model, resolve_role, run_agent, tools_of
 from galaius.config.place_rules import PLACE_RULES
 from galaius.config.settings import Config
-from galaius.config.user import UserConfig
 from galaius.isolation.fence import FenceSpec
 from galaius.machine.web_runs import WebRuns
 from galaius.host.front import native_program
@@ -158,12 +158,6 @@ LINEAGE_DEPTH = 8
 OVERTAKE_SECONDS = 1800.0
 #: What the id of a message asking a word beside its asker's work starts with (`Spawn.yields`).
 BESIDE = "beside-"
-#: The settings the line reads from this computer's `config.env` at each look (`SpawnLine.here`), over the ones its
-#: process was launched with: the places raised 6 -> 10 there on 2026-12-01, every run already started, and each waiter
-#: it had put in line, kept the 6 of its launch.
-LIVE_SETTINGS = ("agent_runs_max", "agent_memory_soft_percent", "agent_memory_release_percent", "agent_pc_available_min_percent",
-                 "agent_pc_available_release_percent", "agent_pc_memory_stall_percent", "agent_pc_memory_stall_release_percent",
-                 "agent_runs_last_projects", "agent_runs_last_max_minutes")
 
 logger = logging.getLogger(__name__)
 
@@ -1383,13 +1377,13 @@ class SpawnLine(BaseModel):
 
     @classmethod
     def here(cls) -> SpawnLine:
-        """This computer's line, its `LIVE_SETTINGS` as `config.env` says them now; as this process was launched where the file
-        cannot be read or says a value the line refuses (a waiter never dies of a hand edit)."""
+        """This computer's line, its settings as `config.env` says them now, whatever this process was launched with (`settled_config`):
+        places raised there otherwise stay unseen by every run already started and each waiter it put in line. As this process was
+        launched when the file's values refuse each other (a waiter never dies of a hand edit)."""
         try:
-            local = UserConfig.read_local()
-            return cls._of(Config(**{name: local[env] for name in LIVE_SETTINGS if (env := f"GALAIUS_{name.upper()}") in local}))
-        except (OSError, ValueError) as error:   # ValidationError and UnicodeDecodeError are ValueErrors
-            logger.warning("config.env's line settings unread, the launch values kept: %s", error)
+            return cls._of(settled_config())
+        except ValueError as error:
+            logger.warning("config.env's line settings refused, the launch values kept: %s", error)
             return cls._of(Config())
 
     @classmethod
@@ -1835,9 +1829,10 @@ class SpawnLine(BaseModel):
                 asides[:] = [aside.model_copy(update={"left_at": left}) if aside.run_id == run_id and aside.left_at is None else aside
                              for aside in asides]
 
-    def enter(self, spawn: Spawn) -> Admission:
+    def enter(self, spawn: Spawn, *, since: float | None = None) -> Admission:
         """Take a place for `spawn`: `starting` when it may start now (the caller starts it, then `leave`s), else
-        `waiting` at its rank in line (`_rank`), held by a waiter started here. Its relation refusing it
+        `waiting` at its rank in line (`_rank`; `since`: the instant the run it takes over from had its place, kept: ahead of every
+        place asked after it), held by a waiter started here. Its relation refusing it
         (`Spawn.relation_refusal`): `RelationRefused`, no place taken; nor is one for a model its role's rule does not rank
         (`run.refuse_model`: `ModelUnavailable`), nor for what its conversation's login cannot start (`run.login_asked`: `SubscriptionRefused`)."""
         if spawn.asked_in is None:   # one put back in line keeps what it noted as it first took its place: the process putting it back is not its asker
@@ -1851,9 +1846,9 @@ class SpawnLine(BaseModel):
         with self._places() as places:
             if (refused := spawn.relation_refusal(places, gone)) is not None:
                 raise RelationRefused(refused)
-            place = Place(run_id=run_id, asked_at=time.time(), state="waiting", knows_turns=True, holder=me, holder_started=process_started(me),
-                          parent_run_id=spawn.parent_run_id, spawn=spawn, role=role, lineage=served, yields=spawn.yields)
-            place, index = self._put(places, place)
+            place = Place(run_id=run_id, asked_at=time.time() if since is None else since, state="waiting", knows_turns=True, holder=me,
+                          holder_started=process_started(me), parent_run_id=spawn.parent_run_id, spawn=spawn, role=role, lineage=served, yields=spawn.yields)
+            place, index = self._put(places, place, keeps_turn=since is not None)
             ahead = sum(other.queued() for other in places[:index])
             others = [other for other in places if other is not place]
             load = self.load(others)
@@ -1925,7 +1920,7 @@ class SpawnLine(BaseModel):
         """`spawn` started as the ONE run taking over from `run`; its run id, `TakenOver` when another already has. `run` is claimed
         for it (`relations.succeed`, under `run`'s record lock) before anything starts, so what is sent or handed back to `run` reaches
         it and two hand-offs never both start; one that could not start lets `run` go again (`relations.release`)."""
-        admission = self.enter(spawn)
+        admission = self.enter(spawn, since=run.started_at)   # it had its place and lost it to a limit: a start that waited once does not wait again
         try:
             if not relations.succeed(run.run_id, admission.run_id) and (taker := relations.live(run.run_id)) != run.run_id:
                 raise TakenOver(taker)
@@ -1953,10 +1948,12 @@ class SpawnLine(BaseModel):
                     return True
         return False
 
-    def _put(self, places: list[Place], place: Place) -> tuple[Place, int]:
-        """`place` put in `places` at its rank (`_rank`), and the line in order (`_ordered`): it as it stands there, and where."""
+    def _put(self, places: list[Place], place: Place, *, keeps_turn: bool = False) -> tuple[Place, int]:
+        """`place` put in `places` at its rank (`_rank`; `keeps_turn`: before every one waiting that was asked after it), and the line in
+        order (`_ordered`): it as it stands there, and where."""
         place = place.model_copy(update={"gives_way": self._gives_way(place, time.time())})
-        places.insert(self._rank(places, place), place)
+        later = next((index for index, other in enumerate(places) if other.state == "waiting" and other.asked_at > place.asked_at), None) if keeps_turn else None
+        places.insert(self._rank(places, place) if later is None else later, place)
         places[:] = self._ordered(places)
         return self._standing(places, place.run_id)
 

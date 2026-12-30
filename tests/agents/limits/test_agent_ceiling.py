@@ -201,7 +201,7 @@ def test_a_probe_registry_never_rewrites_the_persons_slice_limits(monkeypatch, p
     assert any("set-property" in call for call in calls) is limits_set
 
 
-def test_a_launch_settles_its_ceiling_on_the_persons_config_file_under_its_live_variables(monkeypatch, tmp_path):
+def test_a_launch_settles_its_ceiling_on_the_persons_config_file_over_an_inherited_variable(monkeypatch, tmp_path):
     """2026-12-08 00:53: the message dispatcher (no GALAIUS_AGENT_* in its environment, config.env never applied) resumed a
     turn and re-applied the product defaults (45 % memory, 75 % CPU) to the shared slice over the PC's 40 % / 50 %."""
     from galaius.config.user import UserConfig
@@ -214,8 +214,14 @@ def test_a_launch_settles_its_ceiling_on_the_persons_config_file_under_its_live_
         monkeypatch.delenv(name, raising=False)
     settled = Ceiling.from_config(ceiling_module.settled_config())
     assert (settled.memory_max_percent, settled.cpu_percent) == (40, 50)
-    monkeypatch.setenv("GALAIUS_AGENT_MEMORY_MAX_PERCENT", "33")   # a live variable wins, as for a command started here
-    assert ceiling_module.settled_config().agent_memory_max_percent == 33
+    # « I want it to run efficiently, to go fast »: the share raised in the file came back down at each launch, every
+    # process at work still carrying the value it had been started with.
+    monkeypatch.setenv("GALAIUS_AGENT_CPU_PERCENT", "33")
+    monkeypatch.setenv("GALAIUS_AGENT_CPU_WEIGHT", "44")          # a limit the file does not name is the environment's
+    settled = Ceiling.from_config(ceiling_module.settled_config())
+    assert (settled.memory_max_percent, settled.cpu_percent, settled.cpu_weight) == (40, 50, 44)
+    settings.write_text("GALAIUS_AGENT_CPU_PERCENT=a lot\n")       # a hand edit never stops a launch
+    assert ceiling_module.settled_config().agent_cpu_percent == 33
 
 
 @pytest.mark.parametrize(("home_is_own", "limits_set"), [(True, True), (False, False)])

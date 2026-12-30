@@ -72,6 +72,19 @@ def _spawn(parent: str | None = None) -> Spawn:
     return Spawn(task="review it", cwd=".", agent="code-reviewer", parent_run_id=parent, session_id="s1")
 
 
+def test_a_run_taking_over_from_one_a_limit_refused_keeps_its_turn_in_line(at_work, started):
+    """« they are waiting »: a run refused two seconds after its start, its model's limit reached, went back behind everything asked
+    since, 57 minutes more."""
+    line = SpawnLine(limit=1, waiting_flag_minutes=5, waiting_gap_seconds=60)
+    at_work("a")
+    before = line.enter(_spawn())
+    had_its_place = time.time()
+    after = line.enter(_spawn())
+    assert (before.ahead, after.ahead) == (0, 1)
+    assert line.enter(_spawn(), since=had_its_place).ahead == 1, "between the one asked before it had its place and the one asked after"
+    assert line.enter(_spawn()).ahead == 3
+
+
 def test_past_the_limit_a_spawn_waits_and_starts_in_order_under_its_id(at_work, started):
     line = SpawnLine(limit=2, waiting_flag_minutes=5, waiting_gap_seconds=60)
     at_work("a")
@@ -1541,6 +1554,8 @@ def test_the_line_reads_its_places_from_config_env_at_each_look(monkeypatch, tmp
 
     monkeypatch.setenv("GALAIUS_AGENT_RUNS_MAX", "6")
     monkeypatch.setattr(UserConfig, "PATH", tmp_path / "config.env")
+    monkeypatch.delenv("GALAIUS_AGENT_RUNS_LAST_PROJECTS", raising=False)   # an agent running this carries its computer's
+    monkeypatch.delenv("GALAIUS_AGENT_RUNS_LAST_MAX_MINUTES", raising=False)
     assert SpawnLine.here().limit == 6
     (tmp_path / "config.env").write_text("GALAIUS_AGENT_RUNS_MAX=10\n")
     assert SpawnLine.here().limit == 10 and SpawnLine.here().last_projects == frozenset()

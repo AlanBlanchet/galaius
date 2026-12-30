@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from galaius.cli.commands.debug import doctor as doctor_cli
+from galaius.config.settings import Config
 from galaius.diagnostics import health
 from galaius.diagnostics.health import Check, Health, Unavailable
 from galaius.machine.presence import Presence, PresenceFiles
@@ -214,6 +215,31 @@ def test_a_failed_spawn_in_the_line_is_a_finding_and_waiting_ones_are_counted(tm
     check = health.agents(NOW, tmp_path, limit=6)
     assert check.facts["places_max"] == 6 and check.facts["waiting"] == 2 and check.facts["oldest_wait"] == "5m"
     assert check.findings == ["spawn aaaaaaaa will not start: its start was cut off; spawn it again"]
+
+
+@pytest.mark.parametrize(("cores", "held", "idle", "found"), [
+    (6, 90, 300, ["share is 6 cores, the settings say 9", "held their work back 90 times out of 100 while 3.0 cores stood free"]),
+    (9, 90, 300, ["held their work back 90 times out of 100"]),
+    (9, 90, 20, []),        # the computer itself is full: the share is not what holds them
+    (9, 10, 300, []),
+])
+def test_agents_held_back_by_their_processor_share_while_cores_stand_free_are_a_finding(tmp_path: Path, monkeypatch, cores, held, idle, found) -> None:
+    """« I want it to run efficiently, to go fast »: agents held back in every period, three cores of the computer free, and nothing said so."""
+    monkeypatch.setattr("galaius.agents.limits.ceiling.settled_config", lambda: Config(agent_cpu_percent=75))
+    monkeypatch.setattr(health.os, "cpu_count", lambda: 12)
+    stat, proc = tmp_path / "cpu.stat", tmp_path / "stat"
+    (tmp_path / "cpu.max").write_text(f"{cores * 100000} 100000\n")
+    stat.write_text("usage_usec 1\nnr_periods 1000\nnr_throttled 500\n")
+    proc.write_text("cpu  5000 0 1000 9000 0 0 0 0 0 0\ncpu0 1\n")
+
+    def later(_: float) -> None:
+        stat.write_text(f"usage_usec 2\nnr_periods 1100\nnr_throttled {500 + held}\n")
+        proc.write_text(f"cpu  {5000 + 1200 - idle} 0 1000 {9000 + idle} 0 0 0 0 0 0\ncpu0 1\n")
+
+    check = health.Check(area="agents")
+    health.processor_share(check, tmp_path, proc, later)
+    assert len(check.findings) == len(found) and all(part in said for part, said in zip(found, check.findings, strict=True)), check.findings
+    assert check.facts["processor_cores"] == cores
 
 
 def test_a_missing_or_garbled_spawn_line_is_no_failure_and_a_garbled_one_is_said(tmp_path: Path) -> None:

@@ -184,16 +184,20 @@ def contained(argv: Sequence[str], ceiling: Ceiling | None = None, *, run_id: st
 
 
 def settled_config() -> Config:
-    """This process's settings with the person's ``config.env`` under them, as a galaius command started here runs with
-    (`UserConfig.applied`: a live variable wins). A process started with neither (the message dispatcher, which resumes
-    turns) read the product defaults and re-applied them to the shared slice at each launch, over the limits
-    the person had set on this PC (seen on a resumed turn)."""
+    """This process's settings, every agent limit the person's ``config.env`` names read from it now: the file is their one
+    owner. An environment holds them as they were when some process above this one started, and every run hands its own
+    on, so each launch put the old share of the processor back on the slice all runs share, minutes after the person had
+    changed it. A limit the file does not name is the environment's, else the default; a file that cannot be read, or that
+    says a value refused, leaves them all to the environment (a launch never fails on a hand edit)."""
     from galaius.config.user import UserConfig  # the config package imports this module's callers
 
-    settled = UserConfig.applied(os.environ, portable=False)
-    fields = {name.removeprefix("GALAIUS_").lower(): value for name, value in settled.items()
-              if name.startswith("GALAIUS_AGENT_") and name not in os.environ}
-    return Config(**{name: value for name, value in fields.items() if name in Config.model_fields})
+    try:
+        fields = {name.removeprefix("GALAIUS_").lower(): value for name, value in UserConfig.read_local().items()
+                  if name.startswith("GALAIUS_AGENT_")}
+        return Config(**{name: value for name, value in fields.items() if name in Config.model_fields})
+    except (OSError, ValueError) as error:   # ValidationError and UnicodeDecodeError are ValueErrors
+        log.warning("config.env's agent limits unread, those of this process's environment kept: %s", error)
+        return Config()
 
 
 def run_launcher(ceiling: Ceiling) -> list[str]:

@@ -12,6 +12,11 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   Pictures that belong to no answer are refused. You can also answer « none of them », or pick one and say what to change, in one answer.
 - An agent whose conversation loaded its tools before a call carried a title starts other agents again: its call goes on, the agent called shows its role
   alone, and the answer says how to give a title next time. A title given is still checked.
+- Your computer's agent limits (`GALAIUS_AGENT_…` in `config.env`) have one owner, the file: each launch reads them there. A limit you raised used to come
+  back down at the next launch, every program already running still carrying the value it had been started with. An environment sets only a limit the
+  file does not name. `galaius doctor` says when the agents' share of the processor is not the one you set, and when it holds them back while cores
+  stand free.
+- An agent's work handed to another model because its own had reached its limit keeps its turn in line: it no longer waits behind everything asked since.
 - An agent that calls another says what that call is for, in six words at most and in the language of your app (`title`, on `agent_spawn`, `galaius
   agents spawn --title`, and a message that gives new work, `galaius agents send --title` included). The name of that work is no longer read off the
   first line of a task written for the agent: a title in another language, with a file's path, an id or code in it, is refused with what to change,
