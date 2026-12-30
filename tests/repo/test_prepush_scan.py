@@ -2,6 +2,7 @@
 affected-tests scan named no test for it, and main went red on GitHub)."""
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -152,6 +153,25 @@ def pushing(tmp_path: Path) -> tuple[Path, dict[str, str]]:
 
 def push(repo: Path, environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["bash", str(SCAN), "main..change"], cwd=repo, capture_output=True, text=True, env=environment, timeout=120)
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="without it each push has places of its own")
+def test_pushes_of_one_computer_share_the_places_their_parts_run_in(tmp_path: Path) -> None:
+    """Two pushes at once ran eight parts, 2.4 GB of the memory every agent shares, while fifteen turns waited for it."""
+    import fcntl   # not on Windows, which has no flock program either
+
+    repo, environment = pushing(tmp_path)
+    records = repo / ".git" / "prepush-passed"
+    records.mkdir()
+    with open(records / ".place-1", "w") as first, open(records / ".place-2", "w") as second:   # another push holds both
+        for place in (first, second):
+            fcntl.flock(place, fcntl.LOCK_EX)
+        waiting = subprocess.Popen(["bash", str(SCAN), "main..change"], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+        with pytest.raises(subprocess.TimeoutExpired):
+            waiting.wait(timeout=4)
+        assert not (repo / ".fake" / "calls").exists(), "a part ran beside the other push's"
+    _, said = waiting.communicate(timeout=60)
+    assert waiting.returncode == 0 and "3 of 3 done" in said, said
 
 
 def calls(repo: Path) -> list[str]:

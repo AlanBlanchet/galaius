@@ -65,8 +65,9 @@ class SharedServerSettings(BaseModel):
     idle_seconds: float = 600.0
     #: Seconds a server of an older runtime stays up with no client.
     outdated_seconds: float = 5.0
-    #: Resident megabytes past which a server is replaced by a fresh one, where the native relay is asked for (`native_mcp_relay`):
-    #: about 180 after its imports; two that had served a day of agents held 750 each, 2026-12-24.
+    #: Resident megabytes past which a server is replaced by a fresh one, whichever relay its clients came through (each moves as it does to a newer
+    #: runtime's): about 180 after its imports; two that had served a day of agents held 750 each, and one 1.07 GB after three hours, of the memory
+    #: every agent of the computer shares.
     retire_mb: int = 450
     #: Seconds between two looks at the runtime pointer, the clients and the release schedule.
     tick_seconds: float = 1.0
@@ -368,9 +369,9 @@ class SharedServer:
             return False
         try:
             pages = int(Path("/proc/self/statm").read_text().split()[1])
-        except (OSError, ValueError, IndexError):   # no `/proc`: the native relay runs on Linux only
+        except (OSError, ValueError, IndexError):   # no `/proc` (not Linux): it keeps what it grew to
             return False
-        return (pages * os.sysconf("SC_PAGE_SIZE") > self.settings.retire_mb << 20 and switched("native_mcp_relay")
+        return (pages * os.sysconf("SC_PAGE_SIZE") > self.settings.retire_mb << 20
                 and browser_sandbox._sandbox is None and set(_sessions.active()) <= set(_auto_session_names.values()))
 
     def renew(self) -> None:

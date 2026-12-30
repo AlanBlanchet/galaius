@@ -17,6 +17,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   file does not name. `galaius doctor` says when the agents' share of the processor is not the one you set, and when it holds them back while cores
   stand free.
 - An agent's work handed to another model because its own had reached its limit keeps its turn in line: it no longer waits behind everything asked since.
+- An agent that only gives work out (a director, a production manager) takes no place on your computer and waits for none: it used to queue behind builds
+  while nobody it would have started had been asked yet. Memory still holds it back like any other.
+- The server your agents and editors share for galaius's tools gives way to a fresh one once it has grown past 450 MB, whichever way its clients reach it: it
+  used to do so only with `native_mcp_relay` on, and could hold over 1 GB of the memory your agents wait for.
 - An agent that calls another says what that call is for, in six words at most and in the language of your app (`title`, on `agent_spawn`, `galaius
   agents spawn --title`, and a message that gives new work, `galaius agents send --title` included). The name of that work is no longer read off the
   first line of a task written for the agent: a title in another language, with a file's path, an id or code in it, is refused with what to change,

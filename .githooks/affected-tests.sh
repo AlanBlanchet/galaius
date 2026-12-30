@@ -13,6 +13,8 @@
 # The test files go in parts of PREPUSH_TEST_BATCH (4), PREPUSH_TEST_JOBS (4) parts side by side: a part mostly sleeps (0.3 of a
 # core), and 13 parts one after the other took an hour (2026-12-20). A part red beside the others is run once more alone before
 # it counts; each part's pass is kept at once, so a push cut short goes on from the parts that passed.
+# The JOBS places are the computer's, not the push's: two pushes at once ran eight parts, 2.4 GB of what every agent here shares, and the agents
+# waited over an hour for that memory. A part of either takes the next free place (flock; freed as its shell ends).
 set -uo pipefail
 BATCH="${PREPUSH_TEST_BATCH:-4}" JOBS="${PREPUSH_TEST_JOBS:-4}" MEMORY="${PREPUSH_TEST_MEMORY:-4G}"
 for count in "$BATCH" "$JOBS"; do
@@ -154,11 +156,26 @@ part() {  # index: one part beside the others; its output is shown whole when it
   echo "pre-push: part $(( index + 1 ))/$parts $told in $(( SECONDS - began )) s ($(tail -n 1 "$work/$index.out" | cut -c1-80)); $(ls "$work" | grep -c '\.seconds$') of $parts done, $(( SECONDS / 60 )) min in" >&2
 }
 
+place() {  # one of the computer's JOBS places, held on descriptor 9 until it is closed
+  command -v flock >/dev/null || return 0
+  mkdir -p "$records"
+  local number
+  while :; do
+    for ((number = 1; number <= JOBS; number++)); do
+      exec 9>"$records/.place-$number"
+      flock -n 9 && return 0
+    done
+    sleep 1
+  done
+}
+
 worker() {  # takes the next part nobody took (`mkdir` gives it to one worker only), until none is left
   local index
   for ((index = 0; index < parts; index++)); do
     mkdir "$work/$index.taken" 2>/dev/null || continue
+    place
     part "$index"
+    exec 9>&-
   done
 }
 

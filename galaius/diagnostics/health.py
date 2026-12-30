@@ -362,7 +362,7 @@ def processor_share(check: Check, cgroup: Path, proc: Path = Path("/proc/stat"),
     free = all_cores * idle / ticks if ticks else 0.0
     check.facts |= {"processor_cores": round(cores, 1), "processor_held_back": f"{held / periods:.0%}" if periods else "0%"}
     if abs(cores - asked) >= 0.1:
-        check.findings.append(f"the agents' processor share is {cores:g} cores, the settings say {asked:g}: a launch put an older value back")
+        check.findings.append(f"the agents' processor share is {cores:g} cores, the settings say {asked:g}: another program set it (a build under way may lower it for a while)")
     if periods and held >= periods * SHARE_HELD and free >= SHARE_FREE_CORES:
         check.findings.append(f"the agents' processor share ({cores:g} of {all_cores} cores) held their work back {held} times out of {periods} while {free:.1f} cores stood free")
 
