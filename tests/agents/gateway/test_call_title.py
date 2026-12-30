@@ -1,6 +1,7 @@
 """Each call to an agent carries its title, written by the caller for the person: what he reads beside the agent called is never
 guessed from the task. Owner 2026-12-29: « A user still needs to know what is happening, what agents have been called by who for what »."""
 
+import asyncio
 import uuid
 
 import pytest
@@ -9,7 +10,7 @@ from galaius_core.locale import Locale
 
 from galaius.account.app_language import AppLanguage
 from galaius.agents import messaging, registry as reg, spawn_line
-from galaius.agents.turns import call_title
+from galaius.agents.turns import call_title, commands
 from galaius.agents.policy import Policy
 from galaius.agents.spawn_line import Continued, Spawn
 from galaius.server.tools import agents as tools
@@ -152,3 +153,40 @@ def test_a_message_giving_new_work_names_it_and_any_other_message_does_not(app, 
         said = tools._deliver(run.run_id, "more", refused.pop("fyi", False), **refused)
         assert isinstance(said, str) and said.startswith("ERROR: ") and words in said
     assert len(sent) == 2   # a refused title sends nothing
+
+
+def test_the_send_command_names_new_work_once_however_often_its_message_is_sent_again(app, monkeypatch):
+    """`galaius agents send --title`: the tool's rule. The native front asks Python again, under the same message id, when the tool server
+    ends before it answered: that message is one call, and never takes the name back from the work given since."""
+    app("fr")
+    run = register_run(run_id=MAKER, agent="maker", title="Premier appel")
+    sent: list[str | None] = []
+
+    def deliver(run_id, text, *, message_id=None, **_):
+        sent.append(message_id)
+        return messaging.Delivery(state="queued", text="Queued.", run_id=run_id, queue_id="q")
+
+    monkeypatch.setattr(commands.messaging, "deliver_message", deliver)
+    monkeypatch.setattr(commands.messaging, "send_refusal", lambda run_id, **_: None)
+    monkeypatch.setattr(commands.messaging, "wait_for_start", lambda delivery: None)
+    monkeypatch.setattr(commands, "given_message", lambda run_id, message, ask, concerns, hard_to_undo, deliver: deliver(message))
+    monkeypatch.setattr(commands.SpawnLine, "here", classmethod(lambda cls: type("Line", (), {"waits": lambda self, run_id: None})()))
+
+    def titles() -> list[str]:
+        return [each.title for each in reg.get_run(run.run_id).titles]
+
+    assert commands.send(MAKER, "a precision").code == 0 and sent == [None] and titles() == ["Premier appel"]
+    asked = commands.COMMAND.validate_python({"command": "agents send", "run_id": MAKER, "message": "new work", "message_id": "m1", "title": "Travail donné ensuite"})
+    said = []
+    asyncio.run(asked.run(said.append))
+    assert said[0].code == 0 and sent[-1] == "m1" and titles() == ["Premier appel", "Travail donné ensuite"]
+    assert commands.send(MAKER, "more work", title="Troisième travail").code == 0 and sent[-1]   # no id of its own: given one, which keeps the title
+    assert commands.send(MAKER, "new work", message_id="m1", title="Travail donné ensuite").code == 0
+    assert titles() == ["Premier appel", "Travail donné ensuite", "Troisième travail"] and reg.get_run(MAKER).title == "Troisième travail"
+
+    count = len(sent)
+    for title, more, words in (("Fix the login page", {}, "reads as English"), ("un deux trois quatre cinq six sept", {}, "6 at most"),
+                               ("Lire notes/brief.md", {}, "carries a path"), ("Une note", {"fyi": True}, "a note (fyi) gives no work")):
+        printed = commands.send(MAKER, "more", title=title, **more)
+        assert printed.code == 1 and printed.out.startswith("ERROR: ") and words in printed.out
+    assert len(sent) == count   # a refused title sends nothing

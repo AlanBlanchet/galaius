@@ -1881,11 +1881,11 @@ def task_taken(run_id: str, task: str, title: str = "", message: str = "") -> Ag
 
 
 def call_titled(run_id: str, title: str, message: str) -> AgentRun | None:
-    """`message` gives `run_id` new work called `title` (`call_title`): what it does from now on is called that. The record
-    as it now stands, None when there is none."""
+    """`message` gives `run_id` new work called `title` (`call_title`): what it does from now on is called that; once, when that same
+    message is sent again. The record as it now stands, None when there is none."""
     with record_lock(run_id):
-        if (run := get_run(run_id)) is None:
-            return None
+        if (run := get_run(run_id)) is None or any(each.message == message for each in run.titles):
+            return run
         return _merge_record_locked(run_id, {"title": title, "titles": titles_kept(run.titles, title, message, time.time())})
 
 

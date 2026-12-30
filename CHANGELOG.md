@@ -6,10 +6,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
-- An agent that calls another says what that call is for, in six words at most and in the language of your app (`title`, on `agent_spawn`,
-  `galaius agents spawn --title` and a message that gives new work). The name of that work is no longer read off the first line of a task written
-  for the agent: a title in another language, with a file's path, an id or code in it, is refused with what to change, and a call with none
-  shows the agent's role alone. Each call keeps its own title when the same agent is called again.
+- An agent that calls another says what that call is for, in six words at most and in the language of your app (`title`, on `agent_spawn`, `galaius
+  agents spawn --title`, and a message that gives new work, `galaius agents send --title` included). The name of that work is no longer read off the
+  first line of a task written for the agent: a title in another language, with a file's path, an id or code in it, is refused with what to change,
+  and a call with none shows the agent's role alone. Each call keeps its own title when the same agent is called again.
 - A question of taste an agent went on without no longer keeps asking you beside an answer that says it is chosen: the agent records the answer it took
   (`decide_for_owner`), so your card can say what was decided and let you change it. Any other question stays yours alone.
 - An answer that ends on a question to you, in its text only, no longer leaves its conversation reading « finished »: as the turn of the agent you talk

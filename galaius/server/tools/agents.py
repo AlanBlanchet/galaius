@@ -557,9 +557,7 @@ def _deliver(run_id: str, message: str, fyi: bool, files: tuple[str, ...] = (), 
     caller, held to one folder, has no conversation of its own with that agent yet, and this ask opens it. `title`: the message gives
     new work, called that on the record of the run that takes it (`reg.call_titled`)."""
     try:
-        title = call_title.asked(title, of_agent=False)
-        if title and fyi:
-            raise ValueError("a note (fyi) gives no work: leave out title")
+        title = commands.new_work_title(title, fyi=fyi)
     except ValueError as error:
         return f"ERROR: {error}"
     word = uuid.uuid4().hex if title else None
