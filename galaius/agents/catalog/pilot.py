@@ -606,7 +606,7 @@ _RUN_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 def spawn_arm(arm: str, task: PilotTask, name: str) -> str:
     """Starts `arm` (an entry id, or `role:<name>`) as a fenced child of the run asking, handed `task`'s files; its run id."""
-    argv = [sys.executable, "-m", "galaius", "agents", "spawn", "--community", arm, "--name", name]
+    argv = [sys.executable, "-m", "galaius", "agents", "spawn", "--community", arm, "--name", name, "--title="]   # a pilot's arm: no caller titles it
     for file in task.files:
         argv += ["--read", str(file)]
     said = subprocess.run([*argv, task.task], capture_output=True, text=True, timeout=300, check=False)

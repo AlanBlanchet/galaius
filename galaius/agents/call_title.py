@@ -1,0 +1,79 @@
+"""The title a call to an agent carries: what that work is, in the few words the person reads beside the agent called.
+
+Every way a task reaches an agent takes one (`agent_spawn`, `galaius agents spawn`, a task handed to a run of the role already
+there, a message giving new work), written by the one calling: a name read off the task's first line or its brief's heading is
+written for the agent, often in another language than the person's app. Kept on the run's record per call (`AgentRun.titles`), the
+newest standing for the task it holds (`AgentRun.title`). No title: the role's name stands alone."""
+
+import re
+from typing import Literal
+
+from galaius_core.locale import Locale
+from galaius_core.workflows.questions import spoken
+from pydantic import BaseModel, ConfigDict, Field
+
+from galaius.account.app_language import NAMES, AppLanguage
+
+#: The most words a title holds: it stands on one line beside a role's name.
+WORDS_MAX = 6
+#: The most characters it holds, whatever its words.
+CHARS_MAX = 80
+#: The calls a record keeps the title of, the newest.
+TITLES_KEPT = 40
+
+#: What a title never carries, each with how its refusal names it: the person reads it and knows no file, run or function.
+_NEVER: tuple[tuple[Literal["a path", "an id", "code"], re.Pattern[str]], ...] = (
+    ("a path", re.compile(r"\S*[/\\]\S*|~\S+|\S+\.[a-z][a-z0-9]{1,4}(?=$|\s)", re.IGNORECASE)),
+    ("an id", re.compile(r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-\S+", re.IGNORECASE)),
+    ("code", re.compile(r"`[^`]*`|\w+_\w+|\S*(?:\(\)|::|->|=>|[{}$=<>])\S*")),
+)
+
+
+class CallTitle(BaseModel):
+    """The title one call to a run carried, as its record keeps it."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    #: The message that handed it the call (its id in the run's queue); "": the launch.
+    message: str = Field(default="", max_length=160)
+    title: str = Field(min_length=1, max_length=CHARS_MAX)
+    at: float
+
+
+def refusal(title: str, language: Locale | None) -> str | None:
+    """Why `title` is not taken, with what to change; None when it stands. `language`: the app's, for the person who reads it."""
+    quoted = f"title « {title} »"
+    if not title.strip() or "\n" in title or len(title) > CHARS_MAX:
+        return f"{quoted}: one line of {WORDS_MAX} words at most, saying what this call is for"
+    if (words := len(re.findall(r"\S*\w\S*", title))) > WORDS_MAX:
+        return f"{quoted} has {words} words: {WORDS_MAX} at most"
+    for what, found in _NEVER:
+        if (carried := found.search(title)) is not None:
+            return f"{quoted} carries {what} ({carried.group()}): say what the work is in plain words, the person reading it knows no file, run or function"
+    if language is not None and (told := spoken(title)) is not None and told != language:
+        return f"{quoted} reads as {NAMES[Locale(told)]}: the person's app is in {NAMES[language]} (your card's « App language »), write it in {NAMES[language]}"
+    return None
+
+
+def asked(title: str | None, *, of_agent: bool) -> str:
+    """`title` as a call gives it, checked (`refusal`: `ValueError`, its words what to change); "" when the call gives none.
+    `of_agent`: an agent calls, which owes one: left out (None), it is refused. A person at his terminal may leave it out; a
+    program starting an agent for a run says it gives none (an empty one), and the role's name stands alone."""
+    language = AppLanguage.default().held()
+    if title is not None and not title.strip():
+        return ""
+    if title is None:
+        if not of_agent:
+            return ""
+        raise ValueError(f"title missing: add one (title=..., --title at a terminal), {WORDS_MAX} words at most{f', in {NAMES[language]}' if language is not None else ''}, "
+                         "saying what this call is for (no path, id or code). The person reads it beside the agent called")
+    title = " ".join(title.split()) if "\n" not in title.strip() else title.strip()
+    if (refused := refusal(title, language)) is not None:
+        raise ValueError(refused)
+    return title
+
+
+def kept(titles: tuple[CallTitle, ...], title: str, message: str, at: float) -> list[dict[str, object]]:
+    """`titles` with this call's `title` added, the newest `TITLES_KEPT`, as a record stores them; unchanged when it gave none."""
+    held = [*titles, CallTitle(message=message, title=title, at=at)] if title else list(titles)
+    return [each.model_dump(mode="json") for each in held[-TITLES_KEPT:]]

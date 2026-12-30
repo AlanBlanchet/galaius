@@ -254,6 +254,7 @@ class Start(BaseModel):
     fresh: bool = False
     single: bool = False
     helper: bool = False
+    title: str | None = None
 
     def _begin(self, said: Said) -> Starts | None:
         asker = messaging.Asker.asking()

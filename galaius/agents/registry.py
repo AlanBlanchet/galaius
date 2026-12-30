@@ -50,6 +50,7 @@ from galaius.agents.transport.events import (
     CONTEXT_FIELDS, PERSON_SENDER, AgentEvent, SESSION_SENDER_PREFIX, is_session_sender, session_sender, MessageFields, RunCut, TurnOutput, UsageLedger, WakeReply, answered_line, its_work, model_spoke,
     received, stream_lines,
 )
+from galaius.agents.call_title import CallTitle, kept as titles_kept
 from galaius.agents.catalog.connection import CatalogConnection
 from galaius.account.caller import Caller
 from galaius.account.holdings import AccountHoldings
@@ -412,6 +413,10 @@ class AgentRun(OlderTokens, ContextGauge):
     own_task: str = ""
     #: Why it was started beside the agents of its role its conversation already had (`spawn_line.StartNew`); "" when there was none.
     beside: str = ""
+    #: What `task` is for, in the few words its caller gave for the person (`call_title`); "": it gave none, its role's name stands alone.
+    title: str = Field(default="", exclude_if=lambda value: not value)
+    #: The title of each call it took, by the message that handed it (`CallTitle`), the newest `call_title.TITLES_KEPT`.
+    titles: tuple[CallTitle, ...] = Field(default=(), exclude_if=lambda value: not value)
     provider: str
     name: str
     task: str = ""
@@ -1814,13 +1819,16 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
              subscription: RunSubscription | None = None, lends: RunSubscription | None = None, media: tuple[str, ...] = (),
              login: str = "", asked_by: tuple[str, ...] = (),
              inherited_asks: Mapping[str, float] | None = None, community: CommunityAgent | None = None,
-             origin: RunOrigin | None = None, own_task: str = "", beside: str = "", first_word: bool = False) -> AgentRun:
-    """`first_word`: its session begins with this very start, so all of it is made under what the person holds it to now."""
+             origin: RunOrigin | None = None, own_task: str = "", beside: str = "", first_word: bool = False, title: str = "") -> AgentRun:
+    """`first_word`: its session begins with this very start, so all of it is made under what the person holds it to now.
+    `title`: what its caller called this work (`call_title`)."""
     provider_impl = PROVIDERS.get(provider)
     definition = definition_path
     if definition is None and agent_ref is None:
         definition = provider_impl.definition_path(agent) if (provider_impl and agent) else None
+    started = time.time()
     run = AgentRun(run_id=run_id, origin=origin, **_process_identity(pid, run_id), provider=provider, name=name, task=task, own_task=own_task, beside=beside, media=media, cwd=cwd,
+                   title=title, titles=titles_kept((), title, "", started),
                    project=project_for(cwd), model=model, parent_run_id=parent_run_id,
                    session_id=resolve_session_id(session_id, parent_run_id=parent_run_id),
                    agent=agent, agent_ref=agent_ref, revision_chosen=revision_chosen, definition_path=str(definition) if definition else None,
@@ -1831,7 +1839,7 @@ def register(*, run_id: str, pid: int | None, provider: str, name: str, task: st
                    provider_session_id=provider_session_id, subscription=subscription, lends=lends, login=login,
                    asked_by=asked_by, launched_for=asked_by, inherited_asks=dict(inherited_asks or {}), community=community,
                    lifecycle_token=secrets.token_hex(16),
-                   started_at=time.time())
+                   started_at=started)
     from galaius.agents.gateway import own_chain   # noqa: PLC0415 — circular: it reads this module
     if first_word and (held_to := own_chain.held_at_launch(run)) is not None:
         run = run.model_copy(update={"held_to": held_to})
@@ -1857,16 +1865,28 @@ TAKEOVER_WINDOW = 3600.0
 _REFUSABLE_ENDINGS = TERMINAL_STATUSES - {"done"}
 
 
-def task_taken(run_id: str, task: str) -> AgentRun | None:
+def task_taken(run_id: str, task: str, title: str = "", message: str = "") -> AgentRun | None:
     """`run_id` took `task` as its next turn (`spawn_line.Spawn.hand_over`): from now on its record says THAT
-    task, never only the one it was first launched with. Everything that reads a run's task reads the current
+    task, never only the one it was first launched with, under the `title` this call gave it (`call_title`; "": none, the
+    earlier task's never stands for it), kept for the `message` that handed it. Everything that reads a run's task reads the current
     one — its row on the web (`machine_agents`), the card its own children start on (`relations.card`), the
     brief a compaction hands its agent back (`galaius.brief_hook`), and a relaunch of its brief elsewhere
     (`spawn_line.Spawn.of_run`). Returns the record as it now stands, None when there is none.
     """
     with record_lock(run_id):
         # A task handed on is not the conversation a person set an effort for: it runs at its role's.
-        return _merge_record_locked(run_id, {"task": task, "reasoning_set": None}) if get_run(run_id) is not None else None
+        if (run := get_run(run_id)) is None:
+            return None
+        return _merge_record_locked(run_id, {"task": task, "reasoning_set": None, "title": title, "titles": titles_kept(run.titles, title, message, time.time())})
+
+
+def call_titled(run_id: str, title: str, message: str) -> AgentRun | None:
+    """`message` gives `run_id` new work called `title` (`call_title`): what it does from now on is called that. The record
+    as it now stands, None when there is none."""
+    with record_lock(run_id):
+        if (run := get_run(run_id)) is None:
+            return None
+        return _merge_record_locked(run_id, {"title": title, "titles": titles_kept(run.titles, title, message, time.time())})
 
 
 def reasoning_set(run_id: str, level: ReasoningLevel | None) -> AgentRun | None:

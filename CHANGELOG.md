@@ -6,6 +6,10 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- An agent that calls another says what that call is for, in six words at most and in the language of your app (`title`, on `agent_spawn`,
+  `galaius agents spawn --title` and a message that gives new work). The name of that work is no longer read off the first line of a task written
+  for the agent: a title in another language, with a file's path, an id or code in it, is refused with what to change, and a call with none
+  shows the agent's role alone. Each call keeps its own title when the same agent is called again.
 - The installed app brings back a page stuck in a script of its own (Linux), after a minute without an answer; a page that is only slow is left alone, and so is
   one holding words you typed that it does not keep.
 - The guard against deleting a whole project stays in every Claude settings file it was put in: a second link on the same computer took it out of the first.
