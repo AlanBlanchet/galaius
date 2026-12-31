@@ -6,6 +6,8 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
 
 ## Unreleased
 
+- A Codex subscription connects from the web when your only computer runs Windows. It was refused as if no computer of yours could be reached.
+  On Windows, only a program that must draw its sign-in on a terminal is still refused.
 - No agent waits for ever for its place on your computer: past 45 minutes (`GALAIUS_AGENT_WAIT_MAX_MINUTES`) it goes ahead of every priority, the longest
   waiting first. Only a turn your own message opens goes before it. Some waited over six hours while others kept passing them.
 - `galaius doctor` reads your limits again: on Python 3.14 two of its looks could block each other as they started, and it said « the limits look failed ».

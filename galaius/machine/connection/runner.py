@@ -682,11 +682,10 @@ class MachineRunner(Answers, Commands, Upkeep, Watches):
 
     @classmethod
     def features(cls) -> list[str]:
-        """What this runner's hello names (`PcFeatures`): every `PcFeature` of the galaius-core it ships with (a held sign-in
-        only where one runs here, `AgentPrograms.HELD_SIGN_IN`), and each Script language it runs here."""
-        features = frozenset(PcFeature) if AgentPrograms.HELD_SIGN_IN else frozenset(PcFeature) - {PcFeature.HELD_SIGN_IN}
+        """What this runner's hello names (`PcFeatures`): every `PcFeature` of the galaius-core it ships with, and each Script
+        language it runs here."""
         # A runner names the peer features it really has: the broker needs a POSIX socket; a Windows PC is a target of peer runs, never a source.
-        features = features if PeerBroker.available else features - {PcFeature.PEER_BROKER}
+        features = frozenset(PcFeature) if PeerBroker.available else frozenset(PcFeature) - {PcFeature.PEER_BROKER}
         return PcFeatures(features, frozenset(ScriptRuntime.languages(inventory.safe_environment().get("PATH")))).said()
 
 

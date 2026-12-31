@@ -5,6 +5,7 @@ import base64
 import os
 import shlex
 import sys
+import tempfile
 import threading
 import time
 from datetime import UTC, datetime
@@ -20,6 +21,9 @@ from galaius_core import AgentSignIn, AgentSignOutRequest, SealedHeld
 from galaius_core.identity.sealing import open_with
 
 from galaius.agents.providers import PROVIDERS, AgentProvider, LoginStatus
+from galaius.host.private_files import PRIVATE_FILES
+from galaius.host.processes import process_started
+from galaius.machine.connection.inventory import system_environment
 from galaius.machine.programs import AgentPrograms, ProgramFailed
 from galaius.machine.sign_in_browser import SignInHandoff
 
@@ -472,22 +476,55 @@ def test_a_held_sign_in_keeps_its_token_in_the_folder_alone_then_hands_it_only_s
 HELD_FILE = '{"auth_mode":"chatgpt","tokens":{"access_token":"' + "Ac7_x" * 20 + '","refresh_token":"' + "Rf7_x" * 20 + '"}}'
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a held sign-in runs on POSIX")
+@pytest.mark.parametrize(("name", "terminals"), [("claude", False), ("gemini", False), ("gemini", True)])
+def test_a_held_sign_in_that_cannot_run_here_is_refused_before_anything_starts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, terminals: bool) -> None:
+    """One drawn on a terminal where the system has none (Windows), and a login that is a key to paste, with no sign-in
+    command; a program signing in on pipes is not refused (the next test, run on Windows too)."""
+    monkeypatch.setattr(AgentPrograms, "TERMINALS", terminals)
+    # The key programs publish no install script for Windows, refused there for that first: the same one everywhere here.
+    script = PROVIDERS["claude"].installers["posix"]
+    monkeypatch.setattr(type(PROVIDERS[name]), "installer", classmethod(lambda cls: script))
+    monkeypatch.setattr(AgentPrograms, "_status", lambda self, provider, environment: LoginStatus(signed_in=False))
+    monkeypatch.setattr(AgentPrograms, "_job", lambda self, *job: pytest.fail(f"started {job}"))
+    jobs = programs(tmp_path, lambda request: httpx.Response(404))
+    state = jobs.install(name, UUID(int=51), held=True)
+    assert (state.step, state.failure) == ("failed", "held_unsupported")
+
+
+def stand_in_device_auth(tmp_path: Path, pid: Path) -> Path:
+    """`codex login --device-auth` on any system: refuses a terminal, prints its device code, leaves its login file in
+    `CODEX_HOME`, then goes on running. Started through a launcher, as npm installs it (a `.cmd` on Windows): the program
+    is a child of what galaius starts. `pid` gets the program's own process id."""
+    program = tmp_path / "codex.py"
+    program.write_text(
+        "import os, sys, time\nif sys.argv[1:] != ['login', '--device-auth']: sys.exit(0)\nif sys.stdin.isatty(): sys.exit(3)\n"
+        f"open({str(pid)!r}, 'w').write(str(os.getpid()))\nprint('ABCD-EFGH', flush=True)\ntime.sleep(1)\n"
+        "left = os.open(os.path.join(os.environ['CODEX_HOME'], 'auth.json'), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\n"
+        f"os.write(left, {HELD_FILE.encode()!r})\nos.close(left)\ntime.sleep(60)\n", encoding="utf-8")
+    launcher = tmp_path / ("codex.cmd" if sys.platform == "win32" else "codex")
+    launcher.write_text(f'@"{sys.executable}" "{program}" %*\n' if sys.platform == "win32"
+                        else f'#!/bin/sh\n"{sys.executable}" "{program}" "$@"\nexit $?\n', encoding="utf-8")
+    launcher.chmod(0o755)
+    return launcher
+
+
 def test_a_held_login_file_is_the_folders_own_and_moves_only_sealed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     """A program reading its held login from a file (Codex `auth.json`): its sign-in runs on pipes, its device code
     reaches the web, the file it leaves in the folder is the held login; `held_take` hands it sealed, `held_put` writes
     it into another folder (0600, one step; the same file again writes nothing; never through a link, never what is not
-    a JSON object), and no launch environment carries it."""
-    codex = tmp_path / "codex"
-    codex.write_text('#!/bin/sh\n[ "$1 $2" = "login --device-auth" ] || exit 0\n[ -t 0 ] && { echo "a terminal"; exit 3; }\necho ABCD-EFGH\nsleep 1\n'
-                     f"umask 077; printf '%s' '{HELD_FILE}' > \"$CODEX_HOME/auth.json\"\nsleep 30\n")
-    codex.chmod(0o755)
+    a JSON object), and no launch environment carries it. Signed in, the whole program is ended and its temporary folder
+    removed. The same on a system with no pseudo-terminal: it needs none."""
+    monkeypatch.setattr(AgentPrograms, "TERMINALS", False)
+    pid = tmp_path / "codex.pid"
+    codex = stand_in_device_auth(tmp_path, pid)
+    (scratch := tmp_path / "scratch").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     monkeypatch.setattr(AgentPrograms, "_status", lambda self, provider, environment: LoginStatus(
         signed_in=(Path(environment.get("CODEX_HOME", "/nonexistent")) / "auth.json").exists(), login="8" * 16))
     monkeypatch.setattr(AgentPrograms, "poll_seconds", 0.1)
     monkeypatch.setattr(type(PROVIDERS["codex"]), "available", lambda self: True)
     monkeypatch.setattr(type(PROVIDERS["codex"]), "executable", lambda self: str(codex))
-    jobs = AgentPrograms(environment={"PATH": "/usr/bin:/bin"}, log_path=tmp_path / "agent-programs.log")
+    jobs = AgentPrograms(environment=system_environment(), log_path=tmp_path / "agent-programs.log")
     subscription = UUID(int=52)
     with caplog.at_level("DEBUG"):
         assert jobs.install("codex", subscription, held=True).step == "signing_in"
@@ -503,15 +540,21 @@ def test_a_held_login_file_is_the_folders_own_and_moves_only_sealed(tmp_path: Pa
         assert "ABCD-EFGH" in codes or mine().step == "ready"
         signing(jobs, lambda _state: mine().step in ("ready", "failed"))
         assert mine().step == "ready"
+        ended = time.monotonic() + 15
+        while process_started(int(pid.read_text())) is not None or any(scratch.iterdir()):
+            assert time.monotonic() < ended, f"left: program {process_started(int(pid.read_text()))}, {list(scratch.iterdir())}"
+            time.sleep(0.05)
         held = Subscription.of(subscription)
         assert held.held == HELD_FILE
+        PRIVATE_FILES.check(held.folder / "auth.json")
         key, public = seal_key()
         assert opened(key, jobs.held_take("codex", subscription, public)) == HELD_FILE
         other = UUID(int=53)
         assert jobs.held_put("codex", other, HELD_FILE).step == "ready"
         path = Subscription.of(other).folder / "auth.json"
         written = path.stat().st_mtime_ns
-        assert path.read_text() == HELD_FILE and path.stat().st_mode & 0o777 == 0o600
+        assert path.read_text() == HELD_FILE
+        PRIVATE_FILES.check(path)
         jobs.held_put("codex", other, HELD_FILE)
         assert path.stat().st_mtime_ns == written
         with pytest.raises(PermissionError):
