@@ -1451,6 +1451,46 @@ def test_a_quiet_wake_reply_is_marked_in_every_mirror_and_says_nothing(provider,
     assert (reply.strip() in closing_parts(events)) is not quiet
 
 
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_new_lines_alone_are_merged_and_the_mirror_still_equals_a_whole_read(provider, monkeypatch):
+    """Whatever moves between two looks (lines, a half line, a message, a queued one handed over late, a quiet wake, nothing), the live
+    mirror reads as `read_events`; and while only the stream moves, the lines already merged are not merged again: whole at every line,
+    a 40,000-line conversation cost its writer 0.1 to 0.2 s each time (2026-12-31)."""
+    from galaius.agents import agent_queue
+
+    for run_id in ("lead", "child"):
+        register_run(run_id=run_id, name=run_id, provider=provider, task="t")
+    mirror, whole = reg.StreamMirror("lead"), []
+    merge = reg._interleave
+    raw = lambda text: reg.raw_events_path("lead").open("a").write(text)
+    turn = lambda text: "".join(json.dumps(line) + "\n" for line in _TURN[provider](text))
+    report = lambda: reg.record_message_event(from_run="child", to_run="lead", text="report", relation=Relation.REPORT)
+    queue = lambda: agent_queue.enqueue("lead", message_id=report(), sender="child")
+
+    def hand_over():
+        [item] = agent_queue.items_seen("lead")
+        now = item.model_copy(update={"raw_index": len(reg.raw_events_path("lead").read_text().splitlines())})
+        monkeypatch.setattr(agent_queue, "items_seen", lambda run_id: [now])
+
+    half = turn("Half written.")
+    #: (what happens before the look, whether the look may merge the whole again)
+    steps = [
+        (lambda: raw(turn("First.")), True), (lambda: raw(turn("Second.")), False), (lambda: raw(turn(NO_REPLY)), False),
+        (report, True), (lambda: raw(turn(NO_REPLY)), True), (lambda: raw(turn("After the report.")), False),
+        (lambda: raw(half[:-30]), True), (lambda: raw(half[-30:]), True), (lambda: raw(turn("Whole again.")), False),
+        (queue, True), (lambda: raw(turn("x")), True),
+        (hand_over, True), (lambda: raw(turn(NO_REPLY)), False), (lambda: None, False), (lambda: raw(turn("Last.")), False),
+    ]
+    for step, (happens, may_merge) in enumerate(steps):
+        happens()
+        monkeypatch.setattr(reg, "_interleave", lambda *given: whole.append(step) or merge(*given))
+        mirror.refresh()
+        monkeypatch.setattr(reg, "_interleave", merge)
+        read = [{**json.loads(event.model_dump_json()), "at": None} for event in reg.read_events("lead")]
+        assert [{**event, "at": None} for event in _mirrored_events("lead")] == read, f"step {step}"
+        assert may_merge is not False or step not in whole, f"step {step} merged the whole again"
+
+
 _NOTIFICATION = ('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n'
                  '<summary>Background command "Wait for the build" completed (exit code 0)</summary>\n</task-notification>')
 

@@ -3663,6 +3663,11 @@ class StreamMirror:
         self.written: list[AgentEvent] = []
         self.written_stamp: FileStamp | None = None
         self.gauge = ContextGauge()  # what its whole lines' events fold to (`StreamDigest.context`)
+        self.session_id: str | None = None  # the first its whole lines name, and the last turn they do
+        self.turn_id: str | None = None
+        #: Where the last merge stands, for the next lines to be marked from there alone (`refresh`): the marking after `parsed`, and the
+        #: messages (their file's stamp) and hand-overs it was made with. None: the next merge is made whole.
+        self.reached: tuple[WakeReply, FileStamp | None, dict[str, int | None]] | None = None
 
     def _appended(self) -> tuple[bytes, bool] | None:
         """The raw bytes past `offset`, whole lines of about `PIECE` when more follow them (said second), else to the end; None when the
@@ -3687,6 +3692,8 @@ class StreamMirror:
         fresh = self._parse(text, self.lines, provider, self.ledger, kept)
         for event in fresh:
             self.gauge = self.gauge.model_copy(update=event.gauge_onto(self.gauge))
+        self.session_id = self.session_id or next((event.session_id for event in fresh if event.session_id), None)
+        self.turn_id = next((event.turn_id for event in reversed(fresh) if event.turn_id), self.turn_id)
         self.parsed += fresh
         self.offset += len(complete)
         self.lines += len(stream_lines(text))
@@ -3704,6 +3711,8 @@ class StreamMirror:
         return out
 
     def refresh(self) -> None:
+        reached, self.reached = self.reached, None   # put back once this look wrote what it read: one that raised is made up whole
+        known = len(self.parsed)
         stored = _read_record(self.run_id)
         provider = PROVIDERS.get(stored.provider) if stored else None
         kept_session = KeptSession(stored)
@@ -3721,11 +3730,12 @@ class StreamMirror:
         cut = data.rfind(b"\n") + 1
         self._keep(data[:cut], provider, kept_session)
         tail = data[cut:].decode(errors="replace")
+        fresh = self.parsed[known:]
         # A last line still being written counts as `read_events` counts it, parsed on a copy of the ledger.
-        parsed = self.parsed + self._parse(tail, self.lines, provider, self.ledger.model_copy(deep=True), kept_session) if tail else self.parsed
+        begun = self._parse(tail, self.lines, provider, self.ledger.model_copy(deep=True), kept_session) if tail else []
         if stored is not None:
-            session_id = _session_said(stored, next((event.session_id for event in parsed if event.session_id), None))
-            turn_id = next((event.turn_id for event in reversed(parsed) if event.turn_id), None)
+            session_id = _session_said(stored, self.session_id or next((event.session_id for event in begun if event.session_id), None))
+            turn_id = next((event.turn_id for event in reversed(begun) if event.turn_id), self.turn_id)
             # Its gauge on the record as it fills, not only once a read derives it (a run list reads records alone).
             updates = {field: value for field, value in self.gauge.model_dump().items() if getattr(stored, field) != value}
             if session_id and stored.provider_session_id != session_id:
@@ -3735,8 +3745,18 @@ class StreamMirror:
             updates |= _thinking_update(stored, self.ledger.thinking, urgent=bool(updates))
             if updates:
                 _update_fields(self.run_id, updates)
-        merged = list(WakeReply.marked(self.run_id, _interleave(parsed, read_messages(self.run_id), self.lines + len(stream_lines(tail))),
-                                       _handed(self.run_id)))
+        moved, handed = FileStamp.at(messages_path(self.run_id)), _handed(self.run_id)
+        if reached is not None and not begun and reached[1:] == (moved, handed):
+            # Nothing moved but the stream: what is written stands, and its new lines follow. Merged whole for each, a long conversation
+            # had its whole history marked and compared again at every line it wrote (2026-12-31).
+            follow = [given for event in fresh for given in reached[0].mark(event)]
+            if not self._append(follow):
+                self.written_stamp = _mirror_normalised(self.run_id, [*self.written, *follow])
+            self.written += follow
+            self.reached = reached
+            return
+        messages, wake = read_messages(self.run_id), WakeReply(self.run_id, handed)
+        merged = [given for event in _interleave(self.parsed + begun, messages, self.lines + len(stream_lines(tail))) for given in wake.mark(event)]
         kept = self.written
         if len(merged) >= len(kept) and all(new is old or new.model_copy(update={"at": old.at}) == old for new, old in zip(merged, kept)) \
                 and self._append(merged[len(kept):]):
@@ -3745,6 +3765,10 @@ class StreamMirror:
         else:
             self.written_stamp = _mirror_normalised(self.run_id, merged)
         self.written = merged
+        # A message placed past the last line stands after it only until the next one is written.
+        last = self.parsed[-1].raw_index if self.parsed and not begun else None
+        if last is not None and all(message.raw_index is not None and message.raw_index <= last for message in messages):
+            self.reached = wake, moved, handed
 
     def _append(self, fresh: list[AgentEvent]) -> bool:
         """Append `fresh` to the mirror when it is still the file this object last wrote — checked and

@@ -12,7 +12,7 @@ maintenance branches) — see [RELEASING.md](RELEASING.md).
   started with, and kept a director in line that the new one lets through.
 - Galaius uses far less of your computer while your agents work: what it watches (each agent's record, its messages, the conversations started from
   the web, your logins' files) is read again only once its file moved, and an agent busy with a long step while a message waits for it no longer has
-  its whole conversation read again to learn that it is busy.
+  its whole conversation read again to learn that it is busy. The live copy of a conversation follows its new lines alone.
 - An agent hands you what it made as its last act (`result_write`): a summary of 60 words at most in your app's language, and its files, each under
   a name for you. One you could not read (an address, code, an id, another language, a file with no name) is refused with why.
 - A question says what its pictures ask of you (`ask_owner`, `kind`): pick one, keep several, or accept one thing or have it changed; a news only shows them.
